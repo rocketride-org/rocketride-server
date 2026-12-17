@@ -2161,6 +2161,15 @@ class NodeVector(_TransactionDoor):
         """
         return self._call('delete', collection=collection, objectIds=_object_ids(object_ids))
 
+    def purge(self, collection: str, object_ids: List[str]) -> Dict[str, Any]:
+        """
+        Remove the chunks of the objects named that are still in the trash; a restored object stays.
+
+        Returns:
+            ``{deleted, kept}``: the chunk rows removed, and the objects named that are still stored.
+        """
+        return self._call('purge', collection=collection, objectIds=_object_ids(object_ids))
+
     def set_deleted(self, collection: str, object_ids: List[str], deleted: bool) -> Dict[str, Any]:
         """
         Mark the objects named deleted, or not.

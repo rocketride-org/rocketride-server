@@ -230,6 +230,7 @@ def test_soft_delete_and_restore_tools_round_trip(store_env):
     assert tool.get({'object_id': 'b'}) == {
         'success': False,
         'error': "get: document 'b' is soft-deleted; restore it to read it",
+        'code': 'IN_TRASH',
         'object_id': 'b',
     }
     stats = tool.stats({})
@@ -246,15 +247,46 @@ def test_soft_delete_and_restore_tools_round_trip(store_env):
     assert tool.get({'object_id': 'b'})['error'] == "get: no document with object_id 'b'"
 
 
+def test_purge_tool_removes_only_documents_still_in_the_trash(store_env):
+    store, _, _ = store_env
+    _seed(store)
+    tool = _tools(store)
+    tool.soft_delete({'object_ids': ['a', 'b']})
+    tool.restore({'object_ids': ['a']})
+
+    assert tool.purge({'object_ids': ['b', 'a']}) == {'success': True, 'object_ids': ['b', 'a'], 'kept': ['a']}
+    assert tool.get({'object_id': 'a'})['total'] == 1
+    assert tool.get({'object_id': 'b'})['code'] == 'NOT_FOUND'
+    assert [row['object_id'] for row in tool.list_documents({})['documents']] == ['a', 'c']
+    assert tool.list_documents({'deleted': True})['documents'] == []
+
+
+def test_purge_is_offered_only_where_the_store_declares_it(store_env, monkeypatch):
+    """A store that cannot match one object exactly could purge another's rows: no purge there."""
+    store, _, _ = store_env
+    _seed(store)
+    store.markDeleted(['b'])
+    tool = _tools(store)
+    assert 'purge' in tool._collect_tool_methods()
+
+    for flag in ('supports_purge', 'exact_object_match'):
+        monkeypatch.setattr(store, flag, False)
+        assert 'purge' not in tool._collect_tool_methods()
+        assert tool.purge({'object_ids': ['b']})['success'] is False
+        monkeypatch.undo()
+    assert store.countDocuments(deleted=True) == 1
+
+
 def test_write_tools_stay_behind_the_write_switch_on_the_real_store(store_env):
     store, _, _ = store_env
     _seed(store)
+    store.markDeleted(['b'])
     tool = _tools(store, allow_write=False)
 
     assert set(tool._collect_tool_methods()) == {'search', 'objdir', 'get', 'stats', 'list_documents'}
-    for name in ('soft_delete', 'restore'):
-        assert getattr(tool, name)({'object_ids': ['a']})['success'] is False
-    assert store.countDocuments() == 3
+    for name in ('soft_delete', 'restore', 'purge'):
+        assert getattr(tool, name)({'object_ids': ['a', 'b']})['success'] is False
+    assert (store.countDocuments(), store.countDocuments(deleted=True)) == (2, 1)
 
 
 def test_upsert_tool_numbers_the_chunks_of_one_document(store_env):

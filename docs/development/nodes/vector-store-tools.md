@@ -17,6 +17,7 @@ node READMEs describe the functions for the people who call them.
 | `search`, `objdir`, `get`, `stats` | read | `expose_tools` is on |
 | `list_documents` | read | `expose_tools` is on and the driver sets `supports_document_listing` |
 | `upsert`, `delete`, `soft_delete`, `restore` | write | `expose_tools` and `allow_write` are on |
+| `purge` | write | `expose_tools` and `allow_write` are on and the driver sets `supports_purge` and `exact_object_match` |
 
 `StoreGlobalBase.beginGlobal` resolves `expose_tools` and `allow_write` from
 the merged node config, with class defaults of `True` (a managed store such as
@@ -30,7 +31,8 @@ authorization.
 
 Every function returns `{"success": false, "error": "..."}` for a missing or
 invalid input, a refused write, a missing embedding provider, or (for `get`) an
-object ID the store does not hold. Pagination values go through
+object ID the store does not hold. That `get` answer also carries `code`:
+`NOT_FOUND` for an unknown object ID, `IN_TRASH` for one in the trash. Pagination values go through
 `ai.common.utils.optional_int`: integers or integer strings, bounds checked,
 booleans and floats rejected, caps applied silently (100 chunks for `get`, 1000
 documents for `list_documents`, 1000 paths for `objdir`).
@@ -40,7 +42,7 @@ documents for `list_documents`, 1000 paths for `objdir`).
 `DocumentStoreBase.createCollection` writes one control row per collection
 under the object ID `schema` (its `isDeleted` is true; it carries the model
 name and vector size, read on every collection check). `upsert`, `delete`,
-`soft_delete`, `restore` and `get` refuse that ID before any driver call.
+`soft_delete`, `restore`, `purge` and `get` refuse that ID before any driver call.
 
 ## Optional capability: listing documents
 
@@ -124,6 +126,31 @@ the chunks still pending after each batch, pauses when a batch shows no
 progress (a replica may lag), and fails the operation instead of looping when
 a third batch in a row shows none. The drain keeps two counters, however many
 chunks it touches, and pays one count query per batch.
+
+## Purge: `removeTrashed`
+
+`delete` removes the object IDs it is given whether or not they are in the
+trash. `purge` removes only the chunks still in the trash, so a document
+restored in the meantime stays. A driver opts in:
+
+```python
+class Store(DocumentStoreBase):
+    exact_object_match = True
+    supports_purge = True
+
+    def removeTrashed(self, objectIds: List[str]) -> List[str]: ...
+```
+
+`removeTrashed` deletes, in one store operation, the rows of those objects
+whose `isDeleted` is still true, and returns the given IDs that still have
+rows afterwards. The tool answers `{"success": true, "object_ids": [...],
+"kept": [...]}`, `kept` in request order; an ID that was never stored is in
+neither list. The tool is offered only when both flags are the literal
+`True`: a driver that cannot match one object exactly could remove another
+object's rows. `store_postgres` runs `DELETE ... WHERE objectId = ANY(%s) AND
+isDeleted` and reads the survivors in the same transaction;
+`rocketride_vector` calls the vector door's `purge` operation, which does the
+same on the server.
 
 ## Verification
 
