@@ -188,8 +188,15 @@ engine:
 ```
 
 A `ReadWriteOnce` claim attaches to one node, so the old pod must let go of it
-before the new one starts: turn on `engine.store.persistence` as well, which
-switches the Deployment to the `Recreate` strategy. Back up the claim, and keep
+before the new one starts. On the chart's own store (no `RR_STORE_URL` in
+`engine.env`, no `engine.sharedStoreConfigured`), turn on
+`engine.store.persistence` as well, which switches the Deployment to the
+`Recreate` strategy. On an S3 or Azure Blob store the chart keeps the default
+rolling update whatever `engine.store.persistence` says, and a new pod on
+another node waits for the claim while the old one holds it. Scale the engine
+to zero before each upgrade there
+(`kubectl scale deployment <release fullname>-engine --replicas=0 -n <namespace>`),
+then run `helm upgrade`, which sets `engine.replicaCount` back. Back up the claim, and keep
 `credentials.json` and `credentials.key` together: one is unreadable without
 the other.
 

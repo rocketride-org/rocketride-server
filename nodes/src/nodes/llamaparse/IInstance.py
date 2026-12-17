@@ -600,7 +600,8 @@ class IInstance(IInstanceBase):
         A parse that fails (``parser.Parser.parse`` raised) fails the object
         through ``completionCode`` with ``parse_failure``'s sentence and ends
         the call there: no lane is written, so none of the call's documents,
-        those parsed before the failed one included, goes out.
+        those parsed before the failed one included, goes out. A later call on
+        the failed object parses nothing and writes nothing.
 
         Args:
             documents: The documents received, their ``page_content`` base64.
@@ -608,6 +609,12 @@ class IInstance(IInstanceBase):
         Returns:
             ``preventDefault()``: the original documents are never forwarded.
         """
+        # A failed object gets nothing more: a later call's documents are neither
+        # parsed nor forwarded, since close cannot take back what was emitted
+        if getattr(getattr(self, '_current_object', None), 'objectFailed', False):
+            debug('LlamaParse Instance: Skipping document processing (object failed)')
+            return self.preventDefault()
+
         debug(f'LlamaParse Instance: Processing {len(documents)} document objects')
         txtdocs: List[Doc] = []
 

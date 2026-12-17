@@ -25,7 +25,7 @@ Get the application URL by running:
 
 Access the engine via port-forward:
   kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "rocketride.fullname" . }}-engine {{ .Values.engine.service.port }}:{{ .Values.engine.service.port }}
-  echo "Visit http://127.0.0.1:{{ .Values.engine.service.port }}{{ .Values.engine.readinessProbe.httpGet.path }} to verify"
+  echo "Visit http://127.0.0.1:{{ .Values.engine.service.port }}{{ dig "httpGet" "path" "/version" .Values.engine.readinessProbe }} to verify"
 
 {{- end }}
 
