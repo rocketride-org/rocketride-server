@@ -92,13 +92,14 @@ async def engine_for(
         # The session the frame was resolved for, still (the waits before this may have let another in)
         if epoch is not None:
             require_session(conn, epoch, refusal or 'The session changed while the request was prepared: send it again')
+        # The permission first: a caller who may not control the team's task learns nothing else about it
+        if _team_self_driven(control, shape):
+            conn.verify_team_permission(control.teamId, 'task.control')
         # The caller's early data check read the shape before the waits; a restart that finished during them
         # may have moved the control to a listener or a scan, which would start here and leave the data
         # waiting for a target it never binds. Refused on the shape that will actually start
         if data and getattr(shape, 'self_driven', False):
             raise _data_refusal(control)
-        if _team_self_driven(control, shape):
-            conn.verify_team_permission(control.teamId, 'task.control')
 
     # Step 2: the live engine, or the one started again under the same key
     # (plan 7.2). Starting a team pipe's listener or scan again is
