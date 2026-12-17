@@ -84,7 +84,8 @@ describe('rocketride init and the workspace node catalog', () => {
 	let lines: string[];
 
 	beforeEach(() => {
-		tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-init-catalog-'));
+		// Resolved: where the temporary folder is itself a link (macOS), init names the folder by its real path
+		tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rr-init-catalog-')));
 		ws = path.join(tmp, 'ws');
 		fs.mkdirSync(ws);
 		cwd = process.cwd();
