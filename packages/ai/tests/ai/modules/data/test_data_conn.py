@@ -1790,7 +1790,7 @@ async def test_the_json_lane_refuses_a_top_level_value_that_is_not_an_object_or_
         (b'{"k": 1}', {'k': 1}),
         (b'[]', []),
         (b'[["a", 1], ["a", 2]]', [['a', 1], ['a', 2]]),
-        (b'[{"a": 1}, {"a": 2}]', [{'a', 1}, {'a', 2}]),
+        (b'[{"a": 1}, {"a": 2}]', [{'a': 1}, {'a': 2}]),
     ],
 )
 async def test_the_json_lane_writes_an_object_or_an_array_as_it_parsed(monkeypatch, body, value):
