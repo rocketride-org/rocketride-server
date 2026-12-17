@@ -40,6 +40,8 @@ import type { IStartToolButton } from './openWhenReady';
 const styles: Record<string, CSSProperties> = {
 	container: {
 		display: 'flex',
+		// A button that does not fit beside the one before it goes to the next line; it never runs past the node card
+		flexWrap: 'wrap',
 		gap: '4px',
 		marginTop: '4px',
 		width: '100%',
