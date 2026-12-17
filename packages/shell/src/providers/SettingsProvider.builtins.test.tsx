@@ -29,11 +29,15 @@
  * does, and finds the group registered: no app module loaded, nothing
  * registered by hand. The stylesheets its imports pull in (DataGrid's
  * Tabulator theme) load as nothing here, as a bundler would load them as CSS.
+ *
+ * Also: on a phone's width the page stacks, with its section nav as one
+ * dropdown above the content.
  */
 
 import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { test } from 'node:test';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 
 // =============================================================================
@@ -59,4 +63,37 @@ test('loading SettingsProvider, as every Settings host does, registers the Agent
 		sections.map((section) => ({ id: section.id, group: section.group?.label, order: section.order })),
 		[{ id: CONNECTIONS_LANDING_SECTION, group: 'Agent Connections', order: 25 }],
 	);
+});
+
+// =============================================================================
+// PHONE WIDTH
+// =============================================================================
+
+test("below a phone's width the section nav is one dropdown, with groups as option groups", async () => {
+	// Step 1: a window as wide as a phone: only the narrow query matches
+	const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+	Object.defineProperty(globalThis, 'window', {
+		configurable: true,
+		value: { matchMedia: (query: string) => ({ matches: query === '(max-width: 639.98px)' }) },
+	});
+	try {
+		const { SettingsPage } = await import('./SettingsProvider');
+		const extraSections = [
+			{ id: 'account:keys', title: 'API Keys', group: { id: 'account', label: 'Account' }, order: 10, render: () => <p>keys pane</p> },
+			{ id: 'connections:agent', title: 'Agent', group: { id: 'connections', label: 'Connections' }, order: 20, count: 2, severity: 'error' as const, render: () => <p>agent pane</p> },
+		];
+		const html = renderToStaticMarkup(<SettingsPage registry={{ sections: [], schemas: new Map(), defaults: {} }} overrides={{}} updateSetting={() => undefined} extraSections={extraSections} initialSectionId="account:keys" />);
+
+		// Step 2: no nav column (its rows are role="button"); one dropdown on the open section, then the pane
+		assert.doesNotMatch(html, /role="button"/);
+		assert.match(html, /<select[^>]*aria-label="Settings section"/);
+		assert.match(html, /<optgroup label="Account"><option value="account:keys" selected="">API Keys<\/option><\/optgroup>/);
+		assert.match(html, /keys pane/);
+
+		// Step 3: an error count, drawn in the error colour in the side nav, says so in words
+		assert.match(html, /<optgroup label="Connections \(needs attention\)"><option value="connections:agent">Agent \(2, needs attention\)<\/option><\/optgroup>/);
+	} finally {
+		if (original) Object.defineProperty(globalThis, 'window', original);
+		else delete (globalThis as { window?: unknown }).window;
+	}
 });
