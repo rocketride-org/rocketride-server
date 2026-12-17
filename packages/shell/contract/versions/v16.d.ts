@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-17T18:44:17.187Z
-// Source commit: 0a2ea70ea1c18be6da85689c4a2d329831358a5b
+// Generated:     2026-12-17T19:53:15.582Z
+// Source commit: df2cb9d407cd474b1913d215dffe0dc0386411fd
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -1962,7 +1962,7 @@ export interface AgentNode {
     scopes: string[];
     /** The choices made for it. */
     choices: NodeChoices;
-    /** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+    /** The node's component (`rocketride.postgres`), when the server records it: what a Test for the node checks it needs. */
     provider?: string;
 }
 /** An agent (a pipeline) with the nodes that need a connection (`agents`). */
@@ -2151,7 +2151,7 @@ export interface PipelineControlConnection {
 export interface PipelineComponent {
     /** Unique identifier for this component within the pipeline */
     id: string;
-    /** Component type/provider (e.g., 'webhook', 'response', 'ai_chat') */
+    /** Component provider: the node's full name (e.g., 'rocketride.webhook', 'rocketride.response', 'rocketride.llm_openai') */
     provider: string;
     /** Human-readable component name */
     name?: string;
@@ -4157,14 +4157,14 @@ export interface ServiceSecretField {
  * @example
  * ```typescript
  * const { services } = await client.getServices();
- * const ocr = services['ocr'];
+ * const ocr = services['rocketride.ocr'];
  * console.log(ocr.title, ocr.classType);
  * ```
  */
 export interface ServiceSummary {
     /** Human-readable display name. */
     title: string;
-    /** Protocol URI scheme (e.g. "filesys://", "agent_rocketride://"). */
+    /** Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://"). */
     protocol: string;
     /** URL prefix used for default URL mapping. */
     prefix: string;
@@ -4208,6 +4208,15 @@ export interface ServiceSummary {
      * on a node with no `credentials` block that has such settings.
      */
     secrets?: ServiceSecretField[];
+    /**
+     * The digest of the node version the server serves this caller: for a
+     * node the rail serves, its publish row's digest; for a node the engine
+     * serves itself, a digest of its full definition, so an edited definition
+     * gives another digest. A client that keeps definitions (the workspace
+     * catalog sync) asks again only for a node whose digest changed. A server
+     * that predates it sends none.
+     */
+    sha256?: string;
 }
 /**
  * One resolved configuration property of a service, as the engine emits
@@ -4269,6 +4278,14 @@ export interface ServiceDefinition extends ServiceSummary {
     properties?: ServiceProperty[];
     /** Descriptors of the `param`-flagged properties, in schema order. */
     params?: ServiceParamDescriptor[];
+    /**
+     * On `getService(name)`'s answer: the digest of the version this answer
+     * is, which can be newer than the list's when a node was published
+     * between the two requests. It describes the answer and is not part of
+     * the definition; the workspace catalog sync records it and writes the
+     * definition without it. A server that predates it sends none.
+     */
+    sha256?: string;
     /** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
     [section: string]: unknown;
 }
@@ -4277,7 +4294,7 @@ export interface ServiceDefinition extends ServiceSummary {
  * service summaries, the deduplicated icon table, and a version field.
  */
 export interface ServicesResponse {
-    /** Map of logical type name (e.g. "ocr", "filesys") to its summary. */
+    /** Map of full node name (e.g. "rocketride.ocr", "rocketride.filesys") to its summary. */
     services: Record<string, ServiceSummary>;
     /**
      * Deduplicated icon table: icon id -> raw SVG text. Many nodes share
@@ -8961,7 +8978,7 @@ export declare class RocketRideClient extends DAPClient {
      * }
      *
      * // Render a node's icon
-     * const iconId = services['ocr']?.icon;
+     * const iconId = services['rocketride.ocr']?.icon;
      * if (iconId && icons?.[iconId]) {
      *   renderSvg(icons[iconId]);
      * }
@@ -8975,7 +8992,7 @@ export declare class RocketRideClient extends DAPClient {
      * the summary fields plus the dynamic configuration sections (schema +
      * UI schema per section) the configure panel needs.
      *
-     * @param service - Name of the service to retrieve (e.g., 'ocr', 'embed', 'chat')
+     * @param service - Full name of the service to retrieve (e.g., 'rocketride.ocr', 'rocketride.embedding_openai', 'rocketride.chat')
      * @returns Promise resolving to the service definition
      * @throws Error if the request fails or server returns an error — an
      *         unknown service name is an error, not an undefined result
@@ -8983,7 +9000,7 @@ export declare class RocketRideClient extends DAPClient {
      * @example
      * ```typescript
      * // Get OCR service definition (config sections included)
-     * const ocr = await client.getService('ocr');
+     * const ocr = await client.getService('rocketride.ocr');
      * console.log('OCR sections:', Object.keys(ocr));
      * ```
      */
@@ -16370,6 +16387,14 @@ interface IToggleGroupBaseProps<T extends string> {
      * @deprecated The stock small Button is the only toggle size.
      */
     small?: boolean;
+    /**
+     * Id of the element that names the group (its visible label), set on the
+     * `role="group"` element so the group has an accessible name and assistive
+     * technology can tell one group of options from another.
+     */
+    "aria-labelledby"?: string;
+    /** The group's accessible name, for a group no visible element names. */
+    "aria-label"?: string;
 }
 interface IToggleGroupSingleProps<T extends string> extends IToggleGroupBaseProps<T> {
     /** Single-select is the default; omit or set false. */

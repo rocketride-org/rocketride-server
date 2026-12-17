@@ -41,7 +41,7 @@ import type { IBoundWorkspace, IListedEntry, IPipeRenameRecord } from './pipelin
 
 /** A pipeline file's text: an id, a name, and one source component. */
 function pipeText(id: string, name: string): string {
-	return JSON.stringify({ project_id: id, name, components: [{ id: 'chat_1', provider: 'chat', config: { mode: 'Source' } }] });
+	return JSON.stringify({ project_id: id, name, components: [{ id: 'chat_1', provider: 'rocketride.chat', config: { mode: 'Source' } }] });
 }
 
 /**
