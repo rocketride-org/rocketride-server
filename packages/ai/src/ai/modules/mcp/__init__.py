@@ -1012,6 +1012,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         # does not imply an authorized request (auth.authorize stashes it on
         # rejected requests too, but those never reach here).
         caller_auth = identity.credential_from_scope(scope)
+        is_local = local_engine and auth.is_local_request(scope)
         auth_token = identity.CALLER_AUTH.set(caller_auth)
         # Bind the bucket to a local name and pass THAT object to .set() --
         # draining `bucket` below (rather than calling REQUEST_CLIENTS.get()
@@ -1024,6 +1025,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         # The origin links back to this server ride the same context: a tool
         # composing /mcp/upload/{nonce} reads it rather than the engine URI.
         origin_token = identity.MCP_ORIGIN.set(mcp_origin)
+        local_token = identity.LOCAL_REQUEST.set(is_local)
         try:
             await session_manager.handle_request(scope, receive, send)
         finally:
@@ -1046,6 +1048,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
                         logger.warning('per-request MCP engine client close interrupted by %r; continuing drain', exc)
                         pending = exc
             finally:
+                identity.LOCAL_REQUEST.reset(local_token)
                 identity.MCP_ORIGIN.reset(origin_token)
                 identity.REQUEST_CLIENTS.reset(clients_token)
                 identity.CALLER_AUTH.reset(auth_token)

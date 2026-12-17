@@ -18,6 +18,10 @@ REQUEST_CLIENTS: ContextVar[Optional[list]] = ContextVar('mcp_request_clients', 
 # can compose links back to THIS server -- the dropper's ``/mcp/upload/{nonce}``
 # lives here, not on the engine the tools talk to.
 MCP_ORIGIN: ContextVar[Optional[str]] = ContextVar('mcp_origin', default=None)
+# True while handling a direct loopback HTTP request; False for proxied or
+# non-loopback requests. None outside handle_mcp (e.g. in-memory Client), where
+# ToolRegistry falls back to its static ``local_engine`` flag.
+LOCAL_REQUEST: ContextVar[Optional[bool]] = ContextVar('mcp_local_request', default=None)
 
 
 def credential_from_scope(scope: Any) -> Optional[str]:

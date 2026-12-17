@@ -24,6 +24,8 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 import mcp.types as types
 
+from . import identity
+
 # Claude Code reads this tool _meta key to load a tool upfront under tool search.
 ALWAYS_LOAD_META_KEY = 'anthropic/alwaysLoad'
 
@@ -84,7 +86,7 @@ def _local_engine_only_refusal(name: str) -> Callable:
         return {
             'ok': False,
             'error_type': 'Unavailable',
-            'message': f'{name} is only available on a local engine (one bound to loopback).',
+            'message': f'{name} is only available for direct loopback requests to a local engine.',
             'hint': 'Call list_tools to see the tools this engine offers.',
         }
 
@@ -106,7 +108,11 @@ class ToolRegistry:
         self._local_engine = local_engine
 
     def _offered(self, entry: _ToolEntry) -> bool:
-        return self._local_engine or not entry.local_engine_only
+        if not entry.local_engine_only:
+            return True
+        if not self._local_engine:
+            return False
+        return identity.LOCAL_REQUEST.get() is not False
 
     def register(
         self,
