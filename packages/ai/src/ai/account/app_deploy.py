@@ -1215,7 +1215,9 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
         pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
         if not isinstance(pipeline, dict):
             continue
-        # A run of the pipe may start from any of its sources, each refused for a type that is not its node's name
+        # A run of the pipe may start from any of its sources, each refused for a type that is not its node's name.
+        # A source node the engine does not hold (one served from the rail) is not known as a source here, so
+        # its type is checked only when it is the default or marked; a start from it refuses in the same words
         problem = format_marker_problem(pipeline) or source_type_problem(pipeline)
         if problem is not None:
             return f'{item.filename}: {problem}'

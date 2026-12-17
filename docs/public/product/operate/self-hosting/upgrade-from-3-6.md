@@ -112,7 +112,13 @@ the object's ETag.
 
 Nothing converts the old IDs. After the upgrade, empty each vector store
 collection, index or table that one of these sources fills (or point the
-pipeline at a new one) and run the pipeline again to fill it.
+pipeline at a new one) and fill it again. A source that reads a store (a file
+system scan, Azure Blob, the file store source, the scraper source) fills it
+when the pipeline runs again. A webhook, chat, dropper or tools source holds
+no files of its own: running its pipeline again sends nothing, so keep the
+original files and send each one again. Do not empty a collection whose files
+you no longer have; it stays searchable as it is, and only a file sent again
+after the upgrade appears in it twice.
 
 ## Rewrite each component's configuration
 

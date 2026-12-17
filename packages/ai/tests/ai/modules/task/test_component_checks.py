@@ -678,6 +678,24 @@ def test_publish_checks_the_type_of_every_source_a_start_can_name(config):
     assert publish_problem(pipeline) is None
 
 
+def test_the_source_type_check_reads_the_components_once_for_any_number_of_sources(monkeypatch):
+    """A pipe of many source nodes is checked in one pass: the last source's bare type is still the one refused."""
+    from ai.modules.task import pipeline as pipeline_module
+
+    hooks = [{'id': f'hook{index}', 'provider': 'rocketride.webhook', 'config': {}} for index in range(200)]
+    hooks[-1]['config'] = {'type': 'webhook'}
+    passes = []
+    checked = pipeline_module.node_name_problem
+    monkeypatch.setattr(
+        component_checks, 'node_name_problem', lambda *args, **kwargs: passes.append(1) or checked(*args, **kwargs)
+    )
+
+    problem = component_checks.source_type_problem({'schema': 2, 'source': 'hook0', 'components': hooks})
+
+    assert problem is not None and '"hook199" is a source whose "type" is "webhook"' in problem, problem
+    assert len(passes) == 1
+
+
 def test_every_number_json_cannot_hold_is_named_by_its_place():
     """NaN and the infinities, at any depth, in a component or the pipeline's own fields; a bool and a finite number pass."""
     from ai.modules.task.pipeline import non_finite_number_errors

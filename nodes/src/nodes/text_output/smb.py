@@ -54,7 +54,9 @@ def relative_target_path(source_path: Any) -> str:
     a drive (``C:``) and leading separators are dropped, as are empty and
     ``.`` components; a character the share refuses becomes ``_``. The name
     keeps its extension (``report.pdf`` is written as ``report.pdf.txt``), so
-    two sources that differ only by extension never share one file.
+    two sources that differ only by extension never share one file. Two that
+    differ only by a replaced character (``a:b.txt``, ``a_b.txt``) do share
+    one, and the later write replaces the earlier: a known limit, in the README.
 
     Args:
         source_path: The object's path (``Entry.path``).

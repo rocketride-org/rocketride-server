@@ -506,10 +506,13 @@ def source_type_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     Args:
         pipeline: The whole pipeline.
 
+    The components are read once, whatever the number of sources: a pipe of many sources costs no more than one.
+
     Returns:
-        The refusal of the first such source, or None.
+        The refusal of the first such component in the pipeline's order, or None.
     """
-    return next(filter(None, (node_name_problem(pipeline, source) for source in start_sources(pipeline))), None)
+    sources = frozenset(start_sources(pipeline))
+    return node_name_problem(pipeline, sources=sources) if sources else None
 
 
 def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:

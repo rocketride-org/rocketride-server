@@ -2,7 +2,7 @@
 
 import math
 import re
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Collection, Dict, Optional
 
 #: The pipeline format marker: every pipeline document carries it as its root ``schema``.
 PIPELINE_FORMAT_SCHEMA = 2
@@ -84,7 +84,11 @@ def format_marker_problem(
 NODE_NAME_VERSION_SUFFIX = ', and publish the pipeline again'
 
 
-def node_name_problem(pipeline: Any, source: Optional[str] = None) -> Optional[str]:  # noqa: ANN401
+def node_name_problem(
+    pipeline: Any,  # noqa: ANN401
+    source: Optional[str] = None,
+    sources: Optional[Collection[str]] = None,
+) -> Optional[str]:
     """
     Why a pipeline cannot be taken for how it names a node, or None when every node is named in full.
 
@@ -93,7 +97,9 @@ def node_name_problem(pipeline: Any, source: Optional[str] = None) -> Optional[s
     one, is the name the engine loads the source by, so it is the same name. The source is the component the
     run uses: the one the request names, else the one the pipeline's ``source`` names, mode or none; only it
     is loaded by its type. When neither names one, it is any whose mode is ``Source`` in any case, which the
-    run takes as its source or refuses. A name with no namespace (``webhook``) was written
+    run takes as its source or refuses. A caller that checks a pipe for every start it can be given (publish,
+    app deploy) passes ``sources``, and each of those is checked as a source in the one pass over the
+    components. A name with no namespace (``webhook``) was written
     for an older server, which this one no longer reads.
 
     A component that is not an object, or whose provider is not a string, is not named here: the
@@ -103,6 +109,7 @@ def node_name_problem(pipeline: Any, source: Optional[str] = None) -> Optional[s
     Args:
         pipeline: The pipeline document (flat: the root holds ``components``).
         source: The source the request names, which overrides the pipeline's own.
+        sources: Every source to check instead (the ids a start can name); ``source`` is then not read.
 
     Returns:
         The refusal sentence of the first such component, or None.
@@ -131,7 +138,12 @@ def node_name_problem(pipeline: Any, source: Optional[str] = None) -> Optional[s
         # is its own setting); with none named, any whose mode is "source" in any case
         config = component.get('config')
         config = config if isinstance(config, dict) else {}
-        is_source = component_id == source if source else str(config.get('mode', '')).lower() == 'source'
+        if sources:
+            is_source = isinstance(component_id, str) and component_id in sources
+        elif source:
+            is_source = component_id == source
+        else:
+            is_source = str(config.get('mode', '')).lower() == 'source'
         source_type = config.get('type') if is_source else None
         if isinstance(source_type, str) and source_type.lower() != provider.lower():
             return (
