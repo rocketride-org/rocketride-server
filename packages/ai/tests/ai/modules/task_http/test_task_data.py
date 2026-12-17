@@ -1321,6 +1321,7 @@ def knobs(monkeypatch):
         node_config, 'resolve_node_config', lambda provider, config: rocketlib.resolveConfig(_KNOBS_SCHEMA, config)
     )
     return {
+        'schema': 2,
         'components': [{'id': 'knobs_1', 'provider': 'knobs', 'config': {}}],
         'parameters': dict(_KNOBS_MAP),
     }
