@@ -632,3 +632,45 @@ def test_every_number_json_cannot_hold_is_named_by_its_place():
 
     assert named == ['llm_1: config.temperature', 'llm_1: config.top[1]', 'pipeline: viewport.zoom']
     assert non_finite_number_errors({'components': [{'id': 'a', 'config': {'n': 1e308}}]}) == []
+
+
+#: A sticky note as the canvas keeps it in a pipeline's components
+_NOTE = {
+    'id': 'annotation_1',
+    'provider': 'annotation',
+    'config': {'content': 'why this pipeline exists'},
+    'ui': {'nodeType': 'annotation'},
+}
+
+
+def test_a_pipe_with_a_note_on_its_canvas_may_be_published_and_keeps_the_note():
+    """
+    A note is no node: publish judges the pipe without it, and the document handed in still holds it.
+
+    The canvas saves a sticky note among the components. Publish refused such a pipe with "names provider
+    annotation, which is not a service on this engine".
+    """
+    from ai.modules.task.component_checks import publish_problem
+
+    response = {
+        'id': 'response_1',
+        'provider': 'response',
+        'config': {},
+        'input': [{'lane': 'text', 'from': 'webhook_1'}],
+    }
+    pipeline = {'schema': 2, 'source': 'webhook_1', 'components': [dict(_HOOK), response, dict(_NOTE)]}
+
+    assert publish_problem(pipeline) is None
+    # The artifact is the caller's document: its note is still there
+    assert [component['id'] for component in pipeline['components']] == ['webhook_1', 'response_1', 'annotation_1']
+
+
+def test_only_the_provider_makes_a_note():
+    """Another unknown provider is refused as before, whatever its ui says; a note is told by its provider alone."""
+    from ai.modules.task.component_checks import publish_problem
+
+    odd = {'id': 'odd_1', 'provider': 'anotation', 'config': {}, 'ui': {'nodeType': 'annotation'}}
+
+    problem = publish_problem({'schema': 2, 'source': 'webhook_1', 'components': [dict(_HOOK), odd]})
+
+    assert problem is not None and 'names provider anotation' in problem, problem

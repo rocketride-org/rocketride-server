@@ -3059,3 +3059,26 @@ async def test_on_rrext_validate_keeps_its_ordinary_problems_when_the_walk_canno
     body = await _reply(conn, {**pipeline, 'source': 'hook2'})
 
     assert any('no_such_node' in str(e.get('message')) for e in body.get('errors') or []), body
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_judges_a_pipeline_without_its_notes_and_answers_it_with_them(monkeypatch):
+    """
+    A sticky note the canvas keeps among the components is no node: the engine is handed the pipeline without it,
+    no check names it, and the reply's pipeline is the caller's own document, note and all.
+    """
+    captured = {}
+
+    def validator(payload, custom):
+        captured.update(payload)
+        return {'errors': [], 'warnings': [], 'pipeline': payload['pipeline']}
+
+    hook = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'mode': 'Source'}}
+    note = {'id': 'annotation_1', 'provider': 'annotation', 'config': {}, 'ui': {'nodeType': 'annotation'}}
+    pipeline = {'schema': 2, 'components': [hook, note], 'project_id': 'p1'}
+
+    body = await _validate_body(monkeypatch, {'pipeline': pipeline}, validator=validator)
+
+    assert [component['id'] for component in captured['pipeline']['components']] == ['webhook_1']
+    assert not [entry for entry in body.get('errors') or [] if 'annotation' in str(entry.get('message'))], body
+    assert [component['id'] for component in body['pipeline']['components']] == ['webhook_1', 'annotation_1']

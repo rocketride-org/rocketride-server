@@ -77,6 +77,7 @@ from ..pipeline import (
     engine_env_macro_errors,
     non_finite_number_errors,
     resolve_implied_source,
+    without_notes,
 )
 from .. import node_store, services_catalog
 from .cmd_monitor import owner_key, owner_wildcard_key
@@ -372,6 +373,11 @@ class MiscCommands(DAPConn):
             if isinstance(pipeline.get('pipeline'), dict):
                 pipeline = pipeline['pipeline']
 
+            # A note is no node: everything below reads the pipeline without its
+            # notes. The reply's pipeline is the caller's own, notes and all
+            written = pipeline
+            pipeline = without_notes(pipeline)
+
             # The nodes it names, seeded and published, as the rail serves them to the caller: every lookup below
             # sees their definitions
             node_store.use(await node_store.resolve(self._account_info, pipeline))
@@ -433,7 +439,7 @@ class MiscCommands(DAPConn):
                 # caller wrote it, never the engine's echo, for the reason the
                 # single-component form gives
                 if isinstance(data, dict) and 'pipeline' in data:
-                    sent = {**pipeline, 'version': pipeline.get('version', 1)}
+                    sent = {**written, 'version': written.get('version', 1)}
                     if source:
                         sent['source'] = source
                     data = {**data, 'pipeline': sent}

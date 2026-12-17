@@ -32,13 +32,18 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         ResultBase: A standardized response indicating success or failure.
     """
     from ai.modules.task import node_store
-    from ai.modules.task.pipeline import format_marker_problem
+    from ai.modules.task.pipeline import format_marker_problem, without_notes
     from ai.modules.task.types import TaskError
 
     try:
         # A pipeline sent in its file form ({'pipeline': {...}}) is read inside the wrapper, as the DAP validate reads it
         if isinstance(pipeline.get('pipeline'), dict):
             pipeline = pipeline['pipeline']
+
+        # A note is no node: everything below reads the pipeline without its notes; the reply's pipeline is the
+        # caller's own, notes and all
+        written = pipeline
+        pipeline = without_notes(pipeline)
 
         # The route authenticates no caller: the nodes it names are the ones the rail serves with no caller (the
         # platform's public nodes); a published node is left out, and the engine names it unknown
@@ -74,7 +79,7 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
 
         data = validatePipeline({'pipeline': inner}, node_store.custom())
         if isinstance(data, dict) and 'pipeline' in data:
-            data = {**data, 'pipeline': inner}
+            data = {**data, 'pipeline': {**inner, 'components': written.get('components')}}
         return response(_with_component_problems(data, pipeline.get('components')))
 
     except Exception as e:

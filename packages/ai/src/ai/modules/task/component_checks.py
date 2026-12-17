@@ -42,7 +42,7 @@ from ai.common.node_config import node_schema
 from ai.common.parameters import validate_parameters
 
 from .address import validate_segment
-from .pipeline import engine_env_macro_errors, format_marker_problem, non_finite_number_errors
+from .pipeline import engine_env_macro_errors, format_marker_problem, non_finite_number_errors, without_notes
 from .types import TaskError
 
 
@@ -515,6 +515,8 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
         The refusal, each problem of the first failing check joined by ``'; '``, or None when the pipe may be
         published.
     """
+    # A note is no node: every check below reads the pipe without its notes (the artifact keeps them)
+    pipeline = without_notes(pipeline)
     # A pipe without its format marker is no artifact: nothing reads its format
     problem = format_marker_problem(pipeline)
     if problem is not None:
