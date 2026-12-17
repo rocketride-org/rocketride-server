@@ -43,6 +43,15 @@ from ai.common.agent import AgentBase, AgentContext
 from ai.common.utils import safe_str
 
 
+# Context window, in tokens, told to CrewAI when the model node cannot say. CrewAI's
+# own fallback is 4,096, which is smaller than one agent's system text with its tools,
+# so it would compact (summarise and drop) the conversation before every model call.
+_FALLBACK_CONTEXT_TOKENS = 128_000
+# Share of the window CrewAI may fill before it compacts, the ratio its own models use:
+# its token count is an estimate, and the reply needs room too.
+_USABLE_CONTEXT_RATIO = 0.85
+
+
 # ────────────────────────────────────────────────────────────────────────────────
 # CREWAI ASYNC COMPATIBILITY PATCHES (applied once: delegation at import time,
 # planning when crewai_runner.get_shared_runner() first makes the shared runner)
@@ -246,9 +255,25 @@ class CrewBase(AgentBase):
         outer_context = context
         outer_role = role
 
+        # CrewAI counts the conversation before every model call and, when it is
+        # larger than the model's window, asks the model for a summary and throws the
+        # conversation away (Agent.respect_context_window, on by default). A custom
+        # BaseLLM that states no window gets CrewAI's fixed 4,096 tokens, so every
+        # step after a tool call was a summary call that lost the question, the
+        # exact values and the tool results. State the real window, read once here
+        # from the model node this context talks to (a sub-agent's own node for a
+        # sub-agent).
+        window = self.model_context_length(context) or _FALLBACK_CONTEXT_TOKENS
+        usable_tokens = int(window * _USABLE_CONTEXT_RATIO)
+
         class HostInvokeLLM(BaseLLM):
             def __init__(self):
                 super().__init__(model='RocketRide-host-llm', temperature=None)
+
+            def get_context_window_size(self) -> int:
+                # Overridden, not passed as BaseLLM's `context_window_size`: CrewAI 1.14
+                # has no such field, and every check it makes goes through this method.
+                return usable_tokens
 
             def call(
                 self,

@@ -93,7 +93,9 @@ def _build_stubs() -> dict:
     mod_agent = types.ModuleType('ai.common.agent')
 
     class AgentBase:
-        pass
+        def model_context_length(self, context):
+            # The real adapter asks the model node; these tests set the answer per case.
+            return getattr(self, 'context_length', None)
 
     class AgentContext:
         pass
@@ -219,3 +221,18 @@ class TestCallForwarding:
 
         assert asyncio.run(llm.acall('question')) == 'host reply'
         assert recorder.calls[0]['messages'] == 'question'
+
+
+class TestContextWindow:
+    """A wrapper that states no window gets CrewAI's 4,096 tokens, so its conversation is compacted every step."""
+
+    def _window(self, context_length):
+        recorder = _Recorder()
+        recorder.context_length = context_length
+        return recorder._build_crew_llm(context=object(), role='Rocket Ralph').get_context_window_size()
+
+    def test_states_85_percent_of_the_model_nodes_window(self):
+        assert self._window(200_000) == 170_000
+
+    def test_falls_back_to_128000_when_the_node_gives_none(self):
+        assert self._window(None) == 108_800
