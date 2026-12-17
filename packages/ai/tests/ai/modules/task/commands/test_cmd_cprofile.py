@@ -26,7 +26,8 @@ Coverage focus: PROXY-MODE AUTHORIZATION. The proxy path forwards profiler
 commands into a pipeline's engine subprocess, so the target lookup must
 require ``task.control`` on the TARGET TASK'S team — a devTeam holder
 must not be able to profile another team's engine (the cross-team hole this
-suite pins closed). Direct mode (no target) keeps its devTeam check.
+suite pins closed). Direct mode (no target) targets the shared server
+process, so it also requires ``sys.admin`` or ``internal``.
 
 The profiler gate (plan 7.5): an engine profile is engine-level signal, so a
 caller other than ``sys.admin``/``internal`` may profile only a ``@spec`` or
@@ -67,7 +68,7 @@ def _make_conn(*, account_info=None, server=None, connection_id=7):
     return conn
 
 
-def _account_info():
+def _account_info(*, sys_permissions=None):
     """AccountInfo-shaped stub for an apikey session."""
     return SimpleNamespace(
         userId='user-1',
@@ -75,7 +76,7 @@ def _account_info():
         userToken='token-user-1',
         devTeam='team-1',
         organization={'id': 'org-1', 'teams': [{'id': 'team-1', 'permissions': ['task.control']}]},
-        sysPermissions=[],
+        sysPermissions=list(sys_permissions) if sys_permissions is not None else [],
     )
 
 
@@ -271,15 +272,59 @@ async def test_a_stopped_engine_is_started_again_before_the_profile():
 
 
 # ---------------------------------------------------------------------------
-# Direct mode is untouched
+# Direct mode: server process requires sys.admin or internal
 # ---------------------------------------------------------------------------
+
+_DIRECT_HANDLERS = [
+    (CProfileCommands.on_rrext_cprofile_start, 'start'),
+    (CProfileCommands.on_rrext_cprofile_stop, 'stop'),
+    (CProfileCommands.on_rrext_cprofile_status, 'status'),
+    (CProfileCommands.on_rrext_cprofile_report, 'report'),
+    (CProfileCommands.on_rrext_cprofile_report_tree, 'report_tree'),
+    (CProfileCommands.on_rrext_cprofile_threads, 'threads'),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('handler, method_name', _DIRECT_HANDLERS)
+@pytest.mark.parametrize('arguments', [{}, {'target': None}, {'target': ''}], ids=['omitted', 'none', 'empty'])
+async def test_direct_mode_refuses_non_operator(monkeypatch, handler, method_name, arguments):
+    """Without sys.admin / internal, every direct-mode handler refuses before touching the profiler."""
+    mock_fn = MagicMock()
+    monkeypatch.setattr(cmd_cprofile.profiler, method_name, mock_fn)
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    with pytest.raises(PermissionError, match='Profiling requires a private engine or sys.admin') as refused:
+        await handler(conn, {'arguments': arguments})
+
+    assert refused.value.required == 'private engine or sys.admin'
+    mock_fn.assert_not_called()
+    server.control_by_id.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sys_permissions', [['sys.admin'], ['internal']])
+@pytest.mark.parametrize('handler, method_name', _DIRECT_HANDLERS)
+async def test_direct_mode_allows_operators(monkeypatch, sys_permissions, handler, method_name):
+    """sys.admin and internal may run every direct-mode handler against the server process."""
+    mock_fn = MagicMock(return_value={'ok': method_name})
+    monkeypatch.setattr(cmd_cprofile.profiler, method_name, mock_fn)
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(sys_permissions=sys_permissions), server=server)
+
+    response = await handler(conn, {'arguments': {}})
+
+    assert response['body'] == {'ok': method_name}
+    mock_fn.assert_called_once()
+    server.control_by_id.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_direct_mode_does_not_touch_task_lookup():
-    """Without a target, the local profiler runs and no task lookup happens."""
+    """Without a target, an operator runs the local profiler and no task lookup happens."""
     server = MagicMock()
-    conn = _make_conn(account_info=_account_info(), server=server)
+    conn = _make_conn(account_info=_account_info(sys_permissions=['sys.admin']), server=server)
 
     response = await CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {}})
 
@@ -290,7 +335,7 @@ async def test_direct_mode_does_not_touch_task_lookup():
 @pytest.mark.asyncio
 async def test_direct_threads_checks_permission_and_lists():
     """The new verb is gated like the others and answers from the local profiler."""
-    conn = _make_conn(account_info=_account_info())
+    conn = _make_conn(account_info=_account_info(sys_permissions=['sys.admin']))
 
     response = await CProfileCommands.on_rrext_cprofile_threads(conn, {'arguments': {}})
 
@@ -304,7 +349,7 @@ async def test_direct_report_tree_forwards_the_thread(monkeypatch, arguments, ex
     """The thread argument reaches the profiler as sent, 0 included, else None."""
     report_tree = MagicMock(return_value={'tree': None})
     monkeypatch.setattr(cmd_cprofile.profiler, 'report_tree', report_tree)
-    conn = _make_conn(account_info=_account_info())
+    conn = _make_conn(account_info=_account_info(sys_permissions=['sys.admin']))
 
     await CProfileCommands.on_rrext_cprofile_report_tree(conn, {'arguments': arguments})
 
