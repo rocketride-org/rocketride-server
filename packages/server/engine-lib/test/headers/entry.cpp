@@ -65,7 +65,7 @@ TEST_CASE("entry::a field of the wrong type is an error") {
 // stores or forwards an entry's json changes.
 //-----------------------------------------------------------------------------
 TEST_CASE("entry::the declared content type is read from json, never written") {
-    const Url parent{"null://Stream"};
+    const Url parent{"rocketride.null://Stream"};
     json::Value val(json::objectValue);
     val["mimeType"] = "text/plain; charset=UTF-8";
 
