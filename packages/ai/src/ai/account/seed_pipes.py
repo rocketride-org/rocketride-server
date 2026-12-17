@@ -331,6 +331,14 @@ async def seed_pipes_from_manifest(account: Any, org_id: str, actor: Dict[str, A
         debug(f'[seed_pipes] skipping: {exc}')
         return {'total': 0, 'seeded': 0, 'skipped': 0, 'failed': 0, 'error': str(exc)}
 
+    # A pipe is checked against its nodes, and a node's credential type is known only once the
+    # declarations of the seeded nodes have been read. The node seed has just put them on the rail and
+    # the server reads them after its start, so they are read here first: without this every pipe's
+    # node is logged as declaring a credential type the server does not know.
+    from ai.modules.task import node_store
+
+    await node_store.refresh_declarations()
+
     seeded = 0
     skipped = 0
     failed = 0
