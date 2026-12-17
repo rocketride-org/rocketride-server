@@ -1388,8 +1388,9 @@ class AccountBase(ABC):
     def platform_org_id(self) -> str:
         """The org the platform's own seeds are registered under.
 
-        The org ``seed_apps_from_manifest`` and ``seed_nodes_from_manifest``
-        are run with: where a seeded node's rail rows are. A standalone
+        The org ``seed_apps_from_manifest``, ``seed_nodes_from_manifest`` and
+        ``seed_pipes_from_manifest`` are run with: where a seeded node's rail
+        rows are. A standalone
         server has one org, ``'local'``; the SaaS account names its platform
         org.
 
@@ -1416,6 +1417,27 @@ class AccountBase(ABC):
         from .seed_nodes import seed_nodes_from_manifest
 
         return await seed_nodes_from_manifest(self, org_id, actor)
+
+    async def seed_pipes_from_manifest(self, org_id: str, actor: dict) -> dict:
+        """Walk pipes.json and seed every platform pipeline that is absent or changed.
+
+        The pipelines' counterpart of ``seed_nodes_from_manifest``, run after
+        it (a pipe is checked against the nodes it names): each entry becomes
+        what a deploy of its folder and a publish to ``@public`` write, a
+        pre-approved rail version of kind 'pipe' named ``rocketride.<pipeId>``
+        and its public binding, so the name resolves for every org. A pipeline
+        whose newest seed version matches the build is left as it is.
+
+        Args:
+            org_id: Owning org: the platform org on SaaS, 'local' on OSS.
+            actor: Audit actor for the registry rows.
+
+        Returns:
+            ``{total, seeded, skipped, failed}`` counts, plus ``error`` when pipes.json is missing.
+        """
+        from .seed_pipes import seed_pipes_from_manifest
+
+        return await seed_pipes_from_manifest(self, org_id, actor)
 
     async def deployments_history_append(
         self, org_id: str, project_id: str, action: str, actor: dict, version: int = None, data: dict = None

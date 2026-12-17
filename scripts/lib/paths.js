@@ -26,7 +26,8 @@ const NODE_SOURCES_DIR = path.join(PROJECT_ROOT, 'nodes', 'src', 'nodes');
 
 /**
  * Where a build puts what the server seeds onto the rail: seed/apps.json and
- * seed/apps/, seed/nodes.json and seed/nodes/. Read only by the seed step,
+ * seed/apps/, seed/nodes.json and seed/nodes/, seed/pipes.json and
+ * seed/pipes/. Read only by the seed step,
  * never served and never loaded from here. It sits beside the engine, which
  * finds it next to its own executable
  */
@@ -34,10 +35,11 @@ const SEED_DIR = path.join(DIST_ROOT, 'server', 'seed');
 
 /**
  * The builder lock (an action's `locks`) of everything that reads or writes the
- * seed manifests, seed/apps.json and seed/nodes.json. An app's register step
- * reads nodes.json and the node sync reads apps.json, each to refuse an id the
- * other holds, and both run in one parallel build: without one lock between
- * them, one reads the other's file while it is being written
+ * seed manifests, seed/apps.json, seed/nodes.json and seed/pipes.json. An app's
+ * register step reads nodes.json, the node sync reads apps.json and the
+ * pipelines' sync reads both, each to refuse an id another holds, and all run
+ * in one parallel build: without one lock between them, one reads another's
+ * file while it is being written
  */
 const SEED_LOCK = 'seed-manifests';
 

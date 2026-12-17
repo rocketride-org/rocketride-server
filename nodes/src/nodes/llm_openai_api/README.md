@@ -40,6 +40,8 @@ id and context limit.
 
 The model, its token limits and the temperature are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call, though it may set the temperature.
 
+The generic endpoint has no default model, and a pipeline that exposes `model` as a parameter may leave it unset: the node starts without one, and each call names its own. A call that names no model, in a pipeline that sets none, is refused before anything is sent. The connection is the caller's, so on a pipeline many people call, each caller's requests go to the server their own connection names.
+
 ### Generic OpenAI-compatible endpoints
 
 The provider's OpenAI-compatible API root is the URL of the node's connection (see
