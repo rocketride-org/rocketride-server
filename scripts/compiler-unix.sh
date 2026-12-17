@@ -258,6 +258,37 @@ old_tool_path() {
     echo "${r% *}"
 }
 
+# What the ld.lld and llvm-ar that bare clang runs lack for clang major $2, each
+# with what to install or relink ($1 = apt|dnf); empty when both are from that
+# LLVM or a newer one.
+clang_tools_lacks() {
+    local mgr="$1" v="$2" lld ar lld_fix lld_relink ar_fix ar_relink lacks=""
+    if [ "$mgr" = "dnf" ]; then
+        lld_fix="install lld"; lld_relink="$lld_fix"
+        ar_fix="install llvm"; ar_relink="$ar_fix"
+    else
+        lld_fix="install lld-$v"
+        lld_relink="point that ld.lld (the path shown) at ld.lld-$v, or remove the unversioned lld package"
+        ar_fix="install llvm-$v"
+        ar_relink="install llvm-$v and link llvm-ar to its llvm-ar-$v"
+    fi
+    lld=$(clang_tool_problem ld.lld "$v")
+    ar=$(clang_tool_problem llvm-ar "$v")
+    case "$lld" in
+        "") ;;
+        none) lacks="it finds no ld.lld ($lld_fix)" ;;
+        old\ *) lacks="the ld.lld it runs, $(old_tool_path "$lld"), is from LLVM ${lld##* }, older than the compiler's $v ($lld_relink)" ;;
+        *) lacks="the ld.lld it runs, ${lld#noversion }, prints no LLVM version ($lld_relink)" ;;
+    esac
+    case "$ar" in
+        "") ;;
+        none) lacks="${lacks:+$lacks and }it finds no llvm-ar ($ar_fix)" ;;
+        old\ *) lacks="${lacks:+$lacks and }the llvm-ar it runs, $(old_tool_path "$ar"), is from LLVM ${ar##* }, older than the compiler's $v ($ar_relink)" ;;
+        *) lacks="${lacks:+$lacks and }the llvm-ar it runs, ${ar#noversion }, prints no LLVM version ($ar_relink)" ;;
+    esac
+    echo "$lacks"
+}
+
 # Major version the unversioned `clang` package would install (i.e. what bare clang
 # would become), or empty. Lets us decide whether apt/dnf can cleanly provide a
 # compatible compiler on a box that has no clang at all.
@@ -444,30 +475,8 @@ select_linux_triplet() {
     # What an in-range clang with a working libc++ lacks, and what to install for it
     local lacks=""
     if [ -n "$INSTALLED_CLANG" ] && clang_libcxx_works; then
-        local v="$INSTALLED_CLANG" lld ar lld_fix lld_relink ar_fix ar_relink
-        if [ "$mgr" = "dnf" ]; then
-            lld_fix="install lld"; lld_relink="$lld_fix"
-            ar_fix="install llvm"; ar_relink="$ar_fix"
-        else
-            lld_fix="install lld-$v"
-            lld_relink="point that ld.lld (the path shown) at ld.lld-$v, or remove the unversioned lld package"
-            ar_fix="install llvm-$v"
-            ar_relink="install llvm-$v and link llvm-ar to its llvm-ar-$v"
-        fi
-        lld=$(clang_tool_problem ld.lld "$v")
-        ar=$(clang_tool_problem llvm-ar "$v")
-        case "$lld" in
-            "") ;;
-            none) lacks="it finds no ld.lld ($lld_fix)" ;;
-            old\ *) lacks="the ld.lld it runs, $(old_tool_path "$lld"), is from LLVM ${lld##* }, older than the compiler's $v ($lld_relink)" ;;
-            *) lacks="the ld.lld it runs, ${lld#noversion }, prints no LLVM version ($lld_relink)" ;;
-        esac
-        case "$ar" in
-            "") ;;
-            none) lacks="${lacks:+$lacks and }it finds no llvm-ar ($ar_fix)" ;;
-            old\ *) lacks="${lacks:+$lacks and }the llvm-ar it runs, $(old_tool_path "$ar"), is from LLVM ${ar##* }, older than the compiler's $v ($ar_relink)" ;;
-            *) lacks="${lacks:+$lacks and }the llvm-ar it runs, ${ar#noversion }, prints no LLVM version ($ar_relink)" ;;
-        esac
+        local v="$INSTALLED_CLANG"
+        lacks=$(clang_tools_lacks "$mgr" "$v")
         if [ -z "$lacks" ]; then
             CLANG_VERSION="$v"
             echo "✓ Compiler: system clang-$CLANG_VERSION (in range; libc++ OK; ld.lld + llvm-ar from LLVM $v or newer)"
@@ -937,6 +946,26 @@ check_dependencies() {
         echo "        install deps; install clang SYSTEM-WIDE via $mgr (updates the default clang++)"
         echo "=========================================="
         exit 1
+    fi
+
+    # --system-compiler: an installed lld or llvm package does not mean clang runs
+    # its ld.lld or llvm-ar. An older one that clang finds first (a link made by
+    # hand, say) stays, and the python3 port would stop on it in the build. Check
+    # both again before reporting success. hash -r: force_system_clang may just
+    # have put a new clang ahead on the PATH.
+    if [ "$AUTOINSTALL" == "1" ] && [ ${#CLANG_PKGS[@]} -ne 0 ]; then
+        hash -r
+        local lacks
+        lacks=$(clang_tools_lacks "$mgr" "$CLANG_VERSION")
+        if [ -n "$lacks" ]; then
+            echo "=========================================="
+            echo "ERROR: clang-$CLANG_VERSION is installed, but $lacks."
+            echo "Fix that, then re-run:"
+            echo "  ./scripts/compiler-unix.sh --autoinstall --system-compiler"
+            echo "=========================================="
+            exit 1
+        fi
+        echo "✓ ld.lld + llvm-ar from LLVM $CLANG_VERSION or newer"
     fi
 }
 
