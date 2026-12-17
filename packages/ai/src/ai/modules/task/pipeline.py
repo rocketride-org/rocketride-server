@@ -70,8 +70,58 @@ def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]
 
     # The refusal names the marker to write; any marker the rule takes passes
     if is_format_marker(marker):
-        return None
+        problem = node_name_problem(pipeline)
+        return f'{problem}{NODE_NAME_VERSION_SUFFIX}' if problem and version else problem
     return FORMAT_MARKER_MISSING_VERSION if version else FORMAT_MARKER_MISSING
+
+
+#: What a registry version's refusal adds: the version cannot be edited, so it is published again.
+NODE_NAME_VERSION_SUFFIX = ', and publish the pipeline again'
+
+
+def node_name_problem(pipeline: Any) -> Optional[str]:  # noqa: ANN401
+    """
+    Why a pipeline cannot be taken for how it names a node, or None when every node is named in full.
+
+    A node has one name, its id on the rail: ``<developerId>.<name>`` (``rocketride.webhook``,
+    ``acme.my_node``). A component's ``provider`` is that name. A source's ``config.type``, when it holds
+    one, is the name the engine loads the source by, so it is the same name. A name with no namespace
+    (``webhook``) was written for an older server, which this one no longer reads.
+
+    A component that is not an object, or whose provider is not a string, is not named here: the
+    component checks refuse it in their own words. Neither is a canvas note (:func:`is_note`), which names no
+    node and so has no namespace to be missing.
+
+    Args:
+        pipeline: The pipeline document (flat: the root holds ``components``).
+
+    Returns:
+        The refusal sentence of the first such component, or None.
+    """
+    from ai.account.node_deploy import PLATFORM_NAMESPACE
+
+    components = pipeline.get('components') if isinstance(pipeline, dict) else None
+    for position, component in enumerate(components if isinstance(components, list) else [], start=1):
+        if not isinstance(component, dict) or is_note(component):
+            continue
+        provider = component.get('provider')
+        if not isinstance(provider, str) or not provider:
+            continue
+        component_id = component.get('id')
+        name = f'"{component_id}"' if isinstance(component_id, str) and component_id else str(position)
+        if '.' not in provider:
+            return (
+                f'Pipeline component {name} names its node "{provider}" without its namespace: write the '
+                f'node\'s full name, "{PLATFORM_NAMESPACE}.{provider}" for a node the platform ships'
+            )
+        config = component.get('config')
+        source_type = config.get('type') if isinstance(config, dict) and config.get('mode') == 'Source' else None
+        if isinstance(source_type, str) and source_type.lower() != provider.lower():
+            return (
+                f'Pipeline component {name} is a source whose "type" is "{source_type}": write the node\'s '
+                f'full name there too, "{provider}"'
+            )
+    return None
 
 
 class MultipleSourcesError(ValueError):

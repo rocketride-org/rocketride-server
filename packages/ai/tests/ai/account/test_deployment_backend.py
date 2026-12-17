@@ -70,7 +70,11 @@ def backend(store):
 ACTOR = {'userId': 'user-1', 'display': 'Rod C', 'email': 'rod@example.com'}
 OTHER = {'userId': 'user-2', 'display': 'M Harris', 'email': 'mh@example.com'}
 #: A webhook source as the canvas writes one
-WEBHOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}}
+WEBHOOK = {
+    'id': 'webhook_1',
+    'provider': 'rocketride.webhook',
+    'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+}
 PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': [WEBHOOK]}
 
 
@@ -227,10 +231,10 @@ class TestPublish:
             'name': 'n',
             'source': 'webhook_1',
             'components': [
-                {'id': 'webhook_1', 'provider': 'webhook', 'config': {}},
+                {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}},
                 {
                     'id': 'prompt_1',
-                    'provider': 'prompt',
+                    'provider': 'rocketride.prompt',
                     'config': {'instructions': ['${ROCKETRIDE_X}']},
                     'input': [{'lane': 'questions', 'from': 'webhook_1'}],
                 },
@@ -252,26 +256,26 @@ class TestPublish:
             'schema': 2,
             'project_id': 'proj-1',
             'name': 'n',
-            'components': [{'id': 'chat_1', 'provider': 'chat'}],
+            'components': [{'id': 'chat_1', 'provider': 'rocketride.chat'}],
         }
 
         entry = await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
 
         artifact = await backend.artifact('org-1', 'acme.proj-1', entry['version'])
-        assert artifact['components'] == [{'id': 'chat_1', 'provider': 'chat'}]
+        assert artifact['components'] == [{'id': 'chat_1', 'provider': 'rocketride.chat'}]
 
     @pytest.mark.asyncio
     async def test_a_setting_without_the_form_its_node_declares_is_refused_at_publish(self, backend):
         """An old scope value on a database node: the resolver's pattern check refuses it, in the leaf's own words."""
         from ai.common.node_config import node_schema
 
-        if node_schema('rocketride_vector') is None:
+        if node_schema('rocketride.rocketride_vector') is None:
             pytest.skip('rocketride_vector service definition is not loaded')
         pipe = {
             'schema': 2,
             'project_id': 'proj-1',
             'name': 'n',
-            'components': [{'id': 'vec_1', 'provider': 'rocketride_vector', 'config': {'scope': 'org'}}],
+            'components': [{'id': 'vec_1', 'provider': 'rocketride.rocketride_vector', 'config': {'scope': 'org'}}],
         }
 
         with pytest.raises(ValueError) as refused:
@@ -290,25 +294,25 @@ class TestPublish:
         from ai.common.node_config import node_schema
         from ai.modules.task.engine_key import pipeline_stack
 
-        if node_schema('response_text') is None or pipeline_stack({'components': []}, '') is None:
+        if node_schema('rocketride.response_text') is None or pipeline_stack({'components': []}, '') is None:
             pytest.skip('the engine (its schemas and its walk) is not loaded')
-        hook = {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}
+        hook = {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'}
         pipe = {
             'schema': 2,
             'project_id': 'proj-1',
             'name': 'n',
             'components': [
-                {'id': 'hook1', 'provider': 'webhook', 'config': dict(hook)},
-                {'id': 'hook2', 'provider': 'webhook', 'config': dict(hook)},
+                {'id': 'hook1', 'provider': 'rocketride.webhook', 'config': dict(hook)},
+                {'id': 'hook2', 'provider': 'rocketride.webhook', 'config': dict(hook)},
                 {
                     'id': 'r1',
-                    'provider': 'response_text',
+                    'provider': 'rocketride.response_text',
                     'config': {'laneName': 'my_text'},
                     'input': [{'lane': 'text', 'from': 'hook1'}],
                 },
                 {
                     'id': 'r2',
-                    'provider': 'response_text',
+                    'provider': 'rocketride.response_text',
                     'config': {'laneName': 'metadata'},
                     'input': [{'lane': 'text', 'from': 'hook2'}],
                 },
@@ -329,13 +333,15 @@ class TestPublish:
             'project_id': 'proj-1',
             'name': 'n',
             # old shape on purpose: the refusal of a key the node does not declare
-            'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {'notASetting': 1}}],
+            'components': [{'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {'notASetting': 1}}],
         }
 
         with pytest.raises(ValueError) as refused:
             await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
 
-        assert str(refused.value).startswith('chat: ') and 'unknown config key "notASetting"' in str(refused.value)
+        assert str(refused.value).startswith('rocketride.chat: ') and 'unknown config key "notASetting"' in str(
+            refused.value
+        )
         assert await backend.versions('org-1', 'acme.proj-1') == []
 
     @pytest.mark.asyncio
@@ -345,7 +351,9 @@ class TestPublish:
             'schema': 2,
             'project_id': 'proj-1',
             'name': 'n',
-            'components': [{'id': 'prompt_1', 'provider': 'prompt', 'config': {'instructions': ['Answer.']}}],
+            'components': [
+                {'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {'instructions': ['Answer.']}}
+            ],
         }
 
         with pytest.raises(ValueError) as refused:
@@ -380,7 +388,7 @@ class TestPublish:
         """
         pipe = _chain(70)
         del pipe['source']
-        pipe['components'][0] = {'id': 'webhook_1', 'provider': 'webhook', 'config': {}}
+        pipe['components'][0] = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}
 
         with pytest.raises(ValueError) as refused:
             await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
@@ -452,7 +460,7 @@ def _chain(length):
         components.append(
             {
                 'id': f'prompt_{index}',
-                'provider': 'prompt',
+                'provider': 'rocketride.prompt',
                 'config': {'instructions': ['Answer.']},
                 'input': [{'lane': 'questions', 'from': upstream}],
             }

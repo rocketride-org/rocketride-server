@@ -241,14 +241,15 @@ def _platform_part(flat: Mapping[str, Any]) -> Dict[str, Any]:
     Returns:
         ``{'components': [...]}``, the form ``node_store.resolve`` takes.
     """
-    from ai.account.node_deploy import pipeline_node_name
+    from ai.account.node_deploy import PLATFORM_NAMESPACE
 
     components = flat.get('components')
     return {
         'components': [
             component
             for component in (components if isinstance(components, list) else [])
-            if isinstance(component, dict) and '.' not in str(pipeline_node_name(component.get('provider')))
+            if isinstance(component, dict)
+            and str(component.get('provider') or '').partition('.')[0].lower() == PLATFORM_NAMESPACE
         ]
     }
 

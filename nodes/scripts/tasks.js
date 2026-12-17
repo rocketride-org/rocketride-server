@@ -282,9 +282,12 @@ function seedEntries(name, srcDir, services) {
 		.sort()
 		.map((file) => {
 			const definition = JSON.parse(services[file]);
-			const logicalType = String(definition.protocol ?? '').replace(/:\/\/$/, '');
-			if (!logicalType) throw new Error(`${name}/${file} names no protocol`);
-			const id = `${PLATFORM_DEVELOPER_ID}.${logicalType}`;
+			// The protocol is the node's id: the name the rail, a pipeline and the engine know it by
+			const id = String(definition.protocol ?? '').replace(/:\/\/$/, '');
+			if (!id) throw new Error(`${name}/${file} names no protocol`);
+			if (!id.startsWith(`${PLATFORM_DEVELOPER_ID}.`) || id.indexOf('.') !== id.lastIndexOf('.'))
+				throw new Error(`${name}/${file}: protocol must be ${PLATFORM_DEVELOPER_ID}.<name>://, not ${id}://`);
+			const logicalType = id.slice(PLATFORM_DEVELOPER_ID.length + 1);
 			const description = definition.description ?? '';
 			return {
 				id,

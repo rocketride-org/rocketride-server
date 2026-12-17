@@ -255,7 +255,7 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  *     "components": [
  *       {
  *         "id": "source_1",
- *         "provider": "aws",
+ *         "provider": "rocketride.aws",
  *         "config": {
  *           ...
  *         },
@@ -263,7 +263,7 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  *       },
  *       {
  *         "id": "chat_t",
- *         "provider": "llm_openai",
+ *         "provider": "rocketride.llm_openai",
  *         "config": {
  *           ...
  *         },
@@ -280,7 +280,7 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  *   "component": {
  *     {
  *       "id": "chat_t",
- *       "provider": "llm_openai",
+ *       "provider": "rocketride.llm_openai",
  *       "config": {
  *         ...
  *       },
@@ -446,9 +446,9 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
             IPipeType{id, def.capabilities, provider, provider, config};
 
         auto nullConfig = R"({
-            "key": "null://Null",
+            "key": "rocketride.null://Null",
             "name": "Null endpoint",
-            "type": "null",
+            "type": "rocketride.null",
             "mode": "target",
             "parameters": {}
         })"_json;

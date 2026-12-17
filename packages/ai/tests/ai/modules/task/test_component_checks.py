@@ -40,8 +40,8 @@ def _engine_errors(component):
         'components': [
             {
                 'id': 'webhook_1',
-                'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                'provider': 'rocketride.webhook',
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
             },
             component,
         ],
@@ -80,7 +80,7 @@ def test_a_component_with_no_config_is_read_as_an_empty_one_as_a_start_reads_it(
     The engine itself refuses a component without a config object, but a start never hands it one: the task file
     gives each component ``{}``. Publish refusing it would refuse a pipeline every start accepts.
     """
-    component = {'id': 'node_1', 'provider': 'webhook'}
+    component = {'id': 'node_1', 'provider': 'rocketride.webhook'}
 
     assert component_problems([component], structural=True) == []
     assert component_problems([component], structural=False) == []
@@ -101,8 +101,8 @@ def test_the_engines_missing_marker_sentence_is_the_servers():
         'components': [
             {
                 'id': 'webhook_1',
-                'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                'provider': 'rocketride.webhook',
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
             }
         ],
     }
@@ -117,20 +117,20 @@ def test_the_engines_missing_marker_sentence_is_the_servers():
 
 def test_the_type_an_older_engine_wrote_is_ignored_at_validate_and_publish_and_another_is_refused():
     """A non-source node carrying its own provider (or null) as "type" passes; another value is an unknown key."""
-    for value in (None, 'chunker'):
+    for value in (None, 'rocketride.chunker'):
         # old shape on purpose: the root type an older engine wrote, which the resolver skips
-        component = {'id': 'chunk_1', 'provider': 'chunker', 'config': {'type': value}}
+        component = {'id': 'chunk_1', 'provider': 'rocketride.chunker', 'config': {'type': value}}
         assert component_problems([component], structural=True) == []
         assert component_problems([component], structural=False) == []
     # old shape on purpose: any other root type, which is refused as an unknown key
-    other = {'id': 'chunk_1', 'provider': 'chunker', 'config': {'type': 'webhook'}}
+    other = {'id': 'chunk_1', 'provider': 'rocketride.chunker', 'config': {'type': 'rocketride.webhook'}}
     [problem] = component_problems([other], structural=True)
     assert 'unknown config key "type"' in problem['message']
 
 
 def test_a_config_the_schema_refuses_is_refused_at_validate_and_publish_alike():
     # old shape on purpose: the refusal of a key the node does not declare
-    component = {'id': 'node_1', 'provider': 'webhook', 'config': {'notASetting': 1}}
+    component = {'id': 'node_1', 'provider': 'rocketride.webhook', 'config': {'notASetting': 1}}
     at_validate = component_problems([component], structural=False)
     at_publish = component_problems([component], structural=True)
     assert at_validate == at_publish
@@ -140,8 +140,8 @@ def test_a_config_the_schema_refuses_is_refused_at_validate_and_publish_alike():
 def test_a_component_id_a_run_cannot_address_is_refused_at_validate_and_publish_alike():
     component = {
         'id': 'node.1',
-        'provider': 'webhook',
-        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+        'provider': 'rocketride.webhook',
+        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
     }
     at_validate = component_problems([component], structural=False)
     assert at_validate == component_problems([component], structural=True)
@@ -152,13 +152,13 @@ def test_a_node_installed_from_the_store_is_checked_by_its_store_schema(monkeypa
     """The lookup a start uses: a node the engine does not register, served by the node store, still passes."""
     from ai.common.node_config import node_schema
 
-    webhook = node_schema('webhook')
+    webhook = node_schema('rocketride.webhook')
     store = types.SimpleNamespace(schema=lambda provider: webhook if provider == 'store_only_node' else None)
     monkeypatch.setitem(sys.modules, 'ai.modules.task.node_store', store)
     component = {
         'id': 'node_1',
         'provider': 'store_only_node',
-        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
     }
     assert component_problems([component], structural=True) == []
     # And its config is still held to that schema
@@ -185,17 +185,25 @@ def _two_branches():
     return {
         'schema': 2,
         'components': [
-            {'id': 'hook1', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
-            {'id': 'hook2', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
+            {
+                'id': 'hook1',
+                'provider': 'rocketride.webhook',
+                'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+            },
+            {
+                'id': 'hook2',
+                'provider': 'rocketride.webhook',
+                'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+            },
             {
                 'id': 'r1',
-                'provider': 'result',
+                'provider': 'rocketride.result',
                 'config': {'laneName': 'my_text'},
                 'input': [{'lane': 'text', 'from': 'hook1'}],
             },
             {
                 'id': 'r2',
-                'provider': 'result',
+                'provider': 'rocketride.result',
                 'config': {'laneName': 'metadata'},
                 'input': [{'lane': 'text', 'from': 'hook2'}],
             },
@@ -220,7 +228,7 @@ def test_node_rules_apply_only_to_the_nodes_the_source_reaches(monkeypatch):
 
     monkeypatch.setattr(engine_key, 'pipeline_stack', _walk)
     monkeypatch.setattr(
-        component_checks, 'node_schema', lambda p: _RESULT_SCHEMA if p == 'result' else {'properties': []}
+        component_checks, 'node_schema', lambda p: _RESULT_SCHEMA if p == 'rocketride.result' else {'properties': []}
     )
     pipeline = _two_branches()
 
@@ -235,8 +243,8 @@ def test_node_rules_apply_only_to_the_nodes_the_source_reaches(monkeypatch):
     assert from_hook2 == [
         {
             'id': 'r2',
-            'message': "result: Result key 'metadata' is reserved: the result already holds metadata, status. "
-            'Choose another key.',
+            'message': "rocketride.result: Result key 'metadata' is reserved: the result already holds metadata, "
+            'status. Choose another key.',
         }
     ]
 
@@ -248,10 +256,10 @@ def test_a_node_rule_reads_a_config_that_still_carries_the_engine_written_type(m
 
     monkeypatch.setattr(engine_key, 'pipeline_stack', _walk)
     monkeypatch.setattr(
-        component_checks, 'node_schema', lambda p: _RESULT_SCHEMA if p == 'result' else {'properties': []}
+        component_checks, 'node_schema', lambda p: _RESULT_SCHEMA if p == 'rocketride.result' else {'properties': []}
     )
     pipeline = _two_branches()
-    pipeline['components'][3]['config'] = {'type': 'result', 'laneName': 'metadata'}
+    pipeline['components'][3]['config'] = {'type': 'rocketride.result', 'laneName': 'metadata'}
 
     problems = component_checks.node_rule_problems(
         pipeline['components'], component_checks.reached_ids(pipeline, ['hook2'])
@@ -260,8 +268,8 @@ def test_a_node_rule_reads_a_config_that_still_carries_the_engine_written_type(m
     assert problems == [
         {
             'id': 'r2',
-            'message': "result: Result key 'metadata' is reserved: the result already holds metadata, status. "
-            'Choose another key.',
+            'message': "rocketride.result: Result key 'metadata' is reserved: the result already holds metadata, "
+            'status. Choose another key.',
         }
     ]
 
@@ -278,10 +286,14 @@ def test_a_response_lane_remapped_from_a_reserved_key_passes_the_reached_node_ch
         return {
             'schema': 2,
             'components': [
-                {'id': 'hook1', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
+                {
+                    'id': 'hook1',
+                    'provider': 'rocketride.webhook',
+                    'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+                },
                 {
                     'id': 'r1',
-                    'provider': 'response',
+                    'provider': 'rocketride.response',
                     'config': {'lanes': lanes},
                     'input': [{'lane': 'text', 'from': 'hook1'}],
                 },
@@ -363,7 +375,7 @@ def test_a_published_pipe_is_entered_by_every_source():
     assert entry_sources({'source': 'x', 'components': []}) == ['x']
 
 
-def _lane(component_id, upstream, provider='prompt'):
+def _lane(component_id, upstream, provider='rocketride.prompt'):
     """A component fed on the questions lane by ``upstream``."""
     return {'id': component_id, 'provider': provider, 'config': {}, 'input': [{'lane': 'questions', 'from': upstream}]}
 
@@ -372,7 +384,7 @@ def test_the_depth_is_the_longest_run_of_lanes_and_each_component_past_the_limit
     """A short branch beside a long one does not hide the long one; the first component past the limit is named."""
     from ai.modules.task.component_checks import MAX_BIND_DEPTH, chain_depth_problems
 
-    components = [{'id': 'hook', 'provider': 'webhook', 'config': {'mode': 'Source'}}]
+    components = [{'id': 'hook', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}]
     for index in range(1, MAX_BIND_DEPTH + 3):
         components.append(_lane(f'p{index}', components[-1]['id']))
     # A shortcut from the source to the end of the chain: the long path is still taken
@@ -390,7 +402,7 @@ def test_a_cycle_of_lanes_is_followed_past_the_limit_and_ends():
 
     pipeline = {
         'components': [
-            {'id': 'hook', 'provider': 'webhook', 'config': {'mode': 'Source'}},
+            {'id': 'hook', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}},
             {
                 **_lane('a', 'hook'),
                 'input': [{'lane': 'questions', 'from': 'hook'}, {'lane': 'questions', 'from': 'b'}],
@@ -407,9 +419,9 @@ def test_a_pipe_is_entered_by_a_named_or_marked_source_or_a_source_node():
     """Only a pipe with none of the three is one no start can enter."""
     from ai.modules.task.component_checks import NO_SOURCE_REFUSED, no_source_problem
 
-    prompt = {'id': 'prompt_1', 'provider': 'prompt', 'config': {}}
+    prompt = {'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {}}
     # A source node with no mode marked: an address naming it starts it
-    unmarked = {'id': 'webhook_1', 'provider': 'webhook', 'config': {}}
+    unmarked = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}
 
     assert no_source_problem({'components': [prompt]}) == NO_SOURCE_REFUSED
     assert no_source_problem({'components': [prompt, unmarked]}) is None
@@ -421,8 +433,16 @@ def test_the_engines_validate_is_run_on_the_pipe_as_a_start_reads_it():
     """A duplicate id is the engine's refusal; a component with no config is given the empty one a start writes."""
     from ai.modules.task.component_checks import engine_problems
 
-    hook = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}}
-    no_config = {'id': 'prompt_1', 'provider': 'prompt', 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
+    hook = {
+        'id': 'webhook_1',
+        'provider': 'rocketride.webhook',
+        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+    }
+    no_config = {
+        'id': 'prompt_1',
+        'provider': 'rocketride.prompt',
+        'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+    }
 
     assert engine_problems({'schema': 2, 'source': 'webhook_1', 'components': [hook, no_config]}) == []
     duplicated = engine_problems({'schema': 2, 'components': [hook, dict(hook)]})
@@ -430,7 +450,11 @@ def test_the_engines_validate_is_run_on_the_pipe_as_a_start_reads_it():
 
 
 #: The canvas's webhook source, the entry of every shape below
-_HOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}}
+_HOOK = {
+    'id': 'webhook_1',
+    'provider': 'rocketride.webhook',
+    'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+}
 
 
 @pytest.mark.parametrize(
@@ -440,7 +464,7 @@ _HOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 
             {
                 'components': [
                     _HOOK,
-                    {'id': 'p', 'provider': 'prompt', 'input': [{'lane': 'questions', 'from': 'ghost'}]},
+                    {'id': 'p', 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': 'ghost'}]},
                 ]
             },
             'Component p input references unknown component id: ghost',
@@ -450,7 +474,7 @@ _HOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 
             {
                 'components': [
                     _HOOK,
-                    {'id': 'p', 'provider': 'prompt', 'control': [{'classType': 'llm', 'from': 'ghost'}]},
+                    {'id': 'p', 'provider': 'rocketride.prompt', 'control': [{'classType': 'llm', 'from': 'ghost'}]},
                 ]
             },
             'Component p control references unknown component id: ghost',
@@ -465,14 +489,14 @@ _HOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 
             {
                 'components': [
                     _HOOK,
-                    {'id': 'p', 'provider': 'prompt', 'input': [{'lane': 'nope', 'from': 'webhook_1'}]},
+                    {'id': 'p', 'provider': 'rocketride.prompt', 'input': [{'lane': 'nope', 'from': 'webhook_1'}]},
                 ]
             },
             'Component p input has unknown lane nope',
             id='an unknown lane',
         ),
         pytest.param(
-            {'components': [_HOOK, {'id': 'p', 'provider': 'prompt', 'input': {'lane': 'questions'}}]},
+            {'components': [_HOOK, {'id': 'p', 'provider': 'rocketride.prompt', 'input': {'lane': 'questions'}}]},
             'Component p input must be an array',
             id='malformed structure',
         ),
@@ -489,13 +513,18 @@ def test_every_shape_error_the_engine_names_refuses(pipeline, message):
     'component',
     [
         pytest.param(
-            {'id': 'p', 'provider': 'prompt', 'config': {}, 'input': [{'lane': 'image', 'from': 'webhook_1'}]},
+            {
+                'id': 'p',
+                'provider': 'rocketride.prompt',
+                'config': {},
+                'input': [{'lane': 'image', 'from': 'webhook_1'}],
+            },
             id='a lane its node does not take',
         ),
         pytest.param(
             {
                 'id': 'p',
-                'provider': 'prompt',
+                'provider': 'rocketride.prompt',
                 'config': {},
                 'input': [{'lane': 'questions', 'from': 'webhook_1'}],
                 'control': [{'classType': 'llm', 'from': 'webhook_1'}],
@@ -521,21 +550,33 @@ def _adversarial(sources, layers, width, tail):
     ``sources`` marked sources feeding one hub, ``layers`` fully connected layers of ``width`` after it, then a
     chain of ``tail`` components after the last layer's first node.
     """
-    components = [{'id': f's{index}', 'provider': 'webhook', 'config': {'mode': 'Source'}} for index in range(sources)]
+    components = [
+        {'id': f's{index}', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}} for index in range(sources)
+    ]
     components.append(
-        {'id': 'hub', 'provider': 'prompt', 'input': [{'lane': 'questions', 'from': f's{i}'} for i in range(sources)]}
+        {
+            'id': 'hub',
+            'provider': 'rocketride.prompt',
+            'input': [{'lane': 'questions', 'from': f's{i}'} for i in range(sources)],
+        }
     )
     previous = ['hub']
     for layer in range(layers):
         current = [f'l{layer}_{index}' for index in range(width)]
         for node in current:
             components.append(
-                {'id': node, 'provider': 'prompt', 'input': [{'lane': 'questions', 'from': up} for up in previous]}
+                {
+                    'id': node,
+                    'provider': 'rocketride.prompt',
+                    'input': [{'lane': 'questions', 'from': up} for up in previous],
+                }
             )
         previous = current
     upstream = previous[0]
     for index in range(tail):
-        components.append({'id': f't{index}', 'provider': 'prompt', 'input': [{'lane': 'questions', 'from': upstream}]})
+        components.append(
+            {'id': f't{index}', 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': upstream}]}
+        )
         upstream = f't{index}'
     return {'components': components}
 
@@ -588,7 +629,7 @@ def test_a_component_is_measured_from_a_source_node_when_nothing_marks_one():
     """
     from ai.modules.task.component_checks import no_source_problem
 
-    unmarked = {'id': 'webhook_1', 'provider': 'webhook', 'config': {}}
+    unmarked = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}
     pipeline = {'components': [unmarked, _lane('p1', 'webhook_1')]}
 
     assert no_source_problem(pipeline) is None
@@ -606,8 +647,8 @@ def test_publish_measures_every_source_node_an_address_can_name_beside_the_defau
 
     # hook1 is the default; hook2, unmarked, feeds a chain one past the engine's depth
     components = [
-        {'id': 'hook1', 'provider': 'webhook', 'config': {}},
-        {'id': 'hook2', 'provider': 'webhook', 'config': {}},
+        {'id': 'hook1', 'provider': 'rocketride.webhook', 'config': {}},
+        {'id': 'hook2', 'provider': 'rocketride.webhook', 'config': {}},
     ]
     for index in range(1, MAX_BIND_DEPTH + 2):
         components.append(_lane(f'p{index}', components[-1]['id']))
@@ -654,7 +695,7 @@ def test_a_pipe_with_a_note_on_its_canvas_may_be_published_and_keeps_the_note():
 
     response = {
         'id': 'response_1',
-        'provider': 'response',
+        'provider': 'rocketride.response',
         'config': {},
         'input': [{'lane': 'text', 'from': 'webhook_1'}],
     }
@@ -669,11 +710,11 @@ def test_only_the_provider_makes_a_note():
     """Another unknown provider is refused as before, whatever its ui says; a note is told by its provider alone."""
     from ai.modules.task.component_checks import publish_problem
 
-    odd = {'id': 'odd_1', 'provider': 'anotation', 'config': {}, 'ui': {'nodeType': 'annotation'}}
+    odd = {'id': 'odd_1', 'provider': 'rocketride.anotation', 'config': {}, 'ui': {'nodeType': 'annotation'}}
 
     problem = publish_problem({'schema': 2, 'source': 'webhook_1', 'components': [dict(_HOOK), odd]})
 
-    assert problem is not None and 'names provider anotation' in problem, problem
+    assert problem is not None and 'names provider rocketride.anotation' in problem, problem
 
 
 def test_a_number_json_cannot_hold_inside_a_note_still_refuses_the_pipe():

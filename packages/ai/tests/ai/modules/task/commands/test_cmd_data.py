@@ -975,7 +975,12 @@ async def test_params_are_admitted_by_name_and_by_descriptor_and_ride_the_stamp(
 
 
 #: The second prompt a restart moves the public name onto
-PROMPT_2 = {'id': 'prompt_2', 'provider': 'prompt', 'config': {}, 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
+PROMPT_2 = {
+    'id': 'prompt_2',
+    'provider': 'rocketride.prompt',
+    'config': {},
+    'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+}
 
 
 @pytest.mark.asyncio

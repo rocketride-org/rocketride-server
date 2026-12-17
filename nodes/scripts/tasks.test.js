@@ -82,17 +82,17 @@ function makeTree() {
 	write('src/cpp_x/CMakeLists.txt');
 	write(
 		'src/llm_x/services.json',
-		'{"title": "Provider X", "version": "2.1.0", "protocol": "provider_x://", "icon": "x.svg", ' +
+		'{"title": "Provider X", "version": "2.1.0", "protocol": "rocketride.provider_x://", "icon": "x.svg", ' +
 			'"classType": ["llm"], "description": ["Chat ", "models."]}'
 	);
-	write('src/llm_x/services.fast.json', '{"protocol": "provider_x_fast://"}');
+	write('src/llm_x/services.fast.json', '{"protocol": "rocketride.provider_x_fast://"}');
 	write('src/llm_x/x.svg', '<svg/>');
 	write('src/llm_x/README.md', '# Provider X\n');
 	write('src/llm_x/IGlobal.py', 'from nodes.core import a\n');
 	write('src/llm_x/requirements.txt', 'requests\n');
-	write('src/embed_y/services.json', '{"protocol": "embed_y://"}');
+	write('src/embed_y/services.json', '{"protocol": "rocketride.embed_y://"}');
 	// What an older build seeded: a node since removed
-	write('dist/server/seed/nodes/gone/services.json', '{"protocol": "gone://"}');
+	write('dist/server/seed/nodes/gone/services.json', '{"protocol": "rocketride.gone://"}');
 	write('src/__init__.py');
 	// What an older build left in the server: a node it carried, an index, and the folder it kept
 	// seeded nodes' requirement files in, one of them of a node since removed
@@ -226,7 +226,7 @@ test('the seed manifest has one entry per definition file, shaped like an apps.j
 
 test('two definitions of one logical type are refused', async () => {
 	const { root, sync } = makeTree();
-	fs.writeFileSync(path.join(root, 'src', 'embed_y', 'services.again.json'), '{"protocol": "provider_x://"}');
+	fs.writeFileSync(path.join(root, 'src', 'embed_y', 'services.again.json'), '{"protocol": "rocketride.provider_x://"}');
 
 	await assert.rejects(
 		syncNodes({}, sync),
@@ -294,7 +294,7 @@ test('a test node ships in no packaged build: not the seeds, not the server', as
 	};
 	write(
 		'src/test_probe/services.json',
-		'{"protocol": "test_probe://", "capabilities": ["internal", "experimental"]}'
+		'{"protocol": "rocketride.test_probe://", "capabilities": ["internal", "experimental"]}'
 	);
 	write('src/test_probe/IGlobal.py', 'from nodes.embed_y import c\n');
 	// What an older build left in the seed

@@ -35,13 +35,13 @@ def _pipeline() -> dict:
         'components': [
             {
                 'id': 'webhook_1',
-                'provider': 'webhook',
+                'provider': 'rocketride.webhook',
                 'name': 'Webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
             },
             {
                 'id': 'response_1',
-                'provider': 'response',
+                'provider': 'rocketride.response',
                 'config': {},
                 'input': [{'lane': 'text', 'from': 'webhook_1'}],
             },

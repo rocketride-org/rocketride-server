@@ -430,7 +430,12 @@ async def test_params_ride_the_inline_frame_and_an_unknown_name_is_refused(catal
 
 
 #: The second prompt a restart moves the public name onto
-PROMPT_2 = {'id': 'prompt_2', 'provider': 'prompt', 'config': {}, 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
+PROMPT_2 = {
+    'id': 'prompt_2',
+    'provider': 'rocketride.prompt',
+    'config': {},
+    'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+}
 
 
 @pytest.mark.asyncio

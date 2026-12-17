@@ -250,10 +250,6 @@ async def entry_in(name: str, nodes: Dict[str, Dict[str, Any]]) -> Optional[Dict
     Returns:
         The full entry with no icon, or None when neither has the node.
     """
-    from ai.account.node_deploy import pipeline_node_name
-
-    # A platform node's rail id (`rocketride.<type>`) names its type
-    name = str(pipeline_node_name(name))
     if getServiceDefinition(name) is not None:
         entries, _, _ = await _engine_own()
         return entries.get(name.lower())
@@ -266,7 +262,7 @@ async def get_service(name: str, account_info: Any) -> Optional[Dict[str, Any]]:
     One node's full entry (configuration schema included), for the caller.
 
     Args:
-        name: The node's provider (``ocr``, ``acme.my_node``).
+        name: The node's provider (``rocketride.ocr``, ``acme.my_node``).
         account_info: The caller, or None for no caller (the platform's public nodes).
 
     Returns:
@@ -288,7 +284,7 @@ async def get_served(name: str, account_info: Any) -> Optional[Dict[str, Any]]:
     ``node_store``'s expansions) is never changed, and its own digest is computed without this key.
 
     Args:
-        name: The node's provider (``ocr``, ``acme.my_node``).
+        name: The node's provider (``rocketride.ocr``, ``acme.my_node``).
         account_info: The caller, or None for no caller (the platform's public nodes).
 
     Returns:
@@ -314,18 +310,15 @@ async def _served(name: str, account_info: Any) -> Tuple[Optional[Dict[str, Any]
         node, else the rail's version the caller is served and its row's digest. ``(None, None)`` for a node
         unknown or not served to the caller.
     """
-    from ai.account.node_deploy import pipeline_node_name
-
     if not isinstance(name, str) or not name:
         return None, None
-    provider = str(pipeline_node_name(name))
-    if getServiceDefinition(provider) is not None:
+    if getServiceDefinition(name) is not None:
         _, summaries, _ = await _engine_own()
-        key = provider.lower()
+        key = name.lower()
         digest = next((summary.get('sha256') for listed, summary in summaries.items() if listed.lower() == key), None)
         return await entry_in(name, {}), digest
     nodes = await node_store.resolve(account_info, {'component': {'provider': name}}, strict=False)
-    node = nodes.get(provider.lower())
+    node = nodes.get(name.lower())
     digest = node.get('sha256') if isinstance(node, dict) else None
     return await entry_in(name, nodes), digest if isinstance(digest, str) and digest else None
 

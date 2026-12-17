@@ -60,12 +60,12 @@ TEST_CASE("store::linkages") {
                     "filters": [
                         "pipe",
                         "classify",
-                        "null",
+                        "rocketride.null",
                         "bottom"
                     ],
-                    "key": "null://Null",
+                    "key": "rocketride.null://Null",
                     "name": "Null endpoint",
-                    "type": "null",
+                    "type": "rocketride.null",
                     "mode": "source",
                     "parameters": {}
                 }
@@ -81,12 +81,12 @@ TEST_CASE("store::linkages") {
                 "service": {
                     "filters": [
                         "pipe",
-                        "null",
+                        "rocketride.null",
                         "bottom"
                     ],
-                    "key": "null://Null",
+                    "key": "rocketride.null://Null",
                     "name": "Null endpoint",
-                    "type": "null",
+                    "type": "rocketride.null",
                     "mode": "source",
                     "parameters": {}
                 }

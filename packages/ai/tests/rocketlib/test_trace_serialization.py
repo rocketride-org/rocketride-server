@@ -54,16 +54,16 @@ CHAIN = {
         'schema': 2,
         'source': 'prompt_1',
         'components': [
-            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
+            {'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {}},
             {
                 'id': 'questions_1',
-                'provider': 'response_questions',
+                'provider': 'rocketride.response_questions',
                 'config': {},
                 'input': [{'lane': 'questions', 'from': 'prompt_1'}],
             },
             {
                 'id': 'answers_1',
-                'provider': 'response_answers',
+                'provider': 'rocketride.response_answers',
                 'config': {},
                 'input': [{'lane': 'answers', 'from': 'prompt_1'}],
             },
@@ -102,7 +102,7 @@ def write(name, lane, value):
     pipe = target.getPipe('full')
     try:
         print(f'TREE {{name}} {{pipe.traceId}}', flush=True)
-        pipe.open(getObject(obj={{'url': 'discord://1/2', 'name': name}}))
+        pipe.open(getObject(obj={{'url': 'rocketride.discord://1/2', 'name': name}}))
         getattr(pipe, 'write' + lane)(value)
         pipe.close()
     finally:
