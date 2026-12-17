@@ -259,10 +259,33 @@ class TestNestedSchema:
         assert guest['properties']['loyalty_id']['type'] == 'string'
 
     def test_an_optional_nested_field_says_so(self):
-        """CrewAI's renderer lists every nested field as required."""
+        """Keep the hint alongside the schema's actual required list."""
         guest = _shown(_BOOKING, 'guest')
         assert guest['properties']['loyalty_id']['description'] == 'Optional. Loyalty number.'
         assert 'description' not in guest['properties']['name']
+
+    def test_optional_fields_and_maps_survive_crewai_strict_schema_rewriting(self):
+        # CrewAI only forces required fields and closes maps on the string form of the object type.
+        options = {'type': 'object', 'properties': {'preferences': {'type': 'object', 'additionalProperties': True}}}
+        schema = {
+            'type': 'object',
+            'properties': {
+                'guest': _GUEST,
+                'guests': {'type': 'array', 'items': {'$ref': '#/$defs/Guest'}},
+                'options': options,
+            },
+            '$defs': {'Guest': _GUEST},
+        }
+        for guest in (_shown(schema, 'guest'), _shown(schema, 'guests')['items']):
+            assert guest['type'] == ['object']
+            assert guest['required'] == ['name']
+        shown = _shown(schema, 'options')
+        assert shown['type'] == ['object']
+        assert 'required' not in shown
+        assert shown['properties']['preferences']['type'] == ['object']
+        assert shown['properties']['preferences']['additionalProperties'] is True
+        assert _shown(_BOOKING, 'extras')['items']['type'] == 'object'
+        assert _schema_of(schema).model_validate({'guest': {'name': 'Maria'}}).guest == {'name': 'Maria'}
 
     def test_allowed_values_are_shown(self):
         assert _shown(_BOOKING, 'room')['enum'] == ['DLX', 'STD']
