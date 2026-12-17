@@ -263,7 +263,7 @@ class TestEngineWrittenType:
     def test_with_no_provider_known_only_null_is_ignored(self):
         assert resolveConfig(EXCLUSIVE, {'type': None}).timeout == 3.0
         with pytest.raises(ConfigError, match='unknown config key "type"'):
-            resolveConfig(EXCLUSIVE, {'type': 'tool_redis'})
+            resolveConfig(EXCLUSIVE, {'type': 'rocketride.tool_redis'})
 
     def test_a_node_that_declares_type_reads_its_own_setting(self):
         declared = {
@@ -879,7 +879,7 @@ class TestNodeGroup:
             view.node.physicalType,
             view.node.capabilities,
             view.node.controlId,
-        ) == ('depth_1', 'Depth', 'depth_estimate', 'python', CAP_GPU, 'control-1')
+        ) == ('depth_1', 'Depth', 'rocketride.depth_estimate', 'python', CAP_GPU, 'control-1')
 
     def test_record_is_not_a_declared_key(self):
         view = resolveConfig(DEPTH_ESTIMATE, {}, node=self.NODE)

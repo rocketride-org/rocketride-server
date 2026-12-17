@@ -72,7 +72,7 @@
       "provider": "rocketride.tool_butterbase",
       "name": "Butterbase MCP Client",
       "config": {
-        "type": "tool_butterbase",
+        "type": "rocketride.tool_butterbase",
         "transport": "streamable-http",
         "endpoint": "https://api.butterbase.ai/mcp",
         "serverName": "butterbase"

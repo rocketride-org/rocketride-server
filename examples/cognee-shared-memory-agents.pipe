@@ -77,7 +77,7 @@
 			"name": "Shared Cognee memory",
 			"config": {
 				"dataset": "shared-research",
-				"type": "tool_cognee",
+				"type": "rocketride.tool_cognee",
 				"name": "Shared Cognee memory",
 				"allow_dataset_override": false,
 				"request_timeout": 120,

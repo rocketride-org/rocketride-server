@@ -80,7 +80,7 @@
       "provider": "rocketride.tool_http_request",
       "name": "HTTP Request",
       "config": {
-        "type": "tool_http_request"
+        "type": "rocketride.tool_http_request"
       },
       "control": [
         {

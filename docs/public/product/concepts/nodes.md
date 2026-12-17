@@ -16,7 +16,10 @@ the [engine](/concepts/runtime-engine) runs them.
 Each node in a `.pipe` file is an object with a stable identity and a behaviour:
 
 - **`id`**: a unique name for this node within the pipeline (e.g. `llm_1`).
-- **`provider`**: what the node _is_ (e.g. `llm_openai`, `qdrant`, `webhook`).
+- **`provider`**: what the node _is_, by its full name: the publisher's
+  namespace, a dot, and the node's name (e.g. `rocketride.llm_openai`,
+  `rocketride.qdrant`, `rocketride.webhook`; `rocketride` is the namespace of
+  every node RocketRide ships).
   The provider determines the node's behaviour and which lanes it supports.
 - **`config`**: provider-specific settings: API keys, models,
   collection names, instructions. Swapping a provider or model is a config edit,

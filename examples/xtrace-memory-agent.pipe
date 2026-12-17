@@ -71,7 +71,7 @@
       "provider": "rocketride.tool_xtrace_memory",
       "name": "xTrace Memory",
       "config": {
-        "type": "tool_xtrace_memory",
+        "type": "rocketride.tool_xtrace_memory",
         "agent_id": "assistant",
         "group_ids": "",
         "search_mode": "compose"

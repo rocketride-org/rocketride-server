@@ -278,7 +278,7 @@ Some components require control-plane connections: typically an LLM, tools, or m
 {
   "id": "tool_http_request_1",
   "provider": "rocketride.tool_http_request",
-  "config": { "type": "tool_http_request" },
+  "config": { "type": "rocketride.tool_http_request" },
   "control": [{"classType": "tool", "from": "agent_rocketride_1"}]
 }
 

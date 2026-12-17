@@ -204,7 +204,7 @@ memory and tool nodes have no `input`. They attach to the agent through
       "control": [{ "classType": "llm", "from": "agent" }]
     },
     { "id": "memory", "provider": "rocketride.memory_internal", "config": {}, "control": [{ "classType": "memory", "from": "agent" }] },
-    { "id": "http", "provider": "rocketride.tool_http_request", "config": { "type": "tool_http_request" }, "control": [{ "classType": "tool", "from": "agent" }] },
+    { "id": "http", "provider": "rocketride.tool_http_request", "config": { "type": "rocketride.tool_http_request" }, "control": [{ "classType": "tool", "from": "agent" }] },
     { "id": "out", "provider": "rocketride.response_answers", "config": {}, "input": [{ "lane": "answers", "from": "agent" }] }
   ],
   "source": "in"

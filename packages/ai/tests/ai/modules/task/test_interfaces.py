@@ -291,13 +291,13 @@ async def test_components_that_are_not_sources_are_not_described():
 @pytest.mark.parametrize(
     ('provider', 'expected'),
     [
-        ('chat', True),  # a request source entered as data
-        ('tools', False),  # a request source entered by tool calls
-        ('tool_pipe', False),  # a source that is itself a tool
-        ('telegram', False),  # a listener drives itself
-        ('filesys', False),  # no declared kind: a scan
-        ('odd_kind', False),  # a kind the engine would refuse reads as a scan
-        ('no_such_node', False),  # unknown to the catalog
+        ('rocketride.chat', True),  # a request source entered as data
+        ('rocketride.tools', False),  # a request source entered by tool calls
+        ('rocketride.tool_pipe', False),  # a source that is itself a tool
+        ('rocketride.telegram', False),  # a listener drives itself
+        ('rocketride.filesys', False),  # no declared kind: a scan
+        ('rocketride.odd_kind', False),  # a kind the engine would refuse reads as a scan
+        ('rocketride.no_such_node', False),  # unknown to the catalog
     ],
 )
 def test_takes_data_is_a_request_source_entered_as_data(provider, expected):

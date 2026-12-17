@@ -33,13 +33,13 @@ _QDRANT_SECRETS = [{'path': 'apikey', 'title': 'API key', 'required': True}]
 
 def _catalog_definitions():
     return {
-        'ocr': {
+        'rocketride.ocr': {
             'title': 'OCR',
-            'protocol': 'ocr',
+            'protocol': 'rocketride.ocr',
             'classType': ['source'],
             'description': 'Optical character recognition component',
         },
-        'store_qdrant': {
+        'rocketride.store_qdrant': {
             'title': 'Qdrant',
             'protocol': 'qdrant',
             'classType': ['store'],
@@ -62,7 +62,7 @@ def _engine(definitions, **kwargs):
     services = {}
     for name, definition in definitions.items():
         summary = {key: value for key, value in definition.items() if key != 'properties'}
-        if name == 'store_qdrant' and 'credentials' not in definition:
+        if name == 'rocketride.store_qdrant' and 'credentials' not in definition:
             summary['secrets'] = _QDRANT_SECRETS
         services[name] = summary
     return FakeEngineClient(services={'services': services, 'version': 'x'}, service_defs=definitions, **kwargs)
@@ -110,8 +110,8 @@ async def test_list_components_slims_services(fake_engine):
     assert fake_engine.get_services_calls == 1
     assert fake_engine.get_service_calls == []
     by_name = {c['name']: c for c in result['components']}
-    assert by_name['ocr'] == {
-        'name': 'ocr',
+    assert by_name['rocketride.ocr'] == {
+        'name': 'rocketride.ocr',
         'category': ['source'],
         'summary': 'Optical character recognition component',
     }
@@ -123,7 +123,7 @@ async def test_list_components_slims_services(fake_engine):
 
 @pytest.mark.asyncio
 async def test_list_components_with_no_credentialed_node_reads_nothing(fake_engine):
-    """Default fixture services ('ocr', 'anthropic') declare no credential:
+    """Default fixture services ('rocketride.ocr', 'anthropic') declare no credential:
     neither a variable read nor a connection read may fire.
     """
     registry = ToolRegistry()
@@ -135,7 +135,7 @@ async def test_list_components_with_no_credentialed_node_reads_nothing(fake_engi
     assert 'note' not in result
     assert fake_engine.get_environment_keys_calls == 0
     assert fake_engine.credential_types_calls == 0
-    assert {c['name'] for c in result['components']} == {'ocr', 'anthropic'}
+    assert {c['name'] for c in result['components']} == {'rocketride.ocr', 'rocketride.anthropic'}
 
 
 @pytest.mark.asyncio
@@ -157,7 +157,11 @@ async def test_list_components_lists_a_secret_only_node_without_a_wiring(env_key
     assert 'note' not in result
     assert engine.get_environment_keys_calls == 0
     by_name = {c['name']: c for c in result['components']}
-    assert by_name['store_qdrant'] == {'name': 'store_qdrant', 'category': ['store'], 'summary': 'Vector store'}
+    assert by_name['rocketride.store_qdrant'] == {
+        'name': 'rocketride.store_qdrant',
+        'category': ['store'],
+        'summary': 'Vector store',
+    }
     assert '${' not in json.dumps(result)
 
 
@@ -181,13 +185,13 @@ async def test_describe_component_returns_full_definition(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('describe_component')(fake_engine, None, {'name': 'ocr'})
+    result = await registry.handler('describe_component')(fake_engine, None, {'name': 'rocketride.ocr'})
 
     assert result['ok'] is True
-    assert result['name'] == 'ocr'
+    assert result['name'] == 'rocketride.ocr'
     assert result['title'] == 'OCR'
     assert result['classType'] == ['source']
-    assert fake_engine.get_service_calls == ['ocr']
+    assert fake_engine.get_service_calls == ['rocketride.ocr']
 
 
 @pytest.mark.asyncio
@@ -207,7 +211,7 @@ async def test_describe_component_zero_config_node_has_no_credentials_key(fake_e
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('describe_component')(fake_engine, None, {'name': 'ocr'})
+    result = await registry.handler('describe_component')(fake_engine, None, {'name': 'rocketride.ocr'})
 
     assert result['ok'] is True
     assert 'credentials' not in result
@@ -222,7 +226,7 @@ async def test_describe_component_of_a_secret_only_node_is_set_on_the_node_with_
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('describe_component')(engine, None, {'name': 'store_qdrant'})
+    result = await registry.handler('describe_component')(engine, None, {'name': 'rocketride.store_qdrant'})
 
     assert result['ok'] is True
     assert result['credentials'] == {
@@ -296,7 +300,7 @@ async def test_list_components_omits_a_connection_node_without_a_connection():
     names = {c['name'] for c in result['components']}
     assert 'llm_openai' not in names
     # The secret-only node is listed: its secret is set on the node
-    assert {'ocr', 'store_qdrant'} <= names
+    assert {'rocketride.ocr', 'rocketride.store_qdrant'} <= names
     # llm_openai alone
     assert result['note'] == '1 integrations need setup - call list_integrations.'
 
@@ -425,7 +429,7 @@ async def test_describe_pipeline_parses_source_and_components(fake_engine):
             'inputs': ['c0'],
         }
     ]
-    assert fake_engine.get_service_calls == ['ocr']
+    assert fake_engine.get_service_calls == ['rocketride.ocr']
 
 
 @pytest.mark.asyncio
@@ -470,7 +474,7 @@ async def test_describe_pipeline_caches_get_service_per_provider(fake_engine):
     result = await registry.handler('describe_pipeline')(fake_engine, None, {'pipeline': pipeline})
 
     assert len(result['components']) == 2
-    assert fake_engine.get_service_calls == ['ocr']  # called once, cached for the 2nd component
+    assert fake_engine.get_service_calls == ['rocketride.ocr']  # called once, cached for the 2nd component
 
 
 @pytest.mark.asyncio
@@ -497,7 +501,7 @@ async def test_list_components_via_real_dispatch(fake_engine):
     assert result.is_error is False
     payload = json.loads(result.content[0].text)
     assert payload['ok'] is True
-    assert {c['name'] for c in payload['components']} == {'ocr', 'anthropic'}
+    assert {c['name'] for c in payload['components']} == {'rocketride.ocr', 'rocketride.anthropic'}
 
 
 @pytest.mark.asyncio

@@ -338,7 +338,7 @@ As a pipeline step (adapted from the shipped round-trip template):
 	"id": "tool_n8n_1",
 	"provider": "rocketride.tool_n8n",
 	"config": {
-		"type": "tool_n8n",
+		"type": "rocketride.tool_n8n",
 		"authMode": "connection",
 		"workflow": "my-workflow-path",
 		"mode": "sync"
@@ -536,7 +536,7 @@ to any agent it is attached to. It has no data lanes — attach it on the contro
 {
 	"id": "tool_http_request_1",
 	"provider": "rocketride.tool_http_request",
-	"config": { "type": "tool_http_request" },
+	"config": { "type": "rocketride.tool_http_request" },
 	"control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```
@@ -585,7 +585,7 @@ returned to the agent as it is. The whitelist is optional there and only narrows
 	"id": "tool_http_request_1",
 	"provider": "rocketride.tool_http_request",
 	"config": {
-		"type": "tool_http_request",
+		"type": "rocketride.tool_http_request",
 		"authType": "connection",
 		"urlWhitelist": [{ "whitelistPattern": "^https://api\\.github\\.com(?:/|$)" }],
 		"defaultHeaders": [{ "headerName": "Accept", "headerValue": "application/vnd.github+json" }]

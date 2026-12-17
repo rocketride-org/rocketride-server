@@ -71,7 +71,7 @@
       "provider": "rocketride.tool_slack",
       "name": "Slack",
       "config": {
-        "type": "tool_slack"
+        "type": "rocketride.tool_slack"
       },
       "ui": {
         "position": {

@@ -94,7 +94,7 @@
       "provider": "rocketride.tool_git",
       "name": "Git",
       "config": {
-        "type": "tool_git",
+        "type": "rocketride.tool_git",
         "repoPath": "/path/to/your/repository",
         "authType": "connection",
         "safeMode": true

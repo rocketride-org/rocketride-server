@@ -35,7 +35,7 @@ alongside the agent's required `memory` node:
 {
   "id": "tool_word_1",
   "provider": "rocketride.tool_word",
-  "config": { "type": "tool_word" },
+  "config": { "type": "rocketride.tool_word" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```

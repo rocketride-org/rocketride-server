@@ -107,7 +107,7 @@
       "provider": "rocketride.tool_tenki",
       "name": "Luxor Sandbox",
       "config": {
-        "type": "tool_tenki",
+        "type": "rocketride.tool_tenki",
         "max_duration_minutes": 30
       },
       "control": [

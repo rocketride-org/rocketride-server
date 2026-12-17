@@ -78,7 +78,7 @@
       "provider": "rocketride.tool_github",
       "name": "GitHub",
       "config": {
-        "type": "tool_github",
+        "type": "rocketride.tool_github",
         "defaultRepo": "rocketride-org/rocketride-server",
         "readOnly": true
       },

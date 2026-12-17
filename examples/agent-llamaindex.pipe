@@ -26,7 +26,7 @@
 		{
 			"id": "tool_http_request_1",
 			"provider": "rocketride.tool_http_request",
-			"config": { "type": "tool_http_request" },
+			"config": { "type": "rocketride.tool_http_request" },
 			"control": [{ "classType": "tool", "from": "agent_llamaindex_1" }],
 			"ui": { "position": { "x": 350, "y": 360 }, "measured": { "width": 150, "height": 40 }, "nodeType": "default", "formDataValid": true }
 		},

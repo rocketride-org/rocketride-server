@@ -131,7 +131,7 @@
       "provider": "rocketride.tool_chartjs",
       "name": "Chart (Chart.js)",
       "config": {
-        "type": "tool_chartjs",
+        "type": "rocketride.tool_chartjs",
         "name": "Chart (Chart.js)"
       },
       "ui": {

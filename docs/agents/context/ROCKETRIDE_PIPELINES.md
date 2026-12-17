@@ -204,12 +204,15 @@ folds names writes it as that file.
 
 ### `id` (string, required)
 
-Unique within the pipeline. Convention: `<provider>_<n>` (`chat_1`, `llm_openai_1`). Other
+Unique within the pipeline, with no dot. Convention: the node's name without its namespace,
+then `_<n>` (`chat_1`, `llm_openai_1`). Other
 components reference it in their `input`/`control` arrays.
 
 ### `provider` (string, required)
 
-The exact `name` of a pipeline component from the catalog (`getServices()`). A provider
+The exact `name` of a pipeline component from the catalog (`getServices()`): the node's full
+name, `<namespace>.<name>`. Every node RocketRide ships is `rocketride.<name>`
+(`rocketride.webhook`, `rocketride.llm_openai`); a bare `webhook` is refused. A provider
 not in the catalog does not exist — never guess provider names.
 
 ### `config` (object, required)
@@ -553,7 +556,7 @@ LLM/tool/memory node declares which component invokes it — `from` points at th
   "control": [{ "classType": "llm", "from": "agent_rocketride_1" }] },
 // So do the tool and the memory (classType "tool" / "memory"):
 { "id": "tool_http_request_1", "provider": "rocketride.tool_http_request",
-  "config": { "type": "tool_http_request" },
+  "config": { "type": "rocketride.tool_http_request" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -1106,7 +1109,7 @@ Connections), never its config. Config is flat (other fields: `search_type`, `to
 
 ```json
 { "id": "tool_cognee_1", "provider": "rocketride.tool_cognee",
-  "config": { "type": "tool_cognee", "dataset": "shared-research" },
+  "config": { "type": "rocketride.tool_cognee", "dataset": "shared-research" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -1120,7 +1123,7 @@ Connections), never its config. Config is flat (other fields: `search_type`, `to
 ### Pattern 23: Agent running Python safely (`tool_python`)
 
 ```json
-{ "id": "tool_python_1", "provider": "rocketride.tool_python", "config": { "type": "tool_python" },
+{ "id": "tool_python_1", "provider": "rocketride.tool_python", "config": { "type": "rocketride.tool_python" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 

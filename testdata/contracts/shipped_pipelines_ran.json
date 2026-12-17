@@ -788,7 +788,7 @@
 				"request_timeout": 120,
 				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",
 				"top_k": 15,
-				"type": "tool_cognee"
+				"type": "rocketride.tool_cognee"
 			},
 			"notASettingNow": [
 				"api_key",
@@ -938,7 +938,7 @@
 				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
-				"type": "tool_guild",
+				"type": "rocketride.tool_guild",
 				"verifyTls": true,
 				"workspace": "your-workspace"
 			}
@@ -994,7 +994,7 @@
 				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
-				"type": "tool_guild",
+				"type": "rocketride.tool_guild",
 				"verifyTls": true,
 				"workspace": "your-workspace"
 			}
@@ -1343,7 +1343,7 @@
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"type": "tool_n8n",
+				"type": "rocketride.tool_n8n",
 				"verifyTls": true,
 				"webhookAuth": "none",
 				"workflow": "rocketride-demo"
@@ -2017,7 +2017,7 @@
 				"ingest_timeout": 30,
 				"search_limit": 10,
 				"search_mode": "compose",
-				"type": "tool_xtrace_memory",
+				"type": "rocketride.tool_xtrace_memory",
 				"wait": true
 			},
 			"notASettingNow": [
@@ -2492,7 +2492,7 @@
 				"readOnlyMode": true,
 				"repoPath": "/path/to/your/repository",
 				"safeMode": true,
-				"type": "tool_git"
+				"type": "rocketride.tool_git"
 			},
 			"notASettingNow": [
 				"sshKey",
