@@ -37,7 +37,7 @@ from ai.modules.task import task_server as task_server_module
 from ai.modules.task.pipeline import FORMAT_MARKER_MISSING, FORMAT_MARKER_MISSING_VERSION
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
-from ai.modules.task.types import TaskError
+from ai.modules.task.types import EngineState, TaskError
 from tests.loop_sleep import break_after, patch_module_sleep
 from ai.modules.task.trace_owner import TraceOwners
 
@@ -1315,6 +1315,33 @@ async def test_monitor_ttl_pass_ends_with_a_request_in_flight_under_a_tiny_ttl(m
     assert await ts._ttl_cycle(now) == 1
     ts.stop_task.assert_not_awaited()
     assert control.inflight == 1
+
+
+@pytest.mark.asyncio
+async def test_monitor_ttl_holds_a_control_while_its_engine_starts():
+    """An engine not yet confirmed running, or a dormant control's request in the start gate, holds the idle clock."""
+    ts = _make_server()
+    ts.stop_task = AsyncMock()
+    control = _ttl_control(ts, 'starting', ttl=900, idle=0, now=1000.0)
+
+    # Its engine is starting: its ttl comes and goes, and it is re-armed, not released
+    control.task.state = EngineState.STARTING
+    assert await ts._ttl_cycle(1000.0 + 900) == 1
+    ts.stop_task.assert_not_awaited()
+
+    # Dormant (its engine stopped on its inactivity timer) while a request starts it again in the start gate
+    control.task.state = EngineState.STOPPED
+    control.task.dormant_reason = 'ttl'
+    control.task.is_task_complete.return_value = True
+    control.engine_starting = 1
+    assert control.dormant
+    assert await ts._ttl_cycle(1000.0 + 1800) == 1
+    ts.stop_task.assert_not_awaited()
+
+    # Nothing starts it any more: it ages on its own clock and is released
+    control.engine_starting = 0
+    assert await ts._ttl_cycle(1000.0 + 2700) == 1
+    ts.stop_task.assert_awaited_once_with('starting', reason='ttl')
 
 
 @pytest.mark.asyncio

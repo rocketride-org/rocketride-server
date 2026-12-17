@@ -328,37 +328,38 @@ def _ends_in_dropped_character(segment: str) -> bool:
     return segment not in ('', '.') and segment != segment.rstrip('. ')
 
 
-def _refuse_windows_aliases(normalized: str, fold_names: bool) -> None:
+def _refuse_windows_aliases(normalized: str, fold_names: bool, drops_trailing_dots: bool = False) -> None:
     """
-    Refuse a path whose segment Windows opens as another name, on a store that folds names.
+    Refuse a path whose segment the store opens as another name, past every check made on the spelling.
 
-    The filesystem store folds names because it may sit on a Windows volume,
-    and there two spellings open another name past every check made on the
-    spelling: a name ending in a dot or a space (``.logs./a.txt`` opens
-    ``.logs/a.txt``) and an 8.3 short name (``LOGS~1`` is ``.logs``). Such a
-    store never needs either: no name ending in a dot or a space can be
-    created there, and every file is named by its long name. An object store
-    keeps ``notes.`` and ``Q1 `` as names of their own and has no short
-    names, so there these spellings are ordinary names.
+    Two spellings do that, each where its own rule holds. A name ending in a
+    dot or a space opens the name without them where Windows' path rules
+    open it (``.logs./a.txt`` opens ``.logs/a.txt``): the filesystem store on
+    Windows, where no such name can be created either. On Linux and macOS
+    ``report.`` is a name of its own and stays reachable. An 8.3 short name
+    (``LOGS~1`` is ``.logs``) is answered by an NTFS volume itself, whichever
+    system mounts it, so the filesystem store, which may sit on one, refuses
+    it everywhere: every file there is named by its long name. An object
+    store keeps ``notes.``, ``Q1 `` and ``LOGS~1`` as names of their own.
 
     Args:
         normalized: The path, through ``normalize_path``.
         fold_names: The store answers names that differ only in letter case
-            or Unicode form as one (``IStore.folds_names``).
+            or Unicode form as one (``IStore.folds_names``): it may sit on a
+            volume that answers short names.
+        drops_trailing_dots: The store opens a name ending in a dot or a
+            space as the name without them (``IStore.drops_trailing_dots``).
 
     Raises:
-        ValueError: The store folds names and a segment ends in a dot or a
-            space, or is an 8.3 short name.
+        ValueError: A segment ends in a dot or a space on a store that drops
+            them, or is an 8.3 short name on a store that folds names.
     """
-    # An object store keeps every one of these spellings as a name of its own
-    if not fold_names:
-        return
     for segment in normalized.split('/'):
         # A trailing dot or space is dropped when Windows opens the name, so the spelling reaches another name
-        if _ends_in_dropped_character(segment):
+        if drops_trailing_dots and _ends_in_dropped_character(segment):
             raise ValueError(f'Path contains a name that ends in "." or a space: {normalized}')
-        # A short name opens the long name it stands for
-        if _WINDOWS_SHORT_NAME.fullmatch(segment):
+        # A short name opens the long name it stands for, on a volume that may answer short names
+        if fold_names and _WINDOWS_SHORT_NAME.fullmatch(segment):
             raise ValueError(f'Path contains a Windows short name ({segment}); use the long name: {normalized}')
 
 
@@ -376,9 +377,10 @@ def normalize_path(path: str) -> str:
     reserved characters raise, empty and '.' segments collapse away.
 
     A name ending in '.' or a space is a name of its own on an object store
-    (an existing ``notes.`` object stays readable there); the filesystem
-    store, where Windows drops those characters, refuses it in
-    ``resolve_scope`` (``_refuse_windows_aliases``), which knows the store.
+    (an existing ``notes.`` object stays readable there), and on a
+    filesystem store on Linux or macOS; the filesystem store on Windows,
+    which drops those characters, refuses it in ``resolve_scope``
+    (``_refuse_windows_aliases``), which knows the store.
 
     Raises:
         ValueError: On path traversal or invalid characters.
@@ -1081,6 +1083,7 @@ def resolve_scope(
     normalized: str,
     engine_root: 'Optional[str]' = None,
     fold_names: bool = False,
+    drops_trailing_dots: bool = False,
 ) -> 'tuple[str, str, str]':
     """Authorize and resolve a normalized path to its physical scope root.
 
@@ -1117,17 +1120,22 @@ def resolve_scope(
         engine_root: An engine context's ``.node-storage`` folder.
         fold_names: The store answers names that differ only in letter case
             or Unicode form as one (``IStore.folds_names``): a system tree
-            is then refused by every such spelling.
+            is then refused by every such spelling, and a Windows short name
+            is refused.
+        drops_trailing_dots: The store opens a name ending in a dot or a
+            space as the name without them (``IStore.drops_trailing_dots``):
+            such a name is then refused.
 
     Raises:
         PermissionError: Identity may not touch the addressed location (or
             the reference is unknown/foreign/ambiguous — uniform message).
         ValueError: The path is not in the root grammar, its root is no
-            storage place, or (on a store that folds names) it names a
-            segment that ends in a dot or a space, or by a Windows short name.
+            storage place, or it names a segment that ends in a dot or a
+            space on a store that drops them, or a Windows short name on a
+            store that folds names.
     """
-    # A trailing dot or space, or a short name, opens another name on a Windows store, past every check below
-    _refuse_windows_aliases(normalized, fold_names)
+    # A trailing dot or space, or a short name, opens another name on such a store, past every check below
+    _refuse_windows_aliases(normalized, fold_names, drops_trailing_dots)
 
     root = parse_scope(normalized)
     rest = root.rest
@@ -2412,9 +2420,14 @@ class FileStore:
         validated = self._validate_path(path)
         # resolve_scope hands back the kind it parsed — no second parse; the
         # scope-root guards key off (kind, rest). The system trees are judged
-        # as this store answers names: folded where it may fold them
+        # as this store answers names: folded where it may fold them, a trailing dot dropped where it drops one
         kind, scope_root, rest = resolve_scope(
-            self._ctx, self._client_id, validated, engine_root=self._root, fold_names=self._store.folds_names
+            self._ctx,
+            self._client_id,
+            validated,
+            engine_root=self._root,
+            fold_names=self._store.folds_names,
+            drops_trailing_dots=self._store.drops_trailing_dots,
         )
         full = f'{scope_root}/{rest}' if rest else scope_root
         return full, kind, rest
