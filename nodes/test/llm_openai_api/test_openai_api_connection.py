@@ -130,6 +130,23 @@ def test_both_clients_trust_the_connections_ca_beside_the_usual_roots_and_are_bu
     assert [sorted(kwargs) for kwargs in without] == [['cookies', 'trust_env']] * 2
 
 
+def test_the_node_starts_with_no_model_and_each_call_names_its_own(monkeypatch):
+    """A pipeline many callers share sets no model: the node starts on its connection alone, and one client serves every model a call names."""
+    server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}})
+    node = _node(monkeypatch, server, config={})
+
+    node.beginGlobal()
+    try:
+        (llm,) = _ChatOpenAI.built
+        calls = [node._chat.resolve_call({'model': name}) for name in ('model-a', 'org/model-b')]
+        assert [call.model for call in calls] == ['model-a', 'org/model-b']
+        assert _ChatOpenAI.built == [llm], 'every model a call names runs on the one client the start built'
+        with pytest.raises(ValueError, match='No model'):
+            node._chat.resolve_call({})
+    finally:
+        node.endGlobal()
+
+
 class _FailingChatOpenAI(_ChatOpenAI):
     """Stand-in for a ``ChatOpenAI`` whose construction fails once it has been given the chat's clients."""
 

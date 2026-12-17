@@ -50,7 +50,6 @@
 // The shell's DOM-free entry: the VS Code extension host's Node-only program imports this module and cannot take the barrel's type graph
 import type { AppConfiguration, SettingSchema } from 'shell/core';
 import type { Grant } from '../modules/agent/grants';
-import { DEFAULT_MODEL_SETTING } from '../modules/agent/model';
 
 /** The settings-nav group every DEV TOOL's section folds under. */
 export const TOOL_SETTINGS_GROUP = { id: 'rocket-builder', label: 'Rocket Builder' } as const;
@@ -221,10 +220,11 @@ export const PIPELINES_TOOL_SETTINGS: AppConfiguration = {
 		...Object.fromEntries(Object.values(GRANT_SETTINGS).map(({ key, order, description }): [string, SettingSchema] => [key, { type: 'boolean', default: false, order, shells: ['saas', 'oss'], description }])),
 		[AGENT_MODEL_KEY]: {
 			type: 'string',
-			default: DEFAULT_MODEL_SETTING,
+			// empty: no pick yet, so a new chat starts on Anthropic's default model as its node names it (modelAmong)
+			default: '',
 			order: 24,
 			shells: ['saas', 'oss'],
-			description: 'The model a new agent chat starts with, as provider/model. The picker beside the chat box sets it for that chat and updates this. Existing chats keep their own model.',
+			description: "The model a new agent chat starts with, as provider/model. Empty: Anthropic's default model, or, without an Anthropic connection, the first provider you can reach at its default. The picker beside the chat box sets it for that chat and updates this. Existing chats keep their own model.",
 		},
 	},
 };
