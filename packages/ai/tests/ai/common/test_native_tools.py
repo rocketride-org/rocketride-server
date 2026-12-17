@@ -29,6 +29,7 @@ from ai.common.llm_tools import (
     ToolNames,
     ToolsUnsupported,
     from_langchain,
+    is_tools_unsupported,
     model_origin,
     provider_tool_name,
     stop_reason,
@@ -594,6 +595,16 @@ def test_a_turn_to_a_driver_without_native_tools_is_refused_before_any_request()
     assert error.code == 'tools_unsupported'
     with pytest.raises(Exception, match='does not support native tool calling'):
         node.ask(type('Ask', (), {'question': _turn(), 'stop': None})())
+
+
+def test_a_refusal_is_recognized_after_the_engine_kept_only_its_text():
+    """An agent asks through an engine invoke, which re-raises a node's exception as a plain Exception."""
+    refusal = ToolsUnsupported('some-model')
+    flattened = Exception(f'Exception: {refusal} at (call.hpp:83)')
+
+    assert is_tools_unsupported(refusal) and is_tools_unsupported(flattened)
+    assert not is_tools_unsupported(RuntimeError('provider down'))
+    assert not is_tools_unsupported(InvalidTurn('tool names must be unique'))
 
 
 def test_a_failed_turn_is_a_typed_error_and_a_text_question_keeps_its_text_error():
