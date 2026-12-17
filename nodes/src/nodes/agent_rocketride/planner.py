@@ -738,6 +738,9 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
     - A turn with no tool call is the final answer: its text, or the ``answer`` of
       notes written in the JSON shape. A turn cut off at the output limit is not an
       answer, and nor is a blank one: both are reported, so the planner asks again.
+    - A turn cut off at the output limit runs none of its calls, complete or not: the
+      model did not finish what it meant to do, so the calls that arrived are not run
+      and the planner asks again, saying how many were not run.
     - A turn that made calls never finishes the run, even if its notes say done: the
       model has not seen what the calls returned.
 
@@ -752,9 +755,10 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
     text = '\n'.join(block.text for block in blocks if isinstance(block, TextBlock)).strip()
     asked = [block for block in blocks if isinstance(block, ToolCallBlock)]
 
+    cut_off = answer.stopReason == 'max_tokens'
     problems: List[str] = []
     calls: List[Dict[str, Any]] = []
-    for block in asked:
+    for block in [] if cut_off else asked:
         args = block.args
         if isinstance(args, str):
             try:
@@ -769,12 +773,15 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
 
     notes = _turn_notes(text) if text else None
     reply: Dict[str, Any] = {k: notes[k] for k in ('thought', 'scratch', 'remove') if notes and k in notes}
-    if asked:
+    if cut_off:
+        problems.append(
+            'it was cut off at the output limit before it finished'
+            + (f', so its {len(asked)} tool call{"s were" if len(asked) != 1 else " was"} not run' if asked else '')
+        )
+    elif asked:
         reply['tool_calls'] = calls
         if notes is None and text:
             reply['thought'] = text
-    elif answer.stopReason == 'max_tokens':
-        problems.append('it was cut off at the output limit before it finished')
     else:
         final = notes.get('answer') if notes is not None else text
         reply['done'] = True
@@ -827,10 +834,11 @@ def _ask_turn(
         raise RuntimeError(f'{error.code}: {error.message}')
     if getattr(answer, 'message', None) is None:
         raise _NoNativeTools('the LLM node answered with text, not a model turn')
-    debug(
-        f'plan: {label}={json.dumps(answer.message.model_dump(), ensure_ascii=False, default=str)[:500]} '
-        f'stop={answer.stopReason}'
-    )
+    # Log the shape of the turn, never its content: a turn can carry the model's
+    # reasoning, which may quote the task and earlier tool results.
+    content = answer.message.content
+    asked = [block.name for block in content if isinstance(block, ToolCallBlock)] if isinstance(content, list) else []
+    debug(f'plan: {label} calls={asked} stop={answer.stopReason}')
     return normalize_turn(answer)
 
 
@@ -976,11 +984,17 @@ def plan(
     # call_llm but returns the parsed JSON dict instead of extracted
     # text.  The wave_prompt is built with expectJson=True so the
     # schema layer parses the response as JSON.
-    result = _plan_with(
-        wave_prompt,
-        lambda q, label: _ask_json(agent_base, context, q, label),
-        '. Reply with exactly one of the two shapes in Response Format.',
-    )
+    try:
+        result = _plan_with(
+            wave_prompt,
+            lambda q, label: _ask_json(agent_base, context, q, label),
+            '. Reply with exactly one of the two shapes in Response Format.',
+        )
+    except Exception as exc:
+        if fallback:
+            # The run ends on this error, so the driver copies why it was on the JSON path into the trace.
+            exc.native_fallback = fallback
+        raise
     if fallback:
         result['native_fallback'] = fallback
     return result

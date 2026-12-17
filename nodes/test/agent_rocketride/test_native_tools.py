@@ -27,7 +27,7 @@ from typing import Any, List
 
 import pytest
 
-from ai.common.schema import Answer, AssistantMessage, QuestionHistory, TextBlock, ToolCallBlock
+from ai.common.schema import Answer, AssistantMessage, QuestionHistory, ReasoningBlock, TextBlock, ToolCallBlock
 
 langchain_core = pytest.importorskip('langchain_core')
 from langchain_core.language_models.chat_models import BaseChatModel  # noqa: E402
@@ -379,6 +379,72 @@ def test_an_unusable_turn_is_asked_for_once_more(wave):
     )
 
 
+def test_a_cut_off_turn_runs_none_of_its_calls(wave):
+    """A turn cut off at the output limit with one whole call and one lost call runs neither, and says so."""
+    turn = _turn(
+        TextBlock(text='Counting and fetching.'),
+        _call('db.query', {'sql': 'select 1'}, 'c1'),
+        _call('web.get', '{"url": "https://exa', 'c2'),
+        stop='max_tokens',
+    )
+
+    plan, problems = wave.planner.normalize_turn(turn)
+
+    assert not plan['done'] and not plan['tool_calls']
+    assert problems == ['it was cut off at the output limit before it finished, so its 2 tool calls were not run']
+
+
+def test_a_cut_off_turn_with_one_call_names_it_in_the_singular(wave):
+    plan, problems = wave.planner.normalize_turn(_turn(_call('db.query', {'sql': 'select 1'}), stop='max_tokens'))
+
+    assert not plan['tool_calls']
+    assert problems == ['it was cut off at the output limit before it finished, so its 1 tool call was not run']
+
+
+def test_a_cut_off_turn_is_asked_for_again_and_only_the_retrys_calls_run(wave):
+    """The model is told the cut-off and that nothing ran, then plans again."""
+    replies = iter(
+        [
+            _turn(
+                _call('db.query', {'sql': 'select 1'}, 'c1'), _call('web.get', '{"url": "htt', 'c2'), stop='max_tokens'
+            ),
+            _turn(_call('db.query', {'sql': 'select 2'}, 'c3')),
+        ]
+    )
+    sent = []
+
+    def call_llm_turn(context, q):
+        sent.append(q.getSystemPrompt())
+        return next(replies)
+
+    agent = SimpleNamespace(call_llm_turn=call_llm_turn)
+    result = wave.planner.plan(
+        agent_base=agent, context=_context(wave), question=_question(wave), waves=[], native=True
+    )
+
+    assert result['tool_calls'] == [{'tool': 'db.query', 'args': {'sql': 'select 2'}}]
+    assert 'CRITICAL' not in sent[0]
+    assert 'so its 2 tool calls were not run. Call at least one tool' in sent[1]
+
+
+def test_the_debug_log_shows_the_shape_of_a_turn_and_never_its_content(wave, monkeypatch):
+    """A turn can carry the model's reasoning, which may quote the task and tool results."""
+    logged = []
+    monkeypatch.setattr(wave.planner, 'debug', logged.append)
+    turn = _turn(
+        ReasoningBlock(text='SECRET-REASONING the customer table holds card numbers'),
+        TextBlock(text='SECRET-TEXT working on it'),
+        _call('db.query', {'sql': 'select SECRET-ARGS'}),
+    )
+    agent = SimpleNamespace(call_llm_turn=lambda context, q: turn)
+
+    wave.planner.plan(agent_base=agent, context=_context(wave), question=_question(wave), waves=[], native=True)
+
+    shown = '\n'.join(logged)
+    assert "result calls=['db.query'] stop=tool_use" in shown
+    assert 'SECRET-REASONING' not in shown and 'SECRET-TEXT' not in shown and 'SECRET-ARGS' not in shown
+
+
 # ---------------------------------------------------------------------------
 # End to end, through the real LLM node path
 # ---------------------------------------------------------------------------
@@ -486,3 +552,17 @@ def test_a_provider_failure_on_the_native_path_is_not_hidden(wave):
     assert answer.startswith('LLM error:') and 'invalid api key' in answer
     assert trace['stop_reason'] == 'error' and 'native_fallback' not in trace
     assert (host.turns, host.texts) == (1, 0), 'no silent retry on the JSON path'
+
+
+def test_a_failed_json_retry_keeps_the_fallback_reason_for_the_trace(wave, monkeypatch):
+    """The refusal is logged and the run then fails: the error trace still says why it was on the JSON path."""
+    monkeypatch.setattr(wave.planner, 'warning', lambda message: None)
+    host = Host(JsonChat([]))  # the JSON question after the refusal has no reply to give
+    driver = _driver(wave, native_tools=True)
+
+    answer, trace = driver._run(context=_context(wave, host), question=_question(wave))
+
+    assert answer.startswith('LLM error:')
+    assert trace['stop_reason'] == 'error'
+    assert 'json-only-model does not support native tool calling' in trace['native_fallback']
+    assert (host.turns, host.texts) == (1, 1)

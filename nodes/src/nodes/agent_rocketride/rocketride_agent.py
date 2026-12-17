@@ -248,6 +248,8 @@ class RocketRideDriver(AgentBase):
                 error(f'rocketride wave plan failed run_id={run_id}: {exc}')
                 trace['stop_reason'] = 'error'
                 trace['error'] = f'{type(exc).__name__}: {exc}'
+                if getattr(exc, 'native_fallback', ''):
+                    trace['native_fallback'] = exc.native_fallback
                 # A retry that failed after an unusable reply carries that reply's notes.
                 current_scratch = safe_str(getattr(exc, 'wave_scratch', '')) or current_scratch
                 if not waves and not current_scratch:
