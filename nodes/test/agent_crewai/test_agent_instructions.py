@@ -88,6 +88,7 @@ def crew_agent(monkeypatch):
 @pytest.mark.parametrize('task_description', ['', 'Look up the order.'])
 @pytest.mark.parametrize('backstory', ['', 'You run the order desk.'])
 def test_instructions_reach_crewai_once(crew_agent, task_description, backstory):
+    """Verify that CrewAI receives node instructions once across task and backstory settings."""
     driver, built = crew_agent
     agent = driver.__new__(driver)
     agent._process = 'sequential'

@@ -29,6 +29,7 @@ RULE = 'Always answer in French.'
 
 @pytest.fixture(scope='module')
 def adapter():
+    """Load the Deep Agent adapter with real LangChain types and restore the original modules afterward."""
     restore = real_langchain_or_skip()
     yield load_adapter('agent_deepagent/deepagent.py', '_agent_deepagent_instructions', DEEPAGENT_SYMBOLS)
     restore()
@@ -36,6 +37,7 @@ def adapter():
 
 @pytest.mark.parametrize('base', ['', 'You run the order desk.'])
 def test_instructions_reach_the_model_once(adapter, monkeypatch, base):
+    """Verify that Deep Agent includes the instructions once in the system prompt."""
     sent: Dict[str, Any] = {}
 
     class _Graph:
