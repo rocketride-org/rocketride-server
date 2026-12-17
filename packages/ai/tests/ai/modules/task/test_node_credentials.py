@@ -930,3 +930,122 @@ async def test_the_row_is_recorded_on_the_engine_before_it_is_read(keyring, monk
     await _fetch(engine, 'cid-a')
 
     assert seen == [{'row-a'}]
+
+
+# ==== An engine whose component ids are not the control's: the node is named through the stack index ====
+
+
+def _shaped(ids, rows, *, caller_id='user-a'):
+    """A control whose pipeline is a source then one store per row: ``ids`` in stack order, ``rows`` by store id."""
+    from ai.modules.task.engine_key import IndexMap
+
+    control = _control('', caller_id=caller_id)
+    control.pipeline = {
+        'schema': 2,
+        'components': [{'id': ids[0], 'provider': 'webhook'}]
+        + [{'id': node_id, 'provider': 'store_qdrant'} for node_id in ids[1:]],
+    }
+    control.config = [{} for _ in ids]
+    control.index_map = IndexMap(list(ids), len(ids), engine_indexes=True)
+    control.credentials = {
+        node_id: SimpleNamespace(
+            account=SimpleNamespace(row_id=row_id, provider='qdrant'), scopes=task_credentials.NodeScopes()
+        )
+        for node_id, row_id in rows.items()
+    }
+    control.draining = []
+    return control
+
+
+def _shared(engine_ids, *controls):
+    """A shared engine built with ``engine_ids`` (its first starter's, in stack order), one binding per control."""
+    from ai.modules.task.engine_key import IndexMap
+
+    engine = _engine(*controls, shared=True)
+    engine._index_cache = IndexMap(list(engine_ids), len(engine_ids), engine_indexes=True)
+    for number, control in enumerate(controls, start=1):
+        engine.admit_binding(f'cid-{number}', control.key, None)
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_a_holder_whose_ids_differ_from_the_engines_gets_its_own_connection(keyring):
+    """The node asks by the engine's id; the control that wrote other ids for the same shape is served its own row."""
+    keyring.add('row-first', 'user', 'user-a', 'placeholder-first-key')
+    keyring.add('row-second', 'user', 'user-b', 'placeholder-second-key')
+    first = _shaped(['hook_e', 'store_e'], {'store_e': 'row-first'})
+    second = _shaped(['hook_2', 'store_2'], {'store_2': 'row-second'}, caller_id='user-b')
+    engine = _shared(['hook_e', 'store_e'], first, second)
+
+    assert (await _fetch(engine, 'cid-2', node='store_e'))['fields']['apikey'] == 'placeholder-second-key'
+    # The first starter, whose ids are the engine's, is still served its own row
+    assert (await _fetch(engine, 'cid-1', node='store_e'))['fields']['apikey'] == 'placeholder-first-key'
+
+
+@pytest.mark.asyncio
+async def test_ids_swapped_between_two_holders_each_name_their_own_controls_row(keyring):
+    """Two stores whose ids one control wrote the other way round: each stack position gets that control's row for it."""
+    for row_id in ('row-first-1', 'row-first-2', 'row-second-1', 'row-second-2'):
+        keyring.add(row_id, 'user', 'user-a', f'placeholder-{row_id}-key')
+    first = _shaped(['hook', 'store_1', 'store_2'], {'store_1': 'row-first-1', 'store_2': 'row-first-2'})
+    # The second control calls the store at stack index 1 'store_2', and the one at index 2 'store_1'
+    second = _shaped(['hook', 'store_2', 'store_1'], {'store_2': 'row-second-1', 'store_1': 'row-second-2'})
+    engine = _shared(['hook', 'store_1', 'store_2'], first, second)
+
+    served = {
+        (cid, node): (await _fetch(engine, cid, node=node))['fields']['apikey']
+        for cid in ('cid-1', 'cid-2')
+        for node in ('store_1', 'store_2')
+    }
+
+    assert served == {
+        ('cid-1', 'store_1'): 'placeholder-row-first-1-key',
+        ('cid-1', 'store_2'): 'placeholder-row-first-2-key',
+        ('cid-2', 'store_1'): 'placeholder-row-second-1-key',
+        ('cid-2', 'store_2'): 'placeholder-row-second-2-key',
+    }
+
+
+@pytest.mark.asyncio
+async def test_another_callers_ladder_is_walked_for_the_controls_own_node_id(keyring):
+    """A choice is stored by the id the control's pipeline wrote, so that is the id the ladder is asked for."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-t', 'team', 'team-t', 'placeholder-team-t-key')
+    control = _shaped(['hook_1', 'store_1'], {'store_1': 'row-a'})
+    engine = _shared(['hook_e', 'store_e'], control)
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    body = await _fetch(engine, 'cid-b', node='store_e')
+
+    assert body['fields']['apikey'] == 'placeholder-team-t-key'
+    assert 'row-a' not in keyring.read
+
+
+@pytest.mark.asyncio
+async def test_a_request_still_open_on_an_engine_the_control_moved_off_is_named_by_the_pipeline_it_opened_under(
+    keyring,
+):
+    """The control's new pipeline put another component at the store's stack index: the old engine still gets the store's row."""
+    from ai.modules.task.engine_key import IndexMap
+    from ai.modules.task.task_control import Drain
+
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    control = _shaped(['hook_1', 'store_0', 'store_1'], {'store_1': 'row-a'})
+    engine = _shared(['hook_e', 'store_e'], control)
+    # The pipeline the open request began under: the store was at stack index 1
+    control.draining = [Drain(engine=engine, global_key='gk-old', index_map=IndexMap(['hook_1', 'store_1'], 2, True))]
+
+    assert (await _fetch(engine, 'cid-1', node='store_e'))['fields']['apikey'] == 'placeholder-a-key'
+
+
+@pytest.mark.asyncio
+async def test_a_stack_index_the_control_has_no_component_at_is_refused(keyring):
+    """The engine's id is never looked up in the control's pipeline, where it may name a different component."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    # The control's pipeline stops short of the engine's second store, and calls its own first store by that id
+    control = _shaped(['hook_1', 'store_e2'], {'store_e2': 'row-a'})
+    engine = _shared(['hook_e', 'store_e1', 'store_e2'], control)
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: not_declared: '):
+        await _fetch(engine, 'cid-1', node='store_e2')
+    assert keyring.read == []

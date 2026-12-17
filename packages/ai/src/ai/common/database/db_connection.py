@@ -34,6 +34,13 @@ ends with one still open has it rolled back. The node's own work while one is op
 (``work``, ``discarded``): it sees the transaction's uncommitted writes, and runs in a savepoint so a failure of its
 own rolls back only itself. A generated query, SQL a model wrote, never runs while one is open: ``generated``
 refuses it, and its plan, before anything is sent.
+
+A transaction that ends in a failure, without the caller's ``commit`` or ``rollback``, leaves the pipe in an
+"ended by failure" state: the connection was lost under it, the database rolled the whole of it back under a failed
+statement, or the pipe's owner ended it for a statement it stopped (``fail_transaction``). Every statement is then
+refused (``TRANSACTION_ENDED_BY_FAILURE``), so the rest of a batch never runs outside the transaction it was
+written for and is saved statement by statement. ``rollback`` acknowledges it and succeeds, ``commit`` acknowledges
+it and is refused as rolled back, and ``begin`` acknowledges it and opens a new transaction.
 """
 
 import json
@@ -942,6 +949,14 @@ NO_TRANSACTION_WORK = (
     'Check what is in the database before repeating that work, then send begin.'
 )
 
+#: The refusal of every statement on a pipe whose transaction ended in a failure, until a rollback, a commit or a
+#: begin acknowledges it (``PipeConnection.ended_by_failure``). One sentence for every cause, so a caller can match
+#: it; the database door answers it as its ``aborted`` kind.
+TRANSACTION_ENDED_BY_FAILURE = (
+    'The transaction on this pipe ended in a failure and was rolled back. No statement runs on this pipe until '
+    'that is acknowledged: send rollback, or begin to open a new transaction.'
+)
+
 #: An EXECUTE result over its row cap, R10's words; the database door's ``overflow`` on execute is raised with them.
 EXECUTE_OVERFLOW = 'EXECUTE query exceeded max_execute_rows={max_rows}'
 
@@ -968,6 +983,125 @@ def _transaction_aborted(conn: Connection) -> bool:
     except Exception:
         return False
     return getattr(info, 'transaction_status', None) == _TRANSACTION_STATUS_INERROR
+
+
+# psycopg2/psycopg3 report a session with no transaction block open as status 0 (IDLE), and a connection whose
+# state cannot be read as 4 (UNKNOWN).
+_TRANSACTION_STATUS_IDLE = 0
+_TRANSACTION_STATUS_UNKNOWN = 4
+
+
+def _database_in_transaction(conn: Connection) -> Optional[bool]:
+    """Whether the driver's own record says a transaction is open on the session.
+
+    The pipe's record of its transaction (``PipeConnection.in_transaction``) is SQLAlchemy's, which a database can
+    leave behind: SQLite rolls the whole transaction back under ``INSERT OR ROLLBACK``, a trigger's
+    ``RAISE(ROLLBACK)`` or a full disk, and a PostgreSQL procedure can end the one it was called in. The driver's
+    record follows the database: sqlite3's ``in_transaction``, psycopg's ``info.transaction_status``. PyMySQL's
+    status flag is not read: it is not set until a statement touches a transactional table, and DDL clears it
+    with a commit, so it cannot tell a rollback from either.
+
+    Args:
+        conn: The pipe's connection.
+
+    Returns:
+        True or False as the driver says; None when it cannot say (another driver, a connection that is closed
+        or invalidated, a driver that raises when asked). Never raises: it runs while a failed statement's error
+        is on its way to the caller, and an error of its own would replace that one.
+    """
+    try:
+        # Step 1: a connection SQLAlchemy closed or invalidated has no driver connection to ask, and asking for one
+        # would make SQLAlchemy connect again
+        if getattr(conn, 'invalidated', False) or getattr(conn, 'closed', False):
+            return None
+        raw = conn.connection.dbapi_connection
+        name = getattr(getattr(conn, 'dialect', None), 'name', '')
+        # Step 2: sqlite3 keeps a flag that follows SQLite's own autocommit state (and raises on a closed
+        # connection, which Step 4 answers)
+        if name == 'sqlite':
+            state = getattr(raw, 'in_transaction', None)
+            return state if isinstance(state, bool) else None
+        # Step 3: psycopg reports libpq's transaction status: idle is no transaction, anything else but unknown is
+        # one (active, in a transaction, or in an aborted one, which stays open until it is rolled back)
+        if name == 'postgresql':
+            status = getattr(getattr(raw, 'info', None), 'transaction_status', None)
+            if isinstance(status, bool) or not isinstance(status, int) or status == _TRANSACTION_STATUS_UNKNOWN:
+                return None
+            return status != _TRANSACTION_STATUS_IDLE
+        return None
+    except Exception:
+        # Step 4: a driver that cannot be asked (a closed connection, a connection SQLAlchemy cannot hand out)
+        # cannot say
+        return None
+
+
+#: The driver error numbers with which a database rolls the whole transaction back, by ``conn.dialect.name``, for
+#: the databases whose drivers keep no transaction state ``_database_in_transaction`` can read. InnoDB's deadlock
+#: (1213) on MySQL and MariaDB, SQL Server's deadlock victim (1205). MySQL's 1205, a lock wait timeout, rolls back
+#: only the statement unless the server runs with ``innodb_rollback_on_timeout``, so it is not one of them.
+_ENDS_TRANSACTION_CODES: dict[str, frozenset] = {
+    'mysql': frozenset((1213,)),
+    'mariadb': frozenset((1213,)),
+    'mssql': frozenset((1205,)),
+}
+
+# pyodbc's message for a SQL Server error ends with the server's error number in parentheses, before the ODBC call
+# that raised it: "... Rerun the transaction. (1205) (SQLExecDirectW)"
+_ODBC_NATIVE_CODE = re.compile(r'\((\d+)\)\s*\(SQL[A-Za-z]+\)')
+
+
+def _driver_error_code(exc: BaseException) -> Optional[int]:
+    """The database's own error number of a failure, as its driver reports it; None when it carries none.
+
+    The driver's exception is SQLAlchemy's ``.orig`` (or the failure itself when it is not wrapped). PyMySQL,
+    mysqlclient and pymssql put ``(number, message)`` in its ``args``; mysql-connector keeps the number on
+    ``errno``; pyodbc puts ``(sqlstate, message)`` there, the message ending with SQL Server's number in
+    parentheses (``_ODBC_NATIVE_CODE``). Never raises.
+
+    Args:
+        exc: The failure.
+
+    Returns:
+        The error number, or None.
+    """
+    try:
+        orig = getattr(exc, 'orig', None) or exc
+        # Step 1: a number in the first argument (PyMySQL, mysqlclient, pymssql); a bool is no error number
+        args = getattr(orig, 'args', None)
+        if isinstance(args, tuple) and args and isinstance(args[0], int) and not isinstance(args[0], bool):
+            return args[0]
+        # Step 2: mysql-connector's own attribute
+        errno = getattr(orig, 'errno', None)
+        if isinstance(errno, int) and not isinstance(errno, bool):
+            return errno
+        # Step 3: pyodbc's (sqlstate, message), the server's number at the end of the message
+        if isinstance(args, tuple) and len(args) >= 2 and isinstance(args[1], str):
+            found = _ODBC_NATIVE_CODE.search(args[1])
+            if found:
+                return int(found.group(1))
+        return None
+    except Exception:
+        # A failure whose driver exception cannot be read carries no number the pipe can use
+        return None
+
+
+def _ended_transaction(conn: Connection, exc: BaseException) -> bool:
+    """Whether a failure is one with which the database rolled the whole transaction back, by its error number.
+
+    For the dialects in ``_ENDS_TRANSACTION_CODES``; any other dialect is read by ``_database_in_transaction``.
+    Never raises.
+
+    Args:
+        conn: The pipe's connection.
+        exc: The failure the block raised.
+
+    Returns:
+        True for a deadlock that ended the transaction; False otherwise.
+    """
+    # The dialect names the numbers that end a transaction on its database; the same number elsewhere means
+    # something else
+    codes = _ENDS_TRANSACTION_CODES.get(getattr(getattr(conn, 'dialect', None), 'name', ''), frozenset())
+    return bool(codes) and _driver_error_code(exc) in codes
 
 
 def _run_statement(
@@ -1052,6 +1186,10 @@ class PipeConnection:
     succeeds, ``discarded`` in one that is always rolled back. A failure inside either rolls back only that work, so
     the caller's earlier writes stay and, on PostgreSQL, the transaction stays usable. A generated query and its plan
     never join it: ``generated`` refuses them while a transaction is open.
+
+    A transaction that ended in a failure (its connection lost, the database rolling the whole of it back under a
+    failed statement, ``fail_transaction``) leaves the pipe refusing every statement (``ended_by_failure``) until
+    ``finish`` or ``begin`` acknowledges it: no statement of the batch it belonged to is committed by itself.
     """
 
     def __init__(self, engine: Engine, *, transactional: bool = True) -> None:
@@ -1076,6 +1214,9 @@ class PipeConnection:
         # (a statement sent through execute, an insert lane's batch) and when its COMMIT is sent. Only begin clears
         # it, so no refusal after the transaction's loss or end says nothing of it was committed
         self._may_be_durable = False
+        # Whether the pipe's last transaction ended in a failure the caller has not acknowledged: set where the
+        # transaction is let go without the caller's commit or rollback, cleared by finish, begin and close
+        self._ended = False
         # Reentrant: execute and finish run their work through connection() while holding it
         self._lock = threading.RLock()
 
@@ -1090,6 +1231,14 @@ class PipeConnection:
         return self._trans is not None
 
     @property
+    def ended_by_failure(self) -> bool:
+        """Whether the pipe's last transaction ended in a failure no rollback, commit or begin has acknowledged.
+
+        No transaction is open then (``in_transaction`` is False), and every statement is refused until one does.
+        """
+        return self._ended
+
+    @property
     def joins_transaction(self) -> bool:
         """Whether work on this pipe runs inside a database transaction now: begin opened one, on a database that has them."""
         return self._trans is not None and self._transactional
@@ -1102,30 +1251,56 @@ class PipeConnection:
         the first statement) is rolled back when the block ends, so no read holds a transaction open between calls
         and the next unit starts clean. Inside one, the block's work stays in it.
 
+        A block that raises inside a transaction the database no longer has ends the pipe's transaction too, as
+        ended by failure: the database rolled the whole of it back under the failed statement, as the driver's own
+        record shows (SQLite, PostgreSQL), or as the error's number says (a deadlock on MySQL, MariaDB or SQL
+        Server, whose drivers keep no record the pipe can read).
+
         Yields:
             The connection.
 
         Raises:
+            TransactionAbortedError: The pipe's last transaction ended in a failure that no rollback, commit or begin
+                has acknowledged (``TRANSACTION_ENDED_BY_FAILURE``); nothing is sent.
             TransactionNotCommittedError: The connection was lost while a transaction was open on it; the database
                 rolled the transaction back.
             TransactionLostError: The same, after work was written in the transaction.
         """
         with self._lock:
-            # Step 1: a connection SQLAlchemy invalidated (the database went away) is no use; a transaction that was
-            # open on it is gone with it, and the caller has to be told rather than handed a fresh connection
+            # Step 1: a transaction that ended in a failure takes no more work: a statement run now would be outside
+            # the transaction its caller wrote it for, and committed by itself
+            if self._ended:
+                raise TransactionAbortedError(TRANSACTION_ENDED_BY_FAILURE)
+            # Step 2: a connection SQLAlchemy invalidated (the database went away) is no use; a transaction that was
+            # open on it is gone with it, and the caller has to be told rather than handed a fresh connection. The
+            # statements that follow are refused (Step 1) until the caller acknowledges the loss
             if self._conn is not None and self._conn.invalidated:
                 lost = self._trans is not None
                 self._drop()
                 if lost:
+                    self._ended = True
                     raise self._lost_error('The connection to the database was lost')
-            # Step 2: connect on the first call that needs the database
+            # Step 3: connect on the first call that needs the database
             if self._conn is None:
                 self._conn = self._engine.connect()
             conn = self._conn
+            # Step 4: whether the database itself holds the pipe's transaction open as the block starts, by the
+            # driver's record; only a transaction it held can be one it ended under the block
+            held = self._trans is not None and _database_in_transaction(conn) is True
             try:
                 yield conn
+            except BaseException as exc:
+                # Step 5: the block failed, and the database no longer has the transaction: it rolled the whole of
+                # it back, by the driver's record of a transaction it held, or by an error number that always ends
+                # one (a deadlock). The pipe lets its own go as well, or the next statement would run in a fresh
+                # implicit transaction and the caller's commit would save only what followed the failure
+                if self._trans is not None and (
+                    (held and _database_in_transaction(conn) is False) or _ended_transaction(conn, exc)
+                ):
+                    self._end_by_failure()
+                raise
             finally:
-                # Step 3: outside a transaction, end what the block began implicitly so nothing is held open
+                # Step 6: outside a transaction, end what the block began implicitly so nothing is held open
                 if self._trans is None:
                     self._end_implicit(conn)
 
@@ -1328,17 +1503,28 @@ class PipeConnection:
     def begin(self) -> None:
         """Open a transaction on this pipe's connection; it lasts until ``finish`` or ``close``.
 
+        A begin on a pipe whose last transaction ended in a failure acknowledges that and opens a new one; a begin
+        that fails leaves the pipe as it was, still refusing statements.
+
         Raises:
             ValueError: A transaction is already open on this pipe.
         """
-        with self.connection() as conn:
-            # Step 1: one transaction per pipe at a time; a nested one is a savepoint, sent through execute
-            if self._trans is not None:
-                raise ValueError(TRANSACTION_ALREADY_OPEN)
-            # Step 2: connection() left nothing open after the pipe's last call, so the begin is the transaction's;
-            # nothing of a new transaction can be committed yet
-            self._trans = conn.begin()
-            self._may_be_durable = False
+        with self._lock:
+            # Step 1: the begin acknowledges a transaction that ended in a failure, so the connection is handed
+            # out again; should the begin fail, the pipe stays ended by failure (or as the failure left it)
+            ended, self._ended = self._ended, False
+            try:
+                with self.connection() as conn:
+                    # Step 2: one transaction per pipe at a time; a nested one is a savepoint, sent through execute
+                    if self._trans is not None:
+                        raise ValueError(TRANSACTION_ALREADY_OPEN)
+                    # Step 3: connection() left nothing open after the pipe's last call, so the begin is the
+                    # transaction's; nothing of a new transaction can be committed yet
+                    self._trans = conn.begin()
+                    self._may_be_durable = False
+            except BaseException:
+                self._ended = self._ended or ended
+                raise
 
     def finish(self, *, commit: bool) -> None:
         """Commit or roll back the transaction begin opened on this pipe; the pipe keeps its connection unless that fails.
@@ -1352,6 +1538,11 @@ class PipeConnection:
         went while it was answered) is raised as the database's own error, with no code: the server cannot always
         tell whether it was applied. The connection is discarded then, and the pipe's next call connects anew.
 
+        On a pipe whose transaction ended in a failure, either call acknowledges it, and the pipe takes statements
+        again: a rollback succeeds (the transaction is rolled back already), and a commit is refused as a commit of
+        an aborted transaction is, since nothing of it can be committed. A caller that sends its commit again is then
+        told no transaction is open; none of the three answers runs or saves anything.
+
         Args:
             commit: True to commit, False to roll back.
 
@@ -1360,13 +1551,30 @@ class PipeConnection:
                 the database.
             ValueError: No transaction is open, and work of the pipe's last one may be in the database.
             TransactionNotCommittedError: The connection, and the transaction with it, was lost before this call.
-            AbortedCommitError: ``commit`` was asked of a transaction PostgreSQL had already aborted; it has been
-                rolled back.
+            AbortedCommitError: ``commit`` was asked of a transaction PostgreSQL had already aborted, or of one that
+                ended in a failure; it has been rolled back.
             TransactionLostError: The transaction was lost after work was written in it.
-            TransactionAbortedError: ``commit`` was asked of an aborted transaction after work was written in it;
-                it has been rolled back.
+            TransactionAbortedError: ``commit`` was asked of an aborted transaction, or of one that ended in a
+                failure, after work was written in it; it has been rolled back.
         """
         with self._lock:
+            # Step 0: a transaction that ended in a failure is rolled back already. Either call acknowledges it; a
+            # rollback has nothing left to do, and a commit is refused, coded only when nothing was written in it
+            if self._ended:
+                self._ended = False
+                if not commit:
+                    return
+                if self._may_be_durable:
+                    raise TransactionAbortedError(
+                        'commit refused: the transaction on this pipe had already ended in a failure and was rolled '
+                        'back, but work sent in it may be in the database already (a statement that commits by '
+                        'itself, a table that does not roll back): check what is in the database before repeating '
+                        'it. The pipe stays open: begin again to retry.'
+                    )
+                raise AbortedCommitError(
+                    'commit refused: the transaction on this pipe had already ended in a failure and was rolled '
+                    'back; no changes were committed. The pipe stays open: begin again to retry.'
+                )
             # Step 1: checked before connecting, so a commit with nothing to commit costs no connection; while work
             # of the last transaction may be in the database (it was written, committed, or its commit went
             # unanswered), the refusal says so, with no code
@@ -1374,7 +1582,7 @@ class PipeConnection:
                 if self._may_be_durable:
                     raise ValueError(NO_TRANSACTION_WORK)
                 raise NoTransactionOpenError('No transaction is open on this pipe: send begin on it first')
-            with self.connection() as conn:
+            with self._acknowledging(), self.connection() as conn:
                 # Step 2: the transaction leaves the pipe whatever happens below; the caller begins anew to retry,
                 # and the mark stays until then
                 trans = self._trans
@@ -1412,14 +1620,65 @@ class PipeConnection:
                         'It has been rolled back; no changes were committed. The pipe stays open: begin again to retry.'
                     )
 
+    def fail_transaction(self) -> None:
+        """Roll back the transaction open on this pipe and leave the pipe ended by failure; never raises.
+
+        For the pipe's owner, when a statement it stopped (one past its time limit) leaves the transaction in a state
+        it cannot vouch for. The caller's next statements are refused until a rollback, a commit or a begin
+        acknowledges the end (``connection``); left open, or let go silently, the transaction's later statements
+        would run and be saved one by one. With no transaction open, nothing changes.
+        """
+        # Under the lock, so no statement lands between the rollback and the mark
+        with self._lock:
+            if self._trans is not None:
+                self._end_by_failure()
+
+    def _end_by_failure(self) -> None:
+        """Let go of the pipe's open transaction as ended by failure, rolling back what the database still holds of it.
+
+        Caller holds the lock, with a transaction open. Never raises: a rollback that fails costs the pipe its
+        connection, which ends the transaction on the database as well.
+        """
+        # Step 1: the transaction leaves the pipe, marked, before anything is sent: whatever the rollback below
+        # does, no later statement joins it or runs alone
+        trans = self._trans
+        self._trans, self._savepoints = None, []
+        self._ended = True
+        try:
+            # Step 2: one ROLLBACK ends what the database still holds (PostgreSQL's aborted transaction and its
+            # locks); where the database ended it already the driver sends nothing
+            trans.rollback()
+        except Exception as e:
+            # Step 3: a rollback the connection could not take leaves it in no known state: it goes
+            warning(f'Could not roll back a failed transaction on this pipe, discarding the connection: {e}')
+            self._drop()
+
+    @contextmanager
+    def _acknowledging(self) -> Iterator[None]:
+        """Run a commit or rollback, after which the pipe is not ended by failure whatever the block did.
+
+        ``finish`` is the caller's own end of its transaction: a loss it meets on the way (``connection``) is
+        answered to that very call, so it leaves nothing to acknowledge.
+
+        Yields:
+            Nothing.
+        """
+        try:
+            yield
+        finally:
+            # The caller has its answer: the next statement on the pipe is a unit of its own
+            self._ended = False
+
     def close(self) -> None:
         """Close this pipe's connection; a transaction still open on it is rolled back.
 
         Waits for a statement in flight on another thread, and never raises: it runs as the pipe ends.
         """
-        # The lock makes the close wait for a call in flight instead of closing the connection under it
+        # The lock makes the close wait for a call in flight instead of closing the connection under it; a pipe
+        # that is closed has no transaction left to acknowledge
         with self._lock:
             self._drop()
+            self._ended = False
 
     def _savepoint(self, conn: Connection, match: re.Match) -> None:
         """Map a savepoint statement the pipe recognises onto the savepoints it manages (SQLAlchemy nested transactions).

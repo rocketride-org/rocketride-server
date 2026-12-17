@@ -95,6 +95,39 @@ async def engine_for(
     return await conn._server.ensure_engine(control, authorize=authorize)
 
 
+def refuse_data_to_self_driven(control: 'TaskControl') -> None:
+    """
+    Refuse a caller's data for a run whose entry source drives itself (a listener or a scan).
+
+    Such a source pulls its own work and binds no target a caller's pipe could
+    reach, so the engine would hold an open (or a one-frame request) until its
+    target wait gives up. The rule is the one the engine key reads
+    (``EngineShape.self_driven``): the shape a moved control's next request
+    starts, else its engine's. Called before a dormant engine is started for
+    the data, by the frames that carry data only (a tool call carries none).
+
+    Args:
+        control: The caller's control.
+
+    Raises:
+        TaskError: TASK_INVALID_ARGUMENT, ``field='token'``, naming the source.
+    """
+    # Step 1: the source's kind as the engine the data would run on is keyed:
+    # the shape a restart moved the spec to, else the engine the control holds
+    shape = control.moved_to if control.moved else control.task
+    if shape is None or not shape.self_driven:
+        return
+
+    # Step 2: a bad target, named by the source the run starts from
+    raise TaskError(
+        TaskError.INVALID_ARGUMENT,
+        f'The source "{control.source}" ({control.provider}) of {control.address} drives itself (a listener or '
+        'a scan) and takes no data: nothing can be sent to it. Send to a pipeline whose source takes data, '
+        'such as a webhook, chat or dropper source',
+        field='token',
+    )
+
+
 def _team_self_driven(control: 'TaskControl', shape: Any) -> bool:
     """
     Whether starting ``shape`` for ``control`` starts a team pipe's listener or scan.

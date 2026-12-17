@@ -36,12 +36,47 @@ deploy fallback. Kept in exact parity with the TypeScript CLI's
 import json
 import os
 import sys
-from typing import Any, Dict
+from typing import Any, Awaitable, Callable, Dict, List, Tuple
 
 from ..utils.common import connect_client, prompt_line, run_cli_command
 from ..utils.env import NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE
 from ..utils.formatters import format_when
 from ..utils.output import Output
+
+#: Rows asked for per page: the most the server's list API serves in one page
+_LIST_PAGE_SIZE = 100
+
+
+async def _read_all_rows(
+    fetch_page: Callable[[int, int], Awaitable[Dict[str, Any]]],
+) -> Tuple[List[Dict[str, Any]], int]:
+    """
+    Read every page of a standard list envelope (``{rows, total, page, pageSize}``).
+
+    The server serves a list a page at a time (50 rows unless asked, at most
+    100), so one call returns only the first rows of a long listing such as a
+    project's audit trail. Pages are read in order until the rows reach the
+    total, or a page comes back short of its page size (the end of the list).
+
+    Args:
+        fetch_page: Reads one page, given its 1-based number and the page size.
+
+    Returns:
+        Every row in the server's order, and the total the last page reported.
+    """
+    rows: List[Dict[str, Any]] = []
+    page = 1
+    while True:
+        envelope = await fetch_page(page, _LIST_PAGE_SIZE)
+        page_rows = envelope.get('rows') or []
+        rows.extend(page_rows)
+        total = envelope.get('total')
+        total = total if isinstance(total, int) else len(rows)
+        # The server clamps the page size; a page shorter than the size it served is the last one
+        served_size = envelope.get('pageSize') or _LIST_PAGE_SIZE
+        if len(rows) >= total or len(page_rows) < served_size:
+            return rows, total
+        page += 1
 
 
 def _print_deployment(out: Output, deployment: Dict[str, Any]) -> None:
@@ -175,17 +210,19 @@ async def run_deploy(args) -> int:
             client = await _connect_deploy(args, out)
             if client is None:
                 return 1
-            envelope = await client.deploy.list(team_id=args.team)
-            rows = envelope.get('rows', [])
+            # Every page: the server serves the listing a page at a time
+            rows, total = await _read_all_rows(
+                lambda page, page_size: client.deploy.list(team_id=args.team, page=page, page_size=page_size)
+            )
             if not rows:
                 out.line('No deployments found')
             else:
-                out.line(f'Found {len(rows)} deployment(s) (of {envelope.get("total", len(rows))}):')
+                out.line(f'Found {len(rows)} deployment(s) (of {total}):')
                 out.line('')
                 for row in rows:
                     _print_deployment(out, row)
                     out.line('')
-            out.result({'deployments': rows, 'total': envelope.get('total', len(rows))})
+            out.result({'deployments': rows, 'total': total})
             return 0
 
         if subcommand == 'get':
@@ -207,33 +244,39 @@ async def run_deploy(args) -> int:
             client = await _connect_deploy(args, out)
             if client is None:
                 return 1
-            envelope = await client.deploy.versions(args.project)
-            rows = envelope.get('rows', [])
+            # Every page: the server serves the listing a page at a time
+            rows, total = await _read_all_rows(
+                lambda page, page_size: client.deploy.versions(args.project, page=page, page_size=page_size)
+            )
             if not rows:
                 out.line('No versions found')
             else:
-                out.line(f'Found {len(rows)} version(s) (of {envelope.get("total", len(rows))}):')
+                out.line(f'Found {len(rows)} version(s) (of {total}):')
                 for row in rows:
                     published_by = row.get('publishedBy') or {}
                     who = published_by.get('name') or published_by.get('email') or ''
                     by = f'  by {who}' if who else ''
                     comment = f'  {row["comment"]}' if row.get('comment') else ''
                     out.line(f'v{row.get("version", "?")}  {format_when(row.get("publishedAt"))}{by}{comment}')
-            out.result({'versions': rows, 'total': envelope.get('total', len(rows))})
+            out.result({'versions': rows, 'total': total})
             return 0
 
         if subcommand == 'history':
             client = await _connect_deploy(args, out)
             if client is None:
                 return 1
-            envelope = await client.deploy.history(args.project, team_id=args.team)
-            rows = envelope.get('rows', [])
+            # Every page: the trail is unbounded and the server serves it a page at a time
+            rows, total = await _read_all_rows(
+                lambda page, page_size: client.deploy.history(
+                    args.project, team_id=args.team, page=page, page_size=page_size
+                )
+            )
             if not rows:
                 out.line('No history found')
             else:
                 for row in rows:
                     _print_history_entry(out, row)
-            out.result({'history': rows, 'total': envelope.get('total', len(rows))})
+            out.result({'history': rows, 'total': total})
             return 0
 
         # deploy failures: why a deployed engine failed or a schedule was refused
@@ -241,14 +284,18 @@ async def run_deploy(args) -> int:
             client = await _connect_deploy(args, out)
             if client is None:
                 return 1
-            envelope = await client.deploy.failures(args.project, args.version)
-            rows = envelope.get('rows', [])
+            # Every page: the server serves the listing a page at a time
+            rows, total = await _read_all_rows(
+                lambda page, page_size: client.deploy.failures(
+                    args.project, args.version, page=page, page_size=page_size
+                )
+            )
             if not rows:
                 out.line('No failures found')
             else:
                 for row in rows:
                     _print_failure(out, row)
-            out.result({'failures': rows, 'total': envelope.get('total', len(rows))})
+            out.result({'failures': rows, 'total': total})
             return 0
 
         # deploy publish: the rung bind. The SDK method is named
@@ -345,7 +392,9 @@ async def run_deploy(args) -> int:
 
         return out.fail(f'Unknown deploy subcommand: {subcommand}')
 
-    return await run_cli_command(args, action)
+    # The artifact `deploy add` reads is the local input a --json=FILE must not name
+    artifact = getattr(args, 'file', None) if getattr(args, 'deploy_subcommand', None) == 'add' else None
+    return await run_cli_command(args, action, inputs=[artifact])
 
 
 async def _run_delete(args, out: Output) -> int:

@@ -386,11 +386,20 @@ class ConnectionMixin(DAPClient):
             'seq': self._next_seq(),
             'arguments': auth_args,
         }
+        # The socket this login goes out on, for the refusal below
+        sent_on = self._transport
         try:
             response = await self.request(request, timeout=timeout)
         except Exception:
             raise
         if not response.get('success', False):
+            # The server ends a connection once it has refused its login (a bad credential, a protocol it does
+            # not speak, too many attempts) and discards whatever arrives on it meanwhile. Its close is begun
+            # here as well, so the next login opens a new connection instead of sending its credential into
+            # this one, where nothing answers it. Not awaited: the close reports itself through
+            # on_disconnected as the server's own close does, and a login that follows waits it out
+            if sent_on is not None and sent_on.is_connected():
+                sent_on.disconnect()
             message = response.get('message', 'Authentication failed')
             result: Dict[str, Any] = {'message': message}
             if message == _NO_AUTH_MESSAGE and not str(auth_args['auth'] or '').strip():
@@ -650,12 +659,23 @@ class ConnectionMixin(DAPClient):
         If ``credential`` is provided and differs from the current credential,
         logs out (best-effort) before logging in with the new credential.
         If already authenticated with the same credential, this is a no-op.
+
+        A refused login raises ``AuthenticationException``, and the server ends
+        that connection: the client closes it too, and the next ``login()``
+        opens a new one. Until then the client is attached only, so a
+        persistent client reconnects without sending the refused credential
+        again. The server allows a connection five logins
+        (``CONST_AUTH_MAX_ATTEMPTS_PER_CONN``); the sixth is refused.
         """
         # The credential: this call's, else the key the last set_env() gave, else the one the client holds (its auth
         # until a login replaces it with that login's credential or userToken), else the process environment's
         resolved = (
             credential or getattr(self, '_env_apikey', None) or self._apikey or os.environ.get('ROCKETRIDE_APIKEY', '')
         )
+        # Whitespace around a key is never part of it: a .env saved on Windows or a key mounted from a secret file
+        # ends it with a line break, which the server never matches. Whitespace inside it is kept
+        if isinstance(resolved, str):
+            resolved = resolved.strip()
 
         # URI change → detach + re-attach
         if uri:
@@ -668,6 +688,11 @@ class ConnectionMixin(DAPClient):
         # Ensure attached
         if not self.is_attached():
             await self._internal_attach(timeout)
+
+        # An explicit login supersedes a retry still sleeping, as an explicit attach does: the close of a
+        # refused login schedules one on a persistent client, and it would wake to log in again on the
+        # connection this login is about to authenticate. Asked after the attach, which can wait out that close
+        self._clear_reconnect_timer()
 
         # Auth change → logout first (best-effort). The session's credential is the one it logged in with, or the
         # userToken the server answered with, which _apikey keeps for reconnects: neither is a change
@@ -687,7 +712,16 @@ class ConnectionMixin(DAPClient):
             return self._connect_result or {}  # type: ignore[return-value]
 
         self._desired_state = 'authenticated'
-        return await self._internal_login(timeout)
+        try:
+            return await self._internal_login(timeout)
+        except AuthenticationException:
+            # A refused credential is refused on every connection: the client stays attached, so the
+            # reconnect the refusal's close starts does not log in with it again (as the TypeScript
+            # client does). Set before the close reaches on_disconnected, which reads it. A detach
+            # that came in meanwhile stands
+            if self._desired_state != 'detached':
+                self._desired_state = 'attached'
+            raise
 
     async def logout(self) -> None:
         """Deauthenticate: sends ``deauth`` to server, clears client auth state."""

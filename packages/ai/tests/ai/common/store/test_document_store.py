@@ -370,3 +370,57 @@ def test_a_question_with_a_vector_and_a_model_name_is_searched():
     store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'test-model'))
 
     store.searchSemantic.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# A caller's documents are not re-emitted as found
+# ---------------------------------------------------------------------------
+
+
+def _store_node(listeners):
+    """The store node dispatchSearch writes through, with these lanes wired."""
+    node = MagicMock()
+    node.instance.getListeners.return_value = listeners
+    return node
+
+
+def _caller_keyword_question():
+    """A caller's keyword question carrying a document of their own, recorded as the entry point records it."""
+    from ai.common.schema import mark_caller_attachments
+
+    question = Question(type=QuestionType.KEYWORD)
+    question.addQuestion('refund policy')
+    question.addDocuments(
+        Doc(page_content='a document the caller wrote', score=1.0, metadata=DocMetadata(objectId='c', chunkId=0))
+    )
+    mark_caller_attachments(question)
+    return question
+
+
+def test_a_search_that_found_nothing_emits_none_of_the_callers_documents():
+    """The caller's documents are not the store's: the documents and answers lanes carry nothing, the question is untouched."""
+    store = _FakeStore(create_result=True)
+    node = _store_node(['documents', 'answers', 'questions'])
+    question = _caller_keyword_question()
+    sent = list(question.documents)
+
+    store.dispatchSearch(node, question)
+
+    node.instance.writeDocuments.assert_called_once_with([])
+    (answer,) = node.instance.writeAnswers.call_args[0]
+    assert answer.answer == '[]'
+    (forwarded,) = node.instance.writeQuestions.call_args[0]
+    assert forwarded.documents == sent and forwarded.documents[0] is sent[0]
+
+
+def test_documents_a_node_attached_before_the_store_are_still_carried():
+    """A document an upstream node attached is pending input of the search and is emitted with what was found."""
+    store = _FakeStore(create_result=True)
+    node = _store_node(['documents'])
+    question = _caller_keyword_question()
+    question.addDocuments(Doc(page_content='found upstream', score=0.9, metadata=DocMetadata(objectId='n', chunkId=0)))
+
+    store.dispatchSearch(node, question)
+
+    (emitted,) = node.instance.writeDocuments.call_args[0]
+    assert [doc.page_content for doc in emitted] == ['found upstream']

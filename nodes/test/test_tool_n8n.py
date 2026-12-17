@@ -1258,3 +1258,115 @@ def test_two_streams_on_one_lane_are_numbered_in_turn():
         json.loads(bytes(call[3]).decode('utf-8'))['stream_index'] for call in inst.instance.calls if call[1] == A.BEGIN
     ]
     assert numbers == [0, 1], inst.instance.calls
+
+
+# ---------------------------------------------------------------------------
+# A file over n8n's payload limit is refused, and never sent
+# ---------------------------------------------------------------------------
+
+
+def _write_chunk(handler, *args):
+    """Call a media WRITE whose outcome the test reads from the state, not from the call: any raise is let go."""
+    real_aperr = getattr(_rocketlib, 'APERR', None)
+    tolerated = (ValueError, _PreventDefault) + ((real_aperr,) if isinstance(real_aperr, type) else ())
+    try:
+        handler(*args)
+    except tolerated:
+        pass
+
+
+@pytest.mark.parametrize('kind', ['image', 'audio', 'video'])
+def test_an_oversized_stream_is_refused_and_the_workflow_does_not_run_without_it(monkeypatch, kind):
+    """The refused file is not queued at END, and the flush runs no workflow on the input left without it."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst, sent = _flushing()
+    writer = getattr(inst, 'write' + kind.capitalize())
+    mime = f'{kind}/mp4'
+
+    # Text, then a stream that crosses the limit: the chunk that crosses it is refused
+    _collect(inst.writeText, 'caption')
+    _collect(writer, A.BEGIN, mime)
+    with pytest.raises(ValueError, match='exceeds'):
+        writer(A.WRITE, mime, b'12345')
+    _collect(writer, A.END, mime)
+
+    # Nothing of the refused stream is queued, and the flush refuses rather than sending the caption alone
+    assert inst._binary == []
+    with pytest.raises(ValueError, match='not triggered'):
+        inst.flush()
+    assert sent == []
+
+
+def test_later_chunks_of_a_refused_stream_are_not_kept(monkeypatch):
+    """Once a stream is refused, its gathered bytes are dropped and its later chunks gather nothing."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst = _bin_inst()
+    _collect(inst.writeImage, A.BEGIN, 'image/png')
+
+    # The chunk that crosses the limit, then more of the same stream
+    _write_chunk(inst.writeImage, A.WRITE, 'image/png', b'12345')
+    _write_chunk(inst.writeImage, A.WRITE, 'image/png', b'678')
+    _write_chunk(inst.writeImage, A.WRITE, 'image/png', b'9')
+
+    assert sum(len(slot['buf']) for slot in inst._avi_buffers.values()) == 0
+
+
+def test_files_that_fit_one_by_one_but_not_together_are_not_sent(monkeypatch):
+    """A flush never sends more file bytes than n8n's limit, however the bytes are split across streams."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst, sent = _flushing()
+
+    # Two images, each under the limit, together over it
+    for chunk in (b'abc', b'def'):
+        _collect(inst.writeImage, A.BEGIN, 'image/png')
+        _collect(inst.writeImage, A.WRITE, 'image/png', chunk)
+        _collect(inst.writeImage, A.END, 'image/png')
+
+    with pytest.raises(ValueError, match='exceeds'):
+        inst.flush()
+    assert sent == []
+
+
+def test_input_after_a_refused_flush_runs_the_workflow(monkeypatch):
+    """The refusal belongs to the batch it hit: input arriving after that flush is sent by the next one."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst, sent = _flushing(payload_mode='simple')
+
+    # A refused stream makes the first flush refuse
+    _collect(inst.writeImage, A.BEGIN, 'image/png')
+    _write_chunk(inst.writeImage, A.WRITE, 'image/png', b'12345')
+    _collect(inst.writeImage, A.END, 'image/png')
+    with pytest.raises(ValueError):
+        inst.flush()
+
+    # Later input goes alone to the workflow
+    _collect(inst.writeText, 'next')
+    inst.flush()
+    assert sent == [({'data': 'next'}, None)]
+
+
+def test_a_stream_refused_mid_way_refuses_the_batch_it_ends_in(monkeypatch):
+    """A stream still arriving at a flush is not part of it, refused or not: the batch it ENDS in is not sent."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst, sent = _flushing(payload_mode='simple')
+
+    # Text, then an image that crosses the limit before the engine flushes
+    _collect(inst.writeText, 'caption')
+    _collect(inst.writeImage, A.BEGIN, 'image/png')
+    _write_chunk(inst.writeImage, A.WRITE, 'image/png', b'12345')
+
+    # The flush sends the text gathered before it: the refused image was never part of this batch
+    try:
+        inst.flush()
+        refused = ''
+    except ValueError as exc:
+        refused = str(exc)
+    assert refused == '', 'a flush refused a batch the oversized stream did not end in'
+    assert sent == [({'data': 'caption'}, None)]
+
+    # The image ends after the flush; the batch it ends in runs no workflow on what is left without it
+    _collect(inst.writeImage, A.END, 'image/png')
+    _collect(inst.writeText, 'x')
+    with pytest.raises(ValueError, match='not triggered'):
+        inst.flush()
+    assert sent == [({'data': 'caption'}, None)]

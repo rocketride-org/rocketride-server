@@ -104,6 +104,49 @@ class DAPClient(DAPBase):
         """
         return await self._transport.send(message)
 
+    @staticmethod
+    def _timed_out(timeout: float) -> asyncio.TimeoutError:
+        """
+        The error of a request that ran out of time, worded as TypeScript words it.
+
+        Args:
+            timeout: The timeout that ran out, in ms.
+
+        Returns:
+            ``asyncio.TimeoutError('Request timed out after <n>ms')``.
+        """
+        # A whole number of ms prints without a fraction: 1.0 reads 1ms
+        ms = int(timeout) if float(timeout).is_integer() else timeout
+        return asyncio.TimeoutError(f'Request timed out after {ms}ms')
+
+    async def _send_within(self, message: Dict[str, Any], timeout: Optional[float] = None) -> None:
+        """
+        Send a message, bounded by a timeout: a peer that stops reading makes a send wait for buffer space for good.
+
+        TypeScript's socket never blocks a send, so there a timeout that is running covers the transmit by
+        itself; here the transmit is what can wait, and it is held to the same bound. A send cut short leaves its
+        frame whole in the socket's buffer (the websockets library writes a frame before it waits), so the
+        connection stays usable.
+
+        Args:
+            message: The DAP message to send.
+            timeout: The bound in ms; None is the client's ``request_timeout``, and with neither the send waits
+                as long as the transport does.
+
+        Raises:
+            asyncio.TimeoutError: ``Request timed out after <n>ms`` when the bound runs out first.
+        """
+        # The call's own bound, else the client's; neither means waiting, as documented
+        bound = timeout if timeout is not None else self._request_timeout
+        if bound is None:
+            await self._send(message)
+            return
+        try:
+            await asyncio.wait_for(self._send(message), timeout=bound / 1000.0)
+        except asyncio.TimeoutError:
+            # Worded as a request that ran out of time: the setting that ran out is the request timeout
+            raise self._timed_out(bound) from None
+
     async def on_connected(self, connection_info: Optional[str] = None) -> None:
         """
         Handle connection established event.
@@ -240,7 +283,8 @@ class DAPClient(DAPBase):
 
         Args:
             message: Request message with required DAP fields
-            timeout: Optional per-request timeout in ms. Overrides the default request_timeout.
+            timeout: Optional per-request timeout in ms. Overrides the default request_timeout. It bounds the
+                whole request, the transmit included; with neither, the request waits for its answer.
 
         Returns:
             dict: Response message from the server
@@ -248,7 +292,7 @@ class DAPClient(DAPBase):
         Raises:
             RuntimeError: If request is missing required fields or fails
             ConnectionError: If connection fails during request
-            asyncio.TimeoutError: If response times out
+            asyncio.TimeoutError: If the request is not sent and answered within the timeout
         """
         # Validate required fields
         if 'command' not in message:
@@ -284,18 +328,35 @@ class DAPClient(DAPBase):
         setattr(future, SENT_ON, sent_on)
         self._pending_requests[seq] = future
 
+        # One deadline for the whole request, started before the transmit as TypeScript's timer is: a server that
+        # stops reading holds the send, and the timeout is the caller's bound on all of it (ms -> seconds)
+        effective_timeout = timeout if timeout is not None else self._request_timeout
+        loop = asyncio.get_running_loop()
+        deadline = None if effective_timeout is None else loop.time() + effective_timeout / 1000.0
+
         try:
-            # Send request through transport
-            await self._send(message)
+            # Send request through transport, within the request's timeout
+            await self._send_within(message, effective_timeout)
+        except asyncio.TimeoutError as timed_out:
+            # The transmit used the whole timeout: the request has run out of time, not failed to send. With no
+            # timeout set, a timeout can only be the transport's own, which is a send that failed
+            self._pending_requests.pop(seq, None)
+            if effective_timeout is None:
+                self.raise_exception(ConnectionError('Could not send request'))
+            self.raise_exception(timed_out)
+        except ValueError as refused:
+            # The transport refused the message itself (over the server's size limit, or not
+            # JSON) before sending anything: the caller gets that reason, the connection is fine
+            self._pending_requests.pop(seq, None)
+            self.raise_exception(refused)
         except Exception:
             self._pending_requests.pop(seq, None)
             self.raise_exception(ConnectionError('Could not send request'))
 
         try:
-            # Wait for correlated response, with optional timeout (ms → seconds)
-            effective_timeout = timeout if timeout is not None else self._request_timeout
-            if effective_timeout is not None:
-                response = await asyncio.wait_for(future, timeout=effective_timeout / 1000.0)
+            # Wait for correlated response, with what is left of the timeout
+            if deadline is not None:
+                response = await asyncio.wait_for(future, timeout=max(0.0, deadline - loop.time()))
             else:
                 response = await future
             return response
@@ -316,8 +377,7 @@ class DAPClient(DAPBase):
         except asyncio.TimeoutError:
             # Handle timeouts specifically
             # As TypeScript words it; wait_for only raises this when effective_timeout is set
-            ms = int(effective_timeout) if float(effective_timeout).is_integer() else effective_timeout
-            self.raise_exception(asyncio.TimeoutError(f'Request timed out after {ms}ms'))
+            self.raise_exception(self._timed_out(effective_timeout))
 
         except Exception as e:
             # Handle other errors

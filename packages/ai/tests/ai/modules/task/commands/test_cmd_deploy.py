@@ -1655,6 +1655,40 @@ class TestStateAndSchedules:
         assert account_stub.deployments_schedule_set.await_args.args[4] is None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'schedule',
+        [
+            pytest.param('0 0 31 2 *', id='a date no month has'),
+            pytest.param('* * * * * *', id='six fields'),
+            pytest.param('0 0 * * * * 2030', id='seven fields'),
+        ],
+    )
+    async def test_schedule_set_refuses_a_cron_the_scheduler_cannot_fire(self, account_stub, schedule):
+        """A cron that never fires, or is not five fields, is refused before it is stored, and preview says the same."""
+        conn = _make_conn(_account_info())
+
+        with pytest.raises(ValueError, match='Invalid schedule'):
+            await conn._deploy_schedule_set(
+                {}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 's1', 'schedule': schedule}
+            )
+
+        account_stub.deployments_schedule_set.assert_not_awaited()
+        preview = await conn._deploy_preview({}, {'schedule': schedule})
+        assert preview['body']['valid'] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('schedule', ['*/5 * * * *', '0 2 * * 1-5', '0 0 29 2 *', '@hourly', '@midnight'])
+    async def test_schedule_set_takes_a_cron_the_scheduler_fires(self, account_stub, schedule):
+        """Five fields that fire (a leap day included) and the presets are stored as written."""
+        conn = _make_conn(_account_info())
+
+        await conn._deploy_schedule_set(
+            {}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 's1', 'schedule': schedule}
+        )
+
+        assert account_stub.deployments_schedule_set.await_args.args[4] == schedule
+
+    @pytest.mark.asyncio
     async def test_schedule_set_rejects_source_not_in_artifact(self, account_stub):
         # A schedule for a source the deployed artifact does not contain
         # would fail on every cron tick — refused at write time instead.

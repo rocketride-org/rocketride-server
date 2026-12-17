@@ -34,9 +34,11 @@ chosen file to the `rocketride` CLI's `--pipeline` flag (`rocketride start
 ## Guardrails as a safety net
 
 A [`guardrails`](/nodes/guardrails) node placed on the `answers` lane validates
-LLM output before it reaches the response target. If the output fails
-validation, the guardrail can block it or route it to an error handler rather
-than returning it to the caller.
+LLM output before it reaches the response target. With its policy mode set to
+**Block**, an output that fails a check is dropped, not passed on, and a
+warning naming the rule is logged; the default, **Warn**, logs the warning and
+passes the output on. The node has no error lane, so a blocked output cannot be
+routed to a handler: the caller gets no answer from it.
 
 ## Observability-driven debugging
 

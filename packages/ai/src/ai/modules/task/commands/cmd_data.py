@@ -46,7 +46,7 @@ from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
 from ..types import SessionChanged, require_session, session_standing, standing_holds
-from .engine_access import engine_for, wait_running
+from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
 _SESSION_CHANGED = 'The session changed while the request was prepared: send it again'
@@ -127,6 +127,10 @@ def _stream_settled(record: OpenPipe) -> None:
 
 
 # ==== The binding a frame belongs to ===============================================
+
+
+#: The frames that carry a caller's data into the run's source: a pipe's open and a one-frame request
+_DATA_FRAMES = frozenset({'open', 'process'})
 
 
 def _object_failed(body: Any) -> bool:
@@ -424,6 +428,18 @@ class DataCommands(DAPConn):
                     raise SessionChanged(_OPEN_SESSION_CHANGED)
                 raise SessionChanged(_ANSWER_SESSION_CHANGED)
 
+            # Step 6: an open answered after its caller's socket closed reaches
+            # no one. The transport lets a handler finish after the peer has
+            # gone, so an open that waited for an engine slot is granted then;
+            # nobody holds its pipe id, so nobody can write, cancel or close it.
+            # Its pipe ends now as one nobody will close (a cancel, then a
+            # close), its slot free for the callers still waiting
+            if kept and self._connection_closed():
+                self._release_unanswered_open(control, frame, body)
+                raise ConnectionError(
+                    f'The connection closed before the open was answered: pipe {body["pipeId"]} was released'
+                )
+
             # The envelope is keyed off the INBOUND request so the inbound
             # DAPConn correlates it to the originating client (_send_data
             # builds its own outbound packet with a fresh seq)
@@ -505,7 +521,9 @@ class DataCommands(DAPConn):
             and the admitted per-call params.
 
         Raises:
-            TaskError: TASK_PARAM_REJECTED, or the engine could not start.
+            TaskError: TASK_PARAM_REJECTED; TASK_INVALID_ARGUMENT (``field='token'``)
+                for data sent to a run whose source drives itself; or the
+                engine could not start.
             OutOfCreditsError: The paying unit is out of credit.
             PermissionError: A scoped key on a publication that is not free.
             SubscriptionRequiredError: No subscription to a paid publication.
@@ -515,6 +533,11 @@ class DataCommands(DAPConn):
         # names a control id reaches no resolver, so the control's own cached
         # verdict answers here
         await store_gate.require_access(control, account)
+
+        # Step 1a: data for a source that takes none is refused before a dormant
+        # engine is started for it; a tool call hands the source no data
+        if arguments.get('subcommand') in _DATA_FRAMES:
+            refuse_data_to_self_driven(control)
 
         # Step 2: the engine under the control's hold, started again when it
         # stopped on its inactivity timer (plan 7.2) after the caller's team
@@ -873,6 +896,50 @@ class DataCommands(DAPConn):
             if control.draining:
                 await self._server.settle_drains(control)
 
+    def _connection_closed(self) -> bool:
+        """
+        Whether this connection's socket has closed, so an answer sent now reaches no one.
+
+        A server-side disconnect drains with the socket still connected, so
+        its handlers' answers go out; only a socket that is gone reads closed.
+
+        Returns:
+            True when the transport is no longer connected.
+        """
+        # A handler driven with no transport has no socket to lose
+        transport = getattr(self, '_transport', None)
+        return transport is not None and not transport.is_connected()
+
+    def _release_unanswered_open(self, control: 'TaskControl', frame: '_Frame', body: Dict[str, Any]) -> None:
+        """
+        End a pipe whose open was granted after its caller's connection closed.
+
+        The open's answer, the pipe id every later frame names, reached no
+        one, so the pipe ends as one nobody will close: its record retired as
+        a binding that did not complete, and its engine slot released with a
+        cancel then a close (``_release_engine_slot``), so the object fails
+        before any node's close hook could commit it and the slot is free
+        now, not when the engine reaps the pipe idle.
+
+        Args:
+            control: The control the open recorded the pipe on.
+            frame: The open's binding (its request id names the record).
+            body: The engine's open answer (``pipeId``).
+        """
+        # Step 1: the open's own record on the slot: a pipe on another engine under the same slot number stays
+        slot = body['pipeId']
+        records = [
+            record for record in control.open_pipes.get(slot, []) if record.correlation_id == frame.correlation_id
+        ]
+
+        # Step 2: retired as not completed, then the engine's end of it, scheduled
+        for record in records:
+            self._retire(control, record, False)
+            self._release_engine_slot(control, slot, record)
+
+        # Step 3: a control a restart moved off an engine lets it go once its last pipe there is gone
+        self._server.settle_drains_soon(control)
+
     def _retire(self, control: 'TaskControl', record: OpenPipe, succeeded: bool) -> None:
         """
         A pipe ended: its record is retired and the binding counted.
@@ -985,8 +1052,9 @@ class DataCommands(DAPConn):
         Schedule the engine's end of a pipe whose session ended, so its slot is free now, not when it is reaped idle.
 
         Scheduled, never awaited: the session's end runs this before its first
-        await. With no running loop the engine's idle reaper takes the slot,
-        as it did before.
+        await. An open granted after its connection closed ends its pipe the
+        same way (``_release_unanswered_open``). With no running loop the
+        engine's idle reaper takes the slot.
 
         Args:
             control: The control the pipe was open on.

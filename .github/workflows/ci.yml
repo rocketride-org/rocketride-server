@@ -376,6 +376,33 @@ jobs:
       - run: node --test packages/server/scripts/runtime-libs.test.js
 
   # ---------------------------------------------------------------------------
+  #  ESLint — TypeScript (.ts, .tsx, .mts): the shell import contract
+  #  (no-restricted-imports, the webview-realm no-restricted-syntax ban) and
+  #  every other rule eslint.config.mjs gives those files. lint:scripts above
+  #  matches build scripts only, so nothing else runs these rules. Reported,
+  #  not yet blocking: the job may fail without failing the run, and it is
+  #  left out of ci-ok's needs until the violations it reports are fixed.
+  # ---------------------------------------------------------------------------
+  eslint-ts:
+    name: ESLint (TypeScript, not blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run lint:ts
+
+  # ---------------------------------------------------------------------------
   #  gitleaks — secret scan. Installs the binary directly because the upstream
   #  gitleaks-action v2 requires a paid GITLEAKS_LICENSE for org-owned repos;
   #  the binary itself is MIT-licensed and free. Mirrors the local lefthook hook.

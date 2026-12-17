@@ -1,5 +1,6 @@
 """Pipeline utility functions: the format marker, source resolution, and the refusals of what no pipeline holds."""
 
+import math
 import re
 from typing import Any, Callable, Dict, Optional
 
@@ -237,6 +238,62 @@ def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sent
         named = component if isinstance(component, dict) else {}
         owner = str(named.get('id') or named.get('provider') or f'component {index}')
         walk(component, owner, '')
+
+    # Step 2: everything else the pipeline holds
+    walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
+    return errors
+
+
+#: Why a number JSON cannot hold is refused. It names the place, never the value.
+NON_FINITE_NUMBER_REFUSED = (
+    '{where} holds NaN or an infinity, which is not a number JSON can hold: no JSON reader takes it, the engine '
+    'included. Write a finite number.'
+)
+
+
+def non_finite_number_errors(pipeline: Dict[str, Any]) -> list:
+    """
+    Every place a pipeline holds NaN, Infinity or -Infinity (or a literal too large for a float, read as one).
+
+    Python's JSON reader takes these and its writer writes them back, but no JSON standard has them: the CLI's own
+    reader, the TypeScript client's ``JSON.parse`` and the engine's reader all refuse them. Every value is read, at
+    any depth, each named by its component and path as :func:`engine_env_macro_errors` names a field.
+
+    Args:
+        pipeline: The pipeline dict.
+
+    Returns:
+        Error entries ``{id, message}``, in the pipeline's order; empty when every number is finite.
+    """
+    errors: list = []
+
+    def walk(value: Any, owner: str, path: str) -> None:  # noqa: ANN401
+        """
+        Add an error to ``errors`` for each non-finite float in ``value``, at any depth.
+
+        Args:
+            value: The value to read: a scalar, or a dict, list or tuple whose items are read in turn.
+            owner: What the error is named by: the component's id, or ``pipeline`` for the rest of it.
+            path: Where ``value`` sits under ``owner`` (``config.limits[0]``); '' at the top.
+
+        Returns:
+            None: the errors are appended to ``errors``.
+        """
+        # A bool is a number to Python, never to JSON: only a float can be NaN or an infinity
+        if isinstance(value, float) and not math.isfinite(value):
+            errors.append({'id': owner, 'message': NON_FINITE_NUMBER_REFUSED.format(where=f'{owner}: {path}')})
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                walk(item, owner, f'{path}.{key}' if path else str(key))
+        elif isinstance(value, (list, tuple)):
+            for index, item in enumerate(value):
+                walk(item, owner, f'{path}[{index}]' if path else f'[{index}]')
+
+    # Step 1: each component, named by its id, as the macro check names one
+    components = pipeline.get('components') or []
+    for index, component in enumerate(components if isinstance(components, list) else []):
+        named = component if isinstance(component, dict) else {}
+        walk(component, str(named.get('id') or named.get('provider') or f'component {index}'), '')
 
     # Step 2: everything else the pipeline holds
     walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')

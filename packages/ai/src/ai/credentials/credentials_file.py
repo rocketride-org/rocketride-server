@@ -125,6 +125,12 @@ The file:
   (a baseline requirement there). A file that cannot be made private is not
   written at all: the write fails, naming the file, rather than leave the key
   open to whoever its folder lets in.
+- **The folder.** On POSIX an existing folder of the file is refused before
+  anything in it is read when it is a symbolic link, is not owned by the
+  server's effective user, or its group or other users may write in it:
+  another local user could have made it, or may put a key file and
+  connections sealed under that key in it, which the server would load as
+  its own. One that does not exist yet is made on the first write, mode 0700.
 """
 
 from __future__ import annotations
@@ -140,6 +146,7 @@ import json
 import logging
 import os
 import re
+import stat
 import tempfile
 import threading
 import time
@@ -1002,6 +1009,48 @@ def _stamp_of(stat: os.stat_result) -> _Stamp:
     return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
 
+def _check_folder(folder: str) -> None:
+    """
+    Refuse a keyring folder another local user could have made, or may write in (POSIX).
+
+    Its own status is read (``lstat``, so a link is seen as one): a symbolic
+    link, a folder not owned by the server's effective user, and one its
+    group or other users may write in are refused. A folder that does not
+    exist yet passes: the first write makes it, mode 0700. Windows is
+    skipped: its folders carry access lists, not owners and mode bits.
+
+    Args:
+        folder: The folder the keyring file sits in.
+
+    Raises:
+        CredentialsFileError: The folder is refused, or its status cannot be read.
+    """
+    if os.name == 'nt':
+        return
+    try:
+        status = os.lstat(folder)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise CredentialsFileError(f'The keyring folder {folder} cannot be checked: {e.strerror}') from None
+
+    # What is wrong with it, if anything; the fix is the same for each
+    if stat.S_ISLNK(status.st_mode):
+        why = 'is a symbolic link'
+    elif not stat.S_ISDIR(status.st_mode):
+        why = 'is not a folder'
+    elif status.st_uid != os.geteuid():
+        why = f"is owned by uid {status.st_uid}, not by the server's user (uid {os.geteuid()})"
+    elif status.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        why = f'can be written by other users (mode {stat.S_IMODE(status.st_mode):o})'
+    else:
+        return
+    raise CredentialsFileError(
+        f'The keyring folder {folder} {why}, so saved connections in it are not read: make it a folder of the '
+        "server's user that only that user can write in (chmod 700)"
+    )
+
+
 def _restrict(fd: int, path: str, target: str) -> None:
     """
     Make a file readable and writable by this process's user alone, as mode 0600 does.
@@ -1256,12 +1305,16 @@ class FileKeyringBackend:
 
         Raises:
             ValueError: The path ends in ``.key``, so it would be its own key file.
+            CredentialsFileError: Its folder exists and another user could
+                have made it or may write in it (POSIX, ``_check_folder``).
         """
         self._path = os.path.abspath(path)
         self._key_path = os.path.splitext(self._path)[0] + '.key'
         if self._key_path == self._path:
             raise ValueError("The keyring file cannot end in .key: that name is its key file's")
         self._lock_path = self._path + '.lock'
+        # Before anything in it is read: a folder another user planted could hold a key and connections of theirs
+        _check_folder(os.path.dirname(self._path))
 
         # Reentrant: a write holds it while it fetches the master key, which takes it too
         self._lock = threading.RLock()

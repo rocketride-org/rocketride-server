@@ -90,14 +90,20 @@ async def main():
         on_event=on_event,
     )
     await client.connect()
-    # Later: use(), send_files(), etc. If the connection drops, the client
-    # retries forever (linear backoff) — except on auth failure.
+    try:
+        # The app's work goes here: use(), send_files(), etc. If the connection
+        # drops meanwhile, the client retries (linear backoff), except on auth
+        # failure. This example just stays connected for a minute.
+        await asyncio.sleep(60)
+    finally:
+        # Ends the connection and its retries, so the program can exit
+        await client.disconnect()
 
 
 asyncio.run(main())
 ```
 
-## 4. Upload multiple files and poll until pipeline completes
+## 4. Upload multiple files and read the run's counts
 
 ```python
 import asyncio
@@ -119,12 +125,12 @@ async def main():
         else:
             print('Failed', r['filepath'], r.get('error'))
 
-    while True:
-        status = await client.get_task_status(token)
-        print(f'Progress: {status.get("completedCount", 0)}/{status.get("totalCount", 0)}')
-        if status.get('completed'):
-            break
-        await asyncio.sleep(2)
+    # send_files() returns once every file has its result, so the run's counts are
+    # final for these files now. Do not wait for status['completed']: a pipeline
+    # whose source takes uploads keeps running for the next one, and reads
+    # completed only after it is terminated (or stops on its idle ttl).
+    status = await client.get_task_status(token)
+    print(f'Processed: {status.get("completedCount", 0)}, failed: {status.get("failedCount", 0)}')
     await client.terminate(token)
     await client.disconnect()
 

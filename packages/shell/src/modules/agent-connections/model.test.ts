@@ -71,6 +71,7 @@ import {
 	savedWithWarnings,
 	nodeTestTarget,
 	resolveChoices,
+	scopeAdmitted,
 	scopeChoiceOf,
 	scopeWordsOf,
 	sectionCaption,
@@ -798,21 +799,21 @@ test('a saved connection naming buckets beside "*" keeps them aside; a save that
 	assert.deepEqual(withScopeChoice({ scopes: [EVERY_SCOPE, 'photos'] }, 'named', keptScopes(['logs'], [EVERY_SCOPE, 'photos'])).scopes, ['logs', 'photos']);
 });
 
-test('on a type that takes patterns, "*" in what a connection allows admits every bucket; names admit themselves', () => {
+test('what a connection allows admits a bucket by its own name or by a pattern it lists, on every type', () => {
 	const conn = (grants: string[]): IConnection => ({ ...BY_ID.get('c3')!, type: 's3', grants });
 	const photos = { scopes: ['photos'] };
 	// Every bucket in the account: nothing missing; a named grant as the control
 	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, BUCKETS), []);
 	assert.deepEqual(missingScopes(conn(['photos']), photos, BUCKETS), []);
 	assert.deepEqual(missingScopes(conn(['logs']), photos, BUCKETS), ['photos']);
-	// A node's own pattern: the same pattern or "*" admits it
-	assert.deepEqual(missingScopes(conn(['logs-*']), { scopes: ['logs-*', 'logs-2*'] }, BUCKETS), ['logs-2*']);
-	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), { scopes: ['logs-2*'] }, BUCKETS), []);
-	// A narrower pattern the API set is the server's to judge: the panel copies no pattern rule
-	assert.deepEqual(missingScopes(conn(['logs-*']), { scopes: ['logs-2024'] }, BUCKETS), ['logs-2024']);
-	// A type that takes no patterns: "*" is a name like any other
-	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, { ...BUCKETS, scopePatterns: undefined }), ['photos']);
-	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, undefined), ['photos']);
+	// A node's target holding a pattern character names no bucket: neither the same pattern nor "*" admits it
+	assert.deepEqual(missingScopes(conn(['logs-*']), { scopes: ['logs-*', 'logs-2*'] }, BUCKETS), ['logs-*', 'logs-2*']);
+	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), { scopes: ['logs-2*'] }, BUCKETS), ['logs-2*']);
+	// A narrower pattern the API set admits the names it matches, as the server's rule does
+	assert.deepEqual(missingScopes(conn(['logs-*']), { scopes: ['logs-2024'] }, BUCKETS), []);
+	// A type not flagged as taking patterns reads "*" as a pattern too: the rule is one for every type
+	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, { ...BUCKETS, scopePatterns: undefined }), []);
+	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, undefined), []);
 
 	// The row and the node panel's section read the same rule: set, with no Allow
 	const node: IAgentNode = { nodeId: 's1', title: 'Photos', type: 's3', scopes: ['photos'], choices: { user: 'c3', teams: {} } };
@@ -822,6 +823,81 @@ test('on a type that takes patterns, "*" in what a connection allows admits ever
 	const named = connectionIndex([conn(['logs'])]);
 	assert.deepEqual(nodeRowStatus(node, CALLERS.admin, named, [...TYPES, BUCKETS]), { kind: 'needs_access', connection: named.get('c3'), missing: ['photos'] });
 	assert.deepEqual(sectionMissing(section('admin', 'user'), draftOf(node.choices), node, named, BUCKETS), { connection: named.get('c3'), missing: ['photos'] });
+});
+
+// The server's own cases (packages/ai/tests/ai/common/test_scopes.py), so the panel's verdict and the
+// server's (ai.common.scopes.scopes_admit) cannot drift apart unseen.
+
+/** Patterns, the names each admits and those it does not (the server's SCOPE_PATTERNS). */
+const SCOPE_PATTERNS: Array<[string, string[], string[]]> = [
+	['logs-*', ['logs-a', 'logs-', 'logs-2026.01'], ['log', 'xlogs-a', 'logsa']],
+	['*', ['a', '$web', 'my-bucket'], []],
+	['[ab]*', ['a', 'bx'], ['c', 'xa']],
+	['[!x]?', ['ab', '$w'], ['xb', 'a', 'abc']],
+	['a[0-9]b', ['a5b'], ['aab', 'a55b']],
+	['[a-c-]x', ['bx', '-x'], ['dx']],
+	['$web', ['$web'], ['web', 'xweb']],
+	['logs-??', ['logs-ab'], ['logs-a', 'logs-abc']],
+	['logs-?', ['logs-a'], ['logs-ab']],
+	['[ab]-x', ['b-x'], ['c-x']],
+	['db*prod', ['dbXprod', 'db_test_prod'], ['db*prod', 'dbprodx']],
+];
+
+/** Entries written as patterns that are not one (the server's BROKEN_PATTERNS): each admits nothing, its own text included. */
+const BROKEN_PATTERNS = ['[ab', 'a]', '[]', '[!]', '[z-a]', '[a-9]', '[a b]', 'a[[b]'];
+
+/** Entries, a target, and the server's verdict (the server's scopes_admit cases). */
+const ADMISSIONS: Array<[string[], string, boolean]> = [
+	// A name or a pattern the list holds
+	[['*'], 'any-bucket', true],
+	[['logs-*'], 'logs-2026', true],
+	[['docs'], 'docs', true],
+	[['docs', 'logs-*'], 'reports', false],
+	[[], 'docs', false],
+	// A target holding a pattern character: neither the same pattern nor "*" admits it
+	[['logs-*'], 'logs-a', true],
+	[['logs-*'], 'log', false],
+	[['logs-*'], 'logs-*', false],
+	[['*'], 'logs-*', false],
+	[['logs-*'], 'logs-b*', false],
+	// An entry with no pattern character admits only its own name
+	[['docs'], 'docsx', false],
+	[['docs'], 'doc', false],
+	[['docs'], 'Docs', false],
+	// The many-stars pattern the server matches in linear time
+	[['*a*a*a*a*a*a*a*a*a*a*b'], 'a'.repeat(40), false],
+	[['*a*a*a*a*a*a*a*a*a*a*b'], `${'a'.repeat(40)}b`, true],
+	// A name with no "/", "\\", "%" or control character is a usable target
+	...['docs', 'My Collection', 'gmail.send', 'a.b', '...', 'Ünïcode'].map((name): [string[], string, boolean] => [[name], name, true]),
+	// A target holding a pattern character, by the identical entry, "*", or both
+	...['db*prod', 'db?prod', 'db[prod', 'db]prod', '[ab]', '*'].flatMap((target): Array<[string[], string, boolean]> => [
+		[[target], target, false],
+		[['*'], target, false],
+		[[target, '*'], target, false],
+	]),
+	// A target no grant may name: a dot segment, a path separator, an escape, a control character, empty
+	...['.', '..', 'a/b', 'a\\b', 'a%62', 'a\nb', 'a\x7fb', ''].flatMap((target): Array<[string[], string, boolean]> => [
+		[['*'], target, false],
+		[[target, '*'], target, false],
+	]),
+	// Each pattern's names, and the names it does not admit
+	...SCOPE_PATTERNS.flatMap(([pattern, names, others]): Array<[string[], string, boolean]> => [
+		...names.map((name): [string[], string, boolean] => [[pattern], name, true]),
+		...others.map((name): [string[], string, boolean] => [[pattern], name, false]),
+	]),
+	// A pattern stored broken admits nothing, its own text included
+	...BROKEN_PATTERNS.flatMap((pattern): Array<[string[], string, boolean]> => [
+		[[pattern], 'a', false],
+		[[pattern], pattern, false],
+	]),
+];
+
+test("the panel's admission gives the server's verdict for every entry and target, whatever the type's pattern flag", () => {
+	for (const [allowed, target, admitted] of ADMISSIONS) {
+		for (const patterns of [true, false]) {
+			assert.equal(scopeAdmitted(allowed, target, patterns), admitted, `${JSON.stringify(allowed)} admits ${JSON.stringify(target)} (patterns ${patterns})`);
+		}
+	}
 });
 
 test('a save that stood with warnings says it was saved or added, then each warning in the server’s words', () => {

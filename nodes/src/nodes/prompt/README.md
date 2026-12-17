@@ -8,7 +8,34 @@ Assembles a structured `Question` object from multiple pipeline inputs and emits
 
 Each input lane maps to a different section of the rendered prompt. Inputs are collected as they arrive; the fully assembled question is not emitted until the node is flushed, at which point all accumulated inputs are merged with the configured instructions and the enriched question is emitted on the `questions` lane.
 
-If no `instructions` are configured, the default profile supplies a single instruction: `"Please provide a detailed and helpful response to the following question:"`. If an error occurs during the merge, the node logs the error and the enriched question is not emitted.
+If no `instructions` are configured, the default profile supplies a single instruction: `"Please provide a detailed and helpful response to the following question:"`. If an error occurs during the merge, the node logs the error and the enriched question is not emitted. A node that received nothing during the object emits nothing.
+
+### Prompt nodes compose
+
+A question arriving on the `questions` lane is carried forward: its questions, its
+conversation (history, or messages and tools), and the context, documents and
+instructions an upstream node attached to it. So prompt nodes chain (prompt → prompt)
+and join (two prompt branches → one prompt):
+
+- What the caller attached to the question they sent (the instructions, context and
+  documents on a `chat()` question) is not carried by a prompt node. The caller's
+  question text and conversation are. In a published `chat → prompt → LLM` agent the
+  caller therefore cannot put instructions ahead of the publisher's. Items a node adds
+  to the caller's question are carried: in `chat → search → prompt → LLM` the
+  documents the search attached reach the model. An LLM or agent node that receives
+  the caller's question directly still sees all of it.
+
+- Upstream items come first, in the order they arrived; this node's own instructions
+  are added after them, so a downstream prompt refines what came before it.
+- An item held twice is held once: a context string, a document or an instruction
+  (title and text) equal to one already held is not added again, so two branches that
+  carry the same input give the join one copy of it. This applies to the node's own
+  instructions too.
+- A question that carries only context, documents or instructions is input: a join
+  fed by two prompt branches emits.
+
+Every upstream item reaches the model, so a chain of prompt nodes sends more context
+(and uses more tokens) than its last node alone would.
 
 Use Prompt instead of Question when a downstream LLM needs a question together
 with instructions or accumulated context. Use Question when text only needs to
@@ -21,7 +48,7 @@ be converted into a question without assembling a prompt.
 | `documents` | (none)      | Added to the `### Documents:` section of the prompt                               |
 | `text`      | (none)      | Added to the `### Context:` section of the prompt                                 |
 | `table`     | (none)      | Added to the `### Context:` section of the prompt                                 |
-| `questions` | `questions` | Collects question inputs; emits the fully assembled question when the node is flushed |
+| `questions` | `questions` | Collects question inputs with the context, documents and instructions they carry; emits the fully assembled question when the node is flushed |
 
 ## Configuration
 
@@ -35,7 +62,8 @@ Each instruction is added with the name `User Instruction`; when multiple instru
 
 Use a short, specific instruction when the retrieved context already states
 the task. Add separate instructions when their order matters; they are added in
-their configured order before the collected context and question.
+their configured order, after any instructions an upstream prompt attached, and
+are rendered before the collected context and question.
 
 ## Requirements
 

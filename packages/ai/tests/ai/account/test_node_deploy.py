@@ -80,6 +80,8 @@ def _package(module='acme__echo', services=None, files=None, marker=None, symlin
         'services.json': json.dumps({**definition, **(services or {})}),
         'echo.svg': '<svg/>',
         'IGlobal.py': '',
+        # The engine imports nodes.<module>.IInstance for every instance of the node
+        'IInstance.py': 'class IInstance:\n    pass\n',
         **(files or {}),
     }
     buffer = io.BytesIO()
@@ -528,6 +530,23 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         (lambda: _package(files={'echo_.svg': '<svg/>', 'echo?.svg': '<svg/>'}), 'path with one of'),
         (lambda: _package(files={'IGlobal*.py': ''}), 'path with one of'),
         (lambda: _package(files={'a"b|c<d>.txt': ''}), 'path with one of'),
+        (lambda: _package(files={'IInstance.py': None}), 'has no IInstance.py'),
+        (lambda: _package(files={'IInstance.py': None, 'acme__echo/impl/IInstance.py': ''}), 'has no IInstance.py'),
+        (lambda: _package(files={'IGlobal.py': 'def beginGlobal(self:\n    pass\n'}), 'IGlobal.py does not compile'),
+        (
+            lambda: _package(files={'IInstance.py': None, 'acme__echo/IInstance/__init__.py': 'x = = 1\n'}),
+            r'IInstance/__init__\.py does not compile',
+        ),
+        (
+            lambda: _package(
+                files={
+                    'services.extra.json': json.dumps(
+                        {'protocol': 'acme.echo://', 'node': 'python', 'path': 'nodes.acme__echo', 'properties': []}
+                    )
+                }
+            ),
+            'one services file',
+        ),
     ],
     ids=[
         'not-a-zip',
@@ -585,6 +604,11 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'windows-question-mark',
         'windows-asterisk',
         'windows-reserved',
+        'no-instance',
+        'instance-below-the-top',
+        'syntax-error',
+        'syntax-error-in-the-instance-package',
+        'two-definitions-of-one-type',
     ],
 )
 @pytest.mark.asyncio
@@ -593,6 +617,98 @@ async def test_a_hostile_or_malformed_package_is_refused_and_adds_no_version(rai
         await _add(_conn(), package())
 
     assert await _versions() == []
+
+
+def test_a_python_source_over_the_size_limit_is_refused_before_it_is_compiled(monkeypatch):
+    """A large source would build a huge syntax tree on the server: refused by size, never handed to compile()."""
+    compiled = []
+    real_compile = compile
+    monkeypatch.setattr('builtins.compile', lambda *a, **k: compiled.append(a[1]) or real_compile(*a, **k))
+    source = 'a = 1\n' * (1024 * 1024 // 6 + 1)  # just over 1 MiB of trivially valid lines
+
+    with pytest.raises(node_deploy.NodePackageInvalid, match=r'IEndpoint\.py is over the 1 MiB limit'):
+        node_deploy.inspect_package(_package(files={'IEndpoint.py': source}), 'acme')
+    assert 'IEndpoint.py' not in compiled
+
+
+def test_a_python_source_at_the_size_limit_is_still_compiled():
+    """The limit refuses only what is over it: a source of exactly 1 MiB is checked as any other."""
+    source = ('a = 1\n' * (1024 * 1024 // 6)).ljust(1024 * 1024, '#')
+
+    node = node_deploy.inspect_package(_package(files={'IEndpoint.py': source}), 'acme')
+
+    assert node['nodeId'] == 'acme.echo'
+
+
+def test_an_instance_package_is_accepted_and_its_init_compiled():
+    """The engine imports nodes.<module>.IInstance: a package of that name serves as well as a module."""
+    compiled_ok = _package(
+        files={'IInstance.py': None, 'acme__echo/IInstance/__init__.py': 'class IInstance:\n    pass\n'}
+    )
+
+    node = node_deploy.inspect_package(compiled_ok, 'acme')
+
+    assert node['nodeId'] == 'acme.echo'
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'acme__echo/impl/util.py',
+        'acme__echo/tests/fixture_broken.py',
+        'acme__echo/IInstance/helpers.py',
+        'acme__echo/templates/snippet.py',
+    ],
+)
+def test_a_module_the_engine_does_not_import_by_name_is_neither_compiled_nor_size_limited(monkeypatch, name):
+    """A fixture, a template or a helper may hold any text: only the modules the engine imports are checked."""
+    compiled = []
+    real_compile = compile
+    monkeypatch.setattr('builtins.compile', lambda *a, **k: compiled.append(a[1]) or real_compile(*a, **k))
+    package = _package(files={name: 'x = = 1\n' + '#' * (1024 * 1024)})
+
+    node = node_deploy.inspect_package(package, 'acme')
+
+    assert node['nodeId'] == 'acme.echo'
+    assert name.split('/', 1)[1] not in compiled
+
+
+@pytest.mark.parametrize(
+    'source',
+    [
+        'x=' + '-' * 200000 + '1',  # the parser's stack runs out: MemoryError
+        'x=' + '+'.join(['1'] * 200000),  # the compiler's recursion limit: RecursionError
+        'x = 1\0\n',  # a null byte: refused by the compiler
+    ],
+    ids=['parser-stack', 'compiler-recursion', 'null-byte'],
+)
+def test_a_python_source_the_compiler_cannot_take_is_refused_as_an_invalid_package(source):
+    """Whatever the compiler raises for a source it cannot take, the upload is refused naming the file."""
+    with pytest.raises(Exception) as raised:
+        node_deploy.inspect_package(_package(files={'IValidator.py': source}), 'acme')
+
+    assert isinstance(raised.value, node_deploy.NodePackageInvalid), repr(raised.value)
+    assert 'IValidator.py' in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_the_package_is_inspected_off_the_event_loop(rail, monkeypatch):
+    """Inspecting a package compiles its sources: done on a worker thread, so no other connection waits on it."""
+    import threading
+
+    seen = []
+
+    def _inspect(data, developer_id):
+        # Record the thread the inspection ran on, then refuse so nothing else runs
+        seen.append(threading.get_ident())
+        raise node_deploy.NodePackageInvalid('inspected')
+
+    monkeypatch.setattr(node_deploy, 'inspect_package', _inspect)
+
+    with pytest.raises(node_deploy.NodePackageInvalid, match='inspected'):
+        await _add(_conn(), _package())
+
+    assert seen and seen[0] != threading.get_ident()
 
 
 def test_an_icon_that_is_only_a_drawing_is_kept():

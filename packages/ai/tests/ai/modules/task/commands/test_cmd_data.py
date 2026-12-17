@@ -652,7 +652,8 @@ async def test_a_foreign_or_unknown_control_id_is_permission_denied_never_not_fo
     for token in (control.control_id, '=control/' + 'e' * 32):
         with pytest.raises(PermissionError, match='not your control') as refused:
             await _opened(ts, theirs, token=token)
-        assert not isinstance(refused.value, TaskError)
+        # One code for both, and never the not-found one
+        assert refused.value.code == TaskError.PERMISSION_DENIED
     assert engine_log == []
 
     # The owner, and an operator, reach it
@@ -745,8 +746,9 @@ async def test_each_callers_open_sets_its_own_pipes_trace_level_on_a_shared_engi
     await _opened(ts, conn_a, pipelineTraceLevel='full')
     await _opened(ts, conn_b)
 
-    # The level is the stamp's, never a loose argument the engine could read
-    assert [entry['_caller']['traceLevel'] for entry in engine_log] == ['full', None]
+    # The level is the stamp's, never a loose argument the engine could read; an open naming none
+    # with a control that named none is stamped none, never left to the engine's default
+    assert [entry['_caller']['traceLevel'] for entry in engine_log] == ['full', 'none']
     assert all('pipelineTraceLevel' not in entry for entry in engine_log)
 
 
@@ -769,6 +771,26 @@ async def test_an_open_naming_no_level_takes_the_controls_and_a_later_frame_cann
 
 
 @pytest.mark.asyncio
+async def test_a_control_that_asked_no_level_runs_untraced_on_an_engine_another_control_started_traced(
+    catalog, engines, engine_log
+):
+    """One owner's two runs share a private engine: the level the first asked for never reaches the second's pipes."""
+    ts = _server()
+    traced = await _start(ts, _pipeline(), pipelineTraceLevel='full')
+    quiet = await _start(ts, _pipeline(project_id='docBrainCopy'))
+    assert traced.task is quiet.task and not quiet.task.shared
+    assert quiet.trace_level is None
+
+    await _opened(ts, _data_conn(ts, quiet))
+    await _opened(ts, _data_conn(ts, traced))
+
+    # The engine binds a pipe at the stamp's level, else at its own default, the starter's level
+    engine_default = quiet.task._pipelineTraceLevel
+    bound = [entry['_caller']['traceLevel'] or engine_default for entry in engine_log]
+    assert bound == ['none', 'full']
+
+
+@pytest.mark.asyncio
 async def test_an_open_naming_a_level_the_engine_has_not_is_refused_before_forwarding(catalog, engines, engine_log):
     """An unknown level is an invalid argument naming the field; nothing reaches the engine."""
     ts = _server()
@@ -781,6 +803,39 @@ async def test_an_open_naming_a_level_the_engine_has_not_is_refused_before_forwa
     assert refused.value.code == TaskError.INVALID_ARGUMENT
     assert refused.value.field == 'pipelineTraceLevel'
     assert engine_log == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['open', 'process'])
+async def test_data_sent_to_a_run_whose_source_drives_itself_is_refused_at_once(
+    catalog, engines, engine_log, subcommand
+):
+    """A listener or a scan takes no caller's data: the frame is a bad target naming the source, never forwarded."""
+    # A run whose entry source drives itself (the prompt declares no source kind, so it reads as a scan)
+    ts = _server()
+    control = await _start(ts, dict(_pipeline(), source='prompt_1'))
+    assert control.task.self_driven
+    conn = _data_conn(ts, control)
+
+    with pytest.raises(TaskError) as refused:
+        await _frame(conn, subcommand=subcommand, object={'name': 'x'}, mimeType='text/plain', data=b'x')
+
+    # Refused before the engine sees anything, naming the source and saying it takes no data
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'token'
+    assert 'prompt_1' in str(refused.value) and 'takes no data' in str(refused.value)
+    assert engine_log == [] and control.open_pipes == {}
+
+
+@pytest.mark.asyncio
+async def test_a_tool_call_on_a_run_whose_source_drives_itself_still_reaches_the_engine(catalog, engines, engine_log):
+    """A tool borrow carries no data to the source: it is forwarded as on any run."""
+    ts = _server()
+    control = await _start(ts, dict(_pipeline(), source='prompt_1'))
+    conn = _data_conn(ts, control)
+
+    await _frame(conn, subcommand='tool', name='lookup', input={})
+
+    assert [frame['subcommand'] for frame in engine_log] == ['tool']
 
 
 # =============================================================================
@@ -1589,6 +1644,48 @@ async def test_a_release_still_waiting_when_the_server_stops_ends_cancelled_and_
 
 
 @pytest.mark.asyncio
+async def test_an_open_granted_after_its_connection_closed_is_released_at_once(
+    catalog, engines, engine_log, monkeypatch
+):
+    """The caller's socket closed while its open waited for an engine slot. The transport lets the handler finish, so
+    the engine grants the open, but its answer (the pipe id every later frame names) reaches no one: the pipe is
+    retired as not completed and its slot released with a cancel then a close, never left to the idle reaper.
+    """
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _session_data_conn(ts, control)
+    conn._transport.is_connected = MagicMock(return_value=True)
+    failed = control.stats.failedCount
+    # The bindings ended, by request id (stubbed after the start, which reads the real store)
+    session_end: List[str] = []
+    monkeypatch.setattr(TaskEngine, 'end_binding', lambda self, correlation_id: session_end.append(correlation_id))
+
+    # The engine takes the open after the socket closed: the slot came free only once the caller had gone
+    answer = TaskEngine._send_data
+
+    async def granted_after_the_drop(self, request):
+        if request['arguments'].get('subcommand') == 'open':
+            conn._transport.is_connected.return_value = False
+        return await answer(self, request)
+
+    monkeypatch.setattr(TaskEngine, '_send_data', granted_after_the_drop)
+
+    with pytest.raises(ConnectionError):
+        await _opened(ts, conn)
+    await _engine_releases()
+
+    # Nothing of the pipe is left open on the control, and it counts as a binding that did not complete
+    opened = engine_log[0]
+    assert control.open_pipes == {}
+    assert control.stats.failedCount == failed + 1
+    assert session_end == [opened['correlationId']]
+    assert ts.trace_owners.opened_by(1) == []
+    # The engine got the release its idle reaper would have sent a minute later
+    record = SimpleNamespace(engine=opened['engine'], trace_id='1.1.7', correlation_id=opened['correlationId'])
+    _assert_released(engine_log[1:], record, 1)
+
+
+@pytest.mark.asyncio
 async def test_an_open_answered_while_the_session_ends_is_closed_once_the_next_person_is_in(
     catalog, engines, engine_log, session_end, monkeypatch
 ):
@@ -1605,7 +1702,7 @@ async def test_an_open_answered_while_the_session_ends_is_closed_once_the_next_p
     control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
     late = {}
 
-    async def an_open_lands_meanwhile(connection_id):
+    async def an_open_lands_meanwhile(connection_id, **options):
         try:
             late['slot'] = await _opened(ts, mine)
         except SessionChanged as refused:
@@ -1658,7 +1755,7 @@ async def test_an_open_in_flight_when_another_person_signs_in_answers_no_pipe_id
     in_close = asyncio.Event()
     close_release = asyncio.Event()
 
-    async def held_close(connection_id):
+    async def held_close(connection_id, **options):
         in_close.set()
         await close_release.wait()
 
@@ -1718,7 +1815,7 @@ async def test_a_refresh_keeps_the_sessions_file_handles_and_another_person_clos
     close.assert_not_awaited()
 
     await _signs_in(mine, _caller('user-b', org='org-2', developer_id='other'))
-    close.assert_awaited_once_with(1)
+    close.assert_awaited_once_with(1, discard=True)
 
 
 # =============================================================================

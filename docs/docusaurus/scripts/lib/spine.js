@@ -127,6 +127,7 @@ const SPINE = [
 					{ id: 'operate/self-hosting/task-containers', label: 'Tasks in Containers' },
 					{ id: 'operate/self-hosting/kubernetes', label: 'Kubernetes' },
 					{ id: 'operate/self-hosting/production', label: 'Production' },
+					{ id: 'operate/self-hosting/upgrade-from-3-6', label: 'Upgrade from 3.6' },
 				],
 			},
 			{ id: 'operate/security', label: 'Security' },

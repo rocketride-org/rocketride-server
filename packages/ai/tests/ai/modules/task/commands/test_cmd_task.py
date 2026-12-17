@@ -1076,21 +1076,22 @@ async def test_a_store_change_refused_after_a_sign_in_says_to_look_at_what_stand
 
 
 @pytest.mark.asyncio
-async def test_a_write_open_spanning_a_sign_in_is_refused_as_a_change_and_a_read_open_as_a_read(monkeypatch):
-    """An open spanning a session change closes its handle; a write handle's close can commit an empty file."""
+async def test_an_open_spanning_a_sign_in_ends_its_handle_unsaved_and_is_refused_as_a_read(monkeypatch):
+    """An open spanning a session change ends its handle: a write handle is discarded, so nothing was changed."""
     from ai.modules.task.types import SessionChanged
 
     conn = _make_conn(account_info=_account_info())
     fs = MagicMock()
     fs.open_write = _then_signed_in(conn, _account_info(user_id='user-2'), 'handle-1')
     fs.close_write = AsyncMock()
+    fs.discard_write = AsyncMock()
     _patch_store_file_store(monkeypatch, fs)
-    with pytest.raises(SessionChanged) as refused:
+    with pytest.raises(SessionChanged, match='its answer was not sent: send it again'):
         await StoreCommands.on_rrext_store(
             conn, {'arguments': {'subcommand': 'fs_open', 'path': 'foo.txt', 'mode': 'w'}}
         )
-    assert 'look at the file' in str(refused.value)
-    fs.close_write.assert_awaited_once_with('handle-1')
+    fs.discard_write.assert_awaited_once_with('handle-1')
+    fs.close_write.assert_not_awaited()
 
     conn = _make_conn(account_info=_account_info())
     fs = MagicMock()
@@ -1099,6 +1100,7 @@ async def test_a_write_open_spanning_a_sign_in_is_refused_as_a_change_and_a_read
     _patch_store_file_store(monkeypatch, fs)
     with pytest.raises(SessionChanged, match='its answer was not sent: send it again'):
         await StoreCommands.on_rrext_store(conn, {'arguments': {'subcommand': 'fs_open', 'path': 'foo.txt'}})
+    fs.close_read.assert_awaited_once_with('handle-2')
 
 
 # ---------------------------------------------------------------------------

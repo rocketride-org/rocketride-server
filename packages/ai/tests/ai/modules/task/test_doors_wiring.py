@@ -347,19 +347,170 @@ async def test_a_keyring_module_that_cannot_load_is_a_server_with_no_keyring(mon
 # ---------------------------------------------------------------------------
 
 
-async def test_the_server_registers_the_keyring_file_beside_its_own_state_and_drops_it_on_shutdown(
-    monkeypatch, file_keyring
+@pytest.fixture
+def homes(monkeypatch, tmp_path):
+    """
+    A home folder and an engine folder of the test's own: ``Path.home()`` and ``sys.executable`` point into them.
+
+    Path.home() reads USERPROFILE on Windows and HOME elsewhere, so both are set.
+
+    Returns:
+        ``(home, engine)``: the two folders, both empty.
+    """
+    home = tmp_path / 'home'
+    engine = tmp_path / 'engine'
+    home.mkdir()
+    engine.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setattr(sys, 'executable', str(engine / ('engine.exe' if os.name == 'nt' else 'engine')))
+    return home, engine
+
+
+async def test_the_server_registers_the_keyring_file_in_the_home_folder_and_drops_it_on_shutdown(
+    monkeypatch, file_keyring, homes
 ):
-    """No keyring yet: credentials.json in the engine's directory, beside the .env."""
+    """No keyring yet: credentials.json in <home>/.rocketlib, beside the default store, which an upgrade keeps."""
+    home, _ = homes
     ts = _server()
 
     ts.read_outbound_setting()
 
     backend = keyring_backend()
     assert isinstance(backend, _FileKeyring)
-    assert backend.path == os.path.join(os.path.dirname(sys.executable), 'credentials.json')
+    assert backend.path == os.path.join(str(home), '.rocketlib', 'credentials.json')
     await ts.shutdown()
     assert keyring_backend() is None
+
+
+async def test_connections_left_in_the_engine_folder_are_named_once_and_never_read(monkeypatch, homes):
+    """
+    Files an older engine kept beside itself are not read, copied or moved: one warning names both places.
+
+    The keyring is registered on the home folder's file, never on the engine folder's.
+    """
+    from ai.modules.task import task_server
+
+    home, engine = homes
+    warned: List[str] = []
+    monkeypatch.setattr(task_server, 'warning', warned.append)
+    # Not a keyring file at all: reading it would raise, so an empty listing proves it was never read
+    old = engine / 'credentials.json'
+    old.write_bytes(b'not a keyring')
+    (engine / 'credentials.key').write_bytes(b'k' * 32)
+
+    _server().read_outbound_setting()
+
+    backend = keyring_backend()
+    new = os.path.join(str(home), '.rocketlib', 'credentials.json')
+    assert backend.path == new
+    assert backend.list() == []
+    named = [line for line in warned if str(old) in line]
+    assert len(named) == 1 and new in named[0]
+    # Left as it was, and nothing made beside it
+    assert old.read_bytes() == b'not a keyring'
+    assert sorted(path.name for path in engine.iterdir()) == ['credentials.json', 'credentials.key']
+
+
+async def test_no_warning_once_the_home_folder_holds_the_connections(monkeypatch, homes):
+    """Files moved by hand leave the engine folder's copies unnamed: the server reads the home folder's."""
+    from ai.modules.task import task_server
+
+    home, engine = homes
+    warned: List[str] = []
+    monkeypatch.setattr(task_server, 'warning', warned.append)
+    # Both places hold the files: the moved copy and the one left behind
+    (engine / 'credentials.json').write_bytes(b'not a keyring')
+    folder = home / '.rocketlib'
+    folder.mkdir()
+    (folder / 'credentials.json').write_bytes(b'{}')
+
+    _server().read_outbound_setting()
+
+    assert [line for line in warned if 'credentials.json' in line] == []
+
+
+async def test_saving_a_connection_makes_the_home_folder_and_writes_nothing_beside_the_engine(homes):
+    """The first save makes <home>/.rocketlib (owner-only on POSIX) with the file and its key, and nothing else."""
+    home, engine = homes
+
+    _server().read_outbound_setting()
+    keyring_backend().create('org-1', 'user', 'user-1', 'openai', 'work', json.dumps({'apikey': 'sk-test'}))
+
+    folder = home / '.rocketlib'
+    assert (folder / 'credentials.json').is_file() and (folder / 'credentials.key').is_file()
+    assert list(engine.iterdir()) == []
+    if os.name != 'nt':
+        assert folder.stat().st_mode & 0o777 == 0o700
+
+
+async def test_a_server_with_no_home_folder_registers_no_keyring_and_says_why_once(monkeypatch, file_keyring):
+    """The temp folder never holds the keyring: another local user could plant a key and connections sealed under it."""
+    from pathlib import Path
+
+    from ai.modules.task import task_server
+
+    warned: List[str] = []
+    monkeypatch.setattr(task_server, 'warning', warned.append)
+
+    def no_home(cls):
+        """Path.home() on a server whose user has no home folder."""
+        raise RuntimeError('Could not determine home directory.')
+
+    monkeypatch.setattr(Path, 'home', classmethod(no_home))
+    ts = _server()
+
+    ts.read_outbound_setting()
+
+    # No keyring: every credential fails closed; one warning says why, naming the variable
+    assert keyring_backend() is None
+    said = [line for line in warned if 'home folder' in line]
+    assert len(said) == 1 and ('USERPROFILE' if os.name == 'nt' else 'HOME') in said[0]
+    await ts.shutdown()
+
+
+def _plant_symlink(home, elsewhere, monkeypatch) -> None:
+    """``<home>/.rocketlib`` is a link to a folder elsewhere."""
+    os.symlink(elsewhere, home / '.rocketlib', target_is_directory=True)
+
+
+def _plant_group_writable(home, elsewhere, monkeypatch) -> None:
+    """``<home>/.rocketlib`` is writable by its group."""
+    (home / '.rocketlib').mkdir()
+    os.chmod(home / '.rocketlib', 0o770)
+
+
+def _plant_world_writable(home, elsewhere, monkeypatch) -> None:
+    """``<home>/.rocketlib`` is writable by every user."""
+    (home / '.rocketlib').mkdir()
+    os.chmod(home / '.rocketlib', 0o707)
+
+
+def _plant_foreign_owner(home, elsewhere, monkeypatch) -> None:
+    """``<home>/.rocketlib`` is owned by another user than the server's."""
+    (home / '.rocketlib').mkdir(mode=0o700)
+    euid = os.geteuid()
+    monkeypatch.setattr(os, 'geteuid', lambda: euid + 1)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX owner and mode checks: Windows folders carry access lists instead')
+@pytest.mark.parametrize('plant', [_plant_symlink, _plant_group_writable, _plant_world_writable, _plant_foreign_owner])
+async def test_a_keyring_folder_another_user_could_have_planted_is_not_read(monkeypatch, homes, tmp_path, plant):
+    """A link, a folder of another owner, or one others may write in: no keyring, one warning naming the folder."""
+    from ai.modules.task import task_server
+
+    home, _ = homes
+    elsewhere = tmp_path / 'planted'
+    elsewhere.mkdir(mode=0o700)
+    warned: List[str] = []
+    monkeypatch.setattr(task_server, 'warning', warned.append)
+    plant(home, elsewhere, monkeypatch)
+
+    _server().read_outbound_setting()
+
+    assert keyring_backend() is None
+    said = [line for line in warned if '.rocketlib' in line]
+    assert len(said) == 1
 
 
 # ==== The outbound setting: in a task's environment, on no launch line ============================

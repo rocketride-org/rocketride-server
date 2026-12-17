@@ -626,9 +626,10 @@ npm install -g rocketride     # or npx rocketride for a local install
 Every command takes `--uri <uri>` (default: `ROCKETRIDE_URI` env var, else
 `http://localhost:5565` — note the CLI defaults to the *local* server),
 `--apikey <key>` (default: `ROCKETRIDE_APIKEY` env var), and
-`--json [file]` for a machine-readable result (one JSON value on stdout,
-or written to `file`; failures become an `{"error": ...}` envelope with a
-non-zero exit — parse that instead of scraping text).
+`--json` for a machine-readable result (one JSON value on stdout, or
+written to a file with `--json=<file>`; failures become an `{"error": ...}`
+envelope with a non-zero exit — parse that instead of scraping text). A
+bare `--json` never takes the next argument as its file.
 
 | Command | What it does | Exit code |
 |---|---|---|

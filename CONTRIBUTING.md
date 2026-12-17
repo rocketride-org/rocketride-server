@@ -184,8 +184,11 @@ We follow [Conventional Commits](https://www.conventionalcommits.org/):
 Pipelines bundled in an app published to the RocketRide store may use only
 catalog nodes: the nodes that ship with the engine, kept under
 `nodes/src/nodes/` in this repository and listed in the node catalog on the
-docs site. A custom node written into an engine's `nodes/` directory loads
-only on that engine. RocketRide Cloud loads none and also refuses the few
+docs site. A custom node (published to one server with
+`rocketride deploy add <node>.rrnode --kind node`, or read from the node
+sources a server is started with, `--nodes=<folder>`) loads only on that
+server; a node folder written by hand into the engine's own `nodes/`
+directory is never loaded. RocketRide Cloud loads none and also refuses the few
 catalog nodes marked `nosaas`, so
 being in the catalog is necessary, not sufficient. Store reviewers reject a
 submission whose pipelines reference a node outside the catalog, and nothing

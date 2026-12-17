@@ -34,7 +34,9 @@ from ai.llm_usage import llm_model_name_within
 from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
     CONST_BILLING_REPORT_INTERVAL,
+    CONST_COUNTER_MAX,
     CONST_METRICS_STOP_TIMEOUT,
+    CONST_TIMER_MAX,
     CONST_USAGE_FINAL_FLUSH_SECONDS,
     CONST_USAGE_RETRY_MAX_SECONDS,
 )
@@ -93,13 +95,16 @@ CONST_CLOSED_TREE_SECONDS = 60.0
 CONST_ENDED_TREE_SECONDS = 60.0
 
 #: The request timers each report reads per control: the request's own thread
-#: CPU, the weight a shared engine's CPU is split by, and its child processes'
-#: CPU, which only the health line reads. A per-trace child figure charges
-#: nothing: it is reported from inside the engine process, where node code
-#: runs and can post any figure on any trace. A control's thread CPU weighs
-#: only in a window in which it had a request in flight; a window in which no
-#: request measured any thread CPU is split by the server's own in-flight time
-#: instead (``TaskMetrics.request_began``), never by an in-process hold
+#: CPU and its child processes' CPU. Their sum is the request's measured CPU,
+#: the weight a shared engine's CPU is split by (``_cpu_weight``): the billed
+#: CPU is the engine's whole process tree, so a request whose work ran in a
+#: program it started weighs by that program's CPU, not only by its threads'.
+#: Both figures are reported from inside the engine process, so they are
+#: weights only and charge nothing themselves: what is charged is the
+#: server's own measurement. A control's measured CPU weighs only in a window
+#: in which it had a request in flight; a window in which no request measured
+#: any CPU is split by the server's own in-flight time instead
+#: (``TaskMetrics.request_began``), never by an in-process hold
 CONST_SPLIT_TIMERS = ('cpu_thread', 'cpu_child')
 
 
@@ -172,77 +177,95 @@ class ProcessTreeReading:
     children: List[Tuple[Tuple[int, float], float]]
 
 
-def _finite(value: Any) -> Optional[float]:
+def _finite(value: Any, most: float = CONST_TIMER_MAX) -> Optional[float]:
     """
-    A figure of an engine snapshot as a finite, non-negative number, or None (R530).
+    A figure of an engine snapshot as a finite, non-negative number within the engine's bound, or None.
 
     A snapshot is JSON, so a figure can be anything JSON carries; only a JSON
-    number (an int or a float) that is finite and not negative is a figure
-    (the engine writes no other: ``ai.web.metrics`` books milliseconds and
-    counts that are non-negative). NaN, infinity, a negative number, a number
-    too large for a float, text (numeric text included: ``"7e2"`` is not
-    700), null, a boolean or a container is None, never raised.
+    number (an int or a float) that is finite, not negative and no larger
+    than the engine can write is a figure (the engine writes no other:
+    ``ai.web.metrics`` books milliseconds and counts that are non-negative,
+    and holds every timer at ``CONST_TIMER_MAX`` and every counter at
+    ``CONST_COUNTER_MAX``). NaN, infinity, a negative number, a number above
+    the bound, text (numeric text included: ``"7e2"`` is not 700), null, a
+    boolean or a container is None, never raised.
+
+    A number above the bound is not held at the bound: the engine never
+    wrote it, so nothing says how much of the bound was really measured, and
+    a figure kept at its highest would stay at the bound for good. It is
+    left out like any other value that is not a figure, and the last valid
+    one stands (``_keep_last_valid``).
 
     Args:
         value: The figure as the snapshot carries it.
+        most: The largest figure the engine can write under this kind of
+            name: ``CONST_TIMER_MAX`` for a timer (the default, the smaller
+            of the two), ``CONST_COUNTER_MAX`` for a counter.
 
     Returns:
         The figure, or None.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
+    # Compared as the snapshot carries it, before any conversion: an int is
+    # compared exactly (a float would round one just above the bound down
+    # onto it, and cannot hold a very large one at all), and NaN, infinity
+    # and a negative number all fail the same test
+    if not 0 <= value <= most:
         return None
-    return number if math.isfinite(number) and number >= 0 else None
+    return float(value)
 
 
-def _finite_figures(figures: Any) -> Dict[str, float]:
+def _finite_figures(figures: Any, most: float = CONST_TIMER_MAX) -> Dict[str, float]:
     """
-    A snapshot's figures by name, the ones that are not a finite number left out (R530).
+    A snapshot's figures by name, the ones that are not a figure (``_finite``) left out.
 
     Left out, never raised: a raise while one figure is read would leave the
     rest of the snapshot untaken, every later tree's copy with it.
 
     Args:
         figures: A ``{name: figure}`` map from a snapshot (anything else is no figures).
+        most: The largest figure the engine can write in this map
+            (``_finite``): a timer's bound by default, a counter's for counters.
 
     Returns:
-        Finite figures by name.
+        Finite figures within the bound, by name.
     """
     if not isinstance(figures, dict):
         return {}
     taken: Dict[str, float] = {}
     for name, value in figures.items():
-        number = _finite(value)
+        number = _finite(value, most)
         if number is not None:
             taken[str(name)] = number
     return taken
 
 
-def _keep_last_valid(previous: Dict[str, float], figures: Any) -> Dict[str, float]:
+def _keep_last_valid(previous: Dict[str, float], figures: Any, most: float = CONST_TIMER_MAX) -> Dict[str, float]:
     """
     A running figure set replaced by a snapshot's, an invalid figure leaving the last valid one in place (R530).
 
     A snapshot is absolute: each valid figure replaces the one kept (it never
     adds to it), and a name the snapshot does not carry is no longer kept. A
-    figure the snapshot carries that is not a figure (``_finite``) keeps the
-    last valid value of that name, so a figure that turns invalid never takes
-    back what it already measured. A figure map that is not a map at all
-    (null included) is no figures: everything kept stays.
+    figure the snapshot carries that is not a figure (``_finite``: one above
+    the engine's bound included) keeps the last valid value of that name, so
+    a figure that turns invalid never takes back what it already measured
+    and never adds what the engine did not measure. A figure map that is not
+    a map at all (null included) is no figures: everything kept stays.
 
     Args:
         previous: The figures kept so far.
         figures: The snapshot's ``{name: figure}`` map (a caller passes ``{}``
             for a snapshot that carries none).
+        most: The largest figure the engine can write in this map
+            (``_finite``): a timer's bound by default, a counter's for counters.
 
     Returns:
         The figures to keep now.
     """
     if not isinstance(figures, dict):
         return dict(previous)
-    kept = _finite_figures(figures)
+    kept = _finite_figures(figures, most)
     for name in figures:
         name = str(name)
         if name not in kept and name in previous:
@@ -252,15 +275,89 @@ def _keep_last_valid(previous: Dict[str, float], figures: Any) -> Dict[str, floa
 
 def _whole_counts(counters: Any) -> Dict[str, int]:
     """
-    A tree copy's counters as whole counts, the ones that are not a finite number left out (R530).
+    A tree copy's counters as whole counts, the ones that are not a count the engine can write left out.
 
     Args:
         counters: The copy's counters.
 
     Returns:
-        Counts by name.
+        Counts by name, each at most ``CONST_COUNTER_MAX``.
     """
-    return {name: int(number) for name, number in _finite_figures(counters).items()}
+    return {name: int(number) for name, number in _finite_figures(counters, CONST_COUNTER_MAX).items()}
+
+
+def _tokens(figure: float, rate: Any) -> float:
+    """
+    A figure at its rate, in tokens: never an amount that is not finite.
+
+    A figure is bounded (``_finite``), a rate is whatever the rates table
+    holds: their product can still overflow to infinity, or be NaN under a
+    rate that is. Such an amount is charged to nobody and shown nowhere: it
+    is 0 here, at every place a figure is priced, so it reaches no usage row
+    and no status. A rate that is itself not usable (``_usable_rate``) never
+    gets this far for a debit: an owner line at it is not written at all, as
+    a 0 would replace the cumulative row already posted.
+
+    Args:
+        figure: The measured figure (ms, GB-seconds or a count).
+        rate: The rate, in tokens per unit of the figure.
+
+    Returns:
+        ``figure * rate``, or 0.0 when that is not a finite number.
+    """
+    # A rate that is not a number at all prices nothing either, and is never
+    # raised: a raise here would stop the report that every other charge is in
+    try:
+        amount = float(figure) * float(rate)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    # Float products overflow to infinity without raising, so the amount itself is checked
+    return amount if math.isfinite(amount) else 0.0
+
+
+#: The rate each owner debit line is priced at (``TaskMetrics._prepare_report``): line description -> rate name.
+_OWNER_LINE_RATES = {'cpu_utilization': 'cpu_compute', 'gpu_inference': 'gpu_compute', 'gpu_memory': 'gpu_memory'}
+
+
+def _usable_rate(rate: Any) -> Optional[float]:
+    """
+    A rate a charge may be priced at: a finite number above 0.
+
+    The rates table's column is a float, and holds NaN and infinity as
+    readily as a price; text or nothing may come from a row written by hand.
+    None of these is a price, and a charge at one is no charge: the caller
+    treats it as a rate that cannot be read (no line, no post).
+
+    Args:
+        rate: The rate as the rates table gave it.
+
+    Returns:
+        The rate as a float, or None when it is not usable.
+    """
+    try:
+        value = float(rate)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _cpu_weight(figures: Dict[str, float]) -> float:
+    """
+    The CPU a request's figures measured, its weight in a shared engine's CPU split.
+
+    Its threads' CPU plus its child processes' (``CONST_SPLIT_TIMERS``): the
+    CPU that is split is the engine's whole process tree, children included,
+    so each request weighs by all of the tree's CPU it accounts for.
+
+    Args:
+        figures: ``{timer: ms}`` for the split timers: a control's rise since
+            the last report, or a tree's rise since it was last weighed. A
+            timer that is missing or went down weighs nothing.
+
+    Returns:
+        The weight, in ms, never negative.
+    """
+    return sum(max(0.0, float(figures.get(name, 0.0))) for name in CONST_SPLIT_TIMERS)
 
 
 def is_billable(name: str) -> bool:
@@ -321,10 +418,10 @@ class ControlUsage:
     """
     What one control's requests measured on this engine, since the engine started.
 
-    Its share of a shared engine's CPU is split by its thread CPU at each
-    billing report, in the windows it had a request in flight (by its
-    in-flight time when no request measured any);
-    its child figure feeds the health line only. ``closed`` holds the final
+    Its share of a shared engine's CPU is split by its measured CPU (its
+    requests' thread CPU plus their child processes', ``_cpu_weight``) at
+    each billing report, in the windows it had a request in flight (by its
+    in-flight time when no request measured any). ``closed`` holds the final
     figures of its finished trees; an open tree's running figures are read
     from ``TaskMetrics.traces``.
 
@@ -381,10 +478,10 @@ class InFlightTime:
         since: When ``in_flight`` last changed or the figures were last
             brought up to date (``time.monotonic`` seconds).
         window_ms: Wall milliseconds since the last report during which the
-            control had at least one request in flight: its thread CPU
-            weighs in that report's split only when this is above 0, and it
-            is the split weight of a window in which no request measured any
-            thread CPU.
+            control had at least one request in flight: its measured CPU
+            (thread and child) weighs in that report's split only when this
+            is above 0, and it is the split weight of a window in which no
+            request measured any CPU.
         measured_ms: The part of ``window_ms`` whose CPU a sample measured:
             ``window_ms`` as the last sample found it, less what a split took
             since. An engine's end with no sample of its own splits no more
@@ -1115,8 +1212,8 @@ class TaskMetrics:
         # the split like a control, its share reserved until the claim lands
         # or the tree is given up
         self._unclaimed: Dict[int, Dict[str, float]] = {}
-        # On a shared engine, per unclaimed tree: the thread CPU and hold
-        # already weighed in a split, and the share of the split reserved for
+        # On a shared engine, per unclaimed tree: the split timers (thread and
+        # child CPU) already weighed in a split, and the share of the split reserved for
         # it (ms), posted to its control when the claim lands. A tree given up
         # (no claim by its grace, or the engine's end) is charged to nobody:
         # it may be another caller's request whose claim was lost (a tool
@@ -1124,7 +1221,7 @@ class TaskMetrics:
         # pays for it (_give_up)
         self._weighed: Dict[int, Dict[str, float]] = {}
         self._reserved: Dict[int, float] = {}
-        # Per tree given up since the last split: the thread CPU (ms) it
+        # Per tree given up since the last split: the thread and child CPU (ms) it
         # measured that no split weighed. It weighs in the next split only, its
         # share charged to nobody, so the window's other callers never pay it
         self._given_up_weights: Dict[int, float] = {}
@@ -1534,20 +1631,20 @@ class TaskMetrics:
         # CPU so far; the callers' shares on a shared one, each at the rate it
         # was posted at. Memory is not charged
         if self.debit_remainder:
-            cpu_tokens = (self._owner_cpu_ms + self._busy_cpu_ms) * rates.get('cpu_compute', 0.0)
+            cpu_tokens = _tokens(self._owner_cpu_ms + self._busy_cpu_ms, rates.get('cpu_compute', 0.0))
         else:
             cpu_tokens = self._shared_cpu_tokens
         memory_tokens = 0.0
 
         # GPU inference tokens (subprocess-reported timer in ms)
         gpu_inference_ms = self._subprocess_timers.get('gpu_compute', 0.0)
-        gpu_inference_tokens = gpu_inference_ms * rates.get('gpu_compute', 0.0)
+        gpu_inference_tokens = _tokens(gpu_inference_ms, rates.get('gpu_compute', 0.0))
 
         # GPU memory tokens — pro-rated by model size during actual inference
         # only (reported by model server or local-mode wrappers as GB-sec
         # in the 'gpu_memory' timer). Value is already in GB-sec (not ms).
         gpu_memory_gb_sec = self._subprocess_timers.get('gpu_memory', 0.0)
-        gpu_memory_tokens = gpu_memory_gb_sec * rates.get('gpu_memory', 0.0)
+        gpu_memory_tokens = _tokens(gpu_memory_gb_sec, rates.get('gpu_memory', 0.0))
 
         # Every other metered name shows what was posted under it, each
         # amount rounded, on every engine: a snapshot figure is never priced
@@ -1594,10 +1691,13 @@ class TaskMetrics:
         Args:
             metrics_dict: ``{"timers": {name: ms, ...}, "counters": {name: value, ...}, ...}``
         """
-        # Only finite figures are taken (R530): one that is not a number is never raised, and leaves the last
-        # valid figure of its name in place (a GPU timer that turns invalid never takes back the debit it made)
+        # Only figures the engine can write are taken: one that is not a number, or is above the engine's
+        # bound for its kind, is never raised, and leaves the last valid figure of its name in place (a GPU timer
+        # that turns invalid never takes back the debit it made, and never makes one the engine did not measure)
         self._subprocess_timers = _keep_last_valid(self._subprocess_timers, metrics_dict.get('timers', {}))
-        self._subprocess_counters = _keep_last_valid(self._subprocess_counters, metrics_dict.get('counters', {}))
+        self._subprocess_counters = _keep_last_valid(
+            self._subprocess_counters, metrics_dict.get('counters', {}), CONST_COUNTER_MAX
+        )
         engine = _finite_figures(metrics_dict.get('engine'))
         if engine:
             # Snapshots can arrive out of order: an older one never takes the
@@ -1705,8 +1805,8 @@ class TaskMetrics:
 
         The samples from now until the answer comes back are busy (their CPU
         is billable), and the control's in-flight time runs: the weight
-        gate of its thread CPU, the fallback split weight and its per-control
-        bound.
+        gate of its measured CPU, the fallback split weight and its
+        per-control bound.
 
         Args:
             control_key: The registry key of the control the frame came through.
@@ -2029,7 +2129,7 @@ class TaskMetrics:
             requests: The bindings the server admitted for the control since
                 the last report, counted with the share.
         """
-        tokens = ms * rate
+        tokens = _tokens(ms, rate)
         self.usage_sink.post(control.attribution, {'tokens': tokens}, requests=requests)
         record = self._in_flight.get(control.attribution.control_key)
         if record is not None:
@@ -2146,7 +2246,7 @@ class TaskMetrics:
         # Only a JSON number is a count (R530): text, numeric text included, is skipped
         return {
             name: int(number)
-            for name, number in _finite_figures(counters).items()
+            for name, number in _finite_figures(counters, CONST_COUNTER_MAX).items()
             if name.startswith(CONST_ADVISORY_PREFIXES) and number >= 1
         }
 
@@ -2255,14 +2355,17 @@ class TaskMetrics:
 
         A private engine's owner pays ``S``. On a shared engine ``S`` is split
         over the window's controls (and the trees nobody has claimed yet) by
-        their requests' thread CPU (``cpu_thread``), an in-process figure used
+        their requests' measured CPU, the thread CPU plus the CPU of the
+        programs the request started (``cpu_thread`` + ``cpu_child``,
+        ``_cpu_weight``: ``S`` is the whole process tree, so a request pays
+        for its own children, never its neighbours), in-process figures used
         as a weight only, and only for a control that had a request in flight
         in the window (a figure of a control with none is dropped: deltas are
         taken once, so it never weighs later either): a control with weight
         ``t`` of a total ``T`` pays ``S * t / T``. That is its own measured
         ``t`` plus its share of the unmeasured remainder when ``T < S``, and
         ``t`` scaled down when ``T > S``, so the window's charges total ``S``
-        and never more. A window in which no request measured any thread CPU
+        and never more. A window in which no request measured any CPU
         is split by each control's in-flight milliseconds in the window, from
         the server's own records (``request_began``). A control with no
         weight in the window pays nothing. Each control's charge for the
@@ -2277,7 +2380,7 @@ class TaskMetrics:
         At an engine's end that measured no CPU after the loop's last sample
         (a missing reading), ``S`` ends at that sample, and so does each
         control's in-flight time (``_read_window``): a request that ran only
-        after it pays none of ``S``. A control's thread CPU then weighs in
+        after it pays none of ``S``. A control's measured CPU then weighs in
         the share of its in-flight time in the window that the sample
         measured: the engine's snapshots do not say when in the window it
         was used.
@@ -2353,33 +2456,37 @@ class TaskMetrics:
                 self._post_requests(key, count)
             return
 
-        # Step 5: a shared engine: S split by thread CPU (the controls' and
-        # the unclaimed trees'). A tree nobody has claimed yet weighs in by
-        # what it measured since it was last weighed: its share is reserved,
-        # posted to its control when the claim lands (_settle_claim), or
-        # charged to nobody when the tree is given up (_give_up)
+        # Step 5: a shared engine: S split by measured CPU, thread and child
+        # (the controls' and the unclaimed trees'). A tree nobody has claimed
+        # yet weighs in by what it measured since it was last weighed: its
+        # share is reserved, posted to its control when the claim lands
+        # (_settle_claim), or charged to nobody when the tree is given up
+        # (_give_up)
         trees = self._unclaimed_trees()
         tree_weights: Dict[int, float] = {}
-        tree_weighed: Dict[int, float] = {}
+        tree_weighed: Dict[int, Dict[str, float]] = {}
         for trace_id, timers in trees.items():
-            seen = self._weighed.get(trace_id, {}).get('cpu_thread', 0.0)
-            tree_weights[trace_id] = max(0.0, timers.get('cpu_thread', 0.0) - seen)
-            tree_weighed[trace_id] = max(seen, timers.get('cpu_thread', 0.0))
+            # Per split timer, so the claim counts each as seen under its own
+            # name (_settle_claim); a figure never weighs below what it has
+            seen = self._weighed.get(trace_id, {})
+            now = {name: max(seen.get(name, 0.0), timers.get(name, 0.0)) for name in CONST_SPLIT_TIMERS}
+            tree_weights[trace_id] = _cpu_weight({name: now[name] - seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS})
+            tree_weighed[trace_id] = now
         # A tree given up since the last split weighs by what it measured that
         # no split weighed, and its share is charged to nobody: left out, its
         # part of the window would be the other callers'
         given_up = sum(self._given_up_weights.values())
-        # A control's thread CPU weighs only in a window it had a request in
+        # A control's measured CPU weighs only in a window it had a request in
         # flight in: a figure a node posts for a control with nothing in
         # flight moves no charge onto it. It weighs in the share of that time
         # a sample measured: all of it, but at an engine's end with no sample
         measured_share = {key: min(1.0, ms / self._in_flight[key].window_ms) for key, ms in in_flight_ms.items()}
         weights = {
-            key: max(0.0, delta['cpu_thread']) * measured_share[key] if in_flight_ms.get(key, 0.0) > 0 else 0.0
+            key: _cpu_weight(delta) * measured_share[key] if in_flight_ms.get(key, 0.0) > 0 else 0.0
             for key, delta in deltas.items()
         }
         if sum(weights.values()) + sum(tree_weights.values()) + given_up <= 0:
-            # No request measured any thread CPU: the server's in-flight time
+            # No request measured any CPU: the server's in-flight time
             # names the payers. A tree's request is its control's, so the
             # trees weigh nothing here
             weights = {key: in_flight_ms.get(key, 0.0) for key in deltas}
@@ -2393,8 +2500,8 @@ class TaskMetrics:
 
         # Step 6: the charges are worked out: the window is taken, then posted
         commit_window()
-        for trace_id, cpu_thread in tree_weighed.items():
-            self._weighed.setdefault(trace_id, {})['cpu_thread'] = cpu_thread
+        for trace_id, weighed in tree_weighed.items():
+            self._weighed[trace_id] = weighed
         for key in deltas:
             ms = shares.get(key, 0.0)
             count = requests.get(key, 0)
@@ -2576,11 +2683,20 @@ class TaskMetrics:
         # raised past here, so the usage writes (and, at the engine's end,
         # the carrier) still run
         try:
-            cpu_rate: Optional[float] = account.get_billing_rates().get('cpu_compute', 0.0)
+            rates: Optional[Dict[str, Any]] = account.get_billing_rates()
         except Exception as e:
             error(f'[TaskMetrics] Error reading the billing rates: the owner debit is not written this report: {e}')
-            cpu_rate = None
-        owner_cpu = round(self._owner_cpu_ms * (cpu_rate or 0.0), 1)
+            rates = None
+        # A rate that is no positive finite number (the rates column is a float
+        # and holds NaN and infinity) is read as one that cannot be read, line
+        # by line: each owner line is a cumulative row that REPLACES the
+        # stored one, so priced at such a rate it would take back charges
+        # already posted. Its line is not written this report, and its row stands
+        unpriced = {
+            line for line, name in _OWNER_LINE_RATES.items() if rates is None or _usable_rate(rates.get(name)) is None
+        }
+        cpu_rate = _usable_rate(rates.get('cpu_compute')) if rates is not None else None
+        owner_cpu = round(_tokens(self._owner_cpu_ms, cpu_rate or 0.0), 1)
         # Unrounded, as the callers' amounts are: the status's rounded figures
         # less them could round up to a line the owner never owed (APKhc)
         token_totals: list[tuple[str, str, float]] = [
@@ -2599,6 +2715,7 @@ class TaskMetrics:
         # with an owner, so the requests' GPU tokens, which share its 'tokens'
         # resource, come off the GPU lines only
         token_totals = [('tokens', 'cpu_utilization', owner_cpu)] + self._less_attributed(token_totals)
+        token_totals = [total for total in token_totals if total[1] not in unpriced]
         # ── Debug logging ────────────────────────────────────────────────
         try:
             debug(
@@ -2626,7 +2743,7 @@ class TaskMetrics:
         # request's GPU was posted to its own caller (_trace_priced). What no
         # control can carry (CPU over every control's bound) is charged to
         # nobody.
-        if not self.debit_remainder or not self.org_id or not token_totals or cpu_rate is None:
+        if not self.debit_remainder or not self.org_id or not token_totals or rates is None:
             return writes
         writes.debits = token_totals
         writes.context = {
@@ -2906,11 +3023,11 @@ class TaskMetrics:
                 # figures held so far
                 earlier = self._orphans.get(trace_id)
                 held = _finite_figures(earlier[0].get('timers')) if earlier else self._unclaimed.get(trace_id, {})
-                held_counts = _finite_figures(earlier[0].get('counters')) if earlier else {}
+                held_counts = _finite_figures(earlier[0].get('counters'), CONST_COUNTER_MAX) if earlier else {}
                 bucket = {
                     **bucket,
                     'timers': _keep_last_valid(held, bucket.get('timers', {})),
-                    'counters': _keep_last_valid(held_counts, bucket.get('counters', {})),
+                    'counters': _keep_last_valid(held_counts, bucket.get('counters', {}), CONST_COUNTER_MAX),
                 }
                 self._orphans[trace_id] = (bucket, time.time())
                 self._unclaimed.pop(trace_id, None)
@@ -3184,10 +3301,11 @@ class TaskMetrics:
         bill one caller for another caller's tool call. Its reserved share
         (its weight's part of those windows' busy and children's CPU) is
         dropped, as ``_bill_cpu`` charges CPU no control can carry to nobody.
-        The thread CPU it measured that no split has weighed yet (it ran in a
-        window not split yet) still weighs in the next split, its share
-        charged to nobody there too (``_given_up_weights``): left out, that
-        window's CPU would be shared among its other callers alone.
+        The CPU it measured (thread and child, ``_cpu_weight``) that no split
+        has weighed yet (it ran in a window not split yet) still weighs in
+        the next split, its share charged to nobody there too
+        (``_given_up_weights``): left out, that window's CPU would be shared
+        among its other callers alone.
 
         Called while the tree is still held (in ``_orphans`` or
         ``_unclaimed``), so its figures can be read.
@@ -3199,8 +3317,9 @@ class TaskMetrics:
             timers = _finite_figures(self._orphans[trace_id][0].get('timers'))
         else:
             timers = self._unclaimed.get(trace_id, {})
-        seen = self._weighed.get(trace_id, {}).get('cpu_thread', 0.0)
-        unweighed = timers.get('cpu_thread', 0.0) - seen
+        # What it measured, per split timer, beyond what a split already weighed
+        seen = self._weighed.get(trace_id, {})
+        unweighed = _cpu_weight({name: timers.get(name, 0.0) - seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS})
         if unweighed > 0:
             self._given_up_weights[trace_id] = self._given_up_weights.get(trace_id, 0.0) + unweighed
         # What was held for it goes; an end the server sent for it is done
@@ -3360,34 +3479,53 @@ class TaskMetrics:
         post carried (R235): each name's amount is rounded to 4 places, and
         one that rounds to nothing is charged nothing and shown nowhere. A
         name off the allow-list (``is_billable``) is never priced, whatever
-        rate row matches it. A GPU timer is posted under ``tokens``, every
-        other metered name under its own resource.
+        rate row matches it. Neither is a figure the engine cannot write
+        (``_finite``: above its bound, or not a number), nor one at a rate
+        that is no positive finite number (``_usable_rate``), nor one whose
+        amount at the rate is not finite (``_tokens``). A GPU timer is posted under
+        ``tokens``, every other metered name under its own resource.
 
         Args:
             usage: The tree's accumulator, or the usage added to a control.
 
         Returns:
-            ``[(name, resource, tokens)]``, every amount positive.
+            ``[(name, resource, tokens)]``, every amount positive and finite.
         """
         from ai.account import account
 
         rates = account.get_billing_rates()
         priced: List[Tuple[str, str, float]] = []
 
-        def _add(name: str, resource: str, value: float) -> None:
+        def _add(name: str, resource: str, value: Any, most: float) -> None:
+            """
+            Price one figure and list it, when it is billable and comes to a positive, finite amount.
+
+            Args:
+                name: The metered name.
+                resource: The resource it is posted under.
+                value: The figure.
+                most: The engine's bound for this kind of figure (``_finite``).
+            """
+            # Only a name on the allow-list with a usable rate of its own is
+            # priced: a rate that is no positive finite number posts nothing
             if not is_billable(name):
                 return
-            rate = rates.get(name, 0.0)
-            if rate <= 0:
+            rate = _usable_rate(rates.get(name))
+            if rate is None:
                 return
-            amount = round(float(value) * rate, 4)
+            # Checked here whatever built the usage: a figure above the
+            # engine's bound was never measured, so it is charged nothing
+            figure = _finite(value, most)
+            if figure is None:
+                return
+            amount = round(_tokens(figure, rate), 4)
             if amount > 0:
                 priced.append((name, resource, amount))
 
         for name, ms in usage.timers.items():
-            _add(name, 'tokens' if name in ('gpu_compute', 'gpu_memory') else name, ms)
+            _add(name, 'tokens' if name in ('gpu_compute', 'gpu_memory') else name, ms, CONST_TIMER_MAX)
         for name, count in usage.counters.items():
-            _add(name, name, count)
+            _add(name, name, count, CONST_COUNTER_MAX)
         return priced
 
     @staticmethod

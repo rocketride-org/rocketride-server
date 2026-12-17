@@ -430,6 +430,27 @@ async def test_params_ride_the_inline_frame_and_an_unknown_name_is_refused(catal
 
 
 @pytest.mark.asyncio
+async def test_the_trace_level_rides_the_inline_frame_of_a_name_call_and_of_a_reused_spec(
+    catalog, engines, deployments, data_path
+):
+    """Submit's pipelineTraceLevel binds the request's pipe, as a pipe open's does: on a published control and on a reused spec."""
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+
+    await _submit(conn, name=ADDRESS, data=b'x', pipelineTraceLevel='full')
+    await _submit(conn, pipeline=_pipeline(), data=b'a')
+    await _submit(conn, pipeline=_pipeline(), data=b'b', pipelineTraceLevel='summary')
+    # A call that names no level keeps the control's own
+    await _submit(conn, name=ADDRESS, data=b'y')
+
+    frames = [arguments for _engine, sub, arguments in data_path if sub == 'process']
+    # A frame that names no level is bound at its control's own: none, for both controls here
+    assert [frame['_caller']['traceLevel'] for frame in frames] == ['full', 'none', 'summary', 'none']
+    assert all('pipelineTraceLevel' not in frame for frame in frames)
+
+
+@pytest.mark.asyncio
 async def test_a_data_request_on_a_name_starts_its_publication_like_process(catalog, engines, deployments):
     """send/pipe (and the HTTP door through them) resolve through the same resolver: an artifact start."""
     ts = _server()
@@ -512,6 +533,22 @@ async def test_a_spec_call_creates_then_reuses_the_spec_control(catalog, engines
     # A name call by the owner attaches to the same control
     named = await _submit(conn, name=ADDRESS)
     assert (named['resolved'], named['token']) == ('@spec', first['token'])
+
+
+@pytest.mark.asyncio
+async def test_inline_data_for_a_run_whose_source_drives_itself_is_refused_at_once(
+    catalog, engines, deployments, data_path
+):
+    """A listener or a scan takes no caller's data: a bad target naming the source, and no frame reaches the engine."""
+    # A spec whose entry source drives itself (the prompt declares no source kind, so it reads as a scan)
+    conn = _conn(_server(), _caller())
+
+    with pytest.raises(TaskError) as refused:
+        await _submit(conn, pipeline=dict(_pipeline(), source='prompt_1'), data=b'a')
+
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'token'
+    assert 'prompt_1' in str(refused.value) and 'takes no data' in str(refused.value)
+    assert data_path == []
 
 
 @pytest.mark.asyncio

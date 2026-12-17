@@ -99,15 +99,16 @@ def _signed_request(llm):
     [('  ', 'secret-example'), ('AKIDEXAMPLE', '\t'), ('  ', '  ')],
 )
 def test_a_blank_key_is_refused_before_any_client(monkeypatch, environment, access_key, secret_key):
-    """A key blank after strip stops the node in our words; the environment's keys are never tried.
+    """A key blank after strip stops the driver in our words; the environment's keys are never tried.
 
-    An empty key never reaches the node: the resolver refuses a required field
-    left empty (the next test). Whitespace passes the resolver, so the node's own
-    check is what stops it.
+    A blank key never reaches the driver through the resolver, which refuses a
+    required field that is empty or only whitespace (the next test). The driver's
+    own check is held to the same rule on a config standing in for one past it.
     """
     module = _module()
     monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
-    view = _view(access_key, secret_key)
+    # The resolved values of a config with good keys, then the blank keys the resolver would refuse
+    view = {**_view().to_dict(), 'accessKey': access_key, 'secretKey': secret_key}
     with pytest.raises(ValueError) as refused:
         module.Chat('llm_bedrock', view, {})
     assert str(refused.value) == "Amazon Bedrock: no AWS key: set the node's Access key and Secret key."
@@ -115,9 +116,12 @@ def test_a_blank_key_is_refused_before_any_client(monkeypatch, environment, acce
     module._ChatBedrock.assert_not_called()
 
 
-@pytest.mark.parametrize(('access_key', 'secret_key'), [('', 'secret-example'), ('AKIDEXAMPLE', '')])
-def test_an_empty_key_is_refused_by_the_resolver(environment, access_key, secret_key):
-    """Both keys are required fields, so an empty one never reaches the driver."""
+@pytest.mark.parametrize(
+    ('access_key', 'secret_key'),
+    [('', 'secret-example'), ('AKIDEXAMPLE', ''), ('  ', 'secret-example'), ('AKIDEXAMPLE', '\t'), ('  ', '  ')],
+)
+def test_a_blank_key_is_refused_by_the_resolver(environment, access_key, secret_key):
+    """Both keys are required fields, so one that is empty or only whitespace never reaches the driver."""
     with pytest.raises(ValueError, match='is required'):
         _view(access_key, secret_key)
 

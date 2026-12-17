@@ -32,7 +32,7 @@ CONCEPTS, README, the stub, and both API docs, with mixed-topology semantics
 front doors (`New App wizard`, `client.deploy.createApp`, `rocketride app
 create`, `local.<slug>` default id); **scriptable app packaging** —
 `deploy.addApp`/`add_app` (packs exactly as the App Builder: include entries,
-gitignore + baseline, 50MB/512MB caps), `deploy.verifyApp`/`verify_app`
+gitignore + baseline, 50MB/100MB caps), `deploy.verifyApp`/`verify_app`
 (local dry run), and the `rocketride app create/verify/deploy` CLI trio;
 the **server-matched client version note**; and the **pnpm requirement** for
 app work. These land mostly on operational-correctness ground the battery

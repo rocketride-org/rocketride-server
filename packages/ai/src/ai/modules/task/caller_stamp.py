@@ -35,9 +35,10 @@ read it through ``self.settings`` and nothing else, so it is the whole trust
 boundary between a client and the engine (plan 0 S2, 5.3). Its
 ``traceLevel`` is what the engine binds the pipe at (``getPipe(level)``,
 plan 7.4) for the whole transaction, open to close: the level the OPEN
-asked for (``pipelineTraceLevel``), else the control's own. A shared engine
-serves every caller of a publication, so the level is the pipe's, never
-the engine's.
+asked for (``pipelineTraceLevel``), else the control's own, else ``none``.
+An engine may serve several controls (every caller of a publication, or
+one owner's runs of one shape), so the level is the pipe's, never the
+engine's.
 
 - STRIP first: every reserved key a client sent (``_caller``, ``_ctx``,
   ``config``, ``controlId``, ``globalKey``) is deleted from the request's ``arguments``, at
@@ -269,7 +270,7 @@ def mint(
         subcommand: The frame kind.
         pipe_id: The slot the frame names, or None for a frame that starts its own binding.
         trace_level: The level the open asked for (``requested_trace_level``),
-            or None for the control's own.
+            or None for the control's own (``none`` when the control has none).
         trace_number: The bare trace id the server numbered the request with
             (``TaskEngine.next_trace``), on a frame that starts a binding; the
             engine starts the request tree under it. None leaves the engine
@@ -309,8 +310,10 @@ def mint(
         # Per node, by schema path: what IInstanceBase.settings overlays
         'params': {node: dict(values) for node, values in (params or {}).items()},
         # The level the engine binds the pipe at: the request's, else the
-        # control's (a published agent's shared engine defaults to none)
-        'traceLevel': trace_level or control.trace_level,
+        # control's, else none. Never left for the engine to fill: its default
+        # is the level its first starter asked for, and one owner's runs share
+        # a private engine, so a run that asked for no trace would be traced
+        'traceLevel': trace_level or control.trace_level or 'none',
         'correlationId': correlation_id,
     }
     # The frame that starts a binding builds the control's IGlobal set: its

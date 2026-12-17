@@ -1016,7 +1016,8 @@ class TransportStdio(TransportBase):
                             'body': {'category': 'console', 'output': f'Incomplete DL message: {message}\n'},
                         }
                     )
-            except (json.JSONDecodeError, IndexError) as e:
+            # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
+            except (json.JSONDecodeError, RecursionError, IndexError) as e:
                 self._debug_message(f'Malformed DL message: {message}, error: {e}')
                 await self._transport_receive(
                     {
@@ -1038,7 +1039,8 @@ class TransportStdio(TransportBase):
                 await self._transport_receive(
                     {'type': 'event', 'event': 'apaevt_status_user', 'body': {'notes': value}}
                 )
-            except (json.JSONDecodeError, IndexError) as e:
+            # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
+            except (json.JSONDecodeError, RecursionError, IndexError) as e:
                 self._debug_message(f'Malformed USR message: {message}, error: {e}')
                 await self._transport_receive(
                     {
@@ -1066,7 +1068,8 @@ class TransportStdio(TransportBase):
                             'body': {'category': 'console', 'output': f'Incomplete MET message: {message}\n'},
                         }
                     )
-            except (json.JSONDecodeError, IndexError) as e:
+            # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
+            except (json.JSONDecodeError, RecursionError, IndexError) as e:
                 self._debug_message(f'Malformed MET message: {message}, error: {e}')
                 await self._transport_receive(
                     {
@@ -1094,7 +1097,8 @@ class TransportStdio(TransportBase):
                             'body': {'category': 'console', 'output': f'Incomplete INF message: {message}\n'},
                         }
                     )
-            except (json.JSONDecodeError, IndexError) as e:
+            # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
+            except (json.JSONDecodeError, RecursionError, IndexError) as e:
                 self._debug_message(f'Malformed INF message: {message}, error: {e}')
                 await self._transport_receive(
                     {

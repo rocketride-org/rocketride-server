@@ -155,6 +155,8 @@ def _live_run(user_id='user-1', complete=False):
         engine_key=content.key(rung='spec', owner_id=user_id),
         wait_for_running=AsyncMock(),
         stop_task=AsyncMock(),
+        # A launch that reuses the run records activity on its engine too (TaskControl.touch)
+        note_activity=MagicMock(),
     )
     return control
 

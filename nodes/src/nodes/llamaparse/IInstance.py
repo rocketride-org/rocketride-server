@@ -41,14 +41,32 @@ def parse_failure(error: BaseException) -> str:
     The sentence a document fails with when its processing raised: fixed, the provider's words sanitized after it.
 
     Args:
-        error: What the processing raised (not a ``parser.LlamaParseRefused``, which names itself).
+        error: What the processing raised.
 
     Returns:
-        ``PARSE_FAILED`` with the error's type, then the error's text through
-        ``sanitize_provider_message`` (no URL, host or key; one line of at
-        most 300 characters) when any is left.
+        A ``parser.LlamaParseRefused``'s own sentence, as it is (sanitizing it
+        would read "the key: check ..." as a labelled key). A
+        ``parser.LlamaParseFailed``'s: ``PARSE_FAILED`` then its sentence, the
+        node's own words. Anything else: ``PARSE_FAILED`` with the error's
+        type, then the error's text through ``sanitize_provider_message`` (no
+        URL, host or key; one line of at most 300 characters) when any is left.
     """
+    # The parser's own failure types; a parser that never loaded raised neither
+    try:
+        from .parser import LlamaParseFailed, LlamaParseRefused
+    except Exception:  # noqa: BLE001 - the parser never loaded, so nothing it raises is here
+        LlamaParseFailed = LlamaParseRefused = ()
+
+    # A refusal names its cause and where to fix it, in the node's own words
+    if isinstance(error, LlamaParseRefused):
+        return str(error)
+
+    # A failure the parser saw itself (no answer within its wait, no document) is the node's sentence too
     said = sanitize_provider_message(str(error))
+    if isinstance(error, LlamaParseFailed):
+        return f'{PARSE_FAILED}: {said}'
+
+    # Anything else is named by its type, the provider's words sanitized after it
     sentence = f'{PARSE_FAILED} ({type(error).__name__})'
     return f'{sentence}: {said}' if said else sentence
 
@@ -179,15 +197,9 @@ class IInstance(IInstanceBase):
         except Exception as e:
             debug(f'LlamaParse Instance: Error processing document: {sanitize_provider_message(str(e))}')
             if hasattr(self, '_current_object') and self._current_object:
-                # A refusal is the node's own sentence and is shown as it is (sanitizing it would read
-                # "the key: check ..." as a labelled key); anything else is the fixed sentence and the
-                # error's words sanitized, never its raw text
-                try:
-                    from .parser import LlamaParseRefused
-                except Exception:  # noqa: BLE001 - the parser never loaded, so nothing it raises is here
-                    LlamaParseRefused = ()
-                refused = isinstance(e, LlamaParseRefused) if LlamaParseRefused else False
-                self._current_object.completionCode(str(e) if refused else parse_failure(e))
+                # A refusal is the node's own sentence; anything else is the fixed sentence and the
+                # error's words sanitized, never its raw text (parse_failure); nothing was written for it
+                self._current_object.completionCode(parse_failure(e))
 
         finally:
             # Clean up
@@ -392,13 +404,14 @@ class IInstance(IInstanceBase):
                 text = ' '.join(text)
                 debug('LlamaParse Instance: Converted list to string')
 
-            # Ensure we have text content
+            # A parse that failed raised above, so no text here is a parse that completed on a blank
+            # document: the note says so in its place
             if not text or len(text.strip()) == 0:
                 debug('LlamaParse Instance: No text content extracted, creating fallback message')
                 if mime_type.startswith('image/'):
-                    text = f'# Image Processing Result\n\nThis image was processed by LlamaParse but no text content was extracted.\n\n**File Type:** {mime_type}\n**File Size:** {len(document_data)} bytes\n\n*Note: This may indicate that the image contains no readable text or the OCR processing was unsuccessful.*'
+                    text = f'# Image Processing Result\n\nThis image was processed by LlamaParse but no text content was extracted.\n\n**File Type:** {mime_type}\n**File Size:** {len(document_data)} bytes\n\n*Note: This may indicate that the image contains no readable text.*'
                 else:
-                    text = f'# Document Processing Result\n\nThis document was processed by LlamaParse but no text content was extracted.\n\n**File Type:** {mime_type}\n**File Size:** {len(document_data)} bytes\n\n*Note: This may indicate that the document is empty or the parsing was unsuccessful.*'
+                    text = f'# Document Processing Result\n\nThis document was processed by LlamaParse but no text content was extracted.\n\n**File Type:** {mime_type}\n**File Size:** {len(document_data)} bytes\n\n*Note: This may indicate that the document is empty.*'
 
             # Extract tables from the parsed text and structured data
             self.extract_tables_from_text(text)
@@ -575,7 +588,26 @@ class IInstance(IInstanceBase):
         return self.preventDefault()
 
     def writeDocuments(self, documents: List[Doc]):
-        """Call from engLib, process document objects."""
+        """
+        Call from engLib, process document objects: each supported document parsed, its text emitted.
+
+        The parsed documents go out together on the documents lane once every
+        document of the call is parsed. Each document's text is also handed to
+        this node's own ``writeText`` handler, which only adds it to
+        ``_current_text``; nothing writes that buffer to the text lane, so this
+        call puts nothing on the text lane.
+
+        A parse that fails (``parser.Parser.parse`` raised) fails the object
+        through ``completionCode`` with ``parse_failure``'s sentence and ends
+        the call there: no lane is written, so none of the call's documents,
+        those parsed before the failed one included, goes out.
+
+        Args:
+            documents: The documents received, their ``page_content`` base64.
+
+        Returns:
+            ``preventDefault()``: the original documents are never forwarded.
+        """
         debug(f'LlamaParse Instance: Processing {len(documents)} document objects')
         txtdocs: List[Doc] = []
 
@@ -601,7 +633,19 @@ class IInstance(IInstanceBase):
                 debug('LlamaParse Instance: Acquired parser lock for document object')
                 if self._parser():
                     debug(f'LlamaParse Instance: Calling parser for document object: {self._current_object.fileName}')
-                    result = self._parser().parse(file_data=document_data, file_name=self._current_object.fileName)
+                    try:
+                        result = self._parser().parse(file_data=document_data, file_name=self._current_object.fileName)
+                    except Exception as e:
+                        # A failed parse fails the object and ends the call before the documents
+                        # lane is written, so no document of the call goes out; its error's words
+                        # are logged sanitized, never written as content
+                        debug(
+                            f'LlamaParse Instance: LlamaParse processing failed: {type(e).__name__}: '
+                            f'{sanitize_provider_message(str(e))}'
+                        )
+                        if getattr(self, '_current_object', None):
+                            self._current_object.completionCode(parse_failure(e))
+                        return self.preventDefault()
                     # Handle both old string format and new dict format
                     if isinstance(result, dict):
                         text = result.get('text', '')

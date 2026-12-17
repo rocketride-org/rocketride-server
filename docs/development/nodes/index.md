@@ -521,7 +521,7 @@ standalone catalog nodes.
    |---|---|---|
    | `dialect()` | `'postgresql'` or `'sqlite'` | The dialect the node builds its SQL for |
    | `execute(sql, params=None, *, row_mode='object', max_rows=25000, timeout=300)` | `{columns, rows, affected_rows}` | Runs in the open transaction, or as a unit of its own: committed on success, rolled back on failure |
-   | `read(sql, params=None, *, max_rows=250, timeout=30, generated=False)` | the same | A READ ONLY transaction with a statement timeout of `timeout` seconds (at most 300). Inside an open transaction it runs in a savepoint and sees the transaction's writes |
+   | `read(sql, params=None, *, max_rows=250, timeout=30, generated=False)` | the same | A READ ONLY transaction with a statement timeout of `timeout` seconds. Inside an open transaction it runs in a savepoint and sees the transaction's writes |
    | `explain(sql, *, generated=False)` | `{valid, error}` | `EXPLAIN` in a savepoint, or in a transaction of its own that is rolled back; a failed validation never aborts the caller's transaction |
    | `schema(tables=None, *, refresh=False)` | `{tables: {name: [{name, type, nullable}]}}` | The named tables, or all. The server keeps it for 60 seconds; `refresh=True`, and an `execute` that starts with `CREATE`, `ALTER` or `DROP`, drop that copy |
    | `begin()`, `commit()`, `rollback()` | `None` | One transaction per door. A commit of a transaction the database already aborted is rolled back and raises |
@@ -537,10 +537,27 @@ standalone catalog nodes.
      open the server refuses it (`DoorQueryError`, kind
      `generated_in_transaction`). Refuse it in the node too, before asking the
      LLM.
-   - **Limits.** `max_rows` above 25,000, or a result over 64 MiB, fails the
-     call and rolls back its unit. A server process allows 3 open transactions
-     per database at once; a `begin` past that raises `DoorRefused`, naming
-     the limit. On RocketRide Cloud the pooler runs in transaction mode, so
+   - **A transaction a failure ended.** A failed statement leaves the
+     transaction open, to roll back or to continue from a savepoint, unless
+     the failure ends the transaction itself: a statement past its time limit
+     (`not_committed`), the connection lost (`lost` or `not_committed`), or
+     the database rolling the whole transaction back with the statement
+     (SQLite's `INSERT OR ROLLBACK`, a trigger's `RAISE(ROLLBACK)`; kind
+     `not_committed`, with the database's own message). Each of these ends
+     the door's `in_transaction` record as well. The door then refuses every statement
+     with kind `aborted` until you acknowledge it, so the rest of a batch is
+     never run outside its transaction and saved statement by statement.
+     `rollback()` acknowledges it and succeeds; `commit()` acknowledges it
+     and raises `aborted_commit` (nothing was committed); `begin()`
+     acknowledges it and opens a new transaction. A statement outside any
+     transaction is a unit of its own and is not affected.
+   - **Limits.** `max_rows` above 25,000, or a result over 1 MiB (the most
+     one door reply holds), fails the call (`overflow`) and rolls back its
+     unit; a request over 1 MiB is refused before it runs. Every operation
+     runs 30 seconds at most, whatever `timeout` asks for (the larger
+     default of `execute` is cut to it), and past that it is stopped as a
+     timeout (inside a transaction, the transaction ends: see above). One
+     door object holds at most 6 handles at once. On RocketRide Cloud the pooler runs in transaction mode, so
      outside a transaction two statements may run on different server
      connections and session state (a plain `SET`, a temporary table, a
      session advisory lock) does not carry between them; and an open
@@ -934,7 +951,15 @@ the first has stopped.
   space), two paths that differ only in case, a requirements or `overrides.txt`
   file below the node's top folder, a requirement line that names an index, a
   URL, a direct reference (`name @ ...`) or a local path, or an icon that is
-  not a plain SVG drawing.
+  not a plain SVG drawing. It is also refused when the node could never load:
+  no `services.json`, more than one services file (each would define the
+  node's one type), no `IInstance.py` (or an `IInstance/` package with its
+  `__init__.py`) at the node's top folder, or a module the engine imports by
+  name that does not compile: the node's top `__init__.py`, `IGlobal.py`,
+  `IInstance.py` or `IInstance/__init__.py`, `IEndpoint.py` and
+  `IValidator.py` (the server compiles each one and runs none). One of these
+  over 1 MiB is refused without being compiled. Any other `.py` file (a
+  helper, a fixture, a template) is not compiled or size-limited.
 - **Publish.** `--deploy-to @me` or a team on the upload, or
   `rocketride deploy` later, points a rung at a version, as for a pipe.
   `@public` takes a version only once its review is approved (on a server

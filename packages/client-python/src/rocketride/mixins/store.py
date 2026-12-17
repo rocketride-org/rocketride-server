@@ -400,13 +400,34 @@ class StoreMixin(DAPClient):
             await self.fs_close(handle, 'r')
 
     async def fs_write_string(self, path: str, text: str, encoding: str = 'utf-8') -> None:
-        """Write a string to a file."""
+        """
+        Write a string to a file.
+
+        The text is encoded before the write handle is opened: closing a write
+        handle commits it, so text the encoding cannot carry must fail while the
+        file still holds its old content.
+
+        Args:
+            path: Relative path within the account store.
+            text: The file's new content.
+            encoding: The text encoding (default UTF-8).
+
+        Raises:
+            UnicodeEncodeError: The encoding cannot carry the text (nothing was opened).
+            Exception: A store call failed.
+        """
+        # Encode first: a failure here leaves no handle to commit
+        data = text.encode(encoding)
         info = await self.fs_open(path, 'w')
         handle = info['handle']
         try:
-            await self.fs_write(handle, text.encode(encoding))
+            await self.fs_write(handle, data)
             await self.fs_close(handle, 'w')
         except Exception:
+            # A failed write is still closed, which commits what reached the server.
+            # The client API has no verb that drops a write handle; one left open
+            # would hold the path's write lock for the rest of this connection (the
+            # server discards it, unsaved, only when the connection ends)
             try:
                 await self.fs_close(handle, 'w')
             except Exception:
@@ -448,11 +469,11 @@ class StoreMixin(DAPClient):
         """
         Write an object as JSON in ONE round trip; optionally only while the file is at a version.
 
-        The handle sequence this used to run (fs_open, fs_write, fs_close)
-        leaves a write handle open between messages, and the server commits
-        that handle when the connection drops — a client that dies after
-        fs_open replaces the file with an empty buffer. A single request has
-        no such window: one that never arrives leaves the file untouched.
+        The handle sequence (fs_open, fs_write, fs_close) takes three round
+        trips, and its write is saved only by its fs_close: one still open
+        when the connection ends is discarded. A single request writes the
+        whole document or nothing: one that never arrives leaves the file
+        untouched.
 
         The whole value travels in that message, so this is for complete
         documents (it always was). Large payloads belong on the handle API.

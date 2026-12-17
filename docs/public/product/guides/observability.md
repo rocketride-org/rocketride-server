@@ -56,7 +56,7 @@ gets recorded (and emitted live as flow events):
 | `none` | Lifecycle, status, console only — **no traces** | None |
 | `metadata` | Component enter/leave, object identities | Minimal |
 | `summary` | Above, plus the final answers | Modest — the debugging sweet spot |
-| `full` | Payloads: text and table lanes cut at 2,000 characters, audio, image and video as type and size only | Can slow runs and swell the log |
+| `full` | Payloads: text and table lanes cut at 2,000 UTF-8 bytes, audio, image and video as type and size only | Can slow runs and swell the log |
 
 **The default depends on where you start the run** — each surface picks what
 its users typically want, so don't assume:
@@ -72,10 +72,12 @@ traces are empty, which is the most common "why can't I replay this?" answer.
 
 ## Retention
 
-Runs are kept **7 days (dev streams) / 30 days (deploy continuums)** on a
-bounded (~1 GB) ring, evicted earlier under storage pressure. Reads below the
-horizon fail explicitly (`TraceExpired` on MCP, truncation markers in the
-SDKs) rather than returning partial silence.
+Runs are kept **7 days (dev streams) / 30 days (deploy continuums)**, within a
+size budget of ~1 GB per stream: past it the oldest data is evicted first,
+however many runs it spans (many small runs all stay; a run larger than the
+budget keeps its newest part). Reads below the horizon fail explicitly
+(`TraceExpired` on MCP, truncation markers in the SDKs) rather than returning
+partial silence.
 
 ## Which surface, when
 

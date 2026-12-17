@@ -53,7 +53,10 @@ server publishes its nodes when it starts, and a run gets the nodes its pipeline
 names from the server, so no node code is downloaded from the internet at run
 time. A node's Python packages and models still install on first use; provision
 them in advance for an offline host.
-To upgrade, extract the new release into a new, empty runtime directory. Do not
+Upgrading from 3.6? The pipelines you saved there need rewriting before 4.0
+runs them: see [Upgrade from 3.6](/operate/self-hosting/upgrade-from-3-6).
+To upgrade, extract the new release into a new, empty runtime directory, and
+carry over the state the old one holds: see [Upgrade](#upgrade). Do not
 copy the old runtime directory's `nodes/`: a `nodes/<name>/` folder an older
 release left there is loaded instead of this release's node, and nothing
 replaces it. Copy only the
@@ -155,6 +158,116 @@ write there. Owning the runtime directory does not cover it, so create it:
 `sudo install -d -o rocketride -g rocketride /opt/data`.
 
 Then run `sudo systemctl daemon-reload && sudo systemctl enable --now rocketride`.
+
+## Where the engine keeps its state
+
+The engine keeps what it must not lose in four places. Back up all four, and
+keep them across an upgrade:
+
+| What               | Where                                                                                                              | Notes                                                                                                                                                                                                                                                                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Saved connections  | `~/.rocketlib/credentials.json` and `credentials.key` beside it, in the home folder of the user the engine runs as | The connections chosen in Settings > Agent Connections, encrypted with the key in `credentials.key`. Keep the two files together: one is unreadable without the other. `credentials.key` is a secret: store the backup as you store passwords. The engine writes the two files readable by its user alone. |
+| Server variables   | `.env` in the runtime directory                                                                                    | Present once a client has saved a server variable; the engine reads it at start.                                                                                                                                                                                                                                          |
+| Account file store | `~/.rocketlib/store` in the home folder of the user the engine runs as                                             | What users and apps save on this server: their files, saved pipelines, published apps and run logs. `RR_STORE_URL` moves it (to another folder, or to S3 or Azure Blob); then back up that store instead.                                                                                                                 |
+| Task data          | `data/` beside the runtime directory (`/opt/data` for `/opt/rocketride-engine`)                                    | Every task's working folder.                                                                                                                                                                                                                                                                                              |
+
+The engine checks the account file store before it serves: it writes one
+small test file (`.store-probe-<random>`) under the store's prefix or folder,
+reads it back and deletes it, and refuses to start, naming the step that
+failed, when it cannot. For an S3 or Azure Blob store this means:
+
+- The store's identity needs write and delete permission under the
+  configured prefix, not only read.
+- On a versioned S3 bucket, each start leaves one delete-marked version of
+  the test object behind. A lifecycle rule that expires noncurrent versions
+  removes them.
+- A bucket or container under a policy that refuses deletes (S3 Object Lock,
+  an Azure immutability policy or legal hold) fails the delete, so the
+  engine refuses to start on it.
+
+The rest of the home folder holds caches (Python packages, downloaded models)
+that the engine fills again when they are missing.
+
+The home folder is the one of the user the engine runs as, so the saved
+connections are at:
+
+| Install                                        | Saved connections                                                                                                                                                              |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Runtime directory started from a shell         | `~/.rocketlib/` of that user (`%USERPROFILE%\.rocketlib\` on Windows)                                                                                                          |
+| Runtime directory under the systemd unit above | `.rocketlib/` in the home folder of the unit's `User=` (`rocketride`)                                                                                                          |
+| VS Code extension, local engine                | your own `~/.rocketlib/` (`%USERPROFILE%\.rocketlib\` on Windows)                                                                                                              |
+| VS Code extension, service mode                | the service's account: `C:\Windows\System32\config\systemprofile\.rocketlib\` (Windows, LocalSystem), `/var/root/.rocketlib/` (macOS, root), `/root/.rocketlib/` (Linux, root) |
+| Docker image                                   | `/home/rocketride/.rocketlib/` (`HOME` is `/home/rocketride`): see [Docker](/operate/self-hosting/docker#persistence)                                                          |
+| Kubernetes chart                               | `/home/rocketride/.rocketlib/`, on the pod's home volume: see [Kubernetes](/operate/self-hosting/kubernetes#what-survives-an-upgrade)                                          |
+
+They stay where they are across an engine upgrade wherever the home folder
+does: a container must keep its home folder on a volume.
+
+Every engine one user runs reads the same two files, so two engines of one
+user (a development server and the VS Code extension's local engine, for
+example) share their saved connections: a connection saved in one is listed
+in the other.
+
+An engine keeps no saved connections, and logs one warning at start saying
+why, when it has no home folder (`HOME` is not set, `USERPROFILE` on
+Windows, and none is known for its user), or, on Linux and macOS, when its
+`.rocketlib` folder is a symbolic link, is owned by another user, or can be
+written by other users. Every node that needs a connection then fails until
+that is fixed.
+
+## Upgrade
+
+The server variables are inside the runtime directory, so a new runtime
+directory starts without them. Copy them over before you start the new
+release:
+
+```bash
+# Stop the engine (systemd: sudo systemctl stop rocketride)
+
+# Extract the new release beside the old one, so both see the same data/ folder
+mkdir rocketride-engine-new && tar -xzf "$ARCHIVE" -C rocketride-engine-new
+
+# Carry over the server variables (.env may not exist)
+cp -p rocketride-engine/.env rocketride-engine-new/ 2>/dev/null || true
+
+# Swap the folders, then start the engine again
+mv rocketride-engine rocketride-engine-old && mv rocketride-engine-new rocketride-engine
+```
+
+The saved connections (`~/.rocketlib/credentials.json` and `credentials.key`),
+the account file store (`~/.rocketlib/store`, or what `RR_STORE_URL` names)
+and the task data folder are outside the runtime directory and stay where they
+are. Remove `rocketride-engine-old` once the new release runs and your
+connections are listed in Settings > Agent Connections.
+
+**Upgrading from an engine that kept the saved connections in the runtime
+directory.** An older engine kept `credentials.json` and `credentials.key` in
+its runtime directory. This engine reads them only from `~/.rocketlib/` and
+does not move them: move them once, by hand, as the user the engine runs as,
+before you remove the old runtime directory, and before you save any new
+connection. Until you do, Settings > Agent Connections lists none. An engine
+that finds the two files beside itself and neither in `~/.rocketlib/` logs a
+warning at start naming both places; once a new connection is saved,
+`~/.rocketlib/` holds the two files and the warning stops. Moving the old
+files after that replaces the new file and its key, and the connections
+saved since are lost.
+
+```bash
+# As the engine's user; on Windows, move them into %USERPROFILE%\.rocketlib\ instead
+mkdir -p ~/.rocketlib && chmod 700 ~/.rocketlib
+mv rocketride-engine-old/credentials.json rocketride-engine-old/credentials.key ~/.rocketlib/
+```
+
+The [VS Code extension](/clients/vscode)'s local engine is a runtime directory
+too (`engine/` under `%LOCALAPPDATA%\RocketRide` on Windows,
+`~/Library/Application Support/RocketRide` on macOS, `~/.config/RocketRide` on
+Linux; for the service mode, under `C:\ProgramData\RocketRide`,
+`/Library/RocketRide` or `/opt/rocketride`), and installing a new engine
+version replaces that folder whole. The saved connections are not in it, so an
+update keeps them. An `engine/` folder an older engine ran from may still hold
+`credentials.json` and `credentials.key`: the update deletes them with the
+folder, so move them into the `.rocketlib` folder of the table above once,
+with the engine stopped, before you update.
 
 ## Verify it is running
 

@@ -70,6 +70,11 @@ FAKE_DEPLOYMENT = {'projectId': 'proj-1', 'teamId': 'team-1', 'version': 3, 'sta
 # stable across runs, where the control id names ONE run.
 FAKE_ADDRESS = 'acme.proj-fake.src-fake'
 
+# The provider of the entry source use() answers with, and its service
+# definition: a source its callers send data to, as the webhook declares it.
+FAKE_SOURCE_PROVIDER = 'webhook'
+FAKE_SOURCE_DEF = {'title': 'Webhook', 'classType': ['source', 'webhook'], 'sourceKind': 'request'}
+
 
 class FakeEngineClient:
     def __init__(
@@ -166,6 +171,9 @@ class FakeEngineClient:
             }
         )
         self._service_defs = service_defs if service_defs is not None else dict(self._services.get('services', {}))
+        # The entry source use() answers with (FAKE_SOURCE_PROVIDER) is always
+        # defined, so a start tool that reads its source's kind finds it
+        self._service_defs.setdefault(FAKE_SOURCE_PROVIDER, dict(FAKE_SOURCE_DEF))
         self._validate_result = validate_result if validate_result is not None else {'errors': [], 'warnings': []}
         self._resolve_config_result = resolve_config_result or {}
         self.resolve_config_calls = []
@@ -244,6 +252,7 @@ class FakeEngineClient:
             'address': FAKE_ADDRESS,
             'projectId': 'proj-fake',
             'source': 'src-fake',
+            'provider': FAKE_SOURCE_PROVIDER,
             **kwargs,
         }
 

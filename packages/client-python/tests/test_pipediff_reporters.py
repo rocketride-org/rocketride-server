@@ -299,6 +299,20 @@ class TestRenderHuman(unittest.TestCase):
         self.assertIn('~ viewport.x: 0 -> 120', out)
         self.assertIn('1 viewport field changed', out)
 
+    def test_pipeline_changes_render_as_pipeline_block(self) -> None:
+        diff = PipeDiff(
+            pipeline_changes=[
+                FieldChange(path='source', kind='changed', old='webhook_1', new='chat\x1b[2J'),
+                FieldChange(path='schema', kind='removed', old=2),
+            ],
+        )
+        out = render_human(diff, use_color=False)
+        self.assertTrue(out.startswith('Pipeline diff: 2 pipeline fields changed'), out)
+        self.assertIn('\nPipeline\n  - schema = 2\n  ~ source: webhook_1 -> ', out)
+        # The value is untrusted .pipe content, escaped (and so JSON-quoted) like every other value
+        self.assertNotIn('\x1b', out)
+        self.assertIn('-> "chat\\u001b[2J"', out)
+
     def test_c1_and_bidi_controls_are_escaped(self) -> None:
         # C1 controls (U+009B is an 8-bit CSI on terminals that honor C1) and the
         # Unicode bidi/isolate controls can reorder or spoof what the reviewer
@@ -457,15 +471,17 @@ class TestRenderHuman(unittest.TestCase):
 class TestRenderJson(unittest.TestCase):
     def test_empty_diff_shape(self) -> None:
         doc = render_json(PipeDiff())
-        self.assertEqual(set(doc.keys()), {'nodes', 'edges', 'viewport', 'summary'})
+        self.assertEqual(set(doc.keys()), {'nodes', 'edges', 'pipeline', 'viewport', 'summary'})
         self.assertEqual(set(doc['nodes'].keys()), {'added', 'removed', 'changed'})
         self.assertEqual(set(doc['edges'].keys()), {'added', 'removed'})
         self.assertEqual(doc['nodes']['added'], [])
         self.assertEqual(doc['edges']['removed'], [])
+        self.assertEqual(doc['pipeline'], [])
         self.assertEqual(doc['viewport'], [])
         self.assertFalse(doc['summary']['has_semantic_changes'])
         self.assertIsNone(doc['summary']['version_change'])
         self.assertFalse(doc['summary']['layout_changed'])
+        self.assertEqual(doc['summary']['pipeline_changes'], 0)
         self.assertEqual(doc['summary']['viewport_changes'], 0)
 
     def test_layout_only_summary(self) -> None:
@@ -541,6 +557,24 @@ class TestRenderJson(unittest.TestCase):
         doc = render_json(diff)
         self.assertEqual([fc['path'] for fc in doc['viewport']], ['viewport.x', 'viewport.zoom'])
         self.assertEqual(doc['summary']['viewport_changes'], 2)
+        self.assertTrue(doc['summary']['has_semantic_changes'])
+
+    def test_pipeline_changes_are_enumerated_and_counted(self) -> None:
+        diff = PipeDiff(
+            pipeline_changes=[
+                FieldChange(path='source', kind='added', new='chat_1'),
+                FieldChange(path='schema', kind='changed', old=2, new=3),
+            ],
+        )
+        doc = render_json(diff)
+        self.assertEqual(
+            doc['pipeline'],
+            [
+                {'path': 'schema', 'kind': 'changed', 'old': 2, 'new': 3},
+                {'path': 'source', 'kind': 'added', 'old': None, 'new': 'chat_1'},
+            ],
+        )
+        self.assertEqual(doc['summary']['pipeline_changes'], 2)
         self.assertTrue(doc['summary']['has_semantic_changes'])
 
     def test_json_serializable(self) -> None:
@@ -807,6 +841,16 @@ class TestRenderMarkdown(unittest.TestCase):
         self.assertIn('**Layout**', out)
         self.assertIn('| Field | Change |', out)
         self.assertIn('`viewport.x`', out)
+
+    def test_pipeline_changes_render_as_pipeline_table(self) -> None:
+        diff = PipeDiff(pipeline_changes=[FieldChange(path='source', kind='changed', old='a|b', new='c\n\n# pwned')])
+        out = render_markdown(diff)
+        self.assertIn('**Pipeline diff:** 1 pipeline field changed', out)
+        self.assertIn('**Pipeline**\n\n| Field | Change |\n| --- | --- |\n| `source` | ', out)
+        # Untrusted values cannot split the row or start a heading
+        self.assertIn('a\\|b', out)
+        for line in out.splitlines():
+            self.assertFalse(line.lstrip().startswith('# pwned'), line)
 
     def test_mixed_sections(self) -> None:
         out = render_markdown(_mixed_diff())

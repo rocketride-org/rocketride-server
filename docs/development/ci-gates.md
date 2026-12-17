@@ -13,8 +13,13 @@ fails if any of them failed or was cancelled. Jobs that were correctly **skipped
 do not fail it — which is the whole point: a docs-only PR skips the 90-minute
 three-platform build and still merges.
 
-Two jobs are deliberately **outside** `ci-ok` and cannot block a merge:
+Three jobs are deliberately **outside** `ci-ok` and cannot block a merge:
 
+- `eslint-ts` — runs ESLint over every TypeScript file (`.ts`, `.tsx`, `.mts`)
+  with the rules `eslint.config.mjs` gives them, the shell import contract
+  (`no-restricted-imports`) among them; `eslint-scripts` covers build scripts
+  only. It reports and does not block a merge until the violations it finds are
+  fixed. Local command: `pnpm run lint:ts`.
 - `container-scan` — runs on push/schedule only, never on PRs. Adding it to the
   required list would block every merge, since it is always skipped on a PR.
 - `sanitize` — builds the engine, its C++ test programs and the C++ nodes with
@@ -266,9 +271,10 @@ ruff invocations fight over the cache):
 | `ruff check {staged_files}` | staged `*.py` |
 | `ruff format --check {staged_files}` | staged `*.py` |
 
-ESLint and Prettier are commented out — they are staged for a later rollout in
-both lefthook and CI, so `npx eslint .` and `npx prettier --check .` are useful
-locally but gate nothing yet.
+ESLint over all files and Prettier are commented out — they are staged for a
+later rollout in both lefthook and CI, so `npx eslint .` and
+`npx prettier --check .` are useful locally but gate nothing yet. CI runs
+`pnpm run lint:ts` in the non-blocking `eslint-ts` job.
 
 Every hook here has a CI counterpart, so `--no-verify` postpones the failure
 rather than avoiding it.

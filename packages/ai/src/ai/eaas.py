@@ -161,7 +161,8 @@ async def _require_store() -> None:
     The server never creates its store: a missing bucket or container stops the
     start, naming it, rather than letting the server look healthy while every
     file operation fails. The check is the store's own probe (``IStore.probe``):
-    read-only, at most ``PROBE_TIMEOUT_SECONDS``, made here once, in the server
+    one test file written, read back and deleted under the store's own prefix,
+    at most ``PROBE_TIMEOUT_SECONDS``, made here once, in the server
     process only. A store URL that cannot be opened at all is refused the same
     way. No credential reaches the sentence: URLs in it are redacted and a name
     with ``userinfo@`` is masked.

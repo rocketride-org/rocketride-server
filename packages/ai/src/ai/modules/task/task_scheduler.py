@@ -35,7 +35,8 @@ credential — the run executes as its publication's row of the unattended rung
 table (plan 8.3, ``unattended_attribution``): the publisher on ``@me``, the
 team on ``@team``, the org on ``@org`` and ``@public``; who scheduled it lives
 in the audit log only. At fire time the deployment is RE-READ so a
-disable/remove/pointer-move or schedule pause between ticks always wins, and
+disable/remove/pointer-move or schedule pause between ticks always wins, a
+version whose deploy failed never runs (the deployment is marked errored), and
 the artifact is sha256-verified before it runs. Its source must still take a
 schedule (``interfaces.schedule_refusal``: no request source, a listener only
 with a run window); one that no longer does is paused, the publication left
@@ -59,7 +60,7 @@ from croniter import croniter
 from rocketlib import debug, error, warning
 
 from ai.account import account
-from ai.account.pipe_deploy import listing_of
+from ai.account.pipe_deploy import listing_of, version_deploy_failed
 from . import deployment_failures, services_catalog
 from .deploy_events import broadcast_deploy_changed
 from .interfaces import schedule_refusal
@@ -405,6 +406,24 @@ class TaskScheduler:
             sched = (dep.get('schedules') or {}).get(source_id)
             if not sched or sched.get('paused', False):
                 self.sync(org_id, dep)
+                return
+
+            # A version whose deploy failed is served by no rung (the serving
+            # gate, pipe_serving_block_of): its content never fully landed and
+            # the state is terminal, so it is refused like an unusable artifact
+            # and the deployment stops retrying. A registry read that fails is
+            # transient: the next tick reads it again.
+            try:
+                entries = await account.deployments_versions(org_id, project_id)
+            except Exception as e:
+                error(f'[SCHEDULER] {entry.key}: failed to read the versions of {project_id}: {e}')
+                return
+            if version_deploy_failed(entries, dep['version']):
+                error(f'[SCHEDULER] {entry.key}: version {dep["version"]} failed to deploy; marking errored')
+                await self._record_refusal(
+                    entry.key, org_id, dep, f'Version {dep["version"]} failed to deploy and is never run'
+                )
+                await self._mark_errored(org_id, team_id, project_id)
                 return
 
             # Load the pointed-at artifact — sha256-verified; a tampered or

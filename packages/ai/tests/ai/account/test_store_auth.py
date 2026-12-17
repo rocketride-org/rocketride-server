@@ -447,6 +447,163 @@ class TestSystemTrees:
         await fs.write('=team/team-1/.logs/p1/seg.jsonl', b'{}')
 
 
+class TestSystemTreeSpellings:
+    """A system tree is refused by every spelling the filesystem store answers as it; an object store keeps them apart."""
+
+    @pytest.mark.parametrize(
+        'spelling',
+        [
+            '.Deployments/p1.json',
+            '.DEPLOYMENTS/p1.json',
+            '@me/.Logs/p1/x.jsonl',
+            '.LOGS/p1/x.jsonl',
+            '=team/team-1/.Deployments/p1.json',
+        ],
+    )
+    def test_a_case_variant_is_system_owned_on_the_filesystem_store(self, store, spelling):
+        fs = _fs(store, _account())
+        with pytest.raises(PermissionError, match='system-owned'):
+            fs._full_path(spelling)
+
+    @pytest.mark.asyncio
+    async def test_a_case_variant_never_reads_or_deletes_the_system_tree(self, store):
+        # The registry file as the deploy commands write it, under the internal identity
+        internal = store._file_store(RequestContext.internal('deploy'), client_id='user-1')
+        await internal.write('.deployments/p1.json', b'{"secret": 1}')
+
+        # Every verb an ordinary session could aim at it through another spelling is refused
+        fs = _fs(store, _account())
+        with pytest.raises(PermissionError, match='system-owned'):
+            await fs.read('.Deployments/p1.json')
+        with pytest.raises(PermissionError, match='system-owned'):
+            await fs.write('.DEPLOYMENTS/p1.json', b'{}')
+        with pytest.raises(PermissionError, match='system-owned'):
+            await fs.delete('.Deployments/p1.json')
+        with pytest.raises(PermissionError, match='system-owned'):
+            await fs.rename('.Deployments/p1.json', 'stolen.json')
+        assert await internal.read('.deployments/p1.json') == b'{"secret": 1}'
+
+    def test_an_object_store_keeps_a_case_variant_apart(self):
+        from ai.account.store_providers.memory import MemoryStore
+
+        # A store that never folds names holds '.Deployments' as a folder of its own
+        fs = _fs(Store(MemoryStore()), _account())
+        assert fs._full_path('.Deployments/p1.json') == 'users/user-1/files/.Deployments/p1.json'
+        with pytest.raises(PermissionError, match='system-owned'):
+            fs._full_path('.deployments/p1.json')
+
+
+# The spellings Windows opens as a system tree that a case fold does not catch: a trailing dot or space
+# (dropped when the name is opened) and an 8.3 short name (``LOGS~1`` for ``.logs``)
+_WINDOWS_ALIASES = ('.logs./a.txt', '.logs /a.txt', 'LOGS~1/a.txt', '.Deployments./x', 'DEPLOY~1/x')
+
+
+async def _every_verb(fs, path):
+    """Aim each file verb at ``path``; return the verbs that were NOT refused as an invalid path."""
+    verbs = {
+        'read': lambda: fs.read(path),
+        'write': lambda: fs.write(path, b'x'),
+        'delete': lambda: fs.delete(path),
+        'list': lambda: fs.list_dir(path.rsplit('/', 1)[0]),
+        'rename-from': lambda: fs.rename(path, 'stolen.txt'),
+        'rename-to': lambda: fs.rename('mine.txt', path),
+    }
+    passed = []
+    for verb, call in verbs.items():
+        try:
+            await call()
+        except ValueError:
+            continue
+        except Exception:  # noqa: BLE001 - any other outcome means the path was accepted as a name
+            pass
+        passed.append(verb)
+    return passed
+
+
+class TestWindowsAliasesOfSystemTrees:
+    """No spelling that Windows reads as a system tree reaches it: refused as an invalid path before any lookup."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('spelling', _WINDOWS_ALIASES)
+    async def test_an_alias_is_refused_for_every_verb_on_the_filesystem_store(self, store, spelling):
+        # The tree the alias would open, as the run-log writer keeps it
+        internal = store._file_store(RequestContext.internal('run-log'), client_id='user-1')
+        await internal.write('.logs/a.txt', b'secret')
+        await internal.write('.deployments/x', b'secret')
+        fs = _fs(store, _account())
+        await fs.write('mine.txt', b'mine')
+
+        assert await _every_verb(fs, spelling) == []
+        assert await internal.read('.logs/a.txt') == b'secret'
+        assert await internal.read('.deployments/x') == b'secret'
+
+    @pytest.mark.parametrize('name', ['a.txt.', 'a.txt ', 'dir./a.txt', 'dir /a.txt', '...'])
+    def test_a_name_ending_in_a_dot_or_a_space_is_refused_on_the_filesystem_store(self, store, name):
+        # Windows drops those characters when it opens the name, so the spelling would reach another name
+        fs = _fs(store, _account())
+        with pytest.raises(ValueError, match='ends in'):
+            fs._full_path(name)
+
+    @pytest.mark.parametrize('name', ['a.txt.', 'a.txt ', 'dir./a.txt', 'dir /a.txt', '...'])
+    def test_normalize_path_keeps_a_name_ending_in_a_dot_or_a_space(self, name):
+        # The refusal belongs to the store that drops those characters; normalization knows no store
+        assert file_store.normalize_path(name) == name
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('name', ['notes.', 'Q1 ', 'dir./a.txt', 'dir /a.txt'])
+    async def test_an_object_store_reads_and_deletes_a_name_ending_in_a_dot_or_a_space(self, name):
+        from ai.account.store_providers.memory import MemoryStore
+
+        # An object store keeps such a name as one of its own, so an existing object stays reachable
+        fs = _fs(Store(MemoryStore()), _account())
+        await fs.write(name, b'kept')
+        assert await fs.read(name) == b'kept'
+        await fs.delete(name)
+        assert (await fs.stat(name))['exists'] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'name', ['notes~draft.txt', 'a~b/c.txt', 'v1.2/report.final.txt', 'x~1y.txt', 'LONGNAME~1/a']
+    )
+    async def test_ordinary_names_with_a_tilde_or_an_inner_dot_still_work(self, store, name):
+        fs = _fs(store, _account())
+        await fs.write(name, b'ok')
+        assert await fs.read(name) == b'ok'
+
+    @pytest.mark.parametrize('backend', ['memory', 's3', 'azure'])
+    def test_an_object_store_takes_a_trailing_dot_or_space_and_a_short_name(self, backend):
+        from ai.account.store_providers.azure import AzureBlobStore
+        from ai.account.store_providers.memory import MemoryStore
+        from ai.account.store_providers.s3 import S3Store
+
+        # Resolution reads only the backend's folding; the object stores are built without a connection
+        raw = {
+            'memory': MemoryStore,
+            's3': lambda: object.__new__(S3Store),
+            'azure': lambda: object.__new__(AzureBlobStore),
+        }
+        fs = _fs(Store(raw[backend]()), _account())
+
+        # Nothing drops a trailing dot or space there: each spelling is a folder of its own
+        for spelling in ('.logs./a.txt', '.logs /a.txt', '.Deployments./x'):
+            assert fs._full_path(spelling) == f'users/user-1/files/{spelling}'
+        # No short names there: LOGS~1 is a folder of its own
+        assert fs._full_path('LOGS~1/a.txt') == 'users/user-1/files/LOGS~1/a.txt'
+
+    @pytest.mark.parametrize('spelling', ['@Development/.logs./x', '@Development/.Logs/x', '@Development/LOGS~1/x'])
+    def test_a_declared_root_cannot_name_a_system_tree_by_another_spelling(self, spelling):
+        with pytest.raises((PermissionError, ValueError)):
+            file_store.declared_roots(
+                [spelling], owner_kind='user', owner_id='user-1', org_id='org-1', account_info=_account()
+            )
+
+    def test_a_declared_root_of_an_ordinary_folder_still_resolves(self):
+        [root] = file_store.declared_roots(
+            ['@Development/kb~notes/x'], owner_kind='user', owner_id='user-1', org_id='org-1', account_info=_account()
+        )
+        assert root.rest == 'kb~notes/x'
+
+
 class TestSysAdminCrossingAudit:
     """sys.admin id resolutions are the ONE place resolve_scope crosses the
     boundary instead of enforcing it — every crossing must leave an audit
@@ -766,6 +923,14 @@ class TestSignedFetchUrls:
         fs = _fs(store, _account())
         with pytest.raises(PermissionError):
             await fs.get_url('@org/q1.csv')
+
+    @pytest.mark.asyncio
+    async def test_no_link_is_signed_without_a_key(self, store, monkeypatch):
+        # A key anyone could know would sign a claim for any stored path, so there is no default one
+        monkeypatch.delenv('RR_SIGNING_KEY')
+        fs = _fs(store, _account())
+        with pytest.raises(RuntimeError, match='RR_SIGNING_KEY'):
+            await fs.get_url('reports/q1.csv')
 
     @pytest.mark.asyncio
     async def test_claim_states_its_generation(self, store):

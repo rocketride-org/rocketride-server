@@ -287,6 +287,22 @@ export function ensureDependencyWiring(appFolder: string, workspaceRoot: string,
 }
 
 /**
+ * The vendored tarballs an install needs that are not on disk yet: those of
+ * the platform packages no workspace-yaml override supersedes. Every app's
+ * manifest names them by `file:` spec, so pnpm fails with ENOENT on the first
+ * one missing; an override (the platform monorepo's `workspace:*`) links its
+ * package from elsewhere and needs no tarball.
+ *
+ * @param workspaceRoot - The workspace folder owning .rocketride/ and the yaml.
+ * @returns The missing tarballs as workspace-relative POSIX paths ([] when
+ *          an install can link every platform package).
+ */
+export function missingPlatformTarballs(workspaceRoot: string): string[] {
+	const overridden = readWorkspaceOverrideNames(workspaceRoot);
+	return PLATFORM_DEPS.filter((dep) => !overridden.has(dep.name) && !fs.existsSync(path.join(workspaceRoot, ...dep.vendored))).map((dep) => dep.vendored.join('/'));
+}
+
+/**
  * True when a manifest spec already resolves to the workspace's vendored
  * tarball, so plain pnpm resolution needs no help. Only file: specs can —
  * anything else (`workspace:*`, a semver range) resolves elsewhere by

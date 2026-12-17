@@ -37,7 +37,7 @@
 import * as fs from 'fs';
 import { Command, InvalidArgumentError } from 'commander';
 import { resolveTeamArg } from '../../client/deploy-helpers';
-import { Deployment, DeployFailure, DeployFailureData, DeployHistoryEntry } from '../../client/types';
+import { Deployment, DeployFailure, DeployFailureData, DeployHistoryEntry, DeployListEnvelope } from '../../client/types';
 import { Output } from '../output';
 import { addDeployConnectionOptions, connectDeploy, promptLine, runCliCommand, formatWhen, parsePositiveCount } from '../common';
 
@@ -51,6 +51,36 @@ import { addDeployConnectionOptions, connectDeploy, promptLine, runCliCommand, f
  */
 function teamArgOf(team: string | undefined): string {
 	return resolveTeamArg(team ?? '', []);
+}
+
+/** Rows asked for per page: the most the server's list API serves in one page. */
+const LIST_PAGE_SIZE = 100;
+
+/**
+ * Read every page of a standard list envelope (`{rows, total, page, pageSize}`).
+ *
+ * The server serves a list a page at a time (50 rows unless asked, at most
+ * 100), so one call returns only the first rows of a long listing such as a
+ * project's audit trail. Pages are read in order until the rows reach the
+ * total, or a page comes back short of its page size (the end of the list).
+ *
+ * @param fetchPage - Reads one page, given its 1-based number and the page size.
+ * @returns Every row in the server's order, and the total the last page reported.
+ */
+async function readAllRows<T>(fetchPage: (page: number, pageSize: number) => Promise<DeployListEnvelope<T>>): Promise<{ rows: T[]; total: number }> {
+	const rows: T[] = [];
+	let total = 0;
+	for (let page = 1; ; page++) {
+		const envelope = await fetchPage(page, LIST_PAGE_SIZE);
+		const pageRows = envelope.rows || [];
+		rows.push(...pageRows);
+		total = typeof envelope.total === 'number' ? envelope.total : rows.length;
+		// The server clamps the page size; a page shorter than the size it served is the last one
+		const servedSize = envelope.pageSize || LIST_PAGE_SIZE;
+		if (rows.length >= total || pageRows.length < servedSize) {
+			return { rows, total };
+		}
+	}
 }
 
 /**
@@ -244,7 +274,8 @@ Examples:
 		.option('--comment <text>', 'What-changed note kept in the registry')
 		.option('--deploy-to <team>', 'Also point this team (@me, @<team>, =team/<tid>, or @public) at the new version in the same call')
 		.action(async (file, options) => {
-			await runCliCommand(options, async (out) => {
+			// The artifact it reads is the local input a --json=FILE must not name
+			await runCliCommand(options, [file], async (out) => {
 				if (options.kind !== 'pipe' && options.kind !== 'node') {
 					return out.fail(`Unknown artifact kind '${options.kind}'`, "use 'pipe' or 'node' (apps deploy via 'rocketride app deploy')");
 				}
@@ -287,8 +318,10 @@ Examples:
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const envelope = await client.deploy.list({ teamId: options.team !== undefined ? teamArgOf(options.team) : undefined });
-				const rows = envelope.rows || [];
+				const teamId = options.team !== undefined ? teamArgOf(options.team) : undefined;
+				// Every page: the server serves the listing a page at a time
+				const envelope = await readAllRows((page, pageSize) => client.deploy.list({ teamId, page, pageSize }));
+				const rows = envelope.rows;
 				if (rows.length === 0) {
 					out.line('No deployments found');
 				} else {
@@ -335,8 +368,9 @@ Examples:
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const envelope = await client.deploy.versions(project);
-				const rows = envelope.rows || [];
+				// Every page: the server serves the listing a page at a time
+				const envelope = await readAllRows((page, pageSize) => client.deploy.versions(project, { page, pageSize }));
+				const rows = envelope.rows;
 				if (rows.length === 0) {
 					out.line('No versions found');
 				} else {
@@ -362,8 +396,10 @@ Examples:
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const envelope = await client.deploy.history(project, { teamId: options.team !== undefined ? teamArgOf(options.team) : undefined });
-				const rows = envelope.rows || [];
+				const teamId = options.team !== undefined ? teamArgOf(options.team) : undefined;
+				// Every page: the trail is unbounded and the server serves it a page at a time
+				const envelope = await readAllRows((page, pageSize) => client.deploy.history(project, { teamId, page, pageSize }));
+				const rows = envelope.rows;
 				if (rows.length === 0) {
 					out.line('No history found');
 				} else {
@@ -396,8 +432,9 @@ Examples:
 				}
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const envelope = await client.deploy.failures(project, { version: registryVersion });
-				const rows = envelope.rows || [];
+				// Every page: the server serves the listing a page at a time
+				const envelope = await readAllRows((page, pageSize) => client.deploy.failures(project, { version: registryVersion, page, pageSize }));
+				const rows = envelope.rows;
 				if (rows.length === 0) {
 					out.line('No failures found');
 				} else {

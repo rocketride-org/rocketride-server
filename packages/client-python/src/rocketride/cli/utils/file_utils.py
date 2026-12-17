@@ -34,14 +34,15 @@ accessibility testing, and detailed error reporting for problematic files.
 
 Key Features:
     - Multi-pattern file discovery with wildcard and directory support
-    - Recursive directory traversal for comprehensive file discovery
+    - Recursive directory traversal that leaves out (and counts) hidden entries
+    - Arguments that match no file reported, never dropped
     - Automatic duplicate removal while preserving order
     - File accessibility validation with detailed error reporting
     - Cross-platform path handling and file system operations
 
 Usage:
-    files = find_files(["*.txt", "data/", "specific_file.json"])
-    valid_files, invalid_files = validate_files(files)
+    found = find_files(["*.txt", "data/", "specific_file.json"])
+    valid_files, invalid_files = validate_files(found.files)
 
 Components:
     find_files: Discover files from patterns and directories
@@ -50,69 +51,116 @@ Components:
 
 import os
 import glob
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Tuple
 
 
-def find_files(patterns: List[str]) -> List[str]:
+@dataclass
+class FoundFiles:
+    """
+    What the file arguments of ``upload`` came to.
+
+    Attributes:
+        files: Absolute paths of every matched file, each once.
+        unmatched: The arguments that name no file: no such path, and a
+            pattern that matches no file.
+        hidden_skipped: Hidden files and folders (names starting with ``.``)
+            the folder walks left out.
+        unreadable_folders: Folders the walks could not list (no permission,
+            gone mid-walk) and so left out.
+    """
+
+    files: List[str] = field(default_factory=list)
+    unmatched: List[str] = field(default_factory=list)
+    hidden_skipped: int = 0
+    unreadable_folders: int = 0
+
+
+def _walk_folder(folder: Path, files: List[str], found: FoundFiles) -> None:
+    """
+    Collect the files under a folder, leaving out hidden entries and folders it cannot read.
+
+    An entry whose name starts with ``.`` (a file, or a folder such as
+    ``.git`` with everything in it) is counted and not entered: a hidden file
+    is uploaded only when the command line names it. A folder that cannot be
+    listed (a root-owned ``lost+found``) is counted and skipped, so one
+    unreadable corner does not cost the upload every other file. A linked
+    folder is not followed, so a link loop cannot recurse.
+
+    Args:
+        folder: The folder to walk.
+        files: Receives the absolute path of every file found.
+        found: Its ``hidden_skipped`` and ``unreadable_folders`` counts are raised.
+    """
+    # step: list the folder whole before entering anything, so a read error leaves no half-listed folder
+    try:
+        with os.scandir(folder) as listing:
+            entries = list(listing)
+    except OSError:
+        found.unreadable_folders += 1
+        return
+    for entry in entries:
+        if entry.name.startswith('.'):
+            # A hidden entry is counted, never entered
+            found.hidden_skipped += 1
+        elif entry.is_dir(follow_symlinks=False):
+            _walk_folder(Path(entry.path), files, found)
+        elif entry.is_file():
+            # A file, or a link that leads to one
+            files.append(str(Path(entry.path).absolute()))
+
+
+def find_files(patterns: List[str]) -> FoundFiles:
     """
     Find all files matching the given patterns.
 
-    Discovers files using multiple input patterns including direct file paths,
-    wildcard patterns, and directory paths with recursive traversal.
+    A file is taken as named, hidden or not. A folder is walked with its
+    hidden entries, and the folders it cannot read, left out and counted.
+    Anything else is a glob pattern,
+    which (as in a shell) matches a hidden name only when the pattern spells
+    the leading dot. An argument that comes to no file at all is reported in
+    ``unmatched``, so the caller can refuse it rather than drop it.
 
     Args:
         patterns: List of file patterns, paths, or directories to search
 
     Returns:
-        List[str]: Absolute paths of all discovered files (deduplicated)
+        FoundFiles: the matched files (absolute, deduplicated in order), the
+        arguments that matched none, and the hidden and unreadable-folder counts.
 
     Pattern Types Supported:
         - Direct file paths: "path/to/file.txt"
         - Wildcard patterns: "*.txt", "data/**/*.json"
-        - Directory paths: "my_directory" (recursively searches all files)
-
-    Discovery Process:
-        1. Check if pattern is a direct file path
-        2. Check if pattern is a directory (recursive file discovery)
-        3. Apply glob pattern matching for wildcards
-        4. Convert all paths to absolute paths
-        5. Remove duplicates while preserving order
+        - Directory paths: "my_directory" (recursively searches all files but hidden ones)
 
     Usage:
         ```python
-        # Mixed pattern discovery
-        patterns = ['*.log', 'data/', 'config.json']
-        files = find_files(patterns)
-
-        # Process discovered files
-        for file_path in files:
+        found = find_files(['*.log', 'data/', 'config.json'])
+        if found.unmatched:
+            raise SystemExit(f'No files found matching {", ".join(found.unmatched)}')
+        for file_path in found.files:
             print(f'Found: {file_path}')
         ```
     """
-    files = []
+    found = FoundFiles()
+    files: List[str] = []
     for pattern in patterns:
         path = Path(pattern)
         if path.is_file():
             files.append(str(path.absolute()))
         elif path.is_dir():
-            for file_path in path.rglob('*'):
-                if file_path.is_file():
-                    files.append(str(file_path.absolute()))
+            _walk_folder(path, files, found)
         else:
-            matched_files = glob.glob(pattern, recursive=True)
-            for matched_file in matched_files:
-                if os.path.isfile(matched_file):
-                    files.append(str(Path(matched_file).absolute()))
+            # Not a file or folder: a glob pattern, which must match at least one file
+            matched_files = [m for m in glob.glob(pattern, recursive=True) if os.path.isfile(m)]
+            if not matched_files:
+                found.unmatched.append(pattern)
+            files.extend(str(Path(m).absolute()) for m in matched_files)
 
     # Remove duplicates while preserving order
-    seen = set()
-    unique_files = []
-    for file_path in files:
-        if file_path not in seen:
-            seen.add(file_path)
-            unique_files.append(file_path)
-    return unique_files
+    found.files = list(dict.fromkeys(files))
+    return found
 
 
 def validate_files(files_list: List[str]) -> Tuple[List[str], List[str]]:
@@ -141,8 +189,8 @@ def validate_files(files_list: List[str]) -> Tuple[List[str], List[str]]:
     Usage:
         ```python
         # Validate discovered files
-        all_files = find_files(patterns)
-        valid_files, errors = validate_files(all_files)
+        found = find_files(patterns)
+        valid_files, errors = validate_files(found.files)
 
         # Handle validation results
         if errors:
