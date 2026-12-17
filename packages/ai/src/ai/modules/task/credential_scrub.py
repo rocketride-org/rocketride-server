@@ -122,6 +122,23 @@ def _as_given(value: str) -> str:
     return value
 
 
+def _line_end_trimmed(value: str) -> str:
+    """
+    ``value`` as it reads printed last on an engine line: without its trailing blanks.
+
+    The stdio reader outputs every engine line, and the last piece of a line the engine's output sink cut, with the
+    line's trailing blanks removed (``TransportStdio._read_stream``), before the server masks it. A value that ends in
+    blanks (a key pasted with its trailing space), printed last on its line, reaches the masking without them.
+
+    Args:
+        value: The held value.
+
+    Returns:
+        The value without its trailing blanks; a value that ends in none unchanged.
+    """
+    return value.rstrip()
+
+
 def _url_encoded(value: str) -> str:
     return urllib.parse.quote(value, safe='')
 
@@ -385,6 +402,8 @@ def _single_quote_escaped_raw(value: str) -> str:
 FORMS: Tuple[Tuple[str, Callable[[str], str]], ...] = (
     # Printed, logged, or inside quotes of any kind ("...", '...', `...`)
     ('as given', _as_given),
+    # Printed last on an engine line, whose trailing blanks the stdio reader removes before the server masks it
+    ('trailing blanks trimmed at a line end', _line_end_trimmed),
     # In a URL's path or query (percent-encoding, as a client library builds a query string)
     ('URL-encoded', _url_encoded),
     # In a form body or a query a library encodes with + for a space

@@ -78,17 +78,20 @@ def test_a_value_is_masked_in_each_form_it_leaves_in(control, name, encode):
 #: The forms that change only a value's line breaks: the one-line test secret is its plain form in them
 LINE_BREAK_FORMS = {'line breaks flattened by the engine', 'line breaks flattened by the engine in a trace'}
 
+#: The form that changes only a value's trailing blanks: the test secret, which ends in none, is its plain form in it
+TRIMMED_FORM = 'trailing blanks trimmed at a line end'
+
 
 def test_every_form_but_the_first_changes_the_test_secret_so_each_case_tests_an_encoding():
     """
     The cases above are not the plain value again: every form but "as given" writes the test secret differently.
     The line-break forms write a one-line value as it is, so they are held to a multi-line one here (and have their
-    own cases below, in the engine's spellings).
+    own cases below, in the engine's spellings); the trimmed form is held to a value ending in a blank.
     """
     names = [name for name, _encode in credential_scrub.FORMS]
-    assert LINE_BREAK_FORMS <= set(names) and len(set(names)) == len(names)
+    assert LINE_BREAK_FORMS <= set(names) and TRIMMED_FORM in names and len(set(names)) == len(names)
     for name, encode in credential_scrub.FORMS[1:]:
-        value = 'first-pw\r\nsecond' if name in LINE_BREAK_FORMS else SECRET
+        value = 'first-pw\r\nsecond' if name in LINE_BREAK_FORMS else SECRET + ' ' if name == TRIMMED_FORM else SECRET
         assert encode(value) != value, name
 
 

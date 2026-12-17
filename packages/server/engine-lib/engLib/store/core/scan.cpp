@@ -309,11 +309,19 @@ Error Scanner::scanProcess() noexcept {
         // are still scanned. The first failure is remembered, so the run
         // ends failed rather than completed once the walk is done
         if (auto pathError = scanContainer(*pContext, *path)) {
+            // Keep the first failure of the whole scan, across every scan
+            // thread, as soon as it is seen: it is the run's error whichever
+            // thread ends last, and no flush failure takes its place
+            _block() {
+                auto guard = m_lock.acquire();
+                if (!m_scanError) m_scanError = pathError;
+            }
+
             // Send the error to the monitor
             MONERR(error, pathError, "Scanning path failed", *path, ":",
                    pathError);
 
-            // Keep the first failure of this thread
+            // Keep the first failure of this thread, for its own result
             if (!scanError) scanError = pathError;
         }
 
@@ -331,15 +339,11 @@ Error Scanner::scanProcess() noexcept {
         auto guard = m_lock.acquire();
         const auto flushError = flushContext(*pContext);
 
-        // THE SCAN'S OWN FAILURE IS THE FATAL ONE. This thread's return value
-        // goes nowhere - the queue runs it as a callback returning void - so
-        // m_fatalError is the only way scan() learns that a container
-        // failed. A scan failure is recorded ahead of a flush failure, and a
-        // flush failure on its own is recorded as it always was
-        if (scanError)
-            m_fatalError = scanError;
-        else if (flushError)
-            m_fatalError = flushError;
+        // This thread's return value goes nowhere - the queue runs it as a
+        // callback returning void - so scan() learns of a failure only from
+        // the members. A failed container is in m_scanError already, and
+        // scan() prefers it; a failed flush is recorded in m_fatalError
+        if (flushError) m_fatalError = flushError;
 
         // This thread's result says the same: the scan failure first, then
         // the flush failure, then whatever the queue ended with
@@ -556,9 +560,12 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
     // service
     m_queue.stop();
 
-    // If the scan didn't report any error, see if we got a fatal
-    // error somewhere along the way
-    if (!ccode) ccode = m_fatalError;
+    // If the scan didn't report any error, see if we got one somewhere
+    // along the way. The first container any scan thread failed to scan
+    // comes ahead of a failed flush: every thread flushes after its last
+    // container, and the scan's final batch after that, so a flush can fail
+    // after a container already did and must not take its place
+    if (!ccode) ccode = m_scanError ? m_scanError : m_fatalError;
 
     if (!m_accumCounts.count) {
         MONERR(warning, Ec::Warning,
