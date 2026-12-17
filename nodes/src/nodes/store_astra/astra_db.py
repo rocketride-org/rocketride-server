@@ -436,12 +436,21 @@ class Store(DocumentStoreBase):
 
             valid_docs = [doc for doc in documents if is_valid_vector(doc.get('$vector', [1]))]
 
-            # Insert the new documents, each over its stored copy: the Data API takes at most 100 ids in one $in
+            # Insert the new documents and replace each stored copy in one request, so a failed write never
+            # leaves a chunk missing: the Data API takes at most 100 ids in one $in
             if len(valid_docs):
                 ids = [doc['_id'] for doc in valid_docs]
+                stored = set()
                 for start in range(0, len(ids), 100):
-                    collection.delete_many({'_id': {'$in': ids[start : start + 100]}})
-                collection.insert_many(valid_docs)
+                    found = collection.find({'_id': {'$in': ids[start : start + 100]}}, projection={'_id': True})
+                    stored.update(row['_id'] for row in found)
+                fresh = [doc for doc in valid_docs if doc['_id'] not in stored]
+                if fresh:
+                    collection.insert_many(fresh)
+                for doc in valid_docs:
+                    if doc['_id'] in stored:
+                        replacement = {key: value for key, value in doc.items() if key != '_id'}
+                        collection.replace_one({'_id': doc['_id']}, replacement, upsert=True)
 
             # Clear them
             objectIds = []
