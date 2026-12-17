@@ -26,8 +26,8 @@
 
 /**
  * What the run's retry and meter policy knows about a model. Nothing here knows pipelines, nodes or
- * connections: that is modelEngine.ts. This file has no runtime imports, so settings code in any
- * realm can read its defaults; the client's turn types come in as types only.
+ * connections: that is modelEngine.ts, which reads each provider's models from its node. This file
+ * has no runtime imports; the client's turn types come in as types only.
  */
 
 import type { AssistantMessage, Message, StopReason, Tool } from 'rocketride';
@@ -52,16 +52,17 @@ export interface ModelChoice {
 	readonly model: string;
 }
 
-/** The model a conversation falls back to while Anthropic shows, and what the setting holds before any pick. */
-export const DEFAULT_MODEL: ModelChoice = { provider: 'anthropic', model: 'claude-sonnet-5-5' };
-/** DEFAULT_MODEL as the setting holds it. */
-export const DEFAULT_MODEL_SETTING = modelSetting(DEFAULT_MODEL);
+/**
+ * The provider a conversation starts on when nothing was picked, at its node's default model as the
+ * engine serves it (modelAmong). No model id is kept here: the node names it.
+ */
+export const DEFAULT_PROVIDER: ProviderId = 'anthropic';
 
 /**
  * Reads a stored choice, from a session file or the setting's `provider/model` text. Whether the
  * engine still has the provider and the model is the turn's to find out (modelAmong).
  *
- * @returns The choice, or undefined for anything else.
+ * @returns The choice, or undefined for anything else: the setting's empty default included.
  */
 export function parseModelChoice(raw: unknown): ModelChoice | undefined {
 	let provider: unknown;
@@ -164,108 +165,21 @@ export interface ChatModel {
 // THE PROVIDERS
 // =============================================================================
 
-/** A model the picker offers: its id, as its node's `model` field names it, and its title. */
+/** A model the picker offers: its id, as its node's `model` field names it, and its title there. */
 export interface ModelOffer {
 	readonly model: string;
 	readonly title: string;
 }
 
-/** A provider's models in the picker's order, and the one it starts on. */
+/** A provider's models in its node's order, and the one it starts on: its node's default. */
 export interface ModelList {
 	readonly offers: readonly ModelOffer[];
 	readonly default: string;
 }
 
 /**
- * The current models of each provider, by hand. The engine has the last word: a model shows only
- * while its node lists it, since the engine refuses any other (modelEngine.ts). A provider with no
- * row offers its node's own default model.
- */
-export const CURRENT_MODELS: Readonly<Record<ProviderId, ModelList>> = {
-	anthropic: {
-		offers: [
-			{ model: 'claude-fable-5-1', title: 'Claude Fable 5.1' },
-			{ model: 'claude-opus-5-5', title: 'Claude Opus 5.5' },
-			{ model: 'claude-opus-5', title: 'Claude Opus 5' },
-			{ model: 'claude-sonnet-5-5', title: 'Claude Sonnet 5.5' },
-			{ model: 'claude-haiku-5-5', title: 'Claude Haiku 5.5' },
-		],
-		default: 'claude-sonnet-5-5',
-	},
-	openai: {
-		offers: [
-			{ model: 'gpt-6-astra', title: 'GPT-6 Astra' },
-			{ model: 'gpt-6.1-sol', title: 'GPT-6.1 Sol' },
-			{ model: 'gpt-6-sol', title: 'GPT-6 Sol' },
-			{ model: 'gpt-6-luna', title: 'GPT-6 Luna' },
-			{ model: 'gpt-5.4', title: 'GPT-5.4' },
-			{ model: 'gpt-5.4-mini', title: 'GPT-5.4 mini' },
-		],
-		default: 'gpt-6.1-sol',
-	},
-	gemini: {
-		offers: [
-			{ model: 'models/gemini-3.1-pro-preview', title: 'Gemini 3.1 Pro' },
-			{ model: 'models/gemini-3-flash-preview', title: 'Gemini 3 Flash' },
-			{ model: 'models/gemini-3.1-flash-lite-preview', title: 'Gemini 3.1 Flash Lite' },
-		],
-		default: 'models/gemini-3.1-pro-preview',
-	},
-	mistral: {
-		offers: [
-			{ model: 'mistral-large-2512', title: 'Mistral Large 3' },
-			{ model: 'mistral-medium-2508', title: 'Mistral Medium 3.1' },
-			{ model: 'magistral-medium-2509', title: 'Magistral Medium 1.2' },
-			{ model: 'devstral-2512', title: 'Devstral 2' },
-			{ model: 'mistral-small-2506', title: 'Mistral Small 3.2' },
-		],
-		default: 'mistral-large-2512',
-	},
-	xai: {
-		offers: [
-			{ model: 'grok-4-1-fast-reasoning', title: 'Grok 4.1 Fast' },
-			{ model: 'grok-4-1-fast-non-reasoning', title: 'Grok 4.1 Fast Non-Reasoning' },
-			{ model: 'grok-code-fast-1', title: 'Grok Code Fast 1' },
-			{ model: 'grok-4-0709', title: 'Grok 4' },
-		],
-		default: 'grok-4-1-fast-reasoning',
-	},
-	qwen: {
-		offers: [
-			{ model: 'qwen3.7-max', title: 'Qwen3.7 Max' },
-			{ model: 'qwen3.7-plus', title: 'Qwen3.7 Plus' },
-			{ model: 'qwen3.6-flash', title: 'Qwen3.6 Flash' },
-		],
-		default: 'qwen3.7-plus',
-	},
-	deepseek: {
-		offers: [
-			{ model: 'deepseek-chat', title: 'DeepSeek Chat' },
-			{ model: 'deepseek-reasoner', title: 'DeepSeek Reasoner' },
-		],
-		default: 'deepseek-chat',
-	},
-	perplexity: {
-		offers: [
-			{ model: 'sonar-pro', title: 'Sonar Pro' },
-			{ model: 'sonar', title: 'Sonar' },
-			{ model: 'sonar-reasoning-pro', title: 'Sonar Reasoning Pro' },
-		],
-		default: 'sonar-pro',
-	},
-	nebius: {
-		offers: [
-			{ model: 'meta-llama/Llama-3.3-70B-Instruct', title: 'Llama 3.3 70B' },
-			{ model: 'Qwen/Qwen3-235B-A22B', title: 'Qwen3 235B' },
-			{ model: 'deepseek-ai/DeepSeek-V3', title: 'DeepSeek V3' },
-		],
-		default: 'meta-llama/Llama-3.3-70B-Instruct',
-	},
-};
-
-/**
- * The models a provider takes: the ones it offers, with the one it starts on, or any name the user
- * types (OpenAI-compatible, whose server is the user's own).
+ * The models a provider takes: the ones its node lists and has not retired, with the one it starts
+ * on, or any name the user types (OpenAI-compatible, whose server is the user's own).
  */
 export type ProviderModels = ({ readonly kind: 'listed' } & ModelList) | { readonly kind: 'typed' };
 
@@ -286,19 +200,21 @@ export function listsModel(provider: Provider, model: string): boolean {
 
 /**
  * The model a turn asks among the providers the user can reach: the first of `wanted` whose provider
- * shows and takes it, else DEFAULT_MODEL while Anthropic shows, else the first provider that lists
- * models, at its default.
+ * shows and offers it, else DEFAULT_PROVIDER at its node's default while it shows, else the first
+ * provider that lists models, at its node's default. A model its node no longer offers (retired, or
+ * gone) is not taken, so a conversation that stored one moves on.
  *
  * @param providers - The providers the user can reach, in the picker's order.
- * @param wanted - The conversation's own model, then the user's last pick.
+ * @param wanted - The conversation's own model, then the user's last pick; either may be unset.
  * @returns The model, or undefined when no provider that lists models shows.
  */
 export function modelAmong(providers: readonly Provider[], wanted: ReadonlyArray<ModelChoice | undefined>): ModelChoice | undefined {
 	const takes = (choice: ModelChoice): boolean => providers.some((provider) => provider.id === choice.provider && (provider.models.kind === 'typed' || listsModel(provider, choice.model)));
-	const taken = [...wanted, DEFAULT_MODEL].find((choice) => choice !== undefined && takes(choice));
+	const taken = wanted.find((choice) => choice !== undefined && takes(choice));
 	if (taken) return taken;
-	for (const { id, models } of providers) if (models.kind === 'listed') return { provider: id, model: models.default };
-	return undefined;
+	const listing = providers.filter(({ models }) => models.kind === 'listed');
+	const start = listing.find(({ id }) => id === DEFAULT_PROVIDER) ?? listing[0];
+	return start?.models.kind === 'listed' ? { provider: start.id, model: start.models.default } : undefined;
 }
 
 /** What the picker shows of a provider the user can reach. */
