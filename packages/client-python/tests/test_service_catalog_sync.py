@@ -379,3 +379,177 @@ async def test_no_more_than_four_fetches_are_in_flight(tmp_path):
 
     assert len(server.asked) == 10
     assert server.most_in_flight == 4
+
+
+# ==== The schema folder holds exactly what the server serves ===================
+
+FULL_NAMES = {'rocketride.webhook': 'hw', 'rocketride.chat': 'hc'}
+
+
+def _full_server():
+    return FakeServer({name: _definition(name) for name in FULL_NAMES})
+
+
+def _seed(root, rel, content='old'):
+    """Write a workspace-relative file, creating its folders."""
+    target = os.path.join(root, *rel.split('/'))
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, 'w', encoding='utf-8') as f:
+        f.write(content)
+
+
+def _read(root, rel):
+    with open(os.path.join(root, *rel.split('/')), 'r', encoding='utf-8') as f:
+        return f.read()
+
+
+async def _sync_error(root, server, lines=None):
+    """The sync's error, or None when it finished: the old code raised on a folder, which these cases assert against."""
+    try:
+        await sync_service_catalog(
+            root,
+            _listing(**FULL_NAMES),
+            server.get_service,
+            (lines if lines is not None else []).append,
+            engine_version=7,
+        )
+    except Exception as err:  # noqa: BLE001 - the error is what the case asserts on
+        return err
+    return None
+
+
+def _schema_listing(root):
+    return sorted(os.listdir(os.path.join(root, '.rocketride', 'schema')))
+
+
+def _make_dir_link(target, link):
+    """A link to a folder: a directory symlink, else (Windows, no symlink privilege) a junction; False if neither."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except OSError:
+        pass
+    if os.name == 'nt':
+        try:
+            import _winapi
+
+            _winapi.CreateJunction(target, link)
+            return True
+        except (ImportError, AttributeError, OSError):
+            pass
+    return False
+
+
+@pytest.mark.asyncio
+async def test_older_files_and_folders_nested_ones_included_are_removed_after_a_rename_to_full_names(tmp_path):
+    root = str(tmp_path)
+    _seed(root, '.rocketride/schema/webhook.json', json.dumps(_definition('webhook')))
+    _seed(
+        root, '.rocketride/services-sync.json', json.dumps({'version': 7, 'nodes': {'webhook': {'sha256': 'hw-old'}}})
+    )
+    _seed(root, '.rocketride/schema/webhook/services.json')
+    _seed(root, '.rocketride/schema/deep/one/two/x.json')
+    _seed(root, '.rocketride/schema/notes.txt')
+    lines = []
+
+    error = await _sync_error(root, _full_server(), lines)
+
+    assert error is None
+    assert _schema_listing(root) == ['rocketride.chat.json', 'rocketride.webhook.json']
+    assert sorted(_sidecar(root)['nodes']) == ['rocketride.chat', 'rocketride.webhook']
+    with open(os.path.join(root, '.rocketride', 'services-catalog.json'), 'r', encoding='utf-8') as f:
+        assert sorted(entry['name'] for entry in json.load(f)) == ['rocketride.chat', 'rocketride.webhook']
+    # Each top-level entry removed counts once, a folder with everything in it included:
+    # webhook.json, webhook/, deep/ and notes.txt
+    assert lines[-1] == 'Service catalog synced (2 components): 2 fetched, 0 kept, 4 removed, 0 failed.'
+
+
+@pytest.mark.asyncio
+async def test_nothing_outside_the_schema_folder_is_touched(tmp_path):
+    root = str(tmp_path)
+    _seed(root, '.rocketride/schema/webhook/services.json')
+    _seed(root, '.rocketride/docs/x.md', 'docs')
+    _seed(root, '.rocketride/client/rocketride.tgz', 'tgz')
+    _seed(root, '.rocketride/keep.txt', 'keep')
+    _seed(root, 'beside.txt', 'beside')
+
+    error = await _sync_error(root, _full_server())
+
+    assert error is None
+    assert _read(root, '.rocketride/docs/x.md') == 'docs'
+    assert _read(root, '.rocketride/client/rocketride.tgz') == 'tgz'
+    assert _read(root, '.rocketride/keep.txt') == 'keep'
+    assert _read(root, 'beside.txt') == 'beside'
+
+
+@pytest.mark.asyncio
+async def test_an_expected_name_present_as_a_folder_is_replaced_by_the_file(tmp_path):
+    root = str(tmp_path)
+    _seed(root, '.rocketride/schema/rocketride.chat.json/inside.json')
+    # A record matching the list: a folder must not pass for a current schema file
+    _seed(
+        root,
+        '.rocketride/services-sync.json',
+        json.dumps({'version': 7, 'nodes': {'rocketride.chat': {'sha256': 'hc'}}}),
+    )
+
+    error = await _sync_error(root, _full_server())
+
+    assert error is None
+    assert os.path.isfile(os.path.join(root, '.rocketride', 'schema', 'rocketride.chat.json'))
+    assert _schema(root, 'rocketride.chat') == _definition('rocketride.chat')
+
+
+@pytest.mark.asyncio
+async def test_a_symlink_to_a_file_outside_is_unlinked_and_its_target_stays(tmp_path):
+    root = str(tmp_path)
+    _seed(root, 'outside.json', 'target')
+    os.makedirs(os.path.join(root, '.rocketride', 'schema'))
+    try:
+        os.symlink(os.path.join(root, 'outside.json'), os.path.join(root, '.rocketride', 'schema', 'link.json'))
+    except OSError as err:
+        pytest.skip(f'this platform refuses a file symlink here (a privilege on Windows): {err}')
+
+    error = await _sync_error(root, _full_server())
+
+    assert error is None
+    assert _schema_listing(root) == ['rocketride.chat.json', 'rocketride.webhook.json']
+    assert _read(root, 'outside.json') == 'target'
+
+
+@pytest.mark.asyncio
+async def test_a_link_to_a_folder_outside_is_unlinked_without_deleting_what_it_points_at(tmp_path):
+    root = str(tmp_path)
+    _seed(root, 'outside/kept.txt', 'kept')
+    os.makedirs(os.path.join(root, '.rocketride', 'schema'))
+    if not _make_dir_link(os.path.join(root, 'outside'), os.path.join(root, '.rocketride', 'schema', 'linked')):
+        pytest.skip('this platform refuses both a directory symlink and a junction here')
+
+    error = await _sync_error(root, _full_server())
+
+    assert error is None
+    assert _schema_listing(root) == ['rocketride.chat.json', 'rocketride.webhook.json']
+    assert _read(root, 'outside/kept.txt') == 'kept'
+
+
+@pytest.mark.asyncio
+async def test_an_entry_that_cannot_be_removed_is_named_and_the_sync_goes_on(tmp_path, monkeypatch):
+    root = str(tmp_path)
+    _seed(root, '.rocketride/schema/notes.txt')
+    lines = []
+    real_unlink = os.unlink
+
+    def refuse(target, *args, **kwargs):
+        # The platform's refusal (a locked file, a permission) stood in for: removing notes.txt fails
+        if str(target).endswith('notes.txt'):
+            raise PermissionError('EPERM: operation not permitted')
+        return real_unlink(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'unlink', refuse)
+    monkeypatch.setattr(os, 'remove', refuse)
+
+    error = await _sync_error(root, _full_server(), lines)
+
+    assert error is None
+    assert 'Could not remove notes.txt from .rocketride/schema (EPERM: operation not permitted).' in lines
+    assert lines[-1] == 'Service catalog synced (2 components): 2 fetched, 0 kept, 0 removed, 0 failed.'

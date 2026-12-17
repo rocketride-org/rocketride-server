@@ -534,7 +534,10 @@ await client.use(pipeline=build.build())  # or: open('brief.pipe','w').write(bui
   producer declares that output lane or `*` (a forward node).
 - `Component.serves(slot, controller)` — a `control` link, declared by the
   SERVED component as a `.pipe` declares it; refused unless the controller
-  offers that `invoke` slot.
+  offers that `invoke` slot. A delivery slot (`onComplete` / `onError`) is
+  served only by a node that declares it among its classes and implements the
+  call of that name (Gmail declares both); the engine's validation refuses the
+  link otherwise.
 - `Component.set(**settings)` — more settings later. A selector's branch block
   is a dict, stored nested as a `.pipe` stores it:
   `add('llm_openai', model='custom', custom={'customModel': 'my-model'})`.

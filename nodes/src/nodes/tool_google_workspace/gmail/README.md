@@ -13,7 +13,7 @@ enabled—permanently delete.
 | `google.oAuthButton` / `google.userToken` | User OAuth: sign in to populate the access token. |
 | `gmail.access` | `readonly` → `modify` → `send` → `full`. Resolved by the shared `GMAIL` spec in `core/google_access.py`; scopes are never hand-entered. |
 | `gmail.allowHardDelete` | Off by default. Gate for permanent delete; only effective with `access: full`. |
-| `gmail.defaultTo` | Where the `notify` delivery operation sends (an Agent source's `onComplete` / `onError` slot). A per-call parameter: expose it as `{"target": "<node>.defaultTo", "required": true}` so every deployment delivers to its own address. Not offered to the model. |
+| `gmail.defaultTo` | Where the `onComplete` and `onError` calls send (an Agent source's delivery slots). A per-call parameter: expose it as `{"target": "<node>.defaultTo", "required": true}` so every deployment delivers to its own address. Not offered to the model. |
 
 ## Access tiers → scopes
 
@@ -47,15 +47,21 @@ Operational targets (`messageId`, `threadId`, `labelId`, `query`) are always
 tool-call parameters, never node config. Outputs are cleaned shapes (ids,
 labelIds, snippet, headers, threadId, historyId), not raw API JSON.
 
-## Delivery operation
+## Delivery calls
 
-`notify` is the delivery operation a node on an Agent source's `onComplete` /
-`onError` slot implements. It is not a tool: it is reached only through the
-slot's connection, so it is in no tool listing and a model cannot call it. It
-takes one argument, the envelope (`{params, results}` or `{params, error}`).
-It mails the run's answer, or its failure, to `gmail.defaultTo`, with a
-subject taken from the run's own parameters (`subject`, `title`, `topic`,
-`prompt` or `question`) and `FAILED:` in front of a failure. The source invokes
-it after the run, over the pipe the run is on. A model that should send mail
-uses `message_send`, which takes its own recipient. Needs the `send` or `full`
-tier like any send.
+Gmail declares an Agent source's two delivery slots, `onComplete` and
+`onError`, among its classes (`"classType": ["tool", "onComplete", "onError"]`),
+so a pipeline may wire it to either slot or to both. For each it implements a
+call of the same name:
+
+- `onComplete` takes `{params, results}` and mails the run's answer.
+- `onError` takes `{params, error}` and mails the failure, with `FAILED:` in
+  front of the subject.
+
+Both mail `gmail.defaultTo`, with a subject taken from the run's own parameters
+(`subject`, `title`, `topic`, `prompt` or `question`). Neither is a tool: each
+is reached only through its slot's connection, so neither is in a tool listing
+and a model cannot call either. The source invokes the call after the run,
+over the pipe the run is on. A model that should send mail uses
+`message_send`, which takes its own recipient. Needs the `send` or `full` tier
+like any send.

@@ -163,7 +163,7 @@ Drive defaults to `write`; `readonly` supports listing, metadata, downloading, a
 
 ### Gmail
 
-Gmail can also DELIVER a run: wired to an Agent source's `onComplete` or `onError` slot, its `notify` delivery operation mails the run's answer (or its failure) to **Deliver to**, which a pipeline exposes as a required per-call parameter so each deployment delivers to its own address. `notify` is not a tool: it is reached only through the slot's connection, so a model never sees or calls it; a model sends mail with `message_send`. Sending needs the `send` tier either way.
+Gmail can also DELIVER a run: wired to an Agent source's `onComplete` or `onError` slot, it mails the run's answer (or its failure) to **Deliver to**, which a pipeline exposes as a required per-call parameter so each deployment delivers to its own address. Gmail declares `onComplete` and `onError` among its classes and implements a call of each name; neither is a tool: each is reached only through its slot's connection, so a model never sees or calls it; a model sends mail with `message_send`. Sending needs the `send` tier either way.
 
 Gmail defaults to `modify`, permitting reads and organization but not sending. Select `readonly` for an inspection agent, `send` when it must send mail, `settings` or `settings_sharing` only for the corresponding administrative operations, and `full` only when permanent deletion is intended. Even at the full tier, hard deletion is blocked until `allowHardDelete` is enabled.
 
@@ -227,7 +227,7 @@ Each pipeline keeps one Google connection per worker thread and access tier, and
 |---|---|---|---|
 | `gmail.access` | `string` | **Access level**<br/>Gmail scopes to request. readonly: read only. modify: read + label/organize. send: modify + send mail. settings: modify + filters/IMAP/POP/vacation/forwarding. settings_sharing: settings + sendAs/delegation/S⁠MIME. full: complete mailbox access, required for permanent delete. | `"modify"` |
 | `gmail.allowHardDelete` | `boolean` | **Allow permanent delete**<br/>Enable permanent message/thread deletion (requires full access tier). Disabled by default to protect against accidental data loss. | `false` |
-| `gmail.defaultTo` | `string` | **Deliver to**<br/>The recipient of a run delivered by this node's notify delivery operation (an Agent source's onComplete or onError slot). Expose it as a pipeline parameter so every deployment sets its own; the agent's own message_send is unaffected. | `""` |
+| `gmail.defaultTo` | `string` | **Deliver to**<br/>The recipient of a run this node delivers on an Agent source's onComplete or onError slot (its onComplete and onError calls). Expose it as a pipeline parameter so every deployment sets its own; the agent's own message_send is unaffected. | `""` |
 
 ### Google Sheets (`services.sheets.json`)
 

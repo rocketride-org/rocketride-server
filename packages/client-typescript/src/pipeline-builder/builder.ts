@@ -496,7 +496,9 @@ export class Component {
 	 *
 	 * The CONTROLLED component declares the link, as a `.pipe` does: an LLM
 	 * serves an agent's `llm` slot, the node that delivers a run's result serves
-	 * an Agent source's `onComplete` slot.
+	 * an Agent source's `onComplete` slot. A delivery node declares the slot among
+	 * its classes and implements the call of that name; the engine's validation
+	 * refuses a link to one that does not.
 	 *
 	 * @param slot - The slot's classType (`llm`, `memory`, `tool`, `onComplete`...).
 	 * @param controller - The component whose slot this fills.

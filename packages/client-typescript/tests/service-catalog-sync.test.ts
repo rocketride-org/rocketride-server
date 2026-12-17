@@ -301,3 +301,142 @@ describe('syncServiceCatalog', () => {
 		expect(server.mostInFlight).toBe(4);
 	});
 });
+
+/** Whether this platform lets the test create a link of `type` (a file symlink needs a privilege on Windows). */
+function canLink(type: 'file' | 'junction'): boolean {
+	const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-link-probe-'));
+	try {
+		const target = path.join(probe, type === 'file' ? 'target.txt' : 'target');
+		if (type === 'file') fs.writeFileSync(target, 'x');
+		else fs.mkdirSync(target);
+		fs.symlinkSync(target, path.join(probe, 'link'), type);
+		return true;
+	} catch {
+		return false;
+	} finally {
+		fs.rmSync(probe, { recursive: true, force: true });
+	}
+}
+
+/** Writes a workspace-relative file, creating its folders. */
+function seed(rel: string, content = 'old'): void {
+	fs.mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
+	fs.writeFileSync(path.join(ws, rel), content);
+}
+
+/** The sync's error, or null when it finished: the old code threw on a folder, which these cases assert against. */
+async function syncError(digests: Record<string, string | null>, server: FakeServer, lines: string[] = []): Promise<unknown> {
+	return syncServiceCatalog(ws, listing(digests), server.getService, (line) => lines.push(line), { engineVersion: 7 }).then(
+		() => null,
+		(err: unknown) => err
+	);
+}
+
+const schemaListing = (): string[] => fs.readdirSync(path.join(ws, '.rocketride', 'schema')).sort();
+
+describe('syncServiceCatalog: the schema folder holds exactly what the server serves', () => {
+	const FULL_NAMES = { 'rocketride.webhook': 'hw', 'rocketride.chat': 'hc' };
+	const fullServer = (): FakeServer => new FakeServer({ 'rocketride.webhook': definition('rocketride.webhook'), 'rocketride.chat': definition('rocketride.chat') });
+
+	it('removes older files and folders, nested ones included, after a rename to full names', async () => {
+		seed('.rocketride/schema/webhook.json', JSON.stringify(definition('webhook')));
+		fs.writeFileSync(path.join(ws, '.rocketride', 'services-sync.json'), JSON.stringify({ version: 7, nodes: { webhook: { sha256: 'hw-old' } } }));
+		seed('.rocketride/schema/webhook/services.json');
+		seed('.rocketride/schema/deep/one/two/x.json');
+		seed('.rocketride/schema/notes.txt');
+		const lines: string[] = [];
+
+		const error = await syncError(FULL_NAMES, fullServer(), lines);
+
+		expect(error).toBeNull();
+		expect(schemaListing()).toEqual(['rocketride.chat.json', 'rocketride.webhook.json']);
+		expect(Object.keys(sidecar().nodes).sort()).toEqual(['rocketride.chat', 'rocketride.webhook']);
+		const entries = JSON.parse(fs.readFileSync(path.join(ws, '.rocketride', 'services-catalog.json'), 'utf-8')) as Array<{ name: string }>;
+		expect(entries.map((entry) => entry.name).sort()).toEqual(['rocketride.chat', 'rocketride.webhook']);
+		// Each top-level entry removed counts once, a folder with everything in it included:
+		// webhook.json, webhook/, deep/ and notes.txt
+		expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 2 fetched, 0 kept, 4 removed, 0 failed.');
+	});
+
+	it('touches nothing outside the schema folder', async () => {
+		seed('.rocketride/schema/webhook/services.json');
+		seed('.rocketride/docs/x.md', 'docs');
+		seed('.rocketride/client/rocketride.tgz', 'tgz');
+		seed('.rocketride/keep.txt', 'keep');
+		seed('beside.txt', 'beside');
+
+		const error = await syncError(FULL_NAMES, fullServer());
+
+		expect(error).toBeNull();
+		expect(fs.readFileSync(path.join(ws, '.rocketride', 'docs', 'x.md'), 'utf-8')).toBe('docs');
+		expect(fs.readFileSync(path.join(ws, '.rocketride', 'client', 'rocketride.tgz'), 'utf-8')).toBe('tgz');
+		expect(fs.readFileSync(path.join(ws, '.rocketride', 'keep.txt'), 'utf-8')).toBe('keep');
+		expect(fs.readFileSync(path.join(ws, 'beside.txt'), 'utf-8')).toBe('beside');
+	});
+
+	it('replaces an expected name present as a folder with the file', async () => {
+		seed('.rocketride/schema/rocketride.chat.json/inside.json');
+		// A record matching the list: a folder must not pass for a current schema file
+		fs.writeFileSync(path.join(ws, '.rocketride', 'services-sync.json'), JSON.stringify({ version: 7, nodes: { 'rocketride.chat': { sha256: 'hc' } } }));
+
+		const error = await syncError(FULL_NAMES, fullServer());
+
+		expect(error).toBeNull();
+		expect(fs.statSync(schemaPath('rocketride.chat')).isFile()).toBe(true);
+		expect(schema('rocketride.chat')).toEqual(definition('rocketride.chat'));
+	});
+
+	// Creating a file symlink needs a privilege on Windows: skipped where the platform refuses one
+	(canLink('file') ? it : it.skip)('unlinks a symlink to a file outside the folder and leaves its target', async () => {
+		seed('outside.json', 'target');
+		fs.mkdirSync(path.join(ws, '.rocketride', 'schema'), { recursive: true });
+		fs.symlinkSync(path.join(ws, 'outside.json'), path.join(ws, '.rocketride', 'schema', 'link.json'), 'file');
+
+		const error = await syncError(FULL_NAMES, fullServer());
+
+		expect(error).toBeNull();
+		expect(schemaListing()).toEqual(['rocketride.chat.json', 'rocketride.webhook.json']);
+		expect(fs.readFileSync(path.join(ws, 'outside.json'), 'utf-8')).toBe('target');
+	});
+
+	// A junction (Windows) or a directory symlink elsewhere: skipped where the platform refuses one
+	(canLink('junction') ? it : it.skip)('unlinks a link to a folder outside without deleting what it points at', async () => {
+		seed('outside/kept.txt', 'kept');
+		fs.mkdirSync(path.join(ws, '.rocketride', 'schema'), { recursive: true });
+		fs.symlinkSync(path.join(ws, 'outside'), path.join(ws, '.rocketride', 'schema', 'linked'), 'junction');
+
+		const error = await syncError(FULL_NAMES, fullServer());
+
+		expect(error).toBeNull();
+		expect(schemaListing()).toEqual(['rocketride.chat.json', 'rocketride.webhook.json']);
+		expect(fs.readFileSync(path.join(ws, 'outside', 'kept.txt'), 'utf-8')).toBe('kept');
+	});
+
+	it('names an entry it cannot remove and goes on', async () => {
+		seed('.rocketride/schema/notes.txt');
+		const lines: string[] = [];
+		// The module object itself: the sync's `import * as fs` reads its members from it at each call
+		const nodeFs = require('fs') as typeof fs;
+		const realUnlink = nodeFs.unlinkSync;
+		// The platform's refusal (a locked file, a permission) stood in for: removing notes.txt fails
+		const unlink = jest.spyOn(nodeFs, 'unlinkSync').mockImplementation((target) => {
+			if (String(target).endsWith('notes.txt')) throw new Error('EPERM: operation not permitted');
+			realUnlink(target);
+		});
+		const realRm = nodeFs.rmSync;
+		const rm = jest.spyOn(nodeFs, 'rmSync').mockImplementation((target, options) => {
+			if (String(target).endsWith('notes.txt')) throw new Error('EPERM: operation not permitted');
+			realRm(target, options);
+		});
+		try {
+			const error = await syncError(FULL_NAMES, fullServer(), lines);
+
+			expect(error).toBeNull();
+			expect(lines).toContain('Could not remove notes.txt from .rocketride/schema (EPERM: operation not permitted).');
+			expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 2 fetched, 0 kept, 0 removed, 0 failed.');
+		} finally {
+			rm.mockRestore();
+			unlink.mockRestore();
+		}
+	});
+});

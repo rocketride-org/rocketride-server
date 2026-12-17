@@ -104,14 +104,16 @@ _NOT_TRACE_COMPONENT = re.compile(r'[^A-Za-z0-9_.:\-/@()]')
 #
 # A source may declare DELIVERY SLOTS in its service's "invoke" block and a
 # pipeline wire one node to each (the Agent source declares both). They are
-# not the agent's toolbox: the delivery operation a node on a slot implements
-# is invoked by the request's own close, after the run, through the slot's
-# connection only. It is an invoke operation (@invoke_function), not a tool,
-# so no model sees it in a tool listing or can call it in the middle of a
-# run. The slot name IS the control link's classType, which is the lane the
-# control goes on: a control sent on 'tool' instead is refused with "No
-# control listeners registered for tool", because a node is registered under
-# the classType its link names.
+# not the agent's toolbox: a node wired to one DECLARES the slot among its
+# classes (the engine's validation refuses a control link whose classType is
+# not one of the target's classes) and implements the connection-only call of
+# that name, an @invoke_function such as ``def onComplete(self, param)``. The
+# request's own close invokes it, after the run, through the slot's connection
+# only: it is not a tool, so no model sees it in a tool listing or can call it
+# in the middle of a run. The slot, the control's lane and the call's op are
+# one name: a control sent on 'tool' instead is refused with "No control
+# listeners registered for tool", because a node is registered under the
+# classType its link names.
 #
 # The close normally FUSES the pipe's two passes (close() runs the flush pass
 # itself). A pipeline that wires a slot has them SPLIT instead, so the
@@ -130,33 +132,29 @@ SLOT_ERROR = 'onError'
 #: The slots looked for on every close, in the order the outcome chooses from.
 DELIVERY_SLOTS = (SLOT_COMPLETE, SLOT_ERROR)
 
-#: The one delivery operation a node on a slot implements, as an
-#: ``@invoke_function`` named ``notify``: it receives the operation, whose
-#: ``input`` is the envelope {params, results} or {params, error}. One
-#: operation, one argument -- that is the whole contract, so the node needs
-#: to know nothing about the source and the source nothing about the node.
-#: The run's resolved parameters ride it by PUBLIC NAME (_caller.paramNames),
-#: so a mail node reads the address it was given without knowing any node id.
-SLOT_FUNCTION = 'notify'
-
 
 def delivery_control(slot: str, envelope: Dict[str, Any]) -> IInvoke:
     """
-    The control a delivery slot is invoked with: the ``notify`` operation carrying the envelope.
+    The control a delivery slot is invoked with: the call named after the slot, carrying the envelope.
 
-    The engine hands it to the node wired to the slot (``pipe.control(slot,
-    ..., nodeId=)``), whose ``control`` passes ``param`` to ``invoke``, which
-    dispatches an op that is not ``tool.*`` to the ``@invoke_function`` of
-    that name. A ``tool.invoke`` never reaches it, so it is no tool.
+    The slot, the lane and the op are one name. The engine hands the control
+    to the node wired to the slot (``pipe.control(slot, ..., nodeId=)``),
+    whose ``control`` passes ``param`` to ``invoke``, which dispatches an op
+    that is not ``tool.*`` to the ``@invoke_function`` of that name
+    (``onComplete`` or ``onError``). A ``tool.invoke`` never reaches it, so it
+    is no tool. The envelope is ``{params, results}`` for ``onComplete`` and
+    ``{params, error}`` for ``onError``; the run's resolved parameters ride it
+    by PUBLIC NAME (_caller.paramNames), so a mail node reads the address it
+    was given without knowing any node id.
 
     Args:
-        slot: The slot, which is also the operation's lane.
+        slot: The slot, which is also the call's name and its lane.
         envelope: ``{params, results}`` or ``{params, error}``.
 
     Returns:
         The invoke control.
     """
-    return IInvoke(param=IInvokeOp(lane=slot, op=SLOT_FUNCTION, input=envelope), result=None)
+    return IInvoke(param=IInvokeOp(lane=slot, op=slot, input=envelope), result=None)
 
 
 # The binding of each request tree open here (R396): the server-minted
@@ -1326,12 +1324,12 @@ class DataConn(DAPConn):
         for node_id in node_ids:
             try:
                 # The LANE is the slot: the node is registered under the
-                # classType its control link names. The operation is the
-                # node's @invoke_function notify, never a tool.invoke
+                # classType its control link names. The call is the node's
+                # @invoke_function named after the slot, never a tool.invoke
                 conn_pipe.pipe.control(slot, delivery_control(slot, envelope), nodeId=node_id)
-                self.debug_message(f'Delivered {slot} to {node_id}.{SLOT_FUNCTION}')
+                self.debug_message(f'Delivered {slot} to {node_id}.{slot}')
             except Exception as e:
-                self.debug_message(f'The {slot} delivery to {node_id}.{SLOT_FUNCTION} failed: {e}')
+                self.debug_message(f'The {slot} delivery to {node_id}.{slot} failed: {e}')
                 conn_pipe.has_failed = True
                 try:
                     # The first error stands: the engine's setter overwrites,
@@ -1339,7 +1337,7 @@ class DataConn(DAPConn):
                     # onError delivery reports, or an earlier delivery) keeps
                     # its error, and only a clean object takes this one
                     if not entry.objectFailed:
-                        entry.completionCode(f'The {slot} delivery to {node_id}.{SLOT_FUNCTION} failed: {e}')
+                        entry.completionCode(f'The {slot} delivery to {node_id}.{slot} failed: {e}')
                 except Exception as mark:
                     self.debug_message(f'Could not record the failed {slot} delivery: {mark}')
 

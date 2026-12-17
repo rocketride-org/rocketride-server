@@ -291,6 +291,40 @@ function readSyncRecord(sidecarPath: string): { version: unknown; nodes: Record<
 }
 
 /**
+ * Whether a path is a regular file itself (a link to one is not).
+ *
+ * @param target - The path.
+ * @returns True for a regular file.
+ */
+function isRegularFile(target: string): boolean {
+	try {
+		return fs.lstatSync(target).isFile();
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Remove one direct child of the schema folder: a link (a symlink or a
+ * junction) is unlinked and never followed, so what it points at stays; a
+ * folder goes with everything in it; anything else is deleted.
+ *
+ * @param target - The child's path, built from its name in the folder's listing.
+ */
+function removeSchemaEntry(target: string): void {
+	const stat = fs.lstatSync(target);
+	if (stat.isSymbolicLink()) {
+		// Removes the link itself, a link to a folder and a junction included
+		fs.unlinkSync(target);
+	} else if (stat.isDirectory()) {
+		// A recursive removal unlinks the links it meets inside, never following them
+		fs.rmSync(target, { recursive: true });
+	} else {
+		fs.unlinkSync(target);
+	}
+}
+
+/**
  * Sync the services catalog + per-component schemas into .rocketride/.
  *
  * The workspace is a cache of what the server serves, keyed by each
@@ -303,10 +337,16 @@ function readSyncRecord(sidecarPath: string): { version: unknown; nodes: Record<
  * engine upgrade can change an expansion without changing a digest).
  * Every other schema file is left untouched. A node whose fetch fails
  * keeps its schema file and its old record, so the next sync retries it.
- * Schema files of nodes the list no longer has are removed, and the
- * master catalog (name, classType, first-sentence description, lanes,
- * and the optional invoke, sourceKind, capabilities and sha256) is
- * written from the list.
+ *
+ * The sync owns three things and nothing else: the schema folder, which
+ * after a sync holds exactly what the server serves (one file per node,
+ * every older file and folder removed, a link unlinked and never
+ * followed; an entry the platform will not let go of is named and the
+ * sync goes on), and `services-catalog.json` (name, classType,
+ * first-sentence description, lanes, and the optional invoke, sourceKind,
+ * capabilities and sha256) and `services-sync.json`, both rewritten whole
+ * from the list each run. Nothing else under `.rocketride/` or in the
+ * workspace is touched.
  *
  * The schema file is the fetched definition VERBATIM: the node's
  * configuration schema as `getService(name)` answers it for this
@@ -328,10 +368,9 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 	const listVersion = options.engineVersion ?? null;
 	const versionChanged = recorded.version !== listVersion;
 
-	// step: decide per component whether its schema file is current; track for obsolete cleanup
+	// step: the schema file each component the list names is written to
 	const expected = new Set<string>();
 	const schemaPaths = new Map<string, string>();
-	const toFetch: string[] = [];
 	for (const name of Object.keys(services)) {
 		const safeName = sanitizeServiceName(name);
 		const schemaPath = path.join(schemaDir, `${safeName}.json`);
@@ -343,9 +382,33 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 		}
 		expected.add(`${safeName}.json`);
 		schemaPaths.set(name, schemaPath);
+	}
+
+	// step: the folder holds exactly what the server serves. Every direct
+	// child that is not an expected schema FILE goes, by its name from the
+	// listing: a file of a node no longer served (a rename leaves one), a
+	// stray file, a folder with everything in it, a link (never followed),
+	// and an expected name present as a folder. An older entry left beside
+	// the current ones would be read as a node the server serves
+	let removed = 0;
+	for (const entryName of fs.readdirSync(schemaDir)) {
+		const target = path.join(schemaDir, entryName);
+		if (expected.has(entryName) && isRegularFile(target)) continue;
+		try {
+			removeSchemaEntry(target);
+			removed++;
+		} catch (err) {
+			// One entry the platform will not let go of (locked, a permission) does not stop the sync
+			onProgress(`Could not remove ${entryName} from .rocketride/schema (${err instanceof Error ? err.message : String(err)}).`);
+		}
+	}
+
+	// step: decide per component whether its schema file is current
+	const toFetch: string[] = [];
+	for (const [name, schemaPath] of schemaPaths) {
 		const digest = digestOf(services[name]);
 		const record = recorded.nodes[name];
-		if (versionChanged || !digest || !record || record.sha256 !== digest || !fs.existsSync(schemaPath)) {
+		if (versionChanged || !digest || !record || record.sha256 !== digest || !isRegularFile(schemaPath)) {
 			toFetch.push(name);
 		}
 	}
@@ -358,34 +421,29 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 		while (next < toFetch.length) {
 			const name = toFetch[next++];
 			const schemaPath = schemaPaths.get(name) as string;
-			let definition: unknown;
 			let reason = 'the server returned no definition';
+			let written = false;
 			try {
-				definition = await fetchService(name);
+				const definition: unknown = await fetchService(name);
+				if (definition && typeof definition === 'object' && !Array.isArray(definition)) {
+					// Inside the try: a write the platform refuses (a folder that
+					// would not go) fails this node alone, not the sync
+					writeIfChanged(schemaPath, JSON.stringify(definition, null, 2));
+					written = true;
+				}
 			} catch (err) {
-				definition = undefined;
 				reason = err instanceof Error ? err.message : String(err);
 			}
-			if (definition && typeof definition === 'object' && !Array.isArray(definition)) {
-				writeIfChanged(schemaPath, JSON.stringify(definition, null, 2));
+			if (written) {
 				fetched.add(name);
 			} else {
 				failed.add(name);
-				const kept = fs.existsSync(schemaPath) ? 'kept its previous schema file' : 'it has no schema file';
+				const kept = isRegularFile(schemaPath) ? 'kept its previous schema file' : 'it has no schema file';
 				onProgress(`Could not fetch the definition of ${name} (${reason}); ${kept}.`);
 			}
 		}
 	};
 	await Promise.all(Array.from({ length: Math.min(SERVICE_FETCH_CONCURRENCY, toFetch.length) }, worker));
-
-	// step: remove schemas for components the server no longer has
-	let removed = 0;
-	for (const fileName of fs.readdirSync(schemaDir)) {
-		if (!expected.has(fileName)) {
-			fs.rmSync(path.join(schemaDir, fileName));
-			removed++;
-		}
-	}
 
 	// step: the master catalog
 	const catalog = Object.keys(services).map((name) => {

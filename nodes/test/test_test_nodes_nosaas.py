@@ -52,6 +52,7 @@ NOSAAS = 'nosaas'
 #: still fails here
 REQUIRED = (
     'test_crash/services.json',
+    'test_delivery/services.json',
     'test_doors/services.json',
     'test_doors_source/services.listen.json',
     'test_doors_source/services.scan.json',
@@ -102,6 +103,7 @@ def test_every_test_node_service_declares_nosaas() -> None:
 TEST_NODE_PAIR = {'internal', 'experimental'}
 MARKED_AS_TEST_NODES = {
     'test_crash/services.json',
+    'test_delivery/services.json',
     'test_doors/services.json',
     'test_doors_source/services.listen.json',
     'test_doors_source/services.scan.json',

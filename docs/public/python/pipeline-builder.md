@@ -77,7 +77,10 @@ What each call does:
   (an `input` link). The producer must declare that lane, or declare `*`.
 - `component.serves(slot, controller)` fills one of another component's control
   slots (a `control` link): an LLM serves an agent's `llm` slot, and the node that
-  delivers a run's result serves the Agent source's `onComplete` slot.
+  delivers a run's result serves the Agent source's `onComplete` slot. A node
+  serves a delivery slot only if it declares the slot among its classes and
+  implements the call of that name (Gmail declares `onComplete` and `onError`);
+  the engine refuses a link to one that does not.
 - `component.set(**settings)` adds settings later.
 - `expose(name, component, key, *, required=False)` makes one setting a per-call
   parameter under a public name. `required` says a run must be given a value.

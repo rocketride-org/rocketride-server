@@ -769,19 +769,55 @@ class IInstance(GoogleToolInstanceBase):
             body['threadId'] = thread_id
         return clean_message(execute(self._svc().users().messages().send(userId=USER_ID, body=body)))
 
-    @invoke_function
-    def notify(self, param):
-        """Deliver one run's outcome to the configured recipient (the slot's delivery operation).
+    # =======================================================================
+    # Delivery slots: connection-only calls, never tools
+    #
+    # This node declares the Agent source's two delivery slots among its
+    # classes (services.gmail.json), so a pipeline may wire it to either or
+    # both, and implements the call of each slot's name. They are
+    # @invoke_function, not @tool_function: reached only through the slot's
+    # connection, in no tool listing, and refused as a tool.invoke. A model
+    # sends mail with message_send.
+    # =======================================================================
 
-        THE delivery operation every node on a delivery slot implements: one
-        operation, ``notify``, with one argument, the envelope the source
-        sends as the operation's ``input`` (``{params, results}`` or
-        ``{params, error}``). It is reached only through the slot's
-        connection: an ``@invoke_function``, not a tool, so it is in no tool
-        listing and a ``tool.invoke`` cannot reach it. A model sends mail with
-        ``message_send``. The source invokes it between the pipe's flush pass
-        and its close pass, so what the run produced is complete and nothing
-        has been released yet.
+    @invoke_function
+    def onComplete(self, param):
+        """Mail a finished run's answer to the configured recipient (the ``onComplete`` slot's call).
+
+        The source invokes it between the pipe's flush pass and its close
+        pass, so what the run produced is complete and nothing has been
+        released yet.
+
+        Args:
+            param: The call; its ``input`` is ``{params, results}``, the
+                run's parameters by public name and what it produced.
+
+        Returns:
+            The sent message, as ``message_send`` answers it.
+
+        Raises:
+            ValueError: No recipient is configured.
+        """
+        return self._deliver_run('onComplete', self._get_param_field(param, 'input'), failed=False)
+
+    @invoke_function
+    def onError(self, param):
+        """Mail a failed run's error to the configured recipient (the ``onError`` slot's call).
+
+        Args:
+            param: The call; its ``input`` is ``{params, error}``, the run's
+                parameters by public name and why it failed.
+
+        Returns:
+            The sent message, as ``message_send`` answers it.
+
+        Raises:
+            ValueError: No recipient is configured.
+        """
+        return self._deliver_run('onError', self._get_param_field(param, 'input'), failed=True)
+
+    def _deliver_run(self, slot: str, envelope, *, failed: bool):
+        """Mail one run's outcome to this node's Deliver to address.
 
         The recipient is this node's own configuration, not the envelope's:
         a caller's per-call parameter writes it (``"notifyEmail":
@@ -790,8 +826,9 @@ class IInstance(GoogleToolInstanceBase):
         without the Agent source knowing anything about mail.
 
         Args:
-            param: The operation; its ``input`` is the envelope: ``params``
-                (by public name), and ``results`` or ``error``.
+            slot: The slot whose call this is, for the error message.
+            envelope: ``{params, results}`` or ``{params, error}``.
+            failed: True for the ``onError`` call.
 
         Returns:
             The sent message, as ``message_send`` answers it.
@@ -800,20 +837,16 @@ class IInstance(GoogleToolInstanceBase):
             ValueError: No recipient is configured (nothing names where the
                 run should go), which is why a pipeline declares it required.
         """
-        envelope = normalize_tool_input(self._get_param_field(param, 'input'), tool_name='tool_gmail')
+        envelope = envelope if isinstance(envelope, dict) else {}
         to = str(self.settings.get('defaultTo') or '').strip()
         if not to:
             raise ValueError(
-                'notify has no recipient: set "Deliver to" on this node, or expose it as a required '
+                f'{slot} has no recipient: set "Deliver to" on this node, or expose it as a required '
                 'pipeline parameter ("notifyEmail": {"target": "<this node>.defaultTo", "required": true})'
             )
 
-        # The outcome decides the subject line: the source chooses the SLOT,
-        # and the slot's envelope says which of the two it is
-        failed = isinstance(envelope.get('error'), dict) and bool(envelope.get('error'))
         params = envelope.get('params') if isinstance(envelope.get('params'), dict) else {}
         subject = _delivery_subject(params, failed)
-
         return self.message_send({'to': to, 'subject': subject, 'body': _delivery_body(envelope, failed)})
 
     def _thread_reply_headers(self, thread_id: str) -> tuple[str | None, str | None]:

@@ -219,7 +219,7 @@ The LLM nodes are `llm_openai_api` on a local Ollama server, and hold no key or 
 ```
 agent (source) -> agent_rocketride -> response (answers)
                       |  llm (Claude), memory, Exa search
-                  onComplete / onError -> Gmail (notify)
+                  onComplete / onError -> Gmail (onComplete / onError calls)
 ```
 
 - The **Agent** source (`sourceKind: dispatched`) takes the question with the
@@ -230,10 +230,11 @@ agent (source) -> agent_rocketride -> response (answers)
   `application/rocketride-question`: a plain string goes as `text/plain`, which
   no node here reads.
 - **Gmail is on the delivery slots, not in the toolbox.** It is wired to
-  `onComplete` and `onError`, so the source invokes its `notify(envelope)`
-  delivery operation itself after the run, over the same pipe. `notify` is not
-  a tool: it is reached only through the slot's connection, so the model never
-  sees it and cannot decide to send mail mid-run.
+  `onComplete` and `onError`, which it declares among its classes, so the
+  source invokes its `onComplete` or `onError` call itself after the run, over
+  the same pipe. Neither call is a tool: each is reached only through its
+  slot's connection, so the model never sees it and cannot decide to send mail
+  mid-run.
 - **`notifyEmail` is a required parameter** targeting `tool_gmail_1.defaultTo`:
   one published pipeline, one stored address per subscriber. The model, the
   tool list and the wave limit stay the publisher's.

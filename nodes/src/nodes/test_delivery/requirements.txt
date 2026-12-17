@@ -1,0 +1,4 @@
+# Test Delivery node Requirements
+#
+# This node uses only rocketlib and the Python standard library.
+# No external dependencies are required.

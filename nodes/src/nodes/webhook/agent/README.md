@@ -47,10 +47,11 @@ every control of one shape shares one engine and a repeated firing pays no
 process start. Configuration stays per control: it rides the control's first
 open.
 
-**Delivery is wired on the canvas, not held by the agent.** Connect a node to
-`onComplete` or `onError` and this source invokes its delivery operation
-itself, after the run, over the same pipe. The operation is not a tool, so no
-model sees it or can decide to send mail in the middle of a run.
+**Delivery is wired on the canvas, not held by the agent.** Connect a node that
+declares `onComplete` or `onError` to that slot and this source invokes the
+node's call of the same name itself, after the run, over the same pipe. The
+call is not a tool, so no model sees it or can decide to send mail in the
+middle of a run.
 
 **Lanes:**
 
@@ -63,11 +64,14 @@ model sees it or can decide to send mail in the middle of a run.
 
 | Connection   | Required | Description                                                                              |
 | ------------ | -------- | ---------------------------------------------------------------------------------------- |
-| `onComplete` | no       | One node's delivery operation, invoked with `{params, results}` once the run has produced its output |
-| `onError`    | no       | One node's delivery operation, invoked with `{params, error}` instead, when the object failed or a node threw |
+| `onComplete` | no       | One node's `onComplete` call, invoked with `{params, results}` once the run has produced its output |
+| `onError`    | no       | One node's `onError` call, invoked with `{params, error}` instead, when the object failed or a node threw |
 
-A node on a slot implements one delivery operation, `notify(envelope)`, and that
-is the whole contract. It is an operation reached only through the slot's
+A node that can be wired to a slot declares it among its classes (Gmail:
+`"classType": ["tool", "onComplete", "onError"]`) and implements the call of
+that name, `onComplete(envelope)` or `onError(envelope)`; a node may declare
+both slots or only one. The engine refuses a pipeline that wires a node to a
+slot it does not declare. The call is reached only through the slot's
 connection, not a tool: no model sees it in a tool listing or can call it. The
 envelope carries the run's resolved parameters **by public name**, so the node
 reads the address it needs out of one argument and this source needs to know
@@ -84,8 +88,9 @@ nothing about any node's argument shape:
 parameters. The prompt is the start's payload, not a parameter, so it is not in
 the envelope.
 
-`notify` is the whole contract, and it is not configurable: a node becomes
-connectable by implementing it. Whatever else a delivery needs — a subject
+The declared class and the call of the same name are the whole contract, and
+it is not configurable: a node becomes connectable to a slot by declaring it
+and implementing its call. Whatever else a delivery needs — a subject
 line, a channel, the recipient — is that node's own configuration, or a
 parameter of the pipeline, which the envelope's `params` carries.
 
@@ -169,5 +174,6 @@ parameter values; `mail_1` delivers once the answer exists, either way.
 
 ## Configuration
 
-None. The prompt is the start's and the delivery contract is `notify`, so there
-is nothing left for this node to hold.
+None. The prompt is the start's and the delivery contract is the `onComplete` /
+`onError` call of the node on each slot, so there is nothing left for this node
+to hold.

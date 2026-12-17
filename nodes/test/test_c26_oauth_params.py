@@ -52,8 +52,8 @@ SCHEMAS = {
     'tool_calendar': ['access', 'allowDelete', 'allowPublicSharing'],
     'tool_docs': ['access'],
     'tool_drive': ['access', 'allowPublicSharing', 'allowHardDelete'],
-    # defaultTo is where a run DELIVERED to this node is mailed (its notify
-    # function): a per-call parameter, so one published pipeline mails every
+    # defaultTo is where a run DELIVERED to this node is mailed (its onComplete
+    # and onError calls): a per-call parameter, so one published pipeline mails every
     # subscriber their own copy, and caller-only like the tier and the gates
     'tool_gmail': ['access', 'allowHardDelete', 'defaultTo'],
     'tool_sheets': [],

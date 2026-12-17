@@ -2931,8 +2931,8 @@ def _slot_pipe(wired, *, raises=()):
     `wired` is {slot: [nodeId, ...]}; a slot it does not name answers []. Each
     `control(lane, envelope, nodeId=)` is recorded as (lane, nodeId, op, input),
     and a nodeId in `raises` raises instead, as a delivering node that throws
-    would. The op recorded is what a node's invoke dispatches on: ``notify``
-    for the delivery operation, ``tool.invoke`` for a tool call.
+    would. The op recorded is what a node's invoke dispatches on: the slot's
+    own name for its call, ``tool.invoke`` for a tool call.
     """
     calls = []
 
@@ -3002,7 +3002,7 @@ def test_a_clean_object_is_delivered_to_on_complete_with_the_results():
         (
             'onComplete',
             'mail_1',
-            'notify',
+            'onComplete',
             {'params': {'prompt': 'AI trends', 'notifyEmail': 'me@example.com'}, 'results': {'answers': ['the brief']}},
         )
     ]
@@ -3020,7 +3020,7 @@ def test_a_failed_object_is_delivered_to_on_error_with_its_completion_error():
         (
             'onError',
             'slack_1',
-            'notify',
+            'onError',
             {'params': {'prompt': 'AI trends'}, 'error': {'code': 7, 'message': 'a node threw'}},
         )
     ]
@@ -3361,6 +3361,6 @@ async def test_a_refused_write_then_a_close_delivers_on_error_never_on_complete(
         await conn._write({}, {'pipeId': 1, 'data': b'ok \xff'})
     result = await conn._close({}, {'pipeId': 1})
 
-    assert [(lane, node_id, op) for lane, node_id, op, _ in delivered] == [('onError', 'slack_1', 'notify')]
+    assert [(lane, node_id, op) for lane, node_id, op, _ in delivered] == [('onError', 'slack_1', 'onError')]
     assert 'The write was refused' in delivered[0][3]['error']['message']
     assert 'The write was refused' in result['error']['message']

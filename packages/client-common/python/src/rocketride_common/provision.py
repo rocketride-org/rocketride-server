@@ -38,6 +38,8 @@ import io
 import json
 import os
 import re
+import shutil
+import stat
 import urllib.error
 import urllib.request
 import zipfile
@@ -331,6 +333,50 @@ def _read_sync_record(sidecar_path: str) -> Tuple[Any, Dict[str, Dict[str, str]]
     return parsed.get('version'), nodes
 
 
+def _is_regular_file(target: str) -> bool:
+    """
+    Whether a path is a regular file itself (a link to one is not).
+
+    Args:
+        target: The path.
+
+    Returns:
+        True for a regular file.
+    """
+    try:
+        return stat.S_ISREG(os.lstat(target).st_mode)
+    except OSError:
+        return False
+
+
+def _remove_schema_entry(target: str) -> None:
+    """
+    Remove one direct child of the schema folder.
+
+    A link (a symlink or a Windows junction) is unlinked and never followed, so what it points at stays; a folder
+    goes with everything in it; anything else is deleted.
+
+    Args:
+        target: The child's path, built from its name in the folder's listing.
+
+    Raises:
+        OSError: The platform refuses the removal (a locked file, a permission).
+    """
+    info = os.lstat(target)
+    attributes = getattr(info, 'st_file_attributes', 0)
+    if stat.S_ISLNK(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        if attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
+            # A Windows link to a folder or a junction: rmdir removes the link alone, never its target's contents
+            os.rmdir(target)
+        else:
+            os.unlink(target)
+    elif stat.S_ISDIR(info.st_mode):
+        # rmtree unlinks the links it meets inside, never following them
+        shutil.rmtree(target)
+    else:
+        os.unlink(target)
+
+
 async def sync_service_catalog(
     workspace_root: str,
     services: Dict[str, Any],
@@ -352,10 +398,16 @@ async def sync_service_catalog(
     engine upgrade can change an expansion without changing a digest).
     Every other schema file is left untouched. A node whose fetch fails
     keeps its schema file and its old record, so the next sync retries it.
-    Schema files of nodes the list no longer has are removed, and the
-    master catalog (name, classType, first-sentence description, lanes,
-    and the optional ``invoke``, ``sourceKind``, ``capabilities`` and
-    ``sha256``) is written from the list.
+
+    The sync owns three things and nothing else: the schema folder, which
+    after a sync holds exactly what the server serves (one file per node,
+    every older file and folder removed, a link unlinked and never
+    followed; an entry the platform will not let go of is named and the
+    sync goes on), and ``services-catalog.json`` (name, classType,
+    first-sentence description, lanes, and the optional ``invoke``,
+    ``sourceKind``, ``capabilities`` and ``sha256``) and
+    ``services-sync.json``, both rewritten whole from the list each run.
+    Nothing else under ``.rocketride/`` or in the workspace is touched.
 
     The schema file is the fetched definition VERBATIM: the node's
     configuration schema as ``get_service(name)`` answers it for this
@@ -377,10 +429,9 @@ async def sync_service_catalog(
     recorded_version, recorded_nodes = _read_sync_record(sidecar_path)
     version_changed = recorded_version != engine_version
 
-    # step: decide per component whether its schema file is current; track for obsolete cleanup
+    # step: the schema file each component the list names is written to
     expected = set()
     schema_paths: Dict[str, str] = {}
-    to_fetch: List[str] = []
     for name in services:
         safe_name = _sanitize_service_name(name)
         schema_path = os.path.join(schema_dir, f'{safe_name}.json')
@@ -391,9 +442,37 @@ async def sync_service_catalog(
             continue
         expected.add(f'{safe_name}.json')
         schema_paths[name] = schema_path
+
+    # step: the folder holds exactly what the server serves. Every direct
+    # child that is not an expected schema FILE goes, by its name from the
+    # listing: a file of a node no longer served (a rename leaves one), a
+    # stray file, a folder with everything in it, a link (never followed),
+    # and an expected name present as a folder. An older entry left beside
+    # the current ones would be read as a node the server serves
+    removed = 0
+    for entry_name in os.listdir(schema_dir):
+        target = os.path.join(schema_dir, entry_name)
+        if entry_name in expected and _is_regular_file(target):
+            continue
+        try:
+            _remove_schema_entry(target)
+            removed += 1
+        except OSError as err:
+            # One entry the platform will not let go of (locked, a permission) does not stop the sync
+            progress(f'Could not remove {entry_name} from .rocketride/schema ({err}).')
+
+    # step: decide per component whether its schema file is current
+    to_fetch: List[str] = []
+    for name, schema_path in schema_paths.items():
         digest = _digest_of(services[name])
         record = recorded_nodes.get(name)
-        if version_changed or not digest or not record or record['sha256'] != digest or not os.path.exists(schema_path):
+        if (
+            version_changed
+            or not digest
+            or not record
+            or record['sha256'] != digest
+            or not _is_regular_file(schema_path)
+        ):
             to_fetch.append(name)
 
     # step: fetch the stale components, a few at a time
@@ -407,27 +486,24 @@ async def sync_service_catalog(
         for name in pending:
             schema_path = schema_paths[name]
             reason = 'the server returned no definition'
+            written = False
             try:
                 definition = await fetch_service(name)
+                if isinstance(definition, dict):
+                    # Inside the try: a write the platform refuses (a folder that would not go) fails this
+                    # node alone, not the sync
+                    write_if_changed(schema_path, json.dumps(definition, indent=2).encode('utf-8'))
+                    written = True
             except Exception as err:  # noqa: BLE001 - one node that cannot be fetched is named, not fatal
-                definition = None
                 reason = str(err)
-            if isinstance(definition, dict):
-                write_if_changed(schema_path, json.dumps(definition, indent=2).encode('utf-8'))
+            if written:
                 fetched.add(name)
             else:
                 failed.add(name)
-                kept = 'kept its previous schema file' if os.path.exists(schema_path) else 'it has no schema file'
+                kept = 'kept its previous schema file' if _is_regular_file(schema_path) else 'it has no schema file'
                 progress(f'Could not fetch the definition of {name} ({reason}); {kept}.')
 
     await asyncio.gather(*(worker() for _ in range(min(SERVICE_FETCH_CONCURRENCY, len(to_fetch)))))
-
-    # step: remove schemas for components the server no longer has
-    removed = 0
-    for file_name in os.listdir(schema_dir):
-        if file_name not in expected:
-            os.remove(os.path.join(schema_dir, file_name))
-            removed += 1
 
     # step: the master catalog
     catalog = []
