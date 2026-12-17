@@ -572,6 +572,20 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
             lambda: _package(files={'IInstance.py': None, 'acme__echo/IInstance/__init__.py': 'x = = 1\n'}),
             r'IInstance/__init__\.py does not compile',
         ),
+        # The engine imports each by its dotted name, which a package folder answers as a module file does.
+        # Failing first: only the IInstance package was compiled, so these three passed the upload
+        (
+            lambda: _package(files={'IGlobal.py': None, 'acme__echo/IGlobal/__init__.py': 'x = = 1\n'}),
+            r'IGlobal/__init__\.py does not compile',
+        ),
+        (
+            lambda: _package(files={'acme__echo/IValidator/__init__.py': 'x = = 1\n'}),
+            r'IValidator/__init__\.py does not compile',
+        ),
+        (
+            lambda: _package(files={'acme__echo/IEndpoint/__init__.py': 'x = = 1\n'}),
+            r'IEndpoint/__init__\.py does not compile',
+        ),
         (
             lambda: _package(
                 files={
@@ -643,6 +657,9 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'instance-below-the-top',
         'syntax-error',
         'syntax-error-in-the-instance-package',
+        'syntax-error-in-the-global-package',
+        'syntax-error-in-the-validator-package',
+        'syntax-error-in-the-endpoint-package',
         'two-definitions-of-one-type',
     ],
 )

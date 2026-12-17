@@ -536,14 +536,16 @@ class DataCommands(DAPConn):
 
         # Step 1a: data for a source that takes none is refused before a dormant
         # engine is started for it; a tool call hands the source no data
-        if arguments.get('subcommand') in _DATA_FRAMES:
+        carries_data = arguments.get('subcommand') in _DATA_FRAMES
+        if carries_data:
             refuse_data_to_self_driven(control)
 
         # Step 2: the engine under the control's hold, started again when it
         # stopped on its inactivity timer (plan 7.2) after the caller's team
         # access is re-checked; refused first if the gate's await saw the
         # session replaced
-        engine = await engine_for(self, control, 'task.data', epoch=epoch, refusal=_SESSION_CHANGED)
+        # session replaced; the data check is made again on the shape that starts
+        engine = await engine_for(self, control, 'task.data', epoch=epoch, refusal=_SESSION_CHANGED, data=carries_data)
 
         # Step 3: per-call params enter by the open: admitted by public name
         # against the control's parameters map, then by value against the

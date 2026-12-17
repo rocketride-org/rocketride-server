@@ -1189,6 +1189,11 @@ async def test_every_field_of_a_form_hands_the_query_params_to_its_pipe(monkeypa
         # A declared charset rides with the type, so the data path can decode the body in it
         ('text/plain; charset=ISO-8859-1', 'text/plain; charset=ISO-8859-1'),
         ('Text/Plain;charset=utf-8', 'text/plain; charset=utf-8'),
+        # A ';' and a 'charset=' inside another parameter's quotes declare nothing. Failing first: the
+        # header was split at every ';', so iso-8859-1 was read out of the note and UTF-8 text mis-decoded
+        ('text/plain; note="a;charset=iso-8859-1"; charset=utf-8', 'text/plain; charset=utf-8'),
+        ('text/plain; note="a;charset=iso-8859-1"', 'text/plain'),
+        ('text/plain; charset="utf-8"', 'text/plain; charset=utf-8'),
         # None declared: the type alone
         ('text/plain', 'text/plain'),
         ('APPLICATION/PDF', 'application/pdf'),

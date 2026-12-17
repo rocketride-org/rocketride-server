@@ -185,10 +185,13 @@ Pipelines bundled in an app published to the RocketRide store may use only
 catalog nodes: the nodes that ship with the engine, kept under
 `nodes/src/nodes/` in this repository and listed in the node catalog on the
 docs site. A custom node (published to one server with
-`rocketride deploy add <node>.rrnode --kind node`, or read from the node
-sources a server is started with, `--nodes=<folder>`) loads only on that
-server; a node folder written by hand into the engine's own `nodes/`
-directory is never loaded. RocketRide Cloud loads none and also refuses the few
+`rocketride deploy add <node>.rrnode --kind node --deploy-to @me`, or read
+from the node sources a server is started with, `--nodes=<folder>`) loads
+only on that server. A node folder written by hand into the engine's own
+`nodes/` directory is not a way to add a node: nothing lists it, and the
+one case it is read is a task on the engine's host that is served a node of
+the same name, which then runs that folder in place of the served version.
+Do not leave one there. RocketRide Cloud loads none and also refuses the few
 catalog nodes marked `nosaas`, so
 being in the catalog is necessary, not sufficient. Store reviewers reject a
 submission whose pipelines reference a node outside the catalog, and nothing
