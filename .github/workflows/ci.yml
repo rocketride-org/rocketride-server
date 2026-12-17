@@ -387,6 +387,8 @@ jobs:
       - run: node --test scripts/lib/registry.test.js
       # Flags a task module declares, accepted for its own commands only
       - run: node --test scripts/lib/module-options.test.js
+      # An app's apps.json entry and its build steps
+      - run: node --test scripts/lib/registerApp.test.js
       # Each pytest target's arguments, and ai:run-pytest's slow phase
       - run: node --test scripts/lib/pytest-targets.test.js
       # The engine's python3 port is held to the vcpkg checkout's version

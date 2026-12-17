@@ -73,7 +73,7 @@ import { saveUntitledCanvas } from './surfaces/pipelines/canvasDocument';
 import { registerRocketHostOps } from './ops/hostOps';
 import { registerRocketFsOps } from './ops/fsOps';
 import { registerRocketAppDevOps } from './ops/appdevOps';
-import { WithModeSlider } from './surfaces/mode/ModeSlider';
+import { ModeSlider } from './surfaces/mode/ModeSlider';
 import { useRocketMode } from './surfaces/mode/rocketMode';
 
 // This app IS the cloud host: its `host.*` implementations register once at
@@ -262,21 +262,23 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		}
 	}, []);
 
-	// The status-bar content: silent until something is pending, then it says
-	// what the state means and offers the two ways out.
-	const statusNode = useMemo(() => {
-		if (!ready || pendingCount === 0) return undefined;
-		return (
-			<div style={styles.statusPending}>
-				<span>
-					{pendingCount} uncommitted change{pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.
-				</span>
-				<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
-				<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
-				{pendingError && <span style={styles.statusError}>{pendingError}</span>}
-			</div>
-		);
-	}, [ready, pendingCount, pendingError, commitAllPending]);
+	// The status-bar content: the Coder / Builder switch, always; and, once
+	// something is pending, what that state means and the two ways out.
+	const statusNode = useMemo(() => (
+		<div style={styles.statusPending}>
+			<ModeSlider />
+			{ready && pendingCount > 0 && (
+				<>
+					<span>
+						{pendingCount} uncommitted change{pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.
+					</span>
+					<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
+					<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
+					{pendingError && <span style={styles.statusError}>{pendingError}</span>}
+				</>
+			)}
+		</div>
+	), [ready, pendingCount, pendingError, commitAllPending]);
 
 	// --- Initialise workspace + Documents on mount ----------------------------
 
@@ -397,10 +399,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// workspace tree and the pending-changes list); memoized once so a badge
 	// update never remounts them (an element identity change would drop tree
 	// expansion and scroll state).
-	// Each carries the Coder / Builder slider at its foot, where the shared
-	// sidebar node draws it for every other module.
-	const explorerNode = useMemo(() => <WithModeSlider><WorkspaceExplorerProvider /></WithModeSlider>, []);
-	const scmNode = useMemo(() => <WithModeSlider><ScmProvider /></WithModeSlider>, []);
+	const explorerNode = useMemo(() => <WorkspaceExplorerProvider />, []);
+	const scmNode = useMemo(() => <ScmProvider />, []);
 
 	// The workbench rail containers: one per module the module list names, in
 	// its order (shell workspace/devToolPins), and nothing else decides either.

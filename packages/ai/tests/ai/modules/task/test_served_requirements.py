@@ -102,6 +102,10 @@ class _Registry:
         self.review_ladder = True
         self.fail = False
 
+    def platform_org_id(self) -> str:
+        # No platform org here: the dev-tool rule (app_rows.needs_subscription) applies to none of these apps
+        return ''
+
     async def deployments_kinds(self, org_id, names):
         return {name: self.kinds[name] for name in names if name in self.kinds}
 

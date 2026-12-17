@@ -632,7 +632,7 @@ export interface PromoValidation {
 	/** Credits granted on redemption ({resource: amount}) — grant codes only. */
 	creditsGranted?: Record<string, number> | null;
 
-	/** Target app for a grant code (e.g. "rocketride.pipeBuilder"). */
+	/** Target app for a grant code (e.g. "rocketride.platform"). */
 	appId?: string | null;
 
 	/** List price in cents of the plan passed as priceId (if any). */

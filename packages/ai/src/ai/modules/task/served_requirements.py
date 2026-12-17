@@ -200,7 +200,7 @@ async def _served(
         if (
             public_only
             and kind == 'app'
-            and needs_subscription({**row, 'orgId': row.get('orgId') or org_id}, caller_org)
+            and needs_subscription({**row, 'orgId': row.get('orgId') or org_id}, caller_org, account.platform_org_id())
         ):
             if subscribed is None:
                 # Asked directly, never through org_subscribed, which reads a failed lookup as "no":

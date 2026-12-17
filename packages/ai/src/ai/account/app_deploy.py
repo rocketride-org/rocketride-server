@@ -2170,15 +2170,16 @@ async def resolve_app_pins(
         mode = snapshot.get('mode') or 'free'
         # Internal-pin serving status. A public (store) entry gets its real
         # status from the account layer. An internal (@me/@team) pin serves
-        # free UNLESS it is a cross-org PAID app (published by ANOTHER org): a
-        # subscription app must NOT be served free just because someone pinned
-        # it, so it safe-defaults to 'unsubscribed' and the SaaS account layer
-        # upgrades it to 'subscribed' only with an active subscription. An
+        # free UNLESS it is a cross-org subscription app or dev tool (published
+        # by ANOTHER org, app_rows.needs_subscription): such an app must NOT be
+        # served free just because someone pinned it, so it safe-defaults to
+        # 'unsubscribed' and the SaaS account layer upgrades it to
+        # 'subscribed' only with an active subscription. An
         # owner-org pin of its OWN paid app keeps 'deployed' — you do not
         # subscribe to your own app.
         if audience_type == 'public':
             app_status = 'free'
-        elif needs_subscription({**row, 'orgId': row_org}, org_id):
+        elif needs_subscription({**row, 'orgId': row_org}, org_id, account.platform_org_id()):
             app_status = 'unsubscribed'
         else:
             app_status = 'deployed'
@@ -2337,14 +2338,14 @@ async def entitled_serving(info: Optional[Any], artifact_id: str, kind: str = 'a
       catalog's own gate (``_catalog_entries``); without it here the catalog
       hid such an app while this route served its bytes to anyone.
 
-    - A binding of a SUBSCRIPTION app published by another org
+    - A binding of a SUBSCRIPTION app or a DEV TOOL published by another org
       (``app_rows.needs_subscription``, the inventory's own rule for
       ``unsubscribed``) entitles its version only to a subscriber. Such a
       version is listed in ``subscription`` unless another binding, or the
-      caller org's own rail, serves it without one. ``paywall`` and ``free``
-      apps are never listed: a paywall app's paid features are the app's own
-      check, made inside it. A pipe is not served under a subscription here
-      (its calls are gated by ``store_gate``).
+      caller org's own rail, serves it without one. Other ``paywall`` and
+      ``free`` apps are never listed: a paywall app's paid features are the
+      app's own check, made inside it. A pipe is not served under a
+      subscription here (its calls are gated by ``store_gate``).
 
     ``info`` None = anonymous: public rows only (the pre-auth landing), in
     nobody's org, so a subscription app's bytes are not served to them.
@@ -2404,7 +2405,9 @@ async def entitled_serving(info: Optional[Any], artifact_id: str, kind: str = 'a
             dirs[version] = serving_dir_of(kind, artifact_path)
             # The publisher is the row's org (the caller's own for a row
             # that names none, as the inventory reads it)
-            if kind == 'app' and needs_subscription({**row, 'orgId': row.get('orgId') or org_id}, org_id):
+            if kind == 'app' and needs_subscription(
+                {**row, 'orgId': row.get('orgId') or org_id}, org_id, account.platform_org_id()
+            ):
                 gated.add(version)
                 # The same files the catalog links (resolve_app_pins): what a
                 # caller weighing the subscription is shown
