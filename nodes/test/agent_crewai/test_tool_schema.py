@@ -364,6 +364,23 @@ class TestNestedSchema:
         assert 'loyalty_id' in _shown(schema, 'guest')['properties']
         assert tags[key] == value
 
+    @pytest.mark.parametrize('keyword,choice', [('enum', [{'type': 'object'}]), ('const', {'type': 'object'})])
+    def test_reference_description_preserves_literal_choices(self, keyword, choice):
+        """Apply choice hints after the nearest description in a reference chain wins."""
+        schema = {
+            'type': 'object',
+            'required': ['mode'],
+            'properties': {'mode': {'$ref': '#/$defs/Alias', 'description': 'Choose a mode.'}},
+            '$defs': {
+                'Alias': {'$ref': '#/$defs/Mode', 'description': 'Alias.'},
+                'Mode': {'type': 'object', keyword: choice, 'description': 'Original.'},
+            },
+        }
+        shown = _shown(schema, 'mode')
+        assert shown['description'].startswith('Choose a mode.')
+        assert shown['description'].count(json.dumps(choice)) == 1
+        assert keyword not in shown
+
     def test_object_choices_remain_visible_without_becoming_schemas(self):
         """Preserve the original description and literal choices without changing validation."""
         values = [{'type': 'object'}, {'type': 'text'}]
