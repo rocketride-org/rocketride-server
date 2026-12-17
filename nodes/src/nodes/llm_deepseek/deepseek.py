@@ -30,6 +30,8 @@ from ai.common.chat import ChatBase
 from ai.common.config import Config
 from langchain_openai import ChatOpenAI
 
+DEEPSEEK_BASE_URL = 'https://api.deepseek.com/v1'
+
 
 class Chat(ChatBase):
     """
@@ -52,8 +54,12 @@ class Chat(ChatBase):
         # Get the nodes configuration
         config = Config.getNodeConfig(provider, connConfig)
 
-        # Get the serverbase url
-        serverbase = config.get('serverbase')
+        # Get the serverbase url. The hosted profiles (the OpenRouter-listed models)
+        # carry none and used to pick up the default profile's by resolving twice,
+        # so a missing key means DeepSeek's own endpoint. An endpoint that is present
+        # but empty is a mistake and still fails, so a local profile whose URL was
+        # cleared never sends its key and prompts to the cloud.
+        serverbase = config.get('serverbase') if 'serverbase' in config else DEEPSEEK_BASE_URL
         if not serverbase:
             raise ValueError('DeepSeek serverbase is required.')
 
