@@ -140,7 +140,7 @@ Per-module equivalents when you only touched one area:
 ./builder server:test
 ```
 
-### The long tests (not part of any PR or push run)
+### The long tests (no CI job runs them, for now)
 
 The test step above runs `./builder test`, which leaves out the long-running
 tests: the cases marked `full` (and, in the ai suite, `slow`), and the node
@@ -154,8 +154,11 @@ its ordinary suite:
 ./builder client-typescript:test-full
 ```
 
-No pull request run and no push run calls any of them, so a green PR says
-nothing about these tests. Run the one for the area you changed before you
+No CI job in this repository runs them, for now: not a pull request run, not a
+push run, not the prerelease that follows a merge to `develop`, and not a
+scheduled run. A green build says nothing about these tests, and a failure in
+one of them stays unseen until someone runs it. They are run by hand, with the
+builder, on your own machine: run the one for the area you changed before you
 merge a change to what it covers (outbound proxy and CA settings, the OSS
 default grant, task crashes, engine statuses, frame injection, and the timing
 bounds are all among the ai cases marked `full`).

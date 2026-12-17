@@ -78,9 +78,9 @@ def pytest_configure(config):
 
 
 # The long-running test files, relative to this folder: every case in one is marked ``full``. ``ai:test`` leaves
-# them out and ``ai:test-full`` runs them first (packages/ai/scripts/tasks.js). No pull request run and no push
-# run of CI runs them (docs/development/ci-gates.md, "The long tests"): run ``./builder ai:test-full`` yourself
-# when you change what one of them covers. Each took the hosted Linux
+# them out and ``ai:test-full`` runs them first (packages/ai/scripts/tasks.js). No CI job in this
+# repository runs them, for now (docs/development/ci-gates.md, "The long tests"): they are run by hand, so run
+# ``./builder ai:test-full`` yourself when you change what one of them covers. Each took the hosted Linux
 # runner's main pass from 0.8 to 5.6 minutes (measured 2026-12-13), at 2 seconds a case or more
 FULL_TEST_FILES = (
     'ai/common/utils/test_outbound.py',
