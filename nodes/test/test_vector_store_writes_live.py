@@ -408,6 +408,9 @@ async def test_door_replacement_preserves_other_documents(rig):  # noqa: F811 - 
 
     assert await _door_rows(call, 'a') == [(0, 'replacement 0')]
     assert await _door_rows(call, 'b') == [(0, 'original 0')]
+    # A trashed object written again stays trashed, and the upsert answer says so
+    await call('soft_delete', object_ids=['b'])
+    assert (await call('upsert', documents=_door_chunks('b', [0]))).get('trashed') == ['b']
 
 
 @_door
