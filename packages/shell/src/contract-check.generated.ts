@@ -30,7 +30,6 @@ import type { ShellApiV12 } from '../contract/versions/v12';
 import type { ShellApiV13 } from '../contract/versions/v13';
 import type { ShellApiV14 } from '../contract/versions/v14';
 import type { ShellApiV15 } from '../contract/versions/v15';
-import type { ShellApiV16 } from '../contract/versions/v16';
 import type { DAPException as Frozen_DAPException } from '../contract/versions/v0';
 import type { DAPException as Current_DAPException } from './api';
 import type { RocketRideException as Frozen_RocketRideException } from '../contract/versions/v0';
@@ -1055,7 +1054,7 @@ import type { IOAuthEnv as Frozen_IOAuthEnv } from '../contract/versions/v15';
 import type { IOAuthEnv as Current_IOAuthEnv } from './api';
 import type { DesktopFirstUse as Frozen_DesktopFirstUse } from '../contract/versions/v15';
 import type { DesktopFirstUse as Current_DesktopFirstUse } from './api';
-import type { PlatformPlan as Frozen_PlatformPlan } from '../contract/versions/v16';
+import type { PlatformPlan as Frozen_PlatformPlan } from '../contract/versions/v15';
 import type { PlatformPlan as Current_PlatformPlan } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
@@ -1091,8 +1090,6 @@ const _floor_v14: ShellApiV14 = {} as ShellApiShape;
 void _floor_v14;
 const _floor_v15: ShellApiV15 = {} as ShellApiShape;
 void _floor_v15;
-const _floor_v16: ShellApiV16 = {} as ShellApiShape;
-void _floor_v16;
 
 // TYPE floors — each frozen exported type must still be satisfied.
 // Generic floors are emitted APPLIED (<any, …> at the frozen arity):

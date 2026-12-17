@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-17T06:27:47.877Z
-// Source commit: 405095547208815e294b06b7b33eb34461422703
+// Generated:     2026-12-17T19:54:54.321Z
+// Source commit: 934e56afe93f1b4c6050753e8d5073ca985b8d3e
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1649,7 +1649,7 @@ interface PromoValidation {
     durationInMonths?: number | null;
     /** Credits granted on redemption ({resource: amount}) — grant codes only. */
     creditsGranted?: Record<string, number> | null;
-    /** Target app for a grant code (e.g. "rocketride.pipeBuilder"). */
+    /** Target app for a grant code (e.g. "rocketride.platform"). */
     appId?: string | null;
     /** List price in cents of the plan passed as priceId (if any). */
     amountCents?: number;
@@ -3233,6 +3233,17 @@ export interface ConnectResult {
     serverFeatures?: string[];
     /** Credit wallet balance snapshot — resource→balance pairs. */
     credits?: Record<string, unknown>;
+    /**
+     * The org's platform plan: `appId` is the app that sells the plans, `status`
+     * the subscription's status or `''` when the org has no plan, `plan` the
+     * plan's name or null. Absent from a server that sells no plans (open
+     * source): nothing is gated on a plan there.
+     */
+    platformPlan?: {
+        appId: string;
+        status: string;
+        plan: string | null;
+    };
     /**
      * True when the user is authenticated but not yet granted full app access.
      * The shell should show a waitlist page instead of the main workspace.
@@ -5500,7 +5511,7 @@ declare class BillingApi {
      * Stripe product internally and calls `stripe.Price.list()` so pricing
      * changes in the Stripe dashboard are reflected immediately.
      *
-     * @param appId - App identifier (e.g. "rocketride.pipeBuilder").
+     * @param appId - App identifier ("rocketride.platform" for RocketRide's own plans).
      * @returns Array of AppPrice rows from the local database.
      */
     getProductPrices(appId: string): Promise<AppPrice[]>;
@@ -5604,7 +5615,7 @@ declare class BillingApi {
      * before the response is returned.
      *
      * @param orgId      - Organisation UUID that owns the subscription.
-     * @param appId      - App whose plan is changing (e.g. "rocketride.pipeBuilder").
+     * @param appId      - App whose plan is changing ("rocketride.platform" for RocketRide's own plans).
      * @param newPriceId - Stripe price_* identifier for the target plan.
      * @returns Object with status, new plan details, and subscription ID.
      */
@@ -5808,6 +5819,21 @@ declare class BillingApi {
      * @returns Object with the Stripe checkout URL.
      */
     createCreditCheckout(orgId: string, packId: string, returnUrl: string): Promise<{
+        url: string;
+    }>;
+    /**
+     * Starts a hosted Stripe Checkout session for a token top-up pack, named by
+     * its Stripe price id. Unlike {@link purchaseTopup} it needs no card on file
+     * and no subscription: the buyer pays in Checkout and is sent back to
+     * `returnUrl`; the tokens are credited when Stripe confirms the payment.
+     * Org admins only.
+     *
+     * @param orgId     - Organisation UUID that the tokens belong to.
+     * @param priceId   - Stripe price_* identifier of the top-up pack.
+     * @param returnUrl - Where Stripe sends the buyer after payment.
+     * @returns Object with the Stripe checkout URL.
+     */
+    createTopupCheckout(orgId: string, priceId: string, returnUrl: string): Promise<{
         url: string;
     }>;
 }
@@ -10674,9 +10700,9 @@ interface CheckoutModalBaseProps {
     appDescription?: string;
     /**
      * Id of the app being subscribed to. Optional. It picks the label of the
-     * button shown after a grant or hackathon code is redeemed: the pipeline
-     * builder (`rocketride.pipeBuilder`) keeps "Start building", every other
-     * app gets "Continue to <appName>".
+     * button shown after a grant or hackathon code is redeemed: the platform
+     * app (`rocketride.platform`, RocketRide's own plans) keeps "Start building",
+     * every other app gets "Continue to <appName>".
      */
     appId?: string;
     /** Stripe publishable key (pk_test_* or pk_live_*). */
@@ -18735,18 +18761,41 @@ export declare function switchAppRequestOf(entry: LaunchableEntry): ShellConnect
  */
 export declare function formatCategory(cat: string): string;
 interface ServedEntry {
+    /** The app's id; its first part is its publisher's developer id. */
+    id?: string;
     /** The app's monetization model: 'free' | 'paywall' | 'subscription'. */
     mode?: string;
     /** This account's relationship to the app, as the server stated it. */
     appStatus?: string;
+    /** The app's manifest categories; 'devTool' marks a dev tool. */
+    categories?: readonly string[];
 }
 /**
  * Whether an app's bundle is withheld from this account until it subscribes.
  *
+ * A subscription app is withheld until the org subscribes to it; one of
+ * RocketRide's dev tools, whatever its mode, until the org holds a platform
+ * plan (the server then states it `free`).
+ *
  * @param entry - The app's manifest entry, or undefined for an unknown app.
- * @returns True for a subscription app whose status is one the server does not serve.
+ * @returns True for a subscription app or a RocketRide dev tool whose status is one the server does not serve.
  */
 export declare function awaitsSubscription(entry: ServedEntry | undefined): boolean;
+/**
+ * The app whose checkout serves a withheld entry. A RocketRide dev tool is sold by the
+ * platform plan, not by itself (it has no prices of its own), so its
+ * checkout is the platform app's; any other app's is its own.
+ *
+ * @param entry - The withheld app's manifest entry.
+ * @returns The platform app (id and name) for a RocketRide dev tool, else the entry itself.
+ */
+export declare function checkoutAppOf<T extends ServedEntry & {
+    id: string;
+    name: string;
+}>(entry: T): T | {
+    id: string;
+    name: string;
+};
 interface ICredentialsDecl {
     /** The credential type: a provider of the egress catalog (`qdrant`, `google`). */
     type: string;
@@ -19425,6 +19474,10 @@ interface IAccountViewProps {
         status: string;
         clientSecret?: string;
     }>;
+    /** Why the price read (allPlans) failed, or null when it answered, packs or none. */
+    pricesError?: string | null;
+    /** Reads the prices again after a failed read. */
+    onRetryPrices?: () => void;
     /** Called when the user confirms a plan upgrade/downgrade from the billing panel. */
     onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<void>;
     /**
@@ -19734,6 +19787,8 @@ export interface DesktopViewProps {
     greetingAttrs?: Record<string, string>;
     /** Extra styles merged onto the root (padding/width belong to the host). */
     style?: React$1.CSSProperties;
+    /** Content the host shows above the app cards, at the page's width: for example the org's plan and token balance. Nothing is rendered when it is absent. */
+    aboveApps?: React$1.ReactNode;
 }
 /**
  * The shared desktop page content: greeting, rotating quote, app-card grid.
@@ -19917,6 +19972,45 @@ interface UpgradeModalProps {
  * Stripe subscription modification with proration.
  */
 export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
+/**
+ * The app that sells RocketRide's own plans and token packs. Only billing staff
+ * (sys.billing) can open it; customers buy its plans by id.
+ */
+export declare const PLATFORM_APP_ID = "rocketride.platform";
+/** The name a checkout of the platform's plans shows. */
+export declare const PLATFORM_APP_NAME = "RocketRide";
+/**
+ * Whether an app is one RocketRide publishes itself. An app's id is
+ * `<developer id>.<name>`, and the server gives an org its developer id, so
+ * the id's first part says who published it.
+ *
+ * @param appId - The app's id.
+ * @returns True when the id is under RocketRide's developer id.
+ */
+export declare function isPlatformAppId(appId: string | undefined | null): boolean;
+/** The org's platform plan as the sign-in reply carries it; undefined on a server that sells no plans. */
+export interface PlatformPlan {
+    /** The app that sells the plans. */
+    appId: string;
+    /** The subscription's status, or '' when the org has no plan. */
+    status: string;
+    /** The plan's name, or null. */
+    plan: string | null;
+}
+/**
+ * Whether an org holds a platform plan.
+ *
+ * @param plan - The sign-in reply's platformPlan.
+ * @returns True when the plan's subscription is active, trialing or past due.
+ */
+export declare function holdsPlatformPlan(plan: PlatformPlan | undefined | null): boolean;
+/**
+ * The org's plan and tokens, for a desktop host to place above its apps.
+ * Draws nothing when nobody is signed in or the server sells no plans.
+ *
+ * @returns The card, or null.
+ */
+export declare function PlanTokensCard(): React$1.ReactElement | null;
 /**
  * The curated set of value symbols shell exposes to remote apps.
  *
@@ -20175,6 +20269,11 @@ export declare const shellApi: {
     readonly BxFolderOpen: IconComponent;
     readonly AppLayout: import("react").FC<AppLayoutProps>;
     readonly DesktopView: import("react").FC<DesktopViewProps>;
+    readonly PlanTokensCard: typeof PlanTokensCard;
+    readonly PLATFORM_APP_ID: string;
+    readonly PLATFORM_APP_NAME: string;
+    readonly holdsPlatformPlan: typeof holdsPlatformPlan;
+    readonly isPlatformAppId: typeof isPlatformAppId;
     readonly getAppVersionOverride: typeof getAppVersionOverride;
     readonly applyAppVersionOverride: typeof applyAppVersionOverride;
     readonly versionedEntryUrl: typeof versionedEntryUrl;
@@ -20208,6 +20307,7 @@ export declare const shellApi: {
     readonly publicNameProblem: typeof publicNameProblem;
     readonly readmeImageAllowed: typeof readmeImageAllowed;
     readonly ConnectionTestView: typeof ConnectionTestView;
+    readonly checkoutAppOf: typeof checkoutAppOf;
     readonly BxPlusSquare: IconComponent;
     readonly BxPlusSquareSolid: IconComponent;
     readonly BxLock: IconComponent;
