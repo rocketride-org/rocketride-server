@@ -91,6 +91,12 @@ caller:
 agent_1 → (answers lane) → guardrails_1 → target_1 (response)
 ```
 
+A guardrails node checks what passes through it, so this one checks answers
+only: the question reaches `agent_1` without passing it, and under every
+profile the checks on questions (prompt injection, oversized input) do not
+run. To check questions too, add a second `guardrails` node on the
+`questions` lane, between the caller and `agent_1`.
+
 The guardrails node can check for:
 
 - Prompt injection in questions, and PII in answers. **Basic** and **Strict**

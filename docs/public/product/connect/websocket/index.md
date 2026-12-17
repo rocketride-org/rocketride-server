@@ -289,12 +289,15 @@ frame was refused before the task (see above) is one it never knew, and the
 `cancel`, then `close` to release the pipe.
 
 **Send the `close` after the last write's answer.** A `close` that arrives while
-a write is still running on the pipe waits for it, for at most 60 seconds (the
-pipe idle timeout; `cancel` ends the write sooner). A write still running then
-is cancelled, the `close` fails with a timeout error, and the pipe is released
-only when that write ends. A `close` that arrives before a stream's first frame
-finds no stream: it closes the object as it stands, and the frames that follow
-name a pipe that is gone, so the events are dropped and the stream's
+a write or a stream frame is still being written on the pipe waits for it, for
+at most 60 seconds (the pipe idle timeout). Work still running then is
+cancelled, the `close` fails with a timeout error, and the pipe is released
+only when that work ends. Cancelling is cooperative: after a `cancel` the work
+stops at its next node boundary, so a node that is blocked inside its own work
+is not interrupted, and the pipe stays held until the node returns. A `close`
+that arrives before
+a stream's first frame finds no stream: it closes the object as it stands, and
+the frames that follow name a pipe that is gone, so the events are dropped and the stream's
 acknowledged `write` is refused, since its pipe is no longer open. The SDKs
 send a pipe's `close` after its writes for this reason.
 

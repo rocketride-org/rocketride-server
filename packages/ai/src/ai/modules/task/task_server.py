@@ -847,6 +847,29 @@ class RungPlan:
         return tuple(rung for rung in self.rungs if rung != 'spec')
 
 
+def _rungs_after(plan: RungPlan, rung: str, team_id: str) -> RungPlan:
+    """
+    The part of ``plan`` a walk reaches after one rung slot: on ``@team``, the teams after ``team_id`` first.
+
+    Args:
+        plan: The rungs (and teams) being walked.
+        rung: The slot's rung.
+        team_id: On ``@team``, the slot's team; ignored on every other rung.
+
+    Returns:
+        The rungs after the slot, in the plan's order, under the plan's root; no rungs when it was the last.
+    """
+    # Step 1: the rungs after the slot's rung
+    later = plan.rungs[plan.rungs.index(rung) + 1 :] if rung in plan.rungs else ()
+
+    # Step 2: on @team, the plan's teams after the slot's team come before the later rungs
+    if rung == 'team' and team_id in plan.teams:
+        teams = plan.teams[plan.teams.index(team_id) + 1 :]
+        if teams:
+            return RungPlan(('team',) + later, teams, plan.root)
+    return RungPlan(later, plan.teams if 'team' in later else (), plan.root)
+
+
 class _DefaultUnread(Exception):
     """
     A walk reached a rung whose default source it has not read yet (``TaskServer._walk_by_default``).
@@ -891,10 +914,14 @@ class _BareNameReads:
     Attributes:
         pins: The plan's serving publications, once read; None until a walk needs them.
         defaults: The default source of each rung read so far, keyed ``(rung, team id or '')``.
+        later_teams: The publications of teams after the first publishing one that a walk stopped at:
+            ``pins`` holds one ``@team`` publication (``resolve_pins``), and such a team's runs are
+            read by its own.
     """
 
     pins: Optional[Tuple[Pin, ...]] = None
     defaults: Dict[Tuple[str, str], Optional[str]] = field(default_factory=dict)
+    later_teams: Tuple[Pin, ...] = ()
 
 
 class Resolution(NamedTuple):
@@ -1406,11 +1433,15 @@ class TaskServer(DAPBase):
                 continue
 
             # A request in flight through the control holds its idle clock:
-            # a call longer than the ttl is never expired mid-flight. Looked
-            # at again one ttl later; end_request restarts the clock. Never
-            # sooner than the monitor's shortest sleep: a ttl below the clock's
+            # a call longer than the ttl is never expired mid-flight. So does
+            # a start of its engine that has not settled (a request waiting
+            # in the start gate, or an engine not yet confirmed running): a
+            # start longer than the ttl never loses the caller its run.
+            # Looked at again one ttl later; end_request, and a start's
+            # caller once the engine runs, restart the clock. Never sooner
+            # than the monitor's shortest sleep: a ttl below the clock's
             # float spacing would re-push it due at this pass, popped for ever
-            if control.inflight:
+            if control.inflight or control.engine_state == 'starting':
                 heapq.heappush(self._control_expiry, (now + max(control.ttl, CONST_TTL_MIN_SLEEP), gen, key))
                 continue
 
@@ -2150,7 +2181,9 @@ class TaskServer(DAPBase):
 
         ``attach`` reads registered controls only, live first, then one still
         registered so a run that just finished keeps its final status
-        readable. ``read`` answers the candidate a start would act on, a
+        readable; a rung whose runs of the name are all of a version its
+        publication no longer serves has none, and the walk goes on past it.
+        ``read`` answers the candidate a start would act on, a
         control or a publication, without acting. ``start`` acts on the
         first candidate that can serve, and the store gate stands on the
         control it returns. In both modes a pinned artifact without the
@@ -2188,39 +2221,51 @@ class TaskServer(DAPBase):
             # read of the publications and their defaults, so the request reads them once
             reads = _BareNameReads()
             for live_only in (True, False):
-                try:
-                    control, _pins = await self._walk_by_default(
-                        target.address,
-                        account_info,
-                        require,
-                        live_only,
-                        rungs,
-                        plan,
-                        unattended=True,
-                        expect_version=expect_version,
-                        reads=reads,
-                    )
-                except TaskError as e:
-                    if (
-                        e.code != TaskError.SOURCE_REQUIRED
-                        or getattr(e, 'rung', '') == 'spec'
-                        or expect_version is not None
-                    ):
-                        raise
-                    # An ambiguous rung is read again among the runs of the version it publishes, as a start
-                    # reads it (_candidates): a run of a version no longer published never makes it ambiguous
-                    control, held = self._published_among(
-                        target.address,
-                        account_info,
-                        require,
-                        plan,
-                        reads.pins or (),
-                        e,
-                        live_only=live_only,
-                        unattended=True,
-                    )
-                    if held is not None:
-                        raise held from None
+                # The rungs this pass has still to walk, and the ones it tried before them (a refusal names all)
+                walk = plan
+                tried: List[str] = []
+                while True:
+                    try:
+                        control, _pins = await self._walk_by_default(
+                            target.address,
+                            account_info,
+                            require,
+                            live_only,
+                            rungs,
+                            walk,
+                            unattended=True,
+                            expect_version=expect_version,
+                            reads=reads,
+                        )
+                    except TaskError as e:
+                        if (
+                            e.code != TaskError.SOURCE_REQUIRED
+                            or getattr(e, 'rung', '') == 'spec'
+                            or expect_version is not None
+                        ):
+                            raise
+                        # An ambiguous rung is read again among the runs of the version it publishes, as a start
+                        # reads it (_candidates): a run of a version no longer published never makes it ambiguous
+                        control, held = self._published_among(
+                            target.address,
+                            account_info,
+                            require,
+                            walk,
+                            (reads.pins or ()) + reads.later_teams,
+                            e,
+                            live_only=live_only,
+                            unattended=True,
+                        )
+                        if held is not None:
+                            raise held from None
+                        # No run of the published version there: the rung has no run of the name, and the attach
+                        # goes on to the rungs after it, as past a rung with no run at all
+                        if control is None:
+                            tried += [rung for rung in rungs if rung not in tried]
+                            walk = _rungs_after(walk, getattr(e, 'rung', ''), getattr(e, 'teamId', ''))
+                            continue
+                    break
+                rungs[:] = tried + [rung for rung in rungs if rung not in tried]
                 if control is not None and _held(control):
                     return Resolution(target, self._check_engine_available(control), None, False)
             raise self._not_registered(target.dotted, rungs, plan)
@@ -2446,7 +2491,9 @@ class TaskServer(DAPBase):
         # makes the bare name ambiguous. A call that names its version (``expect_version``) is not read again,
         # because its control walk was already held to that version and a second walk would find the same runs
         if held is not None and expect_version is None:
-            live, held = self._published_among(parsed, account_info, require, plan, tuple(pins), held)
+            live, held = self._published_among(
+                parsed, account_info, require, plan, tuple(pins) + reads.later_teams, held
+            )
             if live is not None and live.rung == 'me':
                 return [live]
 
@@ -2504,7 +2551,8 @@ class TaskServer(DAPBase):
             account_info: The request's account.
             require: The permission the request needs.
             plan: The rungs the target walks.
-            pins: The serving publications of the plan's rungs.
+            pins: The serving publications of the plan's rungs, and of a later team the walk read for itself
+                (``_BareNameReads.later_teams``).
             held: The ``TASK_SOURCE_REQUIRED`` the control walk raised, naming its rung and team.
             live_only: Consider only live (or dormant) controls, as the control walk did.
             unattended: An attach: the walk again falls back to the run with no caller (``_walk_rungs``).
@@ -2563,8 +2611,10 @@ class TaskServer(DAPBase):
         ``TASK_SOURCE_REQUIRED``): on ``@spec``, whose run keeps no author's default once started
         (``_admit_spec`` stamps the run's own source on its pipeline), on a rung that publishes nothing,
         for a publication with several sources and no default, and, on an attach, for a publication
-        whose artifact cannot be read. An address that names its source, and a ``:N`` call
-        (``expect_version``), walk as given.
+        whose artifact cannot be read. On ``@team`` the default is the one of the team the walk stopped
+        at, a later team's included (``resolve_pins`` gives the first publishing team's alone). A ``:N``
+        call on the rung's published version (``expect_version``) means that version's default, among
+        that version's runs. An address that names its source walks as given.
 
         Args:
             parsed: The parsed address.
@@ -2575,7 +2625,8 @@ class TaskServer(DAPBase):
             plan: The rungs (and, on ``@team``, the teams) to walk.
             unattended: An attach: fall back to the run with no caller (``_walk_rungs``), and read a
                 publication whose artifact cannot be read as one with no default.
-            expect_version: A ``:N`` call's version (``_walk_rungs``).
+            expect_version: A ``:N`` call's version (``_walk_rungs``); a publication of another version
+                gives no default.
             reads: What the request has read so far, shared by its walks and filled by this one; None
                 reads afresh.
 
@@ -2588,21 +2639,30 @@ class TaskServer(DAPBase):
             PermissionError: No permission, or outside the key's endpoints scope.
             StorageError: A start or a read on a publication whose artifact cannot be read.
         """
-        # An address that names its source, or a call held to a version, has no default to read
-        if parsed.source is not None or expect_version is not None:
+        # An address that names its source has no default to read
+        if parsed.source is not None:
             control = self._walk_rungs(
                 parsed, account_info, require, live_only, rungs, plan, unattended, expect_version
             )
             return control, None
 
         # Each pass reads the default of the one rung the walk stopped at; a rung is read once per request,
-        # so the passes are bounded by the plan's rungs
+        # so the passes are bounded by the plan's rungs. A call held to the published version means that
+        # version's default as an unpinned call does, among its runs alone
         if reads is None:
             reads = _BareNameReads()
         while True:
             try:
                 control = self._walk_rungs(
-                    parsed, account_info, require, live_only, rungs, plan, unattended, defaults=reads.defaults
+                    parsed,
+                    account_info,
+                    require,
+                    live_only,
+                    rungs,
+                    plan,
+                    unattended,
+                    expect_version,
+                    defaults=reads.defaults,
                 )
                 return control, reads.pins
             except _DefaultUnread as unread:
@@ -2621,8 +2681,29 @@ class TaskServer(DAPBase):
             # The rung's default: none for a rung that publishes nothing (on @team, the team the walk stopped at)
             rung, team_id = slot
             pin = next(
-                (p for p in reads.pins if p.rung == rung and (rung != 'team' or p.deployment.team == team_id)), None
+                (
+                    p
+                    for p in reads.pins + reads.later_teams
+                    if p.rung == rung and (rung != 'team' or p.deployment.team == team_id)
+                ),
+                None,
             )
+
+            # @team's publications hold the first publishing team's alone: a later team the walk stopped at (the
+            # caller runs its publication and not the earlier one's) is read for itself, so its own default
+            # decides there, as it does for an address rooted at that team. With no @team publication at all, no
+            # team of the plan publishes
+            if pin is None and rung == 'team' and any(p.rung == 'team' for p in reads.pins):
+                later = (
+                    await resolve_pins('pipe', account_info, build_address(*parsed), rungs=('team',), teams=(team_id,))
+                ).pins
+                reads.later_teams += tuple(later)
+                pin = next(iter(later), None)
+
+            # A call held to a version reads that version's default only: a promotion since its pin was read
+            # leaves the default unknown, and the version's live sources decide
+            if pin is not None and expect_version is not None and pin.version != expect_version:
+                pin = None
             reads.defaults[slot] = (
                 await self._published_default(pin, parsed, attach=unattended) if pin is not None else None
             )
@@ -6057,9 +6138,12 @@ class TaskServer(DAPBase):
             # its open, with the binding's own caller (R7 §7.5)
             await self.ensure_engine(existing_control)
             # A wait on a start: a source that runs by itself and already
-            # finished cleanly started (TaskEngine.wait_for_running)
+            # finished cleanly started (TaskEngine.wait_for_running). The
+            # start has settled: the idle clock runs from here, not from
+            # before a start that may have outlasted the ttl
             if wait_for_running:
                 await existing_control.task.wait_for_running(start=True)
+                existing_control.touch()
             return _return_results(existing_control, reused=True)
 
         # The moment the deployment's state is known good: the dispatch's read,
@@ -6125,10 +6209,12 @@ class TaskServer(DAPBase):
             if reused is not None:
                 if use_existing:
                     _note_attached(reused)
-                # An attach is activity on the twin, as on a control found before the gate
+                # An attach is activity on the twin, as on a control found before the gate; once a start
+                # it waited on has settled, its idle clock runs from then
                 reused.touch()
                 if wait_for_running:
                     await reused.task.wait_for_running(start=True)
+                    reused.touch()
                 return _return_results(reused, reused=True)
 
             # A new control attached to an engine another holder already runs:
@@ -6159,6 +6245,9 @@ class TaskServer(DAPBase):
                         address=control.address,
                         engineKey=control.task.engine_key,
                     ) from exc
+                # The start has settled: the idle clock runs from here, not from the registration before a start
+                # that may have outlasted the ttl
+                control.touch()
 
             # Return formatted results: this call created the control
             return _return_results(control)

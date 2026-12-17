@@ -2461,13 +2461,16 @@ class DataConn(DAPConn):
     @staticmethod
     async def _work_settles(conn_pipe: DataConnPipe, timeout: Optional[float] = None) -> bool:
         """
-        Wait until no write and no tool call is running on the pipe, or until ``timeout`` passes.
+        Wait until no write, no tool call and no streamed frame is running on the pipe, or until ``timeout`` passes.
 
         A write runs on a worker thread while the event loop takes the next
         frame, so a close can arrive while the write is still inside the
         pipeline. The engine pipe is one request's, worked by one thread at a
         time: END framing, the nodes' close hooks and putPipe must not run
-        beside a write.
+        beside a write. A write or a tool call is tracked by its marker
+        (``_work_begins``); a stream's frames are written by the pipe's
+        stream writer (``stream_task``, ``_stream_drain``), which is work on
+        the pipe until it returns.
 
         What ends a write ends the wait: its own return or failure, and a
         cancel, which reaches a binding whose close is in flight (``_cancel``).
@@ -2487,13 +2490,20 @@ class DataConn(DAPConn):
         loop = asyncio.get_running_loop()
         deadline = None if timeout is None else loop.time() + timeout
 
-        # Until none is left: the set is copied, since each marker leaves it as its work ends
-        while conn_pipe.in_flight:
+        while True:
+            # The work running now: the markers (copied, since each leaves the set as its work ends), and the
+            # stream writer while it runs, which may hold a frame's worker thread inside the pipeline
+            running = set(conn_pipe.in_flight)
+            if conn_pipe.stream_task is not None and not conn_pipe.stream_task.done():
+                running.add(conn_pipe.stream_task)
+            if not running:
+                return True
+
+            # Until the deadline, then the work is left running
             remaining = None if deadline is None else deadline - loop.time()
             if remaining is not None and remaining <= 0:
                 return False
-            await asyncio.wait(set(conn_pipe.in_flight), timeout=remaining)
-        return True
+            await asyncio.wait(running, timeout=remaining)
 
     async def _release_after_work(self, conn_pipe: DataConnPipe, error: BaseException) -> None:
         """
@@ -2501,8 +2511,8 @@ class DataConn(DAPConn):
 
         A close whose wait for the pipe's work timed out (``_close``) has
         already answered its caller with ``error``, so nobody will close this
-        binding: when the work's thread returns (its marker resolved in its
-        ``finally``), the object is failed and the request cancelled
+        binding: when every work's thread has returned (each marker resolved in
+        its ``finally``, the stream writer done), the object is failed and the request cancelled
         (``_abandon``), the pipe goes back (``_cleanup_pipe``), and the slot
         the open took is released. Until then the binding stays reachable for
         a cancel and keeps its slot, so nothing runs beside the work. A work
@@ -2814,8 +2824,8 @@ class DataConn(DAPConn):
 
         The semaphore acquired in _open() is released here.
 
-        A write (or a tool call) that is still running on the pipe when the
-        close arrives ends first (``_work_settles``): the close and the write
+        A write (or a tool call, or a streamed frame) that is still running on
+        the pipe when the close arrives ends first (``_work_settles``): the close and the write
         never work the engine pipe from two threads. A cancel ends the write,
         and the close then answers ``TASK_CANCELLED``. The wait lasts at most
         the pipe idle timeout (``CONST_DATA_PIPE_TIMEOUT``): a write still
@@ -2849,8 +2859,8 @@ class DataConn(DAPConn):
             UnicodeDecodeError: A text body ends inside a UTF-8 character.
             RequestCancelled: The request was cancelled before the engine's
                 close pass began.
-            TimeoutError: A write or a tool call on the pipe did not end within
-                ``CONST_DATA_PIPE_TIMEOUT``.
+            TimeoutError: A write, a tool call or a streamed frame on the pipe
+                did not end within ``CONST_DATA_PIPE_TIMEOUT``.
         """
         # The slot the frame names; a frame without one names nothing to close
         pipe_id = args.get('pipeId', None)
@@ -2876,8 +2886,8 @@ class DataConn(DAPConn):
             # Reset activity timer since close is considered activity
             self._reset_pipe_activity(conn_pipe)
 
-            # A write or a tool call still running on the pipe ends first: its worker thread
-            # is inside the pipeline, and nothing below may work the pipe beside it. The
+            # A write, a tool call or a streamed frame still running on the pipe ends first: its
+            # worker thread is inside the pipeline, and nothing below may work the pipe beside it. The
             # binding is out of the map, so no new one starts while this waits. The wait
             # lasts at most the pipe idle timeout (CONST_DATA_PIPE_TIMEOUT), the time the
             # zombie reaper gives a pipe with nothing running before it reclaims it

@@ -196,7 +196,12 @@ rolling update whatever `engine.store.persistence` says, and a new pod on
 another node waits for the claim while the old one holds it. Scale the engine
 to zero before each upgrade there
 (`kubectl scale deployment <release fullname>-engine --replicas=0 -n <namespace>`),
-then run `helm upgrade`, which sets `engine.replicaCount` back. Back up the claim, and keep
+then run `helm upgrade`, which sets `engine.replicaCount` back. With
+`engine.autoscaling.enabled` the Deployment carries no replica count, so
+`helm upgrade` leaves it at zero, and the autoscaler does not scale a
+Deployment that is at zero: scale it back up yourself after the upgrade
+(`kubectl scale deployment <release fullname>-engine --replicas=<engine.autoscaling.minReplicas> -n <namespace>`),
+and the autoscaler takes over from there. Back up the claim, and keep
 `credentials.json` and `credentials.key` together: one is unreadable without
 the other.
 
