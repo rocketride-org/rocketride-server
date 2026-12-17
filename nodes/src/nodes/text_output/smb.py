@@ -50,7 +50,7 @@ def relative_target_path(source_path: Any) -> str:
     """
     The path under the store path an object's text is written to: the object's own path with ``.txt`` added.
 
-    The directory structure of the source is kept. A scheme (``webhook://``),
+    The directory structure of the source is kept. A scheme (``rocketride.webhook://``),
     a drive (``C:``) and leading separators are dropped, as are empty and
     ``.`` components; a character the share refuses becomes ``_``. The name
     keeps its extension (``report.pdf`` is written as ``report.pdf.txt``), so

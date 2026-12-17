@@ -9,7 +9,7 @@
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "pinecone://",
+	"protocol": "rocketride.pinecone://",
 	//
 	// Required:
 	//		Class type of the node - what it does
