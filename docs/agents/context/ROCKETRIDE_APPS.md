@@ -1319,6 +1319,11 @@ the stop begins within a fraction of a second after `ttl`, never before
 it. A data request still in flight is never stopped: the task is looked
 at again one `ttl` later, and the idle clock starts over when the request
 ends, so `ttl` does not bound how long one request runs or what it costs.
+A request counts as in flight once its engine is ready for it. One sent
+to a task whose engine is being started again, or is waiting out a restart
+or a drain, is not in flight during that wait: if the task's remaining
+idle time runs out first, the task ends and the request fails with
+`TASK_ENGINE_UNAVAILABLE`. Send it again; it starts the task anew.
 A long step that emits nothing after its request has returned can still
 hit it: size `ttl` to your longest quiet step.
 
@@ -1523,7 +1528,8 @@ terminated. To apply a configured timeout, start it through its schedule
 from the last pipeline data request; emitted events do not reset it. A
 long processing step can therefore be cut off even while emitting events,
 once the request that started it has returned; a request still in flight
-is never stopped, however long it runs.
+is never stopped, however long it runs (a request still waiting for its
+engine is not in flight yet and can expire with the task, as above).
 The timeout is checked as described above: the stop begins within a
 fraction of a second after it. The `apaevt_task` end event carries `reason: 'ttl'`
 when a timeout ended the run. An absent reason does not establish a crash:

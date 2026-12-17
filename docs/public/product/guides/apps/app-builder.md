@@ -234,7 +234,10 @@ and raw stdout/debugger events do not reset the timer. The check runs when
 `ttl` runs out, so the stop begins within a fraction of a second after it,
 never before. A data request still in flight is never stopped, and the
 timer starts over when it ends, so `ttl` does not limit how long one
-request runs. The pipeline ships
+request runs. A request that is still waiting for its engine to start
+again is not in flight yet: when the remaining idle time runs out during
+that wait, the instance ends and the request fails; send it again. The
+pipeline ships
 with the app on deploy. Use this for work that happens when the user
 asks for it; it is the default, and the right choice unless the pipeline is
 a service shared by a whole team.
