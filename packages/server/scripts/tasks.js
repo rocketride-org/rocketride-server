@@ -1662,7 +1662,11 @@ function makeBuildAction() {
 			// include these modules, and they must match the current repo checkout.
 			// The nodes build their c++ libraries first: a node staged without
 			// the library its services.json names is one the engine cannot load.
-			parallel(['nodes:submodule-build', 'ai:sync', 'client-python:sync-source'], 'Sync modules'),
+			// The platform's own pipelines go into the seed root beside the nodes.
+			parallel(
+				['nodes:submodule-build', 'pipelines:sync', 'ai:sync', 'client-python:sync-source'],
+				'Sync modules'
+			),
 			// The engine and every node library are in dist now, compiled or
 			// downloaded: each C++ runtime symbol they import must resolve against
 			// the staged libc++, or the build fails here rather than a node dying

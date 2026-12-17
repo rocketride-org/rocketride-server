@@ -73,8 +73,11 @@
 	// Optional:
 	//		Local property definitions. The model is a free-text id: this node
 	//		reaches any OpenAI-compatible endpoint, so there is no catalog to
-	//		select from. Every leaf is stored flat. The server's URL and its key
-	//		are the connection's (see "credentials"), not the node's.
+	//		select from and no default. A pipeline may leave it unset when each
+	//		call names its model (the "model" parameter), so one running node
+	//		serves every model; a call that names none is refused. Every leaf is
+	//		stored flat. The server's URL and its key are the connection's (see
+	//		"credentials"), not the node's.
 	//
 	"propertyDefinitions": {
 		"llm_openai_api.url": {
@@ -101,8 +104,7 @@
 			"tool": false,
 			"type": "string",
 			"title": "Model",
-			"description": "Model name (e.g. zai-org/GLM-5, meta-llama/Llama-3-70b)",
-			"required": true
+			"description": "Model name (e.g. zai-org/GLM-5, meta-llama/Llama-3-70b)"
 		},
 		"llm_openai_api.modelTotalTokens": { "param": true, "tool": false, "type": "number", "title": "Tokens", "description": "Total Tokens", "minimum": 1, "default": 32768 },
 		"llm_openai_api.modelOutputTokens": {

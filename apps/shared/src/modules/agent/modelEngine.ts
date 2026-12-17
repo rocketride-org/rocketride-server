@@ -21,21 +21,23 @@
 // SOFTWARE.
 
 // =============================================================================
-// MODEL ENGINE — a model call on the provider's pipeline, one submit() per send
+// MODEL ENGINE — a model call on the provider's published pipeline, one submit() per send
 // =============================================================================
 
 /**
- * The one implementation of the seam in model.ts: one pipeline per provider, of webhook source, the
- * provider's node and answers lane, with the model as a per-call parameter. The key is never in code
- * or in the browser: the node holds none, and the server fills it in from the connection the user
- * chose for the agent in Agent Connections.
+ * The one implementation of the seam in model.ts. Each provider's models are its node's, read from
+ * the node's definition as the engine serves it. RocketRide publishes one pipeline per provider
+ * (`rocketride.rocket-agent-<provider>`: webhook source, the provider's node, answers), and every
+ * send names it with the model as a per-call parameter. The key is never in code or in the browser:
+ * the node holds none, and the server fills it in from the connection the caller chose for that
+ * pipeline in Agent Connections (their own choice, else their home team's, else their org's).
  */
 
-import { Answer, PIPELINE_FORMAT_SCHEMA, Question, agentConnectionsSection } from 'rocketride';
-import type { AgentConnections, AnswerError, CredentialRecord, PIPELINE_RESULT, PipelineConfig, RocketRideClient, ServiceDefinition, ServiceProperty, ServiceSummary, SUBMIT_RESULT } from 'rocketride';
+import { Answer, Question, agentConnectionsSection } from 'rocketride';
+import type { AgentConnections, AnswerError, CredentialRecord, PIPELINE_RESULT, RocketRideClient, ServiceDefinition, ServiceProperty, ServiceSummary, SUBMIT_RESULT } from 'rocketride';
 
 import { isAuthRequiredRefusal, pipelineKeyOf } from '../../tools/pipelines/authRequired';
-import { CURRENT_MODELS, listsModel, ModelFailure, modelAmong, modelSetting, type ChatModel, type ModelChoice, type ModelRequest, type ModelResponse, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
+import { listsModel, ModelFailure, modelAmong, modelSetting, type ChatModel, type ModelChoice, type ModelOffer, type ModelRequest, type ModelResponse, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
 import { messageOf, NOT_CONNECTED_MESSAGE, type ClientGetter } from './toolkits/common';
 import { readTokens, type Tokens } from './usage';
 
@@ -66,8 +68,10 @@ function providerNodesOf(services: Readonly<Record<string, ServiceSummary>>): st
 
 /**
  * The providers, by title: each provider's node of the services list (`summaries`) whose full
- * definition was read (`definitions`), with the models its `model` property offers. A node whose
- * definition is missing is left out.
+ * definition was read (`definitions`), with the models its `model` property offers (modelsOf). A
+ * node whose definition is missing is left out. The services list holds no properties, so the
+ * models come from each node's full definition, the one `getService(name)` serves the pipeline
+ * editor's configure panel too.
  *
  * @param summaries - The services list, as `getServices()` serves it.
  * @param definitions - The full definitions of the providers' nodes, by name, as `getService(name)` serves each.
@@ -87,26 +91,37 @@ function providerOf(name: string, summary: ServiceSummary, definition: ServiceDe
 	if (!credentialType) return undefined;
 	const id = name.slice(SERVICE_PREFIX.length);
 	const field = definition.properties?.find((property) => property.name === 'model');
-	const models = modelsOf(id, field);
+	const models = modelsOf(field);
 	return models && { id, title: summary.title || name, credentialType, models };
 }
 
+/** The model selector's branch for an id the node does not list (tools/sync_models patcher.py CUSTOM_BRANCH): no model of its own. */
+const CUSTOM_BRANCH = 'custom';
+
+/** How a branch title marks a model its provider retired (tools/sync_models patcher.py DEPRECATED_SUFFIX). */
+const DEPRECATED_SUFFIX = ' (deprecated)';
+
 /**
- * A model field's models. An enum keyed by model id gives the provider's CURRENT_MODELS row, kept
- * where the enum lists it, and with none kept, the node's own default alone. A plain text field
- * takes any name.
+ * A node's `model` field's models, as its services.json lists them. A selector (an `enum` object
+ * keyed by model id, each branch with its `title`) offers each branch in the node's order but the
+ * `custom` one and those whose title marks them deprecated, and starts on the field's `default`, or
+ * on the first offered when the default is not offered. A plain text field takes any name. Anything
+ * else, or a selector that offers nothing, is no provider's.
  */
-function modelsOf(provider: ProviderId, field: ServiceProperty | undefined): ProviderModels | undefined {
+function modelsOf(field: ServiceProperty | undefined): ProviderModels | undefined {
 	if (!field) return undefined;
 	const { enum: choices, default: fallback } = field;
-	if (!choices || typeof choices !== 'object') return field.type === 'string' ? { kind: 'typed' } : undefined;
-	const row = Object.hasOwn(CURRENT_MODELS, provider) ? CURRENT_MODELS[provider] : undefined;
-	const offers = row?.offers.filter(({ model }) => Object.hasOwn(choices, model)) ?? [];
-	if (row && offers.length > 0) return { kind: 'listed', offers, default: offers.some(({ model }) => model === row.default) ? row.default : offers[0].model };
-	if (typeof fallback !== 'string' || !Object.hasOwn(choices, fallback)) return undefined;
-	const branch: unknown = (choices as Record<string, unknown>)[fallback];
-	const title: unknown = branch && typeof branch === 'object' && 'title' in branch ? branch.title : undefined;
-	return { kind: 'listed', offers: [{ model: fallback, title: typeof title === 'string' && title !== '' ? title : fallback }], default: fallback };
+	if (choices === undefined) return field.type === 'string' ? { kind: 'typed' } : undefined;
+	if (!choices || typeof choices !== 'object' || Array.isArray(choices)) return undefined;
+	const offers = Object.entries(choices as Record<string, unknown>).flatMap(([model, branch]): ModelOffer[] => {
+		if (model === CUSTOM_BRANCH) return [];
+		const title: unknown = branch && typeof branch === 'object' && 'title' in branch ? branch.title : undefined;
+		if (typeof title === 'string' && title.endsWith(DEPRECATED_SUFFIX)) return [];
+		return [{ model, title: typeof title === 'string' && title !== '' ? title : model }];
+	});
+	if (offers.length === 0) return undefined;
+	const start = typeof fallback === 'string' && offers.some(({ model }) => model === fallback) ? fallback : offers[0].model;
+	return { kind: 'listed', offers, default: start };
 }
 
 /** Each client's providers: read once, as the canvas reads its node list, since the engine's nodes do not change under a page. */
@@ -193,94 +208,58 @@ async function readReach(c: RocketRideClient): Promise<Reach | null> {
 /**
  * The model a turn asks: the first of `wanted` the person can reach, by the picker's rule
  * (modelAmong), read fresh. When nothing can be read, or nothing is reachable, the conversation's own,
- * and the turn finds out.
+ * else the last pick, and the turn finds out.
  *
- * @param wanted - The conversation's own model, then the user's last pick.
- * @returns The model, and whether its provider lists it: telemetry names only those. Never rejects.
+ * @param wanted - The conversation's own model, then the user's last pick; either may be unset.
+ * @returns The model, undefined only when nothing gave one (no model of its own, no last pick, and no
+ *   provider read), and whether its provider lists it: telemetry names only those. Never rejects.
  */
-export async function turnModel(client: ClientGetter, wanted: readonly [ModelChoice, ModelChoice | undefined]): Promise<{ choice: ModelChoice; listed: boolean }> {
+export async function turnModel(client: ClientGetter, wanted: readonly [ModelChoice | undefined, ModelChoice | undefined]): Promise<{ choice: ModelChoice | undefined; listed: boolean }> {
 	const c = client();
 	const reach = c ? await readReach(c) : null;
+	const [own, last] = wanted;
 	// A conversation's provider that is missing only because its node could not be read keeps the
 	// conversation's model: the send reads again, and fails as retryable if the node is still unreadable
-	const unread = reach !== null && reach.unread.includes(wanted[0].provider);
-	const choice = (!unread && reach && modelAmong(reach.reachable, wanted)) || wanted[0];
-	const provider = reach?.all.find((p) => p.id === choice.provider);
-	return { choice, listed: provider !== undefined && listsModel(provider, choice.model) };
+	const unread = reach !== null && own !== undefined && reach.unread.includes(own.provider);
+	const choice = (!unread && reach && modelAmong(reach.reachable, wanted)) || own || last;
+	const provider = choice ? reach?.all.find((p) => p.id === choice.provider) : undefined;
+	return { choice, listed: choice !== undefined && provider !== undefined && listsModel(provider, choice.model) };
 }
 
 // =============================================================================
 // THE PIPELINE
 // =============================================================================
 
+/** The developer id RocketRide publishes its own pipelines under. */
+const PUBLISHER = 'rocketride';
+
 /**
- * The provider's agent, one per user: the server keeps its connection choice under `dev:<project_id>`
- * and the node id, so one choice covers every chat and every model of the provider.
+ * The provider's published pipeline, by its registry name: `rocketride.rocket-agent-<provider>`,
+ * published to the store (`@public`) so it resolves for every org. It is also the key the server keeps every
+ * level's connection choice for it under, and the agent's key in Agent Connections, so one choice
+ * covers every chat and every model of the provider.
  */
-function projectIdOf(provider: ProviderId): string {
-	return `rocket-agent-${provider}`;
-}
-
-/** The agent's key, as Agent Connections lists it and a refusal names it. */
 function agentKeyOf(provider: ProviderId): string {
-	return `dev:${projectIdOf(provider)}`;
+	return `${PUBLISHER}.rocket-agent-${provider}`;
 }
 
+/** The provider's node in its published pipeline. */
 function nodeIdOf(provider: ProviderId): string {
 	return `${SERVICE_PREFIX}${provider}_1`;
 }
 
-/** The pipeline's source component. */
+/** The published pipeline's source component. */
 const SOURCE = 'webhook_1';
 
-/**
- * webhook -> the provider's node -> answers, with no key in it. The model is a per-call parameter, so
- * every model a node lists runs on this one pipeline and one control, and the node's `model` is only
- * its default. A typed name is the config's model too: the node has no default, and requires one to
- * start, so each typed name runs on a control of its own.
- *
- * @param typed - The typed model name, for a provider that takes any name; unset to register the agent before any name is typed.
- */
-function modelPipeline(provider: Provider, typed?: string): PipelineConfig {
-	const node = nodeIdOf(provider.id);
-	const model = provider.models.kind === 'listed' ? provider.models.default : typed;
-	return {
-		schema: PIPELINE_FORMAT_SCHEMA,
-		project_id: projectIdOf(provider.id),
-		// step: the agent's name in Settings › Agent Connections; without it the row shows the project id
-		name: `Agent: ${provider.title}`,
-		source: SOURCE,
-		parameters: { model: `${node}.model` },
-		components: [
-			{
-				id: SOURCE,
-				provider: 'webhook',
-				config: { hideForm: true, mode: 'Source', type: 'webhook' },
-			},
-			{
-				id: node,
-				name: provider.title,
-				provider: `${SERVICE_PREFIX}${provider.id}`,
-				config: model ? { model } : {},
-				input: [{ lane: 'questions', from: SOURCE }],
-			},
-			{
-				id: 'response_answers_1',
-				provider: 'response_answers',
-				config: { laneName: 'answers' },
-				input: [{ lane: 'answers', from: node }],
-			},
-		],
-	};
+/** The address a send names: the provider's published pipeline and its source. */
+function addressOf(provider: ProviderId): string {
+	return `${agentKeyOf(provider)}.${SOURCE}`;
 }
-
-/** How long a provider's control lives with no request. */
-const IDLE_TTL_SECONDS = 15 * 60;
 
 /** What chat() sends a Question as; the webhook routes it to the questions lane. */
 const QUESTION_MIMETYPE = 'application/rocketride-question';
 
-/** The control each provider's pipeline last answered from, by project_id, so a fresh send can restart it first. Page lifetime. */
+/** The control each provider's pipeline last answered from, by address, so a fresh send can end it first. Page lifetime. */
 const lastControl = new Map<string, string>();
 
 /**
@@ -329,9 +308,9 @@ const ENGINE_GONE_CODES: ReadonlySet<string> = new Set(['TASK_ENGINE_UNAVAILABLE
  * nothing was billed and the server's own message says why. A thrown submit() with no code counts
  * as billed because it hides whether the start or the request failed, and keeping the meter's
  * reservation is the safe side. Retrying a refusal is what makes a fixed key
- * work: the fresh send restarts the control that refused, which reads the connection again, so a
- * refusal is not believed until the restarted control repeats it. "Any other" is retryable for the
- * same reason: a key error this list fails to recognise costs one restart and cannot strand the user
+ * work: the fresh send ends the control that refused, and the next one reads the connection again, so
+ * a refusal is not believed until the new control repeats it. "Any other" is retryable for the same
+ * reason: a key error this list fails to recognise costs one new control and cannot strand the user
  * behind a stale connection.
  */
 function failureOf(provider: Provider, cause: { thrown: unknown } | { answer: string }): ModelFailure {
@@ -415,10 +394,11 @@ function toRocketRideQuestion(request: ModelRequest): Question {
 
 /**
  * Opens a model for one turn. Sync, no I/O: nothing is sent until the first send, and each send is
- * one submit(), which starts the provider's control or reuses the running one.
+ * one submit() naming the provider's published pipeline, which starts the caller's own control of it
+ * or reuses the running one; the server resolves the caller's connection for it.
  */
 export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatModel {
-	const projectId = projectIdOf(choice.provider);
+	const address = addressOf(choice.provider);
 	const choiceKey = modelSetting(choice);
 	return {
 		name: choice.model,
@@ -433,26 +413,25 @@ export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatMo
 				throw new ModelFailure(`The agent broke a turn rule: ${messageOf(error)}`, { retryable: false, billed: false });
 			}
 			const provider = await providerFor(c, choice.provider);
-			const pipeline = modelPipeline(provider, choice.model);
-			// step: a connection chosen or fixed since the control started may not reach it, so a fresh send
-			// restarts it in place: the server reads the connection again, and the requests already open on
-			// it, other chats' included, finish on what they started on
-			const last = o?.fresh ? lastControl.get(projectId) : undefined;
+			// step: a connection chosen since the control started does not reach it, so a fresh send ends the
+			// caller's own control of the pipeline first and the submit below starts another, which reads the
+			// connection again; a request this person has open on it in another chat ends with it
+			const last = o?.fresh ? lastControl.get(address) : undefined;
 			if (last) {
+				lastControl.delete(address);
 				try {
-					// a spread copy: restart() types the pipeline as a plain record, and the PipelineConfig interface does not fit one
-					await c.restart({ token: last, projectId, source: SOURCE, pipeline: { ...pipeline } });
+					await c.terminate(last);
 				} catch {
 					// step: its ttl may have ended it already; the submit below starts one either way
 				}
 			}
 			let result: SUBMIT_RESULT;
 			try {
-				result = await c.submit({ pipeline, params: { model: choice.model }, data: JSON.stringify(question.toDict()), mimetype: QUESTION_MIMETYPE, ttl: IDLE_TTL_SECONDS });
+				result = await c.submit({ name: address, params: { model: choice.model }, data: JSON.stringify(question.toDict()), mimetype: QUESTION_MIMETYPE });
 			} catch (error) {
 				throw failureOf(provider, { thrown: error });
 			}
-			lastControl.set(projectId, result.token);
+			lastControl.set(address, result.token);
 			// step: submit() returns the close body chat() did, with its stamps beside it; its type declares only the stamps
 			const response = readAnswer(result as unknown as PIPELINE_RESULT, request.kind, provider);
 			if (response.kind === 'unsupported' && !textOnly.has(choiceKey)) {
@@ -483,33 +462,12 @@ async function providerFor(c: RocketRideClient, id: ProviderId): Promise<Provide
 // THE OFFERS
 // =============================================================================
 
-/** Each client's agents already validated, by provider: validating records an agent's needs, so it is done once per page. */
-const registrations = new WeakMap<RocketRideClient, Map<ProviderId, Promise<void>>>();
-
 /**
- * Validates the provider's pipeline once per page, which records its agent in Agent Connections
- * before its first chat (cmd_misc.py, on_rrext_validate). A failed one is tried again on the next read.
- */
-function register(c: RocketRideClient, provider: Provider): Promise<void> {
-	let registered = registrations.get(c);
-	if (!registered) registrations.set(c, (registered = new Map()));
-	let done = registered.get(provider.id);
-	if (!done) {
-		done = c.validate({ pipeline: modelPipeline(provider) }).then(
-			() => undefined,
-			(err: unknown) => {
-				registered.delete(provider.id);
-				console.log(`[agent] could not register the ${provider.id} agent: ${messageOf(err)}`);
-			}
-		);
-		registered.set(provider.id, done);
-	}
-	return done;
-}
-
-/**
- * Everything the picker shows: the providers the person can reach, each agent registered, and whether
- * a connection is chosen for it. Connections and choices are read fresh every call.
+ * Everything the picker shows: the providers the person can reach, and whether a connection is chosen
+ * for each one's published pipeline. Connections and choices are read fresh every call. A pipeline
+ * the person's org has never run is not listed among their agents yet (the server records its needs
+ * for the org on its first run there), so it reads 'unknown', and its first turn ends on the
+ * connection card, which opens its Agent Connections page.
  *
  * @returns One offer per reachable provider, none when nothing is reachable; null when the providers or connections cannot be read.
  */
@@ -518,7 +476,6 @@ export async function readModelOffers(client: ClientGetter): Promise<ProviderOff
 	if (!c) return null;
 	const reach = await readReach(c);
 	if (!reach) return null;
-	await Promise.all(reach.reachable.map((provider) => register(c, provider)));
 	const agents = await readAgents(c);
 	return reach.reachable.map((provider) => ({ ...provider, connection: connectionOf(agents, provider.id, reach.homeTeamId), section: agentConnectionsSection(agentKeyOf(provider.id)) }));
 }

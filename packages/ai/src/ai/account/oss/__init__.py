@@ -341,6 +341,12 @@ class Account(AccountBase):
         except Exception as exc:
             debug(f'[oss] seeded node seeding failed: {exc}')
 
+        # Step 5: the platform's pipelines, checked against the nodes just seeded
+        try:
+            await self._seed_pipes()
+        except Exception as exc:
+            debug(f'[oss] platform pipeline seeding failed: {exc}')
+
     async def _seed_nodes(self) -> None:
         """
         Seed the seeded nodes that are absent, and version-march the changed ones.
@@ -358,6 +364,25 @@ class Account(AccountBase):
             debug(f'[oss] node seed skipped: {summary["error"]}')
         elif summary.get('seeded') or summary.get('failed'):
             debug(f'[oss] seeded/updated {summary.get("seeded", 0)} seeded node(s), {summary.get("failed", 0)} failed')
+
+    async def _seed_pipes(self) -> None:
+        """
+        Seed the platform's pipelines that are absent, and version-march the changed ones.
+
+        The shared seeder decides per pipeline (``seed_pipes.seed_manifest_pipe``),
+        under the org ``local``, whose developer id ``rocketride`` names them:
+        no seed version gives one with its public binding, a version that
+        matches the build is left alone, and a changed folder gives the next
+        version with the public binding moved to it. A build with no
+        ``seed/pipes.json`` seeds nothing.
+        """
+        from ai.account.seed_apps import SYSTEM_ACTOR
+
+        summary = await self.seed_pipes_from_manifest('local', SYSTEM_ACTOR)
+        if summary.get('error'):
+            debug(f'[oss] pipeline seed skipped: {summary["error"]}')
+        elif summary.get('seeded') or summary.get('failed'):
+            debug(f'[oss] seeded/updated {summary.get("seeded", 0)} pipeline(s), {summary.get("failed", 0)} failed')
 
     async def _seed_builtin_apps(self) -> None:
         """
