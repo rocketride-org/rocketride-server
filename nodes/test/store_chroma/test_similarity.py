@@ -34,7 +34,7 @@ def _store():
     from nodes.store_chroma.chroma import Store
 
     client = MagicMock(name='client')
-    config = resolveConfig(rocketlib.getServiceSchema('chroma'), {})
+    config = resolveConfig(rocketlib.getServiceSchema('rocketride.chroma'), {})
     store = Store('chroma', config, {}, client)
     return store, client
 

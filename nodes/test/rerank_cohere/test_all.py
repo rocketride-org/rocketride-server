@@ -427,7 +427,7 @@ class TestIGlobal:
         # A plain namespace, not a Mock: the base reads the node identity off glb
         # for config.node, so an auto-created attribute would masquerade as one
         iglobal.glb = types.SimpleNamespace(
-            logicalType='rerank_cohere',
+            logicalType='rocketride.rerank_cohere',
             connConfig={} if config is None else config,
         )
         return iglobal

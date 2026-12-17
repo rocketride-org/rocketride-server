@@ -246,9 +246,9 @@ class TestPipelineBuilder:
         components = pipeline['components']
         providers = [c['provider'] for c in components]
 
-        assert 'webhook' in providers
-        assert 'question' in providers
-        assert 'response' in providers
+        assert 'rocketride.webhook' in providers
+        assert 'rocketride.question' in providers
+        assert 'rocketride.response' in providers
 
     def test_build_chain_pipeline(self):
         """Test building a pipeline with chain nodes."""
@@ -258,7 +258,7 @@ class TestPipelineBuilder:
             node_name='milvus',
             provider='rocketride.milvus',
             service_file='test.json',
-            chain=['preprocessor_langchain', 'embedding_transformer', '*'],
+            chain=['rocketride.preprocessor_langchain', 'rocketride.embedding_transformer', '*'],
             outputs=['documents', 'answers'],
         )
 
@@ -269,8 +269,8 @@ class TestPipelineBuilder:
         providers = [c['provider'] for c in components]
 
         # Should have all chain nodes plus responses
-        assert 'webhook' in providers
-        assert 'preprocessor_langchain' in providers
-        assert 'embedding_transformer' in providers
-        assert 'milvus' in providers
-        assert providers.count('response') == 2  # One per output lane
+        assert 'rocketride.webhook' in providers
+        assert 'rocketride.preprocessor_langchain' in providers
+        assert 'rocketride.embedding_transformer' in providers
+        assert 'rocketride.milvus' in providers
+        assert providers.count('rocketride.response') == 2  # One per output lane

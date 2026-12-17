@@ -201,6 +201,8 @@ def _install_stubs() -> None:
     schema_mod.QuestionText = _StubQuestionText
     schema_mod.QuestionType = _StubQuestionType
     schema_mod.Answer = _StubAnswer
+    # A stub question carries no caller record, so every item of the part is a node's
+    schema_mod.node_attachments = lambda question, field: list(getattr(question, field, None) or [])
 
     store_pkg = types.ModuleType('ai.common.store')
     store_pkg.__path__ = []  # mark as package so document_store's ``..schema`` resolves
@@ -285,7 +287,7 @@ class FakeStore:
 
 
 class FakeGlb:
-    def __init__(self, logical_type: str = 'pinecone') -> None:
+    def __init__(self, logical_type: str = 'rocketride.pinecone') -> None:
         """Store the logical type used for fallback namespacing."""
         self.logicalType = logical_type
 
@@ -296,7 +298,7 @@ class FakeIGlobal:
         store: Optional[FakeStore] = None,
         server_name: Optional[str] = None,
         embed_query: Optional[Callable] = None,
-        logical_type: str = 'pinecone',
+        logical_type: str = 'rocketride.pinecone',
         embed_model_name: Optional[str] = None,
     ) -> None:
         """Assemble a fake IGlobal with optional embedder and server name."""
@@ -408,7 +410,7 @@ def test_collect_tool_methods_returns_bare_names() -> None:
 
 def test_collect_tool_methods_bare_names_regardless_of_provider() -> None:
     """Bare names must be identical regardless of the provider / serverName."""
-    instance = FakeIInstance(FakeIGlobal(store=FakeStore(), logical_type='chroma'))
+    instance = FakeIInstance(FakeIGlobal(store=FakeStore(), logical_type='rocketride.chroma'))
     methods = instance._collect_tool_methods()
     assert set(methods.keys()) == _EXPECTED_TOOLS
 
@@ -428,8 +430,8 @@ def test_two_instances_share_bare_names() -> None:
 
     The agent framework disambiguates via node-ID prefixes at discovery time.
     """
-    a = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='primary', logical_type='pinecone'))
-    b = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='secondary', logical_type='pinecone'))
+    a = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='primary', logical_type='rocketride.pinecone'))
+    b = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='secondary', logical_type='rocketride.pinecone'))
 
     names_a = set(a._collect_tool_methods().keys())
     names_b = set(b._collect_tool_methods().keys())

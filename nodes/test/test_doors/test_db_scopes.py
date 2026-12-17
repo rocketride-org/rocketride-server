@@ -174,7 +174,7 @@ def doors(tmp_path):
 @pytest.fixture
 def probe(doors):
     """``play(calls)``: the calls in turn on one probe replica of the ``doors`` server."""
-    replica = Replica(doors, PROBE_DIR, 'test_doors', NODE_ID)
+    replica = Replica(doors, PROBE_DIR, 'rocketride.test_doors', NODE_ID)
     try:
         yield lambda calls: _reports(run(calls, [replica]))
     finally:

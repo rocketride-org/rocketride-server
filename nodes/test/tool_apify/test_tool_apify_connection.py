@@ -52,7 +52,7 @@ def _iglobal(monkeypatch, server):
     monkeypatch.setattr(module.IGlobal, 'server', server)
     iglobal = module.IGlobal()
     # The control's resolved config, which beginGlobal reads its run bounds from
-    iglobal._config_restricted = control_config('tool_apify', {})
+    iglobal._config_restricted = control_config('rocketride.tool_apify', {})
     return iglobal
 
 

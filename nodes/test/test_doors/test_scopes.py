@@ -117,7 +117,7 @@ def probe():
             # Each node id is its own probe node (its own import), built once per test
             for node_id in node_ids:
                 if node_id not in replicas:
-                    replicas[node_id] = Replica(server, PROBE_DIR, 'test_doors', node_id)
+                    replicas[node_id] = Replica(server, PROBE_DIR, 'rocketride.test_doors', node_id)
             return _reports(run(calls, [replicas[node_id] for node_id in node_ids]))
 
         try:

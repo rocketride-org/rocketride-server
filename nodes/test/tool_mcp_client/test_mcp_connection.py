@@ -108,7 +108,7 @@ def test_butterbase_declares_its_connection_only_when_its_key_is_empty():
     assert definitions['butterbase.bearer']['secret'] is True and definitions['butterbase.bearer'].get('optional')
     assert services['properties'][:3] == ['type', 'butterbase.transport', 'butterbase.bearer']
     assert services['protocol'] == 'rocketride.tool_butterbase://'
-    assert _modules().BUTTERBASE_PROVIDER == 'tool_butterbase'
+    assert _modules().BUTTERBASE_PROVIDER == 'rocketride.tool_butterbase'
 
 
 # ==== Every stored configuration runs as before ======================================

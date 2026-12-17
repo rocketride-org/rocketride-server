@@ -29,7 +29,7 @@ import nodes.store_weaviate.IValidator as weaviate_validator
 
 from .test_record_updates import _load_store_class
 
-_LOGICAL_TYPE = 'weaviate'
+_LOGICAL_TYPE = 'rocketride.weaviate'
 _KEY = 'wv-REAL-secret-key'
 _HOST = '10.0.0.5'
 

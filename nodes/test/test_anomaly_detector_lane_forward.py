@@ -54,7 +54,7 @@ def _chain(lane: str, middle: Dict[str, Any] | None = None) -> Dict[str, Any]:
     components.append(
         {
             'id': 'response_1',
-            'provider': f'response_{lane}',
+            'provider': f'rocketride.response_{lane}',
             'config': {},
             'input': [{'lane': lane, 'from': prev}],
         }

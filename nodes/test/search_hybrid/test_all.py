@@ -860,7 +860,7 @@ class TestIGlobalAlphaClamp:
         from rocketlib.config import ConfigError
 
         ig = IGlobal.__new__(IGlobal)
-        ig.glb = types.SimpleNamespace(logicalType='search_hybrid', connConfig=bad_cfg)
+        ig.glb = types.SimpleNamespace(logicalType='rocketride.search_hybrid', connConfig=bad_cfg)
 
         # The control's stored values resolve with its config, whichever door reads it first
         with pytest.raises(ConfigError) as exc:
@@ -872,13 +872,14 @@ class TestIGlobalAlphaClamp:
         import types
 
         ig = IGlobal.__new__(IGlobal)
-        ig.glb = types.SimpleNamespace(logicalType='search_hybrid', connConfig={'profile': 'semantic'})
+        ig.glb = types.SimpleNamespace(logicalType='rocketride.search_hybrid', connConfig={'profile': 'semantic'})
         settings = ig.config.overlay(None)
         assert (settings.alpha, settings.top_k, settings.rrf_k) == (0.8, 10, 60)
 
         ig = IGlobal.__new__(IGlobal)
         ig.glb = types.SimpleNamespace(
-            logicalType='search_hybrid', connConfig={'profile': 'semantic', 'semantic': {'alpha': 0.6}, 'top_k': 3}
+            logicalType='rocketride.search_hybrid',
+            connConfig={'profile': 'semantic', 'semantic': {'alpha': 0.6}, 'top_k': 3},
         )
         settings = ig.config.overlay(None)
         assert (settings.alpha, settings.top_k) == (0.6, 3)

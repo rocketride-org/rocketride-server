@@ -211,7 +211,7 @@ for _name in _added_stubs:
 def _begin(conn_config):
     """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
     glb = global_mod.IGlobal()
-    glb.glb = MagicMock(logicalType='tool_n8n', connConfig=conn_config)
+    glb.glb = MagicMock(logicalType='rocketride.tool_n8n', connConfig=conn_config)
     glb.beginGlobal()
     return glb
 
@@ -1070,7 +1070,7 @@ def test_one_control_serves_two_calls_with_their_own_run_options():
     for params in ({}, {'mode': 'async', 'async.asyncTimeout': 45, 'workflow': ' other ', 'readOnly': False}):
         inst = instance_mod.IInstance()
         inst.IGlobal = control
-        _bind_settings(inst, resolved_config('tool_n8n').overlay(params))
+        _bind_settings(inst, resolved_config('rocketride.tool_n8n').overlay(params))
         options.append(inst._run_options())
 
     first, second = options
@@ -1092,7 +1092,7 @@ def test_verify_tls_is_the_controls_config():
     """The control's config holds verifyTls (it is no longer a param it refuses), and the IGlobal reads it."""
     from .framework.controls import control_config
 
-    assert control_config('tool_n8n', {'verifyTls': False}).verifyTls is False
+    assert control_config('rocketride.tool_n8n', {'verifyTls': False}).verifyTls is False
     assert _begin({'verifyTls': False}).verify_tls is False
 
 
@@ -1141,7 +1141,7 @@ def test_a_call_cannot_change_tls_verification(monkeypatch):
     inst.IGlobal = control
     inst._preflight_done = False
     # A call's settings that say otherwise
-    _bind_settings(inst, resolved_config('tool_n8n', {'verifyTls': True}).overlay({}))
+    _bind_settings(inst, resolved_config('rocketride.tool_n8n', {'verifyTls': True}).overlay({}))
 
     assert inst.trigger_workflow({'workflow': 'enrich'})['success'] is True
     assert inst.list_workflows({})['success'] is True

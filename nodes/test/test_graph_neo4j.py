@@ -431,7 +431,7 @@ def test_a_lowered_execute_row_cap_is_read_from_the_stored_config():
     from rocketlib.config import resolveConfig
 
     # Resolve a stored cap below the default through the node's real schema; an undeclared key is refused here
-    schema = _real_rocketlib.getServiceSchema('graph_neo4j')
+    schema = _real_rocketlib.getServiceSchema('rocketride.graph_neo4j')
     lowered = resolveConfig(schema, {'max_execute_rows': 3})
 
     # The execute path reads that cap: the fourth row fails the call, and the write is rolled back
@@ -652,7 +652,7 @@ def test_the_base_execute_path_refuses_when_the_control_says_off_whatever_the_ca
 
     from .framework.controls import resolved_config
 
-    control = resolved_config('graph_neo4j', {'allow_execute': False})
+    control = resolved_config('rocketride.graph_neo4j', {'allow_execute': False})
     with pytest.raises(ConfigError):
         control.overlay({'allow_execute': True})
 
@@ -684,9 +684,9 @@ def test_allow_execute_is_the_controls_config(monkeypatch):
 
     from .framework.controls import control_config, resolved_config
 
-    assert control_config('graph_neo4j', {'allow_execute': True}).allow_execute is True
+    assert control_config('rocketride.graph_neo4j', {'allow_execute': True}).allow_execute is True
     with pytest.raises(ConfigError):
-        resolved_config('graph_neo4j').overlay({'allow_execute': True})
+        resolved_config('rocketride.graph_neo4j').overlay({'allow_execute': True})
 
     started = []
     monkeypatch.setattr(graph_base.GraphGlobalBase, 'beginGlobal', lambda self: started.append(self))
@@ -725,7 +725,7 @@ def test_execute_is_off_unless_the_config_turns_it_on(monkeypatch):
 def _unstarted(stored):
     """The Neo4J IGlobal on ``stored`` (the pipe's config), resolved by the engine's schema, not yet started."""
     glb = _glb_mod.IGlobal()
-    glb.glb = types.SimpleNamespace(logicalType='graph_neo4j', connConfig=stored)
+    glb.glb = types.SimpleNamespace(logicalType='rocketride.graph_neo4j', connConfig=stored)
     return glb
 
 

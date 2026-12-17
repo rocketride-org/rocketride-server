@@ -37,7 +37,7 @@ from nodes.store_pinecone.IGlobal import IGlobal
 
 from .test_record_updates import _store_module
 
-_LOGICAL_TYPE = 'pinecone'
+_LOGICAL_TYPE = 'rocketride.pinecone'
 _KEY = 'pcsk-REAL-secret-key'
 
 
@@ -479,7 +479,7 @@ def test_one_client_serves_every_store_and_each_store_s_index_closes_at_the_end(
         logicalType=_LOGICAL_TYPE, connConfig={'apikey': f' {_KEY} '}, id='store_1', name='store_1'
     )
     glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
-    schema = rocketlib.getServiceSchema('pinecone')
+    schema = rocketlib.getServiceSchema('rocketride.pinecone')
 
     glb.beginGlobal()
     one = glb.store_for(resolveConfig(schema, {'apikey': _KEY, 'collection': 'one'}))
