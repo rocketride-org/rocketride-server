@@ -15,6 +15,7 @@ the row, route the fix.
 | `Connection closed` / `Connection timeout` | **event loop blocked** by sync I/O (input(), time.sleep, requests, readFileSync) | running | use async I/O; never block the async loop |
 | `Connection closed unexpectedly` | same — blocked event loop | running | same |
 | `The service <provider> was not found` | `provider` misspelled / not in catalog | designing | check the node index; fix the name |
+| `parameter '<name>': <nodeId>.<key> is ambiguous: name one of <nodeId>.<path>, <nodeId>.<path>, ...` | an entry of the pipeline's `parameters` map targets a short setting name that more than one setting of the node carries (one per choice of a selector, such as `windowSize` under `iqr`, `rolling_avg` and `z_score`); refused by validate, publish and start | configuring | write the specific path the message lists, such as `"window": "det.iqr.windowSize"` |
 | validate error contains `references unknown component id` | a `source`/`input`/`control` entry names a component `id` that doesn't exist | designing | fix the component id in the wiring |
 | validate error contains `input has unknown lane` | output lane ≠ input lane on an edge (input names a lane the node doesn't provide) | designing | add a converter or pick compatible nodes |
 | `KeyError: '<key>'` | response key ≠ `laneName` | configuring/running | read `result_types`; use defaults or match client code |

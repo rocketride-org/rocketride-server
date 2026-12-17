@@ -49,6 +49,41 @@ SCHEMAS = {
         'params': [{'field': 'max_edge', 'type': 'integer', 'default': 640, 'minimum': 1, 'tool': True}],
     },
     'detector': DETECTOR,
+    # A selector with three choices, each carrying its own windowSize: one short name, three settings
+    'windowed': {
+        'properties': [
+            {
+                'name': 'method',
+                'path': 'method',
+                'type': 'string',
+                'default': 'z_score',
+                'enum': {
+                    choice: {
+                        'title': choice,
+                        'properties': [
+                            {
+                                'name': 'windowSize',
+                                'path': f'{choice}.windowSize',
+                                'type': 'integer',
+                                'default': 100,
+                                'minimum': 1,
+                            },
+                            {'name': 'seed', 'path': f'{choice}.seed', 'type': 'integer', 'default': 0},
+                        ],
+                    }
+                    for choice in ('z_score', 'rolling_avg', 'iqr')
+                },
+            },
+            {'name': 'metric', 'path': 'metric', 'type': 'string', 'default': 'value'},
+        ],
+        'params': [
+            {'field': 'method', 'type': 'string', 'enum': ['z_score', 'rolling_avg', 'iqr'], 'default': 'z_score'},
+            {'field': 'metric', 'type': 'string', 'default': 'value'},
+            {'field': 'z_score.windowSize', 'type': 'integer', 'default': 100, 'minimum': 1},
+            {'field': 'rolling_avg.windowSize', 'type': 'integer', 'default': 100, 'minimum': 1},
+            {'field': 'iqr.windowSize', 'type': 'integer', 'default': 100, 'minimum': 1},
+        ],
+    },
 }
 
 
@@ -195,6 +230,44 @@ def test_a_selector_and_a_leaf_of_any_branch_may_be_exposed(catalog):
     assert parameters.validate_parameters(_pipeline(parameters=mapping)) == []
     errors = parameters.validate_parameters(_pipeline(parameters={'q': 'detect_1.iqr.quantiles'}))
     assert len(errors) == 1 and 'not a per-call parameter' in errors[0]['message']
+
+
+def _windowed(**parameters):
+    """A pipeline with one ``windowed`` node, ``det``, and the given map."""
+    pipeline = _pipeline(parameters=parameters)
+    pipeline['components'].append({'id': 'det', 'provider': 'windowed', 'config': {}})
+    return pipeline
+
+
+def test_a_short_name_more_than_one_setting_carries_is_refused_naming_each(catalog):
+    # The selected choice (z_score) holds a windowSize, so the short name resolves; it still names three settings
+    errors = parameters.validate_parameters(_windowed(window='det.windowSize'))
+    assert errors == [
+        {
+            'id': 'det',
+            'message': "parameter 'window': det.windowSize is ambiguous: name one of "
+            'det.iqr.windowSize, det.rolling_avg.windowSize, det.z_score.windowSize',
+        }
+    ]
+
+
+def test_the_specific_path_of_a_setting_each_choice_carries_is_accepted(catalog):
+    mapping = {'a': 'det.iqr.windowSize', 'b': 'det.rolling_avg.windowSize', 'c': 'det.z_score.windowSize'}
+    assert parameters.validate_parameters(_windowed(**mapping)) == []
+
+
+def test_a_short_name_one_setting_carries_is_accepted(catalog):
+    assert parameters.validate_parameters(_windowed(metric='det.metric', method='det.method')) == []
+    # Published once, with no choice in its path, though both choices list it
+    assert parameters.validate_parameters(_pipeline(parameters={'c': 'detect_1.criticalThreshold'})) == []
+
+
+def test_the_ambiguity_check_adds_nothing_to_the_two_older_refusals(catalog):
+    errors = parameters.validate_parameters(_windowed(x='det.nope'))
+    assert errors == [{'id': 'det', 'message': "parameter 'x': 'det' has no config key 'nope'"}]
+    # seed is a leaf of every choice and a parameter of none
+    errors = parameters.validate_parameters(_windowed(x='det.seed'))
+    assert errors == [{'id': 'det', 'message': "parameter 'x': det.seed is not a per-call parameter"}]
 
 
 # ==== resolve_call_params ========================================================
