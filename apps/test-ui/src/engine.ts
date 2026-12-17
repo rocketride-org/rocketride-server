@@ -1100,16 +1100,6 @@ export function createTestEngine(): TestEngine {
 			case 'account.updateTeamMemberPerms':
 			case 'account.removeTeamMember':
 				return;
-			case 'account.getEnvironmentKeys': {
-				await client.account.getEnvironmentKeys();
-				return;
-			}
-			case 'account.getEnv': {
-				await client.account.getEnv('user');
-				return;
-			}
-			case 'account.setEnv':
-				return;
 
 			// Billing
 			case 'billing.getDetails': {

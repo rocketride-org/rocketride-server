@@ -393,7 +393,7 @@ async def test_json_output_is_pure_and_parseable(tmp_path, capsys):
     assert code == 1
     # stdout must be exactly one JSON document, nothing else.
     doc = json.loads(captured.out)
-    assert set(doc.keys()) == {'nodes', 'edges', 'viewport', 'summary'}
+    assert set(doc.keys()) == {'nodes', 'edges', 'pipeline', 'viewport', 'summary'}
     assert doc['summary']['has_semantic_changes'] is True
     # Without --include-layout the viewport is never enumerated.
     assert doc['viewport'] == []

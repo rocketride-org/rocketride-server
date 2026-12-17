@@ -24,7 +24,7 @@
  * AgentConnectionsSettings — the "Agent Connections" settings group, in both
  * hosts.
  *
- * One nav group at order 25 (after Environment Variables). It is not called
+ * One nav group at order 25 (after Account). It is not called
  * "Connections": VS Code's Settings already has a Connections group for the
  * Development / Deployment servers. Its first entry, "Connections", is the
  * landing: the services the person has connections to, each opening its

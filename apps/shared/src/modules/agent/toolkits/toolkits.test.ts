@@ -337,6 +337,13 @@ async function agentTurn(ws: MemoryWorkspace, model: ScriptedModel, opts: { clie
 	return chunks;
 }
 
+test("the workspace map shows a .pipe document with its format marker, which the server refuses a pipeline without", () => {
+	const map = BUILDER_PROMPTS.workspaceMap;
+	// The marker is the first member of the document the map describes, and the map says to keep it
+	assert.match(map, /\.pipe is one JSON\s+document: \{ "schema": 2, "components"/);
+	assert.match(map, /"schema": 2 is the format marker/);
+});
+
 // =============================================================================
 // THE USER'S WORK — read before edit, unsaved changes, the save race, Stop, long reads
 // =============================================================================
@@ -589,9 +596,23 @@ test('a method with its own grant runs with no card in Ask mode while the grant 
 });
 
 test('rocketride_client refuses every blocked method without reaching the client', async () => {
-	const blocked = ['getApiKey', 'getAccountInfo', 'account.getProfile', 'connect', 'login', 'account.getEnv', 'account.createKey', 'billing.createCheckoutSession', 'billing.purchaseTopup', 'billing.createPortalSession', 'call', 'request', 'fsReadString', 'fsWriteString'];
+	const blocked = ['getApiKey', 'getAccountInfo', 'account.getProfile', 'connect', 'login', 'account.getEnv', 'account.getEnvironmentKeys', 'account.setEnv', 'account.createKey', 'billing.createCheckoutSession', 'billing.purchaseTopup', 'billing.createPortalSession', 'call', 'request', 'fsReadString', 'fsWriteString'];
 	const { client, calls } = scriptedClient(Object.fromEntries(blocked.map((method) => [method, 'rr_fake_session'])));
 	for (const method of blocked) await assert.rejects(clientTool(client).execute({ method }), /is blocked/, method);
+	assert.deepEqual(calls, []);
+});
+
+test('rocketride_client refuses the stored environment variable methods, naming Agent Connections as where a secret lives', async () => {
+	const stored = ['account.getEnvironmentKeys', 'account.getEnv', 'account.setEnv'];
+	const { client, calls } = scriptedClient(Object.fromEntries(stored.map((method) => [method, {}])));
+	for (const method of stored) {
+		await assert.rejects(clientTool(client).execute({ method }), (err: Error) => {
+			assert.match(err.message, /stored environment variables have been removed/, method);
+			assert.match(err.message, /Settings › Agent Connections/, method);
+			assert.doesNotMatch(err.message, /use account\.getEnvironmentKeys/, method);
+			return true;
+		});
+	}
 	assert.deepEqual(calls, []);
 });
 

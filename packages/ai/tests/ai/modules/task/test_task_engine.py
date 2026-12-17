@@ -149,6 +149,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._log_seq_next = 1
     t._run_logs = {}
     t._run_log_open_lock = asyncio.Lock()
+    t._run_logs_ending = False
     t._run_log_failed = set()
     # debug_message is normally inherited from DAPBase and requires
     # _call_debug_message to be wired by __init__. Bypass with a MagicMock.
@@ -670,6 +671,36 @@ def test_update_status_warnings_buffer_trims_to_limit():
     assert len(t._status.warnings) == CONST_STATUS_HISTORY_LIMIT
     assert t._status.warnings[-1] == 'warn-new'
     assert 'warn-0' not in t._status.warnings  # oldest evicted
+
+
+@pytest.mark.parametrize(
+    'event,read',
+    [
+        ('apaevt_status_error', lambda status: status.errors[-1]),
+        ('apaevt_status_warning', lambda status: status.warnings[-1]),
+        ('apaevt_status_message', lambda status: status.status),
+    ],
+)
+def test_update_status_keeps_a_traceback_whole_and_cuts_a_long_message_with_a_marker(event, read):
+    """A message kept on the status is bounded: a normal traceback whole, a long one cut with what was cut."""
+    t = _task(status=_make_status_for_update())
+
+    # A normal traceback (a few KB) is kept exactly as it came
+    traceback = 'Traceback (most recent call last):\n' + '  File "node.py", line 1, in run\n    go()\n' * 80
+    traceback += 'ValueError: the bad thing'
+    assert 3_000 < len(traceback) < 6_000
+    TaskEngine._update_status(t, {'event': event, 'body': {'message': traceback}})
+    assert read(t._status) == traceback
+
+    # A huge message keeps its beginning and its end, and says how much of it was cut between them
+    huge = 'HEAD' + 'x' * 200_000 + 'TAIL'
+    TaskEngine._update_status(t, {'event': event, 'body': {'message': huge}})
+    kept = read(t._status)
+    assert len(kept) <= 16 * 1024
+    assert kept.startswith('HEAD') and kept.endswith('TAIL')
+    marker = re.search(r'\n?\[\.\.\. (\d+) characters cut \.\.\.\]\n?', kept)
+    assert marker is not None
+    assert marker.start() + (len(kept) - marker.end()) + int(marker.group(1)) == len(huge)
 
 
 def test_update_status_download_event_sets_status_string():
@@ -2784,8 +2815,8 @@ def test_filter_subprocess_env_opt_in_names_and_prefixes():
     }
 
 
-def test_filter_subprocess_env_ignores_caller_writable_opt_in():
-    """ROCKETRIDE_* is writable by any authenticated client (account set_env),
+def test_filter_subprocess_env_ignores_an_opt_in_in_the_clients_namespace():
+    """ROCKETRIDE_* is the clients' namespace, not the server's settings,
     so an opt-in spelled there must have no effect (and the name itself passes no more than any other there).
     """
     env = filter_subprocess_env(
@@ -3328,6 +3359,8 @@ def _event_task(run_kind='dev'):
     t._run_kind = run_kind
     t._last_pipeline_event = 0.0
     t._status_trace = []
+    # No node line cut yet, as __init__ leaves it: the output branch masks with this carry
+    t._output_cuts = {}
     # The trace branch walks the per-pipe execution stack before anything else.
     t._status.pipeflow = SimpleNamespace(byPipe={})
     t._update_status = MagicMock()
@@ -3540,6 +3573,7 @@ async def test_an_sse_event_leaves_with_the_wire_trace_id():
     t._holds = {'dev.user-1.acme.proj-test.src-id': True}
     t._run_logs = {}
     t._run_log_open_lock = asyncio.Lock()
+    t._run_logs_ending = False
     t._run_log_failed = set()
     message = {'event': 'apaevt_sse', 'body': {'pipeId': 0, 'traceId': 7, 'type': 'thinking', 'data': {}}}
 

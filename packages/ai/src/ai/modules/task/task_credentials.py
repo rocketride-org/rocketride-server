@@ -119,6 +119,7 @@ from ai.credentials.keyring import AccountRef, is_internal_type, keyring_backend
 from ai.common.scopes import (
     RuleError,
     compile_pattern,
+    is_scope_pattern,
     scopes_admit,
     target_refusal,
     usable_target,
@@ -1128,7 +1129,8 @@ def node_scopes(decl: CredentialDecl, values: Mapping[str, Any], node_id: str) -
             its value: a scope field the node's config does not hold or
             holds empty (V2), a target that is not text, that is not one
             plain name (``rules.target_refusal``: a "/", "\\",
-            "%", a dot segment or a control character) or that the type's
+            "%", a dot segment, a control character, or a pattern
+            character "*", "?", "[" or "]") or that the type's
             scopes field does not take (V3), or a mapped field's value the
             map lists nothing for. Fixed names and map values are short
             names (``[a-z0-9_]``), which that rule always takes.
@@ -1169,9 +1171,11 @@ def node_scopes(decl: CredentialDecl, values: Mapping[str, Any], node_id: str) -
                     raise refuse(f'{scope.field} holds a value that is not a name')
                 # A target that is not one plain name ("/", "\", "%", a dot
                 # segment, a control character: the service could read the
-                # path another way) refused here, with the keyring's one
-                # message, never later as access no connection gets
-                if not all(usable_target(name) for name in found):
+                # path another way), or that holds "*", "?", "[" or "]" (the
+                # pattern characters a connection's scope alone holds; no
+                # connection admits such a target) refused here, with the
+                # keyring's one message, never later as access no connection gets
+                if not all(usable_target(name) and not is_scope_pattern(name) for name in found):
                     raise refuse(target_refusal(scope.field))
                 # A login type's tiers and databases share one scopes list (E6
                 # D1): a database named as a tier would grant that tier too

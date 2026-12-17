@@ -732,15 +732,21 @@ public final class TikaApi {
 	 * @param extractPath  The actual pathname to extract from - this doesn't have
 	 *                     to be real, but the file extension is passed to assist
 	 *                     tika in recognizing the file
+	 * @param contentType  The content type the object was declared with,
+	 *                     parameters included (text/plain; charset=UTF-8); empty
+	 *                     or null for none
 	 * @param length       The overall length of the stream (if unknown, set to 0)
 	 * @param flags        The entry flags (apLib/entry.hpp) plus the SKIP_* media bits
 	 * @param nativeHandle The handle to the context in the native interface
 	 * @throws Exception
 	 */
-	public static boolean extractTextFromStream(InputStream stream, String extractPath, long length, long flags,
-			long nativeHandle) throws Exception {
+	public static boolean extractTextFromStream(InputStream stream, String extractPath, String contentType,
+			long length, long flags, long nativeHandle) throws Exception {
 		logger.log(Level.INFO, "Extracting text to native from stream: " + extractPath);
 		Metadata metadata = new Metadata();
+
+		// The declared content type is tika's hint for the type and the charset
+		declareContentType(metadata, contentType);
 
 		// Set the metadata properties normally set by TikaInputStream.get variants
 		if (!extractPath.isEmpty()) {
@@ -758,6 +764,47 @@ public final class TikaApi {
 
 		TikaInputStream ts = TikaInputStream.get(stream);
 		return extractTextForNative(ts, extractPath, metadata, flags, nativeHandle);
+	}
+
+	/**
+	 * Set the content type an object was declared with on the metadata tika
+	 * starts from, as its hint for the type and the charset.
+	 *
+	 * The type, parameters included, goes in Content-Type: type detection
+	 * narrows by it, and the text parsers' encoding detectors read a charset
+	 * from it. AutoDetectParser replaces Content-Type with the type it
+	 * detected, without parameters, before the parser runs, so a declared
+	 * charset also goes in Content-Encoding, which those detectors read when
+	 * Content-Type names none. Where the bytes cannot tell the charset (plain
+	 * ASCII, which reads as ISO-8859-1 or windows-1252), the declared one is
+	 * used. Nothing is set for no type, or one tika cannot read: detection
+	 * alone, as for any object declared with none.
+	 *
+	 * @param metadata    The metadata the parse starts from
+	 * @param contentType The declared content type; empty or null for none
+	 */
+	public static void declareContentType(Metadata metadata, String contentType) {
+		// No declaration: the object is detected from its bytes alone
+		if (contentType == null || contentType.trim().isEmpty())
+			return;
+
+		// A type tika cannot read is no hint
+		MediaType type = MediaType.parse(contentType.trim());
+		if (type == null) {
+			logger.log(Level.INFO, "Declared content type not understood, not used: " + contentType);
+			return;
+		}
+
+		// The type, with its parameters, as the hint
+		metadata.set(Metadata.CONTENT_TYPE, type.toString());
+
+		// The charset on its own, unquoted, where the encoding detectors still
+		// find it once the detected type has replaced the declared one
+		String charset = type.getParameters().get("charset");
+		if (charset != null)
+			charset = charset.trim().replaceAll("^[\"']+|[\"']+$", "");
+		if (charset != null && !charset.isEmpty())
+			metadata.set(Metadata.CONTENT_ENCODING, charset);
 	}
 
 	/**

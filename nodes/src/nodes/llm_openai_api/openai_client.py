@@ -1,3 +1,26 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
 """
 OpenAI-compatible API binding for the ChatLLM.
 
@@ -11,11 +34,11 @@ is ``NEBIUS_URL``).
 
 import re
 import threading
-from typing import Any, Dict, Iterator, Tuple
+from typing import Any, Dict, Iterator, Mapping, Tuple
 
 from pydantic import PrivateAttr
 from rocketlib import warning
-from ai.common.chat import KEYLESS_API_KEY, ChatBase, UNBOUND_MODEL
+from ai.common.chat import KEYLESS_API_KEY, ChatBase, ChatCall, UNBOUND_MODEL
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI as _LangChainChatOpenAI
 from openai import APIError, APIStatusError, AuthenticationError, RateLimitError, APIConnectionError, DefaultHttpxClient
@@ -276,6 +299,33 @@ class Chat(ChatBase):
             warning(f'Closing an HTTP client failed: {type(e).__name__}')
         finally:
             close_async_client(self._http_async_client)
+
+    def resolve_call(self, settings: Mapping[str, Any]) -> ChatCall:
+        """
+        Build one call's values, refusing a call that names no model.
+
+        The generic endpoint lists no models and has no default, so a pipeline
+        may leave the model unset and have each call name its own (the
+        ``model`` parameter): one running node then serves every model on its
+        one client, each request binding its own. A call that names none
+        would reach the server under ``UNBOUND_MODEL``, so it is refused here,
+        before anything is sent.
+
+        Args:
+            settings: The call's effective configuration.
+
+        Returns:
+            ChatCall: The call's model, limits and reasoning flag.
+
+        Raises:
+            ValueError: The call names no model, or its values are refused by ``ChatBase.resolve_call``.
+        """
+        call = super().resolve_call(settings)
+        if call.model is None:
+            raise ValueError(
+                "No model: set the node's Model, or pass the model with the call (the pipeline's model parameter)"
+            )
+        return call
 
     def call_kwargs(self) -> Dict[str, Any]:
         """

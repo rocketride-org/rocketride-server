@@ -197,7 +197,7 @@ const ManageWorkspacesDrawer: React.FC<{
 				if (pre.subscriptionActive) throw new Error('This workspace has an active subscription — cancel billing first.');
 				detail = pre.members === 1 ? ' You are its only member.' : ` All ${pre.members} members lose access.`;
 			}
-			if (!window.confirm(`Permanently delete "${name}"?${detail} Every pipeline, deployment, app, environment variable, and API key in it is destroyed. This cannot be undone.`)) return;
+			if (!window.confirm(`Permanently delete "${name}"?${detail} Every pipeline, deployment, app, and API key in it is destroyed. This cannot be undone.`)) return;
 			await onDelete(orgId);
 		});
 	};

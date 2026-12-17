@@ -273,7 +273,7 @@ export interface ProfilePanelProps {
 // =============================================================================
 
 /** The sentence under the Teams card: what the order decides (B39, §3.2, §6.2, §8.3). */
-const TEAM_ORDER_FOOT = 'When you call a pipeline or open an app, the first team in this order that has published it answers. Every run you make uses the environment of your home team, the first in this order, and its usage counts under the team whose publication served it; your own unpublished runs count under your home team.';
+const TEAM_ORDER_FOOT = 'When you call a pipeline or open an app, the first team in this order that has published it answers. The usage of a run counts under the team whose publication served it; your own unpublished runs count under your home team, the first in this order.';
 
 /** Drag payload type for a Teams card row (scoped so a foreign drag is ignored). */
 const TEAM_ORDER_DND_MIME = 'application/x-rocketride-team-order';

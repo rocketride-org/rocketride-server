@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-16T16:06:51.812Z
-// Source commit: f2a73d7221863cb84cebf6fbef621ef110be8cd3
+// Generated:     2026-12-17T04:58:39.764Z
+// Source commit: d1cced923de3667cd5389385305dbbcf90349914
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -2358,6 +2358,10 @@ export interface PipeParameter {
     minimum?: number;
     /** Upper bound, when one is declared. */
     maximum?: number;
+    /** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
+    items?: {
+        type: string;
+    };
 }
 /** The `interfaces()` answer: which publication would answer, and what it offers. */
 export interface PipeInterfaces {
@@ -4984,8 +4988,12 @@ export declare const CONST_WS_PING_INTERVAL = 15;
  */
 export declare const CONST_WS_PING_TIMEOUT = 60;
 /**
- * What `getEnv` answers in place of each stored value; sending it back to
- * `setEnv` keeps that value.
+ * The mask stored environment variables were listed with. Stored variables
+ * have been removed (`account.getEnv` and `account.setEnv` reject), so
+ * nothing answers with it; it stays exported because the public surface is
+ * frozen.
+ *
+ * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
  */
 export declare const CONST_ENV_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
 /**
@@ -5215,8 +5223,7 @@ declare class AccountApi {
     /**
      * Sets the user's TEAM ORDER in the active organization: the teams `@team` resolution walks.
      * The first team that publishes a name answers for it; the first team overall is the HOME
-     * team — dev-mode runs bill to it and its environment layer applies. Teams left out follow
-     * in membership order.
+     * team — dev-mode runs bill to it. Teams left out follow in membership order.
      *
      * @param order - Team IDs, the home team first (it must carry `task.control`).
      */
@@ -5421,36 +5428,40 @@ declare class AccountApi {
         userId: string;
     }): Promise<void>;
     /**
-     * Returns the available ROCKETRIDE_* key names from the merged environment.
-     * Does not return values — only key names for use in dropdowns.
+     * Refused: stored environment variables have been removed.
      *
-     * @returns Array of key names (e.g. ['ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_OPENAI_KEY']).
+     * Nothing reads stored variables, so there are no names to list. Rejects
+     * with a {@link CommandException} carrying that sentence, without sending
+     * anything to the server.
+     *
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @returns Never resolves; always rejects.
      */
     getEnvironmentKeys(): Promise<string[]>;
     /**
-     * Lists the environment names stored at a scope (org, team, or user).
+     * Refused: stored environment variables have been removed.
      *
-     * Values are write-only: every name maps to a mask, never to the stored
-     * value. Pass the dict back to `setEnv` unchanged to keep the values it masks.
+     * Nothing reads stored variables, so there is nothing to list at any
+     * scope. Rejects with a {@link CommandException} carrying that sentence,
+     * without sending anything to the server.
      *
-     * @param scope   - One of 'org', 'team', 'user'.
-     * @param scopeId - For org: orgId. For team: teamId. For user: omit (uses current user).
-     * @returns Dict of stored names to the mask.
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @param scope   - One of 'org', 'team', 'user' (unused).
+     * @param scopeId - For org: orgId. For team: teamId (unused).
+     * @returns Never resolves; always rejects.
      */
     getEnv(scope: "org" | "team" | "user", scopeId?: string): Promise<Record<string, string>>;
     /**
-     * Merges environment changes into a scope (org, team, or user).
+     * Refused: stored environment variables have been removed.
      *
-     * A name with a value is set, a name with `null` is deleted, and a name
-     * whose value is the mask from `getEnv` keeps its stored value. Names not
-     * in `env` are left as they are. A name outside `ROCKETRIDE_*` rejects the
-     * whole write, and so does a name given a new value with whitespace, `=`,
-     * `#`, a quote or NUL in it; a stored name can always be kept or deleted.
-     * A server too old to merge rejects the write too.
+     * Nothing reads stored variables, so nothing is stored at any scope.
+     * Rejects with a {@link CommandException} carrying that sentence,
+     * without sending anything to the server.
      *
-     * @param scope   - One of 'org', 'team', 'user'.
-     * @param env     - Names to set, delete (`null`) or keep (mask).
-     * @param scopeId - For org: orgId. For team: teamId. For user: omit.
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @param scope   - One of 'org', 'team', 'user' (unused).
+     * @param env     - Names and values (unused).
+     * @param scopeId - For org: orgId. For team: teamId (unused).
      */
     setEnv(scope: "org" | "team" | "user", env: Record<string, string | null>, scopeId?: string): Promise<void>;
 }
@@ -6456,6 +6467,8 @@ declare class DeployApi {
      * @param options.deployTo - The target to deploy the new version to (`'@me'`, `'@<team>'`, `'=team/<tid>'`, `'@public'`)
      *   immediately (one-step add+deploy; pipes only).
      * @returns The artifact entry, plus the deployment when `deployTo` was given.
+     * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
+     *   (JSON would carry it as `null`)
      */
     add(options: {
         kind?: "pipe" | "app" | "node";
@@ -6475,7 +6488,7 @@ declare class DeployApi {
      * Verify → pack → send: the pack applies the canonical rules
      * (workspace-rooted zip layout, `appManifest.include` honored,
      * hierarchical gitignore filtering with the hard baseline
-     * node_modules/dist/.git, symlink containment, 50MB zipped / 512MB
+     * node_modules/dist/.git, symlink containment, 50MB zipped / 100MB
      * uncompressed caps) and every step can narrate through `onProgress`.
      * Deploying never activates anything — bind an audience with
      * `publishApp` afterwards. Run `verifyApp` first for a no-side-effect
@@ -7366,8 +7379,18 @@ export declare class DataPipe {
      * instead of returning a result; it still releases the pipe. After closing, the pipe
      * cannot be reopened or written to again.
      *
+     * The close takes its turn among the pipe's writes: called while a write of the
+     * pipe is still out (one not awaited, or one of a `Promise.all`), it is sent once
+     * that write has settled, so it never reaches the server ahead of the write's
+     * data. It waits for as long as the write does; cancel() is how a caller ends a
+     * write that does not return. When that write failed, the close is still sent,
+     * to release the pipe, and answers as the server left the object: a streamed
+     * write that did not finish has cancelled the pipe's request, so the close
+     * rejects with PipeException code `TASK_CANCELLED`; the write's own error goes
+     * to whoever awaits the write.
+     *
      * @returns The processing result from the server, or undefined if already closed
-     * @throws PipeException if the server reports a failure while finalizing the pipe; its `code` is `TASK_CANCELLED` after an accepted cancel (the object counts as failed)
+     * @throws PipeException if the server reports a failure while finalizing the pipe; its `code` is `TASK_CANCELLED` after an accepted cancel (the object counts as failed), which includes the cancel a failed streamed write sends
      */
     close(): Promise<PIPELINE_RESULT | undefined>;
     /**
@@ -7596,7 +7619,9 @@ export declare class RocketRideClient extends DAPClient {
      * @returns ConnectResult with user identity on success.
      * @throws AuthenticationException when the server rejects authentication. Credential
      * resolution checks the argument, then stored client state (initialized by `config.auth` and
-     * updated after authentication), then the configured environment. The transport stays attached.
+     * updated after authentication), then the configured environment. The server ends a connection
+     * whose login it refused, so the client closes it too and the next login opens a new one. The
+     * server allows a connection five logins (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`); the sixth is refused.
      */
     login(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -7700,6 +7725,8 @@ export declare class RocketRideClient extends DAPClient {
      *          and resolved component; `credentials` (when any node needs one) says, per node,
      *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
      * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
+     * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
+     *         (JSON would carry it as `null`)
      * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
      *         a pipeline that fails validation resolves, with its problems in `errors`
      *
@@ -7790,6 +7817,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
      * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
+     * @throws Error naming the path of a `NaN` or `Infinity` in the pipeline, before anything is sent (JSON would carry it as `null`)
      * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` is not `developerId.slug`
      *
      * @example
@@ -7881,7 +7909,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
-     * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
+     * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
      *
      * @example
      * ```typescript
@@ -7913,6 +7941,8 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param token - The control id a `use()`/`submit()` result returned. The
      *                control is removed at once; its id is dead afterwards.
+     * @throws CommandException if the server refuses (`code` says why, such as `TASK_NOT_REGISTERED`)
+     * @throws Error for any other failure (the connection lost, a timeout)
      */
     terminate(token: string): Promise<void>;
     /**
@@ -7946,7 +7976,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.source - The source component identifier.
      * @param options.pipeline - The pipeline configuration to restart with.
      * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
-     * @throws Error when `options.token` is missing or empty.
+     * @throws Error when `options.token` is missing or empty, or when the pipeline holds a `NaN` or
+     *   `Infinity` (named by its path, before anything is sent: JSON would carry it as `null`).
      */
     restart(options: {
         token?: string;
@@ -7963,6 +7994,8 @@ export declare class RocketRideClient extends DAPClient {
      * restore the previous behavior of using only the client-level request timeout (if any).
      *
      * @param token - The control id a `use()`/`submit()` result returned; the body carries `controlId` beside the status fields.
+     * @throws CommandException if the server refuses (`code` says why, such as `TASK_NOT_REGISTERED`)
+     * @throws Error for any other failure (the connection lost, the timeout)
      */
     getTaskStatus(token: string, options?: {
         timeout?: number | false;
@@ -8390,7 +8423,7 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Remove a directory.
      *
-     * @param path - Relative directory path
+     * @param path - Relative directory path (a leading `/` or `\` is refused before anything is sent)
      * @param recursive - If true, delete contents recursively (default: false)
      * @throws Error if directory is not empty (when recursive is false) or delete fails
      */
@@ -8413,8 +8446,8 @@ export declare class RocketRideClient extends DAPClient {
      * On object stores this is implemented as copy + delete. For directories,
      * all contents are moved recursively.
      *
-     * @param oldPath - Current relative path within the account store
-     * @param newPath - New relative path within the account store
+     * @param oldPath - Current relative path within the account store (a leading `/` or `\` is refused)
+     * @param newPath - New relative path within the account store (a leading `/` or `\` is refused)
      * @throws Error if oldPath does not exist or rename fails
      */
     fsRename(oldPath: string, newPath: string): Promise<void>;
@@ -8428,7 +8461,7 @@ export declare class RocketRideClient extends DAPClient {
      * The returned URL can be used directly as `src` on `<img>`, `<video>`,
      * `<audio>`, and `<iframe>` elements for native browser streaming.
      *
-     * @param path - Relative path within the account store
+     * @param path - Relative path within the account store (a leading `/` or `\` is refused before anything is sent)
      * @param expiresIn - URL validity in seconds (default 3600)
      * @param downloadName - If set, the URL forces a browser download with this
      *   filename (`Content-Disposition: attachment`). This is the only reliable
@@ -8445,7 +8478,7 @@ export declare class RocketRideClient extends DAPClient {
      * open/read/close is too chatty. Missing/unreadable files are per-entry
      * results (`ok: false`), never a call failure.
      *
-     * @param paths - Store paths to read (max 256 per call; 32 MiB total).
+     * @param paths - Store paths to read (max 256 per call; 32 MiB total), each relative (a leading `/` or `\` is refused before anything is sent).
      * @returns One entry per requested path IN ORDER: `{path, ok, data?, error?}`.
      */
     fsReadMany(paths: string[]): Promise<Array<{
@@ -8609,7 +8642,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param registryVersion - Registry version number from the rail
      * @param options.timeoutMs - Give up after this long (default 10 minutes)
      * @param options.intervalMs - Poll interval (default 3 seconds)
-     * @param options.onStatus - Called whenever the build status changes
+     * @param options.onStatus - Called whenever the build status changes, without being awaited
+     *   (an async one's rejection is reported on the debug channel)
      * @returns The version's rail entry once its build is 'ok'
      * @throws Error when the build failed, the version is unknown, or the wait timed out
      */
@@ -8653,7 +8687,23 @@ export declare class RocketRideClient extends DAPClient {
     }): Promise<Record<string, unknown>>;
     /** Read a file as a UTF-8 string. */
     fsReadString(path: string): Promise<string>;
-    /** Write a UTF-8 string to a file. */
+    /**
+     * Write a UTF-8 string to a file.
+     *
+     * The write is saved by its close: a write handle still open when the
+     * connection ends is discarded by the server, and the file keeps its
+     * previous content.
+     *
+     * The text goes out in writes of at most `STREAM_CHUNK` bytes on the one
+     * handle. A single write of the whole text could be over the transport's
+     * message limit, which refuses it before anything is sent; the handle,
+     * already open, was then closed with nothing written, and that close
+     * replaced the file with an empty one.
+     *
+     * @param path - Relative path within the account store
+     * @param text - The file's new content
+     * @throws Error when a store call fails
+     */
     fsWriteString(path: string, text: string): Promise<void>;
     /**
      * Read a JSON file.
@@ -8692,13 +8742,11 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Write an object as JSON.
      *
-     * ONE round trip (`fs_put_json`). The handle sequence this used to run —
-     * fs_open, fs_write, fs_close — leaves a write handle open between
-     * messages, and the server commits that handle when the connection
-     * drops: a client that dies after fs_open replaces the file with an
-     * empty buffer. A browser reload mid-save was enough to zero a
-     * workspace file. A single request has no such window; one that never
-     * arrives leaves the file exactly as it was.
+     * ONE round trip (`fs_put_json`). The handle sequence — fs_open,
+     * fs_write, fs_close — takes three round trips, and its write is saved
+     * only by its fs_close: one still open when the connection ends is
+     * discarded. A single request writes the whole document or nothing; one
+     * that never arrives leaves the file exactly as it was.
      *
      * The whole value travels in that one message, so this is for complete
      * documents (it always was — the object is serialised in full either
@@ -9744,10 +9792,12 @@ export interface SettingSchema {
     /**
      * RocketRide editor extension via the JSON-Schema `format` keyword:
      *
-     * - `'rocketride.envkey'`  — the value is the NAME of a server-side
-     *   Variable (never the secret itself); renders as a Variable picker.
      * - `'rocketride.service'` — the value is a service id from the cached
      *   service catalog; renders as a service dropdown (see `classType`).
+     * - `'rocketride.envkey'`  — named a stored environment variable, which
+     *   has been removed; the setting renders as a plain text field.
+     *
+     * Any other format renders as a plain text field.
      */
     format?: string;
     /** Service classType filter — only used with format 'rocketride.service'. */
@@ -10769,12 +10819,11 @@ interface ShellConnectionEventMap {
         event: DAPMessage;
     };
     /**
-     * Server-pushed account update (e.g. subscription change, profile edit,
-     * environment variable change).
+     * Server-pushed account update (e.g. subscription change, profile edit).
      *
      * Triggered by the `apaext_account` DAP event. The payload is the
      * updated `ConnectResult` containing identity, organizations, teams,
-     * envKeys, and subscription status.
+     * and subscription status.
      */
     "shell:accountUpdate": ConnectResult;
     /**
@@ -10970,7 +11019,9 @@ interface ShellConnectionEventMap {
     /**
      * Request the shell open a built-in overlay (e.g. from a guest app's
      * profile/account menu, which can't render the shell's overlays directly).
-     * The `id` selects which overlay to show.
+     * The `id` selects which overlay to show. 'environment' stays in the
+     * frozen type, but stored environment variables are removed: a request
+     * for it opens nothing.
      */
     "shell:openOverlay": {
         id: "account" | "settings" | "environment";
@@ -11066,7 +11117,7 @@ interface IConnectionManager {
      * Returns the cached `ConnectResult` from the most recent successful
      * authentication, or `null` if never connected.
      *
-     * Contains identity, organizations, teams, envKeys, subscription status.
+     * Contains identity, organizations, teams, subscription status.
      */
     getAccountInfo(): unknown | null;
     /**
@@ -13646,10 +13697,16 @@ export declare function createPrefsHub(bus: IPrefsBus): IPrefsHub;
  * @returns The current value, or undefined before hydration / when unset.
  */
 export declare function usePref<M, K extends keyof M & string>(store: TypedPrefsStore<M>, key: K): M[K] | undefined;
-/** Prefs key: the one ordered toolbar list. */
+/** Prefs key: the one ordered module list. */
 export declare const DEV_TOOL_PINS_KEY = "devToolPins";
 /** Marks an entry the host bundle carries (builtin tool or chrome container). */
 export declare const BUILTIN_PIN_PREFIX = "builtin.";
+/** Files: the Explorer container. A list that lacks it gets it at the top. */
+export declare const FILES_MODULE = "builtin.explorer";
+/** Modules: the catalog container (`toolStore`). It cannot be removed, and a list that lacks it gets it at the bottom. */
+export declare const MODULES_MODULE = "builtin.toolStore";
+/** The list a workspace gets, and saves, while its list is empty or absent. */
+export declare const DEFAULT_MODULE_LIST: readonly string[];
 /**
  * The pin id for a chrome container id.
  *
@@ -13672,36 +13729,89 @@ export declare function containerIdOf(pinId: string): string;
  */
 export declare function isStoreToolPin(pinId: string): boolean;
 /**
- * Reads the list out of a prefs bag, tolerating anything that is not one.
+ * THE reader: the sidebar's module list. While the stored list is empty or
+ * absent this is {@link DEFAULT_MODULE_LIST}; otherwise it is the stored list
+ * with Files at the top and Modules at the bottom when they are missing.
+ * Nothing else is ever added here: a catalog module enters only through
+ * {@link addModule}, when the person installs it.
  *
- * @param prefs - A shell-partition prefs snapshot.
- * @returns The pins, or an empty list.
+ * @param prefs - The app partition's prefs snapshot. Before the workspace
+ *                file has loaded it is empty and reads as the default.
+ * @returns The list.
  */
-export declare function readDevToolPins(prefs: Record<string, unknown> | undefined): string[];
+export declare function readModuleList(prefs: Record<string, unknown> | undefined): string[];
+/** The prefs bag the writer stores the list in: a realm's PrefsStore satisfies it, and the extension host adapts its WorkspaceStore. */
+export interface ModuleListStore {
+    /** Settles once the bag holds the workspace file's own values (never rejects). */
+    readonly ready: Promise<void>;
+    /** The bag's current values. */
+    snapshot(): Record<string, unknown>;
+    /** Stores one key. */
+    set(key: string, value: unknown): void;
+}
+/** One change to the list: the new list given the list as read, or null for no change. */
+export type ModuleListEdit = (list: readonly string[]) => readonly string[] | null;
 /**
- * Whether a prefs bag holds a toolbar list at all.
+ * THE writer: applies one edit to the list as read and stores the result,
+ * made whole (Files and Modules in it, each entry once). It waits for the
+ * workspace file to load and reads the list only then, so an edit made
+ * before the load applies to the stored list and never replaces it with one
+ * built from the empty bag. Nothing is stored when the result is the list
+ * already stored.
  *
- * ABSENT is not EMPTY: a stored list, even `[]`, is the person's own. A value
- * that is not a list (which no writer produces) reads as no list, as
- * {@link readDevToolPins} reads it as empty.
- *
- * @param prefs - A HYDRATED prefs snapshot: a bag whose partition has not
- *                loaded yet holds no list whatever the file says.
- * @returns True when the bag carries the list.
+ * @param store - The app partition's prefs bag.
+ * @param edit - The change.
+ * @returns Settles once the edit has been applied.
  */
-export declare function hasDevToolPins(prefs: Record<string, unknown> | undefined): boolean;
+export declare function writeModuleList(store: ModuleListStore, edit: ModuleListEdit): Promise<void>;
 /**
- * Reads the list a host shows: the stored one, or, while the workspace has
- * none, today's default with the default store tools added where a first
- * install puts them (the host's builtins first, as that install materialises
- * them, then {@link DEFAULT_STORE_TOOL_PINS}).
+ * Saves the list as read: the default while the stored list is empty or
+ * absent, Files and Modules put in when they are missing. A host calls it
+ * once the workspace is open; it is the writer with no change of its own.
  *
- * @param prefs - A HYDRATED prefs snapshot (see {@link hasDevToolPins}).
- * @param builtinPins - This host's builtin pin ids in registration order;
- *                      empty for a host that cannot know them.
- * @returns The pins.
+ * @param store - The app partition's prefs bag.
+ * @returns Settles once the list has been saved.
  */
-export declare function readDevToolPinsOrDefault(prefs: Record<string, unknown> | undefined, builtinPins: readonly string[]): string[];
+export declare function saveModuleList(store: ModuleListStore): Promise<void>;
+/**
+ * Adds a module at the end of the list: a catalog module the person installs,
+ * or a built-in they enable.
+ *
+ * @param pinId - The module's list entry.
+ * @returns The edit (no change when the list holds it already).
+ */
+export declare function addModule(pinId: string): ModuleListEdit;
+/**
+ * Removes a module from the list. Modules itself cannot be removed.
+ *
+ * @param pinId - The module's list entry.
+ * @returns The edit (no change for Modules, or a module the list lacks).
+ */
+export declare function removeModule(pinId: string): ModuleListEdit;
+/**
+ * Moves one module beside another: a drag on any chrome. Every other entry,
+ * a hidden module included, keeps its place.
+ *
+ * @param pinId - The dragged module's list entry.
+ * @param targetId - The entry it was dropped on.
+ * @param after - True to land after the target, false before it.
+ * @returns The edit (no change when either entry is not in the list).
+ */
+export declare function moveModule(pinId: string, targetId: string, after: boolean): ModuleListEdit;
+/**
+ * Offers a built-in module that a setting controls (Source Control): the
+ * first time its setting shows it, it is added at the end unless the list
+ * holds it already. `offeredKey` records that the offer was made, so a
+ * module the person removes afterwards is not added again. The record is one
+ * true/false fact per such module, kept beside the list; it names no other
+ * module and no order.
+ *
+ * @param store - The app partition's prefs bag.
+ * @param pinId - The module's list entry.
+ * @param offeredKey - The prefs key that records the offer.
+ * @returns Settles once the offer has been made, or found made already.
+ */
+export declare function offerModule(store: ModuleListStore, pinId: string, offeredKey: string): Promise<void>;
 /**
  * The store-tool app ids in the list, in order — what a host must load.
  *
@@ -13709,18 +13819,6 @@ export declare function readDevToolPinsOrDefault(prefs: Record<string, unknown> 
  * @returns The store tool app ids.
  */
 export declare function storeToolIds(pins: readonly string[]): string[];
-/**
- * Folds a chrome's new container order back into the full pin list.
- *
- * Only the containers THIS chrome declares were draggable, so every other
- * entry (a store tool the server has not listed, a container belonging to a
- * different app) is preserved at its existing index rather than dropped.
- *
- * @param orderedContainerIds - The chrome's containers, in their new order.
- * @param pins - The current pin list.
- * @returns The list to persist.
- */
-export declare function applyContainerOrder(orderedContainerIds: readonly string[], pins: readonly string[]): string[];
 type Partition = string;
 /** The shell's own cross-app partition (theme, sidePanelOpen). */
 export declare const SHELL_PARTITION: Partition;
@@ -15408,7 +15506,8 @@ export interface SidebarProps {
     account: ShellAccountConfig;
     /** When true, the app switcher submenu in the footer is hidden. */
     hideAppSwitcher?: boolean;
-    /** Callback to open a shell overlay (account, settings, environment). */
+    /** Callback to open a shell overlay (account, settings). 'environment'
+     *  stays in the frozen type; the sidebar never requests it. */
     onOverlay: (overlay: "account" | "settings" | "environment") => void;
     /**
      * Server-probed edition flag (the 'saas' capability from the bootstrap
@@ -15704,7 +15803,7 @@ export interface SettingsHostStore {
     update(key: string, value: SettingValue | undefined): void;
 }
 /**
- * A host-injected RICH section: a self-managed body (Connections, Variables)
+ * A host-injected RICH section: a self-managed body (Connections, Account)
  * beside the schema sections. Rich sections own their whole pane INCLUDING
  * any footer (Save & Reconnect, per-card saves) — they never touch the
  * schema draft, and the schema Save/Cancel footer appears independently
@@ -15756,7 +15855,7 @@ export interface SettingsPageProps {
     updateSetting: (key: string, value: SettingValue | undefined) => void;
     /** Host store adapter for 'host'-scoped entries (VS Code only). */
     hostStore?: SettingsHostStore;
-    /** Host-injected rich sections (Connections, Variables). */
+    /** Host-injected rich sections (Connections, Account). */
     extraSections?: SettingsRichSection[];
     /** Deep link: the nav section to open on mount. */
     initialSectionId?: string;
@@ -16093,6 +16192,14 @@ export interface IButtonProps {
      * label; `title` is a tooltip, not a name.
      */
     ariaLabel?: string;
+    /**
+     * Let a long label wrap onto further lines instead of running past its
+     * container: the button is never wider than the container and grows in
+     * height (its size's height becomes the minimum). For a label the caller
+     * does not choose, such as a file path. Off by default: a button label is
+     * one line.
+     */
+    wrap?: boolean;
 }
 /**
  * Renders a themed action button.
@@ -16100,7 +16207,7 @@ export interface IButtonProps {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export declare function Button({ variant, small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel }: IButtonProps): React$1.ReactElement;
+export declare function Button({ variant, small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel, wrap }: IButtonProps): React$1.ReactElement;
 /** Semantic state variant shared by {@link StatusBadge} and {@link StatusDot}. */
 export type StatusVariant = "success" | "info" | "warning" | "error" | "muted";
 /** Props for the {@link StatusBadge} component. */
@@ -17713,6 +17820,11 @@ export interface IChatViewProps {
     emptySlot?: React$1.ReactNode;
     /** Optional node rendered before the input field (reserved for future attachments). */
     leadingInputSlot?: React$1.ReactNode;
+    /** A row of the host's controls above the input row (see ChatInputFieldProps.controlsRow). */
+    controlsRow?: {
+        start?: React$1.ReactNode;
+        end?: React$1.ReactNode;
+    };
     /** Turn controls from `useChatMessages().turn`: Stop (and Esc) while a turn runs, and Edit and Remove on queued messages. Without it the view is v0's. */
     turn?: ChatTurnView;
     /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
@@ -17824,7 +17936,8 @@ export interface TextResult {
  * @param props - {@link IChatViewProps}. The composer is disabled whenever
  *   `isConnected` is false; `emptyTitle` / `emptyDescription` configure the
  *   EmptyState for new conversations; `leadingInputSlot` is rendered before the
- *   input (reserved for future attachments); `turn` adds Stop (and Esc) while
+ *   input (reserved for future attachments); `controlsRow` puts the host's
+ *   controls in a row of their own above the input; `turn` adds Stop (and Esc) while
  *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
  *   the links and buttons of a row's card.
  * @returns The chat view element.
@@ -17858,6 +17971,15 @@ export interface ChatInputFieldProps {
     placeholder?: string;
     /** Optional node rendered before the input field (reserved for attachments). */
     leadingInputSlot?: React$1.ReactNode;
+    /**
+     * The host's controls in a row of their own above the input row: `start` at
+     * the container's left edge, `end` at its right. With it the input row is
+     * centred and the input is at most two thirds of the container's width.
+     */
+    controlsRow?: {
+        start?: React$1.ReactNode;
+        end?: React$1.ReactNode;
+    };
     /** Turn controls: a Stop button and Esc while a turn runs, text handed back by Stop or Edit lands in the box, and the box keeps its text in `turn.draft` when it has one. */
     turn?: ChatTurnView;
     /** When true, Send is enabled with no text (e.g. files are attached) and sends ''. */
@@ -19633,15 +19755,20 @@ interface EnvironmentViewProps {
     error?: string | null;
 }
 /**
- * EnvironmentView — host-agnostic environment variable management page.
- *
- * Renders env scope cards for one or more connection slots. When there
- * is a single slot, cards render directly. When there are multiple
- * slots, a TabControl strip switches between them.
- *
- * @param props - Environment view configuration and callbacks.
+ * EnvironmentView renders nothing and makes no call: stored environment
+ * variables have been removed and nothing reads them. It keeps its name and
+ * props for apps typed against the shell contract, and ignores every prop.
+ * A node takes a secret from its connection (Settings > Agent Connections).
  */
 export declare const EnvironmentView: React$1.FC<EnvironmentViewProps>;
+/**
+ * Refuses: stored environment variables have been removed, so there is no
+ * saved scope to describe. Kept with its frozen signature.
+ *
+ * @param changes - Ignored.
+ * @throws Error with {@link STORED_ENV_REMOVED}, always.
+ */
+export declare function savedEnv(changes: Record<string, string | null>): Record<string, string>;
 /**
  * Two-step checkout modal: PlanPicker (step 1) then Stripe Elements (step 2).
  *
@@ -19765,14 +19892,6 @@ interface UpgradeModalProps {
  * Stripe subscription modification with proration.
  */
 export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
-/**
- * The names a scope holds once the server confirmed a save: each name set or
- * kept shows the mask, and a deleted one is gone.
- *
- * @param changes - What the save sent (from envChanges).
- * @returns The saved names, each mapped to the mask.
- */
-export declare function savedEnv(changes: Record<string, string | null>): Record<string, string>;
 /**
  * The curated set of value symbols shell exposes to remote apps.
  *
@@ -19939,10 +20058,9 @@ export declare const shellApi: {
     readonly useAppTour: typeof useAppTour;
     readonly useTourMenu: typeof useTourMenu;
     readonly GuidedTour: typeof GuidedTour;
-    readonly applyContainerOrder: typeof applyContainerOrder;
     readonly containerIdOf: typeof containerIdOf;
-    readonly readDevToolPins: typeof readDevToolPins;
-    readonly readDevToolPinsOrDefault: typeof readDevToolPinsOrDefault;
+    readonly readModuleList: typeof readModuleList;
+    readonly writeModuleList: typeof writeModuleList;
     readonly storeToolIds: typeof storeToolIds;
     readonly DEV_TOOL_PINS_KEY: string;
     readonly appPartition: typeof appPartition;

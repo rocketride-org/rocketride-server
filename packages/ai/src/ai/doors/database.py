@@ -36,6 +36,19 @@ cut. The operations:
 - ``schema``: the target's tables, columns, primary keys and foreign keys;
 - ``begin``, ``commit``, ``rollback``: the handle's transaction.
 
+A transaction that ends in a failure (a statement past its time limit, the
+connection lost, the database rolling the whole transaction back under a
+failed statement) leaves the handle "ended by failure": every statement is
+refused as ``aborted`` until the node acknowledges it, so the rest of a batch
+is never run outside its transaction and saved statement by statement.
+The statement whose failure ended it (past its time limit, or one the database
+rolled the whole transaction back with, in the database's own words) is
+answered as ``not_committed``, so the node's record of the transaction ends
+with the handle's. ``rollback`` acknowledges it and succeeds; ``commit`` acknowledges it and is
+refused as ``aborted_commit`` (nothing was committed); ``begin`` acknowledges it
+and opens a new transaction. A statement outside any transaction is a unit of
+its own, whatever fails.
+
 The statement rules are :mod:`ai.common.database.statements`; the connection,
 its transaction and its savepoints are ``PipeConnection``; the values on the
 wire are :mod:`.values`. PostgreSQL through psycopg2, and SQLite files on a
@@ -92,7 +105,12 @@ _TIMED_OUT = (
 )
 _TIMED_OUT_IN_TRANSACTION = (
     'A statement ran past its time limit inside the transaction, so the transaction was rolled back: '
-    'nothing of it was committed.'
+    'nothing of it was committed. No statement runs on this handle until that is acknowledged: send rollback, or '
+    'begin to open a new transaction.'
+)
+_ROLLED_BACK_BY_THE_DATABASE = (
+    'With this statement the database rolled back the whole transaction: nothing of it was committed, and no '
+    'statement runs on this handle until that is acknowledged: send rollback, or begin to open a new transaction.'
 )
 _NOT_CONFORMING = 'standard_conforming_strings is off on this database, which the database door does not take.'
 _NO_SQLITE_MODES = 'This database is SQLite, whose transactions have no READ ONLY or DEFERRABLE mode.'
@@ -296,6 +314,8 @@ class DatabaseBackend:
         # PostgreSQL stops its own (statement_timeout, set in _bound and _reading)
         self._seconds = _seconds(args)
         self._deadline = time.monotonic() + self._seconds
+        # Whether the operation starts inside the handle's transaction, to tell below a transaction it ended
+        held = self._pc.in_transaction
         try:
             return handler(self, args), None
         # Step 3: a failure leaves by its kind. One already named goes as it is; a database error is named
@@ -307,16 +327,24 @@ class DatabaseBackend:
             if failure is None:
                 raise
             _log.debug('database door: %s failed as %s (%s)', op, failure.kind, type(exc).__name__)
-            # A statement stopped for time inside the transaction: SQLite has already rolled the whole
-            # transaction back and PostgreSQL has aborted it, so the door ends it and says so. Left open, the
-            # next statement would run and commit alone
-            if failure.kind == door.KIND_TIMEOUT and self._pc.in_transaction:
+            # Whether the database ended the handle's transaction under this very operation (PipeConnection saw
+            # the driver report none open after the failure): the handle is ended by failure already
+            ended = held and self._pc.ended_by_failure
+            # A statement stopped for time inside the transaction: SQLite may have rolled the whole transaction
+            # back and PostgreSQL has aborted it, so the door ends it and says so. The handle is left ended by
+            # failure: until a rollback, a commit or a begin acknowledges it every statement is refused, where
+            # one run now would be outside the transaction and saved alone
+            if failure.kind == door.KIND_TIMEOUT and (ended or self._pc.in_transaction):
                 self._deadline = None
-                try:
-                    self._pc.finish(commit=False)
-                except Exception as error:  # noqa: BLE001 - the transaction is gone either way
-                    _log.debug('database door: rollback after a timeout failed (%s)', type(error).__name__)
+                self._pc.fail_transaction()
                 failure = DoorQueryFailure(door.KIND_NOT_COMMITTED, _TIMED_OUT_IN_TRANSACTION)
+            # The database refused a statement and rolled the whole transaction back with it (SQLite's INSERT OR
+            # ROLLBACK, a trigger's RAISE(ROLLBACK)): its own message, and that the transaction went with it. It
+            # travels as not_committed, a kind every node already reads as the end of its transaction record, so
+            # the node's record and the handle's agree (no transaction open) without a new kind on the wire
+            elif ended and failure.kind == door.KIND_QUERY:
+                message = f'{str(failure).rstrip(".")}. {_ROLLED_BACK_BY_THE_DATABASE}'
+                failure = failure.reworded(message, door.KIND_NOT_COMMITTED)
             raise failure from None
         finally:
             self._deadline = None

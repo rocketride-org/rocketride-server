@@ -278,7 +278,8 @@ export function registerValidateCommands(program: Command): void {
 				'     (no file received a server validation verdict)',
 		)
 		.action(async (files: string[], options) => {
-			await runCliCommand(options, (out) => executeValidate(files, options, out));
+			// The files it reads, globs expanded, are the inputs a --json=FILE must not name
+			await runCliCommand(options, expandFilePatterns(files), (out) => executeValidate(files, options, out));
 		});
 
 	addConnectionOptions(validateCmd);

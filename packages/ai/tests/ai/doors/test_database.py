@@ -286,6 +286,119 @@ def test_close_rolls_an_open_transaction_back(door, handles):
     assert _names(handles()) == []
 
 
+# ==== A transaction a failure ended ====================================================================
+
+#: A write that never finishes and stores nothing meanwhile: the count of an endless series.
+_ENDLESS_WRITE = 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) INSERT INTO t (id, name) SELECT 99, count(*) FROM n'
+
+
+def _kind(backend, op, **args):
+    """The kind an operation failed with; None when it answered."""
+    try:
+        _call(backend, op, **args)
+    except DoorQueryFailure as failure:
+        return failure.kind
+    return None
+
+
+def _timed_out_in_a_transaction(door):
+    """Open a transaction on the handle, write row 1 in it, and let its next statement run past its time limit."""
+    _call(door, 'begin')
+    _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (1, 'a')")
+    return _failure(door, 'execute', sql=_ENDLESS_WRITE, timeout=0.2)
+
+
+def test_after_a_timeout_in_a_transaction_nothing_more_runs_and_the_commit_says_it_was_rolled_back(door, handles):
+    other = handles()
+    timed_out = _timed_out_in_a_transaction(door)
+    assert timed_out.kind == 'not_committed' and 'rolled back' in str(timed_out)
+
+    # The rest of the batch: a write, a read, the commit. None runs, so none is saved by itself
+    wrote = _kind(door, 'execute', sql="INSERT INTO t (id, name) VALUES (2, 'b')")
+    read = _kind(door, 'read', sql='SELECT name FROM t')
+    with pytest.raises(DoorQueryFailure) as committed:
+        _call(door, 'commit')
+    assert _names(other) == []
+    assert (wrote, read, committed.value.kind) == ('aborted', 'aborted', 'aborted_commit')
+    assert 'rolled back' in str(committed.value) and 'no changes were committed' in str(committed.value)
+    assert not door.in_transaction
+
+    # The commit was the acknowledgment: the handle works again, each statement a unit of its own
+    _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (3, 'c')")
+    assert _names(other) == ['c']
+    assert _kind(door, 'commit') == 'no_transaction'
+
+
+def test_a_rollback_acknowledges_a_transaction_a_timeout_ended_and_the_handle_works_again(door, handles):
+    other = handles()
+    _timed_out_in_a_transaction(door)
+    refused = _kind(door, 'execute', sql="INSERT INTO t (id, name) VALUES (2, 'b')")
+    again = _kind(door, 'execute', sql="INSERT INTO t (id, name) VALUES (2, 'b')")
+    assert _names(other) == [] and (refused, again) == ('aborted', 'aborted')
+
+    # The rollback answers as any rollback, and what follows runs: alone, then in a transaction of its own
+    assert _call(door, 'rollback') == {'inTransaction': False}
+    _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (3, 'c')")
+    _call(door, 'begin')
+    _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (4, 'd')")
+    assert _names(other) == ['c']
+    _call(door, 'commit')
+    assert _names(other) == ['c', 'd']
+
+
+def test_a_begin_acknowledges_a_transaction_a_timeout_ended_and_opens_a_new_one(door, handles):
+    other = handles()
+    _timed_out_in_a_transaction(door)
+    assert _call(door, 'begin') == {'inTransaction': True}
+    _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (2, 'b')")
+    assert _names(other) == []
+    _call(door, 'commit')
+    assert _names(other) == ['b']
+
+
+@pytest.mark.parametrize('how', ['insert or rollback', 'a trigger that raises rollback'])
+def test_a_transaction_sqlite_rolled_back_by_itself_saves_nothing_sent_after_it(door, handles, db_path, how):
+    # A trigger that ends the whole transaction, as INSERT OR ROLLBACK does on a conflict
+    raw = sqlite3.connect(db_path)
+    raw.execute(
+        "CREATE TRIGGER refuse_bad BEFORE INSERT ON t WHEN NEW.name = 'bad' "
+        "BEGIN SELECT RAISE(ROLLBACK, 'refused'); END"
+    )
+    raw.commit()
+    raw.close()
+    other = handles()
+    _call(door, 'begin')
+    _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (1, 'a')")
+    if how == 'insert or rollback':
+        failed = _failure(door, 'execute', sql="INSERT OR ROLLBACK INTO t (id, name) VALUES (1, 'dup')")
+    else:
+        failed = _failure(door, 'execute', sql="INSERT INTO t (id, name) VALUES (5, 'bad')")
+    # The node is told the transaction ended with nothing of it committed, in the database's own words
+    assert failed.kind == 'not_committed' and not door.in_transaction
+    assert ('UNIQUE' if how == 'insert or rollback' else 'refused') in str(failed)
+
+    # SQLite has no transaction open any more: what follows is refused, never run and saved by itself
+    wrote = _kind(door, 'execute', sql="INSERT INTO t (id, name) VALUES (2, 'b')")
+    committed = _kind(door, 'commit')
+    assert _names(other) == []
+    assert (wrote, committed) == ('aborted', 'aborted_commit')
+    assert 'rolled back' in str(failed)
+
+    # And after the acknowledgment the handle works again
+    _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (3, 'c')")
+    assert _names(other) == ['c']
+
+
+def test_a_failure_outside_a_transaction_leaves_the_handle_as_it_was(door, handles):
+    other = handles()
+    _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (1, 'a')")
+    assert _failure(door, 'execute', sql=_ENDLESS_WRITE, timeout=0.2).kind == 'timeout'
+    assert _failure(door, 'execute', sql="INSERT OR ROLLBACK INTO t (id, name) VALUES (1, 'dup')").kind == 'query'
+    _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (2, 'b')")
+    assert _names(other) == ['a', 'b']
+    assert _failure(door, 'rollback').kind == 'no_transaction'
+
+
 # ==== explain and schema ===============================================================================
 
 

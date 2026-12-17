@@ -152,6 +152,26 @@ def test_a_failed_final_transcription_is_raised_by_stop():
         node.stop()
 
 
+def test_a_failed_decoder_still_flushes_the_buffered_tail():
+    """The reader's stop() raising for a failed decoder must not drop the audio already buffered, nor the error."""
+    node, emitted = _make_node(chunk_duration=2)
+
+    # The reader's stop() fails the way a nonzero ffmpeg exit makes it fail
+    def failed_stop(self):
+        raise RuntimeError('[Reader] transcribe failed with exit code 1')
+
+    type(node).__mro__[1].stop = failed_stop
+
+    # One full buffer goes out while feeding; the 1s remainder is the tail stop() must flush
+    for _ in range(3):
+        node.feed(ONE_SECOND)
+    node.end()
+    with pytest.raises(RuntimeError, match='exit code 1'):
+        node.stop()
+
+    assert [ts for ts, _ in emitted] == [0.5, 2.5]
+
+
 def test_timestamp_is_captured_at_buffer_start_not_flush():
     """The base must come from the buffer's FIRST chunk; reading it at flush
     time would stamp the buffer with its end position.

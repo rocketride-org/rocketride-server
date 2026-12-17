@@ -37,8 +37,6 @@ import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
 import { TOOL_SETTINGS_CONTRIBUTIONS } from 'shared/tools/toolSettingsContributions';
 import { INTEGRATIONS_SETTINGS, INTEGRATIONS_APP_ID } from '../../../shared/integrationsSettings';
 import { useMirroredWorkspaceSettings } from './settingsMirror';
-import { EnvironmentSection } from './EnvironmentSection';
-import type { EnvSlotsPayload } from 'shared/ops/hostOps';
 import type { SettingsData as SharedSettingsData, SettingsConnectionMode, SettingsPayload, SettingsOpenArgs, CloudAuthStatus, EngineVersionItem as SharedEngineVersionItem, EngineVersionsPayload, EngineStatusPayload, EngineControlResult, EngineProgress, ServerProbeResult } from 'shared/ops/settingsOps';
 
 import 'shell/themes/rocketride-default.css';
@@ -80,7 +78,7 @@ registerSettings({
 	appId: INTEGRATIONS_APP_ID,
 	name: 'Integrations',
 	shells: ['vscode'],
-	// Nav order (product rule): Account 10, Environment Variables 20,
+	// Nav order (product rule): Account 10,
 	// Agent Connections 25 (built into the shell's Settings),
 	// Integrations 30, Connections 40, every other category 100.
 	order: 30,
@@ -89,10 +87,6 @@ registerSettings({
 
 /** Rich-section nav group: the two connection pages fold under one parent. */
 const CONNECTIONS_GROUP = { id: 'connections', label: 'Connections' };
-
-/** Env nav group — used only when dev and deploy have DISTINCT connections
- *  (the nav is the server selector; shared mode renders one flat entry). */
-const ENVIRONMENT_GROUP = { id: 'environment-group', label: 'Environment Variables' };
 
 /** The Account group's nav identity (Profile / Billing / API Keys children). */
 const ACCOUNT_GROUP = { id: 'account', label: 'Account' };
@@ -105,15 +99,12 @@ const PIPE_BUILDER_APP = {
 	description: 'Visual AI pipeline editor: run and deploy pipelines on RocketRide Cloud.',
 };
 
-/** Legacy open-args focus ids → the new nav section ids. The development
- *  slot's env section always carries the id 'environment', so the env deep
- *  link is static regardless of shared/split mode. */
+/** Legacy open-args focus ids → the new nav section ids. */
 const FOCUS_TO_SECTION: Record<string, string> = {
 	development: 'host:development',
 	deployment: 'host:deployment',
 	pipeline: 'builtin.pipelines',
 	integrations: INTEGRATIONS_APP_ID,
-	environment: 'environment',
 	account: 'account:profile',
 	'account:profile': 'account:profile',
 	'account:billing': 'account:billing',
@@ -382,18 +373,6 @@ export const Settings: React.FC = () => {
 	// SettingsPage follows changes live, so a re-fired open command retargets
 	// the nav without a remount (an unsaved draft survives).
 	const [initialSection, setInitialSection] = useState<string | undefined>(undefined);
-
-	// Env connection slots (shared vs distinct + per-slot state) — drives how
-	// many Environment Variables sections the nav shows.
-	const [envSlots, setEnvSlots] = useState<EnvSlotsPayload | null>(null);
-	useEffect(() => {
-		const off = cm.handle('host.envSlotsChanged', (p) => setEnvSlots(p as EnvSlotsPayload));
-		void cm.request('host.envSlots', {}).then(
-			(p) => setEnvSlots(p as EnvSlotsPayload),
-			() => { /* host not ready — the first push will seed us */ }
-		);
-		return off;
-	}, [cm]);
 
 	// ── Account group plumbing (the old Account page's host seams) ──────────
 	// Mirrored prefs (SHELL partition) answer DataGrid layout persistence for
@@ -980,25 +959,6 @@ export const Settings: React.FC = () => {
 		[settings, dirty, message, testMessage, engineVersions, engineVersionsLoading, devProbe, deployProbe, cloudSignedIn, cloudUserName, cloudSignedInUrl, cloudWaitlisted, cloudWaitlistedName, cloudPending, subscribed, dockerStatus, dockerProgress, dockerError, dockerBusy, dockerAction, dockerSelectedVersion, serviceStatus, serviceProgress, serviceError, serviceBusy, serviceAction, serviceSelectedVersion, dockerTags, sudoPromptVisible, sudoPasswordInput]
 	);
 
-	// Environment Variables sections — one flat entry when dev and deploy
-	// share a connection, else an accordion with the two slots as children
-	// (the nav IS the server selector). The dev section always carries the
-	// id 'environment' (the deep-link vocabulary).
-	const envSections = useMemo<SettingsRichSection[]>(() => {
-		if (!envSlots) return [];
-		const bySlot = new Map(envSlots.slots.map((s) => [s.slot, s]));
-		const dev = bySlot.get('development');
-		if (!dev) return [];
-		const deploy = envSlots.shared ? undefined : bySlot.get('deployment');
-		if (!deploy) {
-			return [{ id: 'environment', title: 'Environment Variables', order: 20, render: () => <EnvironmentSection slot={dev} label="Environment" /> }];
-		}
-		return [
-			{ id: 'environment', title: 'Development', group: ENVIRONMENT_GROUP, order: 20, render: () => <EnvironmentSection slot={dev} label="Development" /> },
-			{ id: 'environment:deployment', title: 'Deployment', group: ENVIRONMENT_GROUP, order: 20, render: () => <EnvironmentSection slot={deploy} label="Deployment" /> },
-		];
-	}, [envSlots]);
-
 	// Account group — Profile (identity + workspace master card, absorbing the
 	// old Organization/Teams/Members tabs), Billing, API Keys. Only with a
 	// signed-in account (the old page was gated on the cloud connection too).
@@ -1027,7 +987,7 @@ export const Settings: React.FC = () => {
 		];
 	}, [account?.organization, handleAccountSubscribe]);
 
-	const allSections = useMemo<SettingsRichSection[]>(() => [...extraSections, ...accountSections, ...envSections], [extraSections, accountSections, envSections]);
+	const allSections = useMemo<SettingsRichSection[]>(() => [...extraSections, ...accountSections], [extraSections, accountSections]);
 
 	return (
 		<div style={commonStyles.columnFill}>

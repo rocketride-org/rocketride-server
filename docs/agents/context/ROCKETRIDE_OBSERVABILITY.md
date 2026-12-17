@@ -743,7 +743,7 @@ await client.deleteLog({ projectId, name });
 Use these to persist a digest your service produced; reading the server's own
 recording is §8.1.
 
-**Retention caveat:** the run log is a window (ring + age retention), not an
+**Retention caveat:** the run log is a window (size + age retention), not an
 archive: the chapters response carries the horizon, `read` flags
 `truncatedAtSeq` when a range falls below it, and `delete` can advance it.
 For long-term history, copy what you need into your own store — the DVR is

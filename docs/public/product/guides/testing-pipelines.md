@@ -252,7 +252,7 @@ Node logic is Python, so it can be unit-tested directly. Nodes also have a
 Start with the earliest node whose output is wrong or empty, because errors
 downstream are usually consequences. Re-run with `pipelineTraceLevel='full'`
 (terminate the earlier run first, or `use()` returns its live control at the old
-level; the result's `reused` must be false) to read each node's output (text is cut at 2,000 characters; audio, image and video
+level; the result's `reused` must be false) to read each node's output (text is cut at 2,000 UTF-8 bytes; audio, image and video
 show only type and size, classifications only a count); `summary` shows sizes
 plus the final response, so it can contain the answer. See [Debug a pipeline](/guides/debugging) and
 [Observability](/guides/observability).

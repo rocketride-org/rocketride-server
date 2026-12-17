@@ -91,14 +91,23 @@ def test_a_key_or_a_base_url_in_the_config_no_longer_fits_the_schema(warnings, k
         _validator({'model': _MODEL, key: value}).validateConfig(syntaxOnly=False)
 
 
-def test_a_blank_custom_model_name_is_warned_about(warnings):
-    _validator({'model': 'custom', 'custom': {'customModel': '   '}}).validateConfig(syntaxOnly=False)
+@pytest.mark.parametrize('syntax_only', [False, True])
+def test_a_blank_custom_model_name_is_refused_by_the_schema(warnings, syntax_only):
+    """The schema's required check counts a model name of nothing but whitespace as missing."""
+    validator = _validator({'model': 'custom', 'custom': {'customModel': '   '}})
+    with pytest.raises(ConfigError, match='"custom.customModel" is required'):
+        validator.validateConfig(syntaxOnly=syntax_only)
 
-    assert warnings == ['Baidu Qianfan model name must not be empty.']
+    assert warnings == []
 
 
 def test_syntax_only_skips_the_local_checks(warnings):
-    _validator({'model': 'custom', 'custom': {'customModel': '   '}}).validateConfig(syntaxOnly=True)
+    # A view with no model name, which the local checks would warn about: the schema refuses
+    # one in a stored config, so the view stands in for it
+    validator = _validator({'model': _MODEL})
+    validator._config_restricted = _View()
+
+    validator.validateConfig(syntaxOnly=True)
 
     assert warnings == []
 

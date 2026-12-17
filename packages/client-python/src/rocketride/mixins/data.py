@@ -194,7 +194,8 @@ class DataMixin(DAPClient):
             Two calls that overlap (``asyncio.gather`` over one pipe) would
             otherwise interleave: the frames of two streamed writes share the
             pipe's numbering, so the frame that ends one would end a value
-            holding frames of both.
+            holding frames of both. The close holds it too, so it is sent
+            after every write called before it.
 
             Returns:
                 The pipe's write lock.
@@ -484,7 +485,8 @@ class DataMixin(DAPClient):
                             STREAM_EVENT,
                             body={'token': self._token, **self._binding_args(), 'streamSeq': seq, 'data': piece},
                         )
-                        await self._client._send(event)
+                        # Within the client's request_timeout: a server that stops reading holds the send
+                        await self._client._send_within(event)
                         since_ack += 1
 
                 # Every acknowledgement, in order: the first failure is the stream's
@@ -524,13 +526,28 @@ class DataMixin(DAPClient):
             ``TASK_CANCELLED`` instead of returning a result; it still releases
             the pipe.
 
+            The close takes its turn among the pipe's writes: called while a
+            write of the pipe is still out (a write on another task, or one not
+            awaited), it is sent once that write has ended, so it never reaches
+            the server ahead of the write's data. It waits for as long as the
+            write does; ``cancel()`` is how a caller ends a write that does not
+            return. When that write failed, the close is still sent, to release
+            the pipe, and answers as the server left the object: a streamed
+            write that did not finish has cancelled the pipe's request, so the
+            close raises ``PipeException`` code ``TASK_CANCELLED``; the write's
+            own error goes to whoever awaits the write. A close cancelled while
+            it still waits for that write (``asyncio.wait_for`` over it, say)
+            has sent nothing: the pipe stays open, and the caller closes or
+            cancels it again.
+
             Returns:
                 Dict: Results from processing the data you sent
 
             Raises:
                 PipeException: If the server reports a failure while finalizing
                     the pipe; ``code`` is ``TASK_CANCELLED`` after an accepted
-                    cancel (the object counts as failed).
+                    cancel (the object counts as failed), which includes the
+                    cancel a failed streamed write sends.
 
             Example:
                 pipe = await client.pipe(token, mimetype="text/csv")
@@ -542,6 +559,8 @@ class DataMixin(DAPClient):
             if not self._opened or self._closed:
                 return {}
 
+            # Whether the close request went out: only a sent close ends the pipe's binding on the server
+            sent = False
             try:
                 request = self._client.build_request(
                     'rrext_process',
@@ -552,7 +571,11 @@ class DataMixin(DAPClient):
                     token=self._token,
                 )
 
-                response = await self._client.request(request)
+                # After the pipe's writes: a close sent while a write is still out would reach the
+                # server before the write's data, which answers it for an object with nothing in it
+                async with self._one_write():
+                    sent = True
+                    response = await self._client.request(request)
 
                 if self._client.did_fail(response):
                     msg = response.get('message') or 'Failed to close a data pipe.'
@@ -563,17 +586,20 @@ class DataMixin(DAPClient):
                 return response.get('body', {})
 
             finally:
-                self._closed = True
+                # A close given up before it was sent left the server's pipe bound: the pipe stays open
+                # (and its SSE callback registered) so the caller can close or cancel it again
+                if sent:
+                    self._closed = True
 
-                # Unregister the SSE callback, and the subscription an older server needed
-                if self._on_sse is not None and self._pipe_id is not None and self._trace_id is not None:
-                    self._client._unregister_sse_pipe(self._trace_id)
-                    if getattr(self, '_subscribed', False):
-                        self._subscribed = False
-                        try:
-                            await self._client.set_events(self._token, [], pipe_id=self._pipe_id)
-                        except Exception:
-                            pass  # Best-effort cleanup
+                    # Unregister the SSE callback, and the subscription an older server needed
+                    if self._on_sse is not None and self._pipe_id is not None and self._trace_id is not None:
+                        self._client._unregister_sse_pipe(self._trace_id)
+                        if getattr(self, '_subscribed', False):
+                            self._subscribed = False
+                            try:
+                                await self._client.set_events(self._token, [], pipe_id=self._pipe_id)
+                            except Exception:
+                                pass  # Best-effort cleanup
 
         async def cancel(self) -> None:
             """
@@ -852,9 +878,45 @@ class DataMixin(DAPClient):
                 token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, buffer, params, on_sse
             )
 
-        # Create and use a temporary pipe for the data
+        # Any other payload goes through a pipe of its own
+        return await self._send_through_pipe(token, buffer, objinfo, mimetype, on_sse, params)
+
+    async def _send_through_pipe(
+        self,
+        token: str,
+        buffer: bytes,
+        objinfo: Optional[Dict[str, Any]],
+        mimetype: Optional[str],
+        on_sse,
+        params: Optional[Dict[str, Any]],
+        pipeline_trace_level: Optional[PipelineTraceLevel] = None,
+    ) -> PIPELINE_RESULT:
+        """
+        Send a whole payload through a temporary pipe: open, write (streamed to a server that takes it), close.
+
+        Args:
+            token: The control id, or an address the open resolves.
+            buffer: The payload.
+            objinfo: The object info; its size is set from the payload.
+            mimetype: The MIME type; None is the pipe's own default.
+            on_sse: async ``callback(type, data)`` for the pipe's SSE events, or None.
+            params: Per-call parameter values by public name.
+            pipeline_trace_level: The trace level the open binds the pipe at; None is the control's own.
+
+        Returns:
+            The close body.
+
+        Raises:
+            PipeException: The server refused the open, a write or the close.
+        """
+        # Create and use a temporary pipe for the data, bound at the caller's trace level
         pipe = await self.pipe(
-            token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, on_sse=on_sse, params=params
+            token,
+            self._objinfo_with_size(objinfo, len(buffer)),
+            mimetype,
+            on_sse=on_sse,
+            params=params,
+            pipeline_trace_level=pipeline_trace_level,
         )
 
         try:
@@ -1212,7 +1274,7 @@ class DataMixin(DAPClient):
                 self.debug_message(f'Upload completed: {filepath} ({bytes_sent} bytes, {upload_time:.2f}s)')
 
         # Create a coroutine for every file; at most max_concurrent run at once
-        self.debug_message(f'Starting upload of {len(normalized_files)} files (token={token})')
+        self.debug_message(f'Starting upload of {len(normalized_files)} files')
 
         semaphore = asyncio.Semaphore(max_concurrent)
 
@@ -1234,7 +1296,7 @@ class DataMixin(DAPClient):
         total_bytes = sum(r.get('bytes_sent', 0) for r in results if r and r.get('action') == 'complete')
 
         self.debug_message(
-            f'Upload completed: {successful_uploads} successful, {failed_uploads} failed, {total_bytes} total bytes transferred (token={token})'
+            f'Upload completed: {successful_uploads} successful, {failed_uploads} failed, {total_bytes} total bytes transferred'
         )
 
         return results

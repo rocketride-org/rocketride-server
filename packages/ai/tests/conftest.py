@@ -78,7 +78,9 @@ def pytest_configure(config):
 
 
 # The long-running test files, relative to this folder: every case in one is marked ``full``. ``ai:test`` leaves
-# them out and ``ai:test-full`` runs them first (packages/ai/scripts/tasks.js). Each took the hosted Linux
+# them out and ``ai:test-full`` runs them first (packages/ai/scripts/tasks.js). In CI they run in a step of
+# their own after the Test step (.github/workflows/_build.yaml, "Test the long-running ai tests"), selected by
+# the marker, so a file added here is run there too. Each took the hosted Linux
 # runner's main pass from 0.8 to 5.6 minutes (measured 2026-12-13), at 2 seconds a case or more
 FULL_TEST_FILES = (
     'ai/common/utils/test_outbound.py',
@@ -135,8 +137,8 @@ def _reset_keyring_backend():
     own (an extension's keyring wins). So a test that left a backend
     registered handed it to every later test in the same process: under
     xdist, ``test_doors_wiring``'s check that the server registers its own
-    file keyring then saw the leaked one (a real ``FileKeyringBackend`` on
-    ``dirname(sys.executable)``) whenever the worker had not run a test that
+    file keyring then saw the leaked one (a real ``FileKeyringBackend`` in
+    ``~/.rocketlib``) whenever the worker had not run a test that
     clears it in between. Cleared, not saved and restored: restoring would
     hand a leaked backend back. A test registers what it needs itself.
     """

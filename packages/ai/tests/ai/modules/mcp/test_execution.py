@@ -12,7 +12,7 @@ from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import execution
 from ai.modules.mcp.tools import register_all
 
-from .conftest import FAKE_ADDRESS
+from .conftest import FAKE_ADDRESS, FAKE_SOURCE_PROVIDER
 
 
 # Minimal inline pipeline used everywhere a definition is required — the
@@ -56,6 +56,17 @@ def test_execution_register_binds_handlers_directly():
         assert registry.handler(name) is not None
 
 
+def test_the_start_tools_take_a_fractional_ttl():
+    """The task server keeps a fractional ttl as a timeout of that length, so the tools declare it a number."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    schemas = {tool.name: tool.input_schema for tool in registry.tools()}
+
+    # A client that enforces the schema must be able to send 0.5
+    for name in ('run_pipeline', 'run_dropper_pipe'):
+        assert schemas[name]['properties']['ttl']['type'] == 'number', name
+
+
 # --- run_pipeline ------------------------------------------------------------
 
 
@@ -80,7 +91,13 @@ async def test_run_pipeline_returns_token_and_registers_it(fake_engine):
 
     result = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': PIPE})
 
-    assert result == {'ok': True, 'address': fake_engine._token, 'projectId': 'proj-fake', 'source': 'src-fake'}
+    assert result == {
+        'ok': True,
+        'address': fake_engine._token,
+        'reused': False,
+        'projectId': 'proj-fake',
+        'source': 'src-fake',
+    }
     assert fake_engine.used == [{'pipeline': PIPE, 'pipelineTraceLevel': 'summary'}]
     registered = tasks.get(fake_engine._token)
     assert registered is not None
@@ -608,3 +625,345 @@ async def test_run_pipeline_use_timeout_registers_no_token(fake_engine, monkeypa
     assert result['error_type'] == 'Timeout'
     assert 'start the task' in result['message']
     assert tasks.list() == []
+
+
+# --- send_files: a refused upload ------------------------------------------
+
+
+def _upload_row(filepath, error=None):
+    """One per-file row of ``RocketRideClient.send_files``: ``complete``, or ``error`` with the reason."""
+    row = {
+        'action': 'complete' if error is None else 'error',
+        'filepath': filepath,
+        'bytes_sent': 0 if error else 3,
+        'file_size': 3,
+        'upload_time': 0.01,
+        'result': None if error else {'objectId': 'obj-1'},
+    }
+    if error is not None:
+        row['error'] = error
+    return row
+
+
+@pytest.mark.asyncio
+async def test_send_files_reports_a_refused_upload_as_a_failure(fake_engine):
+    """The SDK reports a refused file in its row, not by raising: the call fails with the server's reason."""
+    rows = [_upload_row('/tmp/a.pdf', error='Task acme.proj.src is not running')]
+
+    async def _refused(files, token):
+        return rows
+
+    fake_engine.send_files = _refused
+    registry = ToolRegistry(local_engine=True)
+    execution.register(registry)
+
+    result = await registry.handler('send_files')(
+        fake_engine, TaskRegistry(), {'address': 'tok-1', 'files': ['/tmp/a.pdf']}
+    )
+
+    assert result['ok'] is False
+    assert result['error_type'] == 'UploadFailed'
+    assert '/tmp/a.pdf: Task acme.proj.src is not running' in result['message']
+    # The per-file rows still reach the caller
+    assert result['result'] == rows
+
+
+@pytest.mark.asyncio
+async def test_send_files_names_only_the_files_that_were_refused(fake_engine):
+    rows = [_upload_row('/tmp/a.pdf'), _upload_row('/tmp/b.pdf', error='refused')]
+
+    async def _partly_refused(files, token):
+        return rows
+
+    fake_engine.send_files = _partly_refused
+    registry = ToolRegistry(local_engine=True)
+    execution.register(registry)
+
+    result = await registry.handler('send_files')(
+        fake_engine, TaskRegistry(), {'address': 'tok-1', 'files': ['/tmp/a.pdf', '/tmp/b.pdf']}
+    )
+
+    assert result['ok'] is False
+    assert '1 of 2' in result['message']
+    assert '/tmp/b.pdf: refused' in result['message']
+    assert '/tmp/a.pdf' not in result['message']
+
+
+@pytest.mark.asyncio
+async def test_send_files_with_every_file_uploaded_is_ok(fake_engine):
+    rows = [_upload_row('/tmp/a.pdf'), _upload_row('/tmp/b.pdf')]
+
+    async def _uploaded(files, token):
+        return rows
+
+    fake_engine.send_files = _uploaded
+    registry = ToolRegistry(local_engine=True)
+    execution.register(registry)
+
+    result = await registry.handler('send_files')(
+        fake_engine, TaskRegistry(), {'address': 'tok-1', 'files': ['/tmp/a.pdf', '/tmp/b.pdf']}
+    )
+
+    assert result == {'ok': True, 'result': rows}
+
+
+# --- run_dropper_pipe: a pipeline that takes no data -------------------------
+
+
+def _answering_use(fake_engine, **answer):
+    """Make ``fake_engine.use`` answer the default identity with ``answer`` laid over it."""
+
+    async def _use(**kwargs):
+        fake_engine.used.append(kwargs)
+        return {
+            'token': fake_engine._token,
+            'address': FAKE_ADDRESS,
+            'projectId': 'proj-fake',
+            'source': 'src-fake',
+            'provider': FAKE_SOURCE_PROVIDER,
+            'reused': False,
+            **answer,
+        }
+
+    fake_engine.use = _use
+
+
+@pytest.mark.asyncio
+async def test_run_dropper_pipe_refuses_a_source_that_drives_itself_and_ends_the_run(fake_engine):
+    """A scan source (the default for a service that declares no sourceKind) never takes an upload."""
+    _answering_use(fake_engine, provider='ocr')
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+
+    result = await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE})
+
+    assert result['ok'] is False
+    assert result['error_type'] == 'BadRequest'
+    assert 'ocr' in result['message']
+    assert 'upload_url' not in result
+    # The run this call started is ended, and nothing is tracked for it
+    assert fake_engine.terminated == [fake_engine._token]
+    assert tasks.list() == []
+
+
+@pytest.mark.asyncio
+async def test_run_dropper_pipe_refuses_a_source_entered_by_tool_calls(fake_engine):
+    """A Tools endpoint transfers no data: its requests are tool calls."""
+    fake_engine._service_defs['tools'] = {
+        'classType': ['source', 'tools'],
+        'sourceKind': 'request',
+        'invoke': {'tool': {}},
+    }
+    _answering_use(fake_engine, provider='tools')
+    registry = ToolRegistry()
+    execution.register(registry)
+
+    result = await registry.handler('run_dropper_pipe')(fake_engine, TaskRegistry(), {'pipeline': PIPE})
+
+    assert result['ok'] is False
+    assert result['error_type'] == 'BadRequest'
+    assert fake_engine.terminated == [fake_engine._token]
+
+
+@pytest.mark.asyncio
+async def test_run_dropper_pipe_leaves_a_reused_run_it_refuses_running(fake_engine):
+    """A run the call attached to belongs to whoever started it: refused, never terminated here."""
+    _answering_use(fake_engine, provider='ocr', reused=True)
+    registry = ToolRegistry()
+    execution.register(registry)
+
+    result = await registry.handler('run_dropper_pipe')(fake_engine, TaskRegistry(), {'pipeline': PIPE})
+
+    assert result['ok'] is False
+    assert fake_engine.terminated == []
+
+
+# --- run_dropper_pipe: every upload-link slot is taken -----------------------
+
+
+def _full_link_slots(monkeypatch) -> TaskRegistry:
+    """A tracker whose one upload-link slot another run already holds live."""
+    from ai.modules.mcp import registry as registry_mod
+
+    # One slot, taken by another run's live link, so the next run's link is refused
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS', 1)
+    tasks = TaskRegistry()
+    tasks.add('other.proj.src', instance='other-run')
+    tasks.issue_upload_nonce('other.proj.src', None)
+    return tasks
+
+
+@pytest.mark.asyncio
+async def test_run_dropper_pipe_ends_the_run_it_started_when_no_upload_link_can_be_issued(fake_engine, monkeypatch):
+    """The link is refused after the start: the run this call started is ended and untracked, not left to its ttl."""
+    from ai.modules.mcp.registry import UploadLinksFull
+
+    tasks = _full_link_slots(monkeypatch)
+    registry = ToolRegistry()
+    execution.register(registry)
+
+    with pytest.raises(UploadLinksFull):
+        await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE})
+
+    assert fake_engine.terminated == [fake_engine._token]
+    assert tasks.get(fake_engine._token) is None
+    # The run holding the slot is untouched
+    assert tasks.get('other-run') is not None
+
+
+@pytest.mark.asyncio
+async def test_run_dropper_pipe_leaves_a_reused_run_running_when_no_upload_link_can_be_issued(fake_engine, monkeypatch):
+    """A run the call attached to belongs to whoever started it: the link is refused, the run is never terminated."""
+    from ai.modules.mcp.registry import UploadLinksFull
+
+    _answering_use(fake_engine, reused=True)
+    tasks = _full_link_slots(monkeypatch)
+    registry = ToolRegistry()
+    execution.register(registry)
+
+    with pytest.raises(UploadLinksFull):
+        await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE})
+
+    assert fake_engine.terminated == []
+    assert tasks.get(fake_engine._token) is not None
+
+
+@pytest.mark.asyncio
+async def test_run_dropper_pipe_ends_the_run_it_started_when_the_caller_is_at_its_own_link_cap(
+    fake_engine, monkeypatch
+):
+    """One caller past its share of the link slots: refused like a full server, and the run it started is ended."""
+    from ai.modules.mcp import identity
+    from ai.modules.mcp import registry as registry_mod
+    from ai.modules.mcp.registry import UploadLinksFull
+
+    # The caller already holds its one slot on another run; the server has plenty more
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS_PER_CALLER', 1, raising=False)
+    tasks = TaskRegistry()
+    tasks.add('other.proj.src', instance='other-run')
+    tasks.issue_upload_nonce('other.proj.src', 'rr_caller')
+    registry = ToolRegistry()
+    execution.register(registry)
+
+    # The same caller's next run gets no link
+    token = identity.CALLER_AUTH.set('rr_caller')
+    try:
+        with pytest.raises(UploadLinksFull):
+            await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE})
+    finally:
+        identity.CALLER_AUTH.reset(token)
+
+    # The run it started is ended and untracked; the caller's held run is untouched
+    assert fake_engine.terminated == [fake_engine._token]
+    assert tasks.get(fake_engine._token) is None
+    assert tasks.get('other-run') is not None
+
+
+@pytest.mark.asyncio
+async def test_run_dropper_pipe_refuses_a_caller_at_its_share_the_live_link_of_a_run_it_attaches_to(
+    fake_engine, monkeypatch
+):
+    """A caller taking over the live link of a run it attached to (reused) counts it against its own share."""
+    from ai.modules.mcp import identity
+    from ai.modules.mcp import registry as registry_mod
+    from ai.modules.mcp.registry import UploadLinksFull
+
+    # Caller B already holds its one slot on another run; the server has plenty more
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS_PER_CALLER', 1, raising=False)
+    tasks = TaskRegistry()
+    tasks.add('other.proj.src', instance='other-run')
+    tasks.issue_upload_nonce('other.proj.src', 'rr_b')
+    registry = ToolRegistry()
+    execution.register(registry)
+
+    async def _call_as(caller):
+        token = identity.CALLER_AUTH.set(caller)
+        try:
+            return await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE})
+        finally:
+            identity.CALLER_AUTH.reset(token)
+
+    # Caller A starts a run and holds its link
+    _answering_use(fake_engine, token='run-1', address='a.proj.src')
+    assert (await _call_as('rr_a'))['ok'] is True
+
+    # Caller B attaches to that live run: its link would be B's second, so it is refused and the run left running
+    _answering_use(fake_engine, token='run-1', address='a.proj.src', reused=True)
+    with pytest.raises(UploadLinksFull, match='1 runs'):
+        await _call_as('rr_b')
+    assert fake_engine.terminated == []
+
+    # The run's link is still counted as A's: A's next run is past A's share
+    tasks.add('c.proj.src', instance='run-3')
+    with pytest.raises(UploadLinksFull):
+        tasks.issue_upload_nonce('c.proj.src', 'rr_a')
+
+
+@pytest.mark.asyncio
+async def test_run_dropper_pipe_frees_a_runs_link_slot_at_the_runs_own_ttl(fake_engine, monkeypatch):
+    """A run started with a short ttl has ended by that ttl: its link slot goes to the next run then, not 15 minutes on."""
+    from ai.modules.mcp import registry as registry_mod
+
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS', 1)
+    clock = [1000.0]
+    monkeypatch.setattr(registry_mod, '_now', lambda: clock[0])
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+
+    # A run with a 5 second ttl takes the one slot
+    _answering_use(fake_engine, token='run-1', address='a.proj.src')
+    first = await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE, 'ttl': 5})
+    assert first['ok'] is True
+
+    # Past that ttl another run gets a link
+    clock[0] += 6
+    _answering_use(fake_engine, token='run-2', address='b.proj.src')
+    try:
+        second = await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE})
+    except registry_mod.UploadLinksFull as refused:
+        pytest.fail(f'the slot of a run past its ttl was still held: {refused}')
+    assert second['ok'] is True
+
+
+# --- use_existing: the run answering is another pipeline ---------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['run_pipeline', 'run_dropper_pipe'])
+async def test_a_start_tool_refuses_an_attach_to_a_different_pipeline(fake_engine, tool):
+    """use_existing attached to a live run of another configuration: the caller's pipeline would not run."""
+    _answering_use(fake_engine, reused=True, ignored=['pipeline'])
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+
+    result = await registry.handler(tool)(
+        fake_engine, tasks, {'pipeline': PIPE, 'inputs': 'hello', 'use_existing': True}
+    )
+
+    assert result['ok'] is False
+    assert result['error_type'] == 'BadRequest'
+    assert FAKE_ADDRESS in result['message']
+    # The server compares the whole configuration, so the message names all of it, not the pipeline alone
+    assert 'different configuration (pipeline, threads or roots)' in result['message']
+    assert 'use_existing' in result['hint']
+    # Nothing is sent into the other pipeline, and the run it attached to keeps running
+    assert fake_engine.sent == []
+    assert fake_engine.terminated == []
+    assert tasks.list() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['run_pipeline', 'run_dropper_pipe'])
+@pytest.mark.parametrize('reused', [False, True])
+async def test_a_start_tool_says_whether_it_started_or_reused_the_run(fake_engine, tool, reused):
+    _answering_use(fake_engine, reused=reused)
+    registry = ToolRegistry()
+    execution.register(registry)
+
+    result = await registry.handler(tool)(fake_engine, TaskRegistry(), {'pipeline': PIPE})
+
+    assert result['ok'] is True
+    assert result.get('reused') is reused

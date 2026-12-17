@@ -22,11 +22,20 @@
 # =============================================================================
 
 import asyncio
+import os
 import secrets
 import threading
 import uuid
 from typing import Any, Callable, Dict
 from urllib.parse import urlparse
+
+from depends import depends  # type: ignore
+
+# A source's endpoint polls before any object reaches the node, so before IGlobal.beginGlobal installs
+# anything: install the node's requirements (aiohttp is not among the engine's own) as the module loads
+requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
+depends(requirements)
+
 from requests.status_codes import codes as status_codes
 from fastapi.responses import JSONResponse
 

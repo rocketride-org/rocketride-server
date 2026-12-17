@@ -24,7 +24,8 @@
 What a credential fetch handed out, masked in text and never in pipeline data.
 
 Every form a value is masked in has a case here (``credential_scrub.FORMS``, and the values a fetch derives:
-a JSON secret's members, a multi-line secret's lines, an HTTP Basic pair). Pipeline data is never masked, and each
+a JSON secret's members, a multi-line secret's lines, an HTTP Basic pair), and so has each cut that can split a value
+(a capped trace's preview, a lane's text the engine cut at its limit). Pipeline data is never masked, and each
 masking entry point has a case proving it. The scrubber writes nothing to any log, a miss and a failure included.
 The scan's cost per line is bounded against a plain substring pass over the same forms.
 """
@@ -74,10 +75,24 @@ def test_a_value_is_masked_in_each_form_it_leaves_in(control, name, encode):
     assert credential_scrub.mask(line, [control]) == 'request failed: *** was refused', name
 
 
+#: The forms that change only a value's line breaks: the one-line test secret is its plain form in them
+LINE_BREAK_FORMS = {'line breaks flattened by the engine', 'line breaks flattened by the engine in a trace'}
+
+#: The form that changes only a value's trailing blanks: the test secret, which ends in none, is its plain form in it
+TRIMMED_FORM = 'trailing blanks trimmed at a line end'
+
+
 def test_every_form_but_the_first_changes_the_test_secret_so_each_case_tests_an_encoding():
-    """The cases above are not the plain value again: every form but "as given" writes the test secret differently."""
+    """
+    The cases above are not the plain value again: every form but "as given" writes the test secret differently.
+    The line-break forms write a one-line value as it is, so they are held to a multi-line one here (and have their
+    own cases below, in the engine's spellings); the trimmed form is held to a value ending in a blank.
+    """
+    names = [name for name, _encode in credential_scrub.FORMS]
+    assert LINE_BREAK_FORMS <= set(names) and TRIMMED_FORM in names and len(set(names)) == len(names)
     for name, encode in credential_scrub.FORMS[1:]:
-        assert encode(SECRET) != SECRET, name
+        value = 'first-pw\r\nsecond' if name in LINE_BREAK_FORMS else SECRET + ' ' if name == TRIMMED_FORM else SECRET
+        assert encode(value) != value, name
 
 
 def test_a_value_quote_escaped_by_the_repr_of_a_longer_string_is_masked(control):
@@ -217,6 +232,321 @@ def test_a_line_of_a_multi_line_secret_is_masked_on_its_own(control):
 
     assert credential_scrub.mask(f'line: {body}', [control]) == 'line: ***'
     assert credential_scrub.mask(begin, [control]) == begin
+
+
+# ---------------------------------------------------------------------------
+# The spellings percent-encoders write
+# ---------------------------------------------------------------------------
+
+#: A secret and one spelling of it, each written out as the named encoder writes it (never computed by the module)
+PERCENT_SPELLINGS = [
+    # urllib.parse.quote with its default safe: the slash stays, the plus and the equals sign are encoded
+    ('quote, slash kept', 'ab/cd+ef=gh01', 'ab/cd%2Bef%3Dgh01'),
+    ('quote, slash kept, a space', 'ab/cd ef+gh01', 'ab/cd%20ef%2Bgh01'),
+    # JavaScript's encodeURIComponent leaves ! ' ( ) * as they are
+    ('encodeURIComponent', "it's(a)key*1!+x/y", "it's(a)key*1!%2Bx%2Fy"),
+    # An encoder that writes its hex digits in lower case
+    ('lower-case hex', 'ab/cd+ef=gh01', 'ab%2fcd%2bef%3dgh01'),
+    ('lower-case hex, slash kept', 'ab/cd+ef=gh01', 'ab/cd%2bef%3dgh01'),
+    ('lower-case hex, form-encoded', 'ab/cd ef+gh01', 'ab%2fcd+ef%2bgh01'),
+    # aiohttp's URL library, for a secret of any control: ! stays, the slash is encoded
+    ('aiohttp re-quoted', 'Prx!pw/2026-x', 'Prx!pw%2F2026-x'),
+    # requests re-quotes every URL it prepares (requests.utils.requote_uri): reserved characters, brackets and a %
+    # stay; a space, a quote and non-ASCII are encoded
+    ('requests re-quoted', 'ab/cd+ef gh01', 'ab/cd+ef%20gh01'),
+    ('requests re-quoted, brackets and a percent', 'k[1]=a%-b c#d', 'k[1]=a%-b%20c#d'),
+    ('requests re-quoted, non-ASCII', 'café:p@ss w0rd', 'caf%C3%A9:p@ss%20w0rd'),
+    # ...an escape of an unreserved character is decoded, and an escape that is not hex makes every % encoded
+    ('requests re-quoted, an unreserved escape', 'pw%41bc d/ef', 'pwAbc%20d/ef'),
+    ('requests re-quoted, an escape that is not hex', 'pw%zz%2F d/e', 'pw%25zz%252F%20d/e'),
+    # JavaScript's encodeURI keeps the same reserved characters, but encodes brackets and every %
+    ('encodeURI', 'k[1]=a%-b c#d', 'k%5B1%5D=a%25-b%20c#d'),
+]
+
+
+@pytest.mark.parametrize(('name', 'secret', 'spelled'), PERCENT_SPELLINGS, ids=[row[0] for row in PERCENT_SPELLINGS])
+def test_a_value_is_masked_as_each_common_percent_encoder_writes_it(control, name, secret, spelled):
+    """A secret with a slash and a character that needs encoding, in a URL some client built, reads ***."""
+    credential_scrub.register_values(control, [secret])
+
+    assert credential_scrub.mask(f'GET https://api.example.invalid/v1?key={spelled}&n=1 failed', [control]) == (
+        'GET https://api.example.invalid/v1?key=***&n=1 failed'
+    ), name
+
+
+def test_a_value_no_encoder_changes_holds_no_form_twice():
+    """A form is held once: a value every encoder writes as it is costs the scan its plain form and its base64."""
+    value = 'placeholder0123456789'
+    encoded = base64.b64encode(value.encode('ascii')).decode('ascii')
+    assert '+' not in encoded and '/' not in encoded, 'the URL-safe base64 of the case is its base64'
+
+    assert credential_scrub.forms_of(value) == {value, encoded}
+
+
+# ---------------------------------------------------------------------------
+# A multi-line secret in text the engine flattened
+# ---------------------------------------------------------------------------
+
+#: A multi-line secret whose lines are each too short to be held alone, and the engine's spelling of it: the engine
+#: writes a warning's or an error's text with a space for each line-break character, and a trace with * for each \n
+FLATTENED = [
+    ('LF', 'first-pw\nsecond\nthird', 'first-pw second third'),
+    ('CR LF', 'first-pw\r\nsecond\r\nthird', 'first-pw  second  third'),
+    ('form feed and vertical tab', 'first-pw\fsecond\vthird', 'first-pw second third'),
+    ('LF, joined as a trace', 'first-pw\nsecond\nthird', 'first-pw*second*third'),
+    ('CR LF, joined as a trace', 'first-pw\r\nsecond\r\nthird', 'first-pw *second *third'),
+]
+
+
+@pytest.mark.parametrize(('name', 'secret', 'flattened'), FLATTENED, ids=[row[0] for row in FLATTENED])
+def test_a_multi_line_secret_is_masked_where_the_engine_flattened_its_line_breaks(control, name, secret, flattened):
+    """An error's text reaches the server with its line breaks replaced: the secret is masked in that spelling."""
+    credential_scrub.register_values(control, credential_scrub.handed_forms([secret], []))
+    body = {'message': f'Error*login failed with {flattened} at node.py:12'}
+
+    credential_scrub.mask_event('apaevt_status_error', body, [control])
+
+    assert body['message'] == 'Error*login failed with *** at node.py:12', name
+
+
+def test_a_pem_key_in_flattened_text_is_masked_whole_its_short_last_line_included(control):
+    """
+    A PEM key's last body line is shorter than a line held alone, and the key ends in a line break the writer of the
+    text may have trimmed: in an error's flattened text the whole key reads ***, that last line with it.
+    """
+    # Built from parts and a placeholder body: no key-shaped text in the source for a secret scanner to flag
+    kind = ' '.join(('PRIVATE', 'KEY'))
+    lines = [f'-----BEGIN {kind}-----', 'placeholder-pem-body-line-0123456789-abcdefghijklmnop', 'tail9w==']
+    lines.append(f'-----END {kind}-----')
+    credential_scrub.register_values(control, credential_scrub.handed_forms(['\n'.join(lines) + '\n'], []))
+    body = {'message': 'Error*cannot load the key ' + ' '.join(lines)}
+
+    credential_scrub.mask_event('apaevt_status_error', body, [control])
+
+    assert body['message'] == 'Error*cannot load the key ***'
+
+
+# ---------------------------------------------------------------------------
+# A trace text the engine cut at its limit
+# ---------------------------------------------------------------------------
+
+
+def _lane_trace(member, text):
+    """A leave trace of the text or table lane as the engine writes it at the FULL trace level."""
+    trace = {'lane': member, 'result': 'continue', 'data': {'length': 9000, member: text}}
+    return {'op': 'leave', 'pipeId': 1, 'trace': trace}
+
+
+@pytest.mark.parametrize('member', ['text', 'table'])
+@pytest.mark.parametrize('filler', ['x', 'é'], ids=['ascii', 'two-byte characters'])
+def test_a_value_the_engines_trace_limit_cut_has_its_tail_masked(control, member, filler):
+    """
+    The engine cuts a lane's text at 2,000 bytes and flags nothing: a value the cut split leaves its start at the end
+    of the text, which is masked. The limit is counted in bytes of UTF-8, so a text of fewer characters is cut too.
+    """
+    secret = 'cut-secret-0123456789-abcdefgh'  # gitleaks:allow (a fixture)
+    kept = secret[:22]
+    credential_scrub.register_values(control, [secret])
+    lead = 'row ' + filler * ((2000 - len(kept) - 4) // len(filler.encode('utf-8')))
+    text = lead + kept
+    assert len(text.encode('utf-8')) == 2000, 'the text is as long as the engine leaves a cut one'
+    body = _lane_trace(member, text)
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    assert body['trace']['data'][member] == lead + '***'
+    assert body['trace']['data']['length'] == 9000
+
+
+def test_a_trace_text_shorter_than_the_engines_limit_keeps_an_ending_that_begins_a_value(control):
+    """A text the engine did not cut ends where its writer ended it: an ending that begins a held value is no cut."""
+    secret = 'cut-secret-0123456789-abcdefgh'  # gitleaks:allow (a fixture)
+    credential_scrub.register_values(control, [secret])
+    text = 'x' * 1977 + secret[:22]
+    body = _lane_trace('text', text)
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    assert len(text.encode('utf-8')) == 1999 and body['trace']['data']['text'] == text
+
+
+def test_a_cut_that_leaves_fewer_characters_of_a_value_than_the_shortest_tail_shows_them(control):
+    """The limit of the cut-tail rule: a tail shorter than MIN_TAIL is not masked (it would mask ordinary endings)."""
+    secret = 'cut-secret-0123456789-abcdefgh'  # gitleaks:allow (a fixture)
+    credential_scrub.register_values(control, [secret])
+    text = 'x' * (2000 - credential_scrub.MIN_TAIL + 1) + secret[: credential_scrub.MIN_TAIL - 1]
+    body = _lane_trace('text', text)
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    assert body['trace']['data']['text'] == text
+
+
+def test_the_longest_cut_tail_is_masked_whichever_form_it_begins(control):
+    """Two held values begin alike: the tail is read against each, and the longer match is the one masked."""
+    credential_scrub.register_values(control, ['abcd-abcd-one-0123', 'abcd-two-456789'])
+    forms = credential_scrub.held_forms([control])
+
+    assert credential_scrub._mask_cut_tail('text abcd-abcd-one', forms) == 'text ***'
+    assert credential_scrub._mask_cut_tail('text abcd-tw', forms) == 'text ***'
+    assert credential_scrub._mask_cut_tail('text abc', forms) == 'text abc'
+    assert credential_scrub._mask_cut_tail('abcd-abcd', forms) == '***'
+
+
+#: A cut value and a shorter held value that overlaps it: one that begins it, and one that ends where it begins
+_CUT = 'abcdefgh' + '0123456789' * 10  # gitleaks:allow (a fixture)
+_OVERLAPS = {
+    'a held value begins the cut one': ('abcdefgh', _CUT[:60]),
+    'a held value ends inside the cut one': ('pre-held-abcdefgh', 'pre-held-' + _CUT[:51]),
+}
+
+
+@pytest.mark.parametrize('member', ['text', 'table'])
+@pytest.mark.parametrize(('held', 'ending'), list(_OVERLAPS.values()), ids=list(_OVERLAPS))
+def test_a_cut_value_overlapped_by_another_held_value_is_masked_to_the_end(control, member, held, ending):
+    """The cut tail is read in the text as it arrived: masking the overlapping value first would hide its start."""
+    credential_scrub.register_values(control, [held, _CUT])
+    text = 'x' * (2000 - len(ending)) + ending
+    body = _lane_trace(member, text)
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    assert body['trace']['data'][member] == 'x' * (2000 - len(ending)) + '***'
+
+
+@pytest.mark.parametrize(('held', 'ending'), list(_OVERLAPS.values()), ids=list(_OVERLAPS))
+def test_a_capped_preview_cut_inside_a_value_another_held_value_overlaps_is_masked_to_the_end(control, held, ending):
+    """The preview's cut tail is read before any whole form is masked, as a lane text's is."""
+    credential_scrub.register_values(control, [held, _CUT])
+    body = {'trace': {'truncated': True, 'originalBytes': 2_000_000, 'preview': '{"data": "lots of text ' + ending}}
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    assert body['trace']['preview'] == '{"data": "lots of text ***'
+
+
+# ---------------------------------------------------------------------------
+# A node's output line the engine's output sink cut
+# ---------------------------------------------------------------------------
+
+#: A held value of plain characters, so each cut through it is read against its written form alone
+CUT_SECRET = 'cut-secret-0123456789-abcdefgh'  # gitleaks:allow (a fixture)
+
+
+def _pieces(control, pieces, cuts, stream='console'):
+    """
+    The output events of a node line's pieces, as the stdio reader delivers them, masked in order with one carry.
+
+    Args:
+        control: The control whose values mask them.
+        pieces: ``(text, goes_on)`` per piece: True for a piece the sink ended, False for the last one, None for a plain
+            line (no cut member at all, as an engine with no ``>CUT`` frame sends every line).
+        cuts: The engine's carry, kept across the calls.
+        stream: The output category ('console' for stdout, 'stderr').
+
+    Returns:
+        The bodies, as masking left them.
+    """
+    bodies = []
+    for text, goes_on in pieces:
+        body = {'category': stream, 'output': f'{text}\n'}
+        if goes_on is not None:
+            body['cut'] = goes_on
+        credential_scrub.mask_event('output', body, [control], cuts)
+        bodies.append(body)
+    return bodies
+
+
+@pytest.mark.parametrize('at', range(1, len(CUT_SECRET)))
+def test_a_value_the_sink_cut_at_its_longest_line_is_masked_on_both_sides_of_the_cut(control, at):
+    """
+    The sink ends a node line at its longest and the rest arrives as the next piece: the end of the first piece is
+    masked at once when it is a held value's start of MIN_TAIL characters or more, and the rest of the value is masked
+    at the head of the next piece, wherever the cut falls.
+    """
+    credential_scrub.register_values(control, [CUT_SECRET])
+    cuts = {}
+
+    first, last = _pieces(
+        control, [('x' * 40 + ' key ' + CUT_SECRET[:at], True), (CUT_SECRET[at:] + ' done', False)], cuts
+    )
+
+    shown = CUT_SECRET[:at] if at < credential_scrub.MIN_TAIL else '***'
+    assert first == {'category': 'console', 'output': 'x' * 40 + f' key {shown}\n'}
+    assert last == {'category': 'console', 'output': '*** done\n'}
+    # The last piece ended the line: nothing is carried to the next one
+    assert cuts == {}
+
+
+def test_a_partial_line_flushed_in_short_pieces_shows_no_more_than_the_shortest_tail(control):
+    """
+    A node that writes a value a few characters at a time, slower than the sink's partial wait, has each few ended as
+    a piece of its own: every piece after the first MIN_TAIL characters of the value is masked, its last one too.
+    """
+    credential_scrub.register_values(control, [CUT_SECRET])
+    cuts = {}
+    chunks = [CUT_SECRET[i : i + 3] for i in range(0, len(CUT_SECRET), 3)]
+
+    bodies = _pieces(control, [(chunk, True) for chunk in chunks[:-1]] + [(chunks[-1], False)], cuts)
+
+    outputs = [body['output'] for body in bodies]
+    assert outputs == [chunks[0] + '\n'] + ['***\n'] * (len(chunks) - 1)
+    assert cuts == {}
+
+
+def test_a_cut_on_one_stream_never_joins_a_piece_of_the_other(control):
+    """The carry is kept per stream: stderr's next line is no continuation of stdout's cut, and is masked on its own."""
+    credential_scrub.register_values(control, [CUT_SECRET])
+    cuts = {}
+
+    (first,) = _pieces(control, [('key ' + CUT_SECRET[:10], True)], cuts, 'console')
+    (other,) = _pieces(control, [(CUT_SECRET[10:] + ' plain', None)], cuts, 'stderr')
+    (last,) = _pieces(control, [(CUT_SECRET[10:], False)], cuts, 'console')
+
+    assert first['output'] == 'key ***\n'
+    assert other['output'] == CUT_SECRET[10:] + ' plain\n'
+    assert last['output'] == '***\n'
+
+
+def test_an_engine_that_marks_no_cut_has_each_line_masked_as_before(control):
+    """
+    Lines with no cut member (an engine that writes no ``>CUT`` frame) are masked whole-form only, line by line: an
+    ending that begins a value and a line that begins with the rest of it read as written, and nothing is carried.
+    """
+    credential_scrub.register_values(control, [CUT_SECRET])
+    cuts = {}
+
+    first, last = _pieces(control, [('key ' + CUT_SECRET[:12], None), (CUT_SECRET[12:] + ' done', None)], cuts)
+
+    assert first == {'category': 'console', 'output': 'key ' + CUT_SECRET[:12] + '\n'}
+    assert last == {'category': 'console', 'output': CUT_SECRET[12:] + ' done\n'}
+    assert cuts == {}
+
+
+def test_node_text_spelled_like_a_cut_frame_is_a_plain_line_and_carries_nothing(control):
+    """
+    A node line that reads like the sink's frame reaches the server escaped, as a plain line with no cut member: it is
+    masked as any line is, and the line after it is no continuation of it.
+    """
+    credential_scrub.register_values(control, [CUT_SECRET])
+    cuts = {}
+
+    first, last = _pieces(control, [('\\>CUT*1*key ' + CUT_SECRET[:12], None), (CUT_SECRET[12:] + ' done', None)], cuts)
+
+    assert first['output'] == '\\>CUT*1*key ' + CUT_SECRET[:12] + '\n'
+    assert last['output'] == CUT_SECRET[12:] + ' done\n'
+    assert cuts == {}
+
+
+def test_a_cut_piece_with_nothing_held_carries_nothing_and_loses_its_member(control):
+    """With no value held the pieces read as written; the cut member is the server's own and never goes on."""
+    cuts = {}
+
+    first, last = _pieces(control, [('key ' + CUT_SECRET[:12], True), (CUT_SECRET[12:], False)], cuts)
+
+    assert first == {'category': 'console', 'output': 'key ' + CUT_SECRET[:12] + '\n'}
+    assert last == {'category': 'console', 'output': CUT_SECRET[12:] + '\n'}
+    assert cuts == {}
 
 
 def test_a_user_and_secret_in_an_http_basic_header_are_masked(control):
@@ -471,7 +801,8 @@ def test_a_service_account_key_registers_a_bounded_number_of_forms(control):
     The count the scan pays per line: the key, its non-URL members, its PEM's lines, each in every form.
 
     No Basic pair (a service account connection has no user-like plain field), and the four URL members are not
-    held. About 40 values in up to 8 forms each, deduplicated: a few hundred forms at most.
+    held. About 40 values, each in the forms that differ for it (a body line of letters and digits has two, the
+    key file and its PEM have each of them), deduplicated: a few hundred forms at most.
     """
     fields = {'serviceAccountKey': _service_account_key(), 'projectId': 'placeholder-project-123'}
     values = credential_scrub.handed_forms(
@@ -586,6 +917,12 @@ def test_a_value_escaped_inside_a_trace_string_is_masked_in_the_capped_preview(c
     assert '***' in preview
 
 
+# A ratio of two times, so both sides must run untraced: `full` takes it out of the quick suite, which runs under
+# --cov of packages/ai/src/ai. There the masked side (credential_scrub.py, inside the measured source) pays the
+# coverage tracer on every line and the plain side (a loop in this file, outside it) pays nothing: the ratio reads
+# about 2.3 for code that measures 1.5 untraced, and 4.63 was read on a CI runner against the bound of 3.
+# @pytest.mark.no_cover does not help: under xdist the tracer stays installed in the test (2.3 with it too).
+@pytest.mark.full
 def test_masking_a_line_with_a_service_account_key_costs_a_bounded_ratio_of_a_plain_pass(control):
     """
     The worst realistic key, against the least any value scan does: one substring test per held form, same set.
@@ -672,7 +1009,7 @@ def test_masking_a_line_costs_a_bounded_ratio_of_a_plain_pass_over_the_same_form
     one substring test per held form. Most lines quote nothing; one in ten here quotes a value.
 
     Measured with the least of many short alternated passes (``_least``), which load cannot move. The scan costs
-    about 3.2-3.6x the plain pass: per line, the lock, a copy of the 33 forms, and per form one search, a test and
+    about 3.2-3.6x the plain pass: per line, the lock, a copy of the forms, and per form one search, a test and
     the loop's own steps. Before unfound forms were skipped at once it cost 3.8-4.2x, and a scan that builds one
     pattern of all forms for each line costs 68-77x. The author measured 3.2-3.6x; Ubuntu CI runners read 6.5-7.4x
     for the same code. 12x passes the scan
@@ -680,7 +1017,7 @@ def test_masking_a_line_costs_a_bounded_ratio_of_a_plain_pass_over_the_same_form
     """
     credential_scrub.register_values(control, _connection_forms())
     forms = list(credential_scrub._held[control].ordered)
-    # Three secrets in every form the scan holds, and the key file's secret member in its own: 33 today
+    # Three secrets in every form the scan holds, and the key file's secret member in its own: 46 today
     assert len(forms) > 30, 'a realistic connection holds dozens of forms'
     lines = [f'2026-12-08 12:00:{n:02d} INFO node wrote line {n} of its output, nothing secret here' for n in range(90)]
     lines += [f'error: the API refused placeholder-api-key-0123456789 at step {n}' for n in range(10)]

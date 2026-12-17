@@ -69,7 +69,9 @@ def backend(store):
 
 ACTOR = {'userId': 'user-1', 'display': 'Rod C', 'email': 'rod@example.com'}
 OTHER = {'userId': 'user-2', 'display': 'M Harris', 'email': 'mh@example.com'}
-PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': []}
+#: A webhook source as the canvas writes one
+WEBHOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}}
+PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': [WEBHOOK]}
 
 
 # ============================================================================
@@ -335,6 +337,127 @@ class TestPublish:
 
         assert str(refused.value).startswith('chat: ') and 'unknown config key "notASetting"' in str(refused.value)
         assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
+    async def test_a_pipe_no_start_can_enter_is_refused(self, backend):
+        """No top-level source, no component marked a source and no source node: no address can start it."""
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'components': [{'id': 'prompt_1', 'provider': 'prompt', 'config': {'instructions': ['Answer.']}}],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert str(refused.value).startswith('Pipeline has no source component')
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
+    async def test_a_chain_deeper_than_the_engine_calls_is_refused(self, backend):
+        """A component a source's data reaches through more nested lane calls than the engine allows is refused."""
+        refused_pipe = _chain(MAX_BIND_DEPTH + 1)
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', refused_pipe, ACTOR)
+
+        assert f'prompt_{MAX_BIND_DEPTH + 1}' in str(refused.value)
+        assert f'{MAX_BIND_DEPTH} nested lane calls' in str(refused.value)
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
+    async def test_a_chain_as_deep_as_the_engine_calls_is_published(self, backend):
+        """The last component the engine still calls may sit exactly at its limit."""
+        entry = await backend.publish('org-1', 'acme.proj-1', _chain(MAX_BIND_DEPTH), ACTOR)
+
+        assert entry['version'] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_chain_from_a_source_node_nothing_marks_is_refused(self, backend):
+        """
+        A pipe entered only by naming its source node (no ``source``, no ``mode: Source``) is measured from it.
+        """
+        pipe = _chain(70)
+        del pipe['source']
+        pipe['components'][0] = {'id': 'webhook_1', 'provider': 'webhook', 'config': {}}
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert f'prompt_{MAX_BIND_DEPTH + 1}' in str(refused.value)
+        assert 'the data of source webhook_1' in str(refused.value)
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
+    async def test_a_wiring_fault_does_not_refuse_a_pipe_that_starts(self, backend):
+        """
+        The engine's wiring pass names a lane its node does not take, and never stops a run on it: publish takes it.
+        """
+        pipe = _chain(1)
+        pipe['components'][1]['input'] = [{'lane': 'image', 'from': 'webhook_1'}]
+
+        entry = await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert entry['version'] == 1
+
+    @pytest.mark.asyncio
+    async def test_duplicate_component_ids_are_refused_in_the_engines_words(self, backend):
+        """Two components with one id: the engine's validate refuses it, and so does publish, in the same sentence."""
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'source': 'webhook_1',
+            'components': [WEBHOOK, {**WEBHOOK, 'config': dict(WEBHOOK['config'])}],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert 'Duplicate component webhook_1' in str(refused.value)
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'number', [float('nan'), float('inf'), float('-inf')], ids=['NaN', 'Infinity', '-Infinity']
+    )
+    async def test_a_number_json_cannot_hold_is_refused(self, backend, number):
+        """NaN and the infinities are no JSON: the artifact would be text no JSON reader takes, so publish refuses it."""
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'source': 'webhook_1',
+            'components': [WEBHOOK],
+            'viewport': {'x': 0, 'y': 0, 'zoom': number},
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert 'pipeline: viewport.zoom' in str(refused.value)
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+
+#: The engine's limit on nested lane calls: CONST_MAX_BIND_DEPTH in engine-lib/engLib/store/filters/pipe/pipe.hpp
+MAX_BIND_DEPTH = 64
+
+
+def _chain(length):
+    """A webhook source feeding ``length`` prompts one after another, each on the questions lane of the one before."""
+    components = [WEBHOOK]
+    for index in range(1, length + 1):
+        upstream = components[-1]['id']
+        components.append(
+            {
+                'id': f'prompt_{index}',
+                'provider': 'prompt',
+                'config': {'instructions': ['Answer.']},
+                'input': [{'lane': 'questions', 'from': upstream}],
+            }
+        )
+    return {'schema': 2, 'project_id': 'proj-1', 'name': 'n', 'source': 'webhook_1', 'components': components}
 
 
 # ============================================================================
@@ -627,6 +750,29 @@ class TestState:
         # History records the user verbs, not raw states.
         actions = [h['action'] for h in (await backend.history('org-1', 'acme.proj-1'))['rows']]
         assert 'disable' in actions and 'enable' in actions
+
+    @pytest.mark.asyncio
+    async def test_a_state_write_that_names_a_version_leaves_another_version_alone(self, backend):
+        """Failing first: the scheduler marked errored whatever version the deployment pointed at by then."""
+        from ai.account.deployment_backend import DeploymentMoved
+
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 1, ACTOR)
+
+        # The version it points at: written
+        dep = await backend.set_state('org-1', '=team/team-1', 'acme.proj-1', 'disabled', ACTOR, only_version=1)
+        assert dep['state'] == 'disabled'
+        await backend.set_state('org-1', '=team/team-1', 'acme.proj-1', 'enabled', ACTOR)
+
+        # A publish moved it to version 2 meanwhile: the write that judged version 1 changes nothing
+        await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 2, ACTOR)
+        with pytest.raises(DeploymentMoved, match='version 2'):
+            await backend.set_state('org-1', '=team/team-1', 'acme.proj-1', 'errored', ACTOR, only_version=1)
+        dep = await backend.get('org-1', '=team/team-1', 'acme.proj-1')
+        assert (dep['version'], dep['state']) == (2, 'enabled')
+        actions = [h['action'] for h in (await backend.history('org-1', 'acme.proj-1'))['rows']]
+        assert 'errored' not in actions
 
     @pytest.mark.asyncio
     async def test_old_state_names_are_rejected(self, backend):
@@ -1023,6 +1169,19 @@ class TestDeleteVersion:
         # The name's own kind still deploys, at a never-reused number.
         assert (await backend.publish('org-1', 'acme.brandy', APP, ACTOR))['version'] == 2
         assert v1['version'] == 1
+
+    @pytest.mark.asyncio
+    async def test_delete_never_frees_the_number_of_a_legacy_meta(self, backend, store):
+        """A meta with no nextVersion keeps the number of its deleted highest version: the next publish is past it."""
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        # A meta written before the counter existed carries none: strip it as the upgrade finds it
+        path = backend._meta_path('org-1', 'acme.proj-1')
+        meta = json.loads(await store.read_file(path))
+        del meta['nextVersion']
+        await store.write_file(path, json.dumps(meta))
+
+        await backend.delete_version('org-1', 'acme.proj-1', 1, ACTOR)
+        assert (await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR))['version'] == 2
 
     def test_delete_block_of_is_the_shared_rule(self):
         """Both editions refuse through this one function (the saas twin imports it)."""
@@ -1472,3 +1631,195 @@ class TestScanBuilds:
         assert len(winners) == 1 and len(refused) == 1
         assert 'already a' in str(refused[0])
         assert [v['version'] for v in await backend.versions('org-1', 'acme.proj-1')] == [1]
+
+
+# ============================================================================
+# Names the volume cannot tell apart (a case-insensitive file system)
+# ============================================================================
+
+
+def _folds_case(store) -> bool:
+    """Whether the store's volume holds 'A' and 'a' as one name (Windows; macOS by default)."""
+    root = str(store._root_path)
+    probe = os.path.join(root, 'CaseProbe')
+    with open(probe, 'w', encoding='utf-8'):
+        pass
+    try:
+        return os.path.exists(os.path.join(root, 'caseprobe'))
+    finally:
+        os.remove(probe)
+
+
+class TestNamesTheVolumeFolds:
+    """``acme.MyPipe`` and ``acme.mypipe`` are two names; on a volume that folds case they are one meta file."""
+
+    UPPER = {**PIPE, 'project_id': 'MyPipe', 'name': 'Upper'}
+    LOWER = {**PIPE, 'project_id': 'mypipe', 'name': 'Lower'}
+
+    @pytest.fixture(autouse=True)
+    def _only_where_the_volume_folds(self, store):
+        if not _folds_case(store):
+            pytest.skip('the volume keeps both spellings as separate files: the names do not meet')
+
+    @staticmethod
+    async def _meta_bytes(store):
+        return await store.read_file('orgs/org-1/files/.deployments/acme.MyPipe/meta.json')
+
+    @pytest.mark.asyncio
+    async def test_a_deploy_under_the_other_spelling_is_refused_and_the_first_is_untouched(self, backend, store):
+        """A first publish under the folded spelling is refused and stores nothing beside the first name's files."""
+        await backend.publish('org-1', 'acme.MyPipe', self.UPPER, ACTOR, 'first')
+        before = await self._meta_bytes(store)
+
+        with pytest.raises(ValueError, match=r"'acme\.mypipe'.*'acme\.MyPipe'"):
+            await backend.publish('org-1', 'acme.mypipe', self.LOWER, ACTOR, 'second')
+
+        assert await self._meta_bytes(store) == before
+        versions = await backend.versions('org-1', 'acme.MyPipe')
+        assert [(v['version'], v['pipelineName']) for v in versions] == [(1, 'Upper')]
+        # Nothing of the refused deploy was stored beside the first one's files
+        files = await store.list_entries('orgs/org-1/files/.deployments/', recursive=True)
+        assert sorted(os.path.basename(f.rstrip('/')) for f in files if not f.endswith('/')) == sorted(
+            ['meta.json', os.path.basename(versions[0]['artifactPath'])]
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_same_spelling_still_deploys(self, backend):
+        """The name as it was first written keeps publishing new versions on a volume that folds case."""
+        await backend.publish('org-1', 'acme.MyPipe', self.UPPER, ACTOR, 'first')
+        second = await backend.publish('org-1', 'acme.MyPipe', {**self.UPPER, 'name': 'Upper 2'}, ACTOR, 'second')
+
+        assert second['version'] == 2
+        assert [v['version'] for v in await backend.versions('org-1', 'acme.MyPipe')] == [2, 1]
+
+    @pytest.mark.asyncio
+    async def test_a_publish_under_the_other_spelling_never_rewrites_the_firsts_publish_map(self, backend, store):
+        """Deploy, publish_set and set_state under the folded spelling are refused with the meta unchanged."""
+        await backend.publish('org-1', 'acme.MyPipe', self.UPPER, ACTOR)
+        await backend.deploy('org-1', '=team/team-prod', 'acme.MyPipe', 1, ACTOR)
+        before = await self._meta_bytes(store)
+
+        with pytest.raises(ValueError, match=r"'acme\.MyPipe'"):
+            await backend.deploy('org-1', '=team/team-dev', 'acme.mypipe', 1, ACTOR)
+        with pytest.raises(ValueError, match=r"'acme\.MyPipe'"):
+            await backend.publish_set(
+                'org-1', 'pipe', 'acme.mypipe', {'type': 'team', 'id': 'team-dev'}, 1, {'name': 'Lower'}, ACTOR
+            )
+        with pytest.raises(ValueError, match=r"'acme\.MyPipe'"):
+            await backend.set_state('org-1', '=team/team-prod', 'acme.mypipe', 'disabled', ACTOR)
+
+        assert await self._meta_bytes(store) == before
+
+    @pytest.mark.asyncio
+    async def test_the_other_spelling_reads_as_a_name_with_no_registry(self, backend):
+        """A read never serves the first name's versions, rows, history or artifact as the other spelling's."""
+        await backend.publish('org-1', 'acme.MyPipe', self.UPPER, ACTOR)
+        await backend.deploy('org-1', '=team/team-prod', 'acme.MyPipe', 1, ACTOR)
+        team = {'type': 'team', 'id': 'team-prod'}
+
+        assert await backend.versions('org-1', 'acme.mypipe') == []
+        assert await backend.get('org-1', '=team/team-prod', 'acme.mypipe') is None
+        assert await backend.publish_get('org-1', 'pipe', 'acme.mypipe', team) is None
+        assert await backend.publish_of_app('org-1', 'pipe', 'acme.mypipe') == []
+        assert await backend.kinds_of('org-1', ['acme.mypipe', 'acme.MyPipe']) == {'acme.MyPipe': 'pipe'}
+        assert (await backend.history('org-1', 'acme.mypipe'))['rows'] == []
+        assert await backend.version_entries([('org-1', 'acme.mypipe', 1)]) == {}
+        with pytest.raises(StorageError, match='not in the registry'):
+            await backend.artifact('org-1', 'acme.mypipe', 1)
+        # The name as it was deployed reads whole
+        assert (await backend.get('org-1', '=team/team-prod', 'acme.MyPipe'))['version'] == 1
+        assert [row['projectId'] for row in await backend.list_team('org-1')] == ['acme.MyPipe']
+
+    @pytest.mark.asyncio
+    async def test_first_deploys_of_both_spellings_at_once_leave_one_name(self, backend):
+        """Two first deploys race: one takes the name, the other is refused; neither overwrites the other's meta."""
+        import asyncio
+
+        results = await asyncio.gather(
+            backend.publish('org-1', 'acme.MyPipe', self.UPPER, ACTOR),
+            backend.publish('org-1', 'acme.mypipe', self.LOWER, ACTOR),
+            return_exceptions=True,
+        )
+
+        winners = [r for r in results if isinstance(r, dict)]
+        assert len(winners) == 1 and len([r for r in results if isinstance(r, ValueError)]) == 1
+        taken = 'acme.MyPipe' if isinstance(results[0], dict) else 'acme.mypipe'
+        assert [v['version'] for v in await backend.versions('org-1', taken)] == [1]
+
+
+class TestAMetaStoredUnderAnotherName:
+    """The collision rule on any volume: a meta at a name's path whose stored ``projectId`` is another name.
+
+    A volume that folds case produces this file by itself; here it is written
+    by hand at the lower-case path, so the rule runs on a case-sensitive
+    volume too.
+    """
+
+    LOWER = {**PIPE, 'project_id': 'mypipe', 'name': 'Lower'}
+
+    @staticmethod
+    async def _plant(backend, store, stored_id: str) -> str:
+        """Write a one-version meta at ``acme.mypipe``'s path whose ``projectId`` is ``stored_id``.
+
+        The meta is a real one: published as ``acme.MyPipe`` in another
+        organization, then copied to org-1's ``acme.mypipe`` path with its
+        ``projectId`` and ``orgId`` set as the case calls for.
+
+        Args:
+            backend: The file deployment backend.
+            store: The store under it.
+            stored_id: The ``projectId`` the planted meta stores.
+
+        Returns:
+            The planted meta's path.
+        """
+        # Publish in org-2 so org-1 holds no ``acme.MyPipe`` directory the planted path could fold onto
+        await backend.publish('org-2', 'acme.MyPipe', {**PIPE, 'project_id': 'MyPipe', 'name': 'Upper'}, ACTOR)
+        meta = json.loads(await store.read_file(backend._meta_path('org-2', 'acme.MyPipe')))
+        # Re-home the copy in org-1 under the stored name the case asks for
+        meta['projectId'] = stored_id
+        meta['orgId'] = 'org-1'
+        path = backend._meta_path('org-1', 'acme.mypipe')
+        await store.write_file(path, json.dumps(meta))
+        return path
+
+    @pytest.mark.asyncio
+    async def test_reads_answer_as_for_an_absent_pipe(self, backend, store):
+        """Every read of ``acme.mypipe`` answers as for a name with no registry when the meta is ``acme.MyPipe``'s."""
+        await self._plant(backend, store, 'acme.MyPipe')
+
+        assert await backend.versions('org-1', 'acme.mypipe') == []
+        assert (await backend.history('org-1', 'acme.mypipe'))['rows'] == []
+        assert await backend.version_entries([('org-1', 'acme.mypipe', 1)]) == {}
+        with pytest.raises(StorageError, match='not in the registry'):
+            await backend.artifact('org-1', 'acme.mypipe', 1)
+
+    @pytest.mark.asyncio
+    async def test_a_mutating_verb_is_refused_and_the_meta_is_unchanged(self, backend, store):
+        """A publish under ``acme.mypipe`` raises the collision ValueError and leaves the meta byte-for-byte."""
+        path = await self._plant(backend, store, 'acme.MyPipe')
+        before = await store.read_file(path)
+
+        with pytest.raises(ValueError, match=r"'acme\.mypipe' cannot be told apart from 'acme\.MyPipe'"):
+            await backend.publish('org-1', 'acme.mypipe', self.LOWER, ACTOR, 'second')
+
+        assert await store.read_file(path) == before
+
+    @pytest.mark.asyncio
+    async def test_the_same_meta_stored_under_this_name_reads_and_publishes(self, backend, store):
+        """The refusal follows the stored ``projectId`` alone: the same meta stored as ``acme.mypipe`` is its own."""
+        await self._plant(backend, store, 'acme.mypipe')
+
+        assert [v['version'] for v in await backend.versions('org-1', 'acme.mypipe')] == [1]
+        assert (await backend.publish('org-1', 'acme.mypipe', self.LOWER, ACTOR))['version'] == 2
+
+    @pytest.mark.asyncio
+    async def test_a_meta_with_no_stored_name_is_this_names(self, backend, store):
+        """A meta written before ``projectId`` was stored belongs to the name whose path holds it."""
+        path = await self._plant(backend, store, 'acme.mypipe')
+        # Drop the field as a meta written before it existed lacks it
+        meta = json.loads(await store.read_file(path))
+        del meta['projectId']
+        await store.write_file(path, json.dumps(meta))
+
+        assert [v['version'] for v in await backend.versions('org-1', 'acme.mypipe')] == [1]
