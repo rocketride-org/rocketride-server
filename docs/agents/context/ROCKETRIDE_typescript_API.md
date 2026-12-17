@@ -1118,7 +1118,7 @@ if (latest.buildStatus !== 'ok') {
 
 ### `client.account`
 
-Typed wrapper for profile, organization, API keys, members, teams, and environment secrets.
+Typed wrapper for profile, organization, API keys, members, and teams.
 
 **Profile:** `getProfile(): Promise<ConnectResult>` (includes `memberships` and `defaultOrgId`, which the auth handshake omits) · `updateProfile(fields)` · `setTeamOrder(order)` (the team order `@team` resolution walks; the first team is the HOME team dev-mode runs bill to, and must carry `task.control`) · `setDevTeam(teamId)` (makes a team the home team: moves it to the front of the order) · `setDefaultOrg(orgId)` (switches the active org; the server resets the default team and refreshes all your connections) · `deleteAccount()`
 
@@ -1130,19 +1130,15 @@ Typed wrapper for profile, organization, API keys, members, teams, and environme
 
 **Teams:** `listTeams(orgId): Promise<TeamRecord[]>` · `getTeamDetail(orgId, teamId): Promise<TeamDetail>` (includes members) · `createTeam(orgId, name)` (a new team's name is at most 32 characters, counted after trimming and Unicode NFC normalization, and may not match another team's name in the organization ignoring case or how a character is encoded; the server stores the NFC form; teams made before this rule keep their names, however long) · `deleteTeam(orgId, teamId)` · `addTeamMember(orgId, { teamId, userId, permissions })` · `updateTeamMemberPerms(orgId, { teamId, userId, permissions })` · `removeTeamMember(orgId, { teamId, userId })`
 
-**Environment secrets** (the layered `ROCKETRIDE_*` store, merged server-side at auth; the server fills nothing in a pipeline from it):
-
-- `getEnvironmentKeys(): Promise<string[]>` — available key NAMES from the merged environment (no values; for dropdowns)
-- `getEnv(scope: 'org' | 'team' | 'user', scopeId?): Promise<Record<string, string>>` — the names stored at one scope, each mapped to the mask `CONST_ENV_MASK` (exported by `rocketride`); values are never returned (org: pass orgId; team: pass teamId; user: omit)
-- `setEnv(scope, env, scopeId?): Promise<void>` — merge into one scope: a value sets, `null` deletes, the mask keeps the stored value; names not sent are untouched
+**Stored environment variables (removed):** `getEnvironmentKeys()`, `getEnv(scope, scopeId?)` and `setEnv(scope, env, scopeId?)` keep their signatures and are marked `@deprecated`, but always reject with a `CommandException`: "Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections)." They send nothing to the server. Do not call them. Nothing fills a `${...}` placeholder in a pipeline: a node's key is its connection, chosen in Settings > Agent Connections. `client.setEnv(env)` on the client itself is a different call and still works (section 2).
 
 #### What members can do vs admins
 
 Every operation above is role-checked server-side; an unauthorized call is refused with an explicit error (`'Admin role required ...'`) — nothing fails silently. The split for the documented operations:
 
-- **Any org member**: their own profile (`getProfile`, `updateProfile`, `setTeamOrder`, `setDevTeam`, `setDefaultOrg`); leaving an organization they belong to (`leaveOrg` — refused for its last admin); their OWN API keys (`listKeys`, `createKey`, revoking their own); reading the org (`getOrg`); listing members and teams and reading a team's detail; USER-scope environment (`getEnv('user')` / `setEnv('user')`) and the merged key names (`getEnvironmentKeys`); billing reads (`getDetails`, `getCreditBalance`, `getProductPrices`) and promo codes (`validatePromoCode`, `redeemPromoCode`).
-- **Org admin only**: renaming the org (`updateOrgName`); member management (`invite`, `inviteMember`, `updateMemberRole`, `removeMember`, `resendInvite`); revoking ANOTHER member's key (own-org keys only); creating teams (`createTeam`); ORG-scope environment — both `getEnv('org', ...)` and `setEnv('org', ...)` (reads too: the org layer holds shared secrets); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `getUsageByUser`/`getUsageByTeam`/`getUsageByPublication`, `getTransactions`, `getTransactionDistinct`.
-- **Team admin** (the `team.admin` permission on that team; org admins pass implicitly): `deleteTeam`, `addTeamMember`, `updateTeamMemberPerms`, `removeTeamMember`, and TEAM-scope `getEnv`/`setEnv` — both read and write.
+- **Any org member**: their own profile (`getProfile`, `updateProfile`, `setTeamOrder`, `setDevTeam`, `setDefaultOrg`); leaving an organization they belong to (`leaveOrg` — refused for its last admin); their OWN API keys (`listKeys`, `createKey`, revoking their own); reading the org (`getOrg`); listing members and teams and reading a team's detail; billing reads (`getDetails`, `getCreditBalance`, `getProductPrices`) and promo codes (`validatePromoCode`, `redeemPromoCode`).
+- **Org admin only**: renaming the org (`updateOrgName`); member management (`invite`, `inviteMember`, `updateMemberRole`, `removeMember`, `resendInvite`); revoking ANOTHER member's key (own-org keys only); creating teams (`createTeam`); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `getUsageByUser`/`getUsageByTeam`/`getUsageByPublication`, `getTransactions`, `getTransactionDistinct`.
+- **Team admin** (the `team.admin` permission on that team; org admins pass implicitly): `deleteTeam`, `addTeamMember`, `updateTeamMemberPerms` and `removeTeamMember`.
 
 ### `client.billing`
 

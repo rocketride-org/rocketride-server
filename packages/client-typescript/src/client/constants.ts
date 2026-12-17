@@ -127,8 +127,12 @@ export const CONST_WS_PING_INTERVAL = 15;
 export const CONST_WS_PING_TIMEOUT = 60;
 
 /**
- * What `getEnv` answers in place of each stored value; sending it back to
- * `setEnv` keeps that value.
+ * The mask stored environment variables were listed with. Stored variables
+ * have been removed (`account.getEnv` and `account.setEnv` reject), so
+ * nothing answers with it; it stays exported because the public surface is
+ * frozen.
+ *
+ * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
  */
 export const CONST_ENV_MASK = '••••••••';
 

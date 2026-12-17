@@ -416,9 +416,9 @@ pipeline it is ordinary text: neither the server, the engine nor a client fills 
 setting takes it as it takes any other text (a setting that must be a number refuses it). A node that reads
 it as a key or a URL gets those characters, not a value. The engine's `$ENV[...]` macro is
 refused at validate and every start, naming the node and the field, its sentence ending "Put
-the value in the node's settings or its connection." The
-org, team and user variables on their settings page are still stored and shown, but no pipeline
-reads them.
+the value in the node's settings or its connection." Stored org, team and user environment
+variables have been removed: nothing reads them, and the account calls that read or wrote them
+are refused.
 
 Every value goes in one of three places:
 

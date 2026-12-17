@@ -6,29 +6,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { AGENT_ENABLED } from './agent/enabled';
 import { registerBuiltinTools } from './builtins';
-import { ALL_BUILTIN_PIN_IDS } from './builtinIds';
+import { AGENT_PIN_ID, BUILTIN_TOOL_IDS } from './builtinIds';
 import { getBuiltinTools, isBuiltinTool } from './core/registry';
 
-// Pins the gate to the switch, not to the switch's current value: deleting
-// the `if (AGENT_ENABLED)` gate fails this test, and flipping the switch
-// back on needs no edit here.
-test('the builtin catalog follows AGENT_ENABLED', () => {
+test('the builtin catalog is the four built-ins, the Agent first', () => {
 	registerBuiltinTools();
 	const ids = getBuiltinTools().map((tool) => tool.descriptor.id);
 
-	assert.equal(isBuiltinTool('agent'), AGENT_ENABLED);
-	assert.equal(isBuiltinTool('builtin.agent'), AGENT_ENABLED);
-	assert.deepEqual(ids, [...(AGENT_ENABLED ? ['agent'] : []), 'apps', 'nodes', 'pipelines']);
+	assert.equal(isBuiltinTool('agent'), true);
+	assert.equal(isBuiltinTool('builtin.agent'), true);
+	assert.deepEqual(ids, ['agent', 'apps', 'nodes', 'pipelines']);
 });
 
-test('every registered builtin is named by the pure id leaf, in registration order (the ext host materialises the list from it)', () => {
+test('every registered builtin is named by the pure id leaf, in registration order, its manifest id its module-list entry', () => {
 	registerBuiltinTools();
-	const pinIds = getBuiltinTools().map((tool) => tool.manifest.id);
 	assert.deepEqual(
-		pinIds,
-		ALL_BUILTIN_PIN_IDS.filter((id) => pinIds.includes(id))
+		getBuiltinTools().map((tool) => tool.manifest.id),
+		Object.values(BUILTIN_TOOL_IDS).map((id) => `builtin.${id}`)
 	);
-	assert.equal(pinIds.length, ALL_BUILTIN_PIN_IDS.length - (AGENT_ENABLED ? 0 : 1));
+	assert.equal(AGENT_PIN_ID, 'builtin.agent');
 });
