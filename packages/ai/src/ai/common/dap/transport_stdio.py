@@ -37,6 +37,9 @@ The transport recognizes and parses various message types:
 - DUMP: Crash dump written ('>DUMP*file_name')
 - EXIT: Process exit ('>EXIT*exit_code_hex*exit_message'), believed only when the
   process really exits; the exit code is the operating system's
+- CUT: A piece of one node line the engine's output sink cut ('>CUT*1*text' for a
+  piece the sink ended, the line going on in the next piece of the stream;
+  '>CUT*0*text' for the last piece), output as a line with a ``cut`` member
 
 Usage Patterns:
     For background subprocess monitoring:
@@ -96,6 +99,11 @@ from typing import Callable, Dict, Any, Optional
 from rocketride.core.redaction import traced
 from ai.constants import CONST_EXIT_FRAME_WAIT_SECONDS, CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT
 from . import TransportBase
+
+#: The frame the engine's output sink writes each piece of a node line it cut in: the sink ended the line itself, at
+#: its longest line or after its partial wait (engLib/monitor/OutputSink.hpp). A '>' that starts a node line is
+#: escaped by the sink, so no node text can write it
+CUT_TAG = '>CUT*'
 
 
 class TransportStdio(TransportBase):
@@ -656,8 +664,16 @@ class TransportStdio(TransportBase):
                     # Decode and process the message. Only the line end is
                     # stripped: a frame starts in column 0, as the engine's
                     # monitor writes every one. An indented '>' line (the
-                    # log's continuation of a multi-line message) is output
-                    data_str = line.decode('utf-8').rstrip()
+                    # log's continuation of a multi-line message) is output.
+                    # A piece of a node line the sink cut loses only the
+                    # newline the sink ended it with: the node's line goes on
+                    # in the next piece, and a value the cut split is read
+                    # across the two, its blanks included
+                    data_str = line.decode('utf-8')
+                    if data_str.startswith(CUT_TAG) and data_str.endswith('\n'):
+                        data_str = data_str[:-1]
+                    else:
+                        data_str = data_str.rstrip()
                     await self._process_message(stream_name, data_str)
 
                 except UnicodeDecodeError:
@@ -875,6 +891,7 @@ class TransportStdio(TransportBase):
         - '>SSE*json' - Real-time node-to-UI message (pipe_id + traceId + type + optional data)
         - '>DUMP*file_name' - Crash dump written
         - '>EXIT*exit_code_hex*exit_message' - Process exit (code Crash: the engine caught a crash), see _exit_frame
+        - '>CUT*1*text' / '>CUT*0*text' - A piece of a node line the engine's output sink cut, and its last piece
         """
         if message is None:
             return
@@ -1243,6 +1260,28 @@ class TransportStdio(TransportBase):
                 )
             except Exception as e:
                 self._debug_message(f'Malformed SSE message: {message}, error: {e}')
+
+        # Parse the pieces of a node line the engine's output sink cut:
+        # '>CUT*1*text' is a piece the sink ended itself (at its longest line,
+        # or after its partial wait), the node's line going on in the next
+        # piece of this stream; '>CUT*0*text' is the last piece, which the
+        # node's own newline ended. Each is output as a line of its own, as the
+        # engine cut it; the 'cut' member tells the server's masking which
+        # pieces belong together (credential_scrub.mask_event takes it off
+        # before anything keeps or sends the event). A form of the frame this
+        # reader does not know is output as a plain line
+        elif message.startswith(CUT_TAG):
+            category = 'stderr' if channel == 'stderr' else 'console'
+            parts = message.split('*', 2)
+            if len(parts) == 3 and parts[1] in ('0', '1'):
+                # The last piece ends where the node ended its line, so it is
+                # stripped as a plain line is; a piece that goes on keeps its blanks
+                goes_on = parts[1] == '1'
+                text = parts[2] if goes_on else parts[2].rstrip()
+                body = {'category': category, 'output': f'{text}\n', 'cut': goes_on}
+            else:
+                body = {'category': category, 'output': f'{message.rstrip()}\n'}
+            await self._transport_receive({'type': 'event', 'event': 'output', 'body': body})
 
         # Handle unknown control messages starting with '>'
         elif message.startswith('>'):

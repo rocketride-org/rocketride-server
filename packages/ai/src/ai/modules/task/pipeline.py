@@ -20,10 +20,10 @@ def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]
     """
     Why a pipeline cannot be taken for its format, or None when it carries the marker.
 
-    The marker is the root ``schema`` member, exactly the number
-    :data:`PIPELINE_FORMAT_SCHEMA` (a bool is no number here). A pipeline
-    without it was saved in an older format, which the server no longer
-    reads.
+    The marker is the root ``schema`` member, exactly the JSON number
+    :data:`PIPELINE_FORMAT_SCHEMA`, written ``2`` or ``2.0`` (a bool is no
+    number here). A pipeline without it was saved in an older format, which
+    the server no longer reads.
 
     Args:
         pipeline: The pipeline document (flat: the root holds ``components``).
@@ -34,7 +34,11 @@ def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]
         The refusal sentence, or None.
     """
     marker = pipeline.get('schema') if isinstance(pipeline, dict) else None
-    if type(marker) is int and marker == PIPELINE_FORMAT_SCHEMA:
+
+    # 2 and 2.0 are one JSON number: Python's json keeps 2.0 a float where a JavaScript reader of the same file
+    # sends 2, so both are the marker, as they are to the engine. The type is tested exactly, not with
+    # isinstance, because a bool is an int here and True == 1 must not be read as a number
+    if type(marker) in (int, float) and marker == PIPELINE_FORMAT_SCHEMA:
         return None
     return FORMAT_MARKER_MISSING_VERSION if version else FORMAT_MARKER_MISSING
 

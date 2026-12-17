@@ -9,6 +9,8 @@ when the pipeline contains more than one.
 No helper here fills a ``${...}``: it is text, passed on as written (``test_placeholders_as_text.py``).
 """
 
+import json
+
 import pytest
 
 import ai.modules.task.pipeline as pipeline_module
@@ -186,7 +188,7 @@ def test_no_helper_fills_a_placeholder_from_an_environment():
 
 
 # ---------------------------------------------------------------------------
-# The format marker: the root schema, stored as the integer 2 and nothing else
+# The format marker: the root schema, the JSON number 2 (written 2 or 2.0) and nothing else
 # ---------------------------------------------------------------------------
 
 
@@ -194,18 +196,29 @@ def test_a_pipeline_with_the_integer_marker_passes():
     assert format_marker_problem({'schema': 2, 'components': []}) is None
 
 
+@pytest.mark.parametrize('text', ['2.0', '2e0'])
+def test_a_marker_written_as_a_whole_real_passes(text):
+    """2.0 is the JSON number 2: a .pipe parsed here keeps it a float, and a JavaScript reader of the same file sends 2."""
+    pipeline = json.loads('{"schema": ' + text + ', "components": []}')
+    assert type(pipeline['schema']) is float
+    assert format_marker_problem(pipeline) is None
+
+
 @pytest.mark.parametrize(
     'marker',
     [
         pytest.param(True, id='a bool (True is an int in Python)'),
-        pytest.param(2.0, id='a real equal to 2'),
+        pytest.param(2.5, id='a real with a fraction'),
+        pytest.param(3.0, id='a whole real that is not 2'),
+        pytest.param(float('nan'), id='not a number'),
         pytest.param('2', id='a string'),
         pytest.param(None, id='null'),
         pytest.param(1, id='another integer'),
+        pytest.param(3, id='the next integer'),
     ],
 )
-def test_a_marker_that_is_not_the_integer_2_is_refused(marker):
-    """The same set the engine refuses: only a JSON integer whose value is 2 is the marker."""
+def test_a_marker_that_is_not_the_number_2_is_refused(marker):
+    """The same set the engine refuses: only a JSON number equal to 2 with no fraction is the marker."""
     assert format_marker_problem({'schema': marker, 'components': []}) == FORMAT_MARKER_MISSING
 
 

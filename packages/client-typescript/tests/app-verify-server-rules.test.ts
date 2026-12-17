@@ -136,6 +136,19 @@ describe('verifyAppSource holds an app to the deploy door', () => {
 		expect(Object.keys(failed(verify()))).toContain('pipes');
 	});
 
+	it('reads schema: 2.0 as the marker, as the server does', () => {
+		// Written as text: JSON.stringify would write 2
+		writeApp(GOOD, { 'a.pipe': '{"project_id": "p1", "schema": 2.0, "components": []}' });
+
+		expect(failed(verify())).toEqual({});
+	});
+
+	it('reads schema: 2.5 as no marker', () => {
+		writeApp(GOOD, { 'a.pipe': '{"project_id": "p1", "schema": 2.5, "components": []}' });
+
+		expect(Object.keys(failed(verify()))).toContain('pipes');
+	});
+
 	it('refuses more files than the door takes', () => {
 		const files: Record<string, string> = {};
 		for (let i = 0; i < 2000; i++) files[`assets/f${i}.txt`] = 'x';

@@ -848,7 +848,7 @@ function unmarkedPipe(files: PackedFile[]): string | undefined {
 		if (typeof pipeline !== 'object' || pipeline === null || Array.isArray(pipeline)) continue;
 		const projectId = (pipeline as Record<string, unknown>).project_id;
 		if (typeof projectId !== 'string' || !projectId) continue;
-		// step: the marker is exactly the integer (a boolean is no number here)
+		// step: the marker is the number 2; JSON.parse reads 2.0 as 2, as the server takes it (a boolean is no number here)
 		const marker = (pipeline as Record<string, unknown>).schema;
 		if (!(typeof marker === 'number' && Number.isInteger(marker) && marker === PIPELINE_FORMAT_SCHEMA)) {
 			return `${file.zipPath}: ${FORMAT_MARKER_MISSING}`;

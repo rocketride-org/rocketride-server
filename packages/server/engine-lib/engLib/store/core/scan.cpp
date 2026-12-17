@@ -282,6 +282,11 @@ Error Scanner::scanContainer(ScanContext &context, Path &path) noexcept {
 Error Scanner::scanProcess() noexcept {
     Error ccode;
 
+    // The first container this thread failed to scan. Kept apart from
+    // ccode so that neither a later container that scans cleanly nor the
+    // final flush can erase it
+    Error scanError;
+
     // Allocate a new context
     std::unique_ptr<ScanContext> pContext{ScanContext::createInstance()};
 
@@ -298,9 +303,18 @@ Error Scanner::scanProcess() noexcept {
 
         // Output the log message
         LOGTO(ScanContainers, "Begin processing", path);
-        if ((ccode = scanContainer(*pContext, *path))) {
+
+        // A FAILED CONTAINER IS REPORTED AND THE WALK GOES ON: the other
+        // containers queued (the other include paths, the other folders)
+        // are still scanned. The first failure is remembered, so the run
+        // ends failed rather than completed once the walk is done
+        if (auto pathError = scanContainer(*pContext, *path)) {
             // Send the error to the monitor
-            MONERR(error, ccode, "Scanning path failed", *path, ":", ccode);
+            MONERR(error, pathError, "Scanning path failed", *path, ":",
+                   pathError);
+
+            // Keep the first failure of this thread
+            if (!scanError) scanError = pathError;
         }
 
         // Output the log message
@@ -310,10 +324,29 @@ Error Scanner::scanProcess() noexcept {
     // Output the log message
     LOGT("Flushing final context");
 
-    // Write out the remaining entries contained in our context
+    // Write out the remaining entries contained in our context. The flush
+    // runs whether or not a container failed: the objects the context holds
+    // were found and still go out
     _block() {
         auto guard = m_lock.acquire();
-        if (ccode = flushContext(*pContext)) m_fatalError = ccode;
+        const auto flushError = flushContext(*pContext);
+
+        // THE SCAN'S OWN FAILURE IS THE FATAL ONE. This thread's return value
+        // goes nowhere - the queue runs it as a callback returning void - so
+        // m_fatalError is the only way scan() learns that a container
+        // failed. A scan failure is recorded ahead of a flush failure, and a
+        // flush failure on its own is recorded as it always was
+        if (scanError)
+            m_fatalError = scanError;
+        else if (flushError)
+            m_fatalError = flushError;
+
+        // This thread's result says the same: the scan failure first, then
+        // the flush failure, then whatever the queue ended with
+        if (scanError)
+            ccode = scanError;
+        else if (flushError)
+            ccode = flushError;
     }
 
     // Output the log message
@@ -509,8 +542,11 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
         return ccode;
     }
 
-    // Scan the endpoint
-    if (auto ccode = scanService())
+    // Scan the endpoint. Into the function's own ccode, not a new one
+    // declared in the condition: the scan's result is what this function
+    // returns, and a ccode declared in the if would end with the if, taking
+    // the failure with it and leaving the run to end completed
+    if ((ccode = scanService()))
         MONERR(error, ccode, "Failed to scan the service");
 
     // Now we're done submitting things, flush to complete them all

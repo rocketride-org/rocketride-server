@@ -3359,6 +3359,8 @@ def _event_task(run_kind='dev'):
     t._run_kind = run_kind
     t._last_pipeline_event = 0.0
     t._status_trace = []
+    # No node line cut yet, as __init__ leaves it: the output branch masks with this carry
+    t._output_cuts = {}
     # The trace branch walks the per-pipe execution stack before anything else.
     t._status.pipeflow = SimpleNamespace(byPipe={})
     t._update_status = MagicMock()

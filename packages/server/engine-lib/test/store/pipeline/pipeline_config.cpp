@@ -415,12 +415,13 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
                 != Text::npos);
     }
 
-    SECTION("exactly 2, as an integer") {
+    SECTION("exactly the number 2, and nothing else") {
         for (auto marker : {
                  R"("schema": 1,)",
                  R"("schema": 3,)",
                  R"("schema": "2",)",
-                 R"("schema": 2.0,)",
+                 R"("schema": 2.5,)",
+                 R"("schema": 3.0,)",
                  R"("schema": null,)",
                  // Above the signed int range, stored as a uintValue: this
                  // would have reached asInt()'s own assertion rather than a
@@ -436,9 +437,8 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
 
     SECTION("a BOOL is refused, which an int test alone would accept") {
         // `true` reads as 1 through an integer accessor on this json, so
-        // without an explicit bool test a pipeline could be marked by
-        // accident. 2.0 is refused for the same reason: a marker is written,
-        // not computed
+        // without an explicit type test a pipeline could be marked by
+        // accident
         PipelineConfig config(pipelineWith(R"("schema": true,)"));
         REQUIRE_ERROR(config.validate(false), Ec::InvalidParam, "schema");
     }
@@ -446,6 +446,24 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
     SECTION("the marker present and correct: accepted") {
         PipelineConfig config(pipelineWith(R"("schema": 2,)"));
         REQUIRE_NO_ERROR(config.validate(false));
+    }
+
+    SECTION("2.0 is the same JSON number as 2: accepted") {
+        // A .pipe read by the Python SDK keeps 2.0 a float and sends it as
+        // 2.0; the TypeScript SDK reads the same file as 2. One file is one
+        // pipeline, so the engine takes both. Parsed as a REAL here, which
+        // is the case the integer branches alone refused
+        for (auto marker : {
+                 R"("schema": 2.0,)",
+                 R"("schema": 2e0,)",
+             }) {
+            INFO(marker);
+            auto root = pipelineWith(marker);
+            REQUIRE(root["pipeline"]["schema"].type() == json::realValue);
+
+            PipelineConfig config(root);
+            REQUIRE_NO_ERROR(config.validate(false));
+        }
     }
 
     SECTION("a REFUSED validate leaves the pipeline byte for byte as it was") {

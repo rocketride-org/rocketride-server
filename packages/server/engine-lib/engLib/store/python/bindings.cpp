@@ -1688,6 +1688,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND_ENTRY_PROP_READONLY(std::string, componentId, hasComponentId)
         .PYBIND_ENTRY_PROP_READWRITE(int32_t, permissionId, hasPermissionId)
         .PYBIND_ENTRY_PROP_READWRITE(std::string &, name, hasName)
+        .PYBIND_ENTRY_PROP_READWRITE(std::string &, mimeType, hasMimeType)
 
         .PYBIND_ENTRY_PROP_READONLY(IJson, metadata, hasMetadata)
         .PYBIND_ENTRY_PROP_READONLY(IJson, response, hasResponse)
