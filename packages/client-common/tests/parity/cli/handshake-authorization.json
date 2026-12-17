@@ -1,0 +1,16 @@
+[
+	{
+		"name": "key-on-the-handshake-header",
+		"why": "The API key also rides the WebSocket handshake as an Authorization header, where a sandbox or proxy that holds the real key can put it.",
+		"argv": ["stop", "--token", "T1"],
+		"env": { "ROCKETRIDE_URI": "{URI}", "ROCKETRIDE_APIKEY": "rr_placeholder" },
+		"expect": { "exit": 0, "authorization": ["Bearer rr_placeholder"] }
+	},
+	{
+		"name": "login-probe-sends-no-key",
+		"why": "The sign-in probe sends no key from the environment to the server it probes; only the key being checked rides the handshake.",
+		"argv": ["login", "--uri", "{URI}", "--apikey", "rr_flag"],
+		"env": { "ROCKETRIDE_APIKEY": "rr_env" },
+		"expect": { "exit": 0, "authorization": [null, "Bearer rr_flag"] }
+	}
+]
