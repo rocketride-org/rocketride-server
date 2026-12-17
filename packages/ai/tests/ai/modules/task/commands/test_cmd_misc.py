@@ -995,7 +995,8 @@ async def test_on_rrext_validate_no_source_warning_follows_the_validators_own(mo
 
     assert handled
     messages = [w['message'] for w in response['body']['warnings']]
-    assert messages == ['invalid setting token', cmd_misc._NO_SOURCE_WARNING]
+    # A lone tool is a pipeline nothing can enter: the warning is publish's own refusal (see _no_source_warning)
+    assert messages == ['invalid setting token', cmd_misc._no_source_warning({'components': [component]})]
 
 
 def _spy_validator(monkeypatch):
@@ -3082,3 +3083,39 @@ async def test_on_rrext_validate_judges_a_pipeline_without_its_notes_and_answers
     assert [component['id'] for component in captured['pipeline']['components']] == ['webhook_1']
     assert not [entry for entry in body.get('errors') or [] if 'annotation' in str(entry.get('message'))], body
     assert [component['id'] for component in body['pipeline']['components']] == ['webhook_1', 'annotation_1']
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_warns_in_publishs_words_for_a_pipeline_publish_refuses(monkeypatch):
+    """
+    A pipeline nothing can enter: validate warns with the sentence publish refuses it with, and says publish will.
+
+    Validate said "add a source ... or pass a source when starting" for it, and publish then refused the same
+    pipeline in other words, so an author who validated clean was refused at the next door with no warning of it.
+    """
+    from ai.modules.task.component_checks import NO_SOURCE_NODE_RULES, publish_problem
+
+    pipeline = {'schema': 2, 'components': [{'id': 'prompt_1', 'provider': 'prompt', 'config': {}}]}
+
+    body = await _validate_body(monkeypatch, {'pipeline': pipeline})
+
+    refusal = publish_problem(pipeline)
+    assert refusal is not None and refusal.startswith(_NO_SOURCE), refusal
+    # Still a warning, never an error: validate also runs on a pipeline being drawn
+    assert body['errors'] == []
+    assert [w['message'] for w in body['warnings']] == [
+        f'{refusal}. Publish refuses this pipeline. {NO_SOURCE_NODE_RULES}'
+    ]
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_keeps_the_plain_warning_for_a_pipeline_publish_takes(monkeypatch):
+    """A source node nothing names or marks: a start that names it runs and publish takes it, so the plain warning stays."""
+    from ai.modules.task.component_checks import publish_problem
+
+    pipeline = {'schema': 2, 'components': [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}}]}
+
+    body = await _validate_body(monkeypatch, {'pipeline': pipeline})
+
+    assert publish_problem(pipeline) is None
+    assert [w['message'] for w in body['warnings']] == [cmd_misc._NO_SOURCE_WARNING]
