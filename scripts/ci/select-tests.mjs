@@ -1,0 +1,762 @@
+#!/usr/bin/env node
+
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+// =============================================================================
+
+/**
+ * Pick the test suites a pull request runs, from the files it changes.
+ *
+ * The map (scripts/ci/test-scope.json) gives every path an area, and every
+ * area its suites and the areas above it. A changed file runs its area's
+ * suites and those of everything above, so a change to ai runs the ai tests,
+ * every node's tests and the client tests, while a change to one node runs
+ * that node's tests, the nodes that import it, and the suites whose tests use
+ * it. A file no area matches runs everything, as do the label `ci:full`, a
+ * pull request into main, stage or release/*, and any event but a pull
+ * request.
+ *
+ * A suite "runs" a node when its tests (or the data files they read) put the
+ * node in a pipeline, open it by protocol or import it; it only "names" the
+ * node when they list the name or read a file of the node's folder. A change
+ * to a node's Python reaches the suites that run it; a change to any other
+ * file of the node (services*.json, requirements, README) also reaches the
+ * suites that name it.
+ *
+ * Usage:
+ *     node scripts/ci/select-tests.mjs --base origin/feat/named-pipes-v3
+ *     node scripts/ci/select-tests.mjs --files changed.txt --labels '["ci:test"]' --base-branch develop
+ *     node scripts/ci/select-tests.mjs --file nodes/src/nodes/llm_openai/IGlobal.py
+ *     node scripts/ci/select-tests.mjs --check-map
+ *
+ * Options:
+ *     --base <ref>          diff <ref>...<head> (the merge base with the head, as a pull request shows it)
+ *     --head <ref>          the head to diff (default HEAD)
+ *     --files <path>        read the changed files from a file, one a line or NUL-separated; `-` is stdin
+ *     --file <path>         one changed file; give it again for more
+ *     --labels <list>       the pull request's labels: a JSON array or a comma-separated list
+ *     --base-branch <name>  the branch the pull request goes into
+ *     --event <name>        the GitHub event (default pull_request)
+ *     --json                print the selection as JSON
+ *     --check-map           list the tracked files no area matches; exit 1 when there is one
+ *
+ * In GitHub Actions the selection also goes to $GITHUB_OUTPUT (full, test,
+ * targets, nodes, container) and a Markdown table of what was picked and why
+ * to $GITHUB_STEP_SUMMARY. `targets` is `test` for a full run, else the
+ * builder targets separated by spaces; `nodes` is `all`, the node names
+ * separated by commas, or empty for only the node checks that belong to no
+ * node.
+ *
+ * Exits 0 after a selection, 1 when --check-map finds unmapped files, and 2 on
+ * a usage error, a bad map, or a git command that fails.
+ */
+
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_ROOT = path.resolve(HERE, '..', '..');
+export const DEFAULT_MAP = path.join(HERE, 'test-scope.json');
+
+/** Events that are a pull request; every other event runs everything. */
+const PULL_REQUEST_EVENTS = new Set(['pull_request', 'pull_request_target']);
+/** Files searched for node names in the reference scan; everything else is data we cannot read as text. */
+const TEXT_EXTENSIONS = new Set([
+	'.py',
+	'.ts',
+	'.tsx',
+	'.js',
+	'.mjs',
+	'.cjs',
+	'.json',
+	'.pipe',
+	'.yaml',
+	'.yml',
+	'.md',
+	'.txt',
+	'.toml',
+]);
+const SKIP_DIRS = new Set(['node_modules', '__pycache__', 'dist', '.git']);
+/** How many reasons the summary shows for one suite. */
+const REASONS_SHOWN = 3;
+/** How many changed files the summary lists: a step summary over 1 MiB is not shown. */
+const FILES_SHOWN = 500;
+
+// How a test names a node. It RUNS the node when it puts it in a pipeline
+// (`"provider": "llm_openai"`), opens it by protocol (`llm_openai://`) or
+// imports it (`nodes.llm_openai`): any change to the node counts. It only
+// MENTIONS the node when it reads a file of the node's folder
+// (nodes/src/nodes/llm_openai/services.json) or lists the name
+// (`'llm_openai'`): a change to the node's Python does not reach such a test,
+// a change to its other files (services*.json, requirements, README) does.
+// Quoted names only with an underscore: a quoted `response` or `prompt` is a
+// dictionary key far more often than a node.
+const RUN_PATTERNS = [
+	/\bprovider['"]?\s*[:=]\s*['"]([a-z][a-z0-9_]*)['"]/g,
+	/\b([a-z][a-z0-9_]*):\/\//g,
+	/\bnodes\.([a-z][a-z0-9_]*)/g,
+];
+const MENTION_PATTERNS = [/\bnodes\/([a-z][a-z0-9_]*)/g, /['"]([a-z][a-z0-9]*_[a-z0-9_]+)['"]/g];
+const PROTOCOL_RE = /"protocol"\s*:\s*"([a-z0-9_]+):\/\//g;
+/**
+ * What a node folder's name may be. A path in the pull request gives it, and it
+ * goes to $GITHUB_OUTPUT and on to a builder command line, so a folder named
+ * otherwise is no node: its files fall in no area and run every suite.
+ */
+const NODE_NAME_RE = /^[a-z0-9][a-z0-9_]*$/;
+const FROM_IMPORT_RE = /^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+([^\n#]+)/gm;
+const IMPORT_RE = /^[ \t]*import[ \t]+([\w., \t]+)/gm;
+
+// =============================================================================
+// Globs
+// =============================================================================
+
+const escapeRe = (text) => text.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The RegExp for a path glob: `*` and `?` stay inside one folder, `**` crosses
+ * folders (`a/**` is everything below a, `**\/b` is b in any folder),
+ * `{x,y}` is either.
+ */
+export function globToRegExp(glob) {
+	let re = '';
+	for (let i = 0; i < glob.length; i++) {
+		const c = glob[i];
+		if (c === '*' && glob[i + 1] === '*') {
+			const folderStart = i === 0 || glob[i - 1] === '/';
+			if (folderStart && glob[i + 2] === '/') {
+				re += '(?:.*/)?';
+				i += 2;
+			} else {
+				re += '.*';
+				i += 1;
+			}
+		} else if (c === '*') {
+			re += '[^/]*';
+		} else if (c === '?') {
+			re += '[^/]';
+		} else if (c === '{') {
+			const end = glob.indexOf('}', i);
+			if (end < 0) throw new Error(`unclosed { in glob ${glob}`);
+			re += `(?:${glob
+				.slice(i + 1, end)
+				.split(',')
+				.map(escapeRe)
+				.join('|')})`;
+			i = end;
+		} else {
+			re += escapeRe(c);
+		}
+	}
+	return new RegExp(`^${re}$`);
+}
+
+// =============================================================================
+// The map
+// =============================================================================
+
+/** Read and check the map; compile its globs. Throws on a map that names an unknown suite or area. */
+export function loadMap(file = DEFAULT_MAP) {
+	const raw = JSON.parse(readFileSync(file, 'utf8'));
+	const suites = new Set(raw.suites);
+	const names = new Set(raw.areas.map((area) => area.name));
+	const problems = [];
+	if (names.size !== raw.areas.length) problems.push('two areas have the same name');
+	const checkSuites = (where, list) => {
+		for (const suite of list ?? []) if (!suites.has(suite)) problems.push(`${where}: unknown suite ${suite}`);
+	};
+	for (const area of raw.areas) {
+		checkSuites(`area ${area.name}`, area.suites);
+		for (const above of area.usedBy ?? []) {
+			if (!names.has(above)) problems.push(`area ${area.name}: usedBy names no area: ${above}`);
+		}
+		if (area.nodes && !['all', 'common'].includes(area.nodes)) {
+			problems.push(`area ${area.name}: nodes is ${area.nodes}, not all or common`);
+		}
+		if (area.node && !['source', 'tests'].includes(area.node)) {
+			problems.push(`area ${area.name}: node is ${area.node}, not source or tests`);
+		}
+	}
+	checkSuites('nodes.suites', raw.nodes.suites);
+	checkSuites('nodes.references', Object.keys(raw.nodes.references.suites));
+	if (!suites.has('nodes:test')) problems.push('the suites list has no nodes:test');
+	if (problems.length) throw new Error(`bad map ${file}:\n  ${problems.join('\n  ')}`);
+	const compile = (globs) => (globs ?? []).map(globToRegExp);
+	return {
+		...raw,
+		containerRes: compile(raw.container),
+		baseBranchRes: compile(raw.full.baseBranches),
+		areas: raw.areas.map((area) => ({ ...area, res: compile(area.paths) })),
+		byName: new Map(raw.areas.map((area) => [area.name, area])),
+	};
+}
+
+// =============================================================================
+// The tree: nodes, their protocols and imports, and the tests that name them
+// =============================================================================
+
+/** Every file below `dir` (a path relative to root), as root-relative POSIX paths; none when it does not exist. */
+function walk(root, dir, keep = () => true) {
+	const found = [];
+	const visit = (rel) => {
+		let entries;
+		try {
+			entries = readdirSync(path.join(root, rel), { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			const child = `${rel}/${entry.name}`;
+			if (entry.isDirectory()) {
+				if (!SKIP_DIRS.has(entry.name)) visit(child);
+			} else if (keep(child)) {
+				found.push(child);
+			}
+		}
+	};
+	visit(dir);
+	return found.sort();
+}
+
+const isText = (file) => TEXT_EXTENSIONS.has(path.extname(file).toLowerCase());
+const readText = (root, file) => readFileSync(path.join(root, file), 'utf8');
+
+/** What select() reads from the checkout, built on first use. */
+export class Tree {
+	constructor(root, map) {
+		this.root = root;
+		this.map = map;
+		this.cache = new Map();
+	}
+
+	once(key, build) {
+		if (!this.cache.has(key)) this.cache.set(key, build());
+		return this.cache.get(key);
+	}
+
+	/** The node folders: every folder of nodes/src/nodes but the shared ones. */
+	nodes() {
+		return this.once('nodes', () => {
+			const { sources, shared } = this.map.nodes;
+			try {
+				return new Set(
+					readdirSync(path.join(this.root, sources), { withFileTypes: true })
+						.filter(
+							(entry) =>
+								entry.isDirectory() && NODE_NAME_RE.test(entry.name) && !shared.includes(entry.name)
+						)
+						.map((entry) => entry.name)
+				);
+			} catch {
+				return new Set();
+			}
+		});
+	}
+
+	/** node -> the names tests use for it: its folder and the protocols of its services*.json. */
+	nodeNames(node) {
+		const names = this.once('names', () => new Map()).get(node);
+		if (names) return names;
+		const found = new Set([node]);
+		const dir = `${this.map.nodes.sources}/${node}`;
+		for (const file of walk(this.root, dir, (rel) => /\/services[^/]*\.json$/.test(rel))) {
+			for (const match of readText(this.root, file).matchAll(PROTOCOL_RE)) found.add(match[1]);
+		}
+		this.cache.get('names').set(node, found);
+		return found;
+	}
+
+	/** node -> the nodes whose Python imports it (`nodes.<node>`, `from nodes import <node>`, `from ...<node>`). */
+	importers() {
+		return this.once('importers', () => {
+			const { sources } = this.map.nodes;
+			const importers = new Map();
+			const add = (target, by) => {
+				if (target === by) return;
+				if (!importers.has(target)) importers.set(target, new Set());
+				importers.get(target).add(by);
+			};
+			for (const file of walk(this.root, sources, (rel) => rel.endsWith('.py'))) {
+				const parts = file.slice(sources.length + 1).split('/');
+				const node = parts[0];
+				if (!this.nodes().has(node)) continue;
+				// The module path of the file's package: nodes.<node>.<sub>...
+				const pkg = ['nodes', ...parts.slice(0, -1)];
+				const text = readText(this.root, file);
+				const targetOf = (module) => (module[0] === 'nodes' && module[1] ? module[1] : null);
+				for (const [, dots, module, imported] of text.matchAll(FROM_IMPORT_RE)) {
+					const base = dots ? pkg.slice(0, pkg.length - (dots.length - 1)) : [];
+					const full = [...base, ...(module ? module.split('.') : [])];
+					const target = targetOf(full);
+					if (target) {
+						add(target, node);
+					} else if (full.length === 1 && full[0] === 'nodes') {
+						for (const name of imported.replace(/[()]/g, '').split(',')) {
+							const word = name.trim().split(/\s+/)[0];
+							if (word) add(word, node);
+						}
+					}
+				}
+				for (const [, list] of text.matchAll(IMPORT_RE)) {
+					for (const item of list.split(',')) {
+						const target = targetOf(item.trim().split(/\s+/)[0].split('.'));
+						if (target) add(target, node);
+					}
+				}
+			}
+			return importers;
+		});
+	}
+
+	/**
+	 * suite -> { runs, mentions }, each a Map(name -> the first file that names
+	 * it so), over the suite's test folders and the data files (testdata,
+	 * examples, shipped pipelines) those tests mention by file name.
+	 */
+	references() {
+		return this.once('references', () => {
+			const { suites, data } = this.map.nodes.references;
+			const dataFiles = data.flatMap((dir) => walk(this.root, dir, isText));
+			const collect = (text, file, patterns, into) => {
+				for (const pattern of patterns) {
+					for (const match of text.matchAll(pattern)) if (!into.has(match[1])) into.set(match[1], file);
+				}
+			};
+			const result = new Map();
+			for (const [suite, dirs] of Object.entries(suites)) {
+				const found = { runs: new Map(), mentions: new Map() };
+				const scan = (file) => {
+					const text = readText(this.root, file);
+					collect(text, file, RUN_PATTERNS, found.runs);
+					collect(text, file, MENTION_PATTERNS, found.mentions);
+					return text;
+				};
+				const corpus = dirs
+					.flatMap((dir) => walk(this.root, dir, isText))
+					.map(scan)
+					.join('\n');
+				for (const file of dataFiles) {
+					if (corpus.includes(path.posix.basename(file))) scan(file);
+				}
+				result.set(suite, found);
+			}
+			return result;
+		});
+	}
+}
+
+// =============================================================================
+// Selection
+// =============================================================================
+
+/**
+ * The area of one changed file: { area, node } (node only for a node area), or
+ * null when no area matches it.
+ */
+export function areaOf(file, map, tree) {
+	for (const area of map.areas) {
+		if (!area.res.some((re) => re.test(file))) continue;
+		if (!area.node) return { area };
+		const node = nodeOf(file, area.node, map, tree);
+		if (node) return { area, node };
+	}
+	return null;
+}
+
+/** The node a path under nodes/src/nodes or nodes/test belongs to, or null. */
+function nodeOf(file, kind, map, tree) {
+	const { sources, tests, shared } = map.nodes;
+	if (kind === 'source') {
+		if (!file.startsWith(`${sources}/`)) return null;
+		const parts = file.slice(sources.length + 1).split('/');
+		return parts.length > 1 && NODE_NAME_RE.test(parts[0]) && !shared.includes(parts[0]) ? parts[0] : null;
+	}
+	if (!file.startsWith(`${tests}/`)) return null;
+	const parts = file.slice(tests.length + 1).split('/');
+	const nodes = tree.nodes();
+	if (parts.length > 1) return nodes.has(parts[0]) ? parts[0] : null;
+	const stem = /^test_(.+)\.py$/.exec(parts[0])?.[1];
+	if (!stem) return null;
+	// The longest node the file name starts with: test_llm_openai_api_x.py is llm_openai_api, not llm_openai
+	let best = null;
+	for (const node of nodes) {
+		if ((stem === node || stem.startsWith(`${node}_`)) && (!best || node.length > best.length)) best = node;
+	}
+	return best;
+}
+
+/**
+ * The selection for a list of changed files.
+ *
+ * Returns { full, fullReason, test, targets, nodes, container, reasons, files }:
+ * `targets` lists the suites (every suite when full), `nodes` is 'all' or a
+ * sorted list of node names (empty: only the checks that belong to no node),
+ * `reasons` maps a suite to why it runs, `files` gives each changed file its
+ * area.
+ */
+export function select({ files, labels = [], baseBranch = '', event = 'pull_request', map, tree }) {
+	const result = {
+		full: false,
+		fullReason: '',
+		test: false,
+		targets: [],
+		nodes: [],
+		container: false,
+		containerFiles: [],
+		reasons: new Map(),
+		files: [],
+	};
+	const goFull = (reason) => {
+		if (!result.full) {
+			result.full = true;
+			result.fullReason = reason;
+		}
+	};
+
+	if (event && !PULL_REQUEST_EVENTS.has(event)) goFull(`event ${event}`);
+	const fullLabel = labels.find((label) => map.full.labels.includes(label));
+	if (fullLabel) goFull(`label ${fullLabel}`);
+	if (baseBranch && map.baseBranchRes.some((re) => re.test(baseBranch))) goFull(`pull request into ${baseBranch}`);
+
+	const suites = new Set();
+	const nodes = new Set();
+	let allNodes = false;
+	const why = (suite, text) => {
+		suites.add(suite);
+		if (!result.reasons.has(suite)) result.reasons.set(suite, []);
+		const list = result.reasons.get(suite);
+		if (!list.includes(text)) list.push(text);
+	};
+	const nodesWhy = (text) => why('nodes:test', text);
+
+	// Areas reached, with the first chain that reached them: area name -> 'file -> a -> b'
+	const reached = new Map();
+	const changedNodes = new Map(); // node -> { file: a changed file, definition: a file but Python changed }
+	const testedNodes = new Map(); // node -> first changed test file
+
+	for (const file of files) {
+		if (map.containerRes.some((re) => re.test(file))) {
+			result.container = true;
+			result.containerFiles.push(file);
+		}
+		const hit = areaOf(file, map, tree);
+		result.files.push({ file, area: hit ? hit.area.name : null, node: hit?.node ?? null });
+		if (!hit) {
+			goFull(`${file} is in no area of the map`);
+			continue;
+		}
+		if (hit.area.full) {
+			goFull(`${file} (${hit.area.name})`);
+			continue;
+		}
+		if (hit.node && hit.area.node === 'tests') {
+			if (!testedNodes.has(hit.node)) testedNodes.set(hit.node, file);
+			continue;
+		}
+		if (hit.node) {
+			// Every file of the node but its Python is part of what the node is: services*.json, requirements, README
+			const definition = !file.endsWith('.py');
+			const seen = changedNodes.get(hit.node);
+			if (!seen) changedNodes.set(hit.node, { file, definition });
+			else if (definition && !seen.definition) changedNodes.set(hit.node, { file, definition });
+			continue;
+		}
+		if (!reached.has(hit.area.name)) reached.set(hit.area.name, `${file} → ${hit.area.name}`);
+	}
+
+	// Up the tree: an area's users run too
+	const queue = [...reached.keys()];
+	while (queue.length) {
+		const name = queue.shift();
+		for (const above of map.byName.get(name).usedBy ?? []) {
+			if (reached.has(above)) continue;
+			reached.set(above, `${reached.get(name)} → ${above}`);
+			queue.push(above);
+		}
+	}
+	for (const [name, chain] of reached) {
+		const area = map.byName.get(name);
+		for (const suite of area.suites ?? []) why(suite, chain);
+		if (area.nodes === 'all') {
+			allNodes = true;
+			nodesWhy(`${chain} (every node)`);
+		} else if (area.nodes === 'common') {
+			nodesWhy(`${chain} (the node checks)`);
+		}
+	}
+
+	// A node's own tests changed: that node's tests only
+	for (const [node, file] of testedNodes) {
+		nodes.add(node);
+		nodesWhy(`${file} → node ${node}`);
+	}
+
+	// A node's files changed: its tests, the nodes that import it (and theirs),
+	// every suite whose tests run it, and, when a file but its Python changed,
+	// every suite whose tests name it
+	if (changedNodes.size && !result.full) {
+		const known = tree.nodes();
+		const importers = tree.importers();
+		// node -> { chain, definition }; a node that imports a changed one has only its Python reached
+		const chainOf = new Map(
+			[...changedNodes].map(([node, { file, definition }]) => [
+				node,
+				{ chain: `${file} → node ${node}`, definition },
+			])
+		);
+		const pending = [...chainOf.keys()];
+		while (pending.length) {
+			const node = pending.shift();
+			for (const by of importers.get(node) ?? []) {
+				if (chainOf.has(by)) continue;
+				chainOf.set(by, { chain: `${chainOf.get(node).chain} → imported by ${by}`, definition: false });
+				pending.push(by);
+			}
+		}
+		const references = tree.references();
+		for (const [node, { chain, definition }] of chainOf) {
+			const gone = !known.has(node);
+			if (gone) {
+				// The folder is gone: a node removed or renamed, whose name tests may still use
+				allNodes = true;
+				nodesWhy(`${chain} (no such node folder now: every node)`);
+			} else {
+				nodes.add(node);
+			}
+			for (const suite of map.nodes.suites) {
+				if (suite === 'nodes:test') nodesWhy(chain);
+				else why(suite, chain);
+			}
+			// A removed node's protocols are gone with it: its folder name is all there is to look for
+			const names = [...tree.nodeNames(node)];
+			for (const [suite, { runs, mentions }] of references) {
+				const ran = names.find((name) => runs.has(name));
+				const mentioned = (definition || gone) && names.find((name) => mentions.has(name));
+				if (ran) why(suite, `${chain}, run in ${runs.get(ran)}`);
+				else if (mentioned) why(suite, `${chain}, named in ${mentions.get(mentioned)}`);
+			}
+		}
+	}
+
+	if (result.full) {
+		result.test = true;
+		result.targets = [...map.suites];
+		result.nodes = 'all';
+		result.container = true;
+		return result;
+	}
+	result.targets = map.suites.filter((suite) => suites.has(suite));
+	result.test = result.targets.length > 0;
+	result.nodes = allNodes ? 'all' : [...nodes].sort();
+	return result;
+}
+
+// =============================================================================
+// Output
+// =============================================================================
+
+/** The step outputs, as `name=value` lines for $GITHUB_OUTPUT. */
+export function outputs(selection) {
+	const nodes = selection.nodes === 'all' ? 'all' : selection.nodes.join(',');
+	return [
+		`full=${selection.full}`,
+		`test=${selection.test}`,
+		`targets=${selection.full ? 'test' : selection.targets.join(' ')}`,
+		`nodes=${selection.targets.includes('nodes:test') ? nodes : ''}`,
+		`container=${selection.container}`,
+	].join('\n');
+}
+
+const code = (text) => `\`${String(text).replace(/`/g, "'")}\``;
+
+/** The Markdown job summary: what runs and why. */
+export function renderSummary(selection) {
+	const lines = ['### Test selection', ''];
+	if (selection.full) {
+		lines.push(`**Every suite runs**: ${selection.fullReason}.`, '');
+	} else if (!selection.test) {
+		lines.push('**No test suite runs**: no changed file is read by a suite of `builder test`.', '');
+	} else {
+		lines.push('| Suite | Why |', '| --- | --- |');
+		for (const suite of selection.targets) {
+			const reasons = selection.reasons.get(suite) ?? [];
+			const shown = reasons.slice(0, REASONS_SHOWN).map(code).join('<br>');
+			const more = reasons.length > REASONS_SHOWN ? `<br>and ${reasons.length - REASONS_SHOWN} more` : '';
+			lines.push(`| ${code(suite)} | ${shown}${more} |`);
+		}
+		lines.push('');
+		if (selection.targets.includes('nodes:test')) {
+			const nodes =
+				selection.nodes === 'all'
+					? 'every node'
+					: selection.nodes.length
+						? selection.nodes.map(code).join(', ')
+						: 'none: only the checks that belong to no node';
+			lines.push(`Node tests: ${nodes}.`, '');
+		}
+	}
+	const container = selection.containerFiles.length
+		? `yes (${selection.containerFiles.slice(0, REASONS_SHOWN).map(code).join(', ')})`
+		: selection.full
+			? 'yes (every suite runs)'
+			: 'no';
+	lines.push(`container:test: ${container}.`, '');
+	lines.push(`<details><summary>Changed files (${selection.files.length})</summary>`, '');
+	for (const { file, area, node } of selection.files.slice(0, FILES_SHOWN)) {
+		lines.push(`- ${code(file)} → ${area ? `${area}${node ? ` ${node}` : ''}` : '**no area: every suite**'}`);
+	}
+	if (selection.files.length > FILES_SHOWN) lines.push(`- and ${selection.files.length - FILES_SHOWN} more`);
+	lines.push('', '</details>', '', 'The label `ci:full` runs every suite.', '');
+	return lines.join('\n');
+}
+
+/** Plain text for a terminal. */
+function renderText(selection) {
+	const lines = [];
+	if (selection.full) lines.push(`full run: ${selection.fullReason}`);
+	else if (!selection.test) lines.push('no test suite');
+	else {
+		for (const suite of selection.targets) {
+			lines.push(suite);
+			for (const reason of selection.reasons.get(suite) ?? []) lines.push(`    ${reason}`);
+		}
+		if (selection.targets.includes('nodes:test')) {
+			lines.push(
+				`nodes: ${selection.nodes === 'all' ? 'all' : selection.nodes.join(', ') || '(only the common checks)'}`
+			);
+		}
+	}
+	lines.push(`container:test: ${selection.container ? 'yes' : 'no'}`);
+	return `${lines.join('\n')}\n`;
+}
+
+// =============================================================================
+// Command line
+// =============================================================================
+
+function git(root, args) {
+	return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+}
+
+const splitList = (text) =>
+	text
+		.split(/[\0\r\n]+/)
+		.map((line) => line.trim())
+		.filter(Boolean);
+
+/** Labels as GitHub gives them (`toJSON(...labels.*.name)`) or as a comma-separated list. */
+export function parseLabels(text) {
+	if (!text) return [];
+	const trimmed = text.trim();
+	if (trimmed.startsWith('[')) return JSON.parse(trimmed).map(String);
+	return trimmed
+		.split(',')
+		.map((label) => label.trim())
+		.filter(Boolean);
+}
+
+/** Tracked files no area matches. */
+export function unmapped(files, map, tree) {
+	return files.filter((file) => !areaOf(file, map, tree));
+}
+
+export async function main(argv, { env = process.env, stdout = process.stdout, stderr = process.stderr } = {}) {
+	let values;
+	try {
+		({ values } = parseArgs({
+			args: argv,
+			options: {
+				base: { type: 'string' },
+				head: { type: 'string', default: 'HEAD' },
+				files: { type: 'string' },
+				file: { type: 'string', multiple: true },
+				labels: { type: 'string', default: '' },
+				'base-branch': { type: 'string', default: '' },
+				event: { type: 'string', default: 'pull_request' },
+				json: { type: 'boolean', default: false },
+				'check-map': { type: 'boolean', default: false },
+				root: { type: 'string', default: DEFAULT_ROOT },
+				map: { type: 'string' },
+			},
+		}));
+	} catch (error) {
+		stderr.write(`select-tests: ${error.message}\n`);
+		return 2;
+	}
+	try {
+		const root = values.root;
+		const map = loadMap(values.map ?? DEFAULT_MAP);
+		const tree = new Tree(root, map);
+
+		if (values['check-map']) {
+			const missing = unmapped(splitList(git(root, ['ls-files', '-z'])), map, tree);
+			if (!missing.length) {
+				stdout.write('Every tracked file is in an area of scripts/ci/test-scope.json.\n');
+				return 0;
+			}
+			const list = missing.map((file) => `  ${file}\n`).join('');
+			stderr.write(
+				`${missing.length} tracked file(s) in no area of scripts/ci/test-scope.json ` +
+					`(a pull request that changes one runs every suite):\n${list}`
+			);
+			return 1;
+		}
+
+		let files;
+		if (values.file?.length) files = values.file;
+		else if (values.files === '-') files = splitList(readFileSync(0, 'utf8'));
+		else if (values.files) files = splitList(readFileSync(values.files, 'utf8'));
+		else if (values.base) {
+			// --no-renames: a moved file counts at both paths, the one it left and the one it went to
+			files = splitList(
+				git(root, ['diff', '--name-only', '--no-renames', '-z', `${values.base}...${values.head}`])
+			);
+		} else {
+			stderr.write('select-tests: give --base, --files or --file (or --check-map)\n');
+			return 2;
+		}
+		files = files.map((file) => file.replace(/\\/g, '/'));
+
+		const selection = select({
+			files,
+			labels: parseLabels(values.labels),
+			baseBranch: values['base-branch'],
+			event: values.event,
+			map,
+			tree,
+		});
+
+		if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `${outputs(selection)}\n`);
+		if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, renderSummary(selection));
+		if (values.json) {
+			stdout.write(
+				`${JSON.stringify({ ...selection, reasons: Object.fromEntries(selection.reasons) }, null, '\t')}\n`
+			);
+		} else {
+			stdout.write(renderText(selection));
+		}
+		return 0;
+	} catch (error) {
+		stderr.write(`select-tests: ${error.message}\n`);
+		return 2;
+	}
+}
+
+/** True when Node started this file as the script, also through a symlink or junction. */
+function startedAsScript() {
+	if (!process.argv[1]) return false;
+	// import.meta.url holds the real path; argv[1] keeps the path as typed
+	try {
+		return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+	} catch {
+		return false;
+	}
+}
+
+if (startedAsScript()) {
+	process.exitCode = await main(process.argv.slice(2));
+}
