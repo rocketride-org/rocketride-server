@@ -67,8 +67,13 @@ _MAX_TOOL_DETAIL_CHARS = 32_768
 
 
 def _conflicts_with_renderer(value: Any) -> bool:
-    """CrewAI walks literal JSON values too, mistaking keys for unions or references."""
+    """Detect JSON data that CrewAI would rewrite as schema keywords."""
     if isinstance(value, dict):
+        kind = value.get('type')
+        if kind == 'object' or (isinstance(kind, list) and 'null' in kind):
+            return True
+        if isinstance(value.get('format'), str):
+            return True
         return any(k in ('anyOf', 'oneOf', '$ref') or _conflicts_with_renderer(v) for k, v in value.items())
     if isinstance(value, list):
         return any(_conflicts_with_renderer(item) for item in value)
@@ -143,6 +148,7 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
                 out = {k: target[k] for k in ('type', 'description') if k in target}
             else:
                 out = expand(target, open_refs | {ref})
+        hints = []
         for key, value in node.items():
             if key == 'properties' and isinstance(value, dict):
                 # CrewAI walks property maps as if they were schemas. A field named
@@ -167,8 +173,14 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
             elif key in ('const', 'default', 'enum', 'examples'):
                 if not _conflicts_with_renderer(value):
                     out[key] = value
+                elif key in ('enum', 'const'):
+                    # Keep the exact choices in text, where CrewAI cannot change the JSON data.
+                    label = 'Allowed values are' if key == 'enum' else 'The value must equal'
+                    hints.append(f'{label} {json.dumps(value)}.')
             elif key in ('required', 'type') or not isinstance(value, (dict, list)):
                 out[key] = value
+        if hints:
+            out['description'] = ' '.join([out.get('description') or '', *hints]).strip()
         # CrewAI can make every field required and forbid extra keys on "type": "object".
         # JSON Schema allows extra keys when additionalProperties is absent. Use the
         # equivalent type array to preserve both rules in the rendered prompt.
@@ -567,7 +579,7 @@ class CrewBase(AgentBase):
                 shown = _shown_schema(prop, input_schema)
                 if shown is not None and (size := _detail_size(shown, remaining)) is not None:
                     remaining -= size
-                    desc = desc or shown.get('description', '')
+                    desc = shown.get('description') or desc
                     annotation = Annotated[annotation, WithJsonSchema(shown)]
                 if key in required_keys:
                     field_defs[key] = (annotation, Field(..., description=desc))
