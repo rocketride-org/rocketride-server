@@ -25,7 +25,9 @@
 import asyncio
 from typing import Any, Dict, List
 
+from rocketride.mixins.chat import ChatMixin
 from rocketride.mixins.data import DataMixin
+from rocketride.schema import Question
 
 
 class RecordingTransport:
@@ -88,3 +90,23 @@ def test_a_pipe_given_no_trace_level_opens_naming_none():
     asyncio.run(run_test())
 
     assert 'pipelineTraceLevel' not in transport.sent[0]
+
+
+def test_chat_sends_its_trace_level_on_the_frame_that_takes_the_pipe():
+    """A question's level rides the one-frame request, or the open of the pipe it goes through."""
+
+    class ChatClient(ChatMixin, DataMixin):
+        pass
+
+    for features, first in ((['process'], 'process'), ([], 'open')):
+        transport = RecordingTransport()
+        client = ChatClient(module='TEST', transport=transport)
+        transport.client = client
+        client._connect_result = {'serverFeatures': features}
+        question = Question()
+        question.addQuestion('hi')
+
+        asyncio.run(client.chat(token='tok', question=question, pipeline_trace_level='full'))
+
+        assert transport.sent[0]['subcommand'] == first
+        assert transport.sent[0]['pipelineTraceLevel'] == 'full'

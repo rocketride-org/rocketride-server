@@ -2817,16 +2817,18 @@ export class RocketRideClient extends DAPClient {
 	 * @param buffer - The payload
 	 * @param params - Per-call parameter values by public name
 	 * @param onSSE - Callback for the request's SSE events
+	 * @param pipelineTraceLevel - The trace level the request binds the pipe at; undefined is the control's own
 	 * @returns The close body
 	 * @throws PipeException when the server refused the request or the pipeline failed it
 	 */
-	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<PIPELINE_RESULT> {
+	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, pipelineTraceLevel?: PipelineTraceLevel): Promise<PIPELINE_RESULT> {
 		const request = this.buildRequest('rrext_process', {
 			arguments: {
 				subcommand: 'process',
 				object: objinfo,
 				mimeType: mimetype ?? 'application/octet-stream',
 				...(params ? { params } : {}),
+				...(pipelineTraceLevel !== undefined ? { pipelineTraceLevel } : {}),
 				data: buffer,
 			},
 			token,
@@ -3053,9 +3055,11 @@ export class RocketRideClient extends DAPClient {
 
 	/**
 	 * Ask a question to RocketRide's AI and get an intelligent response.
+	 *
+	 * @param options.pipelineTraceLevel - The trace level of this question's request ('none' | 'metadata' | 'summary' | 'full'); undefined is the control's own. Anything but 'none' makes the run, an agent's model and tool calls included, emit 'flow' events (read them with flowCalls); at 'full' they carry the calls' data and token use.
 	 */
-	async chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void> }): Promise<PIPELINE_RESULT> {
-		const { token, question, onSSE } = options;
+	async chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>; pipelineTraceLevel?: PipelineTraceLevel }): Promise<PIPELINE_RESULT> {
+		const { token, question, onSSE, pipelineTraceLevel } = options;
 
 		try {
 			// Validate that we have a question to ask
@@ -3079,12 +3083,12 @@ export class RocketRideClient extends DAPClient {
 			// number. A larger one, and a server that does not name the request among its
 			// features, keep the pipe below
 			if (questionBytes.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
-				return await this._process(token, objinfo, 'application/rocketride-question', questionBytes, undefined, onSSE);
+				return await this._process(token, objinfo, 'application/rocketride-question', questionBytes, undefined, onSSE, pipelineTraceLevel);
 			}
 
 			// Create pipe instance — no provider filter so chat() works with chat, webhook,
 			// and dropper sources. The rocketride-question MIME type routes to the 'questions' lane.
-			const pipe = await this.pipe(token, objinfo, 'application/rocketride-question', undefined, onSSE);
+			const pipe = await this.pipe(token, objinfo, 'application/rocketride-question', undefined, onSSE, undefined, undefined, pipelineTraceLevel);
 
 			try {
 				// Open the communication channel to the AI

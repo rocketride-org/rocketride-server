@@ -28,6 +28,7 @@
  */
 
 import { DataPipe, RocketRideClient } from '../src/client/client';
+import { Question } from '../src/client/schema/Question';
 
 type Packet = Record<string, unknown>;
 
@@ -112,5 +113,27 @@ describe("submit()'s trace level", () => {
 		expect(opens).toHaveLength(1);
 		expect(argumentsOf(opens[0]).pipelineTraceLevel).toBe('full');
 		expect(sent.filter((packet) => argumentsOf(packet)?.subcommand === 'write').every((packet) => !('pipelineTraceLevel' in argumentsOf(packet)))).toBe(true);
+	});
+});
+
+describe("chat()'s trace level", () => {
+	it.each([
+		[['process'], 'process'],
+		[[], 'open'],
+	])('rides the frame that takes the pipe (server features %j: %s)', async (serverFeatures, first) => {
+		const sent: Packet[] = [];
+		const client = new RocketRideClient({ uri: 'ws://127.0.0.1:9', auth: 'test' });
+		(client as unknown as { _connectResult: Packet })._connectResult = { serverFeatures };
+		(client as unknown as { request: (request: Packet) => Promise<Packet> }).request = async (request: Packet) => {
+			sent.push(request);
+			return { success: true, body: { pipeId: 7 } };
+		};
+		const question = new Question();
+		question.addQuestion('hi');
+
+		await client.chat({ token: 'tok', question, pipelineTraceLevel: 'full' });
+
+		expect(argumentsOf(sent[0]).subcommand).toBe(first);
+		expect(argumentsOf(sent[0]).pipelineTraceLevel).toBe('full');
 	});
 });

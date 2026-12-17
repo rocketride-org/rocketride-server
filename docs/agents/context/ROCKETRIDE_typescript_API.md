@@ -662,8 +662,10 @@ const response = await client.chat({
 Ask a question to RocketRide's AI and get an intelligent response.
 
 ```typescript
-chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void> })
+chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>; pipelineTraceLevel?: PipelineTraceLevel })
 ```
+
+`pipelineTraceLevel` (`'none'`, `'metadata'`, `'summary'`, `'full'`; undefined is the control's own) is this question's trace level. Any level but `'none'` makes the run, an agent's model and tool calls included, emit `flow` events; `'full'` adds their data and token use. Pair them into per-call rows with `flowCalls()`.
 
 **Important:** use this with pipelines that have `chat` as the source component — for ALL conversational interfaces (web, console, API, mobile). For document processing/uploads, use `send()`/`sendFiles()` with a `webhook` source instead.
 
@@ -868,6 +870,16 @@ const traces = await stream.getTraces(20);    // all in-flight + last 20 closed 
 // One trace's complete event set. Identity = the BEGIN event's continuum seq
 // (LogTraceSummary.beginSeq) — flow body ids are reused slots, not identities.
 const detail = await stream.getTrace(traces.closed[0].beginSeq!);
+
+// One row per component call, paired from the flow events: pipe, component, lane, type, start, end,
+// seconds, result, error, tokens, truncated. An agent's model and tool calls are rows with lane 'invoke';
+// type and tokens need pipelineTraceLevel 'full', and tokens are filled for invoke calls only.
+// The run log cuts an event over 64 KB, so here an agent's model calls often have truncated: true and
+// no tokens. For tokens, pass a monitor's live 'flow' events instead (only a payload over 1 MB is cut).
+// A leave closes the newest open call of its component in the same request, so calls to one component
+// that overlap (parallel tool calls, parallel sub-agent model calls) can get each other's end, seconds and
+// tokens; per-component totals stay right.
+const calls = flowCalls(detail.events); // import { flowCalls } from 'rocketride'
 
 // Replay from 10 minutes ago at 10x, then keep following live:
 await stream.play(Date.now() / 1000 - 600, 10, ({ event }) => {

@@ -49,6 +49,7 @@
 
 import type { MonitorKey, RocketRideClient } from './client.js';
 import type {
+	FlowCall,
 	LogChaptersResult,
 	LogEvent,
 	LogPlayCallback,
@@ -1806,6 +1807,95 @@ export class LogEventStream {
 // =============================================================================
 // HELPERS
 // =============================================================================
+
+/** A plain object, or null. */
+function record(value: unknown): Record<string, unknown> | null {
+	return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * Pair a run's `apaevt_flow` enter and leave events into one row per component call, with its time and tokens.
+ *
+ * Takes the events as they arrive: a monitor's `onEvent` messages (subscribe to `flow`) or
+ * `LogEventStream.getTrace()`'s `events`. Anything that is not an `apaevt_flow` event is
+ * skipped. An agent's model and tool calls are rows of their own, with lane `invoke`.
+ *
+ * A leave closes the most recent open call of the same component, as the Trace pane does, but
+ * per request (`id` + `traceId`), because a pipe slot serves many requests. Calls to one
+ * component that overlap in one request (an agent's parallel tool calls, or parallel sub-agent
+ * model calls) are paired newest-first too, so their `end`, `seconds` and `tokens` can be
+ * swapped between rows; the totals per component stay right. `begin` and `end` are not used,
+ * so a call still open at `end` stays open. Times are the `eventTime` stamps, so
+ * `seconds` is the server's view of each call. `type` and `tokens` need trace level `full`;
+ * at `metadata` and `summary` the rows carry times and results only. `tokens` is read from an
+ * invoke's answer (an agent's model calls); a pipeline's own LLM node reports its tokens on the
+ * answers lane, not on its own row. `truncated` marks a call whose trace data the server cut
+ * for size, so a null `type` or `tokens` there means "cut", not "none".
+ *
+ * @param events - Event messages, each `{ event, body }`.
+ * @returns One row per entered call, in the order the calls were entered; a call with no leave
+ *   yet has `end`, `seconds` and `result` null.
+ */
+export function flowCalls(events: ReadonlyArray<{ event?: unknown; body?: unknown }>): FlowCall[] {
+	const calls: FlowCall[] = [];
+	const openCalls = new Map<string, FlowCall[]>();
+	for (const message of events) {
+		if (record(message)?.event !== 'apaevt_flow') continue;
+		const body = record(message.body);
+		if (!body) continue;
+		const { op, component, eventTime: when } = body;
+		const trace = record(body.trace) ?? {};
+		const data = record(trace.data) ?? {};
+		// The live cap replaces the whole trace; the run log cuts its data, or the whole body to its identity
+		const cut = trace.truncated === true || data.__truncated === true || body.__truncated === true;
+		// One request's calls share its traceId; a pipe slot serves many requests in turn
+		const key = JSON.stringify([body.id ?? null, body.traceId ?? null]);
+		let frames = openCalls.get(key);
+		if (!frames) openCalls.set(key, (frames = []));
+		const lane = typeof trace.lane === 'string' ? trace.lane : '';
+		if (op === 'enter' && typeof component === 'string' && typeof when === 'number') {
+			const param = record(data.param) ?? {};
+			const call: FlowCall = {
+				pipe: typeof body.id === 'number' ? body.id : null,
+				component,
+				lane,
+				type: typeof param.type === 'string' ? param.type : null,
+				start: when,
+				end: null,
+				seconds: null,
+				result: null,
+				error: null,
+				tokens: null,
+				truncated: cut,
+			};
+			calls.push(call);
+			frames.push(call);
+		} else if (op === 'leave') {
+			let index = -1;
+			for (let i = frames.length - 1; i >= 0; i--) {
+				if (frames[i].component === component) {
+					index = i;
+					break;
+				}
+			}
+			if (index < 0) continue;
+			const [match] = frames.splice(index, 1);
+			if (typeof when === 'number') {
+				match.end = when;
+				match.seconds = Math.max(0, when - match.start);
+			}
+			// The live cap can replace an enter's whole trace; its leave still names the lane
+			match.lane = match.lane || lane;
+			match.result = typeof trace.result === 'string' ? trace.result : null;
+			match.error = typeof trace.error === 'string' ? trace.error : null;
+			match.truncated = match.truncated || cut;
+			// An invoke's leave carries the control: its result is the answer, which reports the tokens
+			const tokens = record(record(data.result)?.tokens);
+			if (tokens) match.tokens = tokens;
+		}
+	}
+	return calls;
+}
 
 /** Index of the first event with body.logSeq > `afterSeq` (seq-ascending). */
 function firstSeqAbove(events: LogEvent[], afterSeq: number): number {
