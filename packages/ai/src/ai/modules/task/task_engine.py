@@ -273,9 +273,9 @@ class AdmittedBinding(NamedTuple):
 #
 # No ROCKETRIDE_* name passes, by default or by opt-in, on any engine
 # (CONST_SUBPROCESS_ENV_CLIENT_PREFIX): that is the clients' namespace (the
-# address and key an SDK, a CLI or the extension reads), and a client may write
-# it (the account set_env command). Nothing fills a ${...} in a pipeline, so
-# no value of that namespace reaches a node by any other road either.
+# address and key an SDK, a CLI or the extension reads), never a task's.
+# Nothing fills a ${...} in a pipeline, so no value of that namespace reaches
+# a node by any other road either.
 #
 # RR_SUBPROCESS_ENV is a comma- or space-separated list of extra names; a
 # trailing '*' passes a prefix ('SLACK_BOT_TOKEN,GH_*'). A bare '*' hands the
@@ -283,8 +283,8 @@ class AdmittedBinding(NamedTuple):
 # pre-allowlist behaviour — only sensible on a single-user install, and refused
 # on a hosted or shared-host engine, as is any prefix that spans a name such an
 # engine never passes (_wide_opt_ins). It lives in the operator-only RR_* tier
-# on purpose: ROCKETRIDE_* is writable by any authenticated client, so an
-# opt-in there could be flipped by a user.
+# on purpose: it is the server's own setting, not a name of the clients'
+# namespace.
 CONST_SUBPROCESS_ENV_OPT_IN = 'RR_SUBPROCESS_ENV'
 
 # The clients' namespace, which no task subprocess gets, whatever RR_SUBPROCESS_ENV opts in

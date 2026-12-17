@@ -1072,7 +1072,7 @@ else:
 
 ### `client.account`
 
-Account management: profile, API keys, organization, members, teams, and server-side environment layers.
+Account management: profile, API keys, organization, members, and teams.
 
 **Profile:**
 
@@ -1111,25 +1111,19 @@ Account management: profile, API keys, organization, members, teams, and server-
 - `async update_team_member_perms(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async remove_team_member(org_id: str, *, team_id: str, user_id: str) -> None`
 
-**Server-side environment layers** (`ROCKETRIDE_*` values stored per scope and merged org -> team -> user; the server fills nothing in a pipeline from them):
-
-- `async get_environment_keys() -> list[str]` — merged list of key NAMES across all scopes (no values).
-- `async get_env(scope: str, scope_id: str | None = None) -> dict[str, str]` — the names stored at one scope, each mapped to the mask `CONST_ENV_MASK` (exported by `rocketride`); values are never returned. `scope` is `'org'`, `'team'`, or `'user'`; `scope_id` is the orgId/teamId (omit for user).
-- `async set_env(scope: str, env: dict[str, str | None], scope_id: str | None = None) -> None` — merge into one scope: a value sets, `None` deletes, the mask keeps the stored value; names not sent are untouched.
-
 ```python
 new_key = await client.account.create_key(name='ci-runner')
 ```
 
-No pipeline reads a value from these layers: nothing fills a `${...}` placeholder in a pipeline. A node's key is its connection, chosen in Settings > Agent Connections.
+**Stored environment variables (removed):** `get_environment_keys()`, `get_env(scope, scope_id=None)` and `set_env(scope, env, scope_id=None)` keep their signatures but always raise `CommandException` (`rocketride.core.exceptions`): "Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections)." They send nothing to the server. Do not call them. Nothing fills a `${...}` placeholder in a pipeline: a node's key is its connection, chosen in Settings > Agent Connections. `client.set_env(env)` on the client itself is a different call and still works (section 2).
 
 #### What members can do vs admins
 
 Every operation above is role-checked server-side; an unauthorized call is refused with an explicit error (`'Admin role required ...'`) — nothing fails silently. The split for the documented operations:
 
-- **Any org member**: their own profile (`get_profile`, `update_profile`, `set_team_order`, `set_dev_team`, `set_default_org`); their OWN API keys (`list_keys`, `create_key`, revoking their own); reading the org (`get_org`); listing members and teams and reading a team's detail; USER-scope environment (`get_env('user')` / `set_env('user')`) and the merged key names (`get_environment_keys`); billing reads (`get_details`, `get_credit_balance`, `get_product_prices`) and promo codes (`validate_promo_code`, `redeem_promo_code`).
-- **Org admin only**: renaming the org (`update_org_name`); member management (`invite`, `invite_member`, `update_member_role`, `remove_member`, `resend_invite`); revoking ANOTHER member's key (own-org keys only); creating teams (`create_team`); ORG-scope environment — both `get_env('org', ...)` and `set_env('org', ...)` (reads too: the org layer holds shared secrets); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `get_usage_by_user`/`get_usage_by_team`/`get_usage_by_publication`, `get_transactions`, `get_transaction_distinct`.
-- **Team admin** (the `team.admin` permission on that team; org admins pass implicitly): `delete_team`, `add_team_member`, `update_team_member_perms`, `remove_team_member`, and TEAM-scope `get_env`/`set_env` — both read and write.
+- **Any org member**: their own profile (`get_profile`, `update_profile`, `set_team_order`, `set_dev_team`, `set_default_org`); their OWN API keys (`list_keys`, `create_key`, revoking their own); reading the org (`get_org`); listing members and teams and reading a team's detail; billing reads (`get_details`, `get_credit_balance`, `get_product_prices`) and promo codes (`validate_promo_code`, `redeem_promo_code`).
+- **Org admin only**: renaming the org (`update_org_name`); member management (`invite`, `invite_member`, `update_member_role`, `remove_member`, `resend_invite`); revoking ANOTHER member's key (own-org keys only); creating teams (`create_team`); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `get_usage_by_user`/`get_usage_by_team`/`get_usage_by_publication`, `get_transactions`, `get_transaction_distinct`.
+- **Team admin** (the `team.admin` permission on that team; org admins pass implicitly): `delete_team`, `add_team_member`, `update_team_member_perms` and `remove_team_member`.
 
 ### `client.billing`
 

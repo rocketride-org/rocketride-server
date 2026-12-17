@@ -33,7 +33,7 @@ import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import type { CSSProperties } from 'react';
 import type { ShellAppProps } from 'shell';
 import { commonStyles , parseToolDocUri } from 'shell';
-import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button } from 'shell';
+import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button, pinIdOf } from 'shell';
 import { AgentIcon } from 'shared/tools/agent/AgentIcon';
 import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
@@ -73,6 +73,8 @@ import { AGENT_ENABLED } from 'shared/tools/agent/enabled';
 import { registerRocketHostOps } from './ops/hostOps';
 import { registerRocketFsOps } from './ops/fsOps';
 import { registerRocketAppDevOps } from './ops/appdevOps';
+import { WithModeSlider } from './surfaces/mode/ModeSlider';
+import { useRocketMode } from './surfaces/mode/rocketMode';
 
 // This app IS the cloud host: its `host.*` implementations register once at
 // module scope on the root realm's bus (idempotent across remounts).
@@ -388,8 +390,10 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// workspace tree and the pending-changes list); memoized once so a badge
 	// update never remounts them (an element identity change would drop tree
 	// expansion and scroll state).
-	const explorerNode = useMemo(() => <WorkspaceExplorerProvider />, []);
-	const scmNode = useMemo(() => <ScmProvider />, []);
+	// Each carries the Coder / Builder slider at its foot, where the shared
+	// sidebar node draws it for every other module.
+	const explorerNode = useMemo(() => <WithModeSlider><WorkspaceExplorerProvider /></WithModeSlider>, []);
+	const scmNode = useMemo(() => <WithModeSlider><ScmProvider /></WithModeSlider>, []);
 
 	// The workbench rail containers, VS Code's order: Explorer first, then
 	// Source Control, then this platform's modes. Agent carries isDefault
@@ -407,8 +411,30 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// tool's devToolSidebar behind its id), plus the Dev Tools catalog. The
 	// persisted strip order (drag-reorder in classic mode) ranks the tool
 	// containers here too, so the three chromes agree on one order.
-	const { pinnedTools, tabOrder } = useDevToolPins();
+	const { pinnedTools, tabOrder, list: moduleList } = useDevToolPins();
+	// Builder mode changes the SIDEBAR only: it declares the one Agent
+	// container, whatever Coder mode's module list holds (the Agent removed
+	// from it included). The document area is the same in both modes, so
+	// switching closes nothing and remounts nothing, and it writes nothing:
+	// the stored list, its order and the stored selection are untouched, so
+	// Coder mode returns with every module in place.
+	const { mode, ready: modeReady } = useRocketMode();
+	const builder = mode === 'builder' && AGENT_ENABLED;
 	const sidebarViews = useMemo<SidebarViewContainer[]>(() => {
+		const agentView: SidebarViewContainer = { id: 'agent', title: 'Agent', icon: <AgentIcon size={20} />, isDefault: true };
+		if (builder) return [agentView];
+		// A built-in module is a module like any other: it is on the rail while
+		// the module list names it, leaves when it is removed there, and comes
+		// back at the end of the list when it is enabled again. (An empty list
+		// names them all, the same reading the Dev Tools list's Enable / Disable
+		// rows use, so the two never disagree.)
+		const listed = (id: string): boolean => moduleList.length === 0 || moduleList.includes(pinIdOf(id));
+		const builtinViews: SidebarViewContainer[] = [
+			...(AGENT_ENABLED ? [agentView] : []),
+			{ id: 'apps', title: 'Apps', icon: <AppsIcon size={20} />, ...(AGENT_ENABLED ? {} : { isDefault: true }) },
+			{ id: 'nodes', title: 'Nodes', icon: <CodiconCircuitBoard size={20} /> },
+			{ id: 'pipelines', title: 'Pipelines', icon: <CodiconTypeHierarchy size={20} /> },
+		];
 		const rank = new Map(tabOrder.map((id, i) => [id, i]));
 		const toolViews = pinnedTools
 			.slice()
@@ -417,14 +443,11 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		return [
 			{ id: 'explorer', title: 'Explorer', icon: <CodiconFiles size={20} />, content: explorerNode },
 			{ id: 'scm', title: 'Source Control', icon: <CodiconSourceControl size={20} />, content: scmNode, ...(pendingCount > 0 ? { badge: pendingCount } : {}) },
-			...(AGENT_ENABLED ? [{ id: 'agent', title: 'Agent', icon: <AgentIcon size={20} />, isDefault: true }] : []),
-			{ id: 'apps', title: 'Apps', icon: <AppsIcon size={20} />, ...(AGENT_ENABLED ? {} : { isDefault: true }) },
-			{ id: 'nodes', title: 'Nodes', icon: <CodiconCircuitBoard size={20} /> },
-			{ id: 'pipelines', title: 'Pipelines', icon: <CodiconTypeHierarchy size={20} /> },
+			...builtinViews.filter((view) => listed(view.id)),
 			...toolViews,
 			{ id: 'toolStore', title: 'Dev Tools', icon: <CodiconExtensions size={20} /> },
 		];
-	}, [explorerNode, scmNode, pendingCount, pinnedTools, tabOrder]);
+	}, [explorerNode, scmNode, pendingCount, pinnedTools, tabOrder, builder, moduleList]);
 
 	// The layout declaration: VS Code-style chrome (activity rail + panel) +
 	// status bar. The sidebar only mounts once Documents is ready —
@@ -436,7 +459,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// the workspace branch). The empty sidebar declaration keeps the shell's
 	// sidebar frame, whose footer is the account menu: a member who cannot
 	// register still signs out or switches organization from there
-	const appView = rocketAppViewOf(developerGate !== null, ready);
+	// The mode is part of being ready: the rail is drawn once, as the stored mode names it
+	const appView = rocketAppViewOf(developerGate !== null, ready && modeReady);
 	if (appView === 'gate') return <AppLayout sidebar={GATE_SIDEBAR} showStatus>{developerGate}</AppLayout>;
 	if (appView === 'initialising') {
 		return (

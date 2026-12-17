@@ -327,8 +327,8 @@ export interface SidebarWorkbenchProps {
 	account: ShellAccountConfig;
 	/** When true, the app switcher submenu in the footer is hidden. */
 	hideAppSwitcher?: boolean;
-	/** Callback to open a shell overlay (account, settings, environment). */
-	onOverlay: (overlay: 'account' | 'settings' | 'environment') => void;
+	/** Callback to open a shell overlay (account, settings). */
+	onOverlay: (overlay: 'account' | 'settings') => void;
 	/** Server-probed edition flag — gates SaaS-only footer items. */
 	isSaas?: boolean;
 	/** Host-owned sidebar extras (ticker + docs) — absent in deep-app tabs. */

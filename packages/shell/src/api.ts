@@ -616,8 +616,8 @@ export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, Des
 
 export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
 export type { EnvironmentSlotConfig, EnvironmentScope } from './modules/environment';
-// The names an env scope holds once the server confirmed a save (each mapped to the mask)
-export { savedEnv } from './modules/account/components/envChanges';
+// Stored environment variables are removed: EnvironmentView renders nothing and savedEnv throws
+export { savedEnv } from './modules/environment';
 
 // The FULL pipeline-schema type family — shared's project module and the
 // vscode Project webview consume all of it, so the whole set is surface.

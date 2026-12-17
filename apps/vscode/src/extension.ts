@@ -410,8 +410,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 						return vscode.commands.executeCommand('rocketride.page.settings.open', focus);
 					})
 				);
-				// (The standalone Environment page is gone — Environment Variables
-				// is a Settings section.)
 				// Dev tools: the tool panels (MF host webviews) + the modules
 				// flow's details page (README + Install/Remove — Remove also
 				// closes the tool's open panel). Each registers its own command.

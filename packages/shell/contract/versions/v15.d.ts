@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-16T16:06:51.812Z
-// Source commit: f2a73d7221863cb84cebf6fbef621ef110be8cd3
+// Generated:     2026-12-17T00:04:39.413Z
+// Source commit: b3d49845ed8e3dc8ccfc764d8c8f3dfb5cf44a69
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -9744,10 +9744,12 @@ export interface SettingSchema {
     /**
      * RocketRide editor extension via the JSON-Schema `format` keyword:
      *
-     * - `'rocketride.envkey'`  — the value is the NAME of a server-side
-     *   Variable (never the secret itself); renders as a Variable picker.
      * - `'rocketride.service'` — the value is a service id from the cached
      *   service catalog; renders as a service dropdown (see `classType`).
+     * - `'rocketride.envkey'`  — named a stored environment variable, which
+     *   has been removed; the setting renders as a plain text field.
+     *
+     * Any other format renders as a plain text field.
      */
     format?: string;
     /** Service classType filter — only used with format 'rocketride.service'. */
@@ -10769,12 +10771,11 @@ interface ShellConnectionEventMap {
         event: DAPMessage;
     };
     /**
-     * Server-pushed account update (e.g. subscription change, profile edit,
-     * environment variable change).
+     * Server-pushed account update (e.g. subscription change, profile edit).
      *
      * Triggered by the `apaext_account` DAP event. The payload is the
      * updated `ConnectResult` containing identity, organizations, teams,
-     * envKeys, and subscription status.
+     * and subscription status.
      */
     "shell:accountUpdate": ConnectResult;
     /**
@@ -10970,7 +10971,9 @@ interface ShellConnectionEventMap {
     /**
      * Request the shell open a built-in overlay (e.g. from a guest app's
      * profile/account menu, which can't render the shell's overlays directly).
-     * The `id` selects which overlay to show.
+     * The `id` selects which overlay to show. 'environment' stays in the
+     * frozen type, but stored environment variables are removed: a request
+     * for it opens nothing.
      */
     "shell:openOverlay": {
         id: "account" | "settings" | "environment";
@@ -11066,7 +11069,7 @@ interface IConnectionManager {
      * Returns the cached `ConnectResult` from the most recent successful
      * authentication, or `null` if never connected.
      *
-     * Contains identity, organizations, teams, envKeys, subscription status.
+     * Contains identity, organizations, teams, subscription status.
      */
     getAccountInfo(): unknown | null;
     /**
@@ -15408,7 +15411,8 @@ export interface SidebarProps {
     account: ShellAccountConfig;
     /** When true, the app switcher submenu in the footer is hidden. */
     hideAppSwitcher?: boolean;
-    /** Callback to open a shell overlay (account, settings, environment). */
+    /** Callback to open a shell overlay (account, settings). 'environment'
+     *  stays in the frozen type; the sidebar never requests it. */
     onOverlay: (overlay: "account" | "settings" | "environment") => void;
     /**
      * Server-probed edition flag (the 'saas' capability from the bootstrap
@@ -15704,7 +15708,7 @@ export interface SettingsHostStore {
     update(key: string, value: SettingValue | undefined): void;
 }
 /**
- * A host-injected RICH section: a self-managed body (Connections, Variables)
+ * A host-injected RICH section: a self-managed body (Connections, Account)
  * beside the schema sections. Rich sections own their whole pane INCLUDING
  * any footer (Save & Reconnect, per-card saves) — they never touch the
  * schema draft, and the schema Save/Cancel footer appears independently
@@ -15756,7 +15760,7 @@ export interface SettingsPageProps {
     updateSetting: (key: string, value: SettingValue | undefined) => void;
     /** Host store adapter for 'host'-scoped entries (VS Code only). */
     hostStore?: SettingsHostStore;
-    /** Host-injected rich sections (Connections, Variables). */
+    /** Host-injected rich sections (Connections, Account). */
     extraSections?: SettingsRichSection[];
     /** Deep link: the nav section to open on mount. */
     initialSectionId?: string;
@@ -16093,6 +16097,14 @@ export interface IButtonProps {
      * label; `title` is a tooltip, not a name.
      */
     ariaLabel?: string;
+    /**
+     * Let a long label wrap onto further lines instead of running past its
+     * container: the button is never wider than the container and grows in
+     * height (its size's height becomes the minimum). For a label the caller
+     * does not choose, such as a file path. Off by default: a button label is
+     * one line.
+     */
+    wrap?: boolean;
 }
 /**
  * Renders a themed action button.
@@ -16100,7 +16112,7 @@ export interface IButtonProps {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export declare function Button({ variant, small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel }: IButtonProps): React$1.ReactElement;
+export declare function Button({ variant, small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel, wrap }: IButtonProps): React$1.ReactElement;
 /** Semantic state variant shared by {@link StatusBadge} and {@link StatusDot}. */
 export type StatusVariant = "success" | "info" | "warning" | "error" | "muted";
 /** Props for the {@link StatusBadge} component. */
@@ -17713,6 +17725,11 @@ export interface IChatViewProps {
     emptySlot?: React$1.ReactNode;
     /** Optional node rendered before the input field (reserved for future attachments). */
     leadingInputSlot?: React$1.ReactNode;
+    /** A row of the host's controls above the input row (see ChatInputFieldProps.controlsRow). */
+    controlsRow?: {
+        start?: React$1.ReactNode;
+        end?: React$1.ReactNode;
+    };
     /** Turn controls from `useChatMessages().turn`: Stop (and Esc) while a turn runs, and Edit and Remove on queued messages. Without it the view is v0's. */
     turn?: ChatTurnView;
     /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
@@ -17824,7 +17841,8 @@ export interface TextResult {
  * @param props - {@link IChatViewProps}. The composer is disabled whenever
  *   `isConnected` is false; `emptyTitle` / `emptyDescription` configure the
  *   EmptyState for new conversations; `leadingInputSlot` is rendered before the
- *   input (reserved for future attachments); `turn` adds Stop (and Esc) while
+ *   input (reserved for future attachments); `controlsRow` puts the host's
+ *   controls in a row of their own above the input; `turn` adds Stop (and Esc) while
  *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
  *   the links and buttons of a row's card.
  * @returns The chat view element.
@@ -17858,6 +17876,15 @@ export interface ChatInputFieldProps {
     placeholder?: string;
     /** Optional node rendered before the input field (reserved for attachments). */
     leadingInputSlot?: React$1.ReactNode;
+    /**
+     * The host's controls in a row of their own above the input row: `start` at
+     * the container's left edge, `end` at its right. With it the input row is
+     * centred and the input is at most two thirds of the container's width.
+     */
+    controlsRow?: {
+        start?: React$1.ReactNode;
+        end?: React$1.ReactNode;
+    };
     /** Turn controls: a Stop button and Esc while a turn runs, text handed back by Stop or Edit lands in the box, and the box keeps its text in `turn.draft` when it has one. */
     turn?: ChatTurnView;
     /** When true, Send is enabled with no text (e.g. files are attached) and sends ''. */
@@ -19633,15 +19660,20 @@ interface EnvironmentViewProps {
     error?: string | null;
 }
 /**
- * EnvironmentView — host-agnostic environment variable management page.
- *
- * Renders env scope cards for one or more connection slots. When there
- * is a single slot, cards render directly. When there are multiple
- * slots, a TabControl strip switches between them.
- *
- * @param props - Environment view configuration and callbacks.
+ * EnvironmentView renders nothing and makes no call: stored environment
+ * variables have been removed and nothing reads them. It keeps its name and
+ * props for apps typed against the shell contract, and ignores every prop.
+ * A node takes a secret from its connection (Settings > Agent Connections).
  */
 export declare const EnvironmentView: React$1.FC<EnvironmentViewProps>;
+/**
+ * Refuses: stored environment variables have been removed, so there is no
+ * saved scope to describe. Kept with its frozen signature.
+ *
+ * @param changes - Ignored.
+ * @throws Error with {@link STORED_ENV_REMOVED}, always.
+ */
+export declare function savedEnv(changes: Record<string, string | null>): Record<string, string>;
 /**
  * Two-step checkout modal: PlanPicker (step 1) then Stripe Elements (step 2).
  *
@@ -19765,14 +19797,6 @@ interface UpgradeModalProps {
  * Stripe subscription modification with proration.
  */
 export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
-/**
- * The names a scope holds once the server confirmed a save: each name set or
- * kept shows the mask, and a deleted one is gone.
- *
- * @param changes - What the save sent (from envChanges).
- * @returns The saved names, each mapped to the mask.
- */
-export declare function savedEnv(changes: Record<string, string | null>): Record<string, string>;
 /**
  * The curated set of value symbols shell exposes to remote apps.
  *

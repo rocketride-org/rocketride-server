@@ -178,8 +178,8 @@ export function documentsBinding(scope: WorkspaceScope, binding: WorkspaceBindin
 /**
  * Resolves the workspace scope from the connected identity: the account's
  * development team, honored ONLY while it names a team of the active org
- * (after an org switch devTeam can point into the previous org — the same
- * staleness EnvironmentProvider guards against). Anything else falls back
+ * (after an org switch devTeam can point into the previous org). Anything
+ * else falls back
  * to the user's private tree, never to an arbitrary team.
  *
  * @param auth - The ConnectResult identity (null while unauthenticated).
