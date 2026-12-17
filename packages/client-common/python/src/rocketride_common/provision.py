@@ -302,6 +302,10 @@ _MAX_CACHE_FILE = 16 * 1024 * 1024
 # The ending of the temporary file each file the sync writes goes to before it replaces the file
 _TEMP_SUFFIX = '.rr-sync-tmp'
 
+# Whether file names on this platform's usual file systems ignore case (NTFS, APFS): two names that differ only
+# in case are one file there
+_CASE_INSENSITIVE = os.name == 'nt' or sys.platform == 'darwin'
+
 # The temporary files this sync makes beside the catalog and the sidecar (``_write_cache_file``): only these are
 # cleaned up when a sync that stopped half-way left one
 _OWN_TEMP_NAME = re.compile(
@@ -314,8 +318,10 @@ class ServiceCatalogSyncResult(TypedDict):
     What one sync did.
 
     The counts of nodes fetched and kept and of schema-folder entries removed, the nodes that failed (each keeps
-    its previous file, or has none, until a later sync succeeds), and what was skipped (an entry of the schema
-    folder left alone for its name, or a list name no file can be made for).
+    its previous file, or has none, until a later sync succeeds), what was skipped (an entry of the schema folder
+    left alone for its name, or a list name no file can be made for), and the schema-folder entries that should
+    have gone and could not be removed (``notRemoved``: a locked file, a permission), which leave the catalog
+    incomplete until a later sync removes them.
     """
 
     fetched: int
@@ -323,6 +329,7 @@ class ServiceCatalogSyncResult(TypedDict):
     removed: int
     failed: List[str]
     skipped: List[str]
+    notRemoved: List[str]
 
 
 class ServiceCatalogSyncRefused(RuntimeError):
@@ -367,7 +374,8 @@ def _read_sync_record(sidecar_path: str) -> Tuple[Any, Dict[str, Dict[str, Any]]
     data = _read_regular(sidecar_path)
     try:
         parsed = json.loads(data.decode('utf-8')) if data is not None else None
-    except ValueError:
+    except (ValueError, RecursionError):
+        # Not JSON, or nested deeper than the parser goes: no record this code recognises
         return None, {}
     if not isinstance(parsed, dict) or parsed.get('format') != SERVICES_SYNC_FORMAT:
         return None, {}
@@ -530,9 +538,14 @@ def _remove_entry(target: str, info: os.stat_result) -> None:
             os.unlink(target)
     elif stat.S_ISDIR(info.st_mode):
         with os.scandir(target) as children:
-            listed = [(child.path, child.stat(follow_symlinks=False)) for child in children]
-        for child_path, child_info in listed:
-            _remove_entry(child_path, child_info)
+            listed = list(children)
+        for child in listed:
+            try:
+                _remove_entry(child.path, child.stat(follow_symlinks=False))
+            except FileNotFoundError:
+                # Gone since the listing (another sync clearing the same folder): what this one wanted, and its
+                # siblings are still removed
+                continue
         os.rmdir(target)
     else:
         os.unlink(target)
@@ -635,7 +648,8 @@ def _write_cache_file(target: str, content: bytes) -> bool:
     The content goes to a new temporary file beside the target, created exclusively and flushed to disk, which is
     then renamed over the target. The rename replaces whatever has the target's name (a symlink, a hard link
     shared with a file elsewhere) instead of writing through it, and a write that fails leaves the previous file
-    whole. A file of its own that already holds the content is not rewritten.
+    whole. A file of its own that already holds the content is not rewritten; the old file is read no further
+    than the sync reads any of its files (``_read_regular``), and one it cannot read is simply replaced.
 
     Args:
         target: The file's path (its folder exists).
@@ -647,10 +661,8 @@ def _write_cache_file(target: str, content: bytes) -> bool:
     Raises:
         OSError: The write or the rename failed; the temporary file is gone and the target is as it was.
     """
-    if _is_own_file(target):
-        with open(target, 'rb') as f:
-            if f.read() == content:
-                return False
+    if _is_own_file(target) and _read_regular(target) == content:
+        return False
     folder, base = os.path.split(target)
     temp = os.path.join(folder, f'.{base}.{os.getpid()}-{secrets.token_hex(4)}{_TEMP_SUFFIX}')
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
@@ -790,6 +802,9 @@ async def sync_service_catalog(
     served: Dict[str, str] = {}
     failed: Set[str] = set()
     pending = iter(to_fetch)
+    # Set once the sync itself stops its workers (an error that escaped one, or the sync cancelled): a cancellation
+    # a worker meets before that came from the fetch itself, and fails that node alone
+    stopping = [False]
 
     async def worker() -> None:
         # Each worker takes the next name until none is left; the iterator is shared, and the event loop runs
@@ -807,6 +822,11 @@ async def sync_service_catalog(
                         definition = {key: value for key, value in definition.items() if key != 'sha256'}
                     fetched_bytes[name] = json.dumps(definition, indent=2).encode('utf-8')
                     continue
+            except asyncio.CancelledError:
+                if stopping[0]:
+                    raise
+                # The fetch was cancelled under the sync (a client dropping its requests): this node failed
+                reason = 'the request was cancelled'
             except Exception as err:  # noqa: BLE001 - one node that cannot be fetched is named, not fatal
                 reason = str(err)
             failed.add(name)
@@ -820,6 +840,7 @@ async def sync_service_catalog(
     finally:
         # An error that escapes one worker (a progress sink that raises) or a cancelled sync stops the others,
         # and every one has ended before the sync returns: no fetch outlives it
+        stopping[0] = True
         for task in workers:
             task.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
@@ -853,6 +874,10 @@ async def sync_service_catalog(
     # the removals go through the extended-length path on Windows, so no trimmed name can stand for another entry
     removed = 0
     blocked: Set[str] = set()
+    not_removed: List[str] = []
+    # On a file system that ignores case (Windows, macOS) OCR.json is the file ocr.json names, the one the
+    # decision above read and kept: it is that node's file, never a stray
+    by_lower = {name.lower(): name for name in expected} if _CASE_INSENSITIVE else {}
     with os.scandir(_extended_path(schema_dir)) as listing:
         entries = list(listing)
     for entry in entries:
@@ -867,7 +892,8 @@ async def sync_service_catalog(
         try:
             # Inside the handler: an entry gone since the listing is already what the sync wants
             info = entry.stat(follow_symlinks=False)
-            if entry_name in expected and stat.S_ISREG(info.st_mode) and not _is_link(info):
+            own_name = entry_name if entry_name in expected else by_lower.get(entry_name.lower())
+            if own_name and stat.S_ISREG(info.st_mode) and not _is_link(info):
                 continue
             _remove_entry(entry.path, info)
             removed += 1
@@ -876,9 +902,11 @@ async def sync_service_catalog(
         except OSError as err:
             # One entry the platform will not let go of (locked, a permission) does not stop the sync
             progress(f'Could not remove {entry_name} from .rocketride/schema ({_reason(err)}).')
-            if entry_name in expected:
+            not_removed.append(entry_name)
+            own_name = entry_name if entry_name in expected else by_lower.get(entry_name.lower())
+            if own_name:
                 # Something that is not a schema file holds a node's name: nothing is written through it
-                blocked.add(entry_name)
+                blocked.add(own_name)
 
     # step: write each fetched definition, the file before its record
     written: Dict[str, str] = {}
@@ -950,6 +978,7 @@ async def sync_service_catalog(
         'removed': removed,
         'failed': sorted(failed),
         'skipped': sorted(skipped),
+        'notRemoved': sorted(not_removed),
     }
 
 

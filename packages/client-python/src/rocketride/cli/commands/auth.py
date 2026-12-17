@@ -780,6 +780,14 @@ async def run_init(args) -> int:
                     f'warning: the service catalog is incomplete: {len(catalog["failed"])} node(s) could not be '
                     f'fetched ({", ".join(catalog["failed"])}); run `rocketride init` again to retry them.'
                 )
+            if catalog['notRemoved']:
+                # An older entry the platform would not let go of still sits beside the current files
+                catalog_degraded = True
+                out.line(
+                    f'warning: the service catalog is incomplete: {len(catalog["notRemoved"])} older entr(ies) could '
+                    f'not be removed from .rocketride/schema ({", ".join(catalog["notRemoved"])}); run '
+                    '`rocketride init` again once nothing holds them.'
+                )
         except ServiceCatalogSyncRefused as err:
             # .rocketride became a link (or another folder) while init ran: it stops here, writing nothing more
             await disconnect_all()

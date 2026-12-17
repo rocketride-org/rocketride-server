@@ -4533,9 +4533,15 @@ class TaskServer(DAPBase):
         # with ITS outcome at its own end: the run's log ends now, with this
         # removal's. Read after the control left the registry, so no event
         # opens its log again. An engine this hold was the last of has
-        # stopped, and its teardown ended the log with this reason
-        if engine is not None and engine.holds - {control.key}:
-            await engine.end_holder_run_log(control.key, reason)
+        # stopped, and its teardown ended the log with this reason. The writer
+        # lives on the engine that opened it: after a restart moved the run
+        # and a request started its new engine, the new engine appends
+        # through the old one's writer, and nothing of the control names the
+        # old engine any more, so every pooled engine holding it is asked too
+        movers = [held for held in self._engines.values() if held is not engine and held.holds_run_log(control.key)]
+        for held in [engine, *movers]:
+            if held is not None and held.holds - {control.key}:
+                await held.end_holder_run_log(control.key, reason)
 
         # Notify dashboard subscribers
         await self.broadcast_server_event(

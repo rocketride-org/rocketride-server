@@ -200,8 +200,16 @@ export class AgentManager {
 
 	/**
 	 * Install docs + stubs for all detected agents in the workspace.
+	 *
+	 * @param workspaceRoot - The workspace folder.
+	 * @throws ServiceCatalogSyncRefused when `.rocketride` or its schema folder is a link, not a folder, or resolves
+	 *   elsewhere; nothing was installed.
 	 */
 	async installAll(workspaceRoot: vscode.Uri): Promise<void> {
+		// The command a person runs is told when .rocketride is a link (or not a
+		// folder of its own): it throws, and nothing is installed, the stubs read
+		// from it included. The automatic installs only log it and go on
+		checkWorkspaceCache(workspaceRoot.fsPath);
 		await this.installDocs(workspaceRoot);
 		await this.ensureGitignore(workspaceRoot);
 

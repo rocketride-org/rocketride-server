@@ -267,7 +267,7 @@ async def test_the_first_sync_fetches_every_node_writes_its_definition_and_recor
     with open(_path(root, 'schema', 'a.json'), 'rb') as f:
         assert _sidecar(root)['nodes']['a']['fileSha256'] == hashlib.sha256(f.read()).hexdigest()
     assert lines[-1] == 'Service catalog synced (2 components): 2 fetched, 0 kept, 0 removed, 0 failed.'
-    assert result == {'fetched': 2, 'kept': 0, 'removed': 0, 'failed': [], 'skipped': []}
+    assert result == {'fetched': 2, 'kept': 0, 'removed': 0, 'failed': [], 'skipped': [], 'notRemoved': []}
 
 
 @pytest.mark.asyncio
@@ -286,7 +286,7 @@ async def test_a_second_sync_with_unchanged_digests_fetches_nothing_and_rewrites
     after = os.stat(_path(root, 'schema', 'a.json'))
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
     assert lines[-1] == 'Service catalog synced (2 components): 0 fetched, 2 kept, 0 removed, 0 failed.'
-    assert result == {'fetched': 0, 'kept': 2, 'removed': 0, 'failed': [], 'skipped': []}
+    assert result == {'fetched': 0, 'kept': 2, 'removed': 0, 'failed': [], 'skipped': [], 'notRemoved': []}
 
 
 @pytest.mark.asyncio
@@ -338,7 +338,7 @@ async def test_a_failed_fetch_keeps_the_old_file_is_named_and_is_retried_next_ti
     assert 'Could not fetch the definition of b (connection lost); kept its previous schema file.' in lines
     assert 'Could not fetch the definition of c (the server returned no definition); it has no schema file.' in lines
     assert lines[-1] == 'Service catalog synced (3 components): 0 fetched, 1 kept, 0 removed, 2 failed.'
-    assert result == {'fetched': 0, 'kept': 1, 'removed': 0, 'failed': ['b', 'c'], 'skipped': []}
+    assert result == {'fetched': 0, 'kept': 1, 'removed': 0, 'failed': ['b', 'c'], 'skipped': [], 'notRemoved': []}
 
     server.definitions['b'] = _definition('b', 'v2')
     server.definitions['c'] = _definition('c')
@@ -714,12 +714,9 @@ async def test_a_hard_link_at_an_expected_name_is_replaced_and_never_written_thr
     root = str(ws)
     os.makedirs(_path(root, 'schema'))
     os.link(str(outside / 'rocketride.chat.json'), _path(root, 'schema', 'rocketride.chat.json'))
-    # A record matching the list: a file shared with another name must not pass for a current one
-    _seed(
-        root,
-        '.rocketride/services-sync.json',
-        json.dumps({'version': 7, 'nodes': {'rocketride.chat': {'sha256': 'hc'}}}),
-    )
+    # A record that matches in every other way: the list's digest and version, and the hash of the very bytes the
+    # file holds. Only that the file shares its bytes with a name outside makes the sync fetch it
+    _seed_records(root, {'rocketride.chat': {'sha256': 'hc', 'version': 7}})
     before = _tree(str(outside))
     server = _full_server()
 
@@ -1070,3 +1067,159 @@ async def test_a_schema_folder_swapped_for_a_link_during_the_fetches_is_refused_
     message = f'{schema_dir} is a link; the service catalog is not synced through a link.'
     assert type(error).__name__ == 'ServiceCatalogSyncRefused' and str(error) == message
     assert lines[-1] == message
+
+
+# ==== Round two: what the record, the cleanup and the writes must not get wrong ==
+
+
+@pytest.mark.asyncio
+async def test_a_sync_record_nested_deeper_than_the_parser_goes_is_read_as_fetch_again(tmp_path):
+    root = str(tmp_path)
+    server = FakeServer({'a': _definition('a')})
+    await _sync(root, _listing(a='ha'), server.get_service)
+    _seed(root, '.rocketride/services-sync.json', '[' * 100_000 + ']' * 100_000)
+    server.asked.clear()
+
+    error = await _sync_error(root, _listing(a='ha'), server.get_service)
+
+    assert error is None
+    assert server.asked == ['a']
+    assert _sidecar(root).get('format') == 2
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_cancelled_under_the_sync_fails_that_node_and_is_never_counted_kept(tmp_path):
+    root = str(tmp_path)
+    lines = []
+
+    async def fetch(name):
+        if name == 'a':
+            # The client cancels its own pending request (a connection dropped): the sync itself is not cancelled
+            cancelled = asyncio.get_running_loop().create_future()
+            cancelled.cancel()
+            return await cancelled
+        return _definition(name)
+
+    result = await _sync(root, _listing(a='ha', b='hb'), fetch, lines)
+
+    assert result == {'fetched': 1, 'kept': 0, 'removed': 0, 'failed': ['a'], 'skipped': [], 'notRemoved': []}
+    assert 'Could not fetch the definition of a (the request was cancelled); it has no schema file.' in lines
+    assert _schema_listing(root) == ['b.json']
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_sync_still_ends_cancelled_and_writes_nothing(tmp_path):
+    root = str(tmp_path)
+    started = asyncio.Event()
+
+    async def fetch(name):
+        started.set()
+        await asyncio.sleep(10)
+        return _definition(name)
+
+    task = asyncio.ensure_future(_sync(root, _listing(a='ha'), fetch))
+    await started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert _schema_listing(root) == []
+    assert not os.path.exists(_path(root, 'services-sync.json'))
+
+
+def _ignores_case(folder):
+    """Whether the file system holding ``folder`` takes two names that differ only in case for one file."""
+    probe = os.path.join(folder, 'case-probe')
+    with open(probe, 'w', encoding='utf-8') as f:
+        f.write('x')
+    try:
+        return os.path.exists(os.path.join(folder, 'CASE-PROBE'))
+    finally:
+        os.unlink(probe)
+
+
+@pytest.mark.asyncio
+async def test_a_kept_file_whose_name_differs_only_in_case_is_not_removed_where_case_is_ignored(tmp_path):
+    root = str(tmp_path)
+    if not _ignores_case(root):
+        pytest.skip('this file system tells names apart by case: OCR.json and ocr.json are two files here')
+    server = FakeServer({'ocr': _definition('ocr')})
+    await _sync(root, _listing(ocr='h'), server.get_service)
+    os.rename(_path(root, 'schema', 'ocr.json'), _path(root, 'schema', 'OCR.json'))
+    server.asked.clear()
+
+    result = await _sync(root, _listing(ocr='h'), server.get_service)
+
+    # The file the decision read and kept is the one the cleanup leaves in place
+    assert server.asked == []
+    assert result['kept'] == 1 and result['removed'] == 0
+    assert _schema_listing(root) == ['OCR.json']
+    assert _schema(root, 'ocr') == _definition('ocr')
+
+
+@pytest.mark.asyncio
+async def test_an_entry_that_cannot_be_removed_is_in_the_result(tmp_path, monkeypatch):
+    root = str(tmp_path)
+    _seed(root, '.rocketride/schema/notes.txt')
+    _refuse(monkeypatch, 'notes.txt', 'unlink', 'remove')
+
+    result = await _sync(root, _listing(a='ha'), FakeServer({'a': _definition('a')}).get_service)
+
+    assert result == {'fetched': 1, 'kept': 0, 'removed': 0, 'failed': [], 'skipped': [], 'notRemoved': ['notes.txt']}
+
+
+@pytest.mark.asyncio
+async def test_an_old_file_the_sync_cannot_read_is_still_replaced(tmp_path, monkeypatch):
+    root = str(tmp_path)
+    server = FakeServer({'a': _definition('a')})
+    await _sync(root, _listing(a='ha'), server.get_service)
+    server.definitions['a'] = _definition('a', 'v2')
+    real_open, real_os_open = open, os.open
+    target = _path(root, 'schema', 'a.json')
+
+    def refuse_reading(file, mode='r', *args, **kwargs):
+        # The old file cannot be read (a permission), while its folder still lets it be replaced
+        if str(file) == target and 'r' in str(mode):
+            raise PermissionError(13, 'Permission denied')
+        return real_open(file, mode, *args, **kwargs)
+
+    def refuse_os_reading(file, flags, *args, **kwargs):
+        if str(file) == target and not flags & (os.O_WRONLY | os.O_RDWR):
+            raise PermissionError(13, 'Permission denied')
+        return real_os_open(file, flags, *args, **kwargs)
+
+    monkeypatch.setattr('builtins.open', refuse_reading)
+    monkeypatch.setattr(os, 'open', refuse_os_reading)
+    lines = []
+
+    error = await _sync_error(root, _listing(a='ha2'), server.get_service, lines)
+
+    monkeypatch.undo()
+    assert error is None
+    assert _schema(root, 'a') == _definition('a', 'v2')
+    assert lines[-1] == 'Service catalog synced (1 components): 1 fetched, 0 kept, 0 removed, 0 failed.'
+
+
+@pytest.mark.asyncio
+async def test_a_child_gone_during_the_cleanup_does_not_stop_its_siblings_going(tmp_path, monkeypatch):
+    root = str(tmp_path)
+    _seed(root, '.rocketride/schema/old/x.txt')
+    _seed(root, '.rocketride/schema/old/y.txt')
+    real_unlink = os.unlink
+
+    def gone_meanwhile(target, *args, **kwargs):
+        # Another sync clearing the same folder removed x.txt between the listing and this removal
+        if str(target).endswith('x.txt'):
+            real_unlink(target, *args, **kwargs)
+            raise FileNotFoundError(2, 'No such file or directory')
+        return real_unlink(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'unlink', gone_meanwhile)
+    monkeypatch.setattr(os, 'remove', gone_meanwhile)
+    lines = []
+
+    error = await _sync_error(root, _listing(a='ha'), FakeServer({'a': _definition('a')}).get_service, lines)
+
+    assert error is None
+    assert _schema_listing(root) == ['a.json']
+    assert lines[-1] == 'Service catalog synced (1 components): 1 fetched, 0 kept, 1 removed, 0 failed.'

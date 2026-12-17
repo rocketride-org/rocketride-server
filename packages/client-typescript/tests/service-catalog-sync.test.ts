@@ -208,7 +208,7 @@ describe('syncServiceCatalog: the cache', () => {
 				.digest('hex')
 		);
 		expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 2 fetched, 0 kept, 0 removed, 0 failed.');
-		expect(result).toEqual({ fetched: 2, kept: 0, removed: 0, failed: [], skipped: [] });
+		expect(result).toEqual({ fetched: 2, kept: 0, removed: 0, failed: [], skipped: [], notRemoved: [] });
 	});
 
 	it('a second sync with unchanged digests fetches nothing and rewrites no schema file', async () => {
@@ -225,7 +225,7 @@ describe('syncServiceCatalog: the cache', () => {
 		const after = fs.statSync(cachePath(ws, 'schema', 'a.json'), { bigint: true });
 		expect([after.ino, after.mtimeNs]).toEqual([before.ino, before.mtimeNs]);
 		expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 0 fetched, 2 kept, 0 removed, 0 failed.');
-		expect(result).toEqual({ fetched: 0, kept: 2, removed: 0, failed: [], skipped: [] });
+		expect(result).toEqual({ fetched: 0, kept: 2, removed: 0, failed: [], skipped: [], notRemoved: [] });
 	});
 
 	it('one changed digest fetches exactly that node', async () => {
@@ -271,7 +271,7 @@ describe('syncServiceCatalog: the cache', () => {
 		expect(lines).toContain('Could not fetch the definition of b (connection lost); kept its previous schema file.');
 		expect(lines).toContain('Could not fetch the definition of c (the server returned no definition); it has no schema file.');
 		expect(lines[lines.length - 1]).toBe('Service catalog synced (3 components): 0 fetched, 1 kept, 0 removed, 2 failed.');
-		expect(result).toEqual({ fetched: 0, kept: 1, removed: 0, failed: ['b', 'c'], skipped: [] });
+		expect(result).toEqual({ fetched: 0, kept: 1, removed: 0, failed: ['b', 'c'], skipped: [], notRemoved: [] });
 
 		server.definitions.b = definition('b', 'v2');
 		server.definitions.c = definition('c');
@@ -581,8 +581,9 @@ describe('syncServiceCatalog: the cache boundary', () => {
 	it('replaces a hard link at an expected name and never writes through it', async () => {
 		fs.mkdirSync(cachePath(workspace, 'schema'), { recursive: true });
 		fs.linkSync(path.join(outside, 'rocketride.chat.json'), cachePath(workspace, 'schema', 'rocketride.chat.json'));
-		// A record matching the list: a file shared with another name must not pass for a current one
-		seed(workspace, '.rocketride/services-sync.json', JSON.stringify({ version: 7, nodes: { 'rocketride.chat': { sha256: 'hc' } } }));
+		// A record that matches in every other way: the list's digest and version, and the hash of the very bytes
+		// the file holds. Only that the file shares its bytes with a name outside makes the sync fetch it
+		seedRecords(workspace, { 'rocketride.chat': { sha256: 'hc', version: 7 } });
 		const before = tree(outside);
 		const server = fullServer();
 
@@ -864,5 +865,104 @@ describe('syncServiceCatalog: a folder swapped for a link while the definitions 
 		expect((error as Error | null)?.name).toBe('ServiceCatalogSyncRefused');
 		expect((error as Error | null)?.message).toBe(message);
 		expect(lines[lines.length - 1]).toBe(message);
+	});
+});
+
+describe('syncServiceCatalog: what the record, the cleanup and the writes must not get wrong', () => {
+	it('reads a sync record nested deeper than the parser goes as fetch again', async () => {
+		const server = new FakeServer({ a: definition('a') });
+		await sync(ws, listing({ a: 'ha' }), server.getService);
+		fs.writeFileSync(cachePath(ws, 'services-sync.json'), '['.repeat(100_000) + ']'.repeat(100_000));
+		server.asked = [];
+
+		const error = await syncError(ws, listing({ a: 'ha' }), server.getService);
+
+		expect(error).toBeNull();
+		expect(server.asked).toEqual(['a']);
+		expect(sidecar(ws).format).toBe(2);
+	});
+
+	/** Whether the file system holding `folder` takes two names that differ only in case for one file. */
+	function ignoresCase(folder: string): boolean {
+		const probe = path.join(folder, 'case-probe');
+		fs.writeFileSync(probe, 'x');
+		try {
+			return fs.existsSync(path.join(folder, 'CASE-PROBE'));
+		} finally {
+			fs.unlinkSync(probe);
+		}
+	}
+
+	// Runs where the file system ignores case (Windows, macOS): elsewhere OCR.json and ocr.json are two files
+	(ignoresCase(os.tmpdir()) ? it : it.skip)('leaves a kept file whose name differs only in case in place', async () => {
+		const server = new FakeServer({ ocr: definition('ocr') });
+		await sync(ws, listing({ ocr: 'h' }), server.getService);
+		fs.renameSync(cachePath(ws, 'schema', 'ocr.json'), cachePath(ws, 'schema', 'OCR.json'));
+		server.asked = [];
+
+		const result = (await sync(ws, listing({ ocr: 'h' }), server.getService)) as { kept: number; removed: number };
+
+		// The file the decision read and kept is the one the cleanup leaves in place
+		expect(server.asked).toEqual([]);
+		expect([result.kept, result.removed]).toEqual([1, 0]);
+		expect(schemaListing(ws)).toEqual(['OCR.json']);
+		expect(schema(ws, 'ocr')).toEqual(definition('ocr'));
+	});
+
+	it('puts an entry that cannot be removed in the result', async () => {
+		seed(ws, '.rocketride/schema/notes.txt');
+		refuse('notes.txt', 'unlinkSync', 'rmSync');
+
+		const result = await sync(ws, listing({ a: 'ha' }), new FakeServer({ a: definition('a') }).getService);
+
+		expect(result).toEqual({ fetched: 1, kept: 0, removed: 0, failed: [], skipped: [], notRemoved: ['notes.txt'] });
+	});
+
+	it('still replaces an old file it cannot read', async () => {
+		const server = new FakeServer({ a: definition('a') });
+		await sync(ws, listing({ a: 'ha' }), server.getService);
+		server.definitions.a = definition('a', 'v2');
+		const target = cachePath(ws, 'schema', 'a.json');
+		const denied = (): Error => Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+		const realRead = nodeFs.readFileSync;
+		const realOpen = nodeFs.openSync;
+		// The old file cannot be read (a permission), while its folder still lets it be replaced
+		jest.spyOn(nodeFs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, options?: unknown) => {
+			if (String(file) === target) throw denied();
+			return realRead(file, options as never);
+		}) as never);
+		jest.spyOn(nodeFs, 'openSync').mockImplementation(((file: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => {
+			if (String(file) === target && typeof flags === 'number' && (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) === 0) throw denied();
+			return realOpen(file, flags, mode);
+		}) as never);
+		const lines: string[] = [];
+
+		const error = await syncError(ws, listing({ a: 'ha2' }), server.getService, lines);
+
+		jest.restoreAllMocks();
+		expect(error).toBeNull();
+		expect(schema(ws, 'a')).toEqual(definition('a', 'v2'));
+		expect(lines[lines.length - 1]).toBe('Service catalog synced (1 components): 1 fetched, 0 kept, 0 removed, 0 failed.');
+	});
+
+	it('goes on with the siblings of a child gone during the cleanup', async () => {
+		seed(ws, '.rocketride/schema/old/x.txt');
+		seed(ws, '.rocketride/schema/old/y.txt');
+		const realUnlink = nodeFs.unlinkSync;
+		jest.spyOn(nodeFs, 'unlinkSync').mockImplementation(((target: fs.PathLike) => {
+			// Another sync clearing the same folder removed x.txt between the listing and this removal
+			if (String(target).endsWith('x.txt')) {
+				realUnlink(target);
+				throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+			}
+			realUnlink(target);
+		}) as never);
+		const lines: string[] = [];
+
+		const error = await syncError(ws, listing({ a: 'ha' }), new FakeServer({ a: definition('a') }).getService, lines);
+
+		expect(error).toBeNull();
+		expect(schemaListing(ws)).toEqual(['a.json']);
+		expect(lines[lines.length - 1]).toBe('Service catalog synced (1 components): 1 fetched, 0 kept, 1 removed, 0 failed.');
 	});
 });

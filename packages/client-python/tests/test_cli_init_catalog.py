@@ -125,7 +125,14 @@ async def test_init_writes_each_nodes_full_definition_and_reports_the_catalog(in
     }
     assert code == 0
     assert result.get('initialized') is True
-    assert result.get('catalog') == {'fetched': 2, 'kept': 0, 'removed': 0, 'failed': [], 'skipped': []}
+    assert result.get('catalog') == {
+        'fetched': 2,
+        'kept': 0,
+        'removed': 0,
+        'failed': [],
+        'skipped': [],
+        'notRemoved': [],
+    }
 
 
 @pytest.mark.asyncio
@@ -134,7 +141,14 @@ async def test_a_node_that_cannot_be_fetched_makes_init_degraded_and_is_named(in
 
     assert code == 1
     assert result.get('initialized') is False
-    assert result.get('catalog') == {'fetched': 1, 'kept': 0, 'removed': 0, 'failed': ['chat'], 'skipped': []}
+    assert result.get('catalog') == {
+        'fetched': 1,
+        'kept': 0,
+        'removed': 0,
+        'failed': ['chat'],
+        'skipped': [],
+        'notRemoved': [],
+    }
     assert (
         'warning: the service catalog is incomplete: 1 node(s) could not be fetched (chat); run `rocketride init` '
         'again to retry them.'
@@ -218,3 +232,37 @@ async def test_a_rocketride_folder_turned_into_a_link_while_init_runs_stops_it_b
     assert result.get('initialized') is False
     assert result.get('catalog') == {'refused': message}
     assert message in lines
+
+
+@pytest.mark.asyncio
+async def test_an_older_entry_that_cannot_be_removed_makes_init_degraded_and_is_named(init, monkeypatch):
+    os.makedirs(os.path.join(str(init.ws), '.rocketride', 'schema'))
+    with open(os.path.join(str(init.ws), '.rocketride', 'schema', 'stale.json'), 'w', encoding='utf-8') as f:
+        f.write('{}')
+    real_unlink = os.unlink
+
+    def refuse(target, *args, **kwargs):
+        # The platform will not let go of it (a locked file, a permission)
+        if str(target).endswith('stale.json'):
+            raise PermissionError(13, 'Permission denied')
+        return real_unlink(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'unlink', refuse)
+    monkeypatch.setattr(os, 'remove', refuse)
+
+    code, result, lines = await init(_FakeClient())
+
+    assert code == 1
+    assert result.get('initialized') is False
+    assert result.get('catalog') == {
+        'fetched': 2,
+        'kept': 0,
+        'removed': 0,
+        'failed': [],
+        'skipped': [],
+        'notRemoved': ['stale.json'],
+    }
+    assert (
+        'warning: the service catalog is incomplete: 1 older entr(ies) could not be removed from .rocketride/schema '
+        '(stale.json); run `rocketride init` again once nothing holds them.'
+    ) in lines

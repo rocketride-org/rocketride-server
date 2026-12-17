@@ -1164,6 +1164,118 @@ async def test_a_run_log_store_that_does_not_answer_does_not_hold_the_removal(ca
     assert stopping.result() is True
     assert a.key not in ts._task_control
     a_log.end_run.assert_awaited_once()
+    # The store answers at last: the run's end that was left running finishes
+    never.set()
+    await _run_ready()
+
+
+class _StreamLockedWriter:
+    """
+    A writer with the real ``RunLogWriter.end_run`` over a stream lock a test holds.
+
+    The writer's worker holds that lock through each store write
+    (``RunLogWriter._worker_loop``), so a slow store keeps ``end_run`` waiting
+    for it before it has closed anything.
+    """
+
+    from ai.modules.task.run_log import RunLogWriter as _Real
+
+    end_run = _Real.end_run
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._open, self._durable = True, False
+        self.ended: List[str] = []
+        self.torn_down = False
+
+    async def _close_run(self, outcome, exit_message, reason) -> bool:
+        self._open = False
+        self.ended.append(outcome)
+        return True
+
+    def _close_spool_handle(self) -> None:
+        pass
+
+    async def _tear_down(self) -> None:
+        self.torn_down = True
+
+
+@pytest.mark.asyncio
+async def test_a_run_log_whose_end_outlasts_the_bound_is_still_ended_once_the_store_answers(
+    catalog, engines, monkeypatch
+):
+    """Cut off before its end took the stream lock, the writer was out of the map and open: nobody ended it."""
+    monkeypatch.setattr(task_engine, 'CONST_LOG_STOP_SEAL_SECONDS', 0.05)
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    b = await _start(ts, _copy(), user='user-a')
+    engine = a.task
+    a_log = _StreamLockedWriter()
+    engine._run_logs = {a.key: a_log, b.key: _ending_writer()}
+
+    # The worker's store write is in flight: it holds the stream lock
+    await a_log._lock.acquire()
+    await asyncio.wait_for(ts.stop_task(a.key, reason='user'), timeout=2)
+    assert a.key not in engine._run_logs
+
+    # The store answers
+    a_log._lock.release()
+    await _run_ready()
+
+    assert a_log.ended == ['cancelled'], 'the writer was left open and registered, and nothing ends it'
+    assert a_log.torn_down
+
+
+@pytest.mark.asyncio
+async def test_a_removal_cut_off_waiting_for_an_open_leaves_the_writer_to_the_teardown(catalog, engines, monkeypatch):
+    """Not detached, the writer stays in the engine's map: the engine's teardown still ends it."""
+    monkeypatch.setattr(task_engine, 'CONST_LOG_STOP_SEAL_SECONDS', 0.05)
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    b = await _start(ts, _copy(), user='user-a')
+    engine = a.task
+    a_log = _ending_writer()
+    engine._run_logs = {a.key: a_log, b.key: _ending_writer()}
+
+    # An open that does not answer holds the open lock
+    await engine._run_log_open_lock.acquire()
+    try:
+        await asyncio.wait_for(ts.stop_task(a.key, reason='user'), timeout=2)
+    finally:
+        engine._run_log_open_lock.release()
+
+    assert engine._run_logs.get(a.key) is a_log
+    a_log.end_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_moved_engines_ends_the_log_it_left_on_the_engine_it_moved_off(catalog, engines):
+    """A restart moved A off an engine another holder keeps: A's writer stays there, and A's removal must end it."""
+    ts = _server()
+    dev = await _start(ts, _pipeline(), user='user-a')
+    deployed = await _start(ts, _copy(), user='user-a')
+    old_engine = dev.task
+    a_log, b_log = _ending_writer(), _ending_writer()
+    old_engine._run_logs = {dev.key: a_log, deployed.key: b_log}
+
+    rewired = _pipeline()
+    rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+    await ts.restart_task({'arguments': {'token': dev.control_id, 'pipeline': rewired}}, conn=conn)
+    # The next request starts the engine the restart moved it to
+    new_engine = await ts.ensure_engine(dev)
+    assert dev.task is new_engine is not old_engine and old_engine.holds == {deployed.key}
+    assert not dev.draining, 'nothing of the control points at the engine it left'
+    assert old_engine._run_logs[dev.key] is a_log, 'the move leaves the writer where it was opened'
+
+    # An unpublish or a delete removes the control directly
+    await ts.remove_task(dev.key, reason='unpublished')
+
+    a_log.end_run.assert_awaited_once()
+    assert a_log.end_run.await_args.args[0] == 'cancelled'
+    assert old_engine._run_logs == {deployed.key: b_log}
+    b_log.end_run.assert_not_awaited()
 
 
 @pytest.mark.asyncio

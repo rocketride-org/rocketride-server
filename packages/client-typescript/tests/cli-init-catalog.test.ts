@@ -142,7 +142,7 @@ describe('rocketride init and the workspace node catalog', () => {
 		});
 		expect(code).toBe(0);
 		expect(result.initialized).toBe(true);
-		expect(result.catalog).toEqual({ fetched: 2, kept: 0, removed: 0, failed: [], skipped: [] });
+		expect(result.catalog).toEqual({ fetched: 2, kept: 0, removed: 0, failed: [], skipped: [], notRemoved: [] });
 	});
 
 	it('a node that cannot be fetched makes init degraded and is named', async () => {
@@ -152,7 +152,7 @@ describe('rocketride init and the workspace node catalog', () => {
 
 		expect(code).toBe(1);
 		expect(result.initialized).toBe(false);
-		expect(result.catalog).toEqual({ fetched: 1, kept: 0, removed: 0, failed: ['chat'], skipped: [] });
+		expect(result.catalog).toEqual({ fetched: 1, kept: 0, removed: 0, failed: ['chat'], skipped: [], notRemoved: [] });
 		expect(lines).toContain('warning: the service catalog is incomplete: 1 node(s) could not be fetched (chat); run `rocketride init` again to retry them.');
 		expect(lines).toContain('Workspace set up against http://127.0.0.1:9, but its service catalog is not complete.');
 	});
@@ -217,5 +217,25 @@ describe('rocketride init and the workspace node catalog', () => {
 		expect(result.initialized).toBe(false);
 		expect(result.catalog).toEqual({ refused: message });
 		expect(lines).toContain(message);
+	});
+
+	it('an older entry that cannot be removed makes init degraded and is named', async () => {
+		fs.mkdirSync(path.join(ws, '.rocketride', 'schema'), { recursive: true });
+		fs.writeFileSync(path.join(ws, '.rocketride', 'schema', 'stale.json'), '{}');
+		const nodeFs = jest.requireActual<typeof fs>('fs');
+		const realUnlink = nodeFs.unlinkSync;
+		// The platform will not let go of it (a locked file, a permission)
+		jest.spyOn(nodeFs, 'unlinkSync').mockImplementation(((target: fs.PathLike) => {
+			if (String(target).endsWith('stale.json')) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+			realUnlink(target);
+		}) as never);
+		const { client } = fakeClient();
+
+		const { code, result } = await init(client);
+
+		expect(code).toBe(1);
+		expect(result.initialized).toBe(false);
+		expect(result.catalog).toEqual({ fetched: 2, kept: 0, removed: 0, failed: [], skipped: [], notRemoved: ['stale.json'] });
+		expect(lines).toContain('warning: the service catalog is incomplete: 1 older entr(ies) could not be removed from .rocketride/schema (stale.json); run `rocketride init` again once nothing holds them.');
 	});
 });

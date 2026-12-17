@@ -143,15 +143,16 @@ Per-module equivalents when you only touched one area:
 ### The long tests (no CI job runs them, for now)
 
 The test step above runs `./builder test`, which leaves out the long-running
-tests: the cases marked `full` (and, in the ai suite, `slow`), and the node
-tests in `test_*_full` files. Each module has a task that runs them and then
-its ordinary suite:
+tests: the cases marked `full` (and, in the ai suite, `slow`), the node
+tests in `test_*_full` files, and Rocket UI's `*.full.test.*` files. Each
+module has a task that runs them and then its ordinary suite:
 
 ```bash
 ./builder ai:test-full
 ./builder nodes:test-full
 ./builder client-python:test-full
 ./builder client-typescript:test-full
+./builder rocket-ui:test-full
 ```
 
 No CI job in this repository runs them, for now: not a pull request run, not a

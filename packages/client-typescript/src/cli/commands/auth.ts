@@ -670,6 +670,11 @@ pair unless --no-deploy.`,
 						catalogDegraded = true;
 						out.line(`warning: the service catalog is incomplete: ${synced.failed.length} node(s) could not be fetched (${synced.failed.join(', ')}); run \`rocketride init\` again to retry them.`);
 					}
+					if (synced.notRemoved.length > 0) {
+						// An older entry the platform would not let go of still sits beside the current files
+						catalogDegraded = true;
+						out.line(`warning: the service catalog is incomplete: ${synced.notRemoved.length} older entr(ies) could not be removed from .rocketride/schema (${synced.notRemoved.join(', ')}); run \`rocketride init\` again once nothing holds them.`);
+					}
 				} catch (err) {
 					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
 					// .rocketride became a link (or another folder) while init ran: it stops here, writing nothing more

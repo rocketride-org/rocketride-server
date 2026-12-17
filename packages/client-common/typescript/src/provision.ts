@@ -245,9 +245,12 @@ export interface SyncServiceCatalogOptions {
 /**
  * What one sync did: the counts of nodes fetched and kept and of
  * schema-folder entries removed, the nodes that failed (each keeps its
- * previous file, or has none, until a later sync succeeds), and what was
+ * previous file, or has none, until a later sync succeeds), what was
  * skipped (an entry of the schema folder left alone for its name, or a
- * list name no file can be made for).
+ * list name no file can be made for), and the schema-folder entries that
+ * should have gone and could not be removed (`notRemoved`: a locked file,
+ * a permission), which leave the catalog incomplete until a later sync
+ * removes them.
  */
 export interface ServiceCatalogSyncResult {
 	fetched: number;
@@ -255,6 +258,7 @@ export interface ServiceCatalogSyncResult {
 	removed: number;
 	failed: string[];
 	skipped: string[];
+	notRemoved: string[];
 }
 
 /** Workspace file recording which node versions the schema files hold. */
@@ -276,6 +280,12 @@ const MAX_CACHE_FILE = 16 * 1024 * 1024;
 
 /** The ending of the temporary file each file the sync writes goes to before it replaces the file. */
 const TEMP_SUFFIX = '.rr-sync-tmp';
+
+/**
+ * Whether file names on this platform's usual file systems ignore case
+ * (NTFS, APFS): two names that differ only in case are one file there.
+ */
+const CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin';
 
 /**
  * The temporary files this sync makes beside the catalog and the sidecar
@@ -451,7 +461,13 @@ function removeEntry(target: string, entry: fs.Dirent): void {
 		fs.unlinkSync(target);
 	} else if (entry.isDirectory()) {
 		for (const child of fs.readdirSync(target, { withFileTypes: true })) {
-			removeEntry(path.join(target, child.name), child);
+			try {
+				removeEntry(path.join(target, child.name), child);
+			} catch (err) {
+				// Gone since the listing (another sync clearing the same folder): what
+				// this one wanted, and its siblings are still removed
+				if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+			}
 		}
 		fs.rmdirSync(target);
 	} else {
@@ -560,7 +576,9 @@ function reasonOf(err: unknown): string {
  * The rename replaces whatever has the target's name (a symlink, a hard
  * link shared with a file elsewhere) instead of writing through it, and a
  * write that fails leaves the previous file whole. A file of its own that
- * already holds the content is not rewritten.
+ * already holds the content is not rewritten; the old file is read no
+ * further than the sync reads any of its files ({@link readRegular}), and
+ * one it cannot read is simply replaced.
  *
  * @param target - The file's path (its folder exists).
  * @param content - The bytes.
@@ -568,7 +586,7 @@ function reasonOf(err: unknown): string {
  * @throws Error when the write or the rename failed; the temporary file is gone and the target is as it was.
  */
 function writeCacheFile(target: string, content: Buffer): boolean {
-	if (isOwnFile(target) && content.equals(fs.readFileSync(target))) {
+	if (isOwnFile(target) && readRegular(target)?.equals(content)) {
 		return false;
 	}
 	const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}-${crypto.randomBytes(4).toString('hex')}${TEMP_SUFFIX}`);
@@ -782,6 +800,12 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 	// rebuilt from its name
 	let removed = 0;
 	const blocked = new Set<string>();
+	const notRemoved: string[] = [];
+	// On a file system that ignores case (Windows, macOS) OCR.json is the file
+	// ocr.json names, the one the decision above read and kept: it is that
+	// node's file, never a stray
+	const byLower = new Map(CASE_INSENSITIVE ? [...expected].map((name) => [name.toLowerCase(), name]) : []);
+	const ownName = (entryName: string): string | undefined => (expected.has(entryName) ? entryName : byLower.get(entryName.toLowerCase()));
 	for (const entry of fs.readdirSync(schemaDir, { withFileTypes: true })) {
 		const entryName = entry.name;
 		if (unsafeEntryName(entryName)) {
@@ -789,7 +813,7 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 			skipped.push(entryName);
 			continue;
 		}
-		if (expected.has(entryName) && entry.isFile()) continue;
+		if (ownName(entryName) && entry.isFile()) continue;
 		try {
 			removeEntry(path.join(schemaDir, entryName), entry);
 			removed++;
@@ -798,8 +822,10 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 			if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
 			// One entry the platform will not let go of (locked, a permission) does not stop the sync
 			onProgress(`Could not remove ${entryName} from .rocketride/schema (${reasonOf(err)}).`);
+			notRemoved.push(entryName);
 			// Something that is not a schema file holds a node's name: nothing is written through it
-			if (expected.has(entryName)) blocked.add(entryName);
+			const held = ownName(entryName);
+			if (held) blocked.add(held);
 		}
 	}
 
@@ -870,7 +896,7 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 
 	const kept = schemaPaths.size - written.size - failed.size;
 	onProgress(`Service catalog synced (${catalog.length} components): ${written.size} fetched, ${kept} kept, ${removed} removed, ${failed.size} failed.`);
-	return { fetched: written.size, kept, removed, failed: [...failed].sort(), skipped: [...skipped].sort() };
+	return { fetched: written.size, kept, removed, failed: [...failed].sort(), skipped: [...skipped].sort(), notRemoved: [...notRemoved].sort() };
 }
 
 /**
