@@ -238,7 +238,8 @@ def test_chart_app_version_is_the_server_version_the_release_tags_the_image_with
 
 #: The engine's state outside a task, as the code places it: the saved connections and their key in the home
 #: folder's .rocketlib (``task_server._register_default_keyring``), and the default account file store in its
-#: store folder (``Store._get_default_storage_url``), both through ``store.rocketlib_folder``
+#: store folder (``Store._get_default_storage_url``): the keyring through ``store.home_rocketlib_folder`` (the
+#: home folder alone), the store through ``store.rocketlib_folder``
 _KEYRING_SOURCE = ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'modules' / 'task' / 'task_server.py'
 _STORE_SOURCE = ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'account' / 'store.py'
 
@@ -246,7 +247,8 @@ _STORE_SOURCE = ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'account' / 'store.py'
 def test_the_engine_keeps_its_state_where_the_docs_say():
     """The paths the docs list are the code's: a change to either side must change the docs too."""
     keyring = _KEYRING_SOURCE.read_text(encoding='utf-8')
-    assert 'folder = str(rocketlib_folder())' in keyring
+    assert 'home = home_rocketlib_folder()' in keyring
+    assert 'folder = str(home)' in keyring
     assert "path = os.path.join(folder, 'credentials.json')" in keyring
     store = _STORE_SOURCE.read_text(encoding='utf-8')
     assert "Path.home() / '.rocketlib'" in store
