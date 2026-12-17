@@ -452,7 +452,7 @@ jobs:
       # on the branch for a day with every build green. Selected by the marker,
       # so a file added to that list runs here with no change to this step. The
       # tests marked `slow` are not part of it. About 7 minutes on a
-      # developer's Windows machine in one process (test_outbound.py 5 min
+      # developer's Windows machine in one process on 2026-12-16 (test_outbound.py 5 min
       # 16 s, the other four together 1 min 57 s); the list's own comment
       # measured 0.8 to 5.6 minutes a file on the hosted Linux runner.
       #
