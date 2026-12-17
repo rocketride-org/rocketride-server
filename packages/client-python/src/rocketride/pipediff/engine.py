@@ -91,7 +91,7 @@ _TOO_DEEP_TO_REPORT = 'Pipeline contains a value nested too deeply to report'
 
 # The top-level fields, besides ``components`` and ``version``, that a run reads, so
 # an edit to any of them changes whether or how the pipeline runs:
-#   schema      the format marker; the server refuses a pipeline without ``2``
+#   schema      the format marker, a whole number of at least 2 (written ``2``); the server refuses a pipeline without one
 #   source      the entry component, which picks the flow that runs
 #   project_id  the pipeline's identity; the control and its address hang off it
 #   roots       the team/org storage the run's owner must reach for it to start
