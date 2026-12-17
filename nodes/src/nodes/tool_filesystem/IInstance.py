@@ -87,22 +87,21 @@ MAX_COLLISION_SUFFIX = 100
 NODE_STORAGE_FOLDER = '.node-storage'
 
 
-def caller_path(store_path: str) -> str:
+def caller_path(store_path: str, org_id: str = '') -> str:
     """
     Where the caller's own ``fs_*`` calls find a file the node wrote at ``store_path`` in ``self.files``.
 
     ``self.files`` is rooted at the ``.node-storage`` folder of the scope its
-    path names (the default scope, or the scope word the path begins with), so
-    the folder goes after that word: ``output/x.md`` is
-    ``.node-storage/output/x.md`` and ``@Alpha/out/x.md`` is
-    ``@Alpha/.node-storage/out/x.md``. Nothing is widened: the path names the
-    same file in the same scope, in the spelling the caller's file tree uses.
-    The one word that spelling lacks is ``@team`` (the caller's default team),
-    which the caller's paths retired: ``@team/...`` comes back as written and
-    the caller's ``fs_*`` refuses it.
+    path names (``file_store.node_storage_root``): for a person's own scope
+    (plain path or ``@me/``) when ``org_id`` is set, that folder is
+    ``.node-storage/<org_id>``; for teams, orgs, and org-less servers it is
+    ``.node-storage``. Nothing is widened: the path names the same file in the
+    same scope, in the spelling the caller's file tree uses.
 
     Args:
         store_path: The path the node wrote, relative to ``self.files``.
+        org_id: The caller's organization id, included under ``.node-storage``
+            for the caller's own scope (plain path or ``@me/``).
 
     Returns:
         The path in the caller's files.
@@ -112,7 +111,9 @@ def caller_path(store_path: str) -> str:
 
     # Step 2: a path beginning with a scope word keeps it first: one '@' word, or '=team/<tid>'
     word = 1 if segments[0].startswith('@') else 2 if segments[0].startswith('=') else 0
-    return '/'.join(segments[:word] + [NODE_STORAGE_FOLDER] + segments[word:])
+    is_user_scope = word == 0 or segments[0].lower() == '@me'
+    prefix = [NODE_STORAGE_FOLDER, org_id] if (is_user_scope and org_id) else [NODE_STORAGE_FOLDER]
+    return '/'.join(segments[:word] + prefix + segments[word:])
 
 
 # Map each @tool_function name to the node policy's allow-flag that gates it.
@@ -521,8 +522,10 @@ class IInstance(IInstanceBase):
             return
         if 'json' not in self.instance.getListeners():
             return
+        caller = getattr(self, 'caller', None)
+        org_id = getattr(caller, 'orgId', '') if getattr(caller, 'userId', '') else ''
         for ref in refs:
-            payload = {'path': caller_path(ref['storePath'])}
+            payload = {'path': caller_path(ref['storePath'], org_id)}
             if ref.get('url'):
                 payload['url'] = ref['url']
             self.instance.writeJson(payload)

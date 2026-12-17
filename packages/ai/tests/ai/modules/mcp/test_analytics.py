@@ -431,7 +431,7 @@ async def test_an_upload_request_is_rr_mcp_upload_requested_and_its_confirming_c
         target = asked['uploads'][0]
         await _put(app, target['url'], b'pdfdata', headers=target['headers'])
         done = await _call(app, {'path': 'up/merger-plan.pdf', 'file': file}, FILES, requestState=asked['requestState'])
-        events = posthog.events(3)
+        events = posthog.events(4)
     [requested] = [event['properties'] for event in _named(events, 'rr_mcp_upload_requested')]
     calls = [event['properties'] for event in _named(events, '$mcp_tool_call')]
 

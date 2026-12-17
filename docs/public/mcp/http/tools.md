@@ -208,8 +208,8 @@ For example, `execute_write` with `kind: "function"`, `name: "submit"` and these
     "source": "webhook_1",
     "project_id": "8f6d2c1e-6f0e-4a8e-9a43-3d2f6b1c0a11",
     "components": [
-      { "id": "webhook_1", "provider": "webhook", "config": { "hideForm": true, "mode": "Source", "type": "webhook" } },
-      { "id": "response_1", "provider": "response", "config": { "lanes": [] }, "input": [{ "lane": "text", "from": "webhook_1" }] }
+      { "id": "webhook_1", "provider": "rocketride.webhook", "config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" } },
+      { "id": "response_1", "provider": "rocketride.response", "config": { "lanes": [] }, "input": [{ "lane": "text", "from": "webhook_1" }] }
     ]
   },
   "data": "hello"

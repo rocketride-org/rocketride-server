@@ -71,7 +71,7 @@ def _account(caller: Caller, team_permissions: Tuple[str, ...] = ()) -> AccountI
 
 def _save(server: ReplicaServer, owner: Owner, caller: Caller, text: str) -> List[str]:
     """Run the sink once for ``caller`` on the text lane: the paths it reported on the json lane."""
-    replica = Replica(server, NODE_DIR, 'filestore', NODE_ID)
+    replica = Replica(server, NODE_DIR, 'rocketride.filestore', NODE_ID)
     try:
         outputs = replica.call(Call(owner=owner, caller=caller, invoke=lambda instance: instance.writeText(text)))
     finally:
@@ -95,9 +95,10 @@ def test_the_reported_path_is_what_the_callers_fs_read_takes_as_is():
         assert _read(server, _account(ALICE), path) == NOTE.encode(), (
             f'her fs_read of the reported {path!r} found no file'
         )
-        assert path.startswith('.node-storage/output/') and path.endswith('.md'), path
-        # The spelling relative to self.files, which the sink used to report, names no file of hers
-        assert _read(server, _account(ALICE), path.removeprefix('.node-storage/')) is None
+        assert path.startswith('.node-storage/org-1/output/') and path.endswith('.md'), path
+        # The bare spelling and the org-less spelling name no file of hers
+        assert _read(server, _account(ALICE), path.removeprefix('.node-storage/org-1/')) is None
+        assert _read(server, _account(ALICE), path.replace('.node-storage/org-1/', '.node-storage/', 1)) is None
 
 
 def test_the_reported_path_reaches_nothing_another_caller_could_not():

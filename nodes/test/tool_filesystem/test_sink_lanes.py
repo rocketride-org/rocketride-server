@@ -677,3 +677,21 @@ def test_caller_path_puts_the_folder_after_any_scope_word(store_path, reported):
     from tool_filesystem.IInstance import caller_path
 
     assert caller_path(store_path) == reported
+
+
+@pytest.mark.parametrize(
+    ('store_path', 'reported'),
+    [
+        ('output/a.md', '.node-storage/org-1/output/a.md'),
+        ('@me/out/a.md', '@me/.node-storage/org-1/out/a.md'),
+        ('@ME/out/a.md', '@ME/.node-storage/org-1/out/a.md'),
+        ('@Alpha/out/a.md', '@Alpha/.node-storage/out/a.md'),
+        ('@org/out/a.md', '@org/.node-storage/out/a.md'),
+        ('=team/t-1/out/a.md', '=team/t-1/.node-storage/out/a.md'),
+    ],
+)
+def test_caller_path_includes_org_only_for_user_scope(store_path, reported):
+    _install_iinstance_stubs()
+    from tool_filesystem.IInstance import caller_path
+
+    assert caller_path(store_path, 'org-1') == reported
