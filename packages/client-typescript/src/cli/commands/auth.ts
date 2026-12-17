@@ -23,7 +23,7 @@
  */
 
 /**
- * Workspace credential and provisioning commands: `login` and `init`.
+ * Workspace credential and provisioning commands: `login`, `init` and `status`.
  *
  * `login` is the credential half: resolve the server, probe it, sign in
  * (OSS: API key; saas: browser PKCE ending in a durable minted rr_* key),
@@ -32,7 +32,10 @@
  * `init` is `login` plus the provisioning half: services catalog +
  * schemas, vendored platform packages, the agent docs bundle from
  * GET /client/docs, the CLAUDE.md stub, `.gitignore` entries, and the
- * workspace directory conventions. The provisioning operations live in
+ * workspace directory conventions.
+ *
+ * `status` changes nothing: it reports whether the server answers and
+ * accepts the key, and who the key signs in as. The provisioning operations live in
  * the client-common source library (shared with the VS Code extension);
  * this module owns only the CLI-shaped parts — prompts, the loopback
  * OAuth listener, and command wiring.
@@ -45,7 +48,8 @@ import * as path from 'path';
 import { spawn, execSync } from 'child_process';
 import { Command } from 'commander';
 import { RocketRideClient } from '../../client/client';
-import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL } from '../../client/constants';
+import type { ConnectResult, ServerInfoResult } from '../../client/types';
+import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL, WIRE_PROTOCOL } from '../../client/constants';
 import { Output } from '../output';
 import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
@@ -555,11 +559,90 @@ function repointClientDependency(workspaceRoot: string, out: Output): boolean {
 }
 
 // =============================================================================
+// STATUS
+// =============================================================================
+
+/** How long `status` waits for the server to answer the probe, and then the sign-in, in milliseconds. */
+const STATUS_TIMEOUT_MS = 15000;
+
+/**
+ * Report the server, the API key and the signed-in account, changing nothing.
+ *
+ * The server is probed without the key first, so a server that cannot be
+ * reached and a key it refuses are told apart. Each check that passes prints
+ * one line; the first that fails ends the command with exit 1.
+ *
+ * @param options - Parsed command options (uri/apikey).
+ * @param out - Output channel.
+ * @returns Exit code: 0 when the server answers, speaks this CLI's protocol and accepts the key
+ *   for an active account, else 1.
+ */
+async function runStatus(options: ConnectionOptions, out: Output): Promise<number> {
+	const uri = options.uri ?? '';
+	// The address as printed: a user:password@ in it is a credential, and status output gets pasted
+	const shown = uri.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#]*@/, '$1');
+
+	// step: the server, probed without the key: reachable, its kind, its version. A host that never
+	// answers is given up on after STATUS_TIMEOUT_MS, not the system's minute or more
+	// The probe also sends the wire protocol the server speaks; the SDK's result type does not name it
+	let info: ServerInfoResult & { protocol?: number };
+	try {
+		info = await RocketRideClient.getServerInfo(uri, STATUS_TIMEOUT_MS);
+	} catch (err) {
+		const hint = uri === CONST_DEFAULT_WEB_LOCAL ? `this is the local default address; start the local server, or point ${ENV_DEV_URI} in .env (or --uri) at your server: \`rocketride init --uri <server>\` sets it` : `check the server address (${ENV_DEV_URI} in .env, or --uri)`;
+		return out.fail(`Cannot reach the server at ${shown}: ${err instanceof Error ? err.message : String(err)}`, hint);
+	}
+	const mode = (info.capabilities || []).includes('saas') ? 'cloud' : 'self-hosted';
+	const version = info.version || '';
+	out.line(`Server: ${shown} (${mode}${version ? `, version ${version}` : ''})`);
+	const server = { uri: shown, mode, ...(version ? { version } : {}) };
+
+	// step: the protocol, which the server checks before the key: a mismatch is a version problem, not a key one
+	if (info.protocol !== undefined && info.protocol !== null && info.protocol !== WIRE_PROTOCOL) {
+		const hint = typeof info.protocol === 'number' && info.protocol > WIRE_PROTOCOL ? 'update the CLI (pip install -U rocketride, npm install -g rocketride)' : `update the server, or use an older CLI release that speaks protocol ${info.protocol}`;
+		return out.fail(`This CLI speaks protocol ${WIRE_PROTOCOL}; the server speaks protocol ${info.protocol}`, hint);
+	}
+
+	// step: the key, refused before anything is sent when there is none
+	if (!options.apikey?.trim()) {
+		return out.fail('No API key is set', `set ${ENV_DEV_APIKEY} in .env or pass --apikey; \`rocketride login\` writes it`);
+	}
+	// A refused key is the SDK's own error and hint, printed as every other command prints it
+	// The sign-in is bounded too: a server that answers the probe but never the sign-in would hold the command
+	let timer: NodeJS.Timeout | undefined;
+	const client = await Promise.race([connectClient(options), new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), STATUS_TIMEOUT_MS)))]).finally(() => clearTimeout(timer));
+	if (!client) return out.fail(`The server answered the probe but not the sign-in within ${STATUS_TIMEOUT_MS / 1000} seconds`, "try again; if it keeps happening, check the server's logs, or that a proxy in front of it passes WebSocket messages");
+	out.line('API key: accepted');
+
+	// step: who the key signs in as, from the sign-in's own answer
+	const me: Partial<ConnectResult> = client.getAccountInfo() ?? {};
+	const org = me.organization;
+	const teamId = me.devTeam || '';
+	const team = (org?.teams ?? []).find((t) => t.id === teamId)?.name || teamId;
+	const fields: Record<string, string> = {
+		name: me.displayName || me.email || me.userId || '',
+		email: me.email || '',
+		organization: org?.name || '',
+		team,
+	};
+	const account = Object.fromEntries(Object.entries(fields).filter(([, value]) => value));
+	if (account.name) {
+		const email = account.email || '';
+		out.line(`Account: ${account.name}${email && email !== account.name ? ` <${email}>` : ''}`);
+	}
+	if (account.organization) out.line(`Organization: ${account.organization}`);
+	if (account.team) out.line(`Team: ${account.team}`);
+	if (me.waitlisted) return out.fail('The account is waitlisted: its access is not active yet', 'you will be emailed when it is activated; nothing needs changing in this workspace');
+	out.result({ server, account });
+	return 0;
+}
+
+// =============================================================================
 // COMMAND REGISTRATION
 // =============================================================================
 
 /**
- * Register the `login` and `init` commands on the program.
+ * Register the `login`, `init` and `status` commands on the program.
  *
  * @param program - The root commander program.
  */
@@ -757,4 +840,14 @@ pair unless --no-deploy.`,
 			});
 		});
 	addConnectionOptions(initCmd);
+
+	// ── status ───────────────────────────────────────────────────────────
+	const statusCmd = program
+		.command('status')
+		.summary('Check the development connection: server, API key and signed-in account (exit 1 when one fails)')
+		.description('Check the development connection (ROCKETRIDE_URI / ROCKETRIDE_APIKEY): that the server answers and accepts the API key, and which account the key signs in as. Changes nothing; exits 1 when a check fails. To check the deployment target, pass its address and key: rocketride status --uri <deploy uri> --apikey <deploy key>')
+		.action(async (options) => {
+			await runCliCommand(options, (out) => runStatus(options, out));
+		});
+	addConnectionOptions(statusCmd);
 }

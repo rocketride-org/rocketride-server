@@ -86,6 +86,7 @@ is set: set `ROCKETRIDE_DEPLOY_APIKEY` or pass `--apikey`.
 | -------- | -------------------------------------------------------------------------- |
 | `init`   | Sign in and set up a workspace: sync the component catalog and schemas, and install the platform packages and agent docs. |
 | `login`  | Sign in again and save the credentials to `.env`.                          |
+| `status` | Check that the server answers and accepts your API key, and show who you are signed in as. |
 | `start`  | Start a new pipeline from a `.pipe` file and print its task token.         |
 | `upload` | Send files through a pipeline (by `--pipeline` or an existing task token). |
 | `stop`   | Stop a running task.                                                       |
@@ -153,6 +154,30 @@ Key flags:
 | `--deploy` | On `login`, sign in for the deployment pair (`ROCKETRIDE_DEPLOY_*`) instead of the development pair. On `init` (TypeScript CLI only), also use this server as the deployment target, which `init` does by default. |
 | `--no-deploy` | Do not write the deployment pair. |
 | `--no-install` | `init` only. Skip the workspace `pnpm install`. |
+
+### status
+
+Use `status` to check a workspace is ready before you run anything. It changes
+nothing.
+
+```bash
+rocketride status
+```
+
+```text
+Server: https://api.rocketride.ai (cloud, version 3.1.0)
+API key: accepted
+Account: Ann Lee <ann@example.com>
+Organization: Acme
+Team: Platform
+```
+
+It exits 1 at the first check that fails, with the reason and the fix: the
+server or its sign-in does not answer within 15 seconds, the server and the CLI are on
+releases that do not speak the same protocol, no API key is set, the server
+refuses the key, or the account is waitlisted. `--json` prints the same facts as one JSON value.
+It checks the development connection (`ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`); to check the
+deployment target, pass its `--uri` and `--apikey`.
 
 ### start
 

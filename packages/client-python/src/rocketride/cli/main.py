@@ -27,6 +27,7 @@ Command surface (kept in exact parity with the TypeScript client's CLI):
 
     init                       Initialize the workspace (login + provision)
     login                      (Re-)authenticate and save .env credentials
+    status                     Check the server, the API key and the account
     list                       List active tasks
     start / stop / upload      Task lifecycle
     validate <files...>        Validate pipeline files (CI-friendly exit codes)
@@ -291,6 +292,19 @@ def setup_parser() -> argparse.ArgumentParser:
     login_parser.add_argument(
         '--no-deploy', dest='deploy', action='store_false', help='Do not mirror the credentials into the deploy pair'
     )
+
+    # ── status ───────────────────────────────────────────────────────────
+    status_parser = subparsers.add_parser(
+        'status',
+        help='Check the development connection: server, API key and signed-in account (exit 1 when one fails)',
+        description=(
+            'Check the development connection (ROCKETRIDE_URI / ROCKETRIDE_APIKEY): that the server answers '
+            'and accepts the API key, and which account the key signs in as. Changes nothing; exits 1 when a '
+            'check fails. To check the deployment target, pass its address and key: '
+            'rocketride status --uri <deploy uri> --apikey <deploy key>'
+        ),
+    )
+    _add_connection_args(status_parser)
 
     # ── list ─────────────────────────────────────────────────────────────
     list_parser = subparsers.add_parser('list', help='List all active tasks')
@@ -806,7 +820,7 @@ async def _dispatch(args) -> int:
     """
     # Imported here so `rocketride --help` stays fast and .env is loaded
     from .commands.app import run_app
-    from .commands.auth import run_init, run_login
+    from .commands.auth import run_init, run_login, run_status
     from .commands.deploy import run_deploy
     from .commands.diff import run_diff
     from .commands.otel import run_otel
@@ -820,6 +834,8 @@ async def _dispatch(args) -> int:
         return await run_init(args)
     if args.command == 'login':
         return await run_login(args)
+    if args.command == 'status':
+        return await run_status(args)
     if args.command == 'list':
         return await run_list(args)
     if args.command == 'start':
