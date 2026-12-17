@@ -260,8 +260,18 @@ pipeline = {
             'config': {},
             'control': [{'classType': 'memory', 'from': 'agent_1'}],
         },
-        {'id': 'py_1', 'provider': 'rocketride.tool_python', 'config': {}, 'control': [{'classType': 'tool', 'from': 'agent_1'}]},
-        {'id': 'response_1', 'provider': 'rocketride.response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'agent_1'}]},
+        {
+            'id': 'py_1',
+            'provider': 'rocketride.tool_python',
+            'config': {},
+            'control': [{'classType': 'tool', 'from': 'agent_1'}],
+        },
+        {
+            'id': 'response_1',
+            'provider': 'rocketride.response',
+            'config': {},
+            'input': [{'lane': 'answers', 'from': 'agent_1'}],
+        },
     ],
 }
 

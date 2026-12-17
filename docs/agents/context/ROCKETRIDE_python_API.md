@@ -347,8 +347,17 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 # A document pipeline: webhook source -> parse -> text response
 pipeline = {
     'components': [
-        {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}},
-        {'id': 'parse_1', 'provider': 'rocketride.parse', 'config': {}, 'input': [{'lane': 'tags', 'from': 'webhook_1'}]},
+        {
+            'id': 'webhook_1',
+            'provider': 'rocketride.webhook',
+            'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+        },
+        {
+            'id': 'parse_1',
+            'provider': 'rocketride.parse',
+            'config': {},
+            'input': [{'lane': 'tags', 'from': 'webhook_1'}],
+        },
         {
             'id': 'response_text_1',
             'provider': 'rocketride.response_text',

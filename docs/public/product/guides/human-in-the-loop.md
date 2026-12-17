@@ -35,7 +35,12 @@ PIPELINE = {
             'config': {'model': 'claude-haiku-4-5'},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         },
-        {'id': 'response_1', 'provider': 'rocketride.response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
+        {
+            'id': 'response_1',
+            'provider': 'rocketride.response',
+            'config': {},
+            'input': [{'lane': 'answers', 'from': 'llm_1'}],
+        },
     ],
 }
 

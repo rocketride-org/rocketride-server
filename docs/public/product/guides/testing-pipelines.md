@@ -60,7 +60,12 @@ def build_pipeline(model='claude-haiku-4-5'):
                 'config': {'model': model},
                 'input': [{'lane': 'questions', 'from': 'chat_1'}],
             },
-            {'id': 'response_1', 'provider': 'rocketride.response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
+            {
+                'id': 'response_1',
+                'provider': 'rocketride.response',
+                'config': {},
+                'input': [{'lane': 'answers', 'from': 'llm_1'}],
+            },
         ],
     }
 
@@ -115,7 +120,11 @@ ECHO = {
     'project_id': str(uuid.uuid4()),
     'source': 'webhook_1',
     'components': [
-        {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}},
+        {
+            'id': 'webhook_1',
+            'provider': 'rocketride.webhook',
+            'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+        },
         {
             'id': 'text_1',
             'provider': 'rocketride.response_text',
