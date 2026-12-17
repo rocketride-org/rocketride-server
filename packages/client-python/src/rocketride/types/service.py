@@ -109,7 +109,7 @@ class SERVICE_SUMMARY(TypedDict, total=False):
     """
 
     title: str  # Human-readable display name
-    protocol: str  # Protocol URI scheme (e.g. "filesys://", "agent_rocketride://")
+    protocol: str  # Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://")
     prefix: str  # URL prefix used for default URL mapping
     plans: Optional[List[str]]  # Account plans this driver is available for (None = all plans)
     capabilities: int  # Bitmask of PROTOCOL_CAPS flags

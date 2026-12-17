@@ -112,7 +112,7 @@ export interface ServiceSecretField {
 export interface ServiceSummary {
 	/** Human-readable display name. */
 	title: string;
-	/** Protocol URI scheme (e.g. "filesys://", "agent_rocketride://"). */
+	/** Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://"). */
 	protocol: string;
 	/** URL prefix used for default URL mapping. */
 	prefix: string;

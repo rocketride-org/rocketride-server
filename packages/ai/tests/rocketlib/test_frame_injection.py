@@ -314,7 +314,7 @@ target = loader.target
 pipe = target.getPipe('none')
 
 def run():
-    pipe.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+    pipe.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
     pipe.writeText('hello')
 
 case('node-raises', run)

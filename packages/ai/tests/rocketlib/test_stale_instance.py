@@ -67,7 +67,7 @@ target = loader.target
 
 def opened():
     pipe = target.getPipe('none')
-    pipe.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+    pipe.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
     return pipe
 
 first = opened()
@@ -237,7 +237,7 @@ loader = engLib.ILoader()
 loader.beginLoad(CHAIN)
 target = loader.target
 first = target.getPipe('none')
-first.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+first.open(getObject(obj={{'url': 'rocketride.discord://1/2', 'name': 'one'}}))
 first.writeText('go')
 first.close()
 first_trace = first.traceId
@@ -314,7 +314,7 @@ loader = engLib.ILoader()
 loader.beginLoad(CHAIN)
 target = loader.target
 first = target.getPipe('none')
-first.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+first.open(getObject(obj={{'url': 'rocketride.discord://1/2', 'name': 'one'}}))
 first.writeText('go')
 first.close()
 
@@ -384,7 +384,7 @@ target = loader.target
 
 def opened():
     pipe = target.getPipe('none')
-    pipe.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+    pipe.open(getObject(obj={{'url': 'rocketride.discord://1/2', 'name': 'one'}}))
     return pipe
 
 first = opened()
@@ -443,14 +443,14 @@ loader.beginLoad(PIPELINE)
 target = loader.target
 pipe = target.getPipe('none')
 print(f'TYPE {type(pipe).__name__}', flush=True)
-pipe.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+pipe.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
 case('inside-write', lambda: pipe.writeText('inside'))
 pipe.close()
 target.putPipe(pipe)
 case('kept-write', lambda: pipe.writeText('stale'))
 case('put-twice', lambda: target.putPipe(pipe))
 second = target.getPipe('none')
-second.open(getObject(obj={'url': 'discord://1/3', 'name': 'two'}))
+second.open(getObject(obj={'url': 'rocketride.discord://1/3', 'name': 'two'}))
 case('kept-after-reuse', lambda: pipe.writeText('stale'))
 case('put-the-other-callers', lambda: target.putPipe(pipe))
 case('second-write', lambda: second.writeText('second'))
@@ -502,14 +502,14 @@ loader = engLib.ILoader()
 loader.beginLoad(PIPELINE)
 target = loader.target
 first = target.getPipe('none')
-first.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+first.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
 first.writeText('first')
 first.close()
 held['alias'] = first.pipe
 print(f'ALIAS {type(held["alias"]).__name__}', flush=True)
 case('put-first', lambda: target.putPipe(first))
 second = target.getPipe('none')
-second.open(getObject(obj={'url': 'discord://1/3', 'name': 'two'}))
+second.open(getObject(obj={'url': 'rocketride.discord://1/3', 'name': 'two'}))
 case('second-write', lambda: second.writeText('second'))
 second.close()
 case('put-second', lambda: target.putPipe(second))
@@ -562,7 +562,7 @@ loader.beginLoad(PIPELINE)
 target = loader.target
 first = target.getPipe('none')
 first_id = first.pipeId
-first.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+first.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
 first.writeText('first')
 first.close()
 case('put-first', lambda: target.putPipe(first))
@@ -605,9 +605,9 @@ one.beginLoad(PIPELINE)
 two = engLib.ILoader()
 two.beginLoad(PIPELINE)
 mine = two.target.getPipe('none')
-mine.open(getObject(obj={'url': 'discord://1/3', 'name': 'two'}))
+mine.open(getObject(obj={'url': 'rocketride.discord://1/3', 'name': 'two'}))
 theirs = one.target.getPipe('none')
-theirs.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+theirs.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
 print(f'IDS {mine.pipeId} {theirs.pipeId}', flush=True)
 case('put-on-other-endpoint', lambda: two.target.putPipe(theirs))
 case('theirs-write', lambda: theirs.writeText('still theirs'))

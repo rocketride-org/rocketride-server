@@ -107,7 +107,7 @@ def test_butterbase_declares_its_connection_only_when_its_key_is_empty():
     # The node's own key stays, now optional; a stored node with one keeps running on it
     assert definitions['butterbase.bearer']['secret'] is True and definitions['butterbase.bearer'].get('optional')
     assert services['properties'][:3] == ['type', 'butterbase.transport', 'butterbase.bearer']
-    assert services['protocol'] == 'tool_butterbase://'
+    assert services['protocol'] == 'rocketride.tool_butterbase://'
     assert _modules().BUTTERBASE_PROVIDER == 'tool_butterbase'
 
 

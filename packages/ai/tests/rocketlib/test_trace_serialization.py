@@ -102,7 +102,7 @@ def write(name, lane, value):
     pipe = target.getPipe('full')
     try:
         print(f'TREE {{name}} {{pipe.traceId}}', flush=True)
-        pipe.open(getObject(obj={{'url': 'discord://1/2', 'name': name}}))
+        pipe.open(getObject(obj={{'url': 'rocketride.discord://1/2', 'name': name}}))
         getattr(pipe, 'write' + lane)(value)
         pipe.close()
     finally:
