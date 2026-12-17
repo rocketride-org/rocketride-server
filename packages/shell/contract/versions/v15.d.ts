@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-17T00:04:39.413Z
-// Source commit: b3d49845ed8e3dc8ccfc764d8c8f3dfb5cf44a69
+// Generated:     2026-12-17T01:17:57.918Z
+// Source commit: 7131323014b863cef6d59b46820f190845c2997a
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -4984,8 +4984,12 @@ export declare const CONST_WS_PING_INTERVAL = 15;
  */
 export declare const CONST_WS_PING_TIMEOUT = 60;
 /**
- * What `getEnv` answers in place of each stored value; sending it back to
- * `setEnv` keeps that value.
+ * The mask stored environment variables were listed with. Stored variables
+ * have been removed (`account.getEnv` and `account.setEnv` reject), so
+ * nothing answers with it; it stays exported because the public surface is
+ * frozen.
+ *
+ * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
  */
 export declare const CONST_ENV_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
 /**
@@ -5215,8 +5219,7 @@ declare class AccountApi {
     /**
      * Sets the user's TEAM ORDER in the active organization: the teams `@team` resolution walks.
      * The first team that publishes a name answers for it; the first team overall is the HOME
-     * team — dev-mode runs bill to it and its environment layer applies. Teams left out follow
-     * in membership order.
+     * team — dev-mode runs bill to it. Teams left out follow in membership order.
      *
      * @param order - Team IDs, the home team first (it must carry `task.control`).
      */
@@ -5421,36 +5424,40 @@ declare class AccountApi {
         userId: string;
     }): Promise<void>;
     /**
-     * Returns the available ROCKETRIDE_* key names from the merged environment.
-     * Does not return values — only key names for use in dropdowns.
+     * Refused: stored environment variables have been removed.
      *
-     * @returns Array of key names (e.g. ['ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_OPENAI_KEY']).
+     * Nothing reads stored variables, so there are no names to list. Rejects
+     * with a {@link CommandException} carrying that sentence, without sending
+     * anything to the server.
+     *
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @returns Never resolves; always rejects.
      */
     getEnvironmentKeys(): Promise<string[]>;
     /**
-     * Lists the environment names stored at a scope (org, team, or user).
+     * Refused: stored environment variables have been removed.
      *
-     * Values are write-only: every name maps to a mask, never to the stored
-     * value. Pass the dict back to `setEnv` unchanged to keep the values it masks.
+     * Nothing reads stored variables, so there is nothing to list at any
+     * scope. Rejects with a {@link CommandException} carrying that sentence,
+     * without sending anything to the server.
      *
-     * @param scope   - One of 'org', 'team', 'user'.
-     * @param scopeId - For org: orgId. For team: teamId. For user: omit (uses current user).
-     * @returns Dict of stored names to the mask.
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @param scope   - One of 'org', 'team', 'user' (unused).
+     * @param scopeId - For org: orgId. For team: teamId (unused).
+     * @returns Never resolves; always rejects.
      */
     getEnv(scope: "org" | "team" | "user", scopeId?: string): Promise<Record<string, string>>;
     /**
-     * Merges environment changes into a scope (org, team, or user).
+     * Refused: stored environment variables have been removed.
      *
-     * A name with a value is set, a name with `null` is deleted, and a name
-     * whose value is the mask from `getEnv` keeps its stored value. Names not
-     * in `env` are left as they are. A name outside `ROCKETRIDE_*` rejects the
-     * whole write, and so does a name given a new value with whitespace, `=`,
-     * `#`, a quote or NUL in it; a stored name can always be kept or deleted.
-     * A server too old to merge rejects the write too.
+     * Nothing reads stored variables, so nothing is stored at any scope.
+     * Rejects with a {@link CommandException} carrying that sentence,
+     * without sending anything to the server.
      *
-     * @param scope   - One of 'org', 'team', 'user'.
-     * @param env     - Names to set, delete (`null`) or keep (mask).
-     * @param scopeId - For org: orgId. For team: teamId. For user: omit.
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @param scope   - One of 'org', 'team', 'user' (unused).
+     * @param env     - Names and values (unused).
+     * @param scopeId - For org: orgId. For team: teamId (unused).
      */
     setEnv(scope: "org" | "team" | "user", env: Record<string, string | null>, scopeId?: string): Promise<void>;
 }
@@ -13649,10 +13656,16 @@ export declare function createPrefsHub(bus: IPrefsBus): IPrefsHub;
  * @returns The current value, or undefined before hydration / when unset.
  */
 export declare function usePref<M, K extends keyof M & string>(store: TypedPrefsStore<M>, key: K): M[K] | undefined;
-/** Prefs key: the one ordered toolbar list. */
+/** Prefs key: the one ordered module list. */
 export declare const DEV_TOOL_PINS_KEY = "devToolPins";
 /** Marks an entry the host bundle carries (builtin tool or chrome container). */
 export declare const BUILTIN_PIN_PREFIX = "builtin.";
+/** Files: the Explorer container. A list that lacks it gets it at the top. */
+export declare const FILES_MODULE = "builtin.explorer";
+/** Modules: the catalog container (`toolStore`). It cannot be removed, and a list that lacks it gets it at the bottom. */
+export declare const MODULES_MODULE = "builtin.toolStore";
+/** The list a workspace gets, and saves, while its list is empty or absent. */
+export declare const DEFAULT_MODULE_LIST: readonly string[];
 /**
  * The pin id for a chrome container id.
  *
@@ -13675,36 +13688,89 @@ export declare function containerIdOf(pinId: string): string;
  */
 export declare function isStoreToolPin(pinId: string): boolean;
 /**
- * Reads the list out of a prefs bag, tolerating anything that is not one.
+ * THE reader: the sidebar's module list. While the stored list is empty or
+ * absent this is {@link DEFAULT_MODULE_LIST}; otherwise it is the stored list
+ * with Files at the top and Modules at the bottom when they are missing.
+ * Nothing else is ever added here: a catalog module enters only through
+ * {@link addModule}, when the person installs it.
  *
- * @param prefs - A shell-partition prefs snapshot.
- * @returns The pins, or an empty list.
+ * @param prefs - The app partition's prefs snapshot. Before the workspace
+ *                file has loaded it is empty and reads as the default.
+ * @returns The list.
  */
-export declare function readDevToolPins(prefs: Record<string, unknown> | undefined): string[];
+export declare function readModuleList(prefs: Record<string, unknown> | undefined): string[];
+/** The prefs bag the writer stores the list in: a realm's PrefsStore satisfies it, and the extension host adapts its WorkspaceStore. */
+export interface ModuleListStore {
+    /** Settles once the bag holds the workspace file's own values (never rejects). */
+    readonly ready: Promise<void>;
+    /** The bag's current values. */
+    snapshot(): Record<string, unknown>;
+    /** Stores one key. */
+    set(key: string, value: unknown): void;
+}
+/** One change to the list: the new list given the list as read, or null for no change. */
+export type ModuleListEdit = (list: readonly string[]) => readonly string[] | null;
 /**
- * Whether a prefs bag holds a toolbar list at all.
+ * THE writer: applies one edit to the list as read and stores the result,
+ * made whole (Files and Modules in it, each entry once). It waits for the
+ * workspace file to load and reads the list only then, so an edit made
+ * before the load applies to the stored list and never replaces it with one
+ * built from the empty bag. Nothing is stored when the result is the list
+ * already stored.
  *
- * ABSENT is not EMPTY: a stored list, even `[]`, is the person's own. A value
- * that is not a list (which no writer produces) reads as no list, as
- * {@link readDevToolPins} reads it as empty.
- *
- * @param prefs - A HYDRATED prefs snapshot: a bag whose partition has not
- *                loaded yet holds no list whatever the file says.
- * @returns True when the bag carries the list.
+ * @param store - The app partition's prefs bag.
+ * @param edit - The change.
+ * @returns Settles once the edit has been applied.
  */
-export declare function hasDevToolPins(prefs: Record<string, unknown> | undefined): boolean;
+export declare function writeModuleList(store: ModuleListStore, edit: ModuleListEdit): Promise<void>;
 /**
- * Reads the list a host shows: the stored one, or, while the workspace has
- * none, today's default with the default store tools added where a first
- * install puts them (the host's builtins first, as that install materialises
- * them, then {@link DEFAULT_STORE_TOOL_PINS}).
+ * Saves the list as read: the default while the stored list is empty or
+ * absent, Files and Modules put in when they are missing. A host calls it
+ * once the workspace is open; it is the writer with no change of its own.
  *
- * @param prefs - A HYDRATED prefs snapshot (see {@link hasDevToolPins}).
- * @param builtinPins - This host's builtin pin ids in registration order;
- *                      empty for a host that cannot know them.
- * @returns The pins.
+ * @param store - The app partition's prefs bag.
+ * @returns Settles once the list has been saved.
  */
-export declare function readDevToolPinsOrDefault(prefs: Record<string, unknown> | undefined, builtinPins: readonly string[]): string[];
+export declare function saveModuleList(store: ModuleListStore): Promise<void>;
+/**
+ * Adds a module at the end of the list: a catalog module the person installs,
+ * or a built-in they enable.
+ *
+ * @param pinId - The module's list entry.
+ * @returns The edit (no change when the list holds it already).
+ */
+export declare function addModule(pinId: string): ModuleListEdit;
+/**
+ * Removes a module from the list. Modules itself cannot be removed.
+ *
+ * @param pinId - The module's list entry.
+ * @returns The edit (no change for Modules, or a module the list lacks).
+ */
+export declare function removeModule(pinId: string): ModuleListEdit;
+/**
+ * Moves one module beside another: a drag on any chrome. Every other entry,
+ * a hidden module included, keeps its place.
+ *
+ * @param pinId - The dragged module's list entry.
+ * @param targetId - The entry it was dropped on.
+ * @param after - True to land after the target, false before it.
+ * @returns The edit (no change when either entry is not in the list).
+ */
+export declare function moveModule(pinId: string, targetId: string, after: boolean): ModuleListEdit;
+/**
+ * Offers a built-in module that a setting controls (Source Control): the
+ * first time its setting shows it, it is added at the end unless the list
+ * holds it already. `offeredKey` records that the offer was made, so a
+ * module the person removes afterwards is not added again. The record is one
+ * true/false fact per such module, kept beside the list; it names no other
+ * module and no order.
+ *
+ * @param store - The app partition's prefs bag.
+ * @param pinId - The module's list entry.
+ * @param offeredKey - The prefs key that records the offer.
+ * @returns Settles once the offer has been made, or found made already.
+ */
+export declare function offerModule(store: ModuleListStore, pinId: string, offeredKey: string): Promise<void>;
 /**
  * The store-tool app ids in the list, in order — what a host must load.
  *
@@ -13712,18 +13778,6 @@ export declare function readDevToolPinsOrDefault(prefs: Record<string, unknown> 
  * @returns The store tool app ids.
  */
 export declare function storeToolIds(pins: readonly string[]): string[];
-/**
- * Folds a chrome's new container order back into the full pin list.
- *
- * Only the containers THIS chrome declares were draggable, so every other
- * entry (a store tool the server has not listed, a container belonging to a
- * different app) is preserved at its existing index rather than dropped.
- *
- * @param orderedContainerIds - The chrome's containers, in their new order.
- * @param pins - The current pin list.
- * @returns The list to persist.
- */
-export declare function applyContainerOrder(orderedContainerIds: readonly string[], pins: readonly string[]): string[];
 type Partition = string;
 /** The shell's own cross-app partition (theme, sidePanelOpen). */
 export declare const SHELL_PARTITION: Partition;
@@ -19963,10 +20017,9 @@ export declare const shellApi: {
     readonly useAppTour: typeof useAppTour;
     readonly useTourMenu: typeof useTourMenu;
     readonly GuidedTour: typeof GuidedTour;
-    readonly applyContainerOrder: typeof applyContainerOrder;
     readonly containerIdOf: typeof containerIdOf;
-    readonly readDevToolPins: typeof readDevToolPins;
-    readonly readDevToolPinsOrDefault: typeof readDevToolPinsOrDefault;
+    readonly readModuleList: typeof readModuleList;
+    readonly writeModuleList: typeof writeModuleList;
     readonly storeToolIds: typeof storeToolIds;
     readonly DEV_TOOL_PINS_KEY: string;
     readonly appPartition: typeof appPartition;
