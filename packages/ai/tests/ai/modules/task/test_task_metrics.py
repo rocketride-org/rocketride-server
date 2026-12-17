@@ -4135,6 +4135,27 @@ def test_a_product_that_is_not_finite_is_priced_nothing(fake_psutil, monkeypatch
     assert math.isfinite(status.tokens.cpu_utilization) and math.isfinite(tm.control_tokens('a')['total'])
 
 
+def test_an_owner_line_whose_product_turns_infinite_keeps_the_row_already_debited(fake_psutil, monkeypatch):
+    """1 s of CPU and of GPU at 1e305 tokens/ms is debited; at 2 s each product overflows: both rows stand at 1e308."""
+    rates = {**_TEST_BILLING_RATES, 'cpu_compute': 1e305, 'gpu_compute': 1e305}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+    held = {}
+
+    async def apply_debit(**row):
+        # Each line is a cumulative total under one key per run: a write replaces the row
+        held[row['description']] = row['amount']
+        return True
+
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', apply_debit)
+    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False)
+
+    for ms in (1000.0, 2000.0):
+        _busy_cpu(tm, 1000.0)
+        tm.merge_subprocess_metrics({'timers': {'gpu_compute': ms}, 'counters': {}})
+        asyncio.run(tm._report_to_billing_system())
+        assert held['cpu_utilization'] == held['gpu_inference'] == pytest.approx(1e308), ms
+
+
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
 def test_the_sums_of_many_figures_at_the_engines_bound_stay_finite(fake_psutil, monkeypatch, shared):
     """2000 request trees, each with every billable timer and its split timers at the engine's bound: every sum is finite."""

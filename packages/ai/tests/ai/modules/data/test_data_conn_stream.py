@@ -624,6 +624,42 @@ async def test_a_close_whose_write_never_returns_answers_at_its_deadline_and_the
     assert conn_pipe.has_failed and 1 not in conn._closing
 
 
+async def test_a_tool_call_that_starts_after_a_close_timed_out_runs_no_tool(monkeypatch):
+    """A tool call still queued when the close answers its deadline is the cancelled request's: its tool never runs."""
+    monkeypatch.setattr(data_conn, 'CONST_DATA_PIPE_TIMEOUT', 0.1)
+    conn, conn_pipe = _make_stream_conn(monkeypatch)
+    started, release = threading.Event(), threading.Event()
+
+    def stuck(data):
+        """A node's write that does not return until the test lets it, keeping the close waiting."""
+        started.set()
+        release.wait(5)
+
+    conn_pipe.pipe.writeTagData.side_effect = stuck
+
+    # The pipe's chain is one node that owns every tool
+    node = conn_pipe.pipe
+    node.next = None
+    node.pipeType.id = 'agent'
+
+    writing = asyncio.ensure_future(conn._write({}, {'pipeId': 1, 'data': b'a'}))
+    await asyncio.to_thread(started.wait, 5)
+    try:
+        # The close answers at its deadline with the work still running
+        with pytest.raises(TimeoutError, match='did not finish'):
+            await asyncio.wait_for(conn._close({}, {'pipeId': 1}), 3)
+
+        # The tool call the executor starts only now finds the request cancelled and invokes nothing
+        call = data_conn.ToolCall(name='ask', node_id='', input={}, label='ask()')
+        with pytest.raises(RequestCancelled):
+            await asyncio.to_thread(conn._tool_exec, node, call, conn_pipe)
+        node.pyInstance.invoke.assert_not_called()
+    finally:
+        release.set()
+    await writing
+    await _settle()
+
+
 async def test_a_frame_for_a_pipe_already_closed_is_refused_at_its_acknowledged_write(monkeypatch):
     """Nothing answers an event, so the refusal a sender gets is its next acknowledged write's: every streamed write ends on one."""
     conn, conn_pipe = _make_stream_conn(monkeypatch)

@@ -691,12 +691,20 @@ class ConnectionMixin(DAPClient):
 
         # An explicit login supersedes a retry still sleeping, as an explicit attach does: the close of a
         # refused login schedules one on a persistent client, and it would wake to log in again on the
-        # connection this login is about to authenticate. Asked after the attach, which can wait out that close
-        self._clear_reconnect_timer()
-
-        # Auth change → logout first (best-effort). The session's credential is the one it logged in with, or the
-        # userToken the server answered with, which _apikey keeps for reconnects: neither is a change
+        # connection this login is about to authenticate. Asked after the attach, which can wait out that close.
+        #
+        # Not when a retry has already logged in with this same credential. `_authenticated` is cleared when a
+        # connection is lost and set only by an accepted login, so with a retry still running it means that
+        # retry's login was accepted and it is now restoring the monitors and telling the connection listeners.
+        # This call is about to return that login's result as its own, and cancelling the retry there would
+        # leave the remaining monitors unasked for and the listeners untold. The retry is left to finish. The
+        # session's credential is the one it logged in with, or the userToken the server answered with, which
+        # _apikey keeps for reconnects: neither is a change
         unchanged = resolved in (self._apikey, getattr(self, '_login_credential', None))
+        if not (unchanged and self._authenticated):
+            self._clear_reconnect_timer()
+
+        # Auth change → logout first (best-effort)
         if not unchanged and self._authenticated:
             try:
                 await self._internal_logout()

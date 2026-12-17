@@ -365,7 +365,9 @@ flows through.
 
 Pipelines saved before this format stored a `profile` key, a block named after the profile
 and flat keys, plus a per-node `"parameters": {}` stub, and carried no format marker.
-Nothing converts them any more: a whole pipeline without `"schema": 2` at its root is
+Nothing converts them any more: a whole pipeline without `"schema": 2` at its root (a
+number with an integer value of at least 2: write `2`; `2.0` is the same marker; a fraction,
+a number below 2, a boolean, a string and `null` do not count) is
 refused at validate, start and publish with `This pipeline was saved without its format
 marker: add "schema": 2 to the pipeline` (a deployed version: `... and publish it again`).
 The engine holds the same rule, in the same words, on the paths it owns alone (a hand-made
@@ -437,6 +439,11 @@ Every value goes in one of three places:
 3. **A value that should vary per request is a pipeline parameter:** a field the node marks
    `"param": true`, mapped in the pipeline's `parameters` and passed per call with
    `submit`/`pipe`/`send` params. Only a param field can be one, and never a secret.
+   Each entry of the map points a public name at one setting, `"<public name>": "<nodeId>.<setting>"`.
+   When more than one setting of the node carries the short name (a setting each choice of a
+   selector has, such as `windowSize` under `iqr`, `rolling_avg` and `z_score`), write the
+   specific path: `"window": "det.iqr.windowSize"`. Validate, publish and start refuse the short
+   form (`det.windowSize`) with `is ambiguous: name one of ...`, listing each path it could mean.
 
 Two kinds of field are always written in:
 

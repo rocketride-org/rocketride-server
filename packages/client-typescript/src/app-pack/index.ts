@@ -819,12 +819,80 @@ function manifestFieldErrors(manifest: Record<string, unknown>): string[] {
 	return errors;
 }
 
+/** One of the three number names Python's `json.loads` reads and `JSON.parse` does not: `NaN`, `Infinity`, `-Infinity` (sticky). */
+const SERVER_NON_FINITE = /NaN|-?Infinity/y;
+
+/**
+ * A `.pipe` file's text as `JSON.parse` must see it to answer the way the
+ * server's `json.loads` does. `json.loads` reads `NaN`, `Infinity` and
+ * `-Infinity`; `JSON.parse` throws on them, which would pass over a file the
+ * server lists as a pipe and judges by its marker.
+ *
+ * Each of the three outside a string is written as `null` here: none of them
+ * is a `project_id` (a string), a pipeline (an object) or the marker (a
+ * finite number), so `null` gives each of those checks the answer the server
+ * gives. Every other number is left as written: both readers parse a number
+ * to the same double, so `2`, `2.0` and `2e0` are the marker to both, and
+ * `2.5` or `1e400` (an infinity to both) is not. One whole value is swapped
+ * for another, so text that is no JSON stays no JSON, and an ordinary note is
+ * still passed over.
+ *
+ * @param text - The file's text, without a byte-order mark.
+ * @returns The text with every `NaN` and infinity outside a string replaced by `null`.
+ */
+function asServerJson(text: string): string {
+	const parts: string[] = [];
+	let kept = 0;
+	let inString = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		// step: string contents are never touched (an escaped character is skipped with its backslash)
+		if (inString) {
+			if (ch === '\\') i += 1;
+			else if (ch === '"') inString = false;
+			continue;
+		}
+		if (ch === '"') {
+			inString = true;
+			continue;
+		}
+		// step: one of the three names can only start at a sign or at the N or I (no number holds either letter)
+		if (ch !== '-' && ch !== 'N' && ch !== 'I') continue;
+		SERVER_NON_FINITE.lastIndex = i;
+		const match = SERVER_NON_FINITE.exec(text);
+		if (!match) continue;
+		// step: the whole name becomes null, and the scan resumes after it
+		parts.push(text.slice(kept, i), 'null');
+		kept = i + match[0].length;
+		i = kept - 1;
+	}
+	parts.push(text.slice(kept));
+	return parts.join('');
+}
+
+/**
+ * Whether a `schema` value is the format marker, as the server judges it
+ * (`is_format_marker` in ai/modules/task/pipeline.py). `2` and `2.0` are one
+ * JSON number (`JSON.parse` reads both as 2), so both are the marker; a later
+ * format raises the number. A fraction, a number below 2, an infinity (an
+ * integer literal too large for a double reads as one), a boolean, a string
+ * and null are not.
+ *
+ * @param marker - The root `schema` member as `JSON.parse` read it, or undefined when there is none.
+ * @returns True when the value is the marker.
+ */
+function isFormatMarker(marker: unknown): boolean {
+	// The marker rule, in one place: a number with an integer value, at least 2
+	return typeof marker === 'number' && Number.isFinite(marker) && Number.isInteger(marker) && marker >= PIPELINE_FORMAT_SCHEMA;
+}
+
 /**
  * The first packed runnable pipe without its format marker, as the deploy
  * door refuses it: the door lists every `*.pipe` entry that parses to a
  * pipeline naming a `project_id` (wrapped in `{"pipeline": ...}` or flat) and
- * refuses the version when one lacks the root `schema` marker, the number
- * {@link PIPELINE_FORMAT_SCHEMA} (`unmarked_pipe` in ai/account/app_deploy.py).
+ * refuses the version when one lacks the root `schema` marker, a number with
+ * an integer value of at least {@link PIPELINE_FORMAT_SCHEMA}
+ * (`unmarked_pipe` in ai/account/app_deploy.py).
  * A `.pipe` that is not such a pipeline is passed over, as there.
  *
  * @param files - The packed files.
@@ -839,7 +907,7 @@ function unmarkedPipe(files: PackedFile[]): string | undefined {
 		try {
 			const text = fs.readFileSync(file.absPath, 'utf8');
 			// A byte-order mark is no JSON; the server's reader skips one
-			parsed = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+			parsed = JSON.parse(asServerJson(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
 		} catch {
 			continue;
 		}
@@ -848,11 +916,8 @@ function unmarkedPipe(files: PackedFile[]): string | undefined {
 		if (typeof pipeline !== 'object' || pipeline === null || Array.isArray(pipeline)) continue;
 		const projectId = (pipeline as Record<string, unknown>).project_id;
 		if (typeof projectId !== 'string' || !projectId) continue;
-		// step: the marker is the number 2; JSON.parse reads 2.0 as 2, as the server takes it (a boolean is no number here)
-		const marker = (pipeline as Record<string, unknown>).schema;
-		if (!(typeof marker === 'number' && Number.isInteger(marker) && marker === PIPELINE_FORMAT_SCHEMA)) {
-			return `${file.zipPath}: ${FORMAT_MARKER_MISSING}`;
-		}
+		// step: the marker is judged as the server judges it
+		if (!isFormatMarker((pipeline as Record<string, unknown>).schema)) return `${file.zipPath}: ${FORMAT_MARKER_MISSING}`;
 	}
 	return undefined;
 }
@@ -1002,8 +1067,11 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 		} else if (tokenFile) {
 			add('env-files', false, npmrcTokenRefusal(tokenFile.zipPath));
 		}
-		// step: a runnable pipe without its format marker refuses the whole version at the door
-		const unmarked = unmarkedPipe(files);
+		// step: a runnable pipe without its format marker refuses the whole version at the door.
+		// A selection already over a cap is refused below on its size alone, so its pipes are
+		// not read: the scan loads each one whole, and one of them may be the oversized file.
+		const overCaps = fileCount > MAX_PACK_FILES || uncompressedBytes > MAX_PACK_BYTES;
+		const unmarked = overCaps ? undefined : unmarkedPipe(files);
 		if (unmarked) add('pipes', false, unmarked);
 		// The deploy door refuses an entry name holding ':' before anything is stored
 		const colonName = files.find((file) => file.zipPath.includes(':'))?.zipPath;
@@ -1292,8 +1360,20 @@ export async function createAppWorkspace(workspaceRoot: string, slug: string, op
 	// vendored tarballs, so with one missing pnpm can only fail on it: the
 	// install waits for them, and the step that vendors them is named.
 	let installed = false;
-	const missing = options.install !== false ? missingPlatformTarballs(wsAbs) : [];
-	if (missing.length > 0) {
+	// The preflight reads the user's pnpm-workspace.yaml; one it cannot read is a warning like
+	// every step after the files were written, never a rejected create (a retry would then find
+	// the folder in the way). The install is left for the user to run.
+	let missing: string[] = [];
+	let preflightFailed = false;
+	try {
+		if (options.install !== false) missing = missingPlatformTarballs(wsAbs);
+	} catch (err) {
+		preflightFailed = true;
+		progress(`warning: pnpm install skipped — ${err instanceof Error ? err.message : String(err)} — run pnpm install manually at the workspace root`);
+	}
+	if (preflightFailed) {
+		// Nothing more to do: the app is created, not installed
+	} else if (missing.length > 0) {
 		progress(`pnpm install skipped — the app depends on ${missing.join(' and ')}, not vendored yet: run \`rocketride init\` against a reachable server to vendor them, then pnpm install at the workspace root`);
 	} else if (options.install !== false) {
 		progress('pnpm install --prefer-offline');

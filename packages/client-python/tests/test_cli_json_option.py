@@ -34,6 +34,10 @@ import json
 import sys
 from typing import Any, Dict, List
 
+import pytest
+
+from rocketride._pipe_bundle import pack_pipe
+
 cli_main = importlib.import_module('rocketride.cli.main')
 cli_common = importlib.import_module('rocketride.cli.utils.common')
 cli_validate = importlib.import_module('rocketride.cli.commands.validate')
@@ -262,3 +266,168 @@ class TestOnlyLocalInputsClash:
         assert code != 0
         assert fake.opened == []
         assert json.loads(local.read_text(encoding='utf-8')) == {'keep': True}
+
+
+class FakeDeployClient:
+    """A connected client whose ``deploy.add_pipe`` records the pipe it was given and answers a version."""
+
+    def __init__(self):
+        """Initialize the fake client; it is its own ``deploy`` namespace."""
+        self.connected = False
+        self.deploy = self
+        self.added: List[str] = []
+
+    def is_connected(self) -> bool:
+        """Report the fake connection state."""
+        return self.connected
+
+    async def connect(self) -> None:
+        """Simulate connecting."""
+        self.connected = True
+
+    async def disconnect(self) -> None:
+        """Simulate disconnecting."""
+        self.connected = False
+
+    async def add_pipe(self, pipe_path: str, *, comment=None, deploy_to=None) -> Dict[str, Any]:
+        """Pack the pipe as the real call does (so a pipe that cannot be packed raises), record it, answer its artifact."""
+        pack_pipe(pipe_path)
+        self.added.append(pipe_path)
+        return {'artifact': {'projectId': 'acme.p', 'version': 1, 'name': 'p'}}
+
+
+async def run_deploy_add(monkeypatch, fake: FakeDeployClient, argv: List[str]) -> int:
+    """Run `rocketride deploy add <argv>` as the command line, with a fake client."""
+    cli_deploy = importlib.import_module('rocketride.cli.commands.deploy')
+
+    async def fake_connect_client(uri, apikey='', on_event=None):
+        # Register for the runner's disconnect_all cleanup, as the real one does
+        cli_common._active_clients.append(fake)
+        await fake.connect()
+        return fake
+
+    monkeypatch.setattr(cli_deploy, 'connect_client', fake_connect_client)
+    argv = ['deploy', 'add', '--uri', 'https://deploy.test', '--apikey', 'k', *argv]
+    monkeypatch.setattr(sys, 'argv', ['rocketride', *argv])
+    args = cli_main.setup_parser().parse_args(argv)
+    return await cli_main._dispatch(args)
+
+
+def pipe_bundle(tmp_path, store: Any = None):
+    """Write p.pipe with a readme, an icon and one file the README references; returns the pipe path."""
+    pipe = dict(PIPELINE)
+    if store is not None:
+        pipe['store'] = store
+    (tmp_path / 'p.pipe').write_text(json.dumps(pipe), encoding='utf-8')
+    (tmp_path / 'README.md').write_text('# P\n\n![shot](assets/shot.png)\n', encoding='utf-8')
+    (tmp_path / 'icon.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>', encoding='utf-8')
+    (tmp_path / 'assets').mkdir()
+    (tmp_path / 'assets' / 'shot.png').write_bytes(b'png bytes')
+    return tmp_path / 'p.pipe'
+
+
+class TestPipeBundleFilesAreInputs:
+    @pytest.mark.parametrize('relative', ['README.md', 'icon.svg', 'assets/shot.png'])
+    async def test_a_file_packed_beside_the_pipe_is_an_input(self, monkeypatch, capsys, tmp_path, relative):
+        """
+        ``deploy add p.pipe --json=README.md`` is refused: the readme, icon and README-referenced
+        files are read into the bundle.
+
+        Failed first: only p.pipe was an input, so the deploy ran (``fake.added`` held the pipe)
+        and the JSON result replaced the packed file.
+        """
+        pipe = pipe_bundle(tmp_path, {'readme': './README.md', 'icon': './icon.svg'})
+        target = tmp_path / relative
+        before = target.read_bytes()
+        fake = FakeDeployClient()
+
+        code = await run_deploy_add(monkeypatch, fake, [str(pipe), f'--json={target}'])
+
+        assert code != 0
+        assert fake.added == []
+        assert target.read_bytes() == before
+        assert 'names a file this command reads' in capsys.readouterr().err
+
+    async def test_the_readme_the_packer_adds_by_default_is_an_input(self, monkeypatch, capsys, tmp_path):
+        """
+        A pipe with no ``store`` block is packed with the README.md beside it, so that file is an input too.
+
+        Failed first: the deploy ran and the JSON result replaced README.md.
+        """
+        pipe = pipe_bundle(tmp_path)
+        readme = tmp_path / 'README.md'
+        before = readme.read_bytes()
+        fake = FakeDeployClient()
+
+        code = await run_deploy_add(monkeypatch, fake, [str(pipe), f'--json={readme}'])
+
+        assert code != 0
+        assert fake.added == []
+        assert readme.read_bytes() == before
+
+    async def test_a_file_beside_the_pipe_that_is_not_packed_takes_the_result(self, monkeypatch, capsys, tmp_path):
+        """A JSON file in the pipe's folder that the bundle does not read stays allowed."""
+        pipe = pipe_bundle(tmp_path, {'readme': './README.md', 'icon': './icon.svg'})
+        report = tmp_path / 'report.json'
+        report.write_text('old report', encoding='utf-8')
+        fake = FakeDeployClient()
+
+        code = await run_deploy_add(monkeypatch, fake, [str(pipe), f'--json={report}'])
+
+        assert code == 0
+        assert fake.added == [str(pipe)]
+        assert json.loads(report.read_text(encoding='utf-8'))['projectId'] == 'acme.p'
+
+
+def broken_bundle(tmp_path):
+    """Write pipe/p.pipe whose README references a file that is not there; returns the pipe path."""
+    folder = tmp_path / 'pipe'
+    folder.mkdir()
+    pipe = pipe_bundle(folder, {'readme': './README.md'})
+    (folder / 'README.md').write_text('# P\n\n![gone](assets/missing.png)\n', encoding='utf-8')
+    return pipe
+
+
+class TestAPipeThatCannotBePacked:
+    async def test_the_error_result_is_not_written_over_a_file_beside_the_pipe(self, monkeypatch, capsys, tmp_path):
+        """
+        ``deploy add p.pipe --json=README.md`` is refused when the README references a missing file.
+
+        Failed first: a pipe that could not be packed named only itself as an
+        input, so the command ran, the packer refused the missing file, and
+        the error envelope replaced README.md.
+        """
+        pipe = broken_bundle(tmp_path)
+        readme = pipe.parent / 'README.md'
+        before = readme.read_bytes()
+        fake = FakeDeployClient()
+
+        code = await run_deploy_add(monkeypatch, fake, [str(pipe), f'--json={readme}'])
+
+        assert code != 0
+        assert fake.connected is False and fake.added == []
+        assert readme.read_bytes() == before
+        assert 'names a file this command reads' in capsys.readouterr().err
+
+    async def test_a_result_file_outside_the_pipes_folder_takes_the_packers_refusal(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """
+        The same pipe with ``--json=../out.json``: the command runs, fails with the packer's own
+        message, and the result file holds the error envelope.
+
+        Nothing failed first: this holds the behaviour the refusal above must not widen (it fails
+        if files outside the pipe's folder become inputs of a pipe that cannot be packed).
+        """
+        pipe = broken_bundle(tmp_path)
+        report = tmp_path / 'out.json'
+        report.write_text('old report', encoding='utf-8')
+        fake = FakeDeployClient()
+
+        code = await run_deploy_add(monkeypatch, fake, [str(pipe), f'--json={pipe.parent / ".." / "out.json"}'])
+
+        assert code != 0
+        assert fake.added == []
+        assert 'assets/missing.png does not exist beside the pipe' in capsys.readouterr().err
+        envelope = json.loads(report.read_text(encoding='utf-8'))
+        assert 'assets/missing.png does not exist beside the pipe' in envelope['error']['message']

@@ -1300,6 +1300,24 @@ async def test_monitor_ttl_holds_a_control_with_a_request_in_flight():
 
 
 @pytest.mark.asyncio
+async def test_monitor_ttl_pass_ends_with_a_request_in_flight_under_a_tiny_ttl(monkeypatch):
+    """A ttl below the clock's float spacing cannot keep a pass popping the in-flight control for ever."""
+    ts = _make_server()
+    ts.stop_task = AsyncMock()
+    # At this clock reading + 1e-20 is the reading itself
+    control = _ttl_control(ts, 'tiny', ttl=1e-20, idle=0, now=2096361.4739867852)
+    control.begin_request()
+    now = 2096362.4739867852
+    assert now + control.ttl == now
+    _bound_ttl_pushes(monkeypatch)
+
+    # The pass pops it once, holds it for the request, and returns to the loop
+    assert await ts._ttl_cycle(now) == 1
+    ts.stop_task.assert_not_awaited()
+    assert control.inflight == 1
+
+
+@pytest.mark.asyncio
 async def test_monitor_ttl_reaps_a_task_that_stayed_silent(monkeypatch):
     """The other half of the trade: an abandoned control is still collected."""
     ts = _make_server()

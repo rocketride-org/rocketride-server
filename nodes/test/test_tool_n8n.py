@@ -1327,6 +1327,24 @@ def test_files_that_fit_one_by_one_but_not_together_are_not_sent(monkeypatch):
     assert sent == []
 
 
+def test_the_refusal_names_only_a_remedy_that_clears_the_node_cap(monkeypatch):
+    """The cap is the node's own, so the refusal says to send smaller files and names no n8n setting."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst, _ = _flushing()
+
+    # Two images that fit one by one but not together, refused at the flush
+    for chunk in (b'abc', b'def'):
+        _collect(inst.writeImage, A.BEGIN, 'image/png')
+        _collect(inst.writeImage, A.WRITE, 'image/png', chunk)
+        _collect(inst.writeImage, A.END, 'image/png')
+    with pytest.raises(ValueError) as refused:
+        inst.flush()
+
+    # Raising n8n's limit leaves the node's cap where it is, so the sentence never offers it
+    assert 'smaller files' in str(refused.value)
+    assert 'N8N_PAYLOAD_SIZE_MAX' not in str(refused.value)
+
+
 def test_input_after_a_refused_flush_runs_the_workflow(monkeypatch):
     """The refusal belongs to the batch it hit: input arriving after that flush is sent by the next one."""
     monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)

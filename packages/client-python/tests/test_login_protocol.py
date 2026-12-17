@@ -260,3 +260,111 @@ def test_logout_gives_up_on_a_silent_server_after_5_s():
 
     assert timeouts == [5000]
     assert client.is_authenticated() is False
+
+
+class _HoldingSocket(_ServerSocket):
+    """
+    A server socket that can keep its answers to monitor requests back until the test releases them.
+
+    While ``hold`` is set, a ``rrext_monitor`` request is recorded and left unanswered, which is a
+    reconnect whose login was accepted and whose monitor restore is still under way.
+    """
+
+    hold = False
+    held: list = []
+
+    def __init__(self, uri=None):
+        super().__init__(uri)
+        self.monitors = []
+
+    async def send(self, message):
+        if message['command'] != 'rrext_monitor':
+            await super().send(message)
+            return
+        self.monitors.append(message['arguments']['token'])
+        reply = {'type': 'response', 'request_seq': message['seq'], 'command': 'rrext_monitor', 'success': True}
+
+        def answer():
+            asyncio.ensure_future(self.callbacks['on_receive'](reply))
+
+        if _HoldingSocket.hold:
+            _HoldingSocket.held.append(answer)
+        else:
+            asyncio.get_running_loop().call_soon(answer)
+
+
+def test_a_login_during_a_reconnects_monitor_restore_leaves_the_restore_running():
+    """
+    A login with the same credential, made while a reconnect restores the monitors, does not cancel that restore.
+
+    The reconnect has logged in and waits for the answer to its first monitor request when ``login()`` is
+    called. That call returns the reconnect's login as its own, so the reconnect has to finish what the login
+    owes: the second monitor's request and the caller's ``on_connected``.
+
+    Failed first: ``login()`` cancelled the reconnect as if it were still sleeping before its attempt, so the
+    new connection was asked for ``a`` only and ``on_connected`` ran once, for the first login alone.
+    """
+    from unittest.mock import patch
+
+    _ServerSocket.instances = []
+    _HoldingSocket.hold = False
+    _HoldingSocket.held = []
+    connected = []
+
+    async def on_connected(info):
+        connected.append(info)
+
+    client = RocketRideClient(
+        uri='http://localhost:5565', auth=GOOD_KEY, env={}, persist=True, on_connected=on_connected
+    )
+
+    async def until(condition, what):
+        """Give the loop turns until ``condition`` holds, at most 2 s."""
+        for _ in range(200):
+            if condition():
+                return
+            await asyncio.sleep(0.01)
+        pytest.fail(f'never happened: {what}')
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _HoldingSocket):
+            await client.login()
+            await client.add_monitor({'token': 'a'}, ['summary'])
+            await client.add_monitor({'token': 'b'}, ['summary'])
+            first = _ServerSocket.instances[0]
+            assert first.monitors == ['a', 'b'] and len(connected) == 1
+
+            # The connection drops, and the reconnect's monitor answers are kept back
+            _HoldingSocket.hold = True
+            first.disconnect()
+            await until(
+                lambda: len(_ServerSocket.instances) == 2 and _ServerSocket.instances[1].monitors == ['a'],
+                'the reconnect asking for its first monitor',
+            )
+            second = _ServerSocket.instances[1]
+            assert client.is_authenticated(), 'the reconnect had not logged in'
+            reconnect = client._reconnect_timer
+            assert reconnect is not None and not reconnect.done(), 'the reconnect was not mid-restore'
+
+            # Same credential, while the restore waits for the answer about `a`
+            assert await asyncio.wait_for(client.login(), timeout=2) == {'userId': 'u-1'}
+            # A cancelled retry is dropped from the field at once, so this is the cancellation itself
+            assert client._reconnect_timer is reconnect, 'the login cancelled the reconnect mid-restore'
+
+            _HoldingSocket.hold = False
+            for answer in _HoldingSocket.held:
+                answer()
+            await until(reconnect.done, 'the reconnect finishing')
+            assert not reconnect.cancelled(), 'the reconnect was cancelled'
+
+            assert second.monitors == ['a', 'b'], 'the second monitor was never asked for again'
+            assert len(connected) == 2, 'on_connected did not run for the reconnect'
+            assert second.auths == [GOOD_KEY], 'the login sent a second auth on the reconnected socket'
+            assert client._reconnect_timer is None
+            await client.disconnect()
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(run())
+    finally:
+        loop.close()

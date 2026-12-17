@@ -991,6 +991,30 @@ async def test_a_pipe_with_no_default_still_needs_a_source_among_several_live_on
         assert excinfo.value.sources == ['prompt_1', 'webhook_1'], mode
 
 
+async def test_a_pipe_with_no_default_answers_its_published_versions_one_live_source_on_every_verb(
+    catalog, engines, deployments
+):
+    """No default, webhook_1 still on version 1 and prompt_1 on version 2: the published version's run answers an
+    attach as it answers a read and a start; the version 1 run makes nothing ambiguous.
+    """
+    deployments.deploy('=team/team-1', version=2, pipeline=_no_default())
+    ts = _server()
+    live = _live_team_sources(ts, 'prompt_1')
+    live.update(_live_team_sources(ts, 'webhook_1', version=1))
+    reader = _team_reader(['task.data'])
+
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        resolution = await ts.resolve_target(reader, 'acme.docBrain', 'task.data', mode=mode)
+        assert resolution.control is live['prompt_1'], mode
+
+    # Two live sources of the published version itself still need a name, on an attach as on a start
+    live['webhook_1'].version = 2
+    for mode in (RESOLVE_START, RESOLVE_ATTACH):
+        with pytest.raises(TaskError) as excinfo:
+            await ts.resolve_target(reader, 'acme.docBrain', 'task.data', mode=mode)
+        assert excinfo.value.code == TaskError.SOURCE_REQUIRED, mode
+
+
 async def test_a_bare_name_starts_the_default_beside_a_live_run_of_another_source(catalog, engines, deployments):
     """Only prompt_1 runs: the bare name still means webhook_1 and starts it; prompt_1's run is untouched."""
     deployments.deploy('=team/team-1', version=2)
@@ -1150,6 +1174,36 @@ async def test_an_unreadable_artifact_leaves_an_attach_to_the_callers_one_live_r
     # A start by the same name reads the publication and surfaces its artifact's error
     with pytest.raises(StorageError, match='sha256 mismatch'):
         await _resolve(ts, 'acme.docBrain', reader, 'task.data')
+
+
+async def test_an_unreadable_later_publication_never_blocks_an_earlier_one(monkeypatch, catalog, engines, deployments):
+    """The team's version 2 cannot be read and the caller runs it there: their personal version 1 ranks first and
+    answers a read and a start; the team's error stands where the team rung does, so a team root still meets it.
+    """
+    from ai.account.store import StorageError
+
+    deployments.deploy('=user/user-a', version=1)
+    deployments.deploy('=team/team-1', version=2)
+    ts = _server()
+    _live_team_sources(ts, 'prompt_1')
+    real = deployments.deployments_artifact
+
+    async def deployments_artifact(org_id, project_id, version):
+        # Only the team's version is broken
+        if version == 2:
+            raise StorageError(f'{project_id} v{version}: artifact sha256 mismatch - refusing to load')
+        return await real(org_id, project_id, version)
+
+    monkeypatch.setattr(deployments, 'deployments_artifact', deployments_artifact)
+
+    resolution = await ts.resolve_target(_caller(), 'acme.docBrain', 'task.data', mode=RESOLVE_READ)
+    assert resolution.control is None and resolution.pin.rung == 'me'
+    control = await _resolve(ts, 'acme.docBrain', _caller(), 'task.data')
+    assert control.rung == 'me' and control.version == 1
+
+    for mode in (RESOLVE_READ, RESOLVE_START):
+        with pytest.raises(StorageError, match='sha256 mismatch'):
+            await ts.resolve_target(_caller(), '=team/team-1/acme.docBrain', 'task.data', mode=mode)
 
 
 async def test_a_callers_own_run_of_another_source_keeps_an_attach_off_the_teams_unattended_run(

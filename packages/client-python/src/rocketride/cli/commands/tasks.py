@@ -32,11 +32,11 @@ CLI. Kept in exact parity with the TypeScript CLI's
 import os
 import time
 import uuid
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from ..utils.common import connect_client, run_cli_command
 from ..utils.config import load_pipeline_config
-from ..utils.file_utils import find_files, validate_files
+from ..utils.file_utils import FoundFiles, find_files, validate_files
 from ..utils.formatters import format_size
 from ..utils.output import Output
 
@@ -149,6 +149,15 @@ async def run_upload(args) -> int:
     Returns:
         Exit code.
     """
+    # step: expand the file arguments (files, folders, patterns) once, before the output channel
+    # exists: the files found are the inputs a --json=FILE must not name, and the same list is
+    # what the body uploads. An error is kept for the body, which reports it as any other failure.
+    found = FoundFiles()
+    find_error: Optional[Exception] = None
+    try:
+        found = find_files(args.files or [])
+    except Exception as error:  # noqa: BLE001
+        find_error = error
 
     async def action(out: Output) -> int:
         if not args.pipeline and not args.token:
@@ -157,8 +166,9 @@ async def run_upload(args) -> int:
                 'pass one of them or set ROCKETRIDE_PIPELINE/ROCKETRIDE_TOKEN in .env',
             )
 
-        # step: expand the file arguments; one that names no file stops the command before anything is sent
-        found = find_files(args.files)
+        # step: an argument that names no file stops the command before anything is sent
+        if find_error is not None:
+            raise find_error
         if found.unmatched:
             return out.fail(f'No files found matching {", ".join(found.unmatched)}', 'nothing was uploaded')
         # step: say how many hidden entries and unreadable folders the folder walks left out, in one
@@ -261,5 +271,7 @@ async def run_upload(args) -> int:
         out.result(payload)
         return 1 if failed else 0
 
-    # The pipeline file and the files named to upload are the local inputs a --json=FILE must not name
-    return await run_cli_command(args, action, inputs=[args.pipeline, *(args.files or [])])
+    # The pipeline file and the files to upload are the local inputs a --json=FILE must not name: the
+    # arguments as typed first (so a refusal names a file as it was typed), then every file a folder
+    # or pattern came to
+    return await run_cli_command(args, action, inputs=[args.pipeline, *(args.files or []), *found.files])

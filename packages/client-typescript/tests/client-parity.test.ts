@@ -28,6 +28,8 @@
  * - a refused `terminate` or `getTaskStatus` throws the CommandException Python raises, `code` kept;
  * - a store path with a leading slash is sent wherever Python and the server take one, and still
  *   refused by the verbs Python refuses it for;
+ * - `fsWriteString` sends a long text in writes of at most `STREAM_CHUNK` bytes, as Python's
+ *   `fs_write_string` does, so no write is one the transport refuses for its size;
  * - a pipeline holding NaN or Infinity is refused before anything is sent, naming where the number
  *   is, instead of reaching the server as `null`;
  * - a caller's async callback (an analytics sink, `onTrace`, the debug hooks, `onStatus`) that
@@ -37,6 +39,7 @@
 import { RocketRideClient } from '../src/client/client';
 import { CommandException } from '../src/client/exceptions';
 import { createReporter } from '../src/client/analytics';
+import { STREAM_CHUNK } from '../src/client/constants';
 
 /** A client whose requests are recorded and answered in turn, with no transport. */
 function client(answers: Record<string, unknown>[], config: Record<string, unknown> = {}): { client: RocketRideClient; sent: Record<string, unknown>[] } {
@@ -135,6 +138,43 @@ describe('store paths follow the server rule', () => {
 
 		await expect(c.fsOpen('/docs/../../x', 'r')).rejects.toThrow('Path traversal not allowed');
 		expect(sent).toHaveLength(0);
+	});
+});
+
+describe('fsWriteString sends its text in bounded writes', () => {
+	/**
+	 * The store requests one `fsWriteString` call sent.
+	 *
+	 * @param text - The text to write.
+	 * @returns Each request's arguments, in the order sent.
+	 */
+	async function written(text: string): Promise<Record<string, unknown>[]> {
+		const { client: c, sent } = client([{ success: true, body: { handle: 'h1' } }]);
+		await c.fsWriteString('docs/keep.txt', text);
+		return sent.map((message) => message.arguments as Record<string, unknown>);
+	}
+
+	// Failed first: the whole text went out as one write. One over the transport's message limit is
+	// refused before it is sent, and the close that followed committed an empty file over the existing one
+	it('a text over one chunk goes out in several writes on the one handle, then one close', async () => {
+		// Two whole chunks and a part, with a two-byte character across the first boundary
+		const text = 'a'.repeat(STREAM_CHUNK - 1) + 'é' + 'b'.repeat(STREAM_CHUNK + 5);
+
+		const sent = await written(text);
+
+		expect(sent.map((args) => args.subcommand)).toEqual(['fs_open', 'fs_write', 'fs_write', 'fs_write', 'fs_close']);
+		const writes = sent.filter((args) => args.subcommand === 'fs_write');
+		expect(writes.map((args) => args.handle)).toEqual(['h1', 'h1', 'h1']);
+		expect(writes.map((args) => (args.data as Uint8Array).length)).toEqual([STREAM_CHUNK, STREAM_CHUNK, 6]);
+		const whole = Buffer.concat(writes.map((args) => args.data as Uint8Array));
+		expect(whole.toString('utf8') === text).toBe(true);
+	});
+
+	it('an empty text is still one empty write', async () => {
+		const sent = await written('');
+
+		expect(sent.map((args) => args.subcommand)).toEqual(['fs_open', 'fs_write', 'fs_close']);
+		expect((sent[1].data as Uint8Array).length).toBe(0);
 	});
 });
 

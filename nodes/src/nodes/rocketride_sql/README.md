@@ -151,9 +151,12 @@ hosted pooler should also run `server_reset_query_always = 1` with
 An open transaction holds one of the database's few server connections for its
 whole life, so keep transactions short. The server sets no count of open
 transactions of its own: a transaction that finds the database's server
-connections taken waits in the pooler (60 seconds on RocketRide Cloud). The
-server also closes a pipe's connection after 600 seconds with no call, rolling
-back a transaction left open.
+connections taken waits in the pooler (60 seconds on RocketRide Cloud). Two
+idle limits end a transaction left open, and the shorter one is the pipe's: a
+pipe with no call for 60 seconds is reclaimed and its transaction rolled back
+(see the limitations below), whether or not its client is still connected.
+The door's own sweep closes a database connection that has had no call for 600
+seconds; it matters only for a connection no pipe reclaim reached first.
 
 A failed statement rolls nothing back and leaves the transaction open; the
 error text is the same inside a transaction and outside one and carries no

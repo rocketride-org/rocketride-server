@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import re
 import zipfile
@@ -1126,14 +1127,44 @@ def manifest_field_errors(manifest: dict) -> list[str]:
     return errors
 
 
+def _is_format_marker(marker: Any) -> bool:
+    """
+    Whether a ``schema`` value is the format marker: a number with an integer value of at least 2.
+
+    The server's rule (``is_format_marker`` in ai/modules/task/pipeline.py). ``2`` and ``2.0`` are one JSON number, so both are the marker; a later format raises the number. A
+    fraction, a number below 2, NaN, an infinity, a bool, a string and None are not. The value is judged
+    as a double, as the engine and a JavaScript reader hold it, so an integer too large for one is refused.
+
+    Args:
+        marker: The root ``schema`` member as ``json.loads`` read it, or None when there is none.
+
+    Returns:
+        True when the value is the marker.
+    """
+    from .types.pipeline import PIPELINE_FORMAT_SCHEMA
+
+    # The type is tested exactly, not with isinstance: a bool is an int here and True must not read as a number
+    if type(marker) not in (int, float):
+        return False
+
+    # The value as a double: an int beyond its range overflows, as it does for the engine and JSON.parse
+    try:
+        value = float(marker)
+    except OverflowError:
+        return False
+
+    # The marker rule, in one place: a number with an integer value, at least 2
+    return math.isfinite(value) and value.is_integer() and value >= PIPELINE_FORMAT_SCHEMA
+
+
 def _unmarked_pipe(files: list[tuple[str, str]]) -> Optional[str]:
     """
     The first packed runnable pipe without its format marker, as the deploy door refuses it.
 
     The door lists every ``*.pipe`` entry that parses to a pipeline naming a
     ``project_id`` (wrapped in ``{"pipeline": ...}`` or flat) and refuses the
-    version when one lacks the root ``schema`` marker, the number
-    ``PIPELINE_FORMAT_SCHEMA``, written ``2`` or ``2.0`` (``unmarked_pipe`` in ai/account/app_deploy.py).
+    version when one lacks the root ``schema`` marker, a number with an integer
+    value of at least ``PIPELINE_FORMAT_SCHEMA`` (``unmarked_pipe`` in ai/account/app_deploy.py).
     A ``.pipe`` that is not such a pipeline is passed over, as there.
 
     Args:
@@ -1142,26 +1173,23 @@ def _unmarked_pipe(files: list[tuple[str, str]]) -> Optional[str]:
     Returns:
         ``"<zip path>: <the refusal>"``, or None.
     """
-    from .types.pipeline import PIPELINE_FORMAT_SCHEMA
-
     for zip_path, abs_path in files:
         # step: the pipeline files, by name
         if not zip_path.lower().endswith('.pipe'):
             continue
-        # step: a runnable pipe is a JSON pipeline naming its project id
+        # step: a runnable pipe is a JSON pipeline naming its project id. A file nested too
+        # deeply to decode (RecursionError, no ValueError) is no pipe to the door either
         try:
             with open(abs_path, 'rb') as f:
                 parsed = json.loads(f.read())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
         project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
         if not isinstance(project_id, str) or not project_id:
             continue
-        # step: the marker is the JSON number 2, written 2 or 2.0 (json keeps 2.0 a float); the type is tested
-        # exactly because a bool is an int here and True must not read as a number
-        marker = pipeline.get('schema')
-        if not (type(marker) in (int, float) and marker == PIPELINE_FORMAT_SCHEMA):
+        # step: the marker is judged as the server judges it
+        if not _is_format_marker(pipeline.get('schema')):
             return f'{zip_path}: {_FORMAT_MARKER_MISSING}'
     return None
 
@@ -1361,8 +1389,11 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
             add('env-files', False, env_file_refusal(env_file))
         elif token_file is not None:
             add('env-files', False, npmrc_token_refusal(token_file))
-        # step: a runnable pipe without its format marker refuses the whole version at the door
-        unmarked = _unmarked_pipe(files)
+        # step: a runnable pipe without its format marker refuses the whole version at the door.
+        # A selection already over a cap is refused below on its size alone, so its pipes are
+        # not read: the scan loads each one whole, and one of them may be the oversized file.
+        over_caps = file_count > MAX_PACK_FILES or uncompressed > MAX_PACK_BYTES
+        unmarked = None if over_caps else _unmarked_pipe(files)
         if unmarked is not None:
             add('pipes', False, unmarked)
         # The deploy door refuses an entry name holding ':' before anything is stored

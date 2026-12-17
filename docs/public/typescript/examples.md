@@ -83,14 +83,17 @@ const uploadResults = await client.sendFiles(
 	files.map((file) => ({ file })),
 	token
 );
-console.log('Uploaded:', uploadResults.filter((r) => r.action === 'complete').length);
+const failed = uploadResults.filter((r) => r.action !== 'complete');
+console.log(`Uploaded: ${uploadResults.length - failed.length}, failed: ${failed.length}`);
 
-// sendFiles() resolves once every file has its result, so the run's counts are
-// final for these files now. Do not wait for status.completed: a pipeline whose
-// source takes uploads keeps running for the next one, and reads completed only
-// after it is terminated (or stops on its idle ttl).
+// uploadResults is the answer for each file: read failures from it, as above.
+// The run's own counts say what the pipeline processed, and are not a second copy
+// of it: a file whose stream failed after its pipe opened is a failed upload here
+// and may not be counted as failed there. Do not wait for status.completed
+// either: a pipeline whose source takes uploads keeps running for the next one,
+// and reads completed only after it is terminated (or stops on its idle ttl).
 const status = await client.getTaskStatus(token);
-console.log(`Processed: ${status.completedCount}, failed: ${status.failedCount}`);
+console.log(`The run processed ${status.completedCount} object(s) so far`);
 await client.terminate(token);
 await client.disconnect();
 ```

@@ -294,9 +294,10 @@ def _tokens(figure: float, rate: Any) -> float:
     holds: their product can still overflow to infinity, or be NaN under a
     rate that is. Such an amount is charged to nobody and shown nowhere: it
     is 0 here, at every place a figure is priced, so it reaches no usage row
-    and no status. A rate that is itself not usable (``_usable_rate``) never
-    gets this far for a debit: an owner line at it is not written at all, as
-    a 0 would replace the cumulative row already posted.
+    and no status. A rate that is itself not usable (``_usable_rate``), or a
+    product that is not finite, never gets this far for a debit: an owner
+    line at it is not written at all, as a 0 would replace the cumulative row
+    already posted.
 
     Args:
         figure: The measured figure (ms, GB-seconds or a count).
@@ -2695,6 +2696,21 @@ class TaskMetrics:
         unpriced = {
             line for line, name in _OWNER_LINE_RATES.items() if rates is None or _usable_rate(rates.get(name)) is None
         }
+        # A usable rate can still price a line out of range: a figure times it
+        # that is not finite is no amount (_tokens makes it 0), and that 0 would
+        # replace the row already debited just the same. Its line is not
+        # written either; a line attribution brings to 0 still is
+        owner_figures = {
+            'cpu_utilization': self._owner_cpu_ms,
+            'gpu_inference': self._subprocess_timers.get('gpu_compute', 0.0),
+            'gpu_memory': self._subprocess_timers.get('gpu_memory', 0.0),
+        }
+        if rates is not None:
+            unpriced |= {
+                line
+                for line, name in _OWNER_LINE_RATES.items()
+                if not math.isfinite(float(owner_figures[line]) * (_usable_rate(rates.get(name)) or 0.0))
+            }
         cpu_rate = _usable_rate(rates.get('cpu_compute')) if rates is not None else None
         owner_cpu = round(_tokens(self._owner_cpu_ms, cpu_rate or 0.0), 1)
         # Unrounded, as the callers' amounts are: the status's rounded figures

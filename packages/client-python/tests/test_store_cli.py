@@ -185,3 +185,33 @@ class TestFsWriteString:
 
         assert fake.written['h1'] == 'café'.encode('utf-8')
         assert commits(fake) == [('fs_close', 'h1', 'w')]
+
+    async def test_a_long_text_goes_out_in_writes_no_larger_than_a_stream_chunk(self):
+        """
+        A text over one chunk is written in several bounded writes on the one handle, then committed once.
+
+        Failed first: the whole text went out as one write. One over the transport's message limit is refused
+        before it is sent, and the close that followed committed an empty file over the existing one.
+        """
+        from rocketride.core.constants import CONST_WS_MAX_SIZE, STREAM_CHUNK
+
+        fake = FakeStoreClient()
+        # Two whole chunks and a part, with a two-byte character across the first boundary
+        text = 'a' * (STREAM_CHUNK - 1) + 'é' + 'b' * (STREAM_CHUNK + 5)
+
+        await StoreMixin.fs_write_string(fake, 'docs/keep.txt', text)
+
+        writes = [call[2] for call in fake.calls if call[0] == 'fs_write']
+        assert [len(data) for data in writes] == [STREAM_CHUNK, STREAM_CHUNK, 6]
+        # A chunk, with its request around it, is far under what the transport refuses
+        assert STREAM_CHUNK * 2 < CONST_WS_MAX_SIZE
+        assert fake.written['h1'].decode('utf-8') == text
+        assert [call[0] for call in fake.calls] == ['fs_open', 'fs_write', 'fs_write', 'fs_write', 'fs_close']
+
+    async def test_an_empty_text_is_still_one_empty_write(self):
+        """An empty text is sent as before the chunking: one empty write, then the commit."""
+        fake = FakeStoreClient()
+
+        await StoreMixin.fs_write_string(fake, 'docs/keep.txt', '')
+
+        assert fake.calls == [('fs_open', 'docs/keep.txt', 'w'), ('fs_write', 'h1', b''), ('fs_close', 'h1', 'w')]

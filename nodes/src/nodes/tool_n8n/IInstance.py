@@ -60,16 +60,16 @@ def _over_limit(subject: str) -> str:
     """
     Say that ``subject`` is over n8n's payload limit, and what to do about it.
 
+    The cap is this node's own constant, so raising n8n's setting would not
+    clear it: the only remedy named is smaller files.
+
     Args:
         subject: What is too large, e.g. ``'image input'``.
 
     Returns:
-        The sentence, naming the limit in MB and the n8n setting that raises it.
+        The sentence, naming the limit in MB and the remedy.
     """
-    return (
-        f'{subject} exceeds {_MAX_BINARY_BYTES // (1024 * 1024)} MB (n8n default payload limit). '
-        'Raise N8N_PAYLOAD_SIZE_MAX on n8n, or send smaller files.'
-    )
+    return f'{subject} exceeds {_MAX_BINARY_BYTES // (1024 * 1024)} MB (n8n default payload limit). Send smaller files.'
 
 
 def _doc_metadata(doc) -> Dict[str, Any]:

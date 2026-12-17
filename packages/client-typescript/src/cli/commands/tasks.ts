@@ -87,10 +87,28 @@ function walkFolder(folder: string, files: string[], counts: Pick<FoundFiles, 'h
 			counts.hiddenSkipped++;
 		} else if (entry.isDirectory()) {
 			walkFolder(fullPath, files, counts);
-		} else if (entry.isFile() || (entry.isSymbolicLink() && fs.statSync(fullPath, { throwIfNoEntry: false })?.isFile())) {
-			// A file, or a link that leads to one
+		} else if (entry.isFile() || (entry.isSymbolicLink() && statOrUndefined(fullPath)?.isFile())) {
+			// A file, or a link that leads to one; a link the system cannot follow is left out
 			files.push(fullPath);
 		}
+	}
+}
+
+/**
+ * Stat a path, answering undefined when the system cannot say what it is.
+ *
+ * `throwIfNoEntry: false` covers only a missing path: a link that leads back
+ * to itself (ELOOP) or a path with no permission on the way to it still
+ * throws, and one such entry must not cost the upload every other file.
+ *
+ * @param file - The path to stat (links are followed).
+ * @returns Its stats, or undefined when it is missing or cannot be read.
+ */
+function statOrUndefined(file: string): fs.Stats | undefined {
+	try {
+		return fs.statSync(file, { throwIfNoEntry: false });
+	} catch {
+		return undefined;
 	}
 }
 
@@ -114,7 +132,15 @@ export function findFiles(patterns: string[]): FoundFiles {
 	const counts = { hiddenSkipped: 0, unreadableFolders: 0 };
 	for (const pattern of patterns) {
 		const fullPath = path.resolve(pattern);
-		const stat = fs.statSync(fullPath, { throwIfNoEntry: false });
+		// step: ask what the argument names; one the system cannot say that about (a link that leads
+		// back to itself, no permission on the way to it) names no file and is reported so
+		let stat: fs.Stats | undefined;
+		try {
+			stat = fs.statSync(fullPath, { throwIfNoEntry: false });
+		} catch {
+			unmatched.push(pattern);
+			continue;
+		}
 		if (stat?.isFile()) {
 			files.push(fullPath);
 		} else if (stat?.isDirectory()) {
@@ -258,15 +284,27 @@ export function registerTaskCommands(program: Command): void {
 		.option('--max-concurrent <num>', 'Maximum number of concurrent file uploads', parsePositiveCount, 5)
 		.option('--args <args...>', 'Additional arguments to pass to pipeline execution')
 		.action(async (files, options) => {
-			// The pipeline file and the files named to upload are the local inputs a --json=FILE must not name
-			await runCliCommand(options, [options.pipeline, ...files], async (out) => {
+			// step: expand the file arguments (files, folders, patterns) once, before the output channel
+			// exists: the files found are the inputs a --json=FILE must not name, and the same list is
+			// what the body uploads. An error is kept for the body, which reports it as any other failure.
+			let found: FoundFiles = { files: [], unmatched: [], hiddenSkipped: 0, unreadableFolders: 0 };
+			let findError: unknown;
+			try {
+				found = findFiles(files);
+			} catch (error) {
+				findError = error ?? new Error('the files to upload could not be listed');
+			}
+			// The pipeline file and the files to upload are the local inputs a --json=FILE must not name: the
+			// arguments as typed first (so a refusal names a file as it was typed), then every file a folder
+			// or pattern came to
+			await runCliCommand(options, [options.pipeline, ...files, ...found.files], async (out) => {
 				if (!options.pipeline && !options.token) {
 					return out.fail('Either --pipeline or --token must be specified for the upload command', 'pass one of them or set ROCKETRIDE_PIPELINE/ROCKETRIDE_TOKEN in .env');
 				}
 				const maxConcurrent: number = options.maxConcurrent;
 
-				// step: expand the file arguments; one that names no file stops the command before anything is sent
-				const found = findFiles(files);
+				// step: an argument that names no file stops the command before anything is sent
+				if (findError !== undefined) throw findError;
 				if (found.unmatched.length > 0) {
 					return out.fail(`No files found matching ${found.unmatched.join(', ')}`, 'nothing was uploaded');
 				}

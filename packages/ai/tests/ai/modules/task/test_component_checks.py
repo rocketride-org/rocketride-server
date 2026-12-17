@@ -634,7 +634,28 @@ def test_a_component_is_measured_from_a_source_node_when_nothing_marks_one():
 
     assert no_source_problem(pipeline) is None
     assert component_checks.start_sources(pipeline) == ['webhook_1']
-    assert component_checks.start_sources({**pipeline, 'source': 'p1'}) == ['p1']
+    # A default beside it does not hide it: an address naming it still starts there
+    assert component_checks.start_sources({**pipeline, 'source': 'p1'}) == ['p1', 'webhook_1']
+
+
+def test_publish_measures_every_source_node_an_address_can_name_beside_the_default():
+    """
+    A default source does not hide another source node: an address naming that one starts there, so a chain past the
+    engine's depth from it refuses the pipe.
+    """
+    from ai.modules.task.component_checks import MAX_BIND_DEPTH, publish_problem
+
+    # hook1 is the default; hook2, unmarked, feeds a chain one past the engine's depth
+    components = [
+        {'id': 'hook1', 'provider': 'webhook', 'config': {}},
+        {'id': 'hook2', 'provider': 'webhook', 'config': {}},
+    ]
+    for index in range(1, MAX_BIND_DEPTH + 2):
+        components.append(_lane(f'p{index}', components[-1]['id']))
+
+    problem = publish_problem({'schema': 2, 'source': 'hook1', 'components': components})
+
+    assert problem is not None and 'the data of source hook2' in problem, problem
 
 
 def test_every_number_json_cannot_hold_is_named_by_its_place():

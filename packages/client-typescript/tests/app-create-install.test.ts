@@ -102,4 +102,55 @@ describe('createAppWorkspace install', () => {
 		expect(install).toHaveBeenCalledTimes(1);
 		expect(created.installed).toBe(true);
 	});
+
+	// Failed first: the overrides block was read up to its first blank line, so `rocketride`
+	// below it was not seen, its tarball was reported missing and no install ran
+	it('reads an override after a blank line or a comment', async () => {
+		fs.writeFileSync(path.join(ws, 'pnpm-workspace.yaml'), "packages:\n  - 'apps/*'\noverrides:\n  shell: 'workspace:*'\n\n# the client\n  # links from the monorepo\n  rocketride: 'workspace:*'\ncatalog:\n  left: 1.0.0\n");
+
+		const created = await createAppWorkspace(ws, 'clock', {});
+
+		expect(install).toHaveBeenCalledTimes(1);
+		expect(created.installed).toBe(true);
+	});
+
+	it('reads no override from under the next top-level key', () => {
+		fs.writeFileSync(path.join(ws, 'pnpm-workspace.yaml'), "overrides:\n  shell: 'workspace:*'\n\ncatalog:\n  rocketride: 1.0.0\n");
+
+		expect(vendor.missingPlatformTarballs(ws)).toEqual(['.rocketride/client/rocketride.tgz']);
+	});
+
+	// Failed first: any override exempted its package, so the `file:` override the wiring
+	// writes hid the absent shell tarball and the list came back empty
+	it('still needs the tarball an override itself names', () => {
+		fs.writeFileSync(path.join(ws, 'pnpm-workspace.yaml'), "overrides:\n  shell: 'file:.rocketride/shell/shell.tgz' # wired\n  rocketride: 'workspace:*'\n");
+
+		expect(vendor.missingPlatformTarballs(ws)).toEqual(['.rocketride/shell/shell.tgz']);
+
+		// Once the tarball is on disk nothing is missing
+		writeTarball('shell', 'shell.tgz');
+		expect(vendor.missingPlatformTarballs(ws)).toEqual([]);
+	});
+
+	it('needs no vendored tarball for an override naming another file', () => {
+		fs.writeFileSync(path.join(ws, 'pnpm-workspace.yaml'), 'overrides: { shell: "file:../builds/shell.tgz", rocketride: \'workspace:*\' }\n');
+
+		expect(vendor.missingPlatformTarballs(ws)).toEqual([]);
+	});
+
+	// Failed first: the missing-tarball check read the yaml outside every handler, so its error
+	// rejected the create after the app's files were written, and a retry found the folder in the way
+	it('warns, and still returns the created app, when the workspace yaml cannot be read', async () => {
+		// A folder by the yaml's name exists and cannot be read as a file, on every platform
+		fs.mkdirSync(path.join(ws, 'pnpm-workspace.yaml'));
+		const lines: string[] = [];
+
+		const created = await createAppWorkspace(ws, 'clock', { onProgress: (line) => lines.push(line) });
+
+		expect(created.appId).toBe('clock');
+		expect(created.installed).toBe(false);
+		expect(install).not.toHaveBeenCalled();
+		expect(fs.existsSync(path.join(ws, 'apps', 'clock-ui', 'package.json'))).toBe(true);
+		expect(lines.join('\n')).toContain('warning: pnpm install skipped');
+	});
 });

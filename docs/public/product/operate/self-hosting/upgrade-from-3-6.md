@@ -19,7 +19,8 @@ validate and publish results no longer carry `converted` or `conversion`.
 ## The format marker
 
 Every whole pipeline carries `"schema": 2` at its root, beside `components`.
-It must be the JSON number 2, written `2` or `2.0`: `true`, `2.5`, `"2"` and `null` do not count.
+It must be a number with an integer value of at least 2 (write `2`; `2.0` is the same marker):
+a fraction, a number below 2, a boolean, a string and `null` do not count.
 
 ```json
 {

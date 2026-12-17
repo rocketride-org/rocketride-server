@@ -1407,9 +1407,11 @@ class TaskServer(DAPBase):
 
             # A request in flight through the control holds its idle clock:
             # a call longer than the ttl is never expired mid-flight. Looked
-            # at again one ttl later; end_request restarts the clock.
+            # at again one ttl later; end_request restarts the clock. Never
+            # sooner than the monitor's shortest sleep: a ttl below the clock's
+            # float spacing would re-push it due at this pass, popped for ever
             if control.inflight:
-                heapq.heappush(self._control_expiry, (now + control.ttl, gen, key))
+                heapq.heappush(self._control_expiry, (now + max(control.ttl, CONST_TTL_MIN_SLEEP), gen, key))
                 continue
 
             # Active since it was scheduled: back in at its real deadline, when that
@@ -2186,17 +2188,39 @@ class TaskServer(DAPBase):
             # read of the publications and their defaults, so the request reads them once
             reads = _BareNameReads()
             for live_only in (True, False):
-                control, _pins = await self._walk_by_default(
-                    target.address,
-                    account_info,
-                    require,
-                    live_only,
-                    rungs,
-                    plan,
-                    unattended=True,
-                    expect_version=expect_version,
-                    reads=reads,
-                )
+                try:
+                    control, _pins = await self._walk_by_default(
+                        target.address,
+                        account_info,
+                        require,
+                        live_only,
+                        rungs,
+                        plan,
+                        unattended=True,
+                        expect_version=expect_version,
+                        reads=reads,
+                    )
+                except TaskError as e:
+                    if (
+                        e.code != TaskError.SOURCE_REQUIRED
+                        or getattr(e, 'rung', '') == 'spec'
+                        or expect_version is not None
+                    ):
+                        raise
+                    # An ambiguous rung is read again among the runs of the version it publishes, as a start
+                    # reads it (_candidates): a run of a version no longer published never makes it ambiguous
+                    control, held = self._published_among(
+                        target.address,
+                        account_info,
+                        require,
+                        plan,
+                        reads.pins or (),
+                        e,
+                        live_only=live_only,
+                        unattended=True,
+                    )
+                    if held is not None:
+                        raise held from None
                 if control is not None and _held(control):
                     return Resolution(target, self._check_engine_available(control), None, False)
             raise self._not_registered(target.dotted, rungs, plan)
@@ -2340,6 +2364,9 @@ class TaskServer(DAPBase):
           of another version is passed over, so the published version's one
           live run answers, or its publication does when none runs; several
           live sources of the published version still hold the refusal.
+        - A rung whose publication's artifact cannot be read gives no
+          control: its pin keeps the rung's place, and its error is raised
+          when the caller reaches it, so an earlier publication answers first.
 
         Args:
             parsed: The parsed address.
@@ -2359,6 +2386,7 @@ class TaskServer(DAPBase):
         Raises:
             TaskError: TASK_SOURCE_REQUIRED on ``@spec``.
             PermissionError: No permission, or outside the key's endpoints scope.
+            StorageError: The plan's publications cannot be read.
         """
         # Step 1: the caller's registered control on the plan's rungs, a bare
         # name read as each rung's default source; an ambiguous rung is held
@@ -2375,6 +2403,14 @@ class TaskServer(DAPBase):
             if e.code != TaskError.SOURCE_REQUIRED or getattr(e, 'rung', '') == 'spec':
                 raise
             live, held = None, e
+        except StorageError:
+            # A rung's publication whose artifact cannot be read: its default is unknown, so the walk chose no
+            # control. Its pin keeps the rung's place below, and reaching it reads the same artifact and raises
+            # there, so an earlier publication still answers first. A failed read of the publications themselves
+            # has nothing to rank
+            if reads.pins is None:
+                raise
+            live = None
         if live is not None and live.rung in ('spec', 'me'):
             return [live]
 
@@ -2446,6 +2482,9 @@ class TaskServer(DAPBase):
         plan: RungPlan,
         pins: Tuple[Pin, ...],
         held: TaskError,
+        *,
+        live_only: bool = True,
+        unattended: bool = False,
     ) -> Tuple[Optional[TaskControl], Optional[TaskError]]:
         """
         The answer of a rung whose live sources are ambiguous, read among the runs of the version it publishes.
@@ -2467,6 +2506,8 @@ class TaskServer(DAPBase):
             plan: The rungs the target walks.
             pins: The serving publications of the plan's rungs.
             held: The ``TASK_SOURCE_REQUIRED`` the control walk raised, naming its rung and team.
+            live_only: Consider only live (or dormant) controls, as the control walk did.
+            unattended: An attach: the walk again falls back to the run with no caller (``_walk_rungs``).
 
         Returns:
             ``(control, None)`` when one live run of the published version answers; ``(None, None)`` when
@@ -2487,7 +2528,10 @@ class TaskServer(DAPBase):
         # Step 2: that one rung again, held to its published version; the rungs tried stay the first walk's
         one_rung = RungPlan((rung,), (team_id,) if rung == 'team' else (), plan.root)
         try:
-            return self._walk_rungs(parsed, account_info, require, True, [], one_rung, expect_version=pin.version), None
+            control = self._walk_rungs(
+                parsed, account_info, require, live_only, [], one_rung, unattended, expect_version=pin.version
+            )
+            return control, None
         except TaskError as e:
             # Several live sources of the published version itself: the caller names one
             if e.code != TaskError.SOURCE_REQUIRED:
