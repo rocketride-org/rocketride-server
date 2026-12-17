@@ -131,7 +131,7 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
         return None
     shown = 0
 
-    def expand(node: Any, open_refs: frozenset) -> Dict[str, Any]:
+    def expand(node: Any, open_refs: frozenset, ref_hints: Optional[List[str]] = None) -> Dict[str, Any]:
         nonlocal shown
         shown += 1
         if shown > _MAX_SHOWN_SCHEMAS:
@@ -139,6 +139,9 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
         if not isinstance(node, dict):
             return {}  # `true`, or a malformed entry: any value
         out: Dict[str, Any] = {}
+        # A local description may override the referenced description. Collect
+        # choices along this reference chain and append them once after merging.
+        hints = ref_hints if ref_hints is not None else []
         ref = node.get('$ref')
         if isinstance(ref, str):
             if 'properties' in node or 'required' in node:
@@ -147,8 +150,7 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
             if ref in open_refs:  # a type that holds itself: name its type and stop
                 out = {k: target[k] for k in ('type', 'description') if k in target}
             else:
-                out = expand(target, open_refs | {ref})
-        hints = []
+                out = expand(target, open_refs | {ref}, hints)
         for key, value in node.items():
             if key == 'properties' and isinstance(value, dict):
                 # CrewAI walks property maps as if they were schemas. A field named
@@ -179,7 +181,7 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
                     hints.append(f'{label} {json.dumps(value)}.')
             elif key in ('required', 'type') or not isinstance(value, (dict, list)):
                 out[key] = value
-        if hints:
+        if ref_hints is None and hints:
             out['description'] = ' '.join([out.get('description') or '', *hints]).strip()
         # CrewAI can make every field required and forbid extra keys on "type": "object".
         # JSON Schema allows extra keys when additionalProperties is absent. Use the
