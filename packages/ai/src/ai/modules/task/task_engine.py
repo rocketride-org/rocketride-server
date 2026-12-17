@@ -189,6 +189,22 @@ SHARED_EXIT_CRASHED = 'The shared engine stopped unexpectedly'
 SHARED_EXIT_START_FAILED = 'The shared engine failed to start'
 
 
+def stop_outcome(reason: Optional[str]) -> str:
+    """
+    The run-log outcome of a run a requested stop ended, by the stop's reason.
+
+    A ttl-window expiry is success: the run stayed up exactly as configured,
+    then shut down. Every other requested stop reads as cancelled.
+
+    Args:
+        reason: Why the stop was requested ('user', 'ttl', 'unpublished', ...).
+
+    Returns:
+        ``'ok'`` for ``'ttl'``, ``'cancelled'`` for any other reason.
+    """
+    return 'ok' if reason == 'ttl' else 'cancelled'
+
+
 def cap_trace_payload(trace: Any) -> Any:
     """Clamp one trace payload to ``CONST_TRACE_PAYLOAD_CAP`` serialized bytes.
 
@@ -4251,7 +4267,7 @@ class TaskEngine(DAPBase):
         if (self._crash or start_failed) and stop_reason is None:
             outcome = 'error'
         elif self._status.state == TASK_STATE.CANCELLED.value:
-            outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
+            outcome = stop_outcome(stop_reason)
         elif self._status.exitCode == 0:
             outcome = 'ok'
         else:
@@ -5210,6 +5226,33 @@ class TaskEngine(DAPBase):
             advisory=control.own_advisory(),
             in_flight=self.control_in_flight(key) if self.shared else None,
         )
+
+    async def end_holder_run_log(self, key: str, reason: str) -> None:
+        """
+        End the run log of a holder that left while other holders keep this engine, with that holder's own outcome.
+
+        The engine's teardown ends every writer it still has with the ENGINE's
+        outcome, which is the last holder's stop: a run removed earlier would
+        be recorded with another run's result. So the leaving run's writer
+        ends here, with the outcome its stop's reason maps to
+        (:func:`stop_outcome`), and leaves the map, so the teardown neither
+        ends it again nor overwrites it. A writer another holder's continuum
+        shares (one stream, one writer) is left open for them: the last of
+        them ends it.
+
+        Best-effort, as the teardown's close is: a failure is logged.
+
+        Args:
+            key: The leaving control's registry key.
+            reason: Why it left ('user', 'ttl', 'unpublished', ...).
+        """
+        writer = self._run_logs.pop(key, None)
+        if writer is None or writer in self._run_logs.values():
+            return
+        try:
+            await writer.end_run(stop_outcome(reason), reason=reason)
+        except Exception as e:
+            self.debug_message(f'Run-log close failed for {key}: {e}')
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
         """

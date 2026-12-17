@@ -176,16 +176,22 @@ class SubmitCommands(DAPConn):
         # Step 3b: per-call params, admitted by public name against the
         # control's parameters map and by value against the node descriptors
         # (plan 5.4 item 5; a name the pipeline does not expose is refused,
-        # never dropped). They ride the inline open's _caller; the streaming
+        # never dropped). They ride the inline open's _caller, resolved per
+        # node by the stamp against the control as it is then; the streaming
         # fallback carries them on the SDK's own open.
-        params = control.resolve_params(control.check_params(args.get('params')))
+        admitted = caller_stamp.admit_params(control, args.get('params'))
 
         # Step 4: deliver inline, or hand the control id back for streaming
         body: Dict[str, Any] = {}
         if data is not None:
             seq = request.get('seq')
             body = await self._deliver(
-                control, args, data, params, session=(info, epoch), request_seq=seq if isinstance(seq, int) else None
+                control,
+                args,
+                data,
+                admitted,
+                session=(info, epoch),
+                request_seq=seq if isinstance(seq, int) else None,
             )
         # The control (and the delivery's answer) are the snapshot session's:
         # a session that replaced it during any await above gets neither
@@ -266,7 +272,7 @@ class SubmitCommands(DAPConn):
         control: 'TaskControl',
         args: Dict[str, Any],
         data: bytes,
-        params: Optional[Dict[str, Any]] = None,
+        admitted_params: Optional[Dict[str, Any]] = None,
         *,
         session: Optional[Tuple[Any, int]] = None,
         request_seq: Optional[int] = None,
@@ -275,12 +281,16 @@ class SubmitCommands(DAPConn):
         Run ``data`` through the control's engine in one ``process`` frame; the close body.
 
         The engine opens a pipe, writes ``data`` and closes it for the one
-        frame (``DataConn._process``). ``params`` (already admitted by the
-        control) ride it, the one door every per-call value enters by (plan
-        3.1), as does a server-minted ``correlationId`` (the engine runs a
-        request once, ALB seam 7) and the request tree's number, so the tree
-        is this control's before the frame goes out. Nothing here bounds the
-        request: the server adds no deadline.
+        frame (``DataConn._process``). ``admitted_params`` (already admitted,
+        ``caller_stamp.admit_params``, by the PUBLIC name the pipeline
+        exposes) ride it, the one door every per-call value enters by (plan
+        3.1): the stamp resolves their per-node form against the control as
+        it is when the frame goes out, so a restart during the awaits below
+        cannot pair this request's old targets with the control's new config.
+        A server-minted ``correlationId`` rides it too (the engine runs a
+        request once, ALB seam 7), and so does the request tree's number, so
+        the tree is this control's before the frame goes out. Nothing here
+        bounds the request: the server adds no deadline.
 
         ``request_seq`` is the caller's own number of the submit request: the
         tree's events reach the caller stamped with it
@@ -323,7 +333,7 @@ class SubmitCommands(DAPConn):
                 control,
                 arguments,
                 correlation_id=correlation_id,
-                params=params,
+                admitted_params=admitted_params,
                 caller=caller,
                 trace_number=trace_number,
             )

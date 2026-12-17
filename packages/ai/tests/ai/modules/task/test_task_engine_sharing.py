@@ -962,6 +962,52 @@ async def test_stop_on_dev_releases_only_that_hold(catalog, engines):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('reason', 'outcome'), [('ttl', 'ok'), ('user', 'cancelled'), ('unpublished', 'cancelled')])
+async def test_a_holder_that_leaves_a_shared_engine_ends_its_run_log_with_its_own_outcome(
+    catalog, engines, reason, outcome
+):
+    """A run that leaves an engine others keep is recorded with ITS end, not the engine's later one.
+
+    On the code before, the leaving run's writer stayed in the engine's map and
+    the engine's teardown ended it with the last holder's outcome: a run that
+    left on its ttl beside a holder stopped later by hand read as cancelled.
+    """
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    b = await _start(ts, _copy(), user='user-a')
+    engine = a.task
+    a_log, b_log = AsyncMock(), AsyncMock()
+    engine._run_logs = {a.key: a_log, b.key: b_log}
+
+    await ts.stop_task(a.key, reason=reason)
+
+    a_log.end_run.assert_awaited_once()
+    assert a_log.end_run.await_args.args[0] == outcome
+    assert a_log.end_run.await_args.kwargs['reason'] == reason
+    # Out of the engine's map: its teardown neither ends it again nor overwrites it
+    assert engine._run_logs == {b.key: b_log}
+    # The holder that stays keeps its log open
+    b_log.end_run.assert_not_awaited()
+    assert engines == []
+
+
+@pytest.mark.asyncio
+async def test_a_run_log_two_holders_share_is_left_to_the_one_that_stays(catalog, engines):
+    """One continuum, one writer: the first holder to leave must not close the stream the other still writes."""
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    b = await _start(ts, _copy(), user='user-a')
+    engine = a.task
+    shared = AsyncMock()
+    engine._run_logs = {a.key: shared, b.key: shared}
+
+    await ts.stop_task(a.key, reason='user')
+
+    shared.end_run.assert_not_awaited()
+    assert engine._run_logs == {b.key: shared}
+
+
+@pytest.mark.asyncio
 async def test_stop_on_the_last_hold_stops_the_engine(catalog, engines):
     """The last hold's Stop takes the engine with it, and a @spec control is gone."""
     ts = _server()

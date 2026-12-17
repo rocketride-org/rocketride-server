@@ -876,8 +876,9 @@ async def test_close_fails_text_that_ends_inside_a_character(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_close_after_a_failed_write_does_not_raise_a_second_error(monkeypatch):
-    """A pipe whose write already failed closes as before, without a new decode error."""
+    """A pipe whose write already failed closes without a new decode error, and answers with the write's error."""
     conn, conn_pipe = _make_text_conn(monkeypatch)
+    _kept_outcome(conn_pipe.entry)
     await conn._write({}, {'pipeId': 1, 'data': 'П'.encode('utf-8')[:1]})
     with pytest.raises(UnicodeDecodeError):
         await conn._write({}, {'pipeId': 1, 'data': b'\xff'})
@@ -885,7 +886,92 @@ async def test_close_after_a_failed_write_does_not_raise_a_second_error(monkeypa
     result = await conn._close({}, {'pipeId': 1})
 
     assert result['objectId'] == 'obj-1'
+    # The refused write failed the object, so the close says so instead of answering a clean object
+    assert 'error' in result, 'the close answered a clean object after a refused write'
+    assert 'The write was refused' in result['error']['message']
     conn_pipe.pipe.close.assert_called_once_with()
+
+
+def _kept_outcome(entry):
+    """Make a binding's object keep its outcome as the engine's Entry does: a completionCode fails it."""
+
+    def completion_code(*args):
+        entry.objectFailed = True
+        entry.completionError = {'message': ' '.join(str(a) for a in args if not isinstance(a, Ec))}
+
+    entry.completionCode = MagicMock(side_effect=completion_code)
+    return entry
+
+
+# ---------------------------------------------------------------------------
+# A write the server refuses fails the OBJECT, not only the binding
+# ---------------------------------------------------------------------------
+
+
+def _json_binding(entry, write_json):
+    """A binding on the json lane whose engine write is ``write_json``."""
+    pipe = MagicMock()
+    pipe.writeJson.side_effect = write_json
+    return DataConnPipe(pipe_id=1, pipe=pipe, mime_type='application/json', lane='json', is_open=True, entry=entry)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_write_fails_the_object_with_its_own_error(monkeypatch):
+    """Before, only the binding failed: a later close answered a clean object."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    _kept_outcome(conn_pipe.entry)
+
+    with pytest.raises(UnicodeDecodeError):
+        await conn._write({}, {'pipeId': 1, 'data': b'ok \xff'})
+
+    assert conn_pipe.has_failed
+    assert conn_pipe.entry.objectFailed, 'only the binding was failed: a close would answer a clean object'
+    assert 'The write was refused' in conn_pipe.entry.completionError['message']
+
+
+def test_a_write_a_node_failed_keeps_the_nodes_own_error():
+    """The binder failed the object with the node's error before the write raised: that error stands."""
+    conn = _make_conn()
+    entry = _kept_outcome(SimpleNamespace(objectFailed=False, completionError=None))
+
+    def node_throws(value):
+        # What the binder does when a node raises: the object carries the node's error, then the write raises it
+        entry.completionCode('the node threw')
+        raise RuntimeError('the node threw')
+
+    binding = _json_binding(entry, node_throws)
+
+    with pytest.raises(RuntimeError, match='the node threw'):
+        conn._write_sync(binding, b'{"a": 1}')
+
+    assert binding.has_failed
+    assert entry.completionCode.call_count == 1 and entry.completionError == {'message': 'the node threw'}
+
+
+def test_a_write_refused_for_a_cancelled_request_is_left_to_the_cancel():
+    """The cancel fails the object itself; the write adds no failure of its own."""
+    conn = _make_conn()
+    entry = _kept_outcome(SimpleNamespace(objectFailed=False, completionError=None))
+    binding = _json_binding(entry, RuntimeError('Pipeline request cancelled'))
+    binding.cancelled = True
+
+    with pytest.raises(RuntimeError):
+        conn._write_sync(binding, b'{"a": 1}')
+
+    assert entry.completionCode.call_count == 0
+
+
+def test_a_streamed_value_the_server_refuses_fails_the_object():
+    """The streamed-write path writes a held value through the same write, so it fails the object the same way."""
+    conn = _make_conn()
+    entry = _kept_outcome(SimpleNamespace(objectFailed=False, completionError=None))
+    binding = _json_binding(entry, None)
+
+    with pytest.raises(ValueError):
+        conn._stream_write_sync(binding, [(b'{"a": ', False), (b'not json', True)])
+
+    assert entry.objectFailed and 'The write was refused' in entry.completionError['message']
+    binding.pipe.writeJson.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

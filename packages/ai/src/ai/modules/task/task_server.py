@@ -3931,8 +3931,17 @@ class TaskServer(DAPBase):
         # replacement run during the await below must survive. Then every
         # hold (its engine's, and any engine it still finishes requests on),
         # through the one rule that stops an engine when it was the last
+        engine = control.task
         self._forget_control(control, keep_hold=True)
         await self.release_holds(control, reason)
+
+        # An engine other holders keep runs on, and would end this run's log
+        # with ITS outcome at its own end: the run's log ends now, with this
+        # removal's. Read after the control left the registry, so no event
+        # opens its log again. An engine this hold was the last of has
+        # stopped, and its teardown ended the log with this reason
+        if engine is not None and engine.holds - {control.key}:
+            await engine.end_holder_run_log(control.key, reason)
 
         # Notify dashboard subscribers
         await self.broadcast_server_event(
