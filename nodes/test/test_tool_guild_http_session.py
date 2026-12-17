@@ -109,7 +109,7 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
     # Start the caller: one session, Basic auth from the config, nothing read from the environment
     glb = gmod.IGlobal()
     glb.glb = SimpleNamespace(
-        logicalType='tool_guild',
+        logicalType='rocketride.tool_guild',
         connConfig={'apiKeyId': 'kid', 'apiKeySecret': 'ksec', 'owner': 'acme', 'workspace': 'ws'},
     )
     glb.beginGlobal()

@@ -112,7 +112,7 @@ def make_global(monkeypatch):
         )
 
         glb = IGlobal.__new__(IGlobal)
-        glb.glb = types.SimpleNamespace(logicalType='embedding_video', connConfig=_CONN_CONFIG)
+        glb.glb = types.SimpleNamespace(logicalType='rocketride.embedding_video', connConfig=_CONN_CONFIG)
         glb.beginGlobal()
         return glb
 

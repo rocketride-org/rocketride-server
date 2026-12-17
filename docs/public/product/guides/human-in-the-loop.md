@@ -28,14 +28,19 @@ PIPELINE = {
     'project_id': 'review-example',
     'source': 'chat_1',
     'components': [
-        {'id': 'chat_1', 'provider': 'chat', 'config': {}},
+        {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}},
         {
             'id': 'llm_1',
-            'provider': 'llm_anthropic',
+            'provider': 'rocketride.llm_anthropic',
             'config': {'model': 'claude-haiku-4-5'},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         },
-        {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
+        {
+            'id': 'response_1',
+            'provider': 'rocketride.response',
+            'config': {},
+            'input': [{'lane': 'answers', 'from': 'llm_1'}],
+        },
     ],
 }
 

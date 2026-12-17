@@ -289,7 +289,7 @@ and the `params` descriptors included — fetch one by name with
 ```typescript
 const { services } = await client.getServices();
 const needConnection = Object.entries(services).filter(([, s]) => s.credentials);
-const ocr = await client.getService('ocr'); // throws if unknown
+const ocr = await client.getService('rocketride.ocr'); // throws if unknown
 ```
 
 ## Liveness

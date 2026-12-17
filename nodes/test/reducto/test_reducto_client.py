@@ -249,7 +249,7 @@ def node(request, monkeypatch):
 def _iglobal(node, monkeypatch, fields=None):
     """A control's IGlobal; ``self.server`` serves it a Reducto connection with ``fields`` (none: no connection)."""
     iglobal = node.IGlobal()
-    iglobal._config_restricted = control_config('reducto')
+    iglobal._config_restricted = control_config('rocketride.reducto')
     iglobal.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
     iglobal.stand_in = StandInServer({} if fields is None else {'reducto': fields})
     # ``server`` is a property of the engine's base class: the node's own class shadows it
@@ -292,7 +292,7 @@ def test_the_service_declares_a_reducto_credential_and_no_key():
 
 
 def test_the_config_holds_no_key():
-    schema = rocketlib.getServiceSchema('reducto')
+    schema = rocketlib.getServiceSchema('rocketride.reducto')
     assert schema is not None, 'reducto is not registered with the engine'
     with pytest.raises(ConfigError, match='api_key'):
         resolveConfig(schema, {'api_key': 'REAL-reducto-key'})

@@ -26,7 +26,7 @@
 TEST_CASE("entry::a field of the wrong type is an error") {
     // makeEntry and __fromJson are noexcept, but the json getters throw on a
     // field of the wrong type. That must come back as an error
-    const Url parent{"null://Stream"};
+    const Url parent{"rocketride.null://Stream"};
 
     auto withField = [](const char *key, json::Value value) {
         json::Value val(json::objectValue);
@@ -65,7 +65,7 @@ TEST_CASE("entry::a field of the wrong type is an error") {
 // stores or forwards an entry's json changes.
 //-----------------------------------------------------------------------------
 TEST_CASE("entry::the declared content type is read from json, never written") {
-    const Url parent{"null://Stream"};
+    const Url parent{"rocketride.null://Stream"};
     json::Value val(json::objectValue);
     val["mimeType"] = "text/plain; charset=UTF-8";
 

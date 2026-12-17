@@ -425,7 +425,7 @@ def _real_global(monkeypatch, cfg):
     """Build a real IGlobal and run beginGlobal on the stored config ``cfg`` (resolved through the engine's schema)."""
     monkeypatch.setitem(sys.modules, 'depends', _depends_stub())
     glb = IGlobal()
-    glb.glb = SimpleNamespace(logicalType='tool_laserdata_memory', connConfig=_conn_config(cfg))
+    glb.glb = SimpleNamespace(logicalType='rocketride.tool_laserdata_memory', connConfig=_conn_config(cfg))
     glb.beginGlobal()
     return glb
 

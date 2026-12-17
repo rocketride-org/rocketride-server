@@ -62,14 +62,14 @@ STORE_BLOCK = {
 }
 
 
-def _pipe(pipe_id, provider='prompt'):
+def _pipe(pipe_id, provider='rocketride.prompt'):
     """A webhook feeding one node, with its store block, as a seeded pipeline folder holds it."""
     return {
         'components': [
             {
                 'id': 'webhook_1',
-                'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                'provider': 'rocketride.webhook',
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
             },
             {
                 'id': 'prompt_1',
@@ -126,7 +126,7 @@ def engine_nodes():
     """The publish checks each component against its node: the engine must hold its schemas."""
     from ai.common.node_config import node_schema
 
-    if node_schema('prompt') is None or node_schema('webhook') is None:
+    if node_schema('rocketride.prompt') is None or node_schema('rocketride.webhook') is None:
         pytest.skip('the engine (its node schemas) is not loaded')
 
 

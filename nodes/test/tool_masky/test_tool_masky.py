@@ -41,7 +41,7 @@ def _resolved(partial: dict):
     from rocketlib.config import resolveConfig
     from rocketlib.engine import getServiceSchema
 
-    schema = getServiceSchema('tool_masky')
+    schema = getServiceSchema('rocketride.tool_masky')
     assert schema is not None, 'tool_masky is not registered with the engine'
     return resolveConfig(schema, {'apikey': KEY, **partial})
 
@@ -782,7 +782,7 @@ def test_config_warnings_never_raises_on_a_bad_base_url():
 def _iglobal(cfg):
     """An IGlobal on the stored config ``cfg``; ``self.config`` resolves it through the engine's schema."""
     ig = IGlobalMod.IGlobal()
-    ig.glb = types.SimpleNamespace(logicalType='tool_masky', connConfig=cfg)
+    ig.glb = types.SimpleNamespace(logicalType='rocketride.tool_masky', connConfig=cfg)
     return ig
 
 

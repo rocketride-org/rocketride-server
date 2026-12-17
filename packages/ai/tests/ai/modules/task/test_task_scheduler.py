@@ -440,7 +440,9 @@ def kinds(monkeypatch, account_stub):
     async def get_service(name, account_info=None):
         """The entry of ``name``: its declared kind, or nothing for a provider the catalog does not know."""
         # The three kinds by provider; anything else is unknown
-        kind = {'webhook': 'request', 'telegram': 'listener', 'filesys': 'scan'}.get(name)
+        kind = {'rocketride.webhook': 'request', 'rocketride.telegram': 'listener', 'rocketride.filesys': 'scan'}.get(
+            name
+        )
         return {'sourceKind': kind} if kind else None
 
     monkeypatch.setattr(sched_mod.services_catalog, 'get_service', get_service)
@@ -463,7 +465,7 @@ class TestUnfitSchedule:
         # The schedule was set on a scan source; the version deployed since
         # made src-1 a webhook, which has nothing to do at fire time
         entry = _entry(scheduler)
-        account_stub.deployments_artifact.return_value = _artifact('webhook')
+        account_stub.deployments_artifact.return_value = _artifact('rocketride.webhook')
         await scheduler._start_run(entry)
 
         # Nothing ran; the one schedule is paused, the deployment is not errored
@@ -480,7 +482,7 @@ class TestUnfitSchedule:
     @pytest.mark.asyncio
     async def test_a_listener_schedule_fires_only_with_a_window(self, scheduler, account_stub, dispatch, kinds):
         entry = _entry(scheduler)
-        account_stub.deployments_artifact.return_value = _artifact('telegram')
+        account_stub.deployments_artifact.return_value = _artifact('rocketride.telegram')
         await scheduler._start_run(entry)
         dispatch.assert_not_awaited()
         account_stub.deployments_schedule_set_paused.assert_awaited_once()
@@ -495,7 +497,7 @@ class TestUnfitSchedule:
 
     @pytest.mark.asyncio
     async def test_a_scan_source_and_an_unknown_provider_fire(self, scheduler, account_stub, dispatch, kinds):
-        for provider in ('filesys', 'my_custom_source'):
+        for provider in ('rocketride.filesys', 'rocketride.my_custom_source'):
             account_stub.deployments_artifact.return_value = _artifact(provider)
             await scheduler._start_run(_entry(scheduler))
         assert dispatch.await_count == 2

@@ -922,6 +922,7 @@ def test_a_value_escaped_inside_a_trace_string_is_masked_in_the_capped_preview(c
 # coverage tracer on every line and the plain side (a loop in this file, outside it) pays nothing: the ratio reads
 # about 2.3 for code that measures 1.5 untraced, and 4.63 was read on a CI runner against the bound of 3.
 # @pytest.mark.no_cover does not help: under xdist the tracer stays installed in the test (2.3 with it too).
+# The tests marked `full` run with --no-cov (ai:test-full). No CI job runs them, for now: run that task by hand.
 @pytest.mark.full
 def test_masking_a_line_with_a_service_account_key_costs_a_bounded_ratio_of_a_plain_pass(control):
     """

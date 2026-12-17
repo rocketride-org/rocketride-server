@@ -81,7 +81,7 @@ class IFilterGlobal;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "parse"_itv;
+_const auto Type = "rocketride.parse"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details

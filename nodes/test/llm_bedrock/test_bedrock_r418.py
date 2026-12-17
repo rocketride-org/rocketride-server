@@ -25,7 +25,7 @@ import pytest
 from rocketlib.config import ConfigError
 
 _NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_bedrock')
-_LOGICAL_TYPE = 'llm_bedrock'
+_LOGICAL_TYPE = 'rocketride.llm_bedrock'
 
 
 def _refuse(what: str):

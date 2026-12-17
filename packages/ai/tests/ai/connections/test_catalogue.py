@@ -168,6 +168,7 @@ SHIPPED_TYPES = (
     'opensearch',
     'oura',
     'perplexity',
+    'pinecone',
     'pipedrive',
     'postgres',
     'qdrant',
@@ -183,6 +184,7 @@ SHIPPED_TYPES = (
     'tenki',
     'twelvelabs',
     'v0',
+    'weaviate',
     'xai',
     'xtrace',
     'zai',
@@ -203,7 +205,7 @@ def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
     so moving the listing here showed no type that was not listed before. The pin is the set of names, not a count, so
     a type added, removed or refused fails here by its name: the day the sets differ is a visible change. The
     connections batch added aparavi, butterbase, git, guild, http, masky, mcp, opensearch, oura, pipedrive and
-    telegram (63 types, from 52).
+    telegram. Pinecone and Weaviate became connection types when those two stores took a connection (79 types).
     """
     # The types come from the engine's parse: a run without it lists none, so this pin is the engine's alone
     pytest.importorskip('rocketlib')

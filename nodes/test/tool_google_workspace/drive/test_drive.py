@@ -777,7 +777,7 @@ def test_execute_maps_403_to_actionable_valueerror():
 def test_services_json_shape():
     data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
     assert data['title'] == 'Google Drive'
-    assert data['protocol'] == 'tool_drive://'
+    assert data['protocol'] == 'rocketride.tool_drive://'
     assert data['classType'] == ['tool']
     assert data['capabilities'] == ['invoke']
     assert data['lanes'] == {}

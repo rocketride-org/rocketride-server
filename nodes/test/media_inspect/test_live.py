@@ -41,17 +41,17 @@ def pipeline(request, output):
     """Build a real streaming pipeline with stock persistence sinks."""
     lanes = {'media_inspect': ['image'], 'media_speech': ['audio'], 'media_render': ['image', 'audio', 'video']}[NODE]
     components = [
-        {'id': 'source', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
-        {'id': 'parse', 'provider': 'parse', 'config': {}, 'input': [{'from': 'source', 'lane': 'tags'}]},
+        {'id': 'source', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}},
+        {'id': 'parse', 'provider': 'rocketride.parse', 'config': {}, 'input': [{'from': 'source', 'lane': 'tags'}]},
         {
             'id': 'media',
-            'provider': NODE,
+            'provider': f'rocketride.{NODE}',
             'config': {'request': json.dumps(request)},
             'input': [{'from': 'parse', 'lane': 'video'}],
         },
         {
             'id': 'answer',
-            'provider': 'response_answers',
+            'provider': 'rocketride.response_answers',
             'config': {'laneName': 'answers'},
             'input': [{'from': 'media', 'lane': 'answers'}],
         },
@@ -60,7 +60,7 @@ def pipeline(request, output):
         components.append(
             {
                 'id': 'save_' + lane,
-                'provider': 'filestore',
+                'provider': 'rocketride.filestore',
                 'config': {'targetDir': output + '/' + lane, 'onConflict': 'unique'},
                 'input': [{'from': 'media', 'lane': lane}],
             }

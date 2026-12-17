@@ -201,14 +201,14 @@ TEST_CASE("egress: no log line carries the token") {
         // and credential value
         auto task = parse(
             R"({"config": {"pipeline": { "schema": 2,"name": "kept", "source": "s", "components": [
-                                {"id": "s", "provider": "telegram", "config": {"parameters":
+                                {"id": "s", "provider": "rocketride.telegram", "config": {"parameters":
                                     {"botToken": "bot-secret", "mode": "polling", "retries": 3, "on": true,
                                      "list": ["a", {"deep": "d"}], "none": null}}},
-                                {"id": "q", "provider": "qdrant", "config": {"credential":
+                                {"id": "q", "provider": "rocketride.qdrant", "config": {"credential":
                                     {"node": "q", "url": "http://127.0.0.1:1/h/qdrant", "scopes": ["read"]}}},
-                                {"id": "e", "provider": "prompt"}]}},
+                                {"id": "e", "provider": "rocketride.prompt"}]}},
                               "taskOptions": {"config": {"pipeline": { "schema": 2,"components": [
-                                {"id": "m", "provider": "filesys", "config": {"include": ["C:/private"]}}]}}}})");
+                                {"id": "m", "provider": "rocketride.filesys", "config": {"include": ["C:/private"]}}]}}}})");
         auto clean = egress::redacted(task);
         const auto &components = clean["config"]["pipeline"]["components"];
         const auto &parameters = components[0]["config"]["parameters"];
@@ -227,7 +227,7 @@ TEST_CASE("egress: no log line carries the token") {
         // What a component is stays: its id, provider and wiring, and the
         // pipeline's own fields
         REQUIRE(components[0]["id"].asString() == "s");
-        REQUIRE(components[0]["provider"].asString() == "telegram");
+        REQUIRE(components[0]["provider"].asString() == "rocketride.telegram");
         REQUIRE(!components[2].isMember("config"));
         REQUIRE(clean["config"]["pipeline"]["name"].asString() == "kept");
         // No masked value survives anywhere in the text, and the task itself is
@@ -284,7 +284,7 @@ TEST_CASE("egress: no log line carries the token") {
                         "taskId": "7f3a1c00-0000-4000-8000-0000000003b7",
                         "type": "configureService",
                         "config": {"component": {"id": "s",
-                            "provider": "webhook",
+                            "provider": "rocketride.webhook",
                             "config": {"mode": "Source",
                                        "botToken": ")",
                         ConfigSentinel, R"("}}}})"));
@@ -336,8 +336,8 @@ TEST_CASE("egress: no log line carries the token") {
                         "taskId": "7f3a1c00-0000-4000-8000-0000000003b8",
                         "type": "configureService",
                         "config": {"service": {"name": "probe",
-                            "type": "filesys", "mode": "source",
-                            "key": "filesys://)",
+                            "type": "rocketride.filesys", "mode": "source",
+                            "key": "rocketride.filesys://)",
                         folder.gen(), R"(",
                             "parameters": {"botToken": ")",
                         ConfigSentinel, R"("}}}})"));

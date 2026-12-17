@@ -101,7 +101,7 @@ A Qdrant node with its collection written in; the service's server and key are t
 ```json
 {
 	"id": "qdrant_1",
-	"provider": "qdrant",
+	"provider": "rocketride.qdrant",
 	"config": { "collection": "my_documents" },
 	"input": [{ "lane": "documents", "from": "embedding_transformer_1" }]
 }
@@ -347,11 +347,20 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 # A document pipeline: webhook source -> parse -> text response
 pipeline = {
     'components': [
-        {'id': 'webhook_1', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
-        {'id': 'parse_1', 'provider': 'parse', 'config': {}, 'input': [{'lane': 'tags', 'from': 'webhook_1'}]},
+        {
+            'id': 'webhook_1',
+            'provider': 'rocketride.webhook',
+            'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+        },
+        {
+            'id': 'parse_1',
+            'provider': 'rocketride.parse',
+            'config': {},
+            'input': [{'lane': 'tags', 'from': 'webhook_1'}],
+        },
         {
             'id': 'response_text_1',
-            'provider': 'response_text',
+            'provider': 'rocketride.response_text',
             'config': {'laneName': 'text'},
             'input': [{'lane': 'text', 'from': 'parse_1'}],
         },
@@ -482,11 +491,11 @@ Retrieve all service (component/connector) summaries from the server. Returns a 
 
 ### `async get_service(service: str) -> SERVICE_DEFINITION`
 
-Retrieve one service's FULL definition by name (e.g. `'ocr'`, `'parse'`, `'chat'`) including the configuration schema sections. Raises `ValueError` for an empty name and `RuntimeError` for an unknown service.
+Retrieve one service's FULL definition by name (e.g. `'rocketride.ocr'`, `'rocketride.parse'`, `'rocketride.chat'`) including the configuration schema sections. Raises `ValueError` for an empty name and `RuntimeError` for an unknown service.
 
 ```python
 services = await client.get_services()
-ocr = await client.get_service('ocr')
+ocr = await client.get_service('rocketride.ocr')
 ```
 
 ### `async tool(*, token: str, tool: str, node_id: str = '', input: dict = None, timeout: float = None) -> Any`
@@ -1292,7 +1301,7 @@ pipeline = {
     'components': [
         {
             'id': str,  # Unique component identifier
-            'provider': str,  # Component type (e.g., 'webhook', 'parse', 'response_text')
+            'provider': str,  # Component type (e.g., 'rocketride.webhook', 'rocketride.parse', 'rocketride.response_text')
             'name': str,  # Human-readable name (optional)
             'description': str,  # Component description (optional)
             'config': dict,  # Component-specific configuration

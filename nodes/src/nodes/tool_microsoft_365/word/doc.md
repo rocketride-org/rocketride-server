@@ -34,8 +34,8 @@ alongside the agent's required `memory` node:
 ```jsonc
 {
   "id": "tool_word_1",
-  "provider": "tool_word",
-  "config": { "type": "tool_word" },
+  "provider": "rocketride.tool_word",
+  "config": { "type": "rocketride.tool_word" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```

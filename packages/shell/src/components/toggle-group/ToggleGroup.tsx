@@ -21,7 +21,7 @@
  *   (added 2026-07-18 for events-ui's event-type subscription chips).
  * The mode is a discriminated union on `multi`, so a caller cannot mix the two
  * prop sets. `disabled` locks the whole group; `wrap` flows a long option list
- * onto multiple rows.
+ * onto multiple rows; `aria-labelledby` / `aria-label` name the group.
  */
 
 import React, { CSSProperties } from 'react';
@@ -60,6 +60,14 @@ interface IToggleGroupBaseProps<T extends string> {
 	 * @deprecated The stock small Button is the only toggle size.
 	 */
 	small?: boolean;
+	/**
+	 * Id of the element that names the group (its visible label), set on the
+	 * `role="group"` element so the group has an accessible name and assistive
+	 * technology can tell one group of options from another.
+	 */
+	'aria-labelledby'?: string;
+	/** The group's accessible name, for a group no visible element names. */
+	'aria-label'?: string;
 }
 
 /** Single-select mode (default): exactly one active option. */
@@ -103,7 +111,9 @@ export function ToggleGroup<T extends string>(props: IToggleGroupProps<T>): Reac
 	// Container: the stock toggle row, opting into wrapping when asked.
 	const containerStyle: CSSProperties = wrap ? { ...commonStyles.toggleGroup, flexWrap: 'wrap' } : commonStyles.toggleGroup;
 	return (
-		<div style={containerStyle} role="group">
+		// The group's name, when given, rides the group element; React drops
+		// an undefined attribute, so an unnamed group renders as it always has
+		<div style={containerStyle} role="group" aria-labelledby={props['aria-labelledby']} aria-label={props['aria-label']}>
 			{options.map((option) => {
 				// Active state: set membership in multi mode, identity in single mode.
 				const active = props.multi ? props.values.includes(option.id) : props.value === option.id;
