@@ -62,6 +62,8 @@ _DETAILED_KEYWORDS = frozenset(
 )
 # Schemas one property may expand to, so a chain of references that doubles at each step cannot fill the prompt.
 _MAX_SHOWN_SCHEMAS = 500
+# Bound extra detail across a tool. Even a small reference graph can repeat a long enum many times.
+_MAX_TOOL_DETAIL_CHARS = 32_768
 
 
 def _conflicts_with_renderer(value: Any) -> bool:
@@ -77,6 +79,19 @@ def _filter_shown_default(schema: Dict[str, Any]) -> None:
     """Pydantic adds optional defaults outside the annotated schema. Keep the runtime value intact."""
     if _conflicts_with_renderer(schema.get('default')):
         schema.pop('default')
+
+
+def _detail_size(schema: Dict[str, Any], remaining: int) -> Optional[int]:
+    """Estimate extra prompt characters, stopping as soon as this argument exceeds the budget."""
+    size = 0
+    try:
+        for chunk in json.JSONEncoder(indent=2).iterencode(schema):
+            size += len(chunk)
+            if size > remaining:
+                return None
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return size
 
 
 def _lookup_ref(ref: str, root: Dict[str, Any]) -> Any:
@@ -532,6 +547,7 @@ class CrewBase(AgentBase):
             required = input_schema.get('required') or []
             required_keys = set(required) if isinstance(required, (list, tuple, set)) else set()
 
+            remaining = _MAX_TOOL_DETAIL_CHARS
             field_defs: Dict[str, Any] = {}
             for key, prop in props.items():
                 if not isinstance(key, str) or not key:
@@ -541,7 +557,8 @@ class CrewBase(AgentBase):
                 desc = prop.get('description', '')
                 annotation = _annotation_for(prop)
                 shown = _shown_schema(prop, input_schema)
-                if shown is not None:
+                if shown is not None and (size := _detail_size(shown, remaining)) is not None:
+                    remaining -= size
                     desc = desc or shown.get('description', '')
                     annotation = Annotated[annotation, WithJsonSchema(shown)]
                 if key in required_keys:
