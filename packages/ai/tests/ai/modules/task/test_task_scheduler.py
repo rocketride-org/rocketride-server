@@ -252,6 +252,72 @@ class TestStartRun:
         assert account_stub.deployments_set_state.await_args.args[3] == 'errored'
 
     @pytest.mark.asyncio
+    async def test_a_version_whose_deploy_failed_never_fires_and_marks_errored(
+        self, scheduler, account_stub, dispatch, monkeypatch
+    ):
+        # A version marked failed is served by no rung: its schedule is
+        # refused like an unusable artifact's, recorded, and stops retrying
+        recorded = AsyncMock(return_value=True)
+        monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
+        account_stub.deployments_versions.return_value = [{'version': 1, 'kind': 'pipe', 'state': 'failed'}]
+        entry = _entry(scheduler)
+        await scheduler._start_run(entry)
+        dispatch.assert_not_awaited()
+        account_stub.deployments_set_state.assert_awaited_once()
+        assert account_stub.deployments_set_state.await_args.args[3] == 'errored'
+        # The write names the version this tick judged, so a deployment moved meanwhile is left alone
+        assert account_stub.deployments_set_state.await_args.kwargs == {'only_version': 1}
+        recorded.assert_awaited_once()
+        assert 'failed' in recorded.await_args.kwargs['text']
+
+    @pytest.mark.asyncio
+    async def test_a_deployment_moved_to_another_version_meanwhile_is_not_marked_errored(
+        self, scheduler, account_stub, dispatch, monkeypatch
+    ):
+        """Failing first: a publish that landed while the tick awaited had its healthy version marked errored."""
+        from ai.account.deployment_backend import DeploymentMoved
+
+        monkeypatch.setattr(sched_mod.deployment_failures, 'record', AsyncMock(return_value=True))
+        account_stub.deployments_versions.return_value = [{'version': 1, 'kind': 'pipe', 'state': 'failed'}]
+        account_stub.deployments_set_state.side_effect = DeploymentMoved('points at version 2')
+        notified = AsyncMock()
+        monkeypatch.setattr(scheduler, '_notify_deploy_changed', notified)
+        entry = _entry(scheduler)
+        await scheduler._start_run(entry)
+        dispatch.assert_not_awaited()
+        # Refused by the write itself: nobody is told the deployment errored
+        notified.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_version_list_that_cannot_be_read_skips_the_tick_and_marks_nothing(
+        self, scheduler, account_stub, dispatch, monkeypatch
+    ):
+        # A failed registry read is transient: this tick starts nothing, records no refusal and leaves the
+        # deployment enabled with its schedule on the heap, so the next tick reads the versions again
+        recorded = AsyncMock(return_value=True)
+        monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
+        account_stub.deployments_versions.side_effect = RuntimeError('registry unavailable')
+        entry = _entry(scheduler)
+
+        await scheduler._start_run(entry)
+
+        dispatch.assert_not_awaited()
+        account_stub.deployments_artifact.assert_not_awaited()
+        account_stub.deployments_set_state.assert_not_awaited()
+        recorded.assert_not_awaited()
+        assert entry.key in scheduler._entries
+
+    @pytest.mark.asyncio
+    async def test_a_version_in_another_state_fires(self, scheduler, account_stub, dispatch):
+        # Only 'failed' refuses: a private or ready version is the team's to run
+        for state in ('private', 'ready'):
+            account_stub.deployments_versions.return_value = [{'version': 1, 'kind': 'pipe', 'state': state}]
+            scheduler._active_tokens.clear()
+            await scheduler._start_run(_entry(scheduler))
+        assert dispatch.await_count == 2
+        account_stub.deployments_set_state.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_permission_failure_marks_errored(self, scheduler, account_stub, dispatch):
         entry = _entry(scheduler)
         dispatch.side_effect = PermissionError('denied')

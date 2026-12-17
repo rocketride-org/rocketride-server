@@ -941,10 +941,12 @@ class TaskConn(
 
         # Step 5: close the session's file-store handles, as disconnect does,
         # under the same rule as its pipes: a same-person refresh keeps them,
-        # so a store read across it goes on (R324, Status's ruling)
+        # so a store read across it goes on (R324, Status's ruling). A write
+        # handle the session left open is discarded, as on disconnect: the
+        # file keeps its previous content
         if close_pipes:
             try:
-                await self._server.store.close_all_handles(self._connection_id)
+                await self._server.store.close_all_handles(self._connection_id, discard=True)
             except Exception as e:
                 self.debug_message(f'Error closing file handles on session end: {e}')
         return close_pipes

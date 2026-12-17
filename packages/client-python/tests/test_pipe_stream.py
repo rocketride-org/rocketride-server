@@ -280,6 +280,40 @@ def test_a_write_that_fails_lets_the_pipes_next_write_run(small_frames):
     assert _requests(transport) == ['open', 'write', 'cancel', 'write']
 
 
+class StalledEventTransport(StreamTransport):
+    """A peer that stops reading once the stream's events start: every event send waits for buffer space."""
+
+    async def send(self, message):
+        # An event waits for good; any request is recorded and answered as usual
+        if message.get('type') == 'event':
+            self.sent.append(message)
+            await asyncio.Event().wait()
+        await super().send(message)
+
+
+def test_the_request_timeout_bounds_a_stream_event_the_server_never_takes(small_frames):
+    """A client's ``request_timeout`` bounds a streamed write whose events the server stopped taking.
+
+    TypeScript's socket never blocks a send, so there the stream's acknowledgement times out; here the
+    event's own send is what waits, and it is held to the same bound.
+    """
+    transport = StalledEventTransport()
+    client = DataMixin(module='TEST', transport=transport, request_timeout=50)
+    transport.client = client
+    pipe = DataMixin.DataPipe(client, token='@Production/acme.docBrain', mime_type='application/octet-stream')
+
+    async def run():
+        await pipe.open()
+        # The outer bound only keeps a regression from hanging the suite; the client's own bound must fire first
+        with pytest.raises(asyncio.TimeoutError) as raised:
+            await asyncio.wait_for(pipe.write_streamed(b'12345678'), timeout=2)
+        assert str(raised.value) == 'Request timed out after 50ms', 'the stream was not bounded by request_timeout'
+
+    _run(run())
+    # The stream that did not finish cancels the pipe's request
+    assert _requests(transport) == ['open', 'cancel']
+
+
 def test_a_pipe_that_is_not_open_and_a_buffer_that_is_not_bytes_are_refused():
     """Refused locally: no frame is sent."""
     pipe, _client, transport = _make_pipe()
@@ -332,3 +366,180 @@ def test_send_writes_once_when_the_payload_fits_one_frame(small_frames):
 
     assert [frame['arguments']['subcommand'] for frame in sent] == ['open', 'write', 'close']
     assert 'streamSeq' not in sent[1]['arguments']
+
+
+class HeldTransport(StreamTransport):
+    """Keep every acknowledged write of a stream unanswered until the test answers it; record the rest as usual."""
+
+    def __init__(self, answer=None):
+        super().__init__(answer)
+        self.held = []
+
+    async def send(self, message):
+        # A stream's acknowledged write stays in flight: the test decides when, and how, it is answered
+        if message.get('type') == 'request' and message['arguments'].get('streamSeq') is not None:
+            self.sent.append(message)
+            self.held.append(message)
+            return
+        await super().send(message)
+
+    async def release(self, writing, error=None):
+        """Answer the held writes, and the ones sent meanwhile, until ``writing`` has ended.
+
+        Args:
+            writing: The task running the streamed write.
+            error: The message every held write is refused with; None answers them as written.
+        """
+        while not writing.done():
+            # One held write answered, then the loop runs what that answer let go on
+            if self.held:
+                message = self.held.pop(0)
+                response = {'type': 'response', 'request_seq': message['seq'], 'success': error is None}
+                response.update({'body': {}} if error is None else {'message': error})
+                await self.client.on_receive(response)
+            await asyncio.sleep(0)
+
+
+def _racing_pipe(answer):
+    """An open-ready pipe on a transport that holds the stream's acknowledged writes; the transport beside it."""
+    transport = HeldTransport(answer)
+    client = DataMixin(module='TEST', transport=transport)
+    transport.client = client
+    client._connect_result = {'serverFeatures': [FEATURE_STREAM]}
+    pipe = DataMixin.DataPipe(client, token=CONTROL_ID, mime_type='application/octet-stream')
+    return pipe, transport
+
+
+# Two whole windows, their writes, and a last frame: a write that spans several acknowledged windows
+SEVERAL_WINDOWS = bytes(range(1, CHUNK * (2 * (WINDOW + 1)) + 1 + 1))
+
+
+def test_a_close_called_while_a_streamed_write_is_out_goes_after_its_last_frame(small_frames):
+    """A close that overtook the write would reach the server before the data: it waits, and answers for the whole object."""
+
+    def answer(message):
+        # The server as it answers a close: the object's result once its last frame is in, nothing before that
+        if message['arguments']['subcommand'] != 'close':
+            return 'ok', {}
+        ended = any(_fields(frame).get('streamEnd') is True for frame in transport.sent)
+        return 'ok', ({'objectId': 'obj-1', 'bytes': len(SEVERAL_WINDOWS)} if ended else {})
+
+    pipe, transport = _racing_pipe(answer)
+
+    async def run():
+        await pipe.open()
+        # The write is started and not awaited; the close is called while its first windows are out
+        writing = asyncio.ensure_future(pipe.write_streamed(SEVERAL_WINDOWS))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not writing.done()
+        closing = asyncio.ensure_future(pipe.close())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert 'close' not in _requests(transport), 'the close went out while the write was still sending'
+        await transport.release(writing)
+        await writing
+        return await closing
+
+    result = _run(run())
+    assert result == {'objectId': 'obj-1', 'bytes': len(SEVERAL_WINDOWS)}
+    # Every frame of the write is on the wire before the close
+    assert _requests(transport)[-1] == 'close'
+    assert _fields(transport.sent[-2]).get('streamEnd') is True
+
+
+def test_a_close_called_while_a_streamed_write_is_out_raises_when_that_write_fails(small_frames):
+    """The failed write cancelled the pipe's request, so the close that waited for it answers with that, never a result."""
+
+    def answer(message):
+        # The server as it answers after an accepted cancel: the close carries the request's own code
+        if message['arguments']['subcommand'] == 'close':
+            return 'error', 'Pipe 7: the request was cancelled'
+        return 'ok', {}
+
+    pipe, transport = _racing_pipe(answer)
+
+    async def run():
+        await pipe.open()
+        writing = asyncio.ensure_future(pipe.write_streamed(SEVERAL_WINDOWS))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        closing = asyncio.ensure_future(pipe.close())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await transport.release(writing, error='frame 3 never arrived')
+        with pytest.raises(PipeException, match='frame 3 never arrived'):
+            await writing
+        with pytest.raises(PipeException, match='the request was cancelled'):
+            await closing
+
+    _run(run())
+    # The write's cancel reaches the server before the close does
+    assert _requests(transport)[-2:] == ['cancel', 'close']
+
+
+def test_a_close_called_while_an_ordinary_write_is_out_goes_after_its_answer(small_frames):
+    """An ordinary write is one frame, and the close still waits for its answer: the two never run at once."""
+    pending = []
+
+    def answer(message):
+        # The write stays unanswered until the test answers it
+        if message['arguments']['subcommand'] == 'write':
+            pending.append(message)
+            return None
+        return 'ok', {'objectId': 'obj-1'}
+
+    pipe, _client, transport = _make_pipe(answer)
+
+    async def run():
+        await pipe.open()
+        writing = asyncio.ensure_future(pipe.write(b'12'))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        closing = asyncio.ensure_future(pipe.close())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert _requests(transport) == ['open', 'write'], 'the close went out while the write was unanswered'
+        await transport.client.on_receive(
+            {'type': 'response', 'request_seq': pending[0]['seq'], 'success': True, 'body': {}}
+        )
+        await writing
+        return await closing
+
+    assert _run(run()) == {'objectId': 'obj-1'}
+    assert _requests(transport) == ['open', 'write', 'close']
+
+
+def test_a_close_cancelled_before_it_was_sent_leaves_the_pipe_open_for_the_next_close(small_frames):
+    """A close given up while it waits for a write sent nothing: the pipe stays bound, and the next close releases it."""
+    pending = []
+
+    def answer(message):
+        # The write stays unanswered until the test answers it; the close answers with the object's result
+        if message['arguments']['subcommand'] == 'write':
+            pending.append(message)
+            return None
+        return 'ok', {'objectId': 'obj-1'}
+
+    pipe, _client, transport = _make_pipe(answer)
+
+    async def run():
+        await pipe.open()
+        writing = asyncio.ensure_future(pipe.write(b'12'))
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+        # The caller bounds the close while the write hangs: it gives up before the close is sent
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(pipe.close(), 0.05)
+        assert _requests(transport) == ['open', 'write']
+
+        # The write is answered; a second close is still owed to the server, and is sent
+        await transport.client.on_receive(
+            {'type': 'response', 'request_seq': pending[0]['seq'], 'success': True, 'body': {}}
+        )
+        await writing
+        return await pipe.close()
+
+    assert _run(run()) == {'objectId': 'obj-1'}
+    assert _requests(transport) == ['open', 'write', 'close']

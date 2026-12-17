@@ -26,7 +26,7 @@ What the node is told when the connection under it ends, and that the transactio
 
 A transaction said to be rolled back is rolled back, and what the node is
 told matches the database. The open-transaction cap per binding
-(``RR_DOORS_MAX_TRANSACTIONS``) cannot be leaked or exhausted.
+(the handle caps of ``ai.doors.service``) cannot be leaked or exhausted.
 
 Live: ``RR_TEST_PG_DSN`` (tenant) and ``RR_AUDIT_PG_ADMIN_DSN`` (a role that may
 terminate the tenant's backends and read pg_stat_activity). Skipped without them.

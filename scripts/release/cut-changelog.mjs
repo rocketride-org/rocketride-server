@@ -26,7 +26,9 @@
  * open a fresh, empty "[Unreleased]" above it.
  *
  * Run this in the version-bump pull request (the same PR that bumps
- * package.json / pyproject.toml versions) so the cut rides the normal
+ * package.json / pyproject.toml versions, and the Helm chart's appVersion in
+ * deploy/helm/rocketride/Chart.yaml to the root package.json version, the
+ * engine image tag the chart deploys by default) so the cut rides the normal
  * develop -> stage -> main promotion. Do NOT auto-commit a cut to `main` from
  * CI: the release workflow triggers on push-to-main and would re-fire, and
  * main's CHANGELOG would diverge from develop and conflict on the next merge.

@@ -83,8 +83,14 @@ CONST_WS_PING_INTERVAL = 15
 # the connection is considered dead and will be closed
 CONST_WS_PING_TIMEOUT = 300
 
-# What get_env answers in place of each stored value; sending it back to
-# update_env / set_env keeps that value
+# The largest WebSocket message the server takes and may send, in bytes: its
+# CONST_WEB_WS_MAX_SIZE (250 MiB). The server closes the connection (code 1009) on
+# a larger one. One value with the server and the TypeScript SDK
+CONST_WS_MAX_SIZE = 250 * 1024 * 1024
+
+# The mask stored environment variables were listed with. Stored variables
+# have been removed (account.get_env and set_env raise), so nothing answers
+# with it; it stays exported because the public surface is frozen.
 CONST_ENV_MASK = '••••••••'
 
 # submit() data up to this many bytes travels inline in ONE request; larger

@@ -216,6 +216,7 @@ const ACCOUNT = 'ask the user to make account, team and member changes themselve
 const BILLING = 'ask the user to go through billing themselves';
 const ACCOUNT_DETAILS = 'use getOrgId, account.getOrg or account.listTeams for account details';
 const CONNECTIONS = 'ask the user to change connections in Settings › Agent Connections';
+const STORED_ENV = "stored environment variables have been removed and nothing reads them; a node takes a secret from its connection (Settings › Agent Connections), and any other value is written in the node's setting";
 const MONITORS = 'monitors belong to the open app; poll getTaskStatus(token) instead';
 /** The methods rocketride_client refuses before this list runs (its NOT_JSON). */
 const NOT_JSON = "it can't work over JSON; rocketride_client's refusal names the JSON way to do the job";
@@ -259,7 +260,7 @@ function verbOf(name: string): string {
 
 /** Auto met a call on a run this conversation did not start. */
 function notOwned(name: string, run: string): string {
-	return `Not done: this conversation did not start the pipeline run ${run}, and in Don't ask mode the agent only acts on its own runs. Call ask_user to ask the user whether to ${verbOf(name)} it: they can do it themselves, or switch to Ask first and approve it.`;
+	return `Not done: this conversation did not start the pipeline run ${run}, and in Auto mode the agent only acts on its own runs. Call ask_user to ask the user whether to ${verbOf(name)} it: they can do it themselves, or switch to Ask first and approve it.`;
 }
 
 /** The recheck before an unasked call on a run found the run is no longer the one this conversation started. */
@@ -423,10 +424,10 @@ const CLIENT_POLICY: ClientPolicy = {
 	'account.listMembers': FREE,
 	'account.listTeams': FREE,
 	'account.getTeamDetail': FREE,
-	'account.getEnvironmentKeys': FREE,
 	'account.deleteOrgPrecheck': FREE,
 	'account.getProfile': never(ACCOUNT_DETAILS),
-	'account.getEnv': never('use account.getEnvironmentKeys for the names; credentials come from Agent Connections (a node with a credentials block takes no key)'),
+	'account.getEnvironmentKeys': never(STORED_ENV),
+	'account.getEnv': never(STORED_ENV),
 	'account.createKey': never('ask the user to create API keys in their settings'),
 	'account.setDevTeam': ask(async ([teamId], n) => ({ title: `Make team ${await n.team(teamId)} your home team`, detail: 'It moves to the front of your team order: dev runs bill to it, and the workspace reloads.' })),
 	'account.updateProfile': never(ACCOUNT),
@@ -447,7 +448,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'account.addTeamMember': never(ACCOUNT),
 	'account.updateTeamMemberPerms': never(ACCOUNT),
 	'account.removeTeamMember': never(ACCOUNT),
-	'account.setEnv': never(ACCOUNT),
+	'account.setEnv': never(STORED_ENV),
 	'account.setTeamOrder': never(ACCOUNT),
 
 	'billing.getDetails': FREE,

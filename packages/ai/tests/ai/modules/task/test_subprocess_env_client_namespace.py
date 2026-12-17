@@ -25,10 +25,10 @@
 ``ROCKETRIDE_*`` is the clients' namespace: no task subprocess gets a name of it, and no pipeline reads one.
 
 Nothing fills a ``${...}`` in a pipeline, so a ``ROCKETRIDE_*`` value has no road into a run: an engine takes no
-values to fill one with, and the text reaches the node as written. None of them reaches the task's process environment either: not from the server's own environment (where the account's
-set_env writes them on a self-hosted server), not by any operator opt-in, on any engine. The account's stored
-variables and the commands that read and write them stay. The server's ``RR_*`` settings reach a task as they did,
-the engine's crash-reporting overrides among them.
+values to fill one with, and the text reaches the node as written. None of them reaches the task's process environment
+either: not from the server's own environment, not by any operator opt-in, on any engine. The account's commands for
+stored variables are refused. The server's ``RR_*`` settings reach a task as they did, the engine's crash-reporting
+overrides among them.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import ai.modules.task.task_engine as engine
-from ai.account.base import ENV_MASK, AccountBase
+from ai.account.base import STORED_ENV_REMOVED, AccountBase
 from ai.account.oss import Account as OssAccount
 from ai.modules.task.task_engine import TaskEngine, filter_subprocess_env
 
@@ -117,15 +117,14 @@ class _Conn:
 
 
 @pytest.mark.asyncio
-async def test_the_oss_account_merges_no_environment_and_its_env_commands_remain(monkeypatch):
+async def test_the_oss_account_merges_no_environment_and_refuses_its_env_commands(monkeypatch):
     """
-    The OSS account has no ``get_merged_env``: nothing builds an environment for a pipeline. ``get_env`` and ``set_env`` stay.
+    The OSS account has no ``get_merged_env``: nothing builds an environment for a pipeline.
 
-    ``get_env`` lists the stored names, every value masked; ``set_env`` is still answered (here refusing a value
-    holding ``${``, so nothing is written). ``test_oss_env_write_only.py`` covers both in full.
+    ``get_env`` and ``set_env`` are refused, and no value of the server's environment is in the answer.
+    ``test_oss_env_write_only.py`` covers every refused subcommand.
     """
     monkeypatch.setenv(REQUEST_NAME, REQUEST_VALUE)
-    monkeypatch.setenv('NOT_THE_NAMESPACE', 'ignored')
 
     assert not hasattr(AccountBase, 'get_merged_env')
     assert not hasattr(OssAccount, 'get_merged_env')
@@ -136,11 +135,11 @@ async def test_the_oss_account_merges_no_environment_and_its_env_commands_remain
         return {'command': 'rrext_account_me', 'arguments': {'subcommand': sub, **args}}
 
     listed = await account.handle_account(_Conn(), request('get_env'))
-    assert listed['ok'] and listed['body']['env'].get(REQUEST_NAME) == ENV_MASK
-    assert 'NOT_THE_NAMESPACE' not in listed['body']['env'] and REQUEST_VALUE not in repr(listed)
+    assert listed == {'ok': False, 'message': STORED_ENV_REMOVED}
+    assert REQUEST_NAME not in repr(listed) and REQUEST_VALUE not in repr(listed)
 
-    refused = await account.handle_account(_Conn(), request('set_env', env={REQUEST_NAME: '${HOME}'}))
-    assert refused['ok'] is False and 'nothing was saved' in refused['message']
+    refused = await account.handle_account(_Conn(), request('set_env', env={REQUEST_NAME: 'new'}))
+    assert refused == {'ok': False, 'message': STORED_ENV_REMOVED}
 
 
 @pytest.mark.parametrize('hosted', [False, True])

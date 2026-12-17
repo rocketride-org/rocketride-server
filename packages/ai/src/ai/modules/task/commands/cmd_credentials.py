@@ -600,6 +600,40 @@ def _apart(fields: Iterable[str], secrets: Iterable[str], argument: str = 'field
         raise _refuse(argument, f'{", ".join(both)} cannot be both a secret field and a field')
 
 
+#: What the armour line of every PEM private key ends with: ``PRIVATE KEY``, ``RSA PRIVATE KEY``,
+#: ``EC PRIVATE KEY``, ``ENCRYPTED PRIVATE KEY``, ``OPENSSH PRIVATE KEY``
+_PRIVATE_KEY_MARK = 'PRIVATE KEY-----'
+
+
+def _check_no_private_key(fields: Optional[Mapping[str, Any]]) -> None:
+    """
+    Refuse a plain field that holds private-key material: a plain field is stored unsealed.
+
+    A certificate field (``sslcert``, ``sslrootcert``, ``caCertificate``) is
+    plain, and a PEM bundle pasted there may carry the key beside the
+    certificate; the certificate loads either way, so only the key's own
+    armour tells them apart. It is refused rather than trimmed, as the
+    operator's CA file is (``outbound._ca_pem``): the key was put there by
+    mistake, and it belongs in the type's secret field, which is sealed.
+
+    Args:
+        fields: The non-secret fields given, by path, or None when not given.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` as ``fields``, naming the first
+            such field, never its value.
+    """
+    for path, value in (fields or {}).items():
+        # A text value is read as it is; any other (a list, an object) as its JSON, which keeps the armour intact
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+        if _PRIVATE_KEY_MARK in text:
+            raise _refuse(
+                'fields',
+                f'{path} holds a private key, and a plain field is stored unsealed: '
+                'give only the certificate there, and the key in its secret field',
+            )
+
+
 def _timestamp(value: Any) -> Optional[str]:
     """
     A keyring time as the answers carry it: ISO 8601 in UTC to the second.
@@ -900,8 +934,9 @@ def _check_declared(
         TaskError: ``TASK_INVALID_ARGUMENT`` for a type the server does not
             know; a name ``fields`` holds that is no non-secret field of the
             type, or one ``secretFields`` holds that is no secret field; or
-            a required field of either kind left out or empty. The message
-            names the fields, never a value.
+            a required field of either kind left out or empty; or a plain
+            field holding a private key (:func:`_check_no_private_key`). The
+            message names the fields, never a value.
     """
     if fields is None and secrets is None:
         return None
@@ -931,6 +966,10 @@ def _check_declared(
         missing = [name for name, required in declared.items() if required and given.get(name) in (None, '', [], {})]
         if missing:
             raise _refuse(argument, f'A {kind} connection needs {", ".join(missing)} in {argument}')
+
+    # A plain field is stored unsealed, so one holding private-key material
+    # (a key pasted beside a certificate) is refused before any other check
+    _check_no_private_key(fields)
 
     # Each CA field the type marks (a connection's own CA, a database login's
     # root certificate): PEM that loads, at most 64 KB, refused here so the

@@ -33,7 +33,7 @@ from typing import Any, Dict, Optional
 
 import pytest
 
-from ai.modules.task.interfaces import pipe_interfaces, pipe_sources
+from ai.modules.task.interfaces import pipe_interfaces, pipe_sources, takes_data
 
 # ==== Fixtures =================================================================
 
@@ -274,3 +274,20 @@ async def test_components_that_are_not_sources_are_not_described():
 
     assert await pipe_sources(pipeline, 'acme', 'p', lookup) == {}
     assert await pipe_sources({}, 'acme', 'p', lookup) == {}
+
+
+@pytest.mark.parametrize(
+    ('provider', 'expected'),
+    [
+        ('chat', True),  # a request source entered as data
+        ('tools', False),  # a request source entered by tool calls
+        ('tool_pipe', False),  # a source that is itself a tool
+        ('telegram', False),  # a listener drives itself
+        ('filesys', False),  # no declared kind: a scan
+        ('odd_kind', False),  # a kind the engine would refuse reads as a scan
+        ('no_such_node', False),  # unknown to the catalog
+    ],
+)
+def test_takes_data_is_a_request_source_entered_as_data(provider, expected):
+    """A caller's upload or send reaches only a request source entered as data, by the same rules as pipe_sources."""
+    assert takes_data(CATALOG.get(provider)) is expected

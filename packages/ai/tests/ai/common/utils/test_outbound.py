@@ -147,7 +147,7 @@ def test_a_bundle_larger_than_the_setting_holds_is_refused_at_start_naming_the_l
     monkeypatch.setattr(outbound, 'MAX_CA_BYTES', len(pem) - 1)
     path = tmp_path / 'big.pem'
     path.write_text(pem, encoding='ascii')
-    with pytest.raises(OutboundSettingError, match=f'the most a launch carries is {len(pem) - 1} bytes'):
+    with pytest.raises(OutboundSettingError, match=f'the most the setting holds is {len(pem) - 1} bytes'):
         read_settings({CA_FILE_VARIABLE: str(path)})
 
 

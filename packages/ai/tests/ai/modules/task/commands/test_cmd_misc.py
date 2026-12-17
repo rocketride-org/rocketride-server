@@ -364,6 +364,70 @@ async def test_on_rrext_validate_warns_when_no_source_resolves(monkeypatch):
     assert body['errors'] == []
 
 
+#: A webhook source as the canvas writes one
+_WEBHOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}}
+
+
+def _chain(length):
+    """A webhook source feeding ``length`` prompts one after another, each on the questions lane of the one before."""
+    components = [_WEBHOOK]
+    for index in range(1, length + 1):
+        components.append(
+            {
+                'id': f'prompt_{index}',
+                'provider': 'prompt',
+                'config': {'instructions': ['Answer.']},
+                'input': [{'lane': 'questions', 'from': components[-1]['id']}],
+            }
+        )
+    return {'schema': 2, 'source': 'webhook_1', 'components': components}
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_errors_on_a_chain_deeper_than_the_engine_calls(monkeypatch):
+    """The 65th component down a source's lanes is past the engine's nested-call limit: an error naming it."""
+    deep = await _validate_body(monkeypatch, {'pipeline': _chain(65)})
+    at_limit = await _validate_body(monkeypatch, {'pipeline': _chain(64)})
+
+    assert [entry['id'] for entry in deep['errors'] if '64 nested lane calls' in entry['message']] == ['prompt_65']
+    assert not [entry for entry in at_limit['errors'] if '64 nested lane calls' in entry['message']]
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_measures_a_chain_from_a_source_node_nothing_marks(monkeypatch):
+    """
+    No source resolves, but an address naming the source node starts it: validate measures from that node, as
+    publish does, and still warns that no source resolves.
+    """
+    pipeline = _chain(70)
+    del pipeline['source']
+    pipeline['components'][0] = {'id': 'webhook_1', 'provider': 'webhook', 'config': {}}
+
+    body = await _validate_body(monkeypatch, {'pipeline': pipeline})
+
+    assert [entry['id'] for entry in body['errors'] if '64 nested lane calls' in entry['message']] == ['prompt_65']
+    assert len(_no_source_warnings(body)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('number', [float('nan'), float('inf'), float('-inf')], ids=['NaN', 'Infinity', '-Infinity'])
+async def test_on_rrext_validate_errors_on_a_number_json_cannot_hold(monkeypatch, number):
+    """NaN and the infinities are no JSON, which the CLI's own reader refuses: validate names each where it sits."""
+    pipeline = {
+        'schema': 2,
+        'source': 'webhook_1',
+        'components': [{**_WEBHOOK, 'ui': {'position': {'x': number, 'y': 0}}}],
+        'viewport': {'zoom': number},
+    }
+
+    body = await _validate_body(monkeypatch, {'pipeline': pipeline})
+
+    named = [(entry['id'], entry['message']) for entry in body['errors']]
+    assert [owner for owner, message in named if 'not a number JSON can hold' in message] == ['webhook_1', 'pipeline']
+    assert any('webhook_1: ui.position.x' in message for _, message in named)
+    assert any('pipeline: viewport.zoom' in message for _, message in named)
+
+
 @pytest.mark.asyncio
 async def test_on_rrext_validate_keeps_engine_warnings_when_no_source(monkeypatch):
     """The no-source warning is appended to what the engine reported, not substituted for it."""

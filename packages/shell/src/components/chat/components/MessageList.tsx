@@ -88,6 +88,8 @@ const styles = {
 		fontSize: 13,
 		lineHeight: 1.55,
 		boxSizing: 'border-box',
+		// A card never runs past the thread: long text in it (a path, an id) breaks inside it
+		overflowWrap: 'anywhere',
 	} as CSSProperties,
 
 	askHeading: {
@@ -197,12 +199,12 @@ const RowCard: React.FC<{ card: ChatCard; messageId: number; onAction?: (message
 		{(card.files?.length ?? 0) + (card.actions?.length ?? 0) > 0 && (
 			<div style={styles.askButtons}>
 				{card.files?.map((path) => (
-					<Button key={`f-${path}`} variant="ghost" small disabled={!onAction} title={`Open ${path}`} onClick={() => onAction?.(messageId, { kind: 'file', path })}>
+					<Button key={`f-${path}`} variant="ghost" small wrap disabled={!onAction} title={`Open ${path}`} onClick={() => onAction?.(messageId, { kind: 'file', path })}>
 						{path}
 					</Button>
 				))}
 				{card.actions?.map((action) => (
-					<Button key={`a-${action.id}`} variant="secondary" small disabled={!onAction || action.disabled} onClick={() => onAction?.(messageId, { kind: 'action', id: action.id })}>
+					<Button key={`a-${action.id}`} variant="secondary" small wrap disabled={!onAction || action.disabled} onClick={() => onAction?.(messageId, { kind: 'action', id: action.id })}>
 						{action.label}
 					</Button>
 				))}

@@ -34,7 +34,7 @@
 
 import * as fs from 'fs';
 import * as readline from 'readline';
-import { Command, InvalidArgumentError } from 'commander';
+import { Command, InvalidArgumentError, Option } from 'commander';
 import { RocketRideClient } from '../client/client';
 import { DAPMessage, PipelineConfig, RocketRideClientConfig } from '../client/types';
 import { CONST_DEFAULT_WEB_LOCAL } from '../client/constants';
@@ -66,10 +66,103 @@ let interruptHandler: (() => void) | null = null;
  * @returns The same command, for chaining.
  */
 export function addConnectionOptions(cmd: Command): Command {
-	return cmd
-		.option('--uri <uri>', `RocketRide server URI (can use ${ENV_DEV_URI} in .env or env var)`, process.env[ENV_DEV_URI] || CONST_DEFAULT_WEB_LOCAL)
-		.option('--apikey <key>', `API key for server authentication (can use ${ENV_DEV_APIKEY} in .env or env var)`, process.env[ENV_DEV_APIKEY])
-		.option('--json [file]', 'Output the result as a JSON value (to stdout, or to the given file)');
+	cmd.addOption(envOption('--uri <uri>', `RocketRide server URI (can use ${ENV_DEV_URI} in .env or env var)`, ENV_DEV_URI, CONST_DEFAULT_WEB_LOCAL)).addOption(envOption('--apikey <key>', `API key for server authentication (can use ${ENV_DEV_APIKEY} in .env or env var)`, ENV_DEV_APIKEY));
+	return addJsonOption(cmd);
+}
+
+/**
+ * An option whose default is read from an environment variable, its help
+ * naming the variable instead of showing the value.
+ *
+ * The value may be a credential (an API key, a task token, a URI carrying a
+ * user and password), and commander prints a default's value in `--help`.
+ * Parsing is unchanged: without the flag the option takes the variable's
+ * value, or the fallback when the variable is unset or empty.
+ *
+ * @param flags - The option's flags, e.g. `--apikey <key>`.
+ * @param description - The option's help text.
+ * @param envKey - The variable the default is read from.
+ * @param fallback - The default when the variable is unset or empty; help shows it as it is, so it is never a secret.
+ * @returns The option, for `addOption`.
+ */
+export function envOption(flags: string, description: string, envKey: string, fallback?: string): Option {
+	const option = new Option(flags, description);
+	const fromEnv = process.env[envKey];
+	// A set variable: its value is the default, its name is what help shows
+	if (fromEnv) {
+		return option.default(fromEnv, `$${envKey}`);
+	}
+	// Unset or empty: the fallback, else the variable as it is (undefined or '')
+	return option.default(fallback ?? fromEnv);
+}
+
+/** The shared `--json` option, and its file-less form: a bare `--json` is read as `--json=-` (stdout). */
+const JSON_FLAG = '--json';
+const JSON_TO_STDOUT = '--json=-';
+
+/**
+ * Add the shared `--json` option: bare for JSON on stdout, `--json=FILE` for a file.
+ *
+ * The value is optional, and commander takes the argument after an option
+ * with an optional value as that value whenever it does not start with a
+ * dash: `--json a.pipe b.pipe` would make `a.pipe` the file the result is
+ * written to. So the command reads a bare `--json` as `--json=-` before
+ * commander parses its options (`bareJsonToStdout`).
+ *
+ * @param cmd - The commander command to extend.
+ * @returns The same command, for chaining.
+ */
+export function addJsonOption(cmd: Command): Command {
+	cmd.option(`${JSON_FLAG} [file]`, 'Output the result as a JSON value: --json on stdout, --json=FILE to FILE');
+	// Commander hands each command its own part of the command line through parseOptions
+	const parseOptions = cmd.parseOptions.bind(cmd);
+	cmd.parseOptions = (argv: string[]) => parseOptions(bareJsonToStdout(cmd, argv));
+	return cmd;
+}
+
+/**
+ * Rewrite every bare `--json` in a command's arguments to `--json=-`.
+ *
+ * `--json -` names stdout as `--json=-` does, so the pair is rewritten to
+ * `--json=-` and the `-` is never left as an operand. The argument after an
+ * option that takes a value is that value, whatever it looks like
+ * (`--content --json` writes the text `--json`), and the arguments after
+ * `--` are operands: neither is rewritten.
+ *
+ * @param cmd - The command whose options the arguments are parsed against.
+ * @param argv - The command's part of the command line.
+ * @returns The arguments with each bare `--json` (and a `-` right after it) rewritten.
+ */
+function bareJsonToStdout(cmd: Command, argv: string[]): string[] {
+	// The flags whose option takes the next argument as its value, whatever it is
+	const valueFlags = new Set<string>();
+	for (const option of cmd.options) {
+		if (!option.required) continue;
+		if (option.long) valueFlags.add(option.long);
+		if (option.short) valueFlags.add(option.short);
+	}
+
+	// Walk the arguments: past '--' every one is kept as it is
+	const rewritten: string[] = [];
+	for (let index = 0; index < argv.length; index++) {
+		const arg = argv[index];
+		if (arg === '--') {
+			rewritten.push(...argv.slice(index));
+			break;
+		}
+		if (valueFlags.has(arg)) {
+			// An option's value is taken with it, whatever it looks like
+			rewritten.push(arg, ...argv.slice(index + 1, index + 2));
+			index++;
+		} else if (arg === JSON_FLAG) {
+			// A bare --json is stdout; a '-' right after it names stdout too, and is taken with it
+			rewritten.push(JSON_TO_STDOUT);
+			if (argv[index + 1] === '-') index++;
+		} else {
+			rewritten.push(arg);
+		}
+	}
+	return rewritten;
 }
 
 /**
@@ -83,10 +176,8 @@ export function addConnectionOptions(cmd: Command): Command {
  * @returns The same command, for chaining.
  */
 export function addDeployConnectionOptions(cmd: Command): Command {
-	return cmd
-		.option('--uri <uri>', `Deployment target URI (can use ${ENV_DEPLOY_URI} env var)`, process.env[ENV_DEPLOY_URI])
-		.option('--apikey <key>', `Deployment target API key (can use ${ENV_DEPLOY_APIKEY} env var)`, process.env[ENV_DEPLOY_APIKEY])
-		.option('--json [file]', 'Output the result as a JSON value (to stdout, or to the given file)');
+	cmd.addOption(envOption('--uri <uri>', `Deployment target URI (can use ${ENV_DEPLOY_URI} env var)`, ENV_DEPLOY_URI)).addOption(envOption('--apikey <key>', `Deployment target API key (can use ${ENV_DEPLOY_APIKEY} env var)`, ENV_DEPLOY_APIKEY));
+	return addJsonOption(cmd);
 }
 
 /**
@@ -192,6 +283,12 @@ export function hintFor(err: unknown, uri?: string): string {
 	return '';
 }
 
+/** A command's body: runs with the command's output channel and returns its exit code. */
+export type CommandBody = (out: Output) => Promise<number>;
+
+/** The local files a command reads, as the command line named them; an argument not given is undefined. */
+export type LocalInputs = ReadonlyArray<string | undefined>;
+
 /**
  * Run one CLI command action with uniform lifecycle handling.
  *
@@ -208,14 +305,36 @@ export function hintFor(err: unknown, uri?: string): string {
  * exiting then drops them (a `--json` result cut at a 64 KB boundary,
  * still exit 0).
  *
+ * A `--json=FILE` that names one of the local files the command reads
+ * (`inputs`, named before the body by a command that reads any) is refused
+ * before the command runs: the result would replace it.
+ *
  * @param options - Parsed command options (carries `--json` and `--uri`).
- * @param fn - The command body; returns its exit code.
+ * @param inputsOrFn - The local files the command reads, as the command
+ *   line named them (a `.pipe` to validate or start, a file to upload), or
+ *   the body itself when it reads none. A remote path, such as a store
+ *   path, is never one; an argument not given is undefined and is skipped.
+ * @param body - The command body, after the inputs; returns its exit code.
  */
-export async function runCliCommand(options: ConnectionOptions, fn: (out: Output) => Promise<number>): Promise<void> {
-	const out = new Output(options.json);
+export async function runCliCommand(options: ConnectionOptions, fn: CommandBody): Promise<void>;
+export async function runCliCommand(options: ConnectionOptions, inputs: LocalInputs, fn: CommandBody): Promise<void>;
+export async function runCliCommand(options: ConnectionOptions, inputsOrFn: LocalInputs | CommandBody, body?: CommandBody): Promise<void> {
+	// The inputs come before the body when the command names any
+	const inputs: LocalInputs = typeof inputsOrFn === 'function' ? [] : inputsOrFn;
+	const fn = (typeof inputsOrFn === 'function' ? inputsOrFn : body) as CommandBody;
+	// Only the local files the command reads are inputs the JSON file must not overwrite
+	const out = new Output(
+		options.json,
+		inputs.filter((input): input is string => typeof input === 'string' && input !== '')
+	);
 	let code = 0;
 	try {
-		code = await fn(out);
+		if (out.inputClash) {
+			// Refused before anything runs: nothing is sent, and the input keeps its content
+			code = out.fail(`--json=${out.inputClash} names a file this command reads`, 'write the JSON result to another file');
+		} else {
+			code = await fn(out);
+		}
 	} catch (err) {
 		code = out.fail(err instanceof Error ? err.message : String(err), hintFor(err, options.uri));
 	} finally {

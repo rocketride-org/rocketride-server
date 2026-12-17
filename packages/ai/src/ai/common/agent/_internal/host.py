@@ -16,8 +16,26 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from rocketlib import ToolDescriptor
+from rocketlib import Ec, ToolDescriptor
 from rocketlib.types import IInvokeOp, IInvokeTool, IInvokeMemory
+
+
+def _continues_chain(error: BaseException) -> bool:
+    """
+    Whether a tool query's error is the chain's normal answer: the node's ``PreventDefault``.
+
+    A tool node answers ``tool.query`` by adding its descriptors and raising
+    ``PreventDefault``; a targeted invoke raises that back as the engine's
+    error, a plain ``Exception`` whose integer ``code`` is the error code.
+
+    Args:
+        error: What the node's query raised.
+
+    Returns:
+        True for ``PreventDefault``; False for any other error (the node could
+        not start, or its catalog could not be read).
+    """
+    return getattr(error, 'code', None) == int(Ec.PreventDefault)
 
 
 class ToolNotFoundError(ValueError):
@@ -91,15 +109,31 @@ class AgentHostServices:
             self.list: List[ToolDescriptor] = [entry['tool'] for entry in self._tool_list.values()]
 
         def _discover(self, tool_node: str) -> Dict[str, Any]:
-            """Query one tool node and return its catalog entries, namespaced by node id."""
+            """
+            Query one tool node and return its catalog entries, namespaced by node id.
+
+            Args:
+                tool_node: The tool node's id.
+
+            Returns:
+                Its catalog entries, keyed by the namespaced tool name.
+
+            Raises:
+                RuntimeError: The node's query failed with anything but the
+                    chain's ``PreventDefault`` (its start failed, such as an
+                    MCP server that could not be reached): naming the node and
+                    the reason, so the agent never runs without its tools as
+                    if the node were not connected.
+            """
             # Get this nodes tool list
             param = IInvokeTool.Query()
             try:
                 self._invoker.instance.invoke(param, component_id=tool_node)
-            except Exception:
-                # We expect this to throw because no node will
-                # return success — but param.tools should be populated with the tool descriptors from this node
-                pass
+            except Exception as error:
+                # Every node ends its query with PreventDefault, param.tools then holding its descriptors; any other
+                # error is the node failing, which fails the discovery rather than dropping the node's tools
+                if not _continues_chain(error):
+                    raise RuntimeError(f"Tool node '{tool_node}' could not list its tools: {error}") from error
 
             # Add the tools, namespaced by node id so that two nodes
             # exposing the same tool name (e.g. two postgres instances)

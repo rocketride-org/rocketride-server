@@ -1829,6 +1829,8 @@ module.exports.isTestNode = isTestNode;
 // The folders the engine signature covers beside the engine's own (packages/server/scripts/tasks.js)
 module.exports.CPP_NODE_DIRS = CPP_NODE_DIRS;
 module.exports.syncNodes = syncNodes;
+// The ids a seed manifest lists: the pipelines' sync refuses an app's or a node's (pipelines/scripts/tasks.js)
+module.exports.seedIdsOf = seedIdsOf;
 module.exports.capture = capture;
 module.exports.fullTestTargets = fullTestTargets;
 module.exports.makeFullTestAction = makeFullTestAction;
