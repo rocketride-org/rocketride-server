@@ -115,6 +115,11 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
                 out = expand(target, open_refs | {ref})
         for key, value in node.items():
             if key == 'properties' and isinstance(value, dict):
+                # CrewAI walks property maps as if they were schemas. A field named
+                # anyOf or oneOf makes its renderer iterate strings as union branches.
+                # Keep this argument shallow so the rest of the tool still renders.
+                if 'anyOf' in value or 'oneOf' in value:
+                    raise ValueError('field name conflicts with the CrewAI schema renderer')
                 required = node.get('required')
                 required = required if isinstance(required, list) else []
                 out[key] = {}
