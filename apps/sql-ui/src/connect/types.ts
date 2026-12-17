@@ -25,11 +25,13 @@
 // =============================================================================
 //
 // EVERYTHING that knows how SQL Explorer attaches to a database — node
-// discovery, token resolution, node binding, tool invocation — lives in this
-// connect/ module and is consumed ONLY through the interfaces below. The
-// attach mechanics are expected to change; when they do, only connect/
-// changes, never the views, panels, or canvas.
+// discovery, direct-connection resolution, node binding, tool invocation —
+// lives in this connect/ module and is consumed ONLY through the interfaces
+// below. The attach mechanics are expected to change; when they do, only
+// connect/ changes, never the views, panels, or canvas.
 // =============================================================================
+
+import type { ExplorerEndpoint } from 'shared/explorer';
 
 // =============================================================================
 // DIALECT
@@ -48,33 +50,11 @@ export type SqlDialect = 'mysql' | 'postgres' | 'clickhouse' | 'neo4j' | 'unknow
 
 /**
  * One database node of a pipe the caller can reach — the unit a "connection"
- * binds to (plan 3.6). Two facts matter: the ADDRESS to call and the NODE to
- * call on it. Nothing here says whether an engine is running: a standalone
- * tool call starts a dormant one. Purely descriptive: holds no client state.
+ * binds to (plan 3.6). The shared explorer endpoint: a node learned from
+ * `interfaces()` is known only by its catalog classType (`database`) until
+ * `dialect` answers.
  */
-export interface SqlEndpoint {
-	/** Stable identity for lists/maps: `${address}:${nodeId}`. */
-	key: string;
-	/**
-	 * What the tool call is made on — what `client.tool()` takes: the pipe
-	 * address (`developerId.pipelineId` or `developerId.pipelineId.source`)
-	 * of a pipeline-bound endpoint, or the control id a direct connection's
-	 * temp pipeline answered with (the `use()` token slot, C.22).
-	 */
-	address: string;
-	/** Display name of the pipeline (its task name, else the pipe id). */
-	pipelineName: string;
-	/** The database component id inside the pipeline (tool call target). */
-	nodeId: string;
-	/** Display name of the database component (falls back to nodeId). */
-	nodeName: string;
-	/**
-	 * Component provider when known: a direct connection names the node it
-	 * configures; a node learned from `interfaces()` is known only by its
-	 * catalog classType (`database`) until `dialect` answers.
-	 */
-	provider?: string;
-}
+export type SqlEndpoint = ExplorerEndpoint;
 
 // =============================================================================
 // TOOL RESULTS
@@ -156,8 +136,8 @@ export interface SqlSession {
 	 * them through the driver, so nothing the user typed is ever parsed as
 	 * SQL. Reference them positionally as `$1..$n`.
 	 *
-	 * A session's cached task token goes stale whenever the owning task
-	 * restarts, and a stale token fails INDISTINGUISHABLY from a statement
+	 * A direct connection's temp pipeline can end between two statements
+	 * (its idle ttl), and that failure is INDISTINGUISHABLE from a statement
 	 * the database refused. Retrying is therefore only safe when re-running
 	 * the statement is harmless: pass `idempotent` for reads, and leave it
 	 * unset for anything that writes. A non-idempotent failure surfaces as-is
@@ -166,8 +146,9 @@ export interface SqlSession {
 	 * @param sql - The statement to execute.
 	 * @param opts - Optional execution options.
 	 * @param opts.params - Positional bind values for `$1..$n`.
-	 * @param opts.idempotent - Allow ONE retry with a re-resolved task token.
-	 *                          Only for statements that are safe to re-run.
+	 * @param opts.idempotent - Allow ONE retry after reviving a direct
+	 *                          connection. Only for statements that are safe
+	 *                          to re-run.
 	 * @returns Rows and affected-row count.
 	 */
 	execute(sql: string, opts?: { params?: unknown[]; idempotent?: boolean }): Promise<SqlExecuteResult>;

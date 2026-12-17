@@ -33,6 +33,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	activeSqlEndpointKey,
 	connectionUri,
 	designUri,
 	diagramUri,
@@ -43,6 +44,7 @@ import {
 	isQueryUri,
 	isTableDataUri,
 	nextQueryDoc,
+	routeSqlDocKey,
 	tableDataUri,
 } from '../src/docs';
 
@@ -150,5 +152,35 @@ describe('endpointKeyFromAnyUri', () => {
 
 	it('returns null for a suffixed scheme that carries no suffix at all', () => {
 		assert.equal(endpointKeyFromAnyUri('table:orders'), null);
+	});
+});
+
+// =============================================================================
+// FRAME ROUTING AND THE ACTIVE KEY
+// =============================================================================
+
+describe('routeSqlDocKey', () => {
+	it('routes the editor, a node and a saved connection id', () => {
+		assert.deepEqual(routeSqlDocKey('edit:*new*'), { kind: 'editor', docKey: 'edit:*new*', connId: null });
+		assert.deepEqual(routeSqlDocKey('acme.p1.chat/db_main'), { kind: 'node', docKey: 'acme.p1.chat/db_main', address: 'acme.p1.chat', nodeId: 'db_main' });
+		assert.deepEqual(routeSqlDocKey('conn-1'), { kind: 'connection', docKey: 'conn-1', connId: 'conn-1' });
+	});
+
+	it('routes no docKey to the landing state', () => {
+		assert.deepEqual(routeSqlDocKey(undefined), { kind: 'landing' });
+	});
+});
+
+describe('activeSqlEndpointKey', () => {
+	const state = (documentUri: string) => ({
+		activeGroupId: 'group-1',
+		groups: { 'group-1': { editorIds: ['e1'], activeEditorIndex: 0 } },
+		editors: { e1: { documentUri } },
+	});
+
+	it('reads the key from a connection-scoped document, and null from any other', () => {
+		assert.equal(activeSqlEndpointKey(state(nextQueryDoc(KEY).uri)), KEY);
+		assert.equal(activeSqlEndpointKey(state(tableDataUri(KEY, 'orders'))), KEY);
+		assert.equal(activeSqlEndpointKey(state('settings:foo')), null);
 	});
 });

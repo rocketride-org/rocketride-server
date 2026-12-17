@@ -51,12 +51,12 @@ import type { CSSProperties } from 'react';
 import { usePrefs } from 'shell';
 import type { GridCellComponent, GridColumnDefinition } from 'shell';
 import { Banner, Button, Card, CardDataGrid, ConfirmDialog, ContentHeader, EmptyState, StatusBadge, ToggleGroup, commonStyles, monoEl, mutedEl } from 'shell';
+import { StatementStrip } from 'shared/explorer';
 import type { SqlEndpoint, SqlDialect } from '../connect';
 import { useSchema } from '../schema/schemaStore';
 import { useSqlEnv } from '../sqlEnv';
 import SqlEditor from '../components/SqlEditor';
 import type { DecorationRange, EditorCursorState, SqlEditorHandle } from '../components/SqlEditor';
-import StatementStrip from '../components/StatementStrip';
 import CellInspector from '../components/CellInspector';
 import HistoryPanel from '../components/HistoryPanel';
 import ExplainPanel from '../components/ExplainPanel';
@@ -64,7 +64,7 @@ import { announce } from '../a11y/announce';
 import { splitStatements, splitStatementsIn, statementAtOffset } from '../sql/split';
 import { classifyStatement, patternCheck } from '../sql/classify';
 import type { PatternFinding } from '../sql/classify';
-import { applyRowLimit, formatBatchOutcome, formatElapsed, formatPriorStatements, hasStatementInFlight, leadingVerb } from '../sql/batch';
+import { applyRowLimit, formatBatchOutcome, formatElapsed, formatPriorStatements, formatRunLabel, hasStatementInFlight, leadingVerb } from '../sql/batch';
 import type { StatementRun, RunOutcome } from '../sql/batch';
 import {
 	ALLOW_EXECUTE_OFF_TEXT,
@@ -1053,7 +1053,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				{/* Per-statement outcomes of the last batch. */}
 				{runs.length > 1 && (
 					<div>
-						<StatementStrip runs={runs} selected={selectedRun} onSelect={setSelectedRun} />
+						<StatementStrip runs={runs} selected={selectedRun} onSelect={setSelectedRun} formatLabel={formatRunLabel} />
 						{batchLine && <div style={styles.meta}>{batchLine}</div>}
 					</div>
 				)}

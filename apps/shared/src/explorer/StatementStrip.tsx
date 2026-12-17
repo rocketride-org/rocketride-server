@@ -21,14 +21,15 @@
 // SOFTWARE.
 
 // =============================================================================
-// SQL-UI — STATEMENT STRIP (per-statement outcomes for a multi-statement run)
+// EXPLORER — STATEMENT STRIP (per-statement outcomes for a multi-statement run)
 // =============================================================================
 //
 // One row of buttons, one per statement of the last batch, showing what each
 // one did and selecting which result the grid shows. The shell has no list or
-// menu component for this shape, so it is app-local — but it is built from
-// shell primitives (Button, StatusBadge) and uses real buttons in a `role=list`
-// so every item has a complete accessible name.
+// menu component for this shape, so it is built here from shell primitives
+// (Button, StatusBadge) and uses real buttons in a `role=list` so every item
+// has a complete accessible name. The app passes its runs and its own label
+// wording (SQL: `formatRunLabel`).
 //
 // Nothing here is conveyed by colour alone: the badge always carries text, and
 // the label repeats the outcome in words.
@@ -38,21 +39,36 @@ import React from 'react';
 import type { CSSProperties } from 'react';
 import { Button, StatusBadge } from 'shell';
 import type { StatusVariant } from 'shell';
-import type { StatementRun } from '../sql/batch';
-import { formatRunLabel } from '../sql/batch';
 
 // =============================================================================
 // TYPES
 // =============================================================================
 
+/** Where one statement of a batch has got to. */
+export type StatementStripOutcome = 'pending' | 'running' | 'rows' | 'affected' | 'error' | 'abandoned' | 'skipped';
+
+/** The fields of one statement the strip reads. */
+export interface StatementStripRun {
+	/** Zero-based position in the batch. */
+	index: number;
+	/** Current outcome. */
+	outcome: StatementStripOutcome;
+	/** One-based first line in the editor buffer; absent for a statement that did not come from it. */
+	startLine?: number;
+	/** One-based last line in the editor buffer; absent with {@link startLine}. */
+	endLine?: number;
+}
+
 /** Props for the {@link StatementStrip} component. */
-export interface StatementStripProps {
+export interface StatementStripProps<R extends StatementStripRun> {
 	/** The batch's statements, in order. */
-	runs: StatementRun[];
+	runs: R[];
 	/** Index of the statement whose result the grid is showing. */
 	selected: number | null;
 	/** Fired with a statement index when the user picks one. */
 	onSelect: (index: number) => void;
+	/** The button's text for one statement; it repeats the outcome in words. */
+	formatLabel: (run: R) => string;
 }
 
 // =============================================================================
@@ -91,7 +107,7 @@ const styles = {
  * @param run - The statement.
  * @returns The badge variant and text.
  */
-function badgeFor(run: StatementRun): { variant: StatusVariant; text: string } {
+function badgeFor(run: StatementStripRun): { variant: StatusVariant; text: string } {
 	switch (run.outcome) {
 		case 'rows':
 			return { variant: 'success', text: 'rows' };
@@ -116,7 +132,7 @@ function badgeFor(run: StatementRun): { variant: StatusVariant; text: string } {
  * @param run - The statement.
  * @returns The tooltip text.
  */
-function titleFor(run: StatementRun): string {
+function titleFor(run: StatementStripRun): string {
 	// A statement rerun from the history drawer has no place in the buffer, so
 	// it gets no line reference rather than a made-up one.
 	const lines = run.startLine === undefined || run.endLine === undefined
@@ -140,7 +156,7 @@ function titleFor(run: StatementRun): string {
  * @param props - {@link StatementStripProps}.
  * @returns The strip element, or null for a batch of one.
  */
-export const StatementStrip: React.FC<StatementStripProps> = ({ runs, selected, onSelect }) => {
+export function StatementStrip<R extends StatementStripRun>({ runs, selected, onSelect, formatLabel }: StatementStripProps<R>): React.ReactElement | null {
 	if (runs.length < 2) return null;
 	return (
 		<ul style={styles.strip} role="list" aria-label="Statements in the last run">
@@ -160,13 +176,13 @@ export const StatementStrip: React.FC<StatementStripProps> = ({ runs, selected, 
 							<span style={styles.badge}>
 								<StatusBadge variant={badge.variant}>{badge.text}</StatusBadge>
 							</span>
-							{formatRunLabel(run)}
+							{formatLabel(run)}
 						</Button>
 					</li>
 				);
 			})}
 		</ul>
 	);
-};
+}
 
 export default StatementStrip;

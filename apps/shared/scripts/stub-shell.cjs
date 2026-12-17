@@ -29,6 +29,10 @@
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift) and its README image rule the same way,
+ * serves the tool-channel plumbing the explorer bridge drives
+ * (`typedToolChannel` as the shell's identity cast, the op client and server
+ * from the shell's pure toolOps source, and `ConnectionManager` as a realm
+ * with no connected client),
  * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
  * the same way (the form, its OAuth environment, the model, the validator
  * and the rest of its barrel members this package imports,
@@ -138,8 +142,16 @@ const stub = {
 		),
 	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
 	getClient: () => globalThis.__shellTestClient,
-	// The bus: a test's emits (file-change notices and the like) go nowhere.
-	ConnectionManager: { getInstance: () => ({ emit: () => {}, on: () => () => {} }) },
+	// The bus: a test's emits (file-change notices and the like) go nowhere, and
+	// the realm has no connected client (the explorer bridge reads that).
+	ConnectionManager: {
+		getInstance: () => ({
+			emit: () => {},
+			on: () => () => {},
+			getClient: () => null,
+			isConnected: () => false,
+		}),
+	},
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},
@@ -222,6 +234,8 @@ const stub = {
 		// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts source
 		return require(FORMAT_CATEGORY_SOURCE).formatCategory;
 	},
+	// The shell's typed channel view is a cast: the same channel object.
+	typedToolChannel: (channel) => channel,
 	/**
 	 * The shell's README image rule, read from its source on first use (pure),
 	 * so the catalog's README tests apply the rule the shell serves.
@@ -259,6 +273,7 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
  */
 const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
+	'components/workspace/toolOps.ts': ['createToolOpServer', 'createToolOpClient'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
 	'modules/billing/platform.ts': ['PLATFORM_APP_ID', 'PLATFORM_APP_NAME', 'holdsPlatformPlan', 'isPlatformAppId'],
 	'util/appServing.ts': ['awaitsSubscription', 'checkoutAppOf'],
