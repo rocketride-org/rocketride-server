@@ -22,6 +22,12 @@
 	//
 	"capabilities": ["network", "noremote", "nosaas"],
 	//
+	// Required:
+	//     The node is one component of a pipeline: its global and instance
+	//     factories are registered, and it is never the pipeline's endpoint
+	//
+	"register": "filter",
+	//
 	// Optional:
 	//     The node is the actual physical node to instantiate - if
 	//     not specified, the protocol will be used

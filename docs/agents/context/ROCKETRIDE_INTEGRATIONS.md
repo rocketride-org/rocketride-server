@@ -501,9 +501,8 @@ The **first answer** in the pipeline response is sent back to the originating ch
 automatically; additional answers are discarded, and no reply is sent if the pipeline
 produces none — so wire `response_*` nodes so the pipeline actually produces a response.
 Replies beyond Telegram's 4096-character limit are truncated with `...`; files above
-Telegram's 20 MB bot-API download limit are skipped. The task monitor shows the last 6
-characters of the bot token so you can verify which bot is connected without exposing the
-secret.
+Telegram's 20 MB bot-API download limit are skipped. The task monitor shows that a bot
+token is set and nothing of the token itself.
 
 ### Polling vs webhook mode
 

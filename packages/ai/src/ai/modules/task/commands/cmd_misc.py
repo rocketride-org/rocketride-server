@@ -56,6 +56,7 @@ from ai.account.models import RUN_VIEW_OWN, home_team, run_view
 from ..address import SEGMENT_PATTERN, in_endpoint_scope
 from ..component_checks import (
     NO_SOURCE_NODE_RULES,
+    no_source_problem,
     chain_depth_problems,
     component_problems,
     node_rule_problems,
@@ -77,6 +78,7 @@ from ..pipeline import (
     engine_env_macro_errors,
     non_finite_number_errors,
     resolve_implied_source,
+    without_notes,
 )
 from .. import node_store, services_catalog
 from .cmd_monitor import owner_key, owner_wildcard_key
@@ -133,6 +135,31 @@ _NO_SOURCE_WARNING = (
     'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when '
     f'starting; without one it will not start. {NO_SOURCE_NODE_RULES}'
 )
+
+#: What validate adds to publish's own refusal of a pipeline nothing can enter: validate only warns, publish refuses
+_PUBLISH_REFUSES = 'Publish refuses this pipeline.'
+
+
+def _no_source_warning(pipeline: Dict[str, Any]) -> str:
+    """
+    The warning for a pipeline validate resolved no source for.
+
+    Validate warns and never refuses here: it also runs on a pipeline still being drawn. When the pipeline is one
+    nothing can enter (no named or marked source and no source node, ``component_checks.no_source_problem``),
+    publish refuses it, so the warning is publish's own sentence, followed by the fact that publish refuses it: an
+    author who validates is told what the next door will say, in its words. A pipeline that holds a source node
+    but names none still starts when the start names it, and publish takes it: it keeps the plain warning.
+
+    Args:
+        pipeline: The flat pipeline validate read.
+
+    Returns:
+        The warning's message, ending in the note that node rules were not checked.
+    """
+    refused = no_source_problem(pipeline)
+    if refused is None:
+        return _NO_SOURCE_WARNING
+    return f'{refused}. {_PUBLISH_REFUSES} {NO_SOURCE_NODE_RULES}'
 
 
 def _session_identity(info: Any) -> Tuple[str, str]:
@@ -374,6 +401,11 @@ class MiscCommands(DAPConn):
             if isinstance(pipeline.get('pipeline'), dict):
                 pipeline = pipeline['pipeline']
 
+            # A note is no node: everything below reads the pipeline without its
+            # notes. The reply's pipeline is the caller's own, notes and all
+            written = pipeline
+            pipeline = without_notes(pipeline)
+
             # The nodes it names, seeded and published, as the rail serves them to the caller: every lookup below
             # sees their definitions
             node_store.use(await node_store.resolve(self._account_info, pipeline))
@@ -435,7 +467,7 @@ class MiscCommands(DAPConn):
                 # caller wrote it, never the engine's echo, for the reason the
                 # single-component form gives
                 if isinstance(data, dict) and 'pipeline' in data:
-                    sent = {**pipeline, 'version': pipeline.get('version', 1)}
+                    sent = {**written, 'version': written.get('version', 1)}
                     if source:
                         sent['source'] = source
                     data = {**data, 'pipeline': sent}
@@ -444,7 +476,7 @@ class MiscCommands(DAPConn):
                 # warning, not an error: validate also runs on partial pipelines
                 # while editing, and a source can still be passed when starting.
                 if no_source:
-                    data['warnings'] = [*(data.get('warnings') or []), {'message': _NO_SOURCE_WARNING}]
+                    data['warnings'] = [*(data.get('warnings') or []), {'message': _no_source_warning(pipeline)}]
 
             # What a start refuses in each component (an id its address cannot
             # hold, a config its node's schema refuses), by the check publish runs

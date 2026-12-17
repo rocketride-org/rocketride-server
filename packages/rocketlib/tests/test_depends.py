@@ -439,7 +439,7 @@ class TestEnsureConstraints:
         """
         calls = []
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             with open(combined_path, encoding='utf-8') as f:
                 requirements = f.read()
             with open(overrides_path, encoding='utf-8') as f:
@@ -584,7 +584,7 @@ class TestEnsureConstraints:
         torch_index = '--extra-index-url https://download.pytorch.org/whl/cu128\n'
         private_index = '--extra-index-url https://private.example.com/simple\n'
 
-        def compile_(constraints_path, combined_path, overrides_path, base_path=None):
+        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 if base_path:
                     f.write(index + torch_index + private_index + 'alpha==1.0\n    # via -r combined\n')
@@ -679,7 +679,7 @@ class TestEnsureConstraints:
         monkeypatch.setattr(depends, '_stop_heartbeat', lambda: events.append('stop'))
         monkeypatch.setattr(depends, '_heartbeat_thread', object() if outer else None)
 
-        def compile_(constraints_path, *inputs):
+        def compile_(constraints_path, *inputs, attempt=False):
             events.append('compile')
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 f.write('pyjwt==2.13.0\n')
@@ -704,7 +704,7 @@ class TestEnsureConstraints:
         monkeypatch.setattr(depends, '_heartbeat_thread', None)
         monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None: None)
 
-        def nodes_compile_fails(constraints_path, combined_path, overrides_path, base_path=None):
+        def nodes_compile_fails(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             # The base compiles; the nodes' compile fails with its side files written
             if base_path:
                 raise RuntimeError('Failed to compile constraints')
@@ -768,7 +768,7 @@ class TestEnsureConstraints:
         # they need not be at the cached paths yet
         compiled = []
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             with open(combined_path, encoding='utf-8') as f:
                 combined = f.read()
             with open(overrides_path, encoding='utf-8') as f:
@@ -830,7 +830,7 @@ class TestEnsureConstraints:
         _write(exe_dir / 'ai' / 'requirements.txt', 'mcp>=2.0.0,<3\n')
         _write(exe_dir / 'ai' / 'overrides.txt', 'mcp>=2.0.0,<3\n')
 
-        def compile_succeeds(constraints_path, *inputs):
+        def compile_succeeds(constraints_path, *inputs, attempt=False):
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 f.write('mcp==2.1.0\n')
 
@@ -851,7 +851,7 @@ class TestEnsureConstraints:
         self._node(exe_dir, 'agent_crewai', 'crewai\n', overrides='mcp<2\n')
         failed = []
 
-        def compile_fails(constraints_path, combined_path, overrides_path, base_path=None):
+        def compile_fails(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             failed.append(base_path)
             raise RuntimeError('Failed to compile constraints')
 
@@ -874,7 +874,7 @@ class TestEnsureConstraints:
         ai_overrides = _write(exe_dir / 'ai' / 'overrides.txt', 'mcp>=2.0.0,<3\n')
         compiled = []
 
-        def compile_(constraints_path, combined_path, overrides_path, base_path=None):
+        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             compiled.append(base_path)
             with open(overrides_path, encoding='utf-8') as f:
                 if 'mcp' not in f.read():
@@ -919,7 +919,7 @@ class TestEnsureConstraints:
         compiled = []
         base_compiles = []
 
-        def compile_(constraints_path, combined_path, overrides_path, base_path=None):
+        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             if not base_path:
                 base_compiles.append(constraints_path)
                 with open(constraints_path, 'w', encoding='utf-8') as f:
@@ -1804,7 +1804,7 @@ class TestConflict:
             with open(path, encoding='utf-8') as f:
                 return sorted({line.strip() for line in f if '==' in line and not line.startswith('#')})
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             solved = pins(combined_path)
             kept = pins(base_path) if base_path else None
             compiled.append((solved, kept))
@@ -1923,7 +1923,7 @@ class TestConflict:
         clock = [0.0]
         compile_ = depends._compile_constraints
 
-        def slow_compile(constraints_path, combined_path, overrides_path, base_path=None):
+        def slow_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             clock[0] += 50
             return compile_(constraints_path, combined_path, overrides_path, base_path)
 
@@ -2032,7 +2032,7 @@ class TestConflict:
         overrides_seen = []
         compile_ = depends._compile_constraints
 
-        def compile_recording_overrides(constraints_path, combined_path, overrides_path, base_path=None):
+        def compile_recording_overrides(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             with open(overrides_path, encoding='utf-8') as f:
                 overrides_seen.append('beta==3' in f.read())
             return compile_(constraints_path, combined_path, overrides_path, base_path)
@@ -2126,6 +2126,10 @@ class TestCacheFirst:
         assert modes == ['offline', 'online']
 
 
+#: The compile itself, for the tests that run it over a stand-in for uv while a fixture records the others
+_REAL_COMPILE_CONSTRAINTS = depends._compile_constraints
+
+
 class TestRunEnvironment:
     """A run with a folder of its own keeps its constraints there and installs its nodes' packages into it."""
 
@@ -2166,7 +2170,7 @@ class TestRunEnvironment:
         base_constraints = str(state.cache / 'base-constraints.txt')
         closures = {'base-combined.txt': 'base', 'file-combined.txt': 'file', 'moved-combined.txt': 'moved'}
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             kind = closures.get(os.path.basename(combined_path)) or ('nodes' if base_path else 'joint')
             with open(combined_path, encoding='utf-8') as f:
                 requirements = f.read()
@@ -2364,6 +2368,87 @@ class TestRunEnvironment:
         # The base the other processes install against is untouched
         assert (run.cache / 'base-constraints.txt').read_text(encoding='utf-8') == self.BASE_PINS
         assert sorted(name for name in os.listdir(run.env / 'cache') if name.endswith(('.tmp', '.joint'))) == []
+
+    def _real_compile_over_uv(self, run, monkeypatch, joint_resolves=True):
+        """Run every compile but the base set's own through the real one, over a stand-in for uv.
+
+        The stand-in fails the nodes' compile under the base constraints; the joint compile (the base files
+        and the nodes' together) resolves or not as asked, and the nodes' compile under its result resolves.
+
+        Returns:
+            ``(logged, failures)``: what ``error`` was given, and the arguments of each compile that failed.
+        """
+        logged = []
+        failures = []
+
+        def fake_uv(args, **kwargs):
+            # uv pip compile <requirements> --output-file <constraints> ... [--constraints <kept>]
+            constraints_path = args[args.index('--output-file') + 1]
+            kept = args[args.index('--constraints') + 1] if '--constraints' in args else None
+            under_base = bool(kept) and kept.endswith('base-constraints.txt')
+            if under_base or (kept is None and not joint_resolves):
+                failures.append(args)
+                return SimpleNamespace(returncode=1, stdout='', stderr='  x No solution found: alpha wants pyjwt<2.1\n')
+            with open(constraints_path, 'w', encoding='utf-8') as f:
+                f.write(self.JOINT_PINS if kept is None else self.JOINT_NODES_PINS)
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        # The base set's own compile stays the recorder's; every later one is the real compile over the stand-in
+        recorder = depends._compile_constraints
+
+        def compile_(constraints_path, combined_path, overrides_path, base_path=None, **options):
+            if os.path.basename(combined_path) == 'base-combined.txt':
+                return recorder(constraints_path, combined_path, overrides_path, base_path)
+            return _REAL_COMPILE_CONSTRAINTS(constraints_path, combined_path, overrides_path, base_path, **options)
+
+        monkeypatch.setattr(depends, '_compile_constraints', compile_)
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends.subprocess, 'run', fake_uv)
+        monkeypatch.setattr(depends, 'error', logged.append)
+        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None: None)
+        monkeypatch.delenv('UV_OFFLINE', raising=False)
+        return logged, failures
+
+    def test_a_run_that_resolves_with_the_base_files_reports_no_error(self, run, monkeypatch):
+        """The nodes' compile under the base fails and the joint one succeeds: the run's status holds no error.
+
+        A node whose package wants another version than the base's (Daytona's websockets) is resolved with
+        the base files and installed; the failed first compile was logged as an error of a run that then
+        started and worked.
+        """
+        logged, failures = self._real_compile_over_uv(run, monkeypatch)
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+
+        depends.install_nodes()
+
+        # The first compile did fail, and the run resolved with the base files
+        assert len(failures) == 1
+        assert (run.env / 'cache' / 'constraints.txt').read_text(encoding='utf-8') == self.JOINT_PINS
+        assert logged == []
+
+    def test_a_joint_compile_that_fails_is_logged_as_the_error_it_is(self, run, monkeypatch):
+        """The fallback fails too: its failure is the run's error, logged once; the attempt before it is not."""
+        logged, failures = self._real_compile_over_uv(run, monkeypatch, joint_resolves=False)
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+            depends.install_nodes()
+
+        assert len(failures) == 2
+        assert len(logged) == 1 and logged[0].startswith('Failed to compile constraints: ')
+
+    def test_a_compile_with_no_fallback_is_logged_as_the_error_it_is(self, run, monkeypatch):
+        """No folder of its own, so nothing resolves again: the nodes' failed compile under the base is logged."""
+        logged, failures = self._real_compile_over_uv(run, monkeypatch)
+        self._node(run, 'llm_x')
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+            depends.ensure_constraints()
+
+        assert len(failures) == 1
+        assert len(logged) == 1 and logged[0].startswith('Failed to compile constraints: ')
 
     def test_a_joint_compile_that_fails_names_the_node_the_probes_found(self, run, monkeypatch):
         """Neither under the base nor with it: the node is refused by name, probed with no base constraints."""
@@ -2634,7 +2719,7 @@ class TestRunEnvironment:
         monkeypatch.setenv('UV_OFFLINE', '1')
         recorder = depends._compile_constraints
 
-        def going_online_on_failure(constraints_path, combined_path, overrides_path, base_path=None):
+        def going_online_on_failure(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
             try:
                 return recorder(constraints_path, combined_path, overrides_path, base_path)
             except RuntimeError:

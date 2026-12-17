@@ -7,6 +7,9 @@ from typing import Any, Callable, Dict, Optional
 #: The pipeline format marker: every pipeline document carries it as its root ``schema``.
 PIPELINE_FORMAT_SCHEMA = 2
 
+#: The provider of a note: the entry the canvas keeps in a pipeline's components for a sticky note.
+NOTE_PROVIDER = 'annotation'
+
 #: The refusal of a pipeline in hand (validate, start, publish) without the marker.
 FORMAT_MARKER_MISSING = 'This pipeline was saved without its format marker: add "schema": 2 to the pipeline'
 
@@ -328,6 +331,46 @@ def component_config(component: Any, position: int) -> Dict[str, Any]:  # noqa: 
         name = f'"{component_id}"' if isinstance(component_id, str) and component_id else str(position)
         raise ValueError(f'Pipeline component {name}: its "config" must be an object, not {_json_kind(config)}')
     return config
+
+
+def is_note(component: Any) -> bool:  # noqa: ANN401
+    """
+    Whether a component entry is a note, not a node.
+
+    The canvas keeps a sticky note in a pipeline's ``components``, so the document it saves holds its notes: an
+    entry whose provider is ``annotation``. It names no service and nothing is wired to it. The provider is what
+    tells, as in the engine (``PipelineConfig::isNote``): it is the one field every reader of a component already
+    reads, and a pipeline written without the canvas has no ``ui``.
+
+    Args:
+        component: One entry of a pipeline's ``components``.
+
+    Returns:
+        True for a note.
+    """
+    return isinstance(component, dict) and component.get('provider') == NOTE_PROVIDER
+
+
+def without_notes(pipeline: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A pipeline as it is checked and run: the same document without its notes.
+
+    A note is not a node, so nothing that checks, keys, loads or lists a pipeline's components may meet one. This
+    is applied where a pipeline is taken in to be validated, checked for publish, or put on a control to start,
+    and everything after that point reads the result. The document itself keeps its notes: what is stored, what
+    is published as a version and what validate answers back are the caller's own.
+
+    Args:
+        pipeline: The flat pipeline (``components``).
+
+    Returns:
+        ``pipeline`` itself when it holds no note (or no components list); else a shallow copy whose
+        ``components`` leave the notes out. The components kept are the same objects.
+    """
+    components = pipeline.get('components') if isinstance(pipeline, dict) else None
+    if not isinstance(components, list) or not any(is_note(component) for component in components):
+        return pipeline
+    return {**pipeline, 'components': [component for component in components if not is_note(component)]}
 
 
 def resolve_implied_source(pipeline: Dict[str, Any]) -> Optional[str]:

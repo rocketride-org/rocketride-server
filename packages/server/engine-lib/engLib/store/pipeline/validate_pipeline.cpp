@@ -113,10 +113,22 @@ using WiringNodes = std::unordered_map<Text, WiringNode>;
 // it needs the gate or these three need their own checks.
 //-----------------------------------------------------------------------------
 
+/// The components the three rules judge: every one but a note
+/// (PipelineConfig::isNote), which names no service and is wired to nothing.
+/// The one place a note is passed over, so no rule excepts it by itself
+std::vector<const json::Value *> wiringComponents(
+    PipelineConfig &pipeline) noexcept {
+    std::vector<const json::Value *> judged;
+    for (const auto &component : pipeline.components())
+        if (!PipelineConfig::isNote(component)) judged.push_back(&component);
+    return judged;
+}
+
 /// Rule 1: each provider is a service on this engine
 WiringNodes checkProviders(PipelineConfig &pipeline) noexcept {
     WiringNodes nodes;
-    for (const auto &component : pipeline.components()) {
+    for (const auto *entry : wiringComponents(pipeline)) {
+        const auto &component = *entry;
         Text id = component["id"].asString();
         Text provider = component["provider"].asString();
         auto def = IServices::getServiceDefinition(provider);
@@ -135,7 +147,8 @@ WiringNodes checkProviders(PipelineConfig &pipeline) noexcept {
 /// Rule 2: each control entry sits on the node being called, so its
 /// classType is one of that node's classes
 void checkControls(PipelineConfig &pipeline, WiringNodes &nodes) noexcept {
-    for (const auto &component : pipeline.components()) {
+    for (const auto *entry : wiringComponents(pipeline)) {
+        const auto &component = *entry;
         if (!component.isMember("control")) continue;
         Text id = component["id"].asString();
         const auto &node = nodes[id];
@@ -163,7 +176,8 @@ void checkControls(PipelineConfig &pipeline, WiringNodes &nodes) noexcept {
 /// through control. A "*" in a node's lanes matches any lane, and so will a
 /// "*" wire once the shape check accepts one
 void checkInputs(PipelineConfig &pipeline, WiringNodes &nodes) noexcept {
-    for (const auto &component : pipeline.components()) {
+    for (const auto *entry : wiringComponents(pipeline)) {
+        const auto &component = *entry;
         if (!component.isMember("input")) continue;
         Text id = component["id"].asString();
         const auto &node = nodes[id];

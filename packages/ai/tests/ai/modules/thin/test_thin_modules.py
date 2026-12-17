@@ -61,6 +61,19 @@ async def test_pipe_validate_resolves_the_nodes_the_rail_serves_with_no_caller(m
 
 
 @pytest.mark.asyncio
+async def test_pipe_validate_hands_the_engine_a_pipeline_without_its_notes(monkeypatch, rail):
+    """A sticky note the canvas keeps among the components is no node: the engine is never handed it."""
+    handed = []
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: handed.append(payload) or {})
+
+    hook = {'id': 'a', 'provider': 'webhook', 'config': {}}
+    note = {'id': 'annotation_1', 'provider': 'annotation', 'config': {}, 'ui': {'nodeType': 'annotation'}}
+    await pipe_validate_mod.pipe_Validate(MagicMock(), {'schema': 2, 'components': [hook, note], 'source': 'a'})
+
+    assert [component['id'] for component in handed[0]['pipeline']['components']] == ['a']
+
+
+@pytest.mark.asyncio
 async def test_pipe_validate_uses_explicit_source_param(monkeypatch):
     """An explicit ``source`` param wins over both the field and the implied source."""
     captured = {}

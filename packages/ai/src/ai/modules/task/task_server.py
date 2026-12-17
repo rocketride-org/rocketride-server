@@ -120,7 +120,7 @@ from ai.constants import (
 )
 from ai.common.parameters import validate_parameters
 from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
-from .pipeline import format_marker_problem
+from .pipeline import format_marker_problem, without_notes
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
 from ai.web import WebServer
@@ -6361,6 +6361,11 @@ class TaskServer(DAPBase):
                 pipeline without its format marker.
             ValueError: The source component is not in the pipeline.
         """
+        # Step 0: a note is no node. The control runs the pipeline without its
+        # notes, so nothing resolved, keyed, written to the task file or
+        # fetched for the run ever meets one (the stored document keeps them)
+        control.pipeline = without_notes(control.pipeline)
+
         # Step 1: the resolved source stamped, and a config for the source
         # component, so a stored pipeline and a started one read the same
         _apply_source_defaults(control.pipeline, control.source)

@@ -79,6 +79,29 @@ TEST_CASE("store::validatePipeline") {
 
     SECTION("valid") { REQUIRE(reported(root).empty()); }
 
+    // A sticky note the canvas keeps in the components: it is no node, so
+    // no rule judges it, and the run's own check accepts it as before
+    SECTION("note") {
+        components.append(R"({"id": "annotation_1", "provider": "annotation",
+            "config": {"content": "why this pipeline exists"},
+            "ui": {"nodeType": "annotation"}})"_json);
+
+        runAccepts();
+        REQUIRE(reported(root).empty());
+    }
+
+    // A note is told by its provider alone: any other unknown provider is
+    // still reported, whatever its ui says
+    SECTION("note:only the provider tells") {
+        components.append(R"({"id": "odd_1", "provider": "anotation",
+            "config": {}, "ui": {"nodeType": "annotation"}})"_json);
+
+        runAccepts();
+        auto errors = reported(root);
+        REQUIRE(errors.size() == 1);
+        CHECK(errors[0].startsWith("odd_1: "));
+    }
+
     // A typo in the provider
     SECTION("provider:unknown") {
         llm["provider"] = "llm_opnai";
