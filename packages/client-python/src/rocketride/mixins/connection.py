@@ -74,6 +74,18 @@ _NO_AUTH_HINT = (
     'A local engine accepts any non-empty value unless RR_APIKEY is set on the engine. '
     'RocketRide Cloud needs a key: run `rocketride login`.'
 )
+# Exact text the server sends once a connection has used up its logins: not a verdict on the key.
+_TOO_MANY_MESSAGE = 'Too many authentication attempts'
+# Exact text the server sends when checking the key failed on its side (an account store it could not reach).
+_BAD_REQUEST_MESSAGE = 'Bad request'
+# What a refused key leads with, whatever the server's own words (each server words it its own way); theirs follow.
+_KEY_REJECTED_MESSAGE = 'API key rejected (expired, revoked or for another host)'
+_KEY_REJECTED_HINT = (
+    'Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), '
+    'or the key you pass in, to a current key for this server. '
+    'RocketRide Cloud: run `rocketride login --apikey ""` for a new one '
+    '(add `--deploy --uri <uri>` for the deployment key).'
+)
 
 #: The attach this task belongs to, as a MARK: one object per attach, never the client.
 #:
@@ -402,8 +414,18 @@ class ConnectionMixin(DAPClient):
                 sent_on.disconnect()
             message = response.get('message', 'Authentication failed')
             result: Dict[str, Any] = {'message': message}
-            if message == _NO_AUTH_MESSAGE and not str(auth_args['auth'] or '').strip():
+            sent = str(auth_args['auth'] or '').strip()
+            if message == _NO_AUTH_MESSAGE and not sent:
                 result['hint'] = _NO_AUTH_HINT
+            elif (
+                sent
+                and not sent.startswith('cd_')
+                and not response.get('code')
+                and message not in (_NO_AUTH_MESSAGE, _TOO_MANY_MESSAGE, _BAD_REQUEST_MESSAGE)
+            ):
+                # A refusal with no code is the key's. A coded one (a protocol the server does not speak), too many
+                # attempts, a failure on the server's side and a refused sign-in code (cd_) keep the server's text alone
+                result = {'message': f'{_KEY_REJECTED_MESSAGE}. Server said: {message}', 'hint': _KEY_REJECTED_HINT}
             error = AuthenticationException(result)
             if 'hint' in result and hasattr(error, 'add_note'):
                 # Python 3.11+: an uncaught traceback prints the hint under the message.

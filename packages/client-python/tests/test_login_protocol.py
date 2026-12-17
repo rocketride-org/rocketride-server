@@ -194,7 +194,7 @@ def test_a_login_right_after_a_refused_one_succeeds(persist):
 
     async def run():
         with patch('rocketride.mixins.connection.TransportWebSocket', _ServerSocket):
-            with pytest.raises(AuthenticationException, match='Invalid API key'):
+            with pytest.raises(AuthenticationException, match='API key rejected'):
                 await client.login()
             # At once, as a caller retrying with the right key does
             try:
@@ -228,7 +228,7 @@ def test_a_persistent_client_never_sends_a_refused_key_again():
 
     async def run():
         with patch('rocketride.mixins.connection.TransportWebSocket', _ServerSocket):
-            with pytest.raises(AuthenticationException, match='Invalid API key'):
+            with pytest.raises(AuthenticationException, match='API key rejected'):
                 await client.login()
             # Past the 250 ms reconnect delay, so a reconnect that logs in has had its chance to
             await asyncio.sleep(0.75)
