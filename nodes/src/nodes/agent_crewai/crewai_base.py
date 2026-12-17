@@ -110,8 +110,8 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
 
     Nested fields, allowed values and item types are kept. Local references are
     replaced by what they point to, because the property is shown without the
-    ``$defs`` of the tool's schema. CrewAI lists every nested field as required
-    when it renders a schema, so the description of an optional one says so.
+    ``$defs`` of the tool's schema. Preserve the required fields when CrewAI
+    renders an object and label its optional fields for the model.
 
     Args:
         prop: The argument's schema, from the tool's ``inputSchema``.
@@ -169,6 +169,14 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
                     out[key] = value
             elif key in ('required', 'type') or not isinstance(value, (dict, list)):
                 out[key] = value
+        # CrewAI 1.14/1.15 force all fields of a literal "type": "object" to be
+        # required. 1.14 also forbids extra keys even on an explicit map. The
+        # equivalent JSON Schema type array keeps both constraints as declared.
+        if out.get('type') == 'object' and (
+            out.get('additionalProperties', False) is not False
+            or any(name not in out.get('required', ()) for name in out.get('properties', {}))
+        ):
+            out['type'] = ['object']
         return out
 
     try:
