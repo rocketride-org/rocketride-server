@@ -407,5 +407,5 @@ def test_no_app_pipe_holds_a_placeholder(relpath):
 def test_no_shipped_pipe_has_a_placeholder_anywhere_in_a_qdrant_config(relpath):
     """The text itself: a Qdrant node's config holds no ``${...}`` at all; its collection is written in, its server is a connection."""
     for component in _components(relpath):
-        if component.get('provider') == 'qdrant':
+        if component.get('provider') == 'rocketride.qdrant':
             assert '${' not in json.dumps(component.get('config') or {})

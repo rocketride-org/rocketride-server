@@ -59,8 +59,9 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
                 data = {**data, 'component': sent}
             return response(_with_component_problems(data, [sent]))
 
-        # A whole pipeline carries its format marker, as a start requires
-        problem = format_marker_problem(pipeline)
+        # A whole pipeline carries its format marker, as a start requires; the source the request names is the one
+        # whose type is checked, since that is the source this validation is for
+        problem = format_marker_problem(pipeline, source=source)
         if problem is not None:
             raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 

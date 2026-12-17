@@ -2036,6 +2036,38 @@ async def test_on_rrext_validate_names_the_marker_on_a_root_with_no_components_e
     assert seen == []
 
 
+def _two_sources(hook_type):
+    """A pipeline whose own source is the search node (its "type" is its own setting), its webhook typed as given."""
+    hook = {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {'type': hook_type}}
+    search = {'id': 'search_1', 'provider': 'rocketride.search_exa', 'config': {'type': 'keyword'}}
+    return {'schema': 2, 'source': 'search_1', 'components': [hook, search]}
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_checks_the_source_the_request_names_not_the_pipelines_own(monkeypatch):
+    """The request's source overrides the pipeline's, so the node names are checked against it, as a start checks them."""
+    seen = []
+    pipeline = _two_sources('rocketride.webhook')
+    validator = lambda payload, custom: seen.append(payload) or {'errors': [], 'warnings': []}  # noqa: E731
+    await _validate_body(monkeypatch, {'pipeline': pipeline, 'source': 'hook_1'}, validator=validator)
+
+    # Not refused: the engine was asked, with the request's source
+    assert [payload['pipeline']['source'] for payload in seen] == ['hook_1']
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_refuses_a_bare_type_on_the_source_the_request_names(monkeypatch):
+    from ai.modules.task.types import TaskError
+
+    with pytest.raises(TaskError) as refused:
+        await _validate_body(monkeypatch, {'pipeline': _two_sources('webhook'), 'source': 'hook_1'})
+
+    assert str(refused.value) == (
+        'Pipeline component "hook_1" is a source whose "type" is "webhook": write the node\'s full name there '
+        'too, "rocketride.webhook"'
+    )
+
+
 @pytest.mark.asyncio
 async def test_on_rrext_validate_takes_the_single_component_form_without_a_format_marker(monkeypatch):
     """The node config panel's single-component form is no pipeline: it carries no marker and is validated."""

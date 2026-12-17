@@ -311,6 +311,46 @@ def test_a_type_of_a_node_that_is_no_source_is_the_nodes_own_setting():
     assert node_name_problem(pipeline) is None
 
 
+def _two_sources(hook_type):
+    """The search node is the pipeline's own source; the webhook beside it carries the given type."""
+    hook = {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {'type': hook_type}}
+    search = {'id': 'search_1', 'provider': 'rocketride.search_exa', 'config': {'type': 'keyword'}}
+    return {'schema': 2, 'source': 'search_1', 'components': [hook, search]}
+
+
+def test_the_source_the_request_names_overrides_the_pipelines_own():
+    # A run of hook_1 never loads search_1 by its type, so its type is the search node's own setting
+    pipeline = _two_sources('rocketride.webhook')
+
+    assert node_name_problem(pipeline, 'hook_1') is None
+    assert format_marker_problem(pipeline, source='hook_1') is None
+    # Without the request's source, the pipeline's own is the one checked, as before
+    assert node_name_problem(pipeline).startswith('Pipeline component "search_1" is a source whose "type" is "keyword"')
+
+
+def test_the_source_the_request_names_is_checked():
+    said = (
+        'Pipeline component "hook_1" is a source whose "type" is "webhook": write the node\'s full name there '
+        'too, "rocketride.webhook"'
+    )
+
+    assert node_name_problem(_two_sources('webhook'), 'hook_1') == said
+    assert format_marker_problem(_two_sources('webhook'), version=True, source='hook_1') == (
+        f'{said}, and publish the pipeline again'
+    )
+
+
+def test_a_source_mode_the_run_does_not_use_is_not_checked():
+    # The engine opens only the named source by its type (task/pipe/Pipeline.cpp beginTask); another component
+    # whose mode is Source is never loaded by it in this run, and its own run checks it when it starts
+    other = {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {'mode': 'Source', 'type': 'chat'}}
+    pipeline = {**_two_sources('rocketride.webhook'), 'source': 'hook_1'}
+    pipeline['components'].append(other)
+
+    assert node_name_problem(pipeline) is None
+    assert node_name_problem(pipeline, 'chat_1').startswith('Pipeline component "chat_1" is a source')
+
+
 @pytest.mark.parametrize(
     'component', ['text', None, {'id': 'a'}, {'id': 'a', 'provider': 7}, {'id': 'a', 'provider': ''}]
 )
