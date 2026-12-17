@@ -861,6 +861,46 @@ async def test_run_dropper_pipe_ends_the_run_it_started_when_the_caller_is_at_it
 
 
 @pytest.mark.asyncio
+async def test_run_dropper_pipe_refuses_a_caller_at_its_share_the_live_link_of_a_run_it_attaches_to(
+    fake_engine, monkeypatch
+):
+    """A caller taking over the live link of a run it attached to (reused) counts it against its own share."""
+    from ai.modules.mcp import identity
+    from ai.modules.mcp import registry as registry_mod
+    from ai.modules.mcp.registry import UploadLinksFull
+
+    # Caller B already holds its one slot on another run; the server has plenty more
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS_PER_CALLER', 1, raising=False)
+    tasks = TaskRegistry()
+    tasks.add('other.proj.src', instance='other-run')
+    tasks.issue_upload_nonce('other.proj.src', 'rr_b')
+    registry = ToolRegistry()
+    execution.register(registry)
+
+    async def _call_as(caller):
+        token = identity.CALLER_AUTH.set(caller)
+        try:
+            return await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE})
+        finally:
+            identity.CALLER_AUTH.reset(token)
+
+    # Caller A starts a run and holds its link
+    _answering_use(fake_engine, token='run-1', address='a.proj.src')
+    assert (await _call_as('rr_a'))['ok'] is True
+
+    # Caller B attaches to that live run: its link would be B's second, so it is refused and the run left running
+    _answering_use(fake_engine, token='run-1', address='a.proj.src', reused=True)
+    with pytest.raises(UploadLinksFull, match='1 runs'):
+        await _call_as('rr_b')
+    assert fake_engine.terminated == []
+
+    # The run's link is still counted as A's: A's next run is past A's share
+    tasks.add('c.proj.src', instance='run-3')
+    with pytest.raises(UploadLinksFull):
+        tasks.issue_upload_nonce('c.proj.src', 'rr_a')
+
+
+@pytest.mark.asyncio
 async def test_run_dropper_pipe_frees_a_runs_link_slot_at_the_runs_own_ttl(fake_engine, monkeypatch):
     """A run started with a short ttl has ended by that ttl: its link slot goes to the next run then, not 15 minutes on."""
     from ai.modules.mcp import registry as registry_mod

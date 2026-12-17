@@ -32,6 +32,7 @@ charset is the type's own parameter, never text inside another's quoted value.
 A multi-byte character cut by a chunk boundary arrives whole in any charset.
 """
 
+import codecs
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -138,7 +139,7 @@ def test_the_charset_is_the_types_own_parameter_never_text_inside_a_quoted_value
         'quopri',
         'uu',
         'rot13',
-        # Text codecs that let ASCII bytes stand for any character, or whose meaning depends on the platform
+        # Text codecs that let ASCII bytes stand for any character, or that read no body at all
         'unicode_escape',
         'Unicode-Escape',
         'raw_unicode_escape',
@@ -147,8 +148,6 @@ def test_the_charset_is_the_types_own_parameter_never_text_inside_a_quoted_value
         'idna',
         'punycode',
         'undefined',
-        'mbcs',
-        'oem',
     ],
 )
 def test_a_codec_that_is_not_a_plain_text_charset_fails_the_first_write_naming_it(charset):
@@ -159,6 +158,38 @@ def test_a_codec_that_is_not_a_plain_text_charset_fails_the_first_write_naming_i
         conn._write_text(pipe, b'x\\u0041+AEE-')
     assert pipe.text_decoder is None
     pipe.pipe.writeText.assert_not_called()
+
+
+@pytest.mark.parametrize('charset', ['mbcs', 'oem'])
+def test_a_host_code_page_is_refused_where_python_knows_it_and_is_utf8_elsewhere(charset):
+    """
+    ``mbcs`` and ``oem`` exist on Windows only: refused there, and read as UTF-8 like any unknown name elsewhere.
+
+    Args:
+        charset: The Windows code page codec's name.
+    """
+    conn = _make_conn()
+    pipe = _pipe(f'text/plain; charset={charset}')
+
+    # Whether this host's Python has the codec decides which rule the name falls under
+    try:
+        codecs.lookup(charset)
+        known = True
+    except LookupError:
+        known = False
+
+    # A codec Python knows is refused before any byte is decoded
+    if known:
+        with pytest.raises(LookupError, match=charset):
+            conn._write_text(pipe, b'plain')
+        assert pipe.text_decoder is None
+        pipe.pipe.writeText.assert_not_called()
+        return
+
+    # A name no codec answers to is read as UTF-8
+    conn._write_text(pipe, b'plain')
+    conn._flush_text(pipe)
+    pipe.pipe.writeText.assert_called_once_with('plain')
 
 
 def test_a_compressed_body_declared_as_zlib_is_never_expanded():

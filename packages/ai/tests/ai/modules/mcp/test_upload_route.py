@@ -315,6 +315,46 @@ def test_registry_refuses_one_caller_past_its_own_share_of_the_link_slots(monkey
     assert tasks.consume_upload_nonce(first) is not None
 
 
+def test_registry_an_upload_accepted_while_its_link_holds_a_slot_keeps_the_slot_for_its_next_link(monkeypatch):
+    """An upload redeemed just before its link window closes still gets the next link, the slot kept meanwhile."""
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS_PER_CALLER', 1, raising=False)
+    clock = [1000.0]
+    monkeypatch.setattr(registry_mod, '_now', lambda: clock[0])
+    tasks = TaskRegistry()
+    tasks.add(ADDRESS, instance='c1')
+    tasks.add('b.proj.src', instance='c2')
+    nonce = tasks.issue_upload_nonce(ADDRESS, 'rr_a')
+
+    # The upload is redeemed one second before the window closes and is still forwarding when it does
+    clock[0] += registry_mod.UPLOAD_LINK_IDLE_SECONDS - 1
+    bound = tasks.consume_upload_nonce(nonce)
+    clock[0] += 2
+
+    # The caller's other run cannot take the slot meanwhile, and the upload's next link is issued
+    with pytest.raises(registry_mod.UploadLinksFull):
+        tasks.issue_upload_nonce('b.proj.src', 'rr_a')
+    assert tasks.issue_upload_nonce(ADDRESS, 'rr_a', instance=bound['instance'])
+
+
+def test_registry_a_link_redeemed_after_its_window_takes_no_slot_past_the_cap(monkeypatch):
+    """A lapsed link still redeems, but its upload takes no slot: a full server refuses its next link."""
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS', 1)
+    clock = [1000.0]
+    monkeypatch.setattr(registry_mod, '_now', lambda: clock[0])
+    tasks = TaskRegistry()
+    tasks.add(ADDRESS, instance='c1')
+    tasks.add('b.proj.src', instance='c2')
+    nonce = tasks.issue_upload_nonce(ADDRESS, 'rr_a')
+
+    # The link lapses and another run takes the one slot; the lapsed link then redeems
+    clock[0] += registry_mod.UPLOAD_LINK_IDLE_SECONDS + 1
+    assert tasks.issue_upload_nonce('b.proj.src', 'rr_b')
+    assert tasks.consume_upload_nonce(nonce) is not None
+
+    # The redeemed upload holds no slot, so its next link is refused rather than taken past the cap
+    assert apps._replacement_nonce(tasks, ADDRESS, 'rr_a', 'c1') is None
+
+
 def test_registry_a_link_stops_holding_its_slot_once_its_runs_own_ttl_has_passed(monkeypatch):
     """A run started with an idle ttl shorter than the link window has ended by then: its slot frees at that ttl."""
     monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS', 1)

@@ -470,30 +470,28 @@ def start_sources(pipeline: Dict[str, Any]) -> List[str]:
     """
     The components a start can enter a pipeline by, the ones the publish checks measure from.
 
-    Its named and marked sources (``entry_sources``) when it has any; else every component whose node is a source,
-    since an address naming one of them is the only way in (``no_source_problem``).
+    Its named and marked sources (``entry_sources``), then every other component whose node is a source: an address
+    naming one starts there whatever the default is (``task_server._artifact_source`` reads the address first).
+    Which of them a start picks by default is the start's; these are every one it can be entered by.
 
     Args:
         pipeline: The whole pipeline.
 
     Returns:
-        The source ids, in the pipeline's order, once each; empty when nothing can start it.
+        The source ids, the named and marked ones first, once each; empty when nothing can start it.
     """
     # A named or marked source is an entry, whatever its node, and the only kind an address need not name
     sources = entry_sources(pipeline)
-    if sources:
-        return sources
-    # Else each source node an address can name
+    # And each source node an address can name, the default or not
     components = pipeline.get('components')
-    return list(
-        dict.fromkeys(
-            component['id']
-            for component in (components if isinstance(components, list) else [])
-            if isinstance(component, dict)
-            and isinstance(component.get('id'), str)
-            and _is_source_node(component.get('provider'))
-        )
+    nodes = (
+        component['id']
+        for component in (components if isinstance(components, list) else [])
+        if isinstance(component, dict)
+        and isinstance(component.get('id'), str)
+        and _is_source_node(component.get('provider'))
     )
+    return list(dict.fromkeys([*sources, *nodes]))
 
 
 def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
