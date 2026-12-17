@@ -135,9 +135,10 @@ describe('rocketride init and the workspace node catalog', () => {
 		expect([...calls.asked].sort()).toEqual(['chat', 'ocr']);
 		// The list is asked for as is: no form that returns every definition at once
 		expect(calls.list).toEqual([[]]);
-		expect(JSON.parse(fs.readFileSync(path.join(ws, '.rocketride', 'services-sync.json'), 'utf-8')).nodes).toEqual({
-			chat: { sha256: 'h-chat', version: 5 },
-			ocr: { sha256: 'h-ocr', version: 5 },
+		const nodes = JSON.parse(fs.readFileSync(path.join(ws, '.rocketride', 'services-sync.json'), 'utf-8')).nodes as Record<string, { sha256: string; version: number }>;
+		expect(Object.fromEntries(Object.entries(nodes).map(([name, record]) => [name, [record.sha256, record.version]]))).toEqual({
+			chat: ['h-chat', 5],
+			ocr: ['h-ocr', 5],
 		});
 		expect(code).toBe(0);
 		expect(result.initialized).toBe(true);
@@ -185,17 +186,36 @@ describe('rocketride init and the workspace node catalog', () => {
 		expect(lines).toContain(message);
 	});
 
-	it('a workspace another sync holds makes init degraded', async () => {
-		fs.mkdirSync(path.join(ws, '.rocketride'));
-		fs.writeFileSync(path.join(ws, '.rocketride', 'services-sync.lock'), JSON.stringify({ pid: process.ppid, timestamp: Date.now() }));
+	it('a .rocketride turned into a link while init runs stops it before any write', async () => {
+		const outside = path.join(tmp, 'outside');
+		fs.mkdirSync(outside);
+		fs.writeFileSync(path.join(outside, 'sentinel.txt'), 'S');
+		const link = path.join(ws, '.rocketride');
 		const { client, calls } = fakeClient();
+		let swapped = false;
+		const listServices = client.getServices;
+		// While init waits for the list, another local process turns .rocketride into a link to a folder outside
+		client.getServices = async (...args: unknown[]) => {
+			try {
+				fs.symlinkSync(outside, link, 'junction');
+				swapped = true;
+			} catch {
+				// A platform that refuses a junction and a directory symlink has nothing to test here
+			}
+			return listServices(...args);
+		};
 
 		const { code, result } = await init(client);
 
-		const message = `Another sync of this workspace is running (process ${process.ppid}); the service catalog was not synced.`;
+		if (!swapped) return;
+		const message = `${link} is a link; the service catalog is not synced through a link.`;
+		// The sync refused the link, and init wrote nothing after it: no download, no docs, no catalog
+		expect(fs.readdirSync(outside)).toEqual(['sentinel.txt']);
+		expect(fs.readFileSync(path.join(outside, 'sentinel.txt'), 'utf-8')).toBe('S');
 		expect(calls.asked).toEqual([]);
 		expect(code).toBe(1);
 		expect(result.initialized).toBe(false);
 		expect(result.catalog).toEqual({ refused: message });
+		expect(lines).toContain(message);
 	});
 });

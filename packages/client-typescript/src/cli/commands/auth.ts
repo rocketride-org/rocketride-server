@@ -595,12 +595,21 @@ pair unless --no-deploy.`,
 					}
 				} catch (err) {
 					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
-					// A linked catalog folder, or another sync of this workspace that held its lock: nothing was touched
-					catalogDegraded = true;
-					catalog = { refused: err.message };
-					out.line(`warning: the service catalog was not synced: ${err.message}`);
+					// .rocketride became a link (or another folder) while init ran: it stops here, writing nothing more
+					await disconnectAll();
+					out.result({ uri, workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					return 1;
 				}
 				await disconnectAll();
+
+				// step: .rocketride once more, right before the package and docs writes below (see the first check)
+				try {
+					checkWorkspaceCache(workspaceRoot, (line) => out.line(line));
+				} catch (err) {
+					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
+					out.result({ uri, workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					return 1;
+				}
 
 				// step: vendor the platform packages from the same server
 				const base = toHttpBase(uri);

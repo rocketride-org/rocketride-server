@@ -67,15 +67,16 @@ loop is a command.
   the CLAUDE.md stub, and ensure `.gitignore` covers `.rocketride/` and
   `.env`. Idempotent — re-run any time to refresh against the connected
   server. The catalog step fetches each node's full definition with
-  `getService(name)`, only for a node with no file or a changed digest or
-  server version. A node that could not be fetched, or another sync of the
-  workspace still running after a short wait, makes the run degraded: the
-  other steps still run, `init` exits 1, and the `--json` result carries
-  `initialized: false` and `catalog` (`{fetched, kept, removed, failed,
-  skipped}`, or `{refused}` with the reason). Run `init` again to retry. A
-  `.rocketride` or `.rocketride/schema` that is a link, is not a folder, or
-  resolves outside the workspace stops `init` before it writes anything,
-  with the same exit code and `catalog: {refused}`.
+  `getService(name)`, only for a node with no file, a changed digest or
+  server version, or a file that is not the one the sync wrote. A node that
+  could not be fetched makes the run degraded: the other steps still run,
+  `init` exits 1, and the `--json` result carries `initialized: false` and
+  `catalog` (`{fetched, kept, removed, failed, skipped}`). Run `init` again
+  to retry. A `.rocketride` or `.rocketride/schema` that is a link, is not a
+  folder, or resolves outside the workspace stops `init` (at its start, or
+  when the catalog step or the check before the package and docs writes
+  finds it) before it writes anything more, with the same exit code and
+  `catalog: {refused}` with the reason.
 - `rocketride login [--deploy] [--apikey <key>]` — (re)authenticate and
   save credentials to `.env` (and make `.env` git-ignored in the same
   step). OSS servers take an API key; saas servers open the browser to

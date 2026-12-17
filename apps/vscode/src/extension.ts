@@ -691,8 +691,13 @@ function registerUtilityCommands(context: vscode.ExtensionContext): void {
 				return;
 			}
 			try {
-				await agentManager.uninstallAll(workspaceFolder.uri);
-				vscode.window.showInformationMessage('RocketRide agent documentation removed.');
+				const leftInPlace = await agentManager.uninstallAll(workspaceFolder.uri);
+				if (leftInPlace) {
+					// The stubs went; the docs and catalog under .rocketride were not touched
+					vscode.window.showWarningMessage(`RocketRide agent stubs removed; the documentation under .rocketride was left in place: ${leftInPlace}`);
+				} else {
+					vscode.window.showInformationMessage('RocketRide agent documentation removed.');
+				}
 			} catch (err) {
 				vscode.window.showErrorMessage(`Failed to remove agent documentation: ${err}`);
 			}
@@ -808,7 +813,7 @@ function setupConnectionEventHandlers(): void {
 	// update exactly once, however many editors are open. See
 	// catalogueDiagnostic for what is said and what is deliberately not.
 	const reportCatalogue = createCatalogueReporter();
-	connectionManager?.on('shell:servicesUpdated', (payload: { services: Record<string, unknown>; version?: number; servicesError?: string }) => {
+	connectionManager?.on('shell:servicesUpdated', (payload: { services: Record<string, unknown>; version?: number; session?: number; servicesError?: string }) => {
 		const diagnostic = reportCatalogue(payload);
 		if (diagnostic?.level === 'error') {
 			getLogger().error(diagnostic.message);
@@ -823,12 +828,16 @@ function setupConnectionEventHandlers(): void {
 		}
 		const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
 		if (!workspaceFolder) return;
-		// The client that served this list answers for each node: a reconnect
-		// during the sync must not mix another connection's definitions in
-		const client = connectionManager?.getClient();
-		if (!client) return;
+		// The connection that returned this list answers for each node: once it
+		// is gone (a reconnect, the SDK's own included) no definition of another
+		// connection is mixed in, and the new connection's list starts its own sync
+		const manager = connectionManager;
+		const client = manager?.getClient();
+		if (!manager || !client || payload.session === undefined) return;
+		const session = payload.session;
+		const isCurrent = (): boolean => manager.currentSession() === session && manager.isConnected();
 
-		syncServiceCatalog(workspaceFolder.uri, payload.services, (name) => client.getService(name), payload.version).catch((err) => {
+		syncServiceCatalog(workspaceFolder.uri, payload.services, client, payload.version, isCurrent).catch((err) => {
 			const logger = getLogger();
 			logger.output(`${icons.warning} Failed to sync service catalog: ${err}`);
 		});

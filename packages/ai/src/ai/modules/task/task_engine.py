@@ -91,6 +91,7 @@ from ai.constants import (
     CONST_READY_POLL_INTERVAL,
     CONST_STATUS_UPDATE_CANCEL_TIMEOUT,
     CONST_FAILURE_RECORD_TIMEOUT,
+    CONST_LOG_STOP_SEAL_SECONDS,
     CONST_STATUS_HISTORY_LIMIT,
     CONST_STATUS_MESSAGE_CHARS,
     CONST_ANALYTICS_SLOWEST_DOCS,
@@ -5319,19 +5320,46 @@ class TaskEngine(DAPBase):
         (:func:`stop_outcome`), and leaves the map, so the teardown neither
         ends it again nor overwrites it. A writer another holder's continuum
         shares (one stream, one writer) is left open for them: the last of
-        them ends it.
+        them ends it. An engine whose teardown has begun, or whose stop was
+        asked for, keeps the writer: the engine ended first, and its teardown
+        ends every writer it holds with how it ended.
 
-        Best-effort, as the teardown's close is: a failure is logged.
+        Best-effort, as the teardown's close is, and bounded as a server stop
+        bounds a run's end (``CONST_LOG_STOP_SEAL_SECONDS``): a store that does
+        not answer must not hold this removal, nor the removals a release loop
+        makes after it. A failure or the bound is logged, never raised.
 
         Args:
             key: The leaving control's registry key.
             reason: Why it left ('user', 'ttl', 'unpublished', ...).
         """
-        writer = self._run_logs.pop(key, None)
-        if writer is None or writer in self._run_logs.values():
-            return
-        try:
+
+        async def detach_and_end() -> None:
+            """Take the leaving run's writer out of the map, then end it with its own outcome."""
+            # Under the open lock: an open of this key still in flight has
+            # registered its writer by the time the lock is free, so it is
+            # taken here rather than left for the teardown to end with
+            # another run's outcome
+            async with self._run_log_open_lock:
+                if self._is_terminating:
+                    return
+                writer = self._run_logs.pop(key, None)
+                if writer is None or writer in self._run_logs.values():
+                    return
+            # Outside the lock: the other holders' opens do not wait on this store write
             await writer.end_run(stop_outcome(reason), reason=reason)
+
+        try:
+            # Cut off at the bound, end_run closes the writer without its last
+            # upload, and its stream's next open closes the chapter as
+            # interrupted; cut off while an open held the lock, the writer
+            # stays in the map and the teardown ends it
+            await asyncio.wait_for(detach_and_end(), CONST_LOG_STOP_SEAL_SECONDS)
+        except asyncio.TimeoutError:
+            warning(
+                f'The run log of {key} was not ended within {CONST_LOG_STOP_SEAL_SECONDS:g} s: a run-log store '
+                'write did not answer'
+            )
         except Exception as e:
             self.debug_message(f'Run-log close failed for {key}: {e}')
 

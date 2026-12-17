@@ -232,9 +232,13 @@ export class AgentManager {
 	}
 
 	/**
-	 * Uninstall stubs for all agents in the workspace.
+	 * Uninstall stubs for all agents in the workspace, then the docs and the
+	 * catalog under .rocketride.
+	 *
+	 * @param workspaceRoot - The workspace folder.
+	 * @returns Undefined when everything went; otherwise why .rocketride was left in place (the stubs went).
 	 */
-	async uninstallAll(workspaceRoot: vscode.Uri): Promise<void> {
+	async uninstallAll(workspaceRoot: vscode.Uri): Promise<string | undefined> {
 		const logger = getLogger();
 
 		for (const installer of this.installers) {
@@ -248,8 +252,9 @@ export class AgentManager {
 		try {
 			checkWorkspaceCache(workspaceRoot.fsPath);
 		} catch (err) {
-			logger.output(`${icons.warning} ${err instanceof Error ? err.message : String(err)}`);
-			return;
+			const reason = err instanceof Error ? err.message : String(err);
+			logger.output(`${icons.warning} ${reason}`);
+			return reason;
 		}
 
 		// Remove .rocketride/docs/ directory
@@ -278,6 +283,7 @@ export class AgentManager {
 		} catch {
 			// File doesn't exist — nothing to do
 		}
+		return undefined;
 	}
 
 	/**

@@ -684,11 +684,22 @@ async def run_init(args) -> int:
                     f'fetched ({", ".join(catalog["failed"])}); run `rocketride init` again to retry them.'
                 )
         except ServiceCatalogSyncRefused as err:
-            # A linked catalog folder, or another sync of this workspace that held its lock: nothing was touched
-            catalog_degraded = True
-            catalog = {'refused': str(err)}
-            out.line(f'warning: the service catalog was not synced: {err}')
+            # .rocketride became a link (or another folder) while init ran: it stops here, writing nothing more
+            await disconnect_all()
+            out.result(
+                {'uri': uri, 'workspaceRoot': workspace_root, 'initialized': False, 'catalog': {'refused': str(err)}}
+            )
+            return 1
         await disconnect_all()
+
+        # step: .rocketride once more, right before the package and docs writes below (see the first check)
+        try:
+            check_workspace_cache(workspace_root, out.line)
+        except ServiceCatalogSyncRefused as err:
+            out.result(
+                {'uri': uri, 'workspaceRoot': workspace_root, 'initialized': False, 'catalog': {'refused': str(err)}}
+            )
+            return 1
 
         # step: vendor the platform packages from the same server — every
         # fetch stands alone, so one unreachable artifact cannot cost the

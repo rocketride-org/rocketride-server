@@ -121,6 +121,10 @@ export class ConnectionManager extends EventEmitter {
 	private cachedIcons: Record<string, string> | null = null;
 	private cachedServicesError: string | null = null;
 	private servicesRefresh = new GenerationOwnedOperationSlot();
+	// Counts every connect and disconnect the SDK reports, the ones of its own
+	// reconnects included: work bound to one connection (the workspace catalog
+	// sync) compares it to know the connection it started on is still the one
+	private sessionCount = 0;
 
 	/** Which settings group this connection reads from. */
 	public readonly group: ConnectionGroup;
@@ -781,6 +785,7 @@ export class ConnectionManager extends EventEmitter {
 				this.emit('shell:event', message);
 			},
 			onConnected: async () => {
+				this.sessionCount++;
 				const generation = this.connectionGeneration.callbackGeneration;
 				if (!this.connectionGeneration.isCurrentCallback(generation) || this.isDisposing) return;
 				// Success ends the retry regime and re-arms the backoff.
@@ -802,6 +807,7 @@ export class ConnectionManager extends EventEmitter {
 				});
 			},
 			onDisconnected: async (reason?: string, hasError?: boolean) => {
+				this.sessionCount++;
 				const generation = this.connectionGeneration.callbackGeneration;
 				if (!this.connectionGeneration.isCurrentCallback(generation) || this.isDisposing) return;
 				this.logger.output(`${icons.warning} WebSocket disconnected (reason: ${reason ?? 'unknown'}, error: ${hasError ?? false})`);
@@ -1057,6 +1063,16 @@ export class ConnectionManager extends EventEmitter {
 	// SERVICES CACHE
 	// =========================================================================
 
+	/**
+	 * The connection a list of services was fetched on: a value that changes
+	 * with every connect and disconnect, the SDK's own reconnects included.
+	 *
+	 * @returns The current connection's identity.
+	 */
+	public currentSession(): number {
+		return this.sessionCount;
+	}
+
 	public getCachedServices(): { services: Record<string, unknown>; icons: Record<string, string>; servicesError?: string } {
 		if (!this.isConnected()) {
 			return { services: {}, icons: {}, servicesError: 'Not connected' };
@@ -1079,6 +1095,8 @@ export class ConnectionManager extends EventEmitter {
 			return;
 		}
 
+		// The connection this list is fetched on, carried with it to the catalog sync
+		const session = this.sessionCount;
 		await this.servicesRefresh.run(
 			generation,
 			isCurrent,
@@ -1091,7 +1109,7 @@ export class ConnectionManager extends EventEmitter {
 					this.cachedIcons = icons;
 					this.cachedServicesError = null;
 					// version: the list's engine services version, which the workspace catalog sync records
-					this.emit('shell:servicesUpdated', { services, icons, version: outcome.value.version, servicesError: undefined });
+					this.emit('shell:servicesUpdated', { services, icons, version: outcome.value.version, session, servicesError: undefined });
 					return;
 				}
 				const msg = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);

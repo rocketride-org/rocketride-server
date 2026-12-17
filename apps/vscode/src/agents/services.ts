@@ -26,8 +26,8 @@
  *
  * Syncs the server's service catalog to .rocketride/ in the workspace:
  *   1. Individual schema files:  .rocketride/schema/<component>.json, each
- *      the node's full definition, fetched only where it is missing or its
- *      digest changed
+ *      the node's full definition, fetched only where it is missing, its
+ *      digest changed or its bytes are not the ones written
  *   2. Obsolete schema cleanup:  the folder holds exactly what the server serves
  *   3. Master catalog:           .rocketride/services-catalog.json
  *   4. Sync record:              .rocketride/services-sync.json
@@ -46,43 +46,45 @@ import { syncServiceCatalog as syncServiceCatalogCommon, type ServiceCatalogSync
 /** How long one node's definition may take, in ms: a request the server never answers fails that node alone. */
 export const SERVICE_FETCH_TIMEOUT_MS = 30_000;
 
-// The sync in progress, if any. Syncs run one after another: two at once
-// would read the same record and could each write a file the other's
-// record does not describe (the sync's lock file also keeps a CLI out)
+/** What the sync needs of the editor's client: a request with its own deadline. */
+interface ServiceClient {
+	call<T = unknown>(command: string, args?: Record<string, unknown>, options?: { timeout?: number }): Promise<T>;
+}
+
+// The sync in progress, if any. The editor's syncs run one after another:
+// two at once would fetch the same nodes twice (the sync itself stays
+// correct when a CLI syncs the same workspace at the same time)
 let running: Promise<unknown> = Promise.resolve();
 
 /**
- * A fetcher that fails a node whose definition takes longer than
- * {@link SERVICE_FETCH_TIMEOUT_MS}, so one request the server never
- * answers cannot hold the sync, and the next one, forever.
- *
- * @param fetchService - Asks the connected server for one node's full definition.
- * @param timeoutMs - The per-node deadline.
- * @returns The bounded fetcher.
- */
-export function withDeadline(fetchService: ServiceFetcher, timeoutMs: number = SERVICE_FETCH_TIMEOUT_MS): ServiceFetcher {
-	return (name) => {
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const deadline = new Promise<never>((_, reject) => {
-			timer = setTimeout(() => reject(new Error(`no answer within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
-		});
-		return Promise.race([fetchService(name), deadline]).finally(() => clearTimeout(timer));
-	};
-}
-
-/**
  * Sync service catalog data to .rocketride/ when the server sends services.
- * Syncs run one at a time, each node with a deadline.
+ *
+ * Syncs run one at a time. Each node's request carries its own deadline,
+ * {@link SERVICE_FETCH_TIMEOUT_MS}, so a request the server never answers is
+ * dropped by the client and fails that node alone. The sync belongs to the
+ * connection that returned the list: a queued sync whose connection is no
+ * longer the current one does not start, and once the connection changes no
+ * further definition is taken from the client (the node fails, keeps its
+ * previous file and is fetched again by the sync the new connection's list
+ * starts).
  *
  * @param workspaceRoot - The workspace folder that owns .rocketride/.
  * @param services - The services map from the connected server.
- * @param fetchService - Asks the connected server for one node's full definition.
+ * @param client - The connected client that returned the list.
  * @param engineVersion - The list's `version`.
- * @returns What the sync did.
+ * @param isCurrent - Whether the connection that returned the list is still the current one.
+ * @returns What the sync did, or undefined for a sync that did not start.
  */
-export function syncServiceCatalog(workspaceRoot: vscode.Uri, services: Record<string, unknown>, fetchService: ServiceFetcher, engineVersion?: number): Promise<ServiceCatalogSyncResult> {
+export function syncServiceCatalog(workspaceRoot: vscode.Uri, services: Record<string, unknown>, client: ServiceClient, engineVersion: number | undefined, isCurrent: () => boolean): Promise<ServiceCatalogSyncResult | undefined> {
 	const logger = getLogger();
-	const sync = running.then(() => syncServiceCatalogCommon(workspaceRoot.fsPath, services, withDeadline(fetchService), (line) => logger.output(`${icons.info} ${line}`), { engineVersion }));
+	const changed = (): Error => new Error('the connection changed during the sync');
+	const fetchService: ServiceFetcher = async (name) => {
+		if (!isCurrent()) throw changed();
+		const answer = await client.call<Record<string, unknown>>('rrext_services', { service: name }, { timeout: SERVICE_FETCH_TIMEOUT_MS });
+		if (!isCurrent()) throw changed();
+		return answer;
+	};
+	const sync = running.then(() => (isCurrent() ? syncServiceCatalogCommon(workspaceRoot.fsPath, services, fetchService, (line) => logger.output(`${icons.info} ${line}`), { engineVersion }) : undefined));
 	// The next sync waits for this one whether it succeeds or fails
 	running = sync.catch(() => undefined);
 	return sync;

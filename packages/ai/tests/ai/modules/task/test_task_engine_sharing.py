@@ -1007,6 +1007,134 @@ async def test_a_run_log_two_holders_share_is_left_to_the_one_that_stays(catalog
     assert engine._run_logs == {b.key: shared}
 
 
+async def _run_ready(turns: int = 20) -> None:
+    """Let every task that can run on the loop run until it waits on something."""
+    for _ in range(turns):
+        await asyncio.sleep(0)
+
+
+def _ending_writer(end_run=None) -> MagicMock:
+    """A run-log writer whose end is recorded: ``end_run`` awaited, ``mark_ending`` a plain call as the engine makes it."""
+    writer = MagicMock(is_live=True, last_seq=0, last_offered_seq=0, chapter_begin_seq=None)
+    writer.end_run = AsyncMock(return_value=True) if end_run is None else end_run
+    return writer
+
+
+@pytest.mark.asyncio
+async def test_a_run_log_still_opening_when_its_holder_leaves_is_ended_with_its_own_outcome(
+    catalog, engines, monkeypatch
+):
+    """An open in flight registers its writer after the removal looked: that writer must not be left behind.
+
+    Left in the engine's map, the teardown would end it later with the engine's
+    outcome, which is another run's.
+    """
+    from ai.account import Store
+
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    # A second holder keeps the engine running after A leaves
+    await _start(ts, _copy(), user='user-a')
+    engine = a.task
+    gate = asyncio.Event()
+    made: List[Any] = []
+
+    class _OpeningWriter:
+        """The writer _open_run_log makes, whose open waits on ``gate`` (a store slow to answer)."""
+
+        def __init__(self, *args, **kwargs):
+            self.key = object()
+            self.is_live, self.is_opening = False, True
+            self.end_run = AsyncMock(return_value=True)
+            self.mark_ending = MagicMock()
+            made.append(self)
+
+        async def open(self, **kwargs):
+            await gate.wait()
+            self.is_live, self.is_opening = True, False
+
+    monkeypatch.setattr(task_engine, 'RunLogWriter', _OpeningWriter)
+    monkeypatch.setattr(Store, 'file_store', lambda *args, **kwargs: None)
+    engine._run_logs = {}
+    engine._run_log_failed.discard(a.key)
+
+    opening = asyncio.ensure_future(engine._run_log_for(a.key))
+    await _run_ready()
+    assert len(made) == 1, 'the open is in flight'
+    stopping = asyncio.ensure_future(ts.stop_task(a.key, reason='user'))
+    await _run_ready()
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(opening, stopping), timeout=5)
+
+    made[0].end_run.assert_awaited_once()
+    assert made[0].end_run.await_args.args[0] == 'cancelled'
+    assert a.key not in engine._run_logs, 'the teardown would end it with another run outcome'
+
+
+@pytest.mark.asyncio
+async def test_a_holder_that_leaves_while_the_engine_tears_down_keeps_the_engines_outcome(catalog, engines):
+    """The engine ended first (here a crash): the run's log reads how the engine ended, written once, by the teardown."""
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    b = await _start(ts, _copy(), user='user-a')
+    engine = a.task
+    a_log, b_log = _ending_writer(), _ending_writer()
+    engine._run_logs = {a.key: a_log, b.key: b_log}
+
+    # The teardown is held at its first status update, past its start
+    gate, paused = asyncio.Event(), asyncio.Event()
+    real_status_update = engine._send_status_update
+
+    async def held_status_update(*args, **kwargs):
+        if not gate.is_set():
+            paused.set()
+            await gate.wait()
+        return await real_status_update(*args, **kwargs)
+
+    engine._send_status_update = held_status_update
+    # A signal ended the process, as the exit's classification records it
+    engine._crash = 'SIGSEGV (code 11)'
+    crashing = asyncio.ensure_future(_crash(engine))
+    await asyncio.wait_for(paused.wait(), timeout=5)
+
+    stopping = asyncio.ensure_future(ts.stop_task(a.key, reason='unpublished'))
+    await _run_ready()
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(crashing, stopping), timeout=5)
+
+    a_log.end_run.assert_awaited_once()
+    assert a_log.end_run.await_args.args[0] == 'error', 'the removal wrote its own outcome over the crash'
+    assert a_log.end_run.await_args.kwargs['reason'] is None
+
+
+@pytest.mark.asyncio
+async def test_a_run_log_store_that_does_not_answer_does_not_hold_the_removal(catalog, engines, monkeypatch):
+    """The run's end is best-effort: past its bound the removal goes on, and so do the removals a release makes after it."""
+    monkeypatch.setattr(task_engine, 'CONST_LOG_STOP_SEAL_SECONDS', 0.05, raising=False)
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    b = await _start(ts, _copy(), user='user-a')
+    engine = a.task
+    never = asyncio.Event()
+
+    async def store_does_not_answer(*args, **kwargs):
+        await never.wait()
+
+    a_log = _ending_writer(AsyncMock(side_effect=store_does_not_answer))
+    engine._run_logs = {a.key: a_log, b.key: _ending_writer()}
+
+    stopping = asyncio.ensure_future(ts.stop_task(a.key, reason='user'))
+    done, _ = await asyncio.wait({stopping}, timeout=2)
+    if not done:
+        stopping.cancel()
+        await asyncio.gather(stopping, return_exceptions=True)
+    assert stopping in done, 'the removal waited on a run-log store that does not answer'
+
+    assert stopping.result() is True
+    assert a.key not in ts._task_control
+    a_log.end_run.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_stop_on_the_last_hold_stops_the_engine(catalog, engines):
     """The last hold's Stop takes the engine with it, and a @spec control is gone."""

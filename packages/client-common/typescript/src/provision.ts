@@ -263,32 +263,42 @@ export const SERVICES_SYNC_FILE = 'services-sync.json';
 /** How many node definitions the sync asks the server for at once. */
 export const SERVICE_FETCH_CONCURRENCY = 4;
 
-/** Workspace file one sync holds while it runs, so a CLI and an editor never sync one workspace at once. */
-export const SERVICES_SYNC_LOCK_FILE = 'services-sync.lock';
+/**
+ * The shape of services-sync.json this code writes and reads. A sidecar of
+ * another shape (one written before records carried the hash of their
+ * file, or by a newer client) is read as no record at all, so every node is
+ * fetched again.
+ */
+export const SERVICES_SYNC_FORMAT = 2;
 
-/** How long a sync waits for another one's lock, in ms. */
-export const SERVICE_SYNC_LOCK_WAIT_MS = 10_000;
-
-/** How often a waiting sync looks at the lock again, in ms. */
-export const SERVICE_SYNC_LOCK_RETRY_MS = 500;
-
-/** The age, in ms, at which a lock whose holder never removed it is taken over. */
-export const SERVICE_SYNC_LOCK_STALE_MS = 300_000;
+/** The largest services-sync.json or schema file the sync reads (bytes); a larger one is not trusted. */
+const MAX_CACHE_FILE = 16 * 1024 * 1024;
 
 /** The ending of the temporary file each file the sync writes goes to before it replaces the file. */
 const TEMP_SUFFIX = '.rr-sync-tmp';
 
-/** The sidecar's record of one node: the digest its schema file was fetched at and the list version it was fetched under. */
+/**
+ * The temporary files this sync makes beside the catalog and the sidecar
+ * ({@link writeCacheFile}): only these are cleaned up when a sync that
+ * stopped half-way left one.
+ */
+const OWN_TEMP_NAME = /^\.(services-catalog|services-sync)\.json\.\d+-[0-9a-f]{8}\.rr-sync-tmp$/;
+
+/**
+ * The sidecar's record of one node: the digest its schema file was fetched
+ * at, the list version it was fetched under, and the SHA-256 of the bytes
+ * written to the file.
+ */
 interface SyncRecord {
 	sha256: string;
 	version: unknown;
+	fileSha256: string;
 }
 
 /**
- * The sync refused to run, and touched nothing: `.rocketride` or its
- * schema folder is a link, is not a folder, or does not resolve to its
- * place in the workspace; or another sync of the workspace held its lock
- * for longer than the sync waits.
+ * The sync refused to run: `.rocketride` or its schema folder is a link,
+ * is not a folder, or does not resolve to its place in the workspace, or
+ * was replaced while the sync fetched. Nothing was written.
  */
 export class ServiceCatalogSyncRefused extends Error {
 	constructor(message: string) {
@@ -313,33 +323,34 @@ function digestOf(entry: unknown): string | undefined {
 }
 
 /**
- * Read the sidecar. A missing or unreadable one is an empty record, so
- * every node is fetched again. A node's record that names no version of
- * its own takes the sidecar's top-level `version`.
+ * Read the sidecar. A missing, unreadable or unrecognised one is no record
+ * at all, so every node is fetched again. A record without the hash of its
+ * file, or a sidecar of another `format`, counts as none.
  *
  * @param sidecarPath - Path of `.rocketride/services-sync.json`.
  * @returns The recorded top-level version and the per-node records.
  */
 function readSyncRecord(sidecarPath: string): { version: unknown; nodes: Record<string, SyncRecord> } {
+	const data = readRegular(sidecarPath);
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(fs.readFileSync(sidecarPath, 'utf-8'));
+		parsed = data === undefined ? undefined : JSON.parse(data.toString('utf-8'));
 	} catch {
 		return { version: null, nodes: {} };
 	}
 	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { version: null, nodes: {} };
 	const record = parsed as Record<string, unknown>;
-	const topVersion = record.version ?? null;
+	if (record.format !== SERVICES_SYNC_FORMAT) return { version: null, nodes: {} };
 	const nodes: Record<string, SyncRecord> = {};
 	if (record.nodes && typeof record.nodes === 'object' && !Array.isArray(record.nodes)) {
 		for (const [name, node] of Object.entries(record.nodes as Record<string, unknown>)) {
 			const digest = digestOf(node);
-			if (!digest) continue;
-			const own = (node as Record<string, unknown>).version;
-			nodes[name] = { sha256: digest, version: own === undefined ? topVersion : own };
+			const fileHash = (node as Record<string, unknown>)?.fileSha256;
+			if (!digest || typeof fileHash !== 'string' || !fileHash) continue;
+			nodes[name] = { sha256: digest, version: (node as Record<string, unknown>).version ?? null, fileSha256: fileHash };
 		}
 	}
-	return { version: topVersion, nodes };
+	return { version: record.version ?? null, nodes };
 }
 
 /**
@@ -358,6 +369,55 @@ function isOwnFile(target: string): boolean {
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * Read a file the sync owns, or undefined when it is not a regular file of
+ * up to {@link MAX_CACHE_FILE} bytes. A link, a folder, a device or a pipe
+ * at the name is never opened as a file: a pipe would block the read. The
+ * open does not follow a link nor wait on a pipe where the platform has
+ * those flags, and the opened handle is checked again.
+ *
+ * @param target - The path.
+ * @returns The bytes, or undefined.
+ */
+function readRegular(target: string): Buffer | undefined {
+	let fd: number;
+	try {
+		const stat = fs.lstatSync(target);
+		if (!stat.isFile() || stat.size > MAX_CACHE_FILE) return undefined;
+		fd = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+	} catch {
+		return undefined;
+	}
+	try {
+		if (!fs.fstatSync(fd).isFile()) return undefined;
+		const chunks: Buffer[] = [];
+		let size = 0;
+		for (;;) {
+			const chunk = Buffer.alloc(1 << 20);
+			const count = fs.readSync(fd, chunk, 0, chunk.length, null);
+			if (count === 0) return Buffer.concat(chunks);
+			size += count;
+			if (size > MAX_CACHE_FILE) return undefined;
+			chunks.push(chunk.subarray(0, count));
+		}
+	} catch {
+		return undefined;
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+/**
+ * The SHA-256 of a regular file's bytes ({@link readRegular}), or undefined when it cannot be read as one.
+ *
+ * @param target - The path.
+ * @returns The hex digest, or undefined.
+ */
+function fileSha256(target: string): string | undefined {
+	const data = readRegular(target);
+	return data === undefined ? undefined : crypto.createHash('sha256').update(data).digest('hex');
 }
 
 /**
@@ -445,6 +505,44 @@ export function checkWorkspaceCache(workspaceRoot: string, onProgress: ProgressS
 }
 
 /**
+ * A folder's identity on its volume (device and inode, or volume and file
+ * index on Windows), not following it.
+ *
+ * @param folder - The folder.
+ * @returns Its identity as text.
+ */
+function identityOf(folder: string): string {
+	const stat = fs.lstatSync(folder, { bigint: true });
+	return `${stat.dev}:${stat.ino}`;
+}
+
+/**
+ * Refuse the sync when `.rocketride` or its schema folder is no longer the
+ * folder it checked at its start.
+ *
+ * @param workspaceRoot - The workspace, as {@link checkWorkspaceCache} returned it.
+ * @param folders - Each folder and its identity ({@link identityOf}) at the start.
+ * @param onProgress - Told the refusal, if any.
+ * @throws ServiceCatalogSyncRefused when a folder became a link, or was replaced by another folder.
+ */
+function checkUnchanged(workspaceRoot: string, folders: Map<string, string>, onProgress: ProgressSink): void {
+	checkWorkspaceCache(workspaceRoot, onProgress);
+	for (const [folder, identity] of folders) {
+		let same: boolean;
+		try {
+			same = identityOf(folder) === identity;
+		} catch {
+			same = false;
+		}
+		if (!same) {
+			const refusal = `${folder} was replaced while the service catalog was synced; the service catalog is not synced.`;
+			onProgress(refusal);
+			throw new ServiceCatalogSyncRefused(refusal);
+		}
+	}
+}
+
+/**
  * The platform's reason for a refused operation.
  *
  * @param err - What the operation threw.
@@ -465,13 +563,12 @@ function reasonOf(err: unknown): string {
  * already holds the content is not rewritten.
  *
  * @param target - The file's path (its folder exists).
- * @param content - The text, written as UTF-8.
+ * @param content - The bytes.
  * @returns True when the file was written.
  * @throws Error when the write or the rename failed; the temporary file is gone and the target is as it was.
  */
-function writeCacheFile(target: string, content: string): boolean {
-	const next = Buffer.from(content, 'utf-8');
-	if (isOwnFile(target) && next.equals(fs.readFileSync(target))) {
+function writeCacheFile(target: string, content: Buffer): boolean {
+	if (isOwnFile(target) && content.equals(fs.readFileSync(target))) {
 		return false;
 	}
 	const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}-${crypto.randomBytes(4).toString('hex')}${TEMP_SUFFIX}`);
@@ -479,7 +576,13 @@ function writeCacheFile(target: string, content: string): boolean {
 	const fd = fs.openSync(temp, flags, 0o644);
 	try {
 		try {
-			fs.writeSync(fd, next);
+			// writeSync may take only part of the buffer (a full disk, a file-size limit): the rest is written
+			// until every byte is, and a call that takes none fails the file
+			for (let offset = 0; offset < content.length; ) {
+				const count = fs.writeSync(fd, content, offset, content.length - offset);
+				if (count <= 0) throw new Error(`could not write ${path.basename(target)}: the write took no bytes`);
+				offset += count;
+			}
 			fs.fsyncSync(fd);
 		} finally {
 			fs.closeSync(fd);
@@ -496,154 +599,33 @@ function writeCacheFile(target: string, content: string): boolean {
 	return true;
 }
 
-/** The content of a sync lock: the process holding it and when it was taken (ms since the epoch). */
-interface SyncLock {
-	pid: number;
-	timestamp: number;
-}
-
-/**
- * Whether a process of this id runs on this machine; true when that cannot be told.
- *
- * @param pid - The process id a lock names.
- * @returns False only for a process known to be gone (or an id no process can have).
- */
-function pidAlive(pid: unknown): boolean {
-	if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
-	if (pid === process.pid) return true;
-	try {
-		// Signal 0 delivers nothing: it only asks whether the process exists
-		process.kill(pid, 0);
-		return true;
-	} catch (err) {
-		return (err as NodeJS.ErrnoException).code !== 'ESRCH';
-	}
-}
-
-/**
- * The lock's content, or undefined when it is gone or holds no such content.
- *
- * @param lockPath - The lock file.
- * @returns What it holds.
- */
-function readLock(lockPath: string): Record<string, unknown> | undefined {
-	try {
-		const parsed: unknown = JSON.parse(fs.readFileSync(lockPath, 'utf-8').slice(0, 4096));
-		return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-/**
- * Whether a lock found in place was left by a sync that is gone: older
- * than {@link SERVICE_SYNC_LOCK_STALE_MS}, or its process no longer runs.
- * A lock that cannot be read counts as stale once it is older than the
- * wait, so one still being written is never taken.
- *
- * @param lockPath - The lock file.
- * @param holder - Its content as read, or undefined when it could not be read as a lock.
- * @returns True for a stale lock.
- */
-function lockIsStale(lockPath: string, holder: Record<string, unknown> | undefined): boolean {
-	const now = Date.now();
-	if (!holder) {
-		try {
-			return now - fs.lstatSync(lockPath).mtimeMs > SERVICE_SYNC_LOCK_WAIT_MS;
-		} catch {
-			return false;
-		}
-	}
-	const timestamp = holder.timestamp;
-	if (typeof timestamp !== 'number' || now - timestamp > SERVICE_SYNC_LOCK_STALE_MS) return true;
-	return !pidAlive(holder.pid);
-}
-
-/**
- * Take the workspace's sync lock, waiting a little for another sync to
- * finish and taking over a stale lock.
- *
- * @param lockPath - `.rocketride/services-sync.lock`.
- * @param onProgress - Progress line sink.
- * @returns The lock's content as written, which {@link releaseSyncLock} matches before removing it.
- * @throws ServiceCatalogSyncRefused when another sync of the workspace still holds the lock after the wait.
- */
-async function acquireSyncLock(lockPath: string, onProgress: ProgressSink): Promise<SyncLock> {
-	const deadline = Date.now() + SERVICE_SYNC_LOCK_WAIT_MS;
-	const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
-	for (;;) {
-		const mine: SyncLock = { pid: process.pid, timestamp: Date.now() };
-		let fd: number;
-		try {
-			fd = fs.openSync(lockPath, flags, 0o644);
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-			const holder = readLock(lockPath);
-			// Taken over only if it is still the lock judged stale: another sync may have taken it meanwhile
-			if (lockIsStale(lockPath, holder) && JSON.stringify(readLock(lockPath)) === JSON.stringify(holder)) {
-				try {
-					fs.unlinkSync(lockPath);
-					continue;
-				} catch (unlinkErr) {
-					if ((unlinkErr as NodeJS.ErrnoException).code === 'ENOENT') continue;
-				}
-			}
-			if (Date.now() >= deadline) {
-				const pid = holder?.pid;
-				const message = `Another sync of this workspace is running (process ${pid === undefined || pid === null ? 'unknown' : String(pid)}); the service catalog was not synced.`;
-				onProgress(message);
-				throw new ServiceCatalogSyncRefused(message);
-			}
-			await new Promise((resolve) => setTimeout(resolve, SERVICE_SYNC_LOCK_RETRY_MS));
-			continue;
-		}
-		try {
-			fs.writeSync(fd, JSON.stringify(mine));
-		} finally {
-			fs.closeSync(fd);
-		}
-		return mine;
-	}
-}
-
-/**
- * Remove the sync lock, if it is still the one this sync wrote (a stale
- * takeover may have replaced it).
- *
- * @param lockPath - The lock file.
- * @param mine - The content this sync wrote.
- */
-function releaseSyncLock(lockPath: string, mine: SyncLock): void {
-	const held = readLock(lockPath);
-	if (held && held.pid === mine.pid && held.timestamp === mine.timestamp) {
-		try {
-			fs.unlinkSync(lockPath);
-		} catch {
-			// Already gone
-		}
-	}
-}
-
 /**
  * Sync the services catalog + per-component schemas into .rocketride/.
  *
  * The workspace is a cache of what the server serves, keyed by each
  * node's digest (`sha256` on the list entry). A node's full definition is
  * fetched, one node per request and at most
- * {@link SERVICE_FETCH_CONCURRENCY} at a time, only when it has no schema
- * file, the sidecar (`.rocketride/services-sync.json`) has no record of
- * it, its digest differs from the recorded one, the list version it was
- * fetched under differs from the list's `version` (an engine upgrade can
- * change an expansion without changing a digest), or the list gives it no
- * digest (a server that predates the digests). Every other schema file is
- * left untouched. A node whose fetch fails keeps its schema file and its
- * old record, so the next sync retries it.
+ * {@link SERVICE_FETCH_CONCURRENCY} at a time, unless its schema file is
+ * current: the sidecar (`.rocketride/services-sync.json`) holds a record of
+ * it with the list's digest and `version`, and the file's bytes hash to the
+ * record's `fileSha256`, the hash of the bytes the sync wrote. A node the
+ * list gives no digest (a server that predates the digests) is fetched
+ * every time, and so is a file edited by hand. A node whose fetch fails
+ * keeps its schema file and its old record, so the next sync retries it.
  *
- * The sidecar records, per node, the digest of the version the server
- * actually served (the `sha256` the single-node answer carries; the
- * list's digest from a server that sends none) and the list version it
- * was fetched under; its top-level `version` is the list's only when no
- * node failed.
+ * The definitions are fetched first and held in memory; the folders are
+ * then checked again and every write and removal follows, with no wait
+ * between them. Each file is written before its record, so a sync that
+ * stops half-way leaves a file whose bytes no record matches, and that
+ * file is fetched again.
+ *
+ * There is no lock. Two syncs of one workspace at once (a CLI and an
+ * editor) cannot leave a file trusted under a record it does not match,
+ * because a record only counts when the file's bytes hash to it. What two
+ * such syncs can still do: fetch the same node twice; leave the catalog
+ * index of whichever wrote last until the next sync; and one sync's cleanup
+ * can remove the other's temporary file before it is renamed, which fails
+ * that node until the next sync.
  *
  * The sync owns three things and nothing else: the schema folder, which
  * after a sync holds exactly what the server serves (one file per node,
@@ -652,17 +634,14 @@ function releaseSyncLock(lockPath: string, mine: SyncLock): void {
  * sync goes on), and `services-catalog.json` (name, classType,
  * first-sentence description, lanes, and the optional invoke and sha256)
  * and `services-sync.json`, both rewritten whole from the list each run.
- * Nothing else under `.rocketride/` or in the workspace is touched but the
- * sync's lock file (`services-sync.lock`), held while it runs so one
- * workspace is synced by one process at a time. The sync never works
- * through a link: a `.rocketride` or schema folder that is a link, or
- * resolves outside its place in the workspace, is refused before anything
- * is read, created, written or removed; an entry whose name ends in a dot
- * or a space is named and left alone; a node whose name is held by
- * something that could not be removed fails, with nothing written to it;
- * and every file is written whole to a temporary file and renamed over its
- * target, which replaces a link or a hard link at the target instead of
- * writing through it.
+ * The sync never works through a link: a `.rocketride` or schema folder
+ * that is a link, or resolves outside its place in the workspace, is
+ * refused before anything is read, created, written or removed; an entry
+ * whose name ends in a dot or a space is named and left alone; a node
+ * whose name is held by something that could not be removed fails, with
+ * nothing written to it; and every file is written whole to a temporary
+ * file and renamed over its target, which replaces a link or a hard link
+ * at the target instead of writing through it.
  *
  * The schema file is the fetched definition as served (less the digest
  * that rides beside it, which the sidecar records): the node's
@@ -677,54 +656,19 @@ function releaseSyncLock(lockPath: string, mine: SyncLock): void {
  * @param options - The list's `version`.
  * @returns What the sync did (also told to `onProgress` in one summary line).
  * @throws ServiceCatalogSyncRefused when `.rocketride` or its schema folder is a link, not a folder, or resolves
- *   elsewhere, or another sync of the workspace holds its lock; the reason is also sent to `onProgress`, and
- *   nothing was touched.
+ *   elsewhere, at the start (nothing was touched) or when it is checked again before the writes (nothing was
+ *   written); the reason is also sent to `onProgress`.
  */
 export async function syncServiceCatalog(workspaceRoot: string, services: Record<string, unknown>, fetchService: ServiceFetcher, onProgress: ProgressSink = () => {}, options: SyncServiceCatalogOptions = {}): Promise<ServiceCatalogSyncResult> {
 	// step: the boundary, before anything is read, created, written or removed
 	const root = checkWorkspaceCache(workspaceRoot, onProgress);
 	const cacheDir = path.join(root, '.rocketride');
 	const schemaDir = path.join(cacheDir, 'schema');
-	const lockPath = path.join(cacheDir, SERVICES_SYNC_LOCK_FILE);
-	fs.mkdirSync(cacheDir, { recursive: true });
-
-	// step: one sync of a workspace at a time, across processes: two would
-	// read one record and each write files the other's record does not describe
-	const mine = await acquireSyncLock(lockPath, onProgress);
-	try {
-		fs.mkdirSync(schemaDir, { recursive: true });
-		return await syncLocked(cacheDir, schemaDir, services, fetchService, onProgress, options.engineVersion ?? null);
-	} finally {
-		releaseSyncLock(lockPath, mine);
-	}
-}
-
-/**
- * The sync itself, run while the workspace's sync lock is held (see {@link syncServiceCatalog}).
- *
- * @param cacheDir - `<workspace>/.rocketride`, checked and present.
- * @param schemaDir - Its schema folder, checked and present.
- * @param services - The services map from the list.
- * @param fetchService - Asks the server for one node's full definition.
- * @param onProgress - Progress line sink.
- * @param listVersion - The list's `version`, or null.
- * @returns What the sync did.
- */
-async function syncLocked(cacheDir: string, schemaDir: string, services: Record<string, unknown>, fetchService: ServiceFetcher, onProgress: ProgressSink, listVersion: number | null): Promise<ServiceCatalogSyncResult> {
+	fs.mkdirSync(schemaDir, { recursive: true });
+	const folders = new Map([cacheDir, schemaDir].map((folder) => [folder, identityOf(folder)]));
 	const sidecarPath = path.join(cacheDir, SERVICES_SYNC_FILE);
+	const listVersion = options.engineVersion ?? null;
 	const skipped: string[] = [];
-
-	// step: a temporary file a sync that stopped half-way left beside the catalog or the sidecar
-	for (const entry of fs.readdirSync(cacheDir, { withFileTypes: true })) {
-		const leftover = path.join(cacheDir, entry.name);
-		if (entry.name.endsWith(TEMP_SUFFIX) && isOwnFile(leftover)) {
-			try {
-				fs.unlinkSync(leftover);
-			} catch {
-				// Left for the next sync
-			}
-		}
-	}
 
 	const recorded = readSyncRecord(sidecarPath);
 
@@ -743,6 +687,88 @@ async function syncLocked(cacheDir: string, schemaDir: string, services: Record<
 		}
 		expected.add(`${safeName}.json`);
 		schemaPaths.set(name, schemaPath);
+	}
+
+	// step: decide per component whether its schema file is current: its
+	// record matches the list, and the file holds the very bytes the record
+	// was written for
+	const toFetch: string[] = [];
+	for (const [name, schemaPath] of schemaPaths) {
+		const digest = digestOf(services[name]);
+		const record = recorded.nodes[name];
+		if (!digest || !record || record.sha256 !== digest || record.version !== listVersion || !isOwnFile(schemaPath) || fileSha256(schemaPath) !== record.fileSha256) {
+			toFetch.push(name);
+		}
+	}
+
+	// step: fetch the stale components, a few at a time, into memory;
+	// nothing is written while a fetch is awaited
+	const fetchedBytes = new Map<string, Buffer>();
+	const served = new Map<string, string>();
+	const failed = new Set<string>();
+	let next = 0;
+	let stopped = false;
+	const worker = async (): Promise<void> => {
+		while (!stopped && next < toFetch.length) {
+			const name = toFetch[next++];
+			let reason = 'the server returned no definition';
+			try {
+				const answer: unknown = await fetchService(name);
+				if (answer && typeof answer === 'object' && !Array.isArray(answer)) {
+					// The digest of the version the server served rides beside the
+					// definition: it is recorded, not written, so the schema file is
+					// the definition as served
+					let definition = answer as Record<string, unknown>;
+					const servedDigest = digestOf(definition);
+					if (servedDigest) {
+						served.set(name, servedDigest);
+						definition = Object.fromEntries(Object.entries(definition).filter(([key]) => key !== 'sha256'));
+					}
+					fetchedBytes.set(name, Buffer.from(JSON.stringify(definition, null, 2), 'utf-8'));
+					continue;
+				}
+			} catch (err) {
+				reason = reasonOf(err);
+			}
+			failed.add(name);
+			const kept = isOwnFile(schemaPaths.get(name) as string) ? 'kept its previous schema file' : 'it has no schema file';
+			onProgress(`Could not fetch the definition of ${name} (${reason}); ${kept}.`);
+		}
+	};
+	// An error that escapes one worker (a progress sink that throws) stops
+	// the others from taking another name, and every one has ended before the
+	// sync goes on or throws: no fetch outlives it
+	const outcomes = await Promise.allSettled(
+		Array.from({ length: Math.min(SERVICE_FETCH_CONCURRENCY, toFetch.length) }, () =>
+			worker().catch((err: unknown) => {
+				stopped = true;
+				throw err;
+			})
+		)
+	);
+	const escaped = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
+	if (escaped) throw escaped.reason;
+
+	// step: the folders again, by identity, right before the writes and
+	// removals. The check is not atomic with them: it stops a workspace that
+	// arrives with a link in it (a cloned repository) and a folder swapped
+	// while the definitions were fetched; a process that can write inside the
+	// workspace while the sync runs has the user's own rights and is outside
+	// what this check can stop
+	checkUnchanged(root, folders, onProgress);
+
+	// step: a temporary file a sync that stopped half-way left beside the
+	// catalog or the sidecar: only the names this sync gives its own
+	// temporary files, never another file that happens to end the same way
+	for (const entry of fs.readdirSync(cacheDir, { withFileTypes: true })) {
+		const leftover = path.join(cacheDir, entry.name);
+		if (OWN_TEMP_NAME.test(entry.name) && isOwnFile(leftover)) {
+			try {
+				fs.unlinkSync(leftover);
+			} catch {
+				// Left for the next sync
+			}
+		}
 	}
 
 	// step: the folder holds exactly what the server serves. Every direct
@@ -768,6 +794,8 @@ async function syncLocked(cacheDir: string, schemaDir: string, services: Record<
 			removeEntry(path.join(schemaDir, entryName), entry);
 			removed++;
 		} catch (err) {
+			// An entry gone since the listing is already what the sync wants
+			if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
 			// One entry the platform will not let go of (locked, a permission) does not stop the sync
 			onProgress(`Could not remove ${entryName} from .rocketride/schema (${reasonOf(err)}).`);
 			// Something that is not a schema file holds a node's name: nothing is written through it
@@ -775,64 +803,28 @@ async function syncLocked(cacheDir: string, schemaDir: string, services: Record<
 		}
 	}
 
-	// step: decide per component whether its schema file is current
-	const toFetch: string[] = [];
-	const fetched = new Set<string>();
-	const failed = new Set<string>();
-	const served = new Map<string, string>();
+	// step: write each fetched definition, the file before its record
+	const written = new Map<string, string>();
 	for (const [name, schemaPath] of schemaPaths) {
+		if (failed.has(name)) continue;
 		if (blocked.has(path.basename(schemaPath))) {
 			// A write would go through whatever holds the name (a link it could not unlink): the node fails
 			failed.add(name);
 			onProgress(`Could not write the schema file of ${name}: what holds its name could not be removed.`);
 			continue;
 		}
-		const digest = digestOf(services[name]);
-		const record = recorded.nodes[name];
-		if (!digest || !record || record.sha256 !== digest || record.version !== listVersion || !isOwnFile(schemaPath)) {
-			toFetch.push(name);
+		const data = fetchedBytes.get(name);
+		if (data === undefined) continue;
+		try {
+			// A write the platform refuses fails this node alone, and leaves its previous file whole
+			writeCacheFile(schemaPath, data);
+			written.set(name, crypto.createHash('sha256').update(data).digest('hex'));
+		} catch (err) {
+			failed.add(name);
+			const kept = isOwnFile(schemaPath) ? 'kept its previous schema file' : 'it has no schema file';
+			onProgress(`Could not fetch the definition of ${name} (${reasonOf(err)}); ${kept}.`);
 		}
 	}
-
-	// step: fetch the stale components, a few at a time
-	let next = 0;
-	const worker = async (): Promise<void> => {
-		while (next < toFetch.length) {
-			const name = toFetch[next++];
-			const schemaPath = schemaPaths.get(name) as string;
-			let reason = 'the server returned no definition';
-			let written = false;
-			try {
-				const answer: unknown = await fetchService(name);
-				if (answer && typeof answer === 'object' && !Array.isArray(answer)) {
-					// The digest of the version the server served rides beside the
-					// definition: it is recorded, not written, so the schema file is
-					// the definition as served
-					let definition = answer as Record<string, unknown>;
-					const servedDigest = digestOf(definition);
-					if (servedDigest) {
-						definition = Object.fromEntries(Object.entries(definition).filter(([key]) => key !== 'sha256'));
-					}
-					// Inside the try: a write the platform refuses (a folder that
-					// would not go) fails this node alone, not the sync, and leaves
-					// its previous file whole
-					writeCacheFile(schemaPath, JSON.stringify(definition, null, 2));
-					if (servedDigest) served.set(name, servedDigest);
-					written = true;
-				}
-			} catch (err) {
-				reason = reasonOf(err);
-			}
-			if (written) {
-				fetched.add(name);
-			} else {
-				failed.add(name);
-				const kept = isOwnFile(schemaPath) ? 'kept its previous schema file' : 'it has no schema file';
-				onProgress(`Could not fetch the definition of ${name} (${reason}); ${kept}.`);
-			}
-		}
-	};
-	await Promise.all(Array.from({ length: Math.min(SERVICE_FETCH_CONCURRENCY, toFetch.length) }, worker));
 
 	// step: the master catalog
 	const catalog = Object.keys(services).map((name) => {
@@ -852,22 +844,20 @@ async function syncLocked(cacheDir: string, schemaDir: string, services: Record<
 		}
 		return entry;
 	});
-	writeCacheFile(path.join(cacheDir, 'services-catalog.json'), JSON.stringify(catalog, null, 2));
+	writeCacheFile(path.join(cacheDir, 'services-catalog.json'), Buffer.from(JSON.stringify(catalog, null, 2), 'utf-8'));
 
-	// step: the sidecar, last: for each node whose file is current, the
+	// step: the sidecar, last: for each node whose file this sync wrote, the
 	// digest of the version written (the served one when the server sends
-	// it, so a list read before a publish never names newer bytes) and the
-	// list version it was fetched under; a failed node keeps its old record,
-	// so it differs next time and the node is fetched again
+	// it, so a list read before a publish never names newer bytes), the list
+	// version it was fetched under and the hash of the bytes written; a kept
+	// or failed node keeps its old record, which the next sync checks against
+	// the file again
 	const nodes: Record<string, SyncRecord> = {};
 	for (const name of schemaPaths.keys()) {
-		if (failed.has(name)) {
-			if (recorded.nodes[name]) nodes[name] = recorded.nodes[name];
-			continue;
-		}
-		if (fetched.has(name)) {
+		const fileHash = written.get(name);
+		if (fileHash !== undefined) {
 			const digest = served.get(name) ?? digestOf(services[name]);
-			if (digest) nodes[name] = { sha256: digest, version: listVersion };
+			if (digest) nodes[name] = { sha256: digest, version: listVersion, fileSha256: fileHash };
 		} else if (recorded.nodes[name]) {
 			nodes[name] = recorded.nodes[name];
 		}
@@ -876,11 +866,11 @@ async function syncLocked(cacheDir: string, schemaDir: string, services: Record<
 	// that looks at it alone is never told a catalog is current while a node
 	// still holds an older version's file
 	const version = failed.size === 0 ? listVersion : recorded.version;
-	writeCacheFile(sidecarPath, JSON.stringify({ version, nodes }, null, 2));
+	writeCacheFile(sidecarPath, Buffer.from(JSON.stringify({ format: SERVICES_SYNC_FORMAT, version, nodes }, null, 2), 'utf-8'));
 
-	const kept = schemaPaths.size - fetched.size - failed.size;
-	onProgress(`Service catalog synced (${catalog.length} components): ${fetched.size} fetched, ${kept} kept, ${removed} removed, ${failed.size} failed.`);
-	return { fetched: fetched.size, kept, removed, failed: [...failed].sort(), skipped: [...skipped].sort() };
+	const kept = schemaPaths.size - written.size - failed.size;
+	onProgress(`Service catalog synced (${catalog.length} components): ${written.size} fetched, ${kept} kept, ${removed} removed, ${failed.size} failed.`);
+	return { fetched: written.size, kept, removed, failed: [...failed].sort(), skipped: [...skipped].sort() };
 }
 
 /**

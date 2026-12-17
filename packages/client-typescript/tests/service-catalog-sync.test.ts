@@ -36,6 +36,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -112,7 +113,25 @@ const definition = (name: string, marker = 'v1'): Record<string, unknown> => ({ 
 const cachePath = (root: string, ...parts: string[]): string => path.join(root, '.rocketride', ...parts);
 const schema = (root: string, name: string): unknown => JSON.parse(fs.readFileSync(cachePath(root, 'schema', `${name}.json`), 'utf-8'));
 /** The sync record, or an empty one when the sync wrote none. */
-const sidecar = (root: string): { version: unknown; nodes: Record<string, unknown> } => (fs.existsSync(cachePath(root, 'services-sync.json')) ? JSON.parse(fs.readFileSync(cachePath(root, 'services-sync.json'), 'utf-8')) : { version: null, nodes: {} });
+const sidecar = (root: string): { format?: unknown; version: unknown; nodes: Record<string, Record<string, unknown>> } => (fs.existsSync(cachePath(root, 'services-sync.json')) ? JSON.parse(fs.readFileSync(cachePath(root, 'services-sync.json'), 'utf-8')) : { version: null, nodes: {} });
+/** Each node's record as name -> `{sha256, version}`, the hash of its file left out. */
+const records = (root: string): Record<string, Record<string, unknown>> => Object.fromEntries(Object.entries(sidecar(root).nodes).map(([name, record]) => [name, Object.fromEntries(Object.entries(record).filter(([key]) => key !== 'fileSha256'))]));
+/** A sidecar of the current format whose records match the schema files on disk, each with its bytes' hash. */
+function seedRecords(root: string, nodes: Record<string, Record<string, unknown>>, version = 7): void {
+	const withHashes = Object.fromEntries(
+		Object.entries(nodes).map(([name, record]) => [
+			name,
+			{
+				...record,
+				fileSha256: crypto
+					.createHash('sha256')
+					.update(fs.readFileSync(cachePath(root, 'schema', `${name}.json`)))
+					.digest('hex'),
+			},
+		])
+	);
+	fs.writeFileSync(cachePath(root, 'services-sync.json'), JSON.stringify({ format: 2, version, nodes: withHashes }));
+}
 const catalog = (root: string): Record<string, Record<string, unknown>> => Object.fromEntries((JSON.parse(fs.readFileSync(cachePath(root, 'services-catalog.json'), 'utf-8')) as Array<Record<string, unknown>>).map((entry) => [entry.name as string, entry]));
 const schemaListing = (root: string): string[] => fs.readdirSync(cachePath(root, 'schema')).sort();
 
@@ -179,7 +198,15 @@ describe('syncServiceCatalog: the cache', () => {
 		expect([...server.asked].sort()).toEqual(['a', 'b']);
 		// The definition as served, settings included: the list carries none
 		expect(schema(ws, 'a')).toEqual(definition('a'));
-		expect(sidecar(ws)).toEqual({ version: 7, nodes: { a: { sha256: 'ha', version: 7 }, b: { sha256: 'hb', version: 7 } } });
+		expect([sidecar(ws).format, sidecar(ws).version]).toEqual([2, 7]);
+		expect(records(ws)).toEqual({ a: { sha256: 'ha', version: 7 }, b: { sha256: 'hb', version: 7 } });
+		// Each record carries the hash of the very bytes written to its file
+		expect(sidecar(ws).nodes.a?.fileSha256).toBe(
+			crypto
+				.createHash('sha256')
+				.update(fs.readFileSync(cachePath(ws, 'schema', 'a.json')))
+				.digest('hex')
+		);
 		expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 2 fetched, 0 kept, 0 removed, 0 failed.');
 		expect(result).toEqual({ fetched: 2, kept: 0, removed: 0, failed: [], skipped: [] });
 	});
@@ -187,15 +214,16 @@ describe('syncServiceCatalog: the cache', () => {
 	it('a second sync with unchanged digests fetches nothing and rewrites no schema file', async () => {
 		const server = new FakeServer({ a: definition('a'), b: definition('b') });
 		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService);
-		// A file the sync rewrote would lose this content
-		seed(ws, '.rocketride/schema/a.json', 'untouched');
+		// A file the sync rewrote would be a new file
+		const before = fs.statSync(cachePath(ws, 'schema', 'a.json'), { bigint: true });
 		server.asked = [];
 		const lines: string[] = [];
 
 		const result = await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService, lines);
 
 		expect(server.asked).toEqual([]);
-		expect(read(ws, '.rocketride/schema/a.json')).toBe('untouched');
+		const after = fs.statSync(cachePath(ws, 'schema', 'a.json'), { bigint: true });
+		expect([after.ino, after.mtimeNs]).toEqual([before.ino, before.mtimeNs]);
 		expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 0 fetched, 2 kept, 0 removed, 0 failed.');
 		expect(result).toEqual({ fetched: 0, kept: 2, removed: 0, failed: [], skipped: [] });
 	});
@@ -210,7 +238,7 @@ describe('syncServiceCatalog: the cache', () => {
 
 		expect(server.asked).toEqual(['b']);
 		expect(schema(ws, 'b')).toEqual(definition('b', 'v2'));
-		expect(sidecar(ws).nodes.b).toEqual({ sha256: 'hb2', version: 7 });
+		expect(records(ws).b).toEqual({ sha256: 'hb2', version: 7 });
 	});
 
 	it('a node dropped from the list loses its file and its record', async () => {
@@ -221,7 +249,7 @@ describe('syncServiceCatalog: the cache', () => {
 		await sync(ws, listing({ a: 'ha' }), server.getService, lines);
 
 		expect(schemaListing(ws)).toEqual(['a.json']);
-		expect(sidecar(ws).nodes).toEqual({ a: { sha256: 'ha', version: 7 } });
+		expect(records(ws)).toEqual({ a: { sha256: 'ha', version: 7 } });
 		expect(lines[lines.length - 1]).toBe('Service catalog synced (1 components): 0 fetched, 1 kept, 1 removed, 0 failed.');
 	});
 
@@ -239,7 +267,7 @@ describe('syncServiceCatalog: the cache', () => {
 		expect(schema(ws, 'b')).toEqual(definition('b'));
 		expect(fs.existsSync(cachePath(ws, 'schema', 'c.json'))).toBe(false);
 		// b keeps the record of the file it still has; the top-level version stays until no node fails
-		expect(sidecar(ws).nodes).toEqual({ a: { sha256: 'ha', version: 7 }, b: { sha256: 'hb', version: 7 } });
+		expect(records(ws)).toEqual({ a: { sha256: 'ha', version: 7 }, b: { sha256: 'hb', version: 7 } });
 		expect(lines).toContain('Could not fetch the definition of b (connection lost); kept its previous schema file.');
 		expect(lines).toContain('Could not fetch the definition of c (the server returned no definition); it has no schema file.');
 		expect(lines[lines.length - 1]).toBe('Service catalog synced (3 components): 0 fetched, 1 kept, 0 removed, 2 failed.');
@@ -271,13 +299,14 @@ describe('syncServiceCatalog: the cache', () => {
 		const server = new FakeServer({ a: definition('a'), b: definition('b') });
 		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService, [], 8);
 		// a was fetched under version 7, b under 8: the version is kept per node
-		seed(ws, '.rocketride/services-sync.json', JSON.stringify({ version: 7, nodes: { a: { sha256: 'ha', version: 7 }, b: { sha256: 'hb', version: 8 } } }));
+		seedRecords(ws, { a: { sha256: 'ha', version: 7 }, b: { sha256: 'hb', version: 8 } });
 		server.asked = [];
 
 		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService, [], 8);
 
 		expect(server.asked).toEqual(['a']);
-		expect(sidecar(ws)).toEqual({ version: 8, nodes: { a: { sha256: 'ha', version: 8 }, b: { sha256: 'hb', version: 8 } } });
+		expect(sidecar(ws).version).toBe(8);
+		expect(records(ws)).toEqual({ a: { sha256: 'ha', version: 8 }, b: { sha256: 'hb', version: 8 } });
 	});
 
 	it('a failed fetch after a version change is retried next time', async () => {
@@ -288,7 +317,7 @@ describe('syncServiceCatalog: the cache', () => {
 		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService, [], 8);
 
 		// The digest did not change: b's record still names the version its file was fetched under
-		expect(sidecar(ws).nodes.b).toEqual({ sha256: 'hb', version: 7 });
+		expect(records(ws).b).toEqual({ sha256: 'hb', version: 7 });
 		expect(sidecar(ws).version).toBe(7);
 		server.definitions.b = definition('b', 'v2');
 		server.asked = [];
@@ -307,7 +336,7 @@ describe('syncServiceCatalog: the cache', () => {
 		await sync(ws, listing({ a: 'ha' }), server.getService);
 
 		expect(schema(ws, 'a')).toEqual(definition('a', 'v2'));
-		expect(sidecar(ws).nodes.a).toEqual({ sha256: 'ha2', version: 7 });
+		expect(records(ws).a).toEqual({ sha256: 'ha2', version: 7 });
 	});
 
 	it('no more than four fetches are in flight', async () => {
@@ -518,8 +547,8 @@ describe('syncServiceCatalog: the cache boundary', () => {
 		const error = await syncError(workspace, listing(FULL_NAMES), server.getService, lines);
 
 		expect(error).toBeNull();
-		// The node is not even fetched: nothing is written through what holds its name
-		expect(server.asked).toEqual(['rocketride.webhook']);
+		// The definition was fetched before the removals, and nothing is written through what holds its name
+		expect([...server.asked].sort()).toEqual(['rocketride.chat', 'rocketride.webhook']);
 		expect(lines).toContain('Could not write the schema file of rocketride.chat: what holds its name could not be removed.');
 		expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 1 fetched, 0 kept, 0 removed, 1 failed.');
 		expect(tree(outside)).toEqual(before);
@@ -614,91 +643,226 @@ describe('syncServiceCatalog: every file is written whole', () => {
 		expect(schemaListing(ws)).toEqual(['a.json', 'b.json']);
 		expect(lines).toContain('Could not fetch the definition of b (ENOSPC: no space left on device); kept its previous schema file.');
 		// b keeps its old record, so the next sync fetches it again
-		expect(sidecar(ws).nodes.b).toEqual({ sha256: 'hb', version: 7 });
+		expect(records(ws).b).toEqual({ sha256: 'hb', version: 7 });
 	});
 
-	it('removes a temporary file a stopped sync left', async () => {
-		seed(ws, '.rocketride/.services-catalog.json.123-abcd.rr-sync-tmp', 'half');
-		seed(ws, '.rocketride/schema/.a.json.123-abcd.rr-sync-tmp', 'half');
+	it('cleans up only the temporary files the sync makes', async () => {
+		seed(ws, '.rocketride/.services-catalog.json.123-abcd1234.rr-sync-tmp', 'half');
+		seed(ws, '.rocketride/.services-sync.json.123-0badf00d.rr-sync-tmp', 'half');
+		// Not a name the sync gives a temporary file: someone else's, and it stays
+		seed(ws, '.rocketride/notes.rr-sync-tmp', 'mine');
+		seed(ws, '.rocketride/schema/.a.json.123-abcd1234.rr-sync-tmp', 'half');
 
 		const error = await syncError(ws, listing({ a: 'ha' }), new FakeServer({ a: definition('a') }).getService);
 
 		expect(error).toBeNull();
-		expect(fs.readdirSync(cachePath(ws)).sort()).toEqual(['schema', 'services-catalog.json', 'services-sync.json']);
+		expect(fs.readdirSync(cachePath(ws)).sort()).toEqual(['notes.rr-sync-tmp', 'schema', 'services-catalog.json', 'services-sync.json']);
+		expect(read(ws, '.rocketride/notes.rr-sync-tmp')).toBe('mine');
 		expect(schemaListing(ws)).toEqual(['a.json']);
+	});
+
+	it('writes a cache file whole when the platform takes only part of a write at a time', async () => {
+		const realWrite = nodeFs.writeSync;
+		// The platform takes at most 16 bytes per call (a file-size limit, a full disk): the rest must still go
+		jest.spyOn(nodeFs, 'writeSync').mockImplementation(((fd: number, buffer: Buffer, offset?: number, length?: number) => {
+			const start = offset ?? 0;
+			const count = Math.min(16, length ?? buffer.length - start);
+			return realWrite(fd, buffer, start, count);
+		}) as never);
+
+		await sync(ws, listing({ a: 'ha' }), new FakeServer({ a: definition('a') }).getService);
+
+		jest.restoreAllMocks();
+		expect(schema(ws, 'a')).toEqual(definition('a'));
+		expect(records(ws)).toEqual({ a: { sha256: 'ha', version: 7 } });
 	});
 });
 
-describe('syncServiceCatalog: one sync per workspace', () => {
-	const writeLock = (pid: number, timestamp: number): void => seed(ws, '.rocketride/services-sync.lock', JSON.stringify({ pid, timestamp }));
+describe('syncServiceCatalog: a file is current only when it holds the bytes its record was written for', () => {
+	it('fetches a schema file edited by hand again', async () => {
+		const server = new FakeServer({ a: definition('a'), b: definition('b') });
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService);
+		seed(ws, '.rocketride/schema/a.json', 'edited');
+		server.asked = [];
 
-	it('holds the workspace lock while it runs and removes it after', async () => {
-		const held: unknown[] = [];
-		const fetch: Fetch = async (name) => {
-			const lockPath = cachePath(ws, 'services-sync.lock');
-			held.push(fs.existsSync(lockPath) ? JSON.parse(fs.readFileSync(lockPath, 'utf-8')).pid : null);
-			return definition(name);
-		};
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService);
 
-		await sync(ws, listing({ a: 'ha' }), fetch);
-
-		expect(held).toEqual([process.pid]);
-		expect(fs.existsSync(cachePath(ws, 'services-sync.lock'))).toBe(false);
+		// The folder holds what the server serves
+		expect(server.asked).toEqual(['a']);
+		expect(schema(ws, 'a')).toEqual(definition('a'));
 	});
 
-	it('refuses the sync when another running sync holds the lock past the wait', async () => {
-		// The parent process runs, and its lock is fresh
-		writeLock(process.ppid, Date.now());
-		const lock = read(ws, '.rocketride/services-sync.lock');
-		const server = new FakeServer({ a: definition('a') });
+	for (const [id, text] of [
+		['no-format', JSON.stringify({ version: 7, nodes: { a: { sha256: 'ha', version: 7 } } })],
+		['no-file-hash', JSON.stringify({ format: 2, version: 7, nodes: { a: { sha256: 'ha', version: 7 } } })],
+		['other-format', JSON.stringify({ format: 3, version: 7, nodes: { a: { sha256: 'ha', version: 7, fileSha256: 'x' } } })],
+		['a-list', JSON.stringify(['not', 'a', 'record'])],
+		['not-json', 'not json at all'],
+	]) {
+		it(`reads a sidecar it does not recognise (${id}) as fetch again, never as an error`, async () => {
+			const server = new FakeServer({ a: definition('a') });
+			await sync(ws, listing({ a: 'ha' }), server.getService);
+			fs.writeFileSync(cachePath(ws, 'services-sync.json'), text);
+			server.asked = [];
+
+			const error = await syncError(ws, listing({ a: 'ha' }), server.getService);
+
+			expect(error).toBeNull();
+			expect(server.asked).toEqual(['a']);
+			expect(sidecar(ws).format).toBe(2);
+		});
+	}
+
+	it('leaves no file trusted under a record it does not match when two syncs write at once', async () => {
+		const older = Buffer.from(JSON.stringify(definition('a', 'v1'), null, 2), 'utf-8');
+		const realRename = nodeFs.renameSync;
+		jest.spyOn(nodeFs, 'renameSync').mockImplementation(((source: fs.PathLike, target: fs.PathLike) => {
+			realRename(source, target);
+			if (String(target).endsWith('a.json')) {
+				// Another process's sync, which read the list before a publish, renames its own a.json over this one
+				// after this sync wrote the file and before it writes the record: the writes of two syncs interleave
+				fs.writeFileSync(target, older);
+			}
+		}) as never);
+		await sync(ws, listing({ a: 'h2' }), new FakeServer({ a: definition('a', 'v2') }).getService);
+		jest.restoreAllMocks();
+		const later = new FakeServer({ a: definition('a', 'v2') });
+
+		await sync(ws, listing({ a: 'h2' }), later.getService);
+
+		// The file and the record came from different syncs: the file is fetched again, never kept under h2
+		expect(later.asked).toEqual(['a']);
+		expect(schema(ws, 'a')).toEqual(definition('a', 'v2'));
+	});
+
+	it('leaves a file replaced by a sync that stopped before its record to be fetched again', async () => {
+		const server = new FakeServer({ a: definition('a', 'v1') });
+		await sync(ws, listing({ a: 'h1' }), server.getService);
+		server.definitions.a = definition('a', 'v2');
+		const realRename = nodeFs.renameSync;
+		jest.spyOn(nodeFs, 'renameSync').mockImplementation(((source: fs.PathLike, target: fs.PathLike) => {
+			// The sync stops after the schema file is replaced and before its record is written
+			if (String(target).endsWith('services-sync.json')) throw new Error('the sync stopped here');
+			realRename(source, target);
+		}) as never);
+		await syncError(ws, listing({ a: 'h2' }), server.getService);
+		jest.restoreAllMocks();
+		expect(schema(ws, 'a')).toEqual(definition('a', 'v2'));
+		server.definitions.a = definition('a', 'v1');
+		server.asked = [];
+
+		// The list names h1 again (the version was withdrawn): the old record must not vouch for the new file
+		await sync(ws, listing({ a: 'h1' }), server.getService);
+
+		expect(server.asked).toEqual(['a']);
+		expect(schema(ws, 'a')).toEqual(definition('a', 'v1'));
+	});
+});
+
+describe('syncServiceCatalog: nothing outlives the sync', () => {
+	it('stops on an error that escapes a fetch, and no fetch outlives it', async () => {
+		let slowEnded = false;
+		const fetch: Fetch = async (name) => {
+			if (name === 'bad') throw new Error('refused');
+			try {
+				await new Promise((resolve) => setTimeout(resolve, 200));
+				return definition(name);
+			} finally {
+				slowEnded = true;
+			}
+		};
+		// A progress sink that fails: the error is not one node's, it ends the sync
+		const progress = (line: string): void => {
+			if (line.startsWith('Could not fetch')) throw new Error('the sink failed');
+		};
+
+		const error = await new Promise((resolve) => resolve(syncServiceCatalog(ws, listing({ bad: 'hx', slow: 'hs' }), fetch, progress, { engineVersion: 7 }))).then(
+			() => null,
+			(err: unknown) => err
+		);
+		const endedWhenTheSyncReturned = slowEnded;
+		await new Promise((resolve) => setTimeout(resolve, 400));
+
+		expect((error as Error | null)?.message).toBe('the sink failed');
+		expect(endedWhenTheSyncReturned).toBe(true);
+		expect(fs.existsSync(cachePath(ws, 'schema', 'slow.json'))).toBe(false);
+	});
+});
+
+describe('syncServiceCatalog: an entry that vanished, a pipe in place of a file', () => {
+	it('takes an entry gone before its removal as removed, and does not report it', async () => {
+		seed(ws, '.rocketride/schema/gone.txt');
+		const realUnlink = nodeFs.unlinkSync;
+		jest.spyOn(nodeFs, 'unlinkSync').mockImplementation(((target: fs.PathLike) => {
+			// Another process removed it between the listing and the removal
+			if (String(target).endsWith('gone.txt')) {
+				realUnlink(target);
+				throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+			}
+			realUnlink(target);
+		}) as never);
 		const lines: string[] = [];
 
-		const error = await syncError(ws, listing({ a: 'ha' }), server.getService, lines);
-
-		const message = `Another sync of this workspace is running (process ${process.ppid}); the service catalog was not synced.`;
-		expect((error as Error | null)?.name).toBe('ServiceCatalogSyncRefused');
-		expect((error as Error | null)?.message).toBe(message);
-		expect(lines).toEqual([message]);
-		expect(server.asked).toEqual([]);
-		// The other sync's lock stays, and nothing else was written
-		expect(read(ws, '.rocketride/services-sync.lock')).toBe(lock);
-		expect(fs.readdirSync(cachePath(ws))).toEqual(['services-sync.lock']);
-	}, 20_000);
-
-	it('takes over a stale lock', async () => {
-		// Older than any sync runs
-		writeLock(process.ppid, Date.now() - 3_600_000);
-		const server = new FakeServer({ a: definition('a') });
-
-		const error = await syncError(ws, listing({ a: 'ha' }), server.getService);
+		const error = await syncError(ws, listing({ a: 'ha' }), new FakeServer({ a: definition('a') }).getService, lines);
 
 		expect(error).toBeNull();
-		expect(server.asked).toEqual(['a']);
-		expect(fs.readdirSync(cachePath(ws)).sort()).toEqual(['schema', 'services-catalog.json', 'services-sync.json']);
+		expect(lines.some((line) => line.includes('gone.txt'))).toBe(false);
+		expect(schemaListing(ws)).toEqual(['a.json']);
 	});
 
-	it('a second sync in this process waits for the first', async () => {
-		const order: string[] = [];
-		let release: () => void = () => {};
-		const released = new Promise<void>((resolve) => (release = resolve));
-		const slow: Fetch = async (name) => {
-			order.push(`first:${name}`);
-			await released;
+	// A named pipe exists on Linux and macOS only: skipped on Windows, which has none
+	(process.platform === 'win32' ? it.skip : it)('does not read a pipe in place of the sync record, nor wait on it', async () => {
+		const { execFileSync, spawn } = await import('child_process');
+		fs.mkdirSync(cachePath(ws, 'schema'), { recursive: true });
+		const pipe = cachePath(ws, 'services-sync.json');
+		execFileSync('mkfifo', [pipe]);
+		// Opens the pipe's other end only once the sync opened it for reading, and then waits 1.5 s
+		const writer = spawn(process.execPath, ['-e', `const fs=require('fs');const end=Date.now()+3000;(function poll(){try{const fd=fs.openSync(${JSON.stringify(pipe)},fs.constants.O_WRONLY|fs.constants.O_NONBLOCK);process.stdout.write('opened');setTimeout(()=>{fs.writeSync(fd,'{}');fs.closeSync(fd);},1500);}catch{if(Date.now()<end)setTimeout(poll,50);}})();`], { stdio: ['ignore', 'pipe', 'ignore'] });
+		let said = '';
+		writer.stdout.on('data', (chunk) => (said += String(chunk)));
+		try {
+			const started = Date.now();
+
+			const error = await syncError(ws, listing({ a: 'ha' }), new FakeServer({ a: definition('a') }).getService);
+
+			expect(Date.now() - started).toBeLessThan(1000);
+			expect(said).toBe('');
+			expect(error).toBeNull();
+		} finally {
+			writer.kill();
+		}
+	});
+});
+
+describe('syncServiceCatalog: a folder swapped for a link while the definitions are fetched', () => {
+	(DIR_LINKS ? it : it.skip)('refuses the sync, and nothing lands outside the workspace', async () => {
+		const workspace = path.join(ws, 'ws');
+		const outside = path.join(ws, 'outside');
+		fs.mkdirSync(workspace);
+		fs.mkdirSync(path.join(outside, 'Documents'), { recursive: true });
+		fs.writeFileSync(path.join(outside, 'sentinel.txt'), 'S1');
+		fs.writeFileSync(path.join(outside, 'Documents', 'doc1.txt'), 'D1');
+		const before = fs.readdirSync(outside).sort();
+		const schemaDir = cachePath(workspace, 'schema');
+		let swapped = false;
+		const fetch: Fetch = async (name) => {
+			if (!swapped) {
+				// Another local process swaps the checked folder for a link while the sync waits on the server
+				fs.rmdirSync(schemaDir);
+				fs.symlinkSync(outside, schemaDir, 'junction');
+				swapped = true;
+			}
 			return definition(name);
 		};
-		const fast: Fetch = async (name) => {
-			order.push(`second:${name}`);
-			return definition(name);
-		};
+		const lines: string[] = [];
 
-		const first = sync(ws, listing({ a: 'ha' }), slow);
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		const second = sync(ws, listing({ b: 'hb' }), fast);
-		await new Promise((resolve) => setTimeout(resolve, 100));
-		release();
-		await Promise.all([first, second]);
+		const error = await syncError(workspace, listing(FULL_NAMES), fetch, lines);
 
-		expect(order).toEqual(['first:a', 'second:b']);
-		expect(schemaListing(ws)).toEqual(['b.json']);
+		expect(fs.readdirSync(outside).sort()).toEqual(before);
+		expect(fs.readFileSync(path.join(outside, 'sentinel.txt'), 'utf-8')).toBe('S1');
+		const message = `${schemaDir} is a link; the service catalog is not synced through a link.`;
+		expect((error as Error | null)?.name).toBe('ServiceCatalogSyncRefused');
+		expect((error as Error | null)?.message).toBe(message);
+		expect(lines[lines.length - 1]).toBe(message);
 	});
 });

@@ -35,11 +35,8 @@ import argparse
 import importlib
 import json
 import os
-import time
 
 import pytest
-
-from rocketride_common import provision
 
 cli_auth = importlib.import_module('rocketride.cli.commands.auth')
 
@@ -121,10 +118,11 @@ async def test_init_writes_each_nodes_full_definition_and_reports_the_catalog(in
     # The list is asked for as is: no form that returns every definition at once
     assert client.list_calls == [((), {})]
     with open(os.path.join(ws, '.rocketride', 'services-sync.json'), 'r', encoding='utf-8') as f:
-        assert json.load(f)['nodes'] == {
-            'chat': {'sha256': 'h-chat', 'version': 5},
-            'ocr': {'sha256': 'h-ocr', 'version': 5},
-        }
+        nodes = json.load(f)['nodes']
+    assert {name: (record['sha256'], record['version']) for name, record in nodes.items()} == {
+        'chat': ('h-chat', 5),
+        'ocr': ('h-ocr', 5),
+    }
     assert code == 0
     assert result.get('initialized') is True
     assert result.get('catalog') == {'fetched': 2, 'kept': 0, 'removed': 0, 'failed': [], 'skipped': []}
@@ -187,20 +185,36 @@ async def test_a_linked_rocketride_folder_stops_init_before_anything_is_written(
     assert message in lines
 
 
+class _SwappingClient(_FakeClient):
+    """While init waits for the list, another local process turns .rocketride into a link to a folder outside."""
+
+    def __init__(self, link, outside):
+        super().__init__()
+        self.link, self.outside, self.swapped = link, outside, False
+
+    async def get_services(self, *args, **kwargs):
+        self.swapped = _make_dir_link(self.outside, self.link)
+        return await super().get_services(*args, **kwargs)
+
+
 @pytest.mark.asyncio
-async def test_a_workspace_another_sync_holds_makes_init_degraded(init, monkeypatch):
-    monkeypatch.setattr(provision, 'SERVICE_SYNC_LOCK_WAIT', 0.3, raising=False)
-    monkeypatch.setattr(provision, 'SERVICE_SYNC_LOCK_RETRY', 0.05, raising=False)
-    lock = os.path.join(str(init.ws), '.rocketride', 'services-sync.lock')
-    os.makedirs(os.path.dirname(lock))
-    with open(lock, 'w', encoding='utf-8') as f:
-        f.write(json.dumps({'pid': os.getppid(), 'timestamp': int(time.time() * 1000)}))
-    client = _FakeClient()
+async def test_a_rocketride_folder_turned_into_a_link_while_init_runs_stops_it_before_any_write(init, tmp_path):
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'sentinel.txt').write_text('S', encoding='utf-8')
+    link = os.path.join(str(init.ws), '.rocketride')
+    client = _SwappingClient(link, str(outside))
 
-    code, result, _ = await init(client)
+    code, result, lines = await init(client)
 
-    message = f'Another sync of this workspace is running (process {os.getppid()}); the service catalog was not synced.'
+    if not client.swapped:
+        pytest.skip('this platform refuses both a directory symlink and a junction here')
+    message = f'{link} is a link; the service catalog is not synced through a link.'
+    # The sync refused the link, and init wrote nothing after it: no download, no docs, no catalog
+    assert sorted(os.listdir(str(outside))) == ['sentinel.txt']
+    assert (outside / 'sentinel.txt').read_text(encoding='utf-8') == 'S'
     assert client.asked == []
     assert code == 1
     assert result.get('initialized') is False
     assert result.get('catalog') == {'refused': message}
+    assert message in lines

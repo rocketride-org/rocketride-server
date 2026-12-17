@@ -11,7 +11,7 @@ The connected server's catalog describes every component. The client's `getServi
 ```text
 .rocketride/
 ├── services-catalog.json    # Summary of ALL components (name, class, lanes, descriptions, digest)
-├── services-sync.json       # The digest and server version each schema file was fetched at
+├── services-sync.json       # Per node: the digest, server version and file hash it was fetched at
 ├── schema/                  # Full definition of each component, config schema included
 │   ├── webhook.json
 │   ├── llm_openai.json
@@ -34,11 +34,13 @@ The connected server's catalog describes every component. The client's `getServi
 The `.rocketride/` copy is a cache of what the server serves the workspace's connection, kept by one sync that `rocketride init` (both CLIs) and the VS Code extension share:
 
 - **Each schema file is the node's full definition** as `getService(name)` answers it for the workspace's connection, written as served. `getService(name)` stays the live source.
-- **A node is fetched only when** it has no schema file, `services-sync.json` has no record of it, its digest (`sha256` on its catalog entry) differs from the recorded one, the server's catalog `version` differs from the one it was fetched under, or the server sends no digest (a server that predates them: such a node is fetched on every sync). Every other file is left as it is. Nodes are fetched one per request, at most four at a time.
+- **A node is fetched only when** it has no schema file, `services-sync.json` has no record of it, its digest (`sha256` on its catalog entry) differs from the recorded one, the server's catalog `version` differs from the one it was fetched under, the file's bytes are not the ones the sync wrote (each record carries their SHA-256), or the server sends no digest (a server that predates them: such a node is fetched on every sync). Every other file is left as it is. Nodes are fetched one per request, at most four at a time.
+- **A schema file edited by hand is fetched again** on the next sync: the folder holds what the server serves. So is every node after a sync record written by an older client.
 - **A fetch that fails** leaves the node's previous file, or no file if it had none, keeps its old record, and is retried on the next sync. `rocketride init` reports it as an incomplete catalog and exits 1.
 - **A local server must be restarted** after you edit a node's definition file before a sync sees the change: a server started from node sources computes each of its nodes' digests once, when it first reads them.
 - **The schema folder holds exactly what the server serves**: one file per node. Every other file or folder in it (a node renamed or no longer served, anything else left there) is removed; a link there is removed without following it.
-- **The sync is refused, and touches nothing**, when `.rocketride` or `.rocketride/schema` is a link (a symlink or a junction), is not a folder, or does not resolve to its place in the workspace. Every file it writes is written whole and replaces what was there, and one sync runs per workspace at a time (`.rocketride/services-sync.lock`).
+- **The sync is refused, and touches nothing**, when `.rocketride` or `.rocketride/schema` is a link (a symlink or a junction), is not a folder, or does not resolve to its place in the workspace; it checks again right before it writes. That check precedes the writes and is not atomic with them: it stops a workspace that arrives with a link in it (a cloned repository); a process that can already write inside the workspace while a sync runs has your own rights and is outside what it can stop. Every file the sync writes is written whole and replaces what was there.
+- **Two syncs at once** (the CLI and the editor) never leave a file trusted under a record it does not match. They may fetch the same node twice, the catalog index of whichever finishes last stands until the next sync, and one may remove the other's temporary file, which fails that node until the next sync.
 
 ### Reading the Catalog
 
