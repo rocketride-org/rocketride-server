@@ -1504,6 +1504,28 @@ class TestStoreFactory:
         # Should use default: filesystem://~/.rocketlib/dtc (user home)
         # or filesystem://<temp>/.rocketlib/dtc (fallback)
 
+    def test_the_default_store_is_under_the_home_folders_rocketlib(self, monkeypatch, tmp_path):
+        """The default store is the store folder of rocketlib_folder(), the home folder the OSS keyring sits in."""
+        from ai.account.store import rocketlib_folder
+
+        # Path.home() reads USERPROFILE on Windows and HOME elsewhere
+        monkeypatch.setenv('HOME', str(tmp_path))
+        monkeypatch.setenv('USERPROFILE', str(tmp_path))
+
+        assert rocketlib_folder() == tmp_path / '.rocketlib'
+        assert Store._get_default_storage_url() == f'filesystem://{(tmp_path / ".rocketlib" / "store").as_posix()}'
+
+    def test_with_no_home_folder_the_state_folder_is_in_temp(self, monkeypatch):
+        """A user with no home folder that can be determined keeps the state folder in the temp folder."""
+        from ai.account.store import rocketlib_folder
+
+        def no_home():
+            raise RuntimeError('Could not determine home directory.')
+
+        monkeypatch.setattr(Path, 'home', staticmethod(no_home))
+
+        assert rocketlib_folder() == Path(tempfile.gettempdir()) / '.rocketlib'
+
     def test_create_with_env_var(self, tmp_path):
         """Test creating store from STORE_URL environment variable."""
         os.environ['RR_STORE_URL'] = f'filesystem://{tmp_path}'
@@ -2398,8 +2420,8 @@ class TestStoreIntegration:
         assert data == b'chunk-1-chunk-2-chunk-3'
 
     @pytest.mark.asyncio
-    async def test_close_all_handles_on_disconnect(self, temp_dir):
-        """Test that close_all_handles commits and cleans up."""
+    async def test_close_all_handles_commits_by_default(self, temp_dir):
+        """close_all_handles without discard commits each open write and cleans up."""
         url = f'filesystem://{temp_dir}'
         store = Store.create(url=url)
         fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
@@ -2408,7 +2430,7 @@ class TestStoreIntegration:
         handle_id = await fs.open_write('disconnect.bin')
         await fs.write_chunk(handle_id, b'partial-data')
 
-        # Simulate disconnect — Store-wide cleanup by connection id
+        # Store-wide cleanup by connection id, with the API's default (commit)
         await store.close_all_handles(fs._ctx.conn_id)
 
         # Data should be committed and readable
@@ -2421,7 +2443,7 @@ class TestStoreIntegration:
 
     @pytest.mark.asyncio
     async def test_close_all_handles_discards_on_request_and_commits_otherwise(self, temp_dir):
-        """discard=True (a node call's abnormal end) leaves the file as it was; discard=False (a client's disconnect) commits."""
+        """discard=True (a node's or a client connection's end) leaves the file as it was; discard=False commits."""
         store = Store.create(url=f'filesystem://{temp_dir}')
         fs = store._file_store(RequestContext.internal('test'), client_id='test-user')
         await fs.write('kept.bin', b'the old content')
@@ -2435,7 +2457,7 @@ class TestStoreIntegration:
         assert [e['name'] for e in (await fs.list_dir(''))['entries']] == ['kept.bin']
         assert await store._store.list_stored_files('') == await store._store.list_files('')
 
-        # 2. Committed, as a client connection's teardown always has
+        # 2. Committed: the API's commit mode
         handle_id = await fs.open_write('kept.bin')
         await fs.write_chunk(handle_id, b'the new content')
         await store.close_all_handles(fs._ctx.conn_id, discard=False)

@@ -99,9 +99,11 @@ DIALECTS = ('postgresql', 'sqlite')
 
 #: A statement the database refused; the message as ``format_db_error`` writes it.
 KIND_QUERY = 'query'
-#: A failed statement left the open transaction unrecoverable (``db_connection.TransactionAbortedError``).
+#: A failed statement left the open transaction unrecoverable, or a failure ended the transaction and the handle
+#: takes no statement until a rollback, a commit or a begin acknowledges it (``db_connection.TransactionAbortedError``).
 KIND_ABORTED = 'aborted'
-#: A commit of an aborted transaction: rolled back instead (``db_connection.AbortedCommitError``).
+#: A commit of an aborted transaction, or of one a failure ended: rolled back instead
+#: (``db_connection.AbortedCommitError``).
 KIND_ABORTED_COMMIT = 'aborted_commit'
 #: The transaction is gone and nothing of it was committed (``db_connection.TransactionNotCommittedError``).
 KIND_NOT_COMMITTED = 'not_committed'

@@ -37,7 +37,7 @@ from ai.modules.task import task_server as task_server_module
 from ai.modules.task.pipeline import FORMAT_MARKER_MISSING, FORMAT_MARKER_MISSING_VERSION
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
-from ai.modules.task.types import TaskError
+from ai.modules.task.types import EngineState, TaskError
 from tests.loop_sleep import break_after, patch_module_sleep
 from ai.modules.task.trace_owner import TraceOwners
 
@@ -904,8 +904,8 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=None, now
         key: The control's registry key.
         ttl: The control's idle ttl (0 = no idle limit).
         idle: Seconds since the control's last activity.
-        run_kind: ``'dev'`` counts the engine's pipeline events as activity.
-        pipeline_event: The engine's last dev pipeline event (monotonic);
+        run_kind: ``'dev'`` counts the control's own pipeline events as activity.
+        pipeline_event: The control's own last dev pipeline event (monotonic);
             default: the last activity, never newer (#4235).
         now: Monotonic time of the registration (default: the machine's clock).
 
@@ -916,7 +916,7 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=None, now
     task.is_task_complete = MagicMock(return_value=False)
     control = TaskControl(id=key, key=key, run_kind=run_kind, ttl=ttl, task=task)
     control.last_activity = (time.monotonic() if now is None else now) - idle
-    task.last_pipeline_event = control.last_activity if pipeline_event is None else pipeline_event
+    control.last_pipeline_event = control.last_activity if pipeline_event is None else pipeline_event
     ts._task_control[key] = control
     ts._schedule_control(control)
     return control
@@ -1300,6 +1300,51 @@ async def test_monitor_ttl_holds_a_control_with_a_request_in_flight():
 
 
 @pytest.mark.asyncio
+async def test_monitor_ttl_pass_ends_with_a_request_in_flight_under_a_tiny_ttl(monkeypatch):
+    """A ttl below the clock's float spacing cannot keep a pass popping the in-flight control for ever."""
+    ts = _make_server()
+    ts.stop_task = AsyncMock()
+    # At this clock reading + 1e-20 is the reading itself
+    control = _ttl_control(ts, 'tiny', ttl=1e-20, idle=0, now=2096361.4739867852)
+    control.begin_request()
+    now = 2096362.4739867852
+    assert now + control.ttl == now
+    _bound_ttl_pushes(monkeypatch)
+
+    # The pass pops it once, holds it for the request, and returns to the loop
+    assert await ts._ttl_cycle(now) == 1
+    ts.stop_task.assert_not_awaited()
+    assert control.inflight == 1
+
+
+@pytest.mark.asyncio
+async def test_monitor_ttl_holds_a_control_while_its_engine_starts():
+    """An engine not yet confirmed running, or a dormant control's request in the start gate, holds the idle clock."""
+    ts = _make_server()
+    ts.stop_task = AsyncMock()
+    control = _ttl_control(ts, 'starting', ttl=900, idle=0, now=1000.0)
+
+    # Its engine is starting: its ttl comes and goes, and it is re-armed, not released
+    control.task.state = EngineState.STARTING
+    assert await ts._ttl_cycle(1000.0 + 900) == 1
+    ts.stop_task.assert_not_awaited()
+
+    # Dormant (its engine stopped on its inactivity timer) while a request starts it again in the start gate
+    control.task.state = EngineState.STOPPED
+    control.task.dormant_reason = 'ttl'
+    control.task.is_task_complete.return_value = True
+    control.engine_starting = 1
+    assert control.dormant
+    assert await ts._ttl_cycle(1000.0 + 1800) == 1
+    ts.stop_task.assert_not_awaited()
+
+    # Nothing starts it any more: it ages on its own clock and is released
+    control.engine_starting = 0
+    assert await ts._ttl_cycle(1000.0 + 2700) == 1
+    ts.stop_task.assert_awaited_once_with('starting', reason='ttl')
+
+
+@pytest.mark.asyncio
 async def test_monitor_ttl_reaps_a_task_that_stayed_silent(monkeypatch):
     """The other half of the trade: an abandoned control is still collected."""
     ts = _make_server()
@@ -1393,6 +1438,183 @@ async def test_a_ttl_stop_that_does_not_end_holds_no_other_check():
 
 
 # ---------------------------------------------------------------------------
+# _monitor_ttl: when the pass runs (the earliest deadline, not a fixed tick)
+# ---------------------------------------------------------------------------
+
+
+class _TtlClock:
+    """
+    A fake monotonic clock for ``task_server`` and the module sleep that advances it.
+
+    Installed on ``task_server`` alone (its ``time`` and its ``asyncio.sleep``), so the event
+    loop and every other module keep the real ones. Each sleep records the delay it was asked
+    for and moves the clock on by it; a sleep of ``hold_at`` seconds or more never returns by
+    itself, standing for the long sleep that only a wake-up can cut short.
+    """
+
+    def __init__(self, now: float, *, hold_at: float | None = None) -> None:
+        self.now = now
+        self.hold_at = hold_at
+        self.delays = []
+
+    def monotonic(self) -> float:
+        """The fake monotonic time."""
+        return self.now
+
+    def __getattr__(self, name):
+        """Everything that is not ``monotonic``, from the real time module."""
+        return getattr(time, name)
+
+    async def sleep(self, delay=None) -> None:
+        """Record the delay; hold a long one open, else move the clock on by it."""
+        self.delays.append(delay)
+        # The long sleep: only a wake-up (which cancels it) ends it
+        if self.hold_at is not None and delay >= self.hold_at:
+            await asyncio.Event().wait()
+        # Time passes by exactly the sleep, then the loop gets its turn
+        self.now += delay
+        await asyncio.sleep(0)
+
+
+def _install_ttl_clock(monkeypatch, clock, *, check=60):
+    """Make ``clock`` the time and the sleep of ``task_server`` alone, with a ``check``-second cap."""
+    from ai.modules.task import task_server as ts_mod
+
+    patch_module_sleep(monkeypatch, ts_mod, clock.sleep)
+    monkeypatch.setattr(ts_mod, 'time', clock)
+    monkeypatch.setattr(ts_mod, 'CONST_TTL_CHECK', check)
+
+
+async def _until(predicate, timeout=2.0):
+    """Wait (real time, bounded) until ``predicate()`` holds; return whether it did."""
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(0.001)
+    return True
+
+
+async def _stop_monitor(monitor):
+    """Cancel the monitor as the server's shutdown does; it must end at once."""
+    monitor.cancel()
+    done, _ = await asyncio.wait({monitor}, timeout=1)
+    assert monitor in done and monitor.cancelled(), 'the TTL monitor did not stop when cancelled'
+
+
+def _stops_at(ts, clock):
+    """Give ``ts`` a ``stop_task`` that records the fake time of each stop; return that record."""
+    stopped = []
+
+    async def stop_task(key, reason='user'):
+        stopped.append((key, reason, clock.now))
+
+    ts.stop_task = stop_task
+    return stopped
+
+
+@pytest.mark.asyncio
+async def test_monitor_ttl_wakes_for_a_short_ttl_scheduled_during_a_long_sleep(monkeypatch):
+    """A run with a 2 s ttl started while the monitor sleeps its full cap is released at 2 s, not at the next tick."""
+    clock = _TtlClock(1000.0, hold_at=60)
+    _install_ttl_clock(monkeypatch, clock)
+    ts = _make_server()
+    stopped = _stops_at(ts, clock)
+
+    # Nothing scheduled: the monitor goes into its full-cap sleep
+    monitor = asyncio.create_task(TaskServer._monitor_ttl(ts))
+    try:
+        assert await _until(lambda: clock.delays == [60])
+
+        # A 2 s run starts during that sleep: its release comes 2 s later, not at the cap
+        _ttl_control(ts, 'short', ttl=2, idle=0, now=clock.now)
+        assert await _until(lambda: stopped), f'not released before the next tick; sleeps: {clock.delays}'
+        assert stopped == [('short', 'ttl', pytest.approx(1002.0))]
+        assert clock.delays[1] == pytest.approx(2.0)
+    finally:
+        await _stop_monitor(monitor)
+
+
+@pytest.mark.asyncio
+async def test_monitor_ttl_follows_a_deadline_that_activity_moved_later(monkeypatch):
+    """Activity moves the deadline later without a wake-up: no release at the stale deadline, one at the real one."""
+    clock = _TtlClock(1000.0)
+    _install_ttl_clock(monkeypatch, clock)
+    ts = _make_server()
+    stopped = _stops_at(ts, clock)
+
+    # Scheduled at 1000 with a 10 s ttl; a request at 1005 moves only its clock (the heap keeps 1010)
+    control = _ttl_control(ts, 'busy', ttl=10, idle=0, now=clock.now)
+    clock.now = 1005.0
+    control.last_activity = clock.now
+
+    monitor = asyncio.create_task(TaskServer._monitor_ttl(ts))
+    try:
+        assert await _until(lambda: stopped)
+        # The pass at the stale 1010 re-arms it; the release is at 1015, never before
+        assert stopped == [('busy', 'ttl', pytest.approx(1015.0))]
+        assert clock.delays[:2] == [pytest.approx(5.0), pytest.approx(5.0)]
+    finally:
+        await _stop_monitor(monitor)
+
+
+@pytest.mark.asyncio
+async def test_monitor_ttl_with_no_deadlines_wakes_at_the_cap(monkeypatch):
+    """With nothing scheduled the loop still runs a pass every ``CONST_TTL_CHECK`` seconds."""
+    clock = _TtlClock(1000.0)
+    _install_ttl_clock(monkeypatch, clock, check=60)
+    ts = _make_server()
+    ts._ttl_cycle = AsyncMock(return_value=0)
+
+    monitor = asyncio.create_task(TaskServer._monitor_ttl(ts))
+    try:
+        assert await _until(lambda: len(clock.delays) >= 3)
+        assert clock.delays[:3] == [60, 60, 60]
+        assert ts._ttl_cycle.await_count >= 2
+    finally:
+        await _stop_monitor(monitor)
+
+
+@pytest.mark.asyncio
+async def test_monitor_ttl_does_not_spin_on_a_fractional_ttl(monkeypatch):
+    """A ttl far below the minimum sleep, re-armed every pass, never makes the loop sleep less than the minimum."""
+    from ai.modules.task import task_server as ts_mod
+
+    clock = _TtlClock(1000.0)
+    _install_ttl_clock(monkeypatch, clock)
+    ts = _make_server()
+    stopped = _stops_at(ts, clock)
+
+    # A request in flight re-arms the control one ttl (1 ms) after every pass
+    control = _ttl_control(ts, 'tiny', ttl=0.001, idle=0, now=clock.now)
+    control.begin_request()
+
+    monitor = asyncio.create_task(TaskServer._monitor_ttl(ts))
+    try:
+        assert await _until(lambda: len(clock.delays) >= 5)
+        assert stopped == []
+        assert min(clock.delays) >= ts_mod.CONST_TTL_MIN_SLEEP > 0
+    finally:
+        await _stop_monitor(monitor)
+
+
+@pytest.mark.asyncio
+async def test_monitor_ttl_survives_a_failing_pass(monkeypatch):
+    """A pass that raises is logged and the loop runs the next one."""
+    clock = _TtlClock(1000.0)
+    _install_ttl_clock(monkeypatch, clock)
+    ts = _make_server()
+    ts._ttl_cycle = AsyncMock(side_effect=[RuntimeError('pass failed'), 0, 0, 0, 0, 0])
+
+    monitor = asyncio.create_task(TaskServer._monitor_ttl(ts))
+    try:
+        assert await _until(lambda: ts._ttl_cycle.await_count >= 2)
+        assert any('pass failed' in str(call.args[0]) for call in ts.debug_message.call_args_list)
+    finally:
+        await _stop_monitor(monitor)
+
+
+# ---------------------------------------------------------------------------
 # start_task refusals say what happened and what to do (#2476, #2465)
 # ---------------------------------------------------------------------------
 
@@ -1462,6 +1684,8 @@ def _seed_running_task(ts):
         env={},
         draining=[],
         last_activity=0.0,
+        # A launch answered with this control records activity on it
+        touch=MagicMock(),
         # Started for no app (a control names the app its spec run is for)
         app_id='',
     )
@@ -1488,6 +1712,8 @@ async def test_start_task_a_second_launch_of_the_same_spec_answers_with_the_runn
         'none',
     )
     assert ts._task_control == {LAUNCH_ID: running} and ts._engines == {}
+    # The attach is activity on the running control: its idle ttl runs from this launch
+    running.touch.assert_called_once_with()
 
 
 @pytest.mark.asyncio

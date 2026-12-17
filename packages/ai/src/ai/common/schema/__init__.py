@@ -20,6 +20,7 @@ from rocketride import (
     Doc,
     DocGroup,
 )
+from .question_origin import mark_caller_attachments, node_attachments
 
 __all__ = [
     'Answer',
@@ -42,4 +43,6 @@ __all__ = [
     'DocMetadata',
     'Doc',
     'DocGroup',
+    'mark_caller_attachments',
+    'node_attachments',
 ]

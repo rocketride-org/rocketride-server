@@ -795,6 +795,14 @@ class FilesystemStore(IStore):
     Uses OS-level file locking for atomic operations.
     """
 
+    # The volume may fold letter case and Unicode form (Windows, macOS by default): names that ``fold_path`` maps
+    # to one spelling may be one file here
+    folds_names = True
+
+    # Windows drops a trailing dot or space when it opens a name (every path here is resolved through its path
+    # rules, ``_get_full_path``): ``report.`` opens ``report`` there, while Linux and macOS open ``report.`` itself
+    drops_trailing_dots = os.name == 'nt'
+
     # =========================================================================
     # Initialization
     # =========================================================================
