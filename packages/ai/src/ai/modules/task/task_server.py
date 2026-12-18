@@ -6605,7 +6605,13 @@ class TaskServer(DAPBase):
             result['appId'] = control.app_id
         return result
 
-    async def _apply_spec(self, control: TaskControl, spec: TaskControl, shape: EngineShape) -> str:
+    async def _apply_spec(
+        self,
+        control: TaskControl,
+        spec: TaskControl,
+        shape: EngineShape,
+        applied_ticket: Optional[int] = None,
+    ) -> str:
         """
         Put a checked spec on a live control IN PLACE, by what the engine key and the global key say.
 
@@ -6643,6 +6649,9 @@ class TaskServer(DAPBase):
             control: The registered control.
             spec: The control the new spec was checked on (``_build_spec``).
             shape: The engine the new spec runs on.
+            applied_ticket: Optional restart ticket recorded on
+                ``control.restart_applied`` right after ``control.put_spec``
+                commits, before any await.
 
         Returns:
             ``'none'``, ``'globals'`` (the global key changed on the same
@@ -6679,6 +6688,8 @@ class TaskServer(DAPBase):
         # is compared after: credential values checked on another control
         # named it until put_spec made them this one's
         control.put_spec(spec)
+        if applied_ticket is not None:
+            control.restart_applied = applied_ticket
         changes_globals = control.global_key != old_key
 
         # Step 4: another engine: the next request starts or joins it, and
@@ -7614,6 +7625,11 @@ class TaskServer(DAPBase):
                     field='token',
                 )
 
+            # Stamp arrival order before the first await so an earlier restart
+            # whose checks finish after a newer one already applied never replaces it
+            control.restart_seq += 1
+            ticket = control.restart_seq
+
             # The store gate (plan 0 S9/S10, 8.4): a restart is a use of the
             # publication the control serves through, so it stands here as it
             # does on every start and every binding. A caller whose
@@ -7747,6 +7763,16 @@ class TaskServer(DAPBase):
             ):
                 raise TaskPermissionDenied(CONST_RESTART_OTHERS_MOVED)
 
+            # An earlier restart whose checks finished after a later one already
+            # applied leaves the newer spec in place instead of rolling it back
+            if ticket < control.restart_applied:
+                self.debug_message(f'Task "{control.id}" restart superseded by a newer restart')
+                result = self._identity_stamps(control, reused=True)
+                result['converged'] = 'none'
+                if ignored is not None:
+                    result['ignored'] = list(ignored)
+                return result
+
             # A Play over a listener its stop left running moves nothing off it, whatever the new shape
             self._require_not_left_running(control.task, control.address)
 
@@ -7756,7 +7782,7 @@ class TaskServer(DAPBase):
             restarting = asyncio.Event()
             control.restarting = restarting
             try:
-                moved = await self._apply_spec(control, candidate, shape)
+                moved = await self._apply_spec(control, candidate, shape, applied_ticket=ticket)
 
                 # Step 6: what belongs to the control and to neither key, refused as above when a terminate landed
                 # while the apply settled its drains (or is still ending the control); an omitted setting keeps the
