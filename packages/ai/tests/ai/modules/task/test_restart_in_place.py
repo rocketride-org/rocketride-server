@@ -1585,7 +1585,7 @@ def _held_stop(monkeypatch) -> SimpleNamespace:
         """The event set once ``engine``'s own stop has finished."""
         return torn_down.setdefault(id(engine), asyncio.Event())
 
-    async def stop(self, reason='user'):
+    async def stop(self, reason='user', graceful=False):
         """A stop held at the gate: the engine reads stopping until the test releases it."""
         held.stopped.append((self, reason))
         self.state = EngineState.STOPPING

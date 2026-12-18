@@ -1502,7 +1502,7 @@ class TaskServer(DAPBase):
             # next request starts it again under the same key (plan 7.2)
             self.debug_message(f'Engine "{engine.engine_key}" inactive for {int(idle)}s, stopping...')
             engine.dormant_reason = 'ttl'
-            await self._ttl_stop(self._stop_engine_now(engine, 'ttl'))
+            await self._ttl_stop(self._stop_engine_now(engine, 'ttl', graceful=True))
 
             # A holder that only finished requests there (its spec moved
             # elsewhere) lets go now: the stop ended them, a pipe the engine
@@ -4158,7 +4158,9 @@ class TaskServer(DAPBase):
         if refusal:
             raise OutOfCreditsError(f'{refusal} ({control.address})')
 
-    async def release_hold(self, engine: Optional[TaskEngine], control: TaskControl, reason: str) -> None:
+    async def release_hold(
+        self, engine: Optional[TaskEngine], control: TaskControl, reason: str, *, graceful: bool = False
+    ) -> None:
         """
         Drop a control's hold on ``engine``: the ONE place the last hold stops an engine (plan 7.2).
 
@@ -4189,13 +4191,13 @@ class TaskServer(DAPBase):
 
         # Step 3: the last hold stops a live engine, and with it every IGlobal
         if engine.release(control.key) == 0 and engine.is_live:
-            await self._stop_engine_now(engine, reason)
+            await self._stop_engine_now(engine, reason, graceful=graceful)
             return
 
         # Step 4: an engine that keeps running loses this control's IGlobals
         self._release_control_globals(engine, control)
 
-    async def release_holds(self, control: TaskControl, reason: str) -> None:
+    async def release_holds(self, control: TaskControl, reason: str, *, graceful: bool = False) -> None:
         """
         Release every hold ``control`` has: its own engine's and each engine it drains, through the hold rule.
 
@@ -4218,7 +4220,10 @@ class TaskServer(DAPBase):
         for engine in control.held_engines():
             # Step 2: each release runs, whatever the one before it raised; the first interruption is kept
             try:
-                await self.release_hold(engine, control, reason)
+                if graceful:
+                    await self.release_hold(engine, control, reason, graceful=True)
+                else:
+                    await self.release_hold(engine, control, reason)
             except BaseException as exc:  # noqa: BLE001 - re-raised below, once every hold is released
                 if interrupted is None:
                     interrupted = exc
@@ -4442,7 +4447,7 @@ class TaskServer(DAPBase):
             return
         self._engines.unregister(engine)
 
-    async def _stop_engine_now(self, engine: TaskEngine, reason: str) -> None:
+    async def _stop_engine_now(self, engine: TaskEngine, reason: str, *, graceful: bool = False) -> None:
         """
         Stop an engine; it leaves the pool unless its stop left it running.
 
@@ -4465,7 +4470,7 @@ class TaskServer(DAPBase):
         """
         self._engines_stopping.add(engine)
         self._drop_engine(engine)
-        await engine.stop_task(reason)
+        await engine.stop_task(reason, graceful=graceful)
         if not engine.left_running:
             self._engines.unregister(engine)
             self._engines_stopping.discard(engine)
@@ -4478,7 +4483,7 @@ class TaskServer(DAPBase):
         elif current is not engine:
             self.debug_message(f'Engine "{key}" is left running beside a newer engine of its key, which keeps the key')
 
-    async def remove_task(self, key: str, *, reason: str = 'user') -> TaskControl:
+    async def remove_task(self, key: str, *, reason: str = 'user', graceful: bool = False) -> TaskControl:
         """
         Remove a control from the registry and release its hold.
 
@@ -4522,7 +4527,7 @@ class TaskServer(DAPBase):
         # hold (its engine's, and any engine it still finishes requests on),
         # through the one rule that stops an engine when it was the last
         self._forget_control(control, keep_hold=True)
-        await self.release_holds(control, reason)
+        await self.release_holds(control, reason, graceful=graceful)
 
         # Notify dashboard subscribers
         await self.broadcast_server_event(
@@ -7875,15 +7880,16 @@ class TaskServer(DAPBase):
 
             # Other controls hold the engine (it keeps serving them), or
             # the engine already stopped: the control goes, that is all
+            graceful = reason in ('user', 'ttl')
             if self._shares_engine(control) or control.dormant:
-                await self.remove_task(control.key, reason=reason)
+                await self.remove_task(control.key, reason=reason, graceful=graceful)
                 self.debug_message(f'Task "{control.id}" released its engine (reason: {reason})')
                 return True
 
             # The last hold: the engine stops with it, at once. Nobody is left
             # to keep dormant, also when an inactivity stop gave up before it
             engine.dormant_reason = None
-            await self._stop_engine_now(engine, reason)
+            await self._stop_engine_now(engine, reason, graceful=graceful)
             self.debug_message(f'Task "{control.id}" stopped on request (reason: {reason})')
 
             # A @spec control ends with its run: no grace window and no

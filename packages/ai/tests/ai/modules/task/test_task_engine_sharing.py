@@ -196,7 +196,7 @@ def engines(monkeypatch):
         self.state = EngineState.STARTING
         self._confirm_running()
 
-    async def stop(self, reason='user'):
+    async def stop(self, reason='user', graceful=False):
         stopped.append((self, reason))
         self._stop_reason = reason
         self.state = EngineState.STOPPED
@@ -1362,7 +1362,7 @@ async def test_a_control_and_its_engine_due_in_one_pass_stop_once_as_the_control
     """
     gate = asyncio.Event()
 
-    async def held_stop(self, reason='user'):
+    async def held_stop(self, reason='user', graceful=False):
         engines.append((self, reason))
         self._stop_reason = reason
         self.state = EngineState.STOPPING

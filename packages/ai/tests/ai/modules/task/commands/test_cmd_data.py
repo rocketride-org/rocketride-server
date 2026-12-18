@@ -481,6 +481,27 @@ async def test_a_pipe_that_ends_takes_its_streams_events_out_of_flight(catalog, 
 
 
 @pytest.mark.asyncio
+async def test_a_rejected_stream_frame_settles_the_bracket_it_opened(catalog, engines, monkeypatch):
+    """If the first write_stream fails in _send_data (e.g. STOPPING), its in-flight bracket is not leaked."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn, slot, _sent, in_flight = await _streaming((ts, control), monkeypatch)
+    record = control.open_pipes[slot][0]
+
+    async def fail_send(self, request, *, stream=False):
+        if stream:
+            raise RuntimeError('Task is terminating, cannot process data requests')
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', fail_send)
+    with pytest.raises(RuntimeError, match='terminating'):
+        await _stream_event(conn, slot, 0)
+
+    assert in_flight() == 0
+    assert record.stream_bracket is None and record.stream_timer is None
+
+
+@pytest.mark.asyncio
 async def test_events_nothing_acknowledges_leave_flight_by_the_servers_own_clock(catalog, engines, monkeypatch):
     """A sender that sends events and neither a write nor a close cannot hold an engine in flight for ever."""
     from ai.modules.task.commands import cmd_data as cmd_data_mod
