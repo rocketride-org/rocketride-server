@@ -654,7 +654,7 @@ def test_a_failed_model_call_is_a_typed_error_for_a_turn_and_a_text_question():
 
     turn_answer, text_answer = node.instance.written
     assert (turn_answer.error.code, turn_answer.message) == ('provider_error', None)
-    assert 'RuntimeError' in turn_answer.error.message and 'provider down' not in turn_answer.error.message
+    assert turn_answer.error.message == 'The model provider call failed (RuntimeError)'
     assert text_answer.error.message == 'The model provider call failed (RuntimeError): provider down'
 
 

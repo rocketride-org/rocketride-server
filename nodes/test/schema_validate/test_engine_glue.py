@@ -224,11 +224,7 @@ def test_prevent_default_and_emit_exactly_once():
 
 
 def test_a_failed_call_goes_on_as_an_error_not_as_empty_text():
-    # The node reads no rules for it, so the call is not begun
-    inst = IInstance.__new__(IInstance)
-    captured = types.SimpleNamespace(answers=[])
-    inst.instance = types.SimpleNamespace(writeAnswers=captured.answers.append)
-    inst.preventDefault = lambda: None
+    inst, captured = _build_instance()
     inst.open(types.SimpleNamespace())
     inst.writeAnswers(Answer(error=AnswerError(code='provider_error', message='bad key')))
     inst.flush()

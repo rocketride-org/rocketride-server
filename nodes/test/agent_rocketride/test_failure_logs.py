@@ -7,7 +7,7 @@
 
 A provider's error text can carry the request's URL, a token from its query
 string and the key it was sent with. The driver logged that text whole when
-planning failed, and handed it to the caller as answer text (``LLM error: <text>``); the
+planning failed, and handed it to the caller as ``LLM error: <text>``; the
 executor did the same for a failing tool call and for the format fallback's
 model call. The log lines now name the exception's type alone, and the text
 that reaches the caller or the model passes through
