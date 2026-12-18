@@ -1380,14 +1380,23 @@ async function checkEmbeddedPython() {
 	// The current version's dir: staging keeps an old version's dir after a Python bump
 	const pythonLib = await getPythonLibDest();
 	const sysconfig = await glob('_sysconfigdata_*.py', { cwd: pythonLib, absolute: true, nodir: true });
-	if (sysconfig.length !== 1) {
-		throw new Error(`Expected one staged _sysconfigdata in ${pythonLib}, found ${sysconfig.length}`);
+	const staged =
+		sysconfig.length === 1
+			? embeddedPythonBuildProblems(fs.readFileSync(sysconfig[0], 'utf8'))
+			: [`Expected one staged _sysconfigdata in ${pythonLib}, found ${sysconfig.length}`];
+	problems.push(...staged);
+	if (!problems.length) return { checked: true };
+
+	let next = '';
+	// A compiled engine is marked built only after its Python is staged (engine:mark-built).
+	// One whose staged Python fails here was marked by a build from before that step, or the
+	// Python was changed by hand: unmark it, so the next build stages again instead of
+	// skipping to this check
+	if (staged.length && !(await getState('server.downloadHash'))) {
+		await setState('server.buildHash', null);
+		next = `\n  The engine in ${DIST_DIR} is now marked as not built: the next build stages its Python again`;
 	}
-	problems.push(...embeddedPythonBuildProblems(fs.readFileSync(sysconfig[0], 'utf8')));
-	if (problems.length) {
-		throw new Error(`The embedded Python staged in ${DIST_DIR} lacks a setting:\n  ${problems.join('\n  ')}`);
-	}
-	return { checked: true };
+	throw new Error(`The embedded Python staged in ${DIST_DIR} fails the check:\n  ${problems.join('\n  ')}${next}`);
 }
 
 function makeCheckEmbeddedPythonAction() {
