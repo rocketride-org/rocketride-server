@@ -1806,7 +1806,21 @@ def _worker_main(payload: Dict[str, Any]) -> None:
     try:
         raw_allowed = payload.get('allowed_modules')
         allowed = None if raw_allowed is None else set(raw_allowed)
-        response = _execute_in_process(payload['code'], allowed_modules=allowed)
+        remaining_chars = _MAX_OUTPUT + 1
+
+        def _forward_print(text: str) -> None:
+            nonlocal remaining_chars
+            if remaining_chars <= 0 or not text:
+                return
+            chunk = text[:remaining_chars]
+            remaining_chars -= len(chunk)
+            try:
+                res_stream.write(chunk.encode('utf-8'))
+                res_stream.flush()
+            except OSError:
+                remaining_chars = 0
+
+        response = _execute_in_process(payload['code'], allowed_modules=allowed, on_print=_forward_print)
         wire = dict(response)
         if 'result' in response:
             try:
@@ -1865,32 +1879,54 @@ def execute_sandboxed(
         }
     ).encode('utf-8')
 
-    proc = subprocess.Popen(
-        [sys.executable, '-I', '-c', _WORKER_BOOTSTRAP],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=(os.name != 'nt'),
-    )
+    marker = f'\n{sentinel}\n'.encode('ascii')
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, '-I', '-c', _WORKER_BOOTSTRAP],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=(os.name != 'nt'),
+        )
+    except OSError as exc:
+        return {
+            'stdout': '',
+            'stderr': _truncate(f'Sandbox worker failed to start: {exc}'),
+            'exit_code': 1,
+            'timed_out': False,
+        }
     try:
         try:
             out_bytes, err_bytes = proc.communicate(input=payload, timeout=effective_timeout)
         except subprocess.TimeoutExpired as exc:
             _kill_process_group(proc)
             try:
-                _, err_bytes = proc.communicate(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+                out_bytes, err_bytes = proc.communicate(timeout=2)
+            except (subprocess.TimeoutExpired, OSError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                out_bytes = exc.stdout if isinstance(exc.stdout, bytes) else b''
                 err_bytes = exc.stderr if isinstance(exc.stderr, bytes) else b''
+            partial_out = out_bytes.partition(marker)[0]
+            stdout = _truncate(partial_out.decode('utf-8', errors='replace')) if partial_out else ''
             warn_text = err_bytes.decode('utf-8', errors='replace').strip()
             stderr = f'[Execution timed out after {effective_timeout}s]'
             if warn_text:
                 stderr += '\n' + warn_text
             return {
-                'stdout': '',
+                'stdout': stdout,
                 'stderr': _truncate(stderr),
                 'exit_code': -1,
                 'timed_out': True,
+            }
+        except OSError as exc:
+            return {
+                'stdout': '',
+                'stderr': _truncate(f'Sandbox worker I/O error: {exc}'),
+                'exit_code': 1,
+                'timed_out': False,
             }
     finally:
         for stream in (proc.stdin, proc.stdout, proc.stderr):
@@ -1906,7 +1942,6 @@ def execute_sandboxed(
             except subprocess.TimeoutExpired:
                 pass
 
-    marker = f'\n{sentinel}\n'.encode('ascii')
     if proc.returncode == 0 and out_bytes:
         _, found, body = out_bytes.rpartition(marker)
         if found:
@@ -1942,6 +1977,7 @@ def _execute_in_process(
     *,
     allowed_modules: Set[str] | None = None,
     timeout: int | None = None,  # noqa: ARG001 - timeout is enforced by execute_sandboxed's subprocess
+    on_print: Callable[[str], None] | None = None,
 ) -> Dict[str, Any]:
     """Run *code* in the current thread with RestrictedPython guards (no timeout kill)."""
     compiled, compile_error = _compile_script(code)
@@ -2028,6 +2064,17 @@ def _execute_in_process(
     # ── 3. Execution namespace with RestrictedPython guards ──────────
     # RestrictedPython transforms print() calls to use PrintCollector.
     # After execution, the collected output is in the ``printed`` variable.
+    print_factory: Any = PrintCollector
+    if on_print is not None:
+
+        class _ForwardingPrintCollector(PrintCollector):
+            def write(self, text: str) -> None:
+                super().write(text)
+                if sandbox_globals.get('_print') is self:
+                    on_print(text)
+
+        print_factory = _ForwardingPrintCollector
+
     sandbox_globals: Dict[str, Any] = {
         '__builtins__': sandbox_builtins,
         '_getattr_': functools.partial(_guarded_getattr, granted=granted, foreign=foreign, admitted=admitted),
@@ -2039,7 +2086,7 @@ def _execute_in_process(
         '_inplacevar_': functools.partial(_guarded_inplace, foreign=foreign),
         '_binop_': functools.partial(_guarded_binop, granted=granted, foreign=foreign, admitted=admitted),
         '_getmapping_': functools.partial(_guarded_mapping_spread, granted=granted, foreign=foreign, admitted=admitted),
-        '_print_': PrintCollector,
+        '_print_': print_factory,
         '_apply_': _apply,
         '_unpack_sequence_': guarded_unpack_sequence,
         '__metaclass__': type,

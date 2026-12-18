@@ -534,6 +534,70 @@ def test_worker_ipc_framing_and_depth(monkeypatch):
     assert bad['exit_code'] == 1
 
 
+def test_host_launch_and_io_errors_return_structured_response(monkeypatch):
+    """Host-side Popen and communicate OSErrors return a non-timeout error dict and clean up the worker."""
+    import errno
+    import ai.common.sandbox as sandbox
+
+    def _fail_popen(*args, **kwargs):
+        raise OSError(errno.EMFILE, 'Too many open files')
+
+    monkeypatch.setattr(sandbox.subprocess, 'Popen', _fail_popen)
+    launch_err = execute_sandboxed('result = 1')
+    assert launch_err['timed_out'] is False
+    assert launch_err['exit_code'] == 1
+    assert 'failed to start' in launch_err['stderr'].lower()
+
+    events = []
+
+    class _FakeStream:
+        def close(self):
+            events.append('close')
+
+    class _FakeProc:
+        pid = 999999
+
+        def __init__(self, *args, **kwargs):
+            self.stdin = _FakeStream()
+            self.stdout = _FakeStream()
+            self.stderr = _FakeStream()
+            self.returncode = None
+
+        def communicate(self, **kwargs):
+            raise OSError('broken pipe')
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            events.append('wait')
+            self.returncode = -9
+            return -9
+
+    monkeypatch.setattr(sandbox.subprocess, 'Popen', _FakeProc)
+    monkeypatch.setattr(sandbox, '_kill_process_group', lambda proc: events.append('kill'))
+    io_err = execute_sandboxed('result = 1')
+    assert io_err['timed_out'] is False
+    assert io_err['exit_code'] == 1
+    assert 'i/o error' in io_err['stderr'].lower()
+    assert events.count('close') == 3
+    assert 'kill' in events and 'wait' in events
+
+
+def test_timeout_preserves_partial_stdout_without_duplicating_on_success():
+    """Printed output before a timeout is returned without duplicating output on normal completion."""
+    timed = execute_sandboxed('import time\nprint("progress")\ntime.sleep(60)', timeout=1)
+    assert timed['timed_out'] is True
+    assert timed['exit_code'] == -1
+    assert 'progress\n' in timed['stdout']
+
+    completed = execute_sandboxed('print("done")\nresult = 7', timeout=5)
+    assert completed['timed_out'] is False
+    assert completed['exit_code'] == 0
+    assert completed['stdout'] == 'done\n'
+    assert completed['result'] == 7
+
+
 # ---------------------------------------------------------------------------
 # On the engine's host (--shared-host): default modules only, never an install
 # ---------------------------------------------------------------------------
