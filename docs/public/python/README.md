@@ -1,4 +1,4 @@
-# RocketRide Python SDK
+# RocketRide Python SDK for AI agents
 
 <p align="center">
   <img src="./assets/banner-python.png" alt="RocketRide Python SDK" width="900">
@@ -7,6 +7,10 @@
 <p align="center">
   RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. Python SDK and CLI.
 </p>
+
+The RocketRide Python SDK starts and calls AI agents from Python. Start an agent or pipeline from a `.pipe` file on a RocketRide engine, send it a question with `chat()` or data with `send()`, and read the answer. Self-host the engine with Docker or the VS Code extension, or use RocketRide Cloud; coding agents reach the same engine over MCP. MIT licensed.
+
+**Build your first agent:** follow [Build your first agent](https://docs.rocketride.ai/quickstart/first-agent/) or start from a ready agent template in [examples/agent-templates](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates) (support triage, research assistant, review loop and more), then run it from Python with the Quick Start below.
 
 <p align="center">
   <a href="https://pypi.org/project/rocketride/"><img src="https://img.shields.io/pypi/v/rocketride?color=222223&label=PyPI" alt="PyPI"></a>
@@ -44,7 +48,7 @@ asyncio.run(main())
 
 `send()` / `send_files()` are for pipelines whose **source** is `webhook` or `dropper`;
 if your pipeline source is `chat`, use `client.chat()` instead. Don't have a pipeline
-yet? Build one visually with the [RocketRide IDE extension](https://docs.rocketride.ai/quickstart/ide-walkthrough).
+yet? Start from an [agent template](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates), or build one visually with the [RocketRide IDE extension](https://docs.rocketride.ai/quickstart/ide-walkthrough).
 
 **What `send()` returns.** `send()` returns a dictionary. For a pipeline that ends in a Return Text node it looks like this:
 

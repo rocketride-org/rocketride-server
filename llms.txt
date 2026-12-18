@@ -1,0 +1,25 @@
+# RocketRide
+
+> RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. This repository, rocketride-org/rocketride-server, holds the engine, the nodes, the Python and TypeScript clients, the VS Code extension and the docs.
+
+The full documentation index for agents is at https://docs.rocketride.ai/llms.txt. Start there: it lists every docs page as markdown.
+
+## Start here
+
+- [Docs index for agents](https://docs.rocketride.ai/llms.txt): every page of docs.rocketride.ai, with links to markdown copies
+- [Coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents.md): connect a coding agent over MCP with an `rr_` API key, or run the engine locally
+- [Agent onboarding skill](https://docs.rocketride.ai/agent-onboarding/SKILL.md): step-by-step connection and check instructions written for a coding agent to follow
+- [Project README](https://github.com/rocketride-org/rocketride-server/blob/develop/README.md): what RocketRide is, Quick Start and the first agent
+
+## Official identifiers
+
+- Repository: https://github.com/rocketride-org/rocketride-server (organization rocketride-org, default branch develop)
+- Packages: `pip install rocketride` (PyPI, Python 3.10 or newer) and `npm install rocketride` (npm)
+- Hosted MCP server: https://api.rocketride.ai/mcp, with an `rr_` API key sent as a bearer token; clients read the key from `ROCKETRIDE_APIKEY`
+- Domains: rocketride.ai (site), docs.rocketride.ai (docs), cloud.rocketride.ai (RocketRide Cloud)
+
+## In this repository
+
+- [AGENTS.md](https://github.com/rocketride-org/rocketride-server/blob/develop/AGENTS.md): rules for coding agents working in this repo
+- [Agent templates](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates): tested `.pipe` agents to start from
+- [Node catalog](https://docs.rocketride.ai/nodes.md): every node, one line each
