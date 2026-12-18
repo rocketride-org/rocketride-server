@@ -123,6 +123,59 @@ _ICON_STYLE = {
     'font-weight',
     'text-anchor',
 }
+# Attributes an icon element may carry: drawing (_ICON_STYLE), geometry, paint servers and refs.
+# Excludes layout/overflow/interaction presentation attributes (overflow, cursor, pointer-events,
+# display, visibility, filter, ...). transform is rejected on <svg> itself in _check_icon so the
+# root element cannot scale or move its clipped viewport over the page.
+_SVG_ATTRIBUTES = _ICON_STYLE | {
+    'id',
+    'style',
+    'href',
+    'version',
+    'role',
+    'aria-label',
+    'aria-hidden',
+    'space',
+    'viewbox',
+    'preserveaspectratio',
+    'd',
+    'x',
+    'y',
+    'x1',
+    'y1',
+    'x2',
+    'y2',
+    'cx',
+    'cy',
+    'r',
+    'rx',
+    'ry',
+    'dx',
+    'dy',
+    'width',
+    'height',
+    'points',
+    'pathlength',
+    'offset',
+    'fx',
+    'fy',
+    'fr',
+    'transform',
+    'gradientunits',
+    'gradienttransform',
+    'spreadmethod',
+    'patternunits',
+    'patterncontentunits',
+    'patterntransform',
+    'clippathunits',
+    'maskunits',
+    'maskcontentunits',
+    'clip-path',
+    'mask',
+    'font-style',
+    'dominant-baseline',
+    'letter-spacing',
+}
 
 
 def module_of(node_id: str) -> str:
@@ -368,7 +421,7 @@ def _is_services(name: str) -> bool:
 
 
 def _check_icon(what: str, svg: str) -> None:
-    """An icon is a plain drawing: listed elements, links inside itself, no handler, no script or outside URL."""
+    """An icon is a plain drawing: listed elements and attributes, links inside itself, no script or outside URL."""
     body = re.sub(r'^\s*<\?xml[^>]*\?>', '', svg)
     # What the canvas's HTML parsing could turn into markup: a processing instruction, a DTD, CDATA, a comment
     if re.search(r'<\?|<!DOCTYPE|<!ENTITY|<!\[CDATA\[|<!--', body, re.IGNORECASE):
@@ -385,8 +438,8 @@ def _check_icon(what: str, svg: str) -> None:
             local = attribute.rsplit('}', 1)[-1].lower()
             inside = value.startswith('#') or (tag == 'image' and _ICON_IMAGE.match(value))
             if (
-                local.startswith('on')
-                or local == 'class'
+                local not in _SVG_ATTRIBUTES
+                or (local == 'transform' and tag == 'svg')
                 or (local == 'href' and not inside)
                 or (local == 'style' and not _drawing_style(value))
                 # A backslash is a CSS escape, which could spell url( past the check below
