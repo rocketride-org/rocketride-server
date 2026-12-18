@@ -361,11 +361,13 @@ def _build_parser() -> argparse.ArgumentParser:
         'a process with no folder of its own does: into a folder of its own when '
         "FILE does not resolve under the engine's versions. A run starts one such "
         'process for each such file whose component holds a selected check; the '
-        'other filters apply too. FILE must be a requirement*.txt the run would '
-        'install, under a tree --tree selects.',
+        'other filters apply too. FILE must be a file the run would install: a '
+        'requirement*.txt under a tree --tree selects, or the file such a link points to.',
     )
     # With --own-folder: the counts go to this JSON file, for the run that started the process
     parser.add_argument('--counts-file', metavar='FILE', help=argparse.SUPPRESS)
+    # With --own-folder: the modules --requirements selected in that run, as a JSON list
+    parser.add_argument('--modules-file', metavar='FILE', help=argparse.SUPPRESS)
     return parser
 
 
@@ -378,7 +380,9 @@ def _belongs_to(component_dir: Path, requirements_file: Path) -> bool:
     return requirements_file.is_relative_to(component_dir.resolve())
 
 
-def _check_in_own_process(requirements_file: Path, argv: list[str]) -> tuple[int, int, int]:
+def _check_in_own_process(
+    requirements_file: Path, argv: list[str], allowed_modules: Optional[set[str]] = None
+) -> tuple[int, int, int]:
     """
     Check the components of one requirements file in an engine process of its own, with its own folder.
 
@@ -388,6 +392,9 @@ def _check_in_own_process(requirements_file: Path, argv: list[str]) -> tuple[int
     Args:
         requirements_file: A file that does not resolve under the engine's versions.
         argv: This run's own arguments.
+        allowed_modules: The modules this run's ``--requirements`` selected, if given. The
+                         process takes them as they are: after this run's installs, the
+                         same files could map to other modules.
 
     Returns:
         ``(passed, skipped, failed)``. A process that ends with a code other
@@ -405,6 +412,10 @@ def _check_in_own_process(requirements_file: Path, argv: list[str]) -> tuple[int
             '--counts-file',
             str(counts_file),
         ]
+        if allowed_modules is not None:
+            modules_file = Path(folder) / 'modules.json'
+            modules_file.write_text(json.dumps(sorted(allowed_modules)), encoding='utf-8')
+            command += ['--modules-file', str(modules_file)]
         # The rows printed so far come before the other process's
         sys.stdout.flush()
         sys.stderr.flush()
@@ -418,6 +429,23 @@ def _check_in_own_process(requirements_file: Path, argv: list[str]) -> tuple[int
     ending = f'ended with code {code}' + (' without counts' if code in (0, 1) else '')
     _emit(str(requirements_file), '', 'fail', f'the process that checks it in its own folder {ending}', False)
     return 0, 0, 1
+
+
+def _scanned_requirements(trees) -> list[Path]:
+    """Every ``requirement*.txt`` file under the trees, resolved, each once, in the order the run installs them."""
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for tree in trees:
+        if not tree.root.exists():
+            continue
+        for req in sorted(tree.root.rglob('requirement*.txt')):
+            if not req.is_file():
+                continue
+            req = req.resolve()
+            if req not in seen:
+                seen.add(req)
+                found.append(req)
+    return found
 
 
 def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> list[Path]:
@@ -454,68 +482,57 @@ def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> lis
         The files that do not resolve under the engine's versions, in the order found.
     """
     unresolved: list[Path] = []
-    seen: set[Path] = set()
-    for tree in trees:
-        if not tree.root.exists():
+    for req in _scanned_requirements(trees):
+        # `disable` is checked FIRST and is strictly stronger than
+        # `skip-install` — disabled files are never installed by the
+        # framework, even under --install-all. Use it for fundamental
+        # incompatibilities (e.g., surya/trocr's opencv conflict) where
+        # attempting install just produces a guaranteed [install-failed]
+        # line and wastes CI time. Paired with `# contract-check: ignore`
+        # on the consuming imports so the contract isn't checked either.
+        #
+        # Install-layer status lines ([disable], [skip-install],
+        # [install-all], [install], [own-folder]) go to STDOUT alongside the contract
+        # check output ([OK]/[SKIP]/[FAIL]) so a single redirect
+        # captures the full transcript. Only [install-failed] goes to
+        # STDERR since it's a real failure event.
+        disabled, disable_reason = requirements_file_disabled(req)
+        if disabled:
+            msg = f'[disable] {req}'
+            if disable_reason:
+                msg += f': {disable_reason}'
+            print(msg)
             continue
-        for req in sorted(tree.root.rglob('requirement*.txt')):
-            if not req.is_file():
-                continue
-            req = req.resolve()
-            if req in seen:
-                continue
-            seen.add(req)
 
-            # `disable` is checked FIRST and is strictly stronger than
-            # `skip-install` — disabled files are never installed by the
-            # framework, even under --install-all. Use it for fundamental
-            # incompatibilities (e.g., surya/trocr's opencv conflict) where
-            # attempting install just produces a guaranteed [install-failed]
-            # line and wastes CI time. Paired with `# contract-check: ignore`
-            # on the consuming imports so the contract isn't checked either.
-            #
-            # Install-layer status lines ([disable], [skip-install],
-            # [install-all], [install], [own-folder]) go to STDOUT alongside the contract
-            # check output ([OK]/[SKIP]/[FAIL]) so a single redirect
-            # captures the full transcript. Only [install-failed] goes to
-            # STDERR since it's a real failure event.
-            disabled, disable_reason = requirements_file_disabled(req)
-            if disabled:
-                msg = f'[disable] {req}'
-                if disable_reason:
-                    msg += f': {disable_reason}'
-                print(msg)
-                continue
+        skipped, reason = requirements_file_skipped(req)
+        if skipped and not install_all:
+            msg = f'[skip-install] {req}'
+            if reason:
+                msg += f': {reason}'
+            print(msg)
+            continue
+        if skipped and install_all:
+            print(f'[install-all] {req}: bypassing skip-install marker')
 
-            skipped, reason = requirements_file_skipped(req)
-            if skipped and not install_all:
-                msg = f'[skip-install] {req}'
-                if reason:
-                    msg += f': {reason}'
-                print(msg)
-                continue
-            if skipped and install_all:
-                print(f'[install-all] {req}: bypassing skip-install marker')
-
-            if verbose:
-                print(f'[install] {req}')
-            try:
-                depends(str(req))
-            except DoesNotResolve as e:
-                print(f"[own-folder] {req}: does not resolve under the engine's versions: {e}")
-                unresolved.append(req)
-            except Exception as e:
-                # Don't abort the run — a single failing file shouldn't
-                # cost coverage of every other file. Make the failure
-                # visible in CI logs so it can be triaged (e.g., a
-                # previously installable file starting to conflict).
-                # Files with fundamental incompatibilities should use the
-                # stronger `# contract-check: disable` marker so they never
-                # reach this branch.
-                print(
-                    f'[install-failed] {req}: {type(e).__name__}: {e}',
-                    file=sys.stderr,
-                )
+        if verbose:
+            print(f'[install] {req}')
+        try:
+            depends(str(req))
+        except DoesNotResolve as e:
+            print(f"[own-folder] {req}: does not resolve under the engine's versions: {e}")
+            unresolved.append(req)
+        except Exception as e:
+            # Don't abort the run — a single failing file shouldn't
+            # cost coverage of every other file. Make the failure
+            # visible in CI logs so it can be triaged (e.g., a
+            # previously installable file starting to conflict).
+            # Files with fundamental incompatibilities should use the
+            # stronger `# contract-check: disable` marker so they never
+            # reach this branch.
+            print(
+                f'[install-failed] {req}: {type(e).__name__}: {e}',
+                file=sys.stderr,
+            )
     return unresolved
 
 
@@ -545,7 +562,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     # --requirements: list[str] when supplied; union the resolved module set
     # across every file. Restricts the per-package loop below.
     allowed_modules: Optional[set[str]] = None
-    if args.requirements:
+    if args.modules_file:
+        # The run that started this process resolved them already
+        allowed_modules = set(json.loads(Path(args.modules_file).read_text(encoding='utf-8')))
+    elif args.requirements:
         allowed_modules = set()
         for req_str in args.requirements:
             req_path = Path(req_str)
@@ -578,8 +598,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         if not only.is_file():
             print(f'error: requirements file not found: {only}', file=sys.stderr)
             return 2
-        # Only a file the run would install, as the run installs it: it never hands another on
-        if not only.match('requirement*.txt') or not any(only.is_relative_to(tree.root.resolve()) for tree in trees):
+        # Only a file the run would install, as the run finds and installs it: it never hands another on
+        if only not in _scanned_requirements(trees):
             print(f'error: {only} is not a requirement*.txt file of a scanned tree (see --tree)', file=sys.stderr)
             return 2
         if requirements_file_disabled(only)[0] or (requirements_file_skipped(only)[0] and not args.install_all):
@@ -689,7 +709,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     run_argv = list(sys.argv[1:] if argv is None else argv)
     for req in hand_on:
-        own_passed, own_skipped, own_failed = _check_in_own_process(req, run_argv)
+        own_passed, own_skipped, own_failed = _check_in_own_process(req, run_argv, allowed_modules)
         passed += own_passed
         skipped += own_skipped
         failed += own_failed

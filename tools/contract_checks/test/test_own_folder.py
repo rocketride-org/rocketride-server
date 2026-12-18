@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -472,6 +473,80 @@ def test_own_folder_installs_a_skip_install_file_with_install_all(two_components
     code = cli.main(['--install-all', '--own-folder', str(file), '--counts-file', str(tmp_path / 'counts.json')])
 
     assert installed == [str(file)]
+    assert code == 0
+
+
+def test_own_folder_takes_a_file_the_run_finds_through_a_requirements_link(two_components, monkeypatch, tmp_path):
+    """A ``requirements.txt`` link to another name is found by the run, and handed on as its target: taken."""
+    link = two_components['own_node']
+    target = link.with_name('deps.txt')
+    target.write_text('ccownfolderpkg\n', encoding='utf-8')
+    link.unlink()
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        pytest.skip('this system cannot make a symbolic link')
+    installed = []
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: installed.append(path))
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+
+    code = cli.main(['--own-folder', str(target.resolve()), '--counts-file', str(tmp_path / 'counts.json')])
+
+    assert installed == [str(target.resolve())]
+    assert code == 0
+
+
+def test_run_hands_its_requirements_selection_to_the_process_of_its_own(two_components, monkeypatch, tmp_path):
+    """The process gets the modules this run's ``--requirements`` selected, not the files to map again."""
+    selection = tmp_path / 'selection.txt'
+    selection.write_text('ccownfolderpkg\n', encoding='utf-8')
+    monkeypatch.setattr(cli, 'resolve_distributions_to_modules', lambda distributions: {'ccownfolderpkg'})
+    fake, _ = _refuse({two_components['own_node']})
+    monkeypatch.setattr(cli, 'depends', fake)
+    handed = []
+
+    def fake_run(command, check):
+        handed.append(json.loads(Path(command[command.index('--modules-file') + 1]).read_text(encoding='utf-8')))
+        Path(command[command.index('--counts-file') + 1]).write_text(
+            json.dumps({'passed': 1, 'skipped': 0, 'failed': 0}), encoding='utf-8'
+        )
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, 'run', fake_run)
+
+    assert cli.main(['--requirements', str(selection)]) == 0
+    assert handed == [['ccownfolderpkg']]
+
+
+def test_own_folder_process_checks_the_selection_it_was_handed(two_components, monkeypatch, tmp_path):
+    """After the run's installs the same files could map to other modules: the process does not map them again."""
+    selection = tmp_path / 'selection.txt'
+    selection.write_text('ccownfolderpkg\n', encoding='utf-8')
+    modules = tmp_path / 'modules.json'
+    modules.write_text(json.dumps(['ccownfolderpkg']), encoding='utf-8')
+
+    def mapped_again(distributions):
+        raise AssertionError('the process of its own maps --requirements again')
+
+    monkeypatch.setattr(cli, 'resolve_distributions_to_modules', mapped_again)
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: None)
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+    counts = tmp_path / 'counts.json'
+
+    code = cli.main(
+        [
+            '--requirements',
+            str(selection),
+            '--own-folder',
+            str(two_components['own_node']),
+            '--counts-file',
+            str(counts),
+            '--modules-file',
+            str(modules),
+        ]
+    )
+
+    assert json.loads(counts.read_text(encoding='utf-8')) == {'passed': 1, 'skipped': 0, 'failed': 0}
     assert code == 0
 
 
