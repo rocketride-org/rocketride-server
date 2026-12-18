@@ -74,6 +74,10 @@
 					"title": "RF-DETR - Common Objects (COCO, 80 classes, default)",
 					"properties": [{ "name": "engine", "type": "constant", "default": "rfdetr" }, "detect.threshold"]
 				},
+				"rfdetr-large": {
+					"title": "RF-DETR Large - Common Objects (COCO, 80 classes, more accurate, slower)",
+					"properties": [{ "name": "engine", "type": "constant", "default": "rfdetr-large" }, "detect.threshold"]
+				},
 				"mmgdino": {
 					"title": "MM-Grounding-DINO - Open-Vocabulary (any prompt)",
 					"properties": [
