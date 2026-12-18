@@ -55,6 +55,7 @@ Two modes of operation:
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.metadata
 import importlib.util
@@ -334,8 +335,8 @@ class FileLock:
         Raises:
             RuntimeError: This thread holds the lock already.
             OSError: The lock file cannot be opened (a folder this process cannot write; on Windows after
-                ``_OPEN_RETRY_SECONDS``), or, on Linux and macOS, it cannot be locked for another reason than
-                another process's lock (a file system without locks).
+                ``_OPEN_RETRY_SECONDS``), or it cannot be locked for another reason than another process's lock
+                (a file system without locks).
         """
         global _progress_path, _sidecar_start_time, _last_sidecar_message
         held = _held_locks.paths
@@ -372,8 +373,10 @@ class FileLock:
                 else:
                     self._file.close()
                     self._file = None
-                    # flock refuses another process's lock with EWOULDBLOCK alone; any other error stays
-                    if os.name != 'nt' and not isinstance(e, BlockingIOError):
+                    # Another process's lock is refused with one error alone: EACCES from msvcrt.locking
+                    # (LK_NBLCK), EWOULDBLOCK from flock. Any other error stays, and waiting would never end
+                    contended = e.errno == errno.EACCES if os.name == 'nt' else isinstance(e, BlockingIOError)
+                    if not contended:
                         raise
                     open_failing_since = None
                 # Read what the lock holder is doing and include it in our status

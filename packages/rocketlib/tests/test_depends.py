@@ -3138,16 +3138,19 @@ class TestRunEnvironment:
 
         assert depends._held_locks.paths == set()
 
-    @pytest.mark.skipif(os.name == 'nt', reason='flock: Linux and macOS')
     def test_a_lock_call_that_fails_but_for_another_processs_lock_is_raised_not_waited_for(self, tmp_path, monkeypatch):
-        """The lock call refuses another process's lock with EWOULDBLOCK alone: another error (a file system
-        without locks) is raised at once, where it was waited for forever.
+        """The lock call refuses another process's lock with one error alone (EACCES from msvcrt.locking,
+        EWOULDBLOCK from flock): another (a file system without locks) is raised at once, where it was waited
+        for forever.
         """
 
         def no_locks(*args, **kwargs):
             raise OSError(errno.ENOLCK, 'No locks available')
 
-        monkeypatch.setattr(depends.fcntl, 'flock', no_locks)
+        if os.name == 'nt':
+            monkeypatch.setattr(depends.msvcrt, 'locking', no_locks)
+        else:
+            monkeypatch.setattr(depends.fcntl, 'flock', no_locks)
         monkeypatch.setattr(depends, 'monitorStatus', lambda message: pytest.fail(f'waited: {message}'))
 
         with pytest.raises(OSError, match='No locks available'):
