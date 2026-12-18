@@ -56,7 +56,8 @@ def _unused_github_pat_problem(provider: str, config: Dict[str, Any]) -> Optiona
     """Refuse a stored ``tool_github`` ``pat.token`` when no non-empty ``credentialMap`` is set."""
     if provider not in ('tool_github', 'rocketride.tool_github'):
         return None
-    if config.get('authType', 'pat') != 'pat':
+    auth_type = config.get('authType')
+    if auth_type is not None and auth_type != 'pat':
         return None
     cred_map = config.get('credentialMap')
     if isinstance(cred_map, list) and len(cred_map) > 0:

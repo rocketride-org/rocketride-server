@@ -191,3 +191,16 @@ async def test_webserver_serve_forwards_sockets_and_logs_started_message():
 
     await uvicorn_server.startup(sockets=[sock])
     assert logged == [[sock]]
+
+
+def test_second_bind_on_same_fixed_port_exits_before_serve():
+    port = _free_port()
+    first = eaas._bind_listen_sockets(_fake_server(host='127.0.0.1', port=port))
+    try:
+        assert len(first) == 1
+        with pytest.raises(SystemExit) as exc:
+            eaas._bind_listen_sockets(_fake_server(host='127.0.0.1', port=port))
+        assert exc.value.code == 3
+    finally:
+        for sock in first:
+            sock.close()

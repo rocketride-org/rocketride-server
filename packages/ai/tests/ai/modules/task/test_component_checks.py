@@ -803,7 +803,11 @@ def test_tool_github_pat_token_allowed_when_empty_or_with_credential_map():
     """Empty pat.token and pat.token alongside a non-empty credentialMap are still accepted."""
     from ai.modules.task.component_checks import component_problems
 
-    empty_cfg = {'id': 'gh_1', 'provider': 'rocketride.tool_github', 'config': {'authType': 'pat', 'pat': {'token': ''}}}
+    empty_cfg = {
+        'id': 'gh_1',
+        'provider': 'rocketride.tool_github',
+        'config': {'authType': 'pat', 'pat': {'token': ''}},
+    }
     assert component_problems([empty_cfg], structural=False) == []
 
     mapped_cfg = {
@@ -816,3 +820,11 @@ def test_tool_github_pat_token_allowed_when_empty_or_with_credential_map():
         },
     }
     assert component_problems([mapped_cfg], structural=False) == []
+
+    null_auth = {
+        'id': 'gh_1',
+        'provider': 'rocketride.tool_github',
+        'config': {'authType': None, 'pat': {'token': 'x'}},
+    }
+    problems = component_problems([null_auth], structural=False)
+    assert any(p.get('id') == 'gh_1' and 'pat.token' in p.get('message', '') for p in problems), problems

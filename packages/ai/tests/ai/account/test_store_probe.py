@@ -938,6 +938,12 @@ def test_store_target_preserves_legitimate_at_in_prefix():
     assert store_module.split_store_target('a@b/c@d') == ('a@b/c@d', '')
     assert store_module.split_store_target('/AKIA:CANARY@bucket/p') == ('/AKIA:CANARY@bucket', 'p')
     assert store_module.split_store_target('') == ('', '')
+    legacy = S3Store('s3://legacy_bucket/users/alice@example.com/data', None)
+    assert (legacy._bucket, legacy._prefix) == ('legacy_bucket', 'users/alice@example.com/data')
+    legacy_upper = S3Store('s3://Legacy.Bucket_1/a@b', None)
+    assert (legacy_upper._bucket, legacy_upper._prefix) == ('Legacy.Bucket_1', 'a@b')
+    creds = S3Store('s3://user:pass/x@legacy_bucket/p', None)
+    assert creds._prefix == 'p' and '@' in creds._bucket
 
 
 @pytest.mark.parametrize(

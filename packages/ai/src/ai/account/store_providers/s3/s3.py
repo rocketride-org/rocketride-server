@@ -104,7 +104,7 @@ class S3Store(IStore):
         path_part = url[len('s3://') :]
         # Keep any userinfo (including raw '/') inside the bucket name so it is masked instead of spilling into the
         # prefix; also strip a trailing '/' on the prefix so keys remain under ``<prefix>/``
-        self._bucket, self._prefix = split_store_target(path_part)
+        self._bucket, self._prefix = split_store_target(path_part, allow_legacy_s3=True)
 
         # Parse credentials
         self._access_key_id = None

@@ -144,7 +144,7 @@ _SCHEME = re.compile(
 _LABELLED = re.compile(
     r'(?<![A-Za-z])(api[\s_\-]?key|access[\s_\-]?token|key|token|authorization|secret|password|passwd)(?![A-Za-z])'
     r'(["\']?\s*[:=：]\s*|\s+is\s+|\s+)'
-    r'(?!<|' + _SCHEMES + r'\b)'
+    r'(?!<|' + _SCHEMES + r'(?=\s|$))'
     # A quoted value whole; a quote with no closing one on its line within 200 characters, everything to the
     # next quote within 200 characters, lines included (its first run alone would leave the rest of the
     # secret showing); else one unquoted run
@@ -319,13 +319,13 @@ def sanitize_provider_message(text: str, keep_uuids: bool = False, keep_end: boo
     text = _scan_window(text, keep_end)
     if _PERCENT_ENCODED.search(text):
         text = unquote(text)
-    text = _SCHEME.sub(_scheme_placeholder, text)
-    # A labelled value before the URL and host passes: a <url> or <host> put inside a quoted secret
-    # would end its quoted match early and leave the rest of the secret showing
+    # A labelled value before the scheme, URL and host passes: a <redacted>, <url> or <host> put
+    # inside a quoted secret would end its quoted match early and leave the rest of the secret showing
     urls = [match.span() for pattern in (_USERINFO, _URL) for match in pattern.finditer(text)]
     text = _LABELLED.sub(lambda match: _labelled_placeholder(match, urls), text)
     urls = [match.span() for pattern in (_USERINFO, _URL) for match in pattern.finditer(text)]
     text = _LABELLED_CJK.sub(lambda match: _labelled_placeholder(match, urls), text)
+    text = _SCHEME.sub(_scheme_placeholder, text)
     text = _USERINFO.sub(_url_placeholder, text)
     text = _URL.sub(_url_placeholder, text)
     text = _HOST.sub('<host>', text)

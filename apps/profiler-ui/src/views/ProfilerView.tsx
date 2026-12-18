@@ -380,7 +380,10 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	// Guard against stale async responses when target or engine changes mid-flight
 	const fetchIdRef = useRef<number>(0);
 	const statusIdRef = useRef<number>(0);
+	const statusAppliedIdRef = useRef<number>(0);
 	const tasksIdRef = useRef<number>(0);
+	const tasksAppliedIdRef = useRef<number>(0);
+	const tasksGenRef = useRef<number>(0);
 	const targetRef = useRef<string | null>(null);
 	const targetGenRef = useRef<number>(0);
 	const statusGenRef = useRef<number>(-1);
@@ -404,7 +407,7 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	/** Invalidate per-target requests and clear all per-target state. */
 	const resetTargetState = useCallback(() => {
 		targetGenRef.current++;
-		statusIdRef.current++;
+		statusAppliedIdRef.current = statusIdRef.current;
 		rehydratedTargetRef.current = undefined;
 		clearReportData();
 		setStatus(null);
@@ -417,7 +420,8 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	useEffect(() => {
 		if (!isConnected || prevEngineRef.current !== engine) {
 			prevEngineRef.current = engine;
-			tasksIdRef.current++;
+			tasksGenRef.current++;
+			tasksAppliedIdRef.current = tasksIdRef.current;
 			resetTargetState();
 			setTasks([]);
 		}
@@ -436,7 +440,8 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 			const args: Record<string, unknown> = {};
 			if (target) args.target = target;
 			const result = await engine.call<CProfileStatus>('rrext_cprofile_status', args);
-			if (statusIdRef.current !== id) return;
+			if (gen !== targetGenRef.current || id < statusAppliedIdRef.current) return;
+			statusAppliedIdRef.current = id;
 			statusGenRef.current = gen;
 			setStatus(result);
 		} catch (err) {
@@ -465,12 +470,15 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	const fetchTasks = useCallback(async () => {
 		if (!engine.ready) return;
 		const id = ++tasksIdRef.current;
+		const gen = tasksGenRef.current;
 		try {
 			const result = await engine.call<{ tasks: TaskEntry[] }>('rrext_get_tasks', {});
-			if (tasksIdRef.current !== id) return;
+			if (gen !== tasksGenRef.current || id < tasksAppliedIdRef.current) return;
+			tasksAppliedIdRef.current = id;
 			setTasks(result.tasks || []);
 		} catch {
-			if (tasksIdRef.current !== id) return;
+			if (gen !== tasksGenRef.current || id < tasksAppliedIdRef.current) return;
+			tasksAppliedIdRef.current = id;
 			setTasks([]);
 		}
 	}, [engine]);

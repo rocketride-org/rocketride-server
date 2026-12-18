@@ -687,3 +687,6 @@ def test_the_sanitizer_redacts_discord_bot_tokens_and_keeps_ordinary_bot_text():
     assert sanitize_provider_message('Bot online and ready') == 'Bot online and ready'
     assert sanitize_provider_message('Bot v1.2.3') == 'Bot v1.2.3'
     assert sanitize_provider_message('Bot 12345 joined') == 'Bot 12345 joined'
+    assert sanitize_provider_message('password: Bot-hunter2') == 'password: <redacted>'
+    quoted = f'password: "prefix Bot {short_token} suffix123"'
+    assert sanitize_provider_message(quoted) == 'password: "<redacted>"'

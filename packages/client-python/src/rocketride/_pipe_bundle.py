@@ -101,13 +101,13 @@ _PIPE_ID_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 #: group 1) or bare (group 2), where it may hold one level of balanced
 #: parentheses (``plot(1).png``), as CommonMark allows.
 _MARKDOWN_REF_RE = re.compile(
-    r'!?\[[^\[\]]*\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()<>]|\([^\s()]*\))+))(?:\s+["\'][^"\']*["\'])?\s*\)'
+    r'!?\[[^\[\]]*\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()<>]|\([^\s()]*\))+))(?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\)'
 )
 
 #: A markdown reference definition: ``[label]: path`` at the start of a line,
 #: the destination of a reference-style image or link (``![alt][label]``);
 #: angle-delimited (group 1, spaces allowed) or bare (group 2).
-_MARKDOWN_DEF_RE = re.compile(r'^[ \t]{0,3}\[[^\[\]]+\]:[ \t]*(?:<([^<>\n]*)>|([^\s<>]+))', re.MULTILINE)
+_MARKDOWN_DEF_RE = re.compile(r'^[ \t]{0,3}\[(?:\\.|[^\[\]\\])+\]:[ \t]*(?:<([^<>\n]*)>|([^\s<>]+))', re.MULTILINE)
 
 #: Start of an HTML ``<img>`` tag (case-insensitive) and the delimiters that
 #: bound or quote its attribute span. Scanned forward in one pass so unclosed

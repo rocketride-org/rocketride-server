@@ -89,6 +89,7 @@ def _bind_listen_sockets(server: Any) -> List[socket.socket]:
             if af == socket.AF_INET6 and hasattr(socket, 'IPV6_V6ONLY'):
                 sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             sock.bind(sockaddr)
+            sock.listen(getattr(cfg, 'backlog', 2048))
         except OSError as exc:
             if sock is not None:
                 sock.close()

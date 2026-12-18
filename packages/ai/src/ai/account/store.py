@@ -252,6 +252,7 @@ class StoreUnavailable(Exception):
 
 
 _STORE_TARGET_NAME = re.compile(r'[a-z0-9.-]+')
+_LEGACY_S3_BUCKET_NAME = re.compile(r'[A-Za-z0-9._-]+')
 _RFC3986_UNRESERVED = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-')
 
 
@@ -266,7 +267,7 @@ def store_display_url(url: str) -> str:
     return f'{scheme}://{store_display_name(rest)}' if sep and '@' not in scheme else store_display_name(url)
 
 
-def split_store_target(path_part: str) -> Tuple[str, str]:
+def split_store_target(path_part: str, *, allow_legacy_s3: bool = False) -> Tuple[str, str]:
     """Split ``<bucket-or-container>[/<prefix>]`` without cutting inside ``userinfo@``.
 
     A secret written into an object-store URL may hold a raw ``/``, ``?`` or ``#``; when ``@`` appears
@@ -276,8 +277,9 @@ def split_store_target(path_part: str) -> Tuple[str, str]:
     a valid bucket or container name remain in the prefix. Trailing ``/`` on the prefix is stripped so
     keys stay under ``<prefix>/``.
     """
+    pattern = _LEGACY_S3_BUCKET_NAME if allow_legacy_s3 else _STORE_TARGET_NAME
     head, _sep, tail = path_part.partition('/')
-    if '@' in tail and _STORE_TARGET_NAME.fullmatch(head) is None:
+    if '@' in tail and pattern.fullmatch(head) is None:
         userinfo, _at, rest = path_part.rpartition('@')
         name, _sep, prefix = rest.partition('/')
         return f'{userinfo}@{name}', prefix.rstrip('/')

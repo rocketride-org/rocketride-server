@@ -675,3 +675,9 @@ def test_a_store_version_is_major_minor_patch_with_an_optional_tag(version):
 def test_any_other_store_version_is_refused(version):
     with pytest.raises(ValueError, match='store.version must be a version'):
         validate_store_block({'version': version})
+
+
+def test_pipe_store_files_preserves_opposite_quote_titles_and_escaped_brackets():
+    readme = '![x](chart.png "Bob\'s chart")\n![y](plot.png \'say "hi"\')\n![d][a\\[b]\n\n[a\\[b]: diagram.png\n'
+    found = pipe_store_files({'version': '1.0.0', 'readme': 'README.md'}, readme, 'README.md')
+    assert set(found['referenced']) == {'chart.png', 'plot.png', 'diagram.png'}
