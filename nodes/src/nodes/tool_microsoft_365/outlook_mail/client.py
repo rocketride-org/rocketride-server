@@ -45,10 +45,21 @@ MAX_TOP = 100
 # need an upload session (not supported by this tool).
 MAX_INLINE_ATTACHMENT_BYTES = 3 * 1024 * 1024
 
-# Odata relational/function hints: a query containing one of these is passed
-# through as a raw $filter expression instead of being wrapped as a $search
-# term (e.g. "isRead eq false" or "startswith(subject,'Invoice')").
-_ODATA_FILTER_HINTS = (' eq ', ' ne ', ' gt ', ' lt ', ' ge ', ' le ', 'startswith(', 'contains(')
+# A query that starts as an OData filter is passed through as a raw $filter
+# (e.g. "isRead eq false" or "startswith(subject,'Invoice')"); anything else is
+# a $search term. Any mix of leading "(" and "not" is skipped; a comparison needs a
+# property, an operator and a literal then the end, ")" or and/or ("facture le 3 mars" is a search).
+# A function or any/all takes its "(" with no space, as OData writes it ("contains (budget)" is a search).
+_ODATA_FILTER_RE = _re.compile(
+    r"""^\s*(?:\(\s*|not\b\s*)*(?:
+        (?:startswith|endswith|contains)\(
+      | [A-Za-z_]\w*(?:/\w+)*/(?:any|all)\(
+      | [A-Za-z_]\w*(?:/\w+)*\s+(?:eq|ne|gt|lt|ge|le)\s+
+        (?:'(?:[^']|'')*'|true|false|null|-?\d[\w:.+-]*)
+        \s*(?:$|\)|(?:and|or)\s)
+    )""",
+    _re.IGNORECASE | _re.ASCII | _re.VERBOSE,
+)
 
 
 def _seg(value: str) -> str:
@@ -58,8 +69,7 @@ def _seg(value: str) -> str:
 
 def looks_like_odata_filter(query: str) -> bool:
     """True when ``query`` reads as a raw OData filter expression rather than free-text search."""
-    q = query.lower()
-    return any(hint in q for hint in _ODATA_FILTER_HINTS)
+    return _ODATA_FILTER_RE.match(query) is not None
 
 
 # ---------------------------------------------------------------------------
