@@ -143,6 +143,17 @@ _processed: set[str] = set()
 _own_install_lock = threading.RLock()
 
 
+class _HeldLocks(threading.local):
+    """The lock files a thread holds (``FileLock``): one it asks for again is refused, as it would wait for itself."""
+
+    def __init__(self):
+        """Start each thread with none."""
+        self.paths: set[str] = set()
+
+
+_held_locks = _HeldLocks()
+
+
 class ExcludeHookRefused(RuntimeError):
     """An exclude hook refused an install (``_run_exclude_hooks``)."""
 
@@ -313,8 +324,16 @@ class FileLock:
         self._sidecar_path = lock_path.replace('.lock', '.progress')
 
     def __enter__(self):
-        """Acquire the file lock, blocking until it is available."""
+        """
+        Acquire the file lock, blocking until it is available.
+
+        Raises:
+            RuntimeError: This thread holds the lock already.
+        """
         global _progress_path, _sidecar_start_time, _last_sidecar_message
+        held = _held_locks.paths
+        if self.lock_path in held:
+            raise RuntimeError(f'{self.lock_path} is held by this thread already: it would wait for itself')
         os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
 
         while True:
@@ -325,6 +344,7 @@ class FileLock:
                 else:
                     fcntl.flock(self._file, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 # Lock acquired — initialize sidecar state and enable writes
+                held.add(self.lock_path)
                 _progress_path = self._sidecar_path
                 _sidecar_start_time = time.time()
                 _last_sidecar_message = None
@@ -344,6 +364,7 @@ class FileLock:
     def __exit__(self, *args):
         """Release the file lock and clean up progress sidecar."""
         global _progress_path
+        _held_locks.paths.discard(self.lock_path)
         _progress_path = None
         try:
             os.remove(self._sidecar_path)
@@ -1480,6 +1501,13 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
     over crewai's cap) would be missing, and the constraints compiled from it
     would fail every later install of ai's requirements.
 
+    The files have fixed names, and the engine's cache is every process's:
+    they are written under the engine's install.lock, which this waits for
+    while another process holds it, so a tool that asks while a build
+    installs never compiles over that install's files. A process with a
+    folder of its own (``use_environment``) writes the shared cache for the
+    base set alone, and holds the lock for that alone.
+
     Args:
         requirements: Absolute path of the file being installed, or None.
 
@@ -1495,6 +1523,28 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
             it was read (another run replacing that node). Either way, and for a conflict
             too, the cached combined, overrides and constraints files are left
             as they were.
+    """
+    if _env_dir is not None:
+        return _ensure_constraints(requirements)
+    with FileLock(os.path.join(engine_cache_dir(), 'install.lock')):
+        return _ensure_constraints(requirements)
+
+
+def _ensure_constraints(requirements: Optional[str] = None) -> str:
+    """
+    ``ensure_constraints`` for a caller that holds install.lock already, or that has a folder of its own.
+
+    With a folder of its own the lock is taken here for the base set's compile, which writes the shared cache.
+
+    Args:
+        requirements: Absolute path of the file being installed, or None.
+
+    Returns:
+        The path to the constraints file.
+
+    Raises:
+        RequirementsConflict: As ``ensure_constraints``.
+        RuntimeError: As ``ensure_constraints``.
     """
     cache_dir = engine_cache_dir()
     os.makedirs(cache_dir, exist_ok=True)
@@ -1575,8 +1625,13 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
     joint = False
     try:
         try:
-            # The base set first, by itself: compiled only when its own files changed
-            base_path = _ensure_base_constraints(base_files, base_overrides)
+            # The base set first, by itself: compiled only when its own files changed. Its files are the shared
+            # cache's, so a run with a folder of its own, which holds no install.lock here, takes it for them
+            if _env_dir is None:
+                base_path = _ensure_base_constraints(base_files, base_overrides)
+            else:
+                with FileLock(os.path.join(cache_dir, 'install.lock')):
+                    base_path = _ensure_base_constraints(base_files, base_overrides)
 
             _combine_requirements(req_files, combined_next)
 
@@ -1723,7 +1778,7 @@ def _refuse_partial_set(req_files: list[str], found: set) -> None:
 
 def _constraints_when_settled(requirements: Optional[str]) -> str:
     """
-    ``ensure_constraints``, started again while the requirement files change under it.
+    ``_ensure_constraints``, started again while the requirement files change under it.
 
     Args:
         requirements: Absolute path of the file being installed, or None.
@@ -1733,11 +1788,11 @@ def _constraints_when_settled(requirements: Optional[str]) -> str:
 
     Raises:
         InputsUnsettled: The files were still changing after ``_SETTLE_TRIES`` tries.
-        RuntimeError: Whatever else ``ensure_constraints`` raises, at once.
+        RuntimeError: Whatever else ``_ensure_constraints`` raises, at once.
     """
     for attempt in range(1, _SETTLE_TRIES + 1):
         try:
-            return ensure_constraints(requirements)
+            return _ensure_constraints(requirements)
         except InputsUnsettled as e:
             if attempt == _SETTLE_TRIES:
                 raise
@@ -2928,7 +2983,7 @@ def main():
         bootstrap()
 
         # Ensure constraints are ready
-        ensure_constraints()
+        _ensure_constraints()
 
         # Pass through to uv pip
         if len(sys.argv) > 1:
