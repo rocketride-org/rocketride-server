@@ -84,7 +84,7 @@ from ai.constants import (
 
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
-from ai.account.store import StorageNotFoundError, Store
+from ai.account.store import StorageError, StorageNotFoundError, Store
 from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
 from .task_home import _is_link_status, _server_running
 
@@ -2675,7 +2675,7 @@ class RunLogWriter:
     # CONTROL FILE
     # =========================================================================
 
-    async def _write_control(self) -> bool:
+    async def _write_control(self, control: Optional[Dict[str, Any]] = None) -> bool:
         """
         Persist the control file to the store (single-writer, whole-object).
 
@@ -2688,22 +2688,23 @@ class RunLogWriter:
         # Runs force-seal at end_run, so after a run finishes there is no
         # active descriptor — only mid-run state lives here, and only that
         # mid-run tail dies with the container (accepted crash-loss window).
+        target = self._control if control is None else control
         if self._active_path is not None:
-            self._control['active'] = {
-                'id': int(self._control.get('nextSegmentId', 0)),
+            target['active'] = {
+                'id': int(target.get('nextSegmentId', 0)),
                 'startTime': self._active_start_time,
-                'endTime': self._control.get('endTime'),
+                'endTime': target.get('endTime'),
                 'chapterStart': self._active_has_chapter_start,
                 'seq': self._active_start_seq,
             }
         else:
-            self._control.pop('active', None)
+            target.pop('active', None)
 
         try:
             # One request: cancelled (a bounded stop), it leaves the stored control as it was
             await self._store.put_bytes(
                 self._control_path(),
-                json.dumps(self._control, separators=(',', ':'), default=str).encode('utf-8'),
+                json.dumps(target, separators=(',', ':'), default=str).encode('utf-8'),
             )
             return True
         except Exception as e:
@@ -3303,52 +3304,100 @@ class RunLogReader:
         elif before_time is not None:
             to_drop = [seg for seg in segments if (seg.get('endTime') or 0) < before_time]
 
+        async def _persist_control(state: Optional[Dict[str, Any]] = None) -> None:
+            if writer is not None:
+                if not await writer._write_control(state):
+                    detail = writer._last_store_error or 'control write failed'
+                    raise StorageError(f'Failed to write run-log control for {self._stream}: {detail}')
+                return
+            await self._store.put_bytes(
+                self._control_path(),
+                json.dumps(control if state is None else state, separators=(',', ':'), default=str).encode('utf-8'),
+            )
+
+        def _apply_dropped(
+            target: Dict[str, Any], dropped_segs: List[Dict[str, Any]], chapter_cutoff: Optional[float]
+        ) -> None:
+            dropped_ids = {int(seg['id']) for seg in dropped_segs}
+            for seg in dropped_segs:
+                target['horizonSeq'] = max(int(target.get('horizonSeq', 0)), int(seg.get('seq') or 0))
+            target['segments'] = [seg for seg in target.get('segments', []) if int(seg['id']) not in dropped_ids]
+            # The horizon is the first seq still held, as retention sets it
+            # (RunLogWriter._apply_retention): a read from inside the dropped range
+            # is told where the kept events begin
+            if dropped_segs and target['segments']:
+                first_held = int(target['segments'][0].get('seq') or 0)
+                target['horizonSeq'] = max(int(target.get('horizonSeq', 0)), first_held)
+            if chapter_cutoff is not None:
+                target['chapters'] = [
+                    ch for ch in target.get('chapters', []) if (ch.get('endTime') or time.time()) >= chapter_cutoff
+                ]
+            target['startTime'] = target['segments'][0].get('startTime') if target['segments'] else None
+
+        # Delete uploaded store objects (and the control file for delete_all) before
+        # dropping local spools or tearing down a pending-flush writer, so a store
+        # refusal leaves both the catalog and unuploaded spool data intact.
+        dropped: List[Dict[str, Any]] = []
+        first_error: Optional[Exception] = None
         for seg in to_drop:
+            if seg.get('state') != 'uploaded':
+                continue
             seg_id = int(seg['id'])
-            if seg.get('state') == 'uploaded':
-                try:
-                    await self._store.delete(self._segment_path(seg_id))
-                except Exception:
-                    pass
+            try:
+                await self._store.delete(self._segment_path(seg_id))
+            except StorageNotFoundError:
+                pass
+            except Exception as exc:
+                _warn(f'Run-log delete of {self._stream} failed removing segment {seg_id}: {exc}')
+                first_error = exc
+                break
             LEASES.delete(self._spool_path(seg_id))
-            control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), int(seg.get('seq') or 0))
+            dropped.append(seg)
 
-        control['segments'] = [seg for seg in segments if seg not in to_drop]
-        # The horizon is the first seq still held, as retention sets it
-        # (RunLogWriter._apply_retention): a read from inside the dropped range
-        # is told where the kept events begin
-        if to_drop and control['segments']:
-            first_held = int(control['segments'][0].get('seq') or 0)
-            control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), first_held)
-
-        if delete_all:
-            control['chapters'] = []
-            control['startTime'] = None
+        if first_error is None and delete_all:
             try:
                 await self._store.delete(self._control_path())
-            except Exception:
+            except StorageNotFoundError:
                 pass
+            except Exception as exc:
+                _warn(f'Run-log delete of {self._stream} failed removing control file: {exc}')
+                first_error = exc
+
+        if first_error is not None:
+            if dropped:
+                _apply_dropped(control, dropped, max((seg.get('endTime') or 0) for seg in dropped))
+                try:
+                    await _persist_control()
+                except Exception as exc:
+                    _warn(f'Run-log delete of {self._stream} failed updating control file after partial delete: {exc}')
+            raise first_error
+
+        if delete_all:
+            for seg in to_drop:
+                if seg.get('state') != 'uploaded':
+                    LEASES.delete(self._spool_path(int(seg['id'])))
+            _apply_dropped(control, to_drop, None)
+            control['chapters'] = []
+            control['startTime'] = None
             if writer is not None and writer.has_pending_flush:
                 writer._upload_queue.clear()
                 await writer._tear_down()
             # A live writer keeps running: its next control write recreates a
             # fresh-but-empty ledger for the ongoing run.
         else:
-            cutoff = before_time or 0
-            control['chapters'] = [
-                ch for ch in control.get('chapters', []) if (ch.get('endTime') or time.time()) >= cutoff
-            ]
-            control['startTime'] = control['segments'][0].get('startTime') if control['segments'] else None
-            if writer is not None:
-                await writer._write_control()
-            else:
-                try:
-                    await self._store.put_bytes(
-                        self._control_path(),
-                        json.dumps(control, separators=(',', ':'), default=str).encode('utf-8'),
-                    )
-                except Exception:
-                    pass
+            candidate = dict(control)
+            _apply_dropped(candidate, to_drop, before_time or 0)
+            try:
+                await _persist_control(candidate)
+            except Exception as exc:
+                _warn(f'Run-log delete of {self._stream} failed writing control file: {exc}')
+                if dropped:
+                    _apply_dropped(control, dropped, max((seg.get('endTime') or 0) for seg in dropped))
+                raise
+            _apply_dropped(control, to_drop, before_time or 0)
+            for seg in to_drop:
+                if seg.get('state') != 'uploaded':
+                    LEASES.delete(self._spool_path(int(seg['id'])))
 
         return {'deletedSegments': len(to_drop)}
 
