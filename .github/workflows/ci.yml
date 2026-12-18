@@ -81,7 +81,7 @@ jobs:
   #     changed. The pick only goes to the job summary, to compare;
   #   - `on`: the build runs the picked suites, nodes:test the picked nodes,
   #     and container:test runs as the pick says. A pick that fails, or a
-  #     base branch with no pick, runs every suite.
+  #     base branch with no pick, runs every suite and container:test.
   # The script and its map come from the base branch (HEAD^1 of the merge
   # commit), so a pull request that changes them cannot narrow its own run; a
   # base branch without them has no pick. The pull request's own script never
@@ -200,6 +200,8 @@ jobs:
       - name: Pick the test suites from the changed files
         id: pick
         continue-on-error: true
+        # A pick that hangs fails here, and the next step runs every suite for it
+        timeout-minutes: 10
         env:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -226,7 +228,7 @@ jobs:
           echo "Labels: $labels"
           # It prints the changed files' paths: no line of them is a workflow
           # command, and the script gets no token
-          stop="stop-$(date +%s%N)-$$"
+          stop="stop-$(cat /proc/sys/kernel/random/uuid)"
           echo "::stop-commands::$stop"
           status=0
           env -u GH_TOKEN node "$ci/select-tests.mjs" --root . --map "$ci/test-scope.json" \
@@ -264,17 +266,22 @@ jobs:
             elif [ "$PICK_FROM" = base ]; then
               note="$note The pick above is what it would run."
             fi
+          # A pick this step cannot use runs everything, the node image test too: it may have been
+          # asked for with ci:full
           elif [ "$PICK" != success ]; then
             tests=test
+            container=true
             note="The pick failed: every suite runs."
           elif [ "$PICK_FROM" != base ]; then
             tests=test
+            container=true
             note="The base branch has no pick: every suite runs."
           elif ! [[ "$PICK_TEST" =~ ^(true|false)$ ]] \
             || ! [[ "$PICK_TARGETS" =~ ^(test|[a-z0-9-]+:[a-z0-9-]+( [a-z0-9-]+:[a-z0-9-]+)*)?$ ]] \
             || ! [[ "$PICK_NODES" =~ ^([a-z0-9][a-z0-9_]*(,[a-z0-9][a-z0-9_]*)*)?$ ]] \
             || ! [[ "$PICK_CONTAINER" =~ ^(true|false)$ ]]; then
             tests=test
+            container=true
             note="The pick wrote outputs this step does not read: every suite runs."
           else
             tests=$PICK_TARGETS

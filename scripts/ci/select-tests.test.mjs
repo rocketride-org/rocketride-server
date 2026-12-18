@@ -13,7 +13,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -299,6 +299,23 @@ describe('select: nodes', () => {
 		});
 	});
 
+	it('reads a `from nodes import` list in parentheses over lines, or continued, with its comments', () => {
+		const files = {
+			'nodes/src/nodes/tool_wrapped/IGlobal.py':
+				'from nodes import (\r\n    core,  # the shared code\r\n    lonely as alone,\r\n)\r\n',
+			'nodes/src/nodes/tool_continued/IGlobal.py': 'from nodes import core, \\\n    lonely\n',
+			'nodes/test/tool_user/test_imports.py': 'from nodes import (\n    quiet,  # its client\n    plain,\n)\n',
+		};
+		withFiles(files, () => {
+			assert.deepEqual(pick('nodes/src/nodes/lonely/IGlobal.py').nodes, [
+				'lonely',
+				'tool_continued',
+				'tool_wrapped',
+			]);
+			assert.deepEqual(pick('nodes/src/nodes/plain/IGlobal.py').nodes, ['plain', 'tool_user']);
+		});
+	});
+
 	// A pull request that renames a protocol: the tests that still use the old one must run
 	it('counts the protocols a changed node had on the base', () => {
 		const dir = mkdtempSync(path.join(os.tmpdir(), 'select-tests-git-'));
@@ -522,6 +539,33 @@ describe('select: what the tests read', () => {
 		});
 	});
 
+	it("runs every node for a helper of the node tests that reads one node's file", () => {
+		withFiles({ 'nodes/test/_spec_loader.py': "SPEC = 'nodes/src/nodes/quiet/services.json'\n" }, () => {
+			assert.equal(pick('nodes/src/nodes/quiet/services.json').nodes, 'all');
+		});
+	});
+
+	it('reads no test file that is a link: the pull request could point it anywhere', (t) => {
+		const ref = "TLS = REPO / 'packages' / 'ai' / 'tests' / 'tls.py'\n";
+		const test = path.join(root, 'packages/client-python/tests/test_link.py');
+		withFiles({ 'testdata/elsewhere.txt': ref }, () => {
+			try {
+				symlinkSync(path.join(root, 'testdata/elsewhere.txt'), test);
+			} catch {
+				t.skip('this user may not make symbolic links here');
+				return;
+			}
+			try {
+				assert.equal(pick('packages/ai/tests/tls.py').targets.includes('client-python:test'), false);
+			} finally {
+				rmSync(test, { force: true });
+			}
+		});
+		withFiles({ 'packages/client-python/tests/test_link.py': ref }, () => {
+			assert.ok(pick('packages/ai/tests/tls.py').targets.includes('client-python:test'));
+		});
+	});
+
 	it('reads a path relative to the test file, and only in the files the map names as tests', () => {
 		const files = {
 			'packages/shell/src/modules/x/panels.test.tsx':
@@ -540,7 +584,8 @@ describe('select: what the tests read', () => {
 		try {
 			const files = {
 				'nodes/src/nodes/chained/services.json':
-					'{"protocol": "rocketride.chained://", "test": {"chain": ["quiet", "*"], "controls": ["rocketride.plain"]}}\n',
+					'{"protocol": "rocketride.chained://", ' +
+					'"test": {"chain": ["quiet", "*"], "controls": ["rocketride.plain"]}}\n',
 			};
 			withFiles(files, () => {
 				assert.ok(pick('nodes/src/nodes/quiet/IGlobal.py').nodes.includes('chained'));
@@ -563,6 +608,13 @@ describe('select: everything', () => {
 		assert.equal(s.container, container);
 		return s.fullReason;
 	};
+
+	it('without reading the tests: a run of every suite needs no scan', () => {
+		const tree = new Tree(root, map);
+		tree.reads = () => assert.fail('scanned the tests for a run of every suite');
+		assert.equal(select({ files: ['scripts/build.js', 'docs/x.md'], map, tree }).full, true);
+		assert.equal(select({ files: ['docs/x.md'], labels: ['ci:full'], map, tree }).full, true);
+	});
 
 	it('for a build or CI file, with container:test only for a file of the image', () => {
 		assert.match(fullFor(['nodes/src/nodes/plain/IGlobal.py', 'scripts/build.js']), /scripts\/build\.js/);
@@ -651,6 +703,30 @@ describe('main', () => {
 			assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /^targets=nodes:test docs:test$/m);
 			assert.match(readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'), /### Test selection/);
 			assert.match(printed, /nodes: plain/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('keeps each path of a NUL-separated list as it is, and trims the paths of a list one a line', async () => {
+		const dir = mkdtempSync(path.join(os.tmpdir(), 'select-tests-list-'));
+		try {
+			const run = async (text) => {
+				const list = path.join(dir, 'files');
+				writeFileSync(list, text);
+				let printed = '';
+				const stdout = { write: (chunk) => (printed += chunk) };
+				const code = await main(['--root', root, '--files', list, '--json'], {
+					env: {},
+					stdout,
+					stderr: stdout,
+				});
+				assert.equal(code, 0, printed);
+				return JSON.parse(printed);
+			};
+			// `LICENSE ` (git diff -z keeps the space) is in no area, so every suite runs; LICENSE runs none
+			assert.equal((await run('LICENSE \0')).full, true);
+			assert.equal((await run('LICENSE \r\n')).full, false);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

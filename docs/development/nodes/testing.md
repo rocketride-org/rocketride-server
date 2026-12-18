@@ -601,8 +601,9 @@ everything its `test` task runs:
 
 The doors' tests are with the nodes because the door nodes (`rocketride_sql`,
 `rocketride_vector`, `rocketride_graph`) are what use the doors. A `nodes:test-full`
-run that selects tests (`--pytest`, `--pytest-pattern`, `--markers`, `--nodes`) leaves them out:
-the selection names node tests. To run the doors' tests, or some of them, by themselves:
+run that selects tests (`--pytest`, `--pytest-pattern`, `--markers`, a `--nodes` list or
+`--nodes=none`) leaves them out: the selection names node tests. `--nodes=all` selects nothing, so
+the doors' tests run. To run the doors' tests, or some of them, by themselves:
 
 ```bash
 ./builder ai:run-pytest-doors

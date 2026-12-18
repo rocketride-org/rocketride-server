@@ -729,7 +729,9 @@ function makeRunPytestAction(options = {}) {
 				// number or 'auto' when it is, each held to MAX_TEST_WORKERS
 				// (scripts/lib/test-workers.js: a number capped, 'auto' through
 				// --maxprocesses unless one is given); 'off'/'0' disables xdist.
-				const parallelVal = cappedWorkers(options.pytestParallel ?? 'auto').trim().toLowerCase();
+				const parallelVal = cappedWorkers(options.pytestParallel ?? 'auto')
+					.trim()
+					.toLowerCase();
 				if (parallelVal && parallelVal !== 'off' && parallelVal !== '0') {
 					extraArgs.push(...capXdistArgs(['-n', parallelVal], extraArgs));
 					// Honor @pytest.mark.xdist_group (set in conftest._params): heavy
@@ -888,7 +890,7 @@ function testableNodeNames() {
  * @throws {Error} On a value that names no node folder.
  */
 function nodeSelectionArgs(value, known) {
-	if (value === undefined || value === null || value === 'all') return [];
+	if (value === undefined || value === null) return [];
 	const names = [
 		...new Set(
 			String(value)
@@ -897,6 +899,7 @@ function nodeSelectionArgs(value, known) {
 				.filter(Boolean)
 		),
 	].sort();
+	if (names.length === 1 && names[0] === 'all') return [];
 	if (names.length === 1 && names[0] === 'none') return ['--only-nodes=none'];
 	const usage = 'give node folder names, comma separated, or all or none';
 	if (!names.length) throw new Error(`--nodes=${value}: no node named (${usage})`);

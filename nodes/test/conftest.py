@@ -628,7 +628,12 @@ class _SkipReportMode(_CollectMode):
         self.collect_skips = []
 
     def pytest_collectreport(self, report):
-        """Record a module skipped at collection (``pytest.skip(allow_module_level=True)``)."""
+        """Record a module skipped at collection (``pytest.skip(allow_module_level=True)``).
+
+        With ``--only-nodes``, only a module of a named node or of no node: the others' tests are not selected.
+        """
+        if not _module_selected(self.config, report.nodeid):
+            return
         if report.skipped and isinstance(report.longrepr, tuple):
             category, text = gate.split_reason(str(report.longrepr[2]))
             self.collect_skips.append((report.nodeid, category, text, None))
@@ -749,12 +754,29 @@ def _node_of(item, nodes, files) -> Optional[str]:
         return dynamic[0].node_name
     path = str(item.path)
     if path not in files:
-        try:
-            parts = Path(path).resolve().relative_to(_TESTS_DIR).parts
-        except ValueError:
-            parts = ()
-        files[path] = scope.node_of(parts, nodes)
+        files[path] = _node_of_path(path, nodes)
     return files[path]
+
+
+def _node_of_path(path, nodes) -> Optional[str]:
+    """The node a test file, or a node's test folder, under nodes/test belongs to (framework/scope.py), or None."""
+    full = Path(path).resolve()
+    try:
+        parts = full.relative_to(_TESTS_DIR).parts
+    except ValueError:
+        parts = ()
+    if len(parts) == 1 and full.is_dir():
+        return parts[0] if parts[0] in nodes else None
+    return scope.node_of(parts, nodes)
+
+
+def _module_selected(config, nodeid) -> bool:
+    """Whether ``--only-nodes`` keeps the tests of the module a collection node id names."""
+    only = config.stash.get(_ONLY_NODES, None)
+    if only is None:
+        return True
+    node = _node_of_path(Path(config.rootpath, nodeid.split('::')[0]), config.stash[_NODES])
+    return node is None or node in only
 
 
 def _deselect_other_nodes(config, items) -> None:

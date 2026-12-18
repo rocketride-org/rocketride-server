@@ -87,6 +87,7 @@ def test_the_ci_map_and_this_read_the_same_folders_as_no_node():
 
 class _FakeConfig:
     def __init__(self, only):
+        self.rootpath = conftest._TESTS_DIR
         self.stash = pytest.Stash()
         self.stash[conftest._NODES] = set(NODES)
         self.stash[conftest._ONLY_NODES] = only
@@ -134,6 +135,29 @@ def test_only_nodes_none_keeps_only_the_tests_of_no_node():
     items = _items()
     conftest._deselect_other_nodes(config, items)
     assert _names(items) == ['test_contracts.py', 'framework/test_x.py']
+
+
+def test_list_skipped_reports_only_the_module_skips_of_the_selected_nodes():
+    # A module skipped at collection never becomes an item: --only-nodes must still leave other nodes' out
+    config = _FakeConfig({'chunker'})
+    mode = conftest._SkipReportMode(config)
+    nodeids = (
+        'llm_openai/test_x.py',
+        'test_parse_zip.py',
+        'parse',
+        'azure',
+        'chunker',
+        'chunker/test_split.py',
+        'test_contracts.py',
+    )
+    for nodeid in nodeids:
+        mode.pytest_collectreport(SimpleNamespace(nodeid=nodeid, skipped=True, longrepr=(nodeid, 1, 'Skipped: no key')))
+    assert [entry[0] for entry in mode.collect_skips] == [
+        'azure',
+        'chunker',
+        'chunker/test_split.py',
+        'test_contracts.py',
+    ]
 
 
 def test_without_only_nodes_every_test_stays():

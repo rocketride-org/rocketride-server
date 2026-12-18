@@ -143,9 +143,10 @@ test('the server keeps core and the plain files of the nodes folder; nothing of 
 	// Not llm_x, not the C++ node, not their requirement files, and not an older build's index.json
 	assert.deepStrictEqual(listed('dist/server/nodes'), ['__init__.py', 'core']);
 	// A seeded node's requirement files are in its seed folder
-	assert.deepStrictEqual(listed('dist/server/seed/nodes/llm_x').filter((file) => file.startsWith('requirement')), [
-		'requirements.txt',
-	]);
+	assert.deepStrictEqual(
+		listed('dist/server/seed/nodes/llm_x').filter((file) => file.startsWith('requirement')),
+		['requirements.txt']
+	);
 	// No node archive beside the server
 	assert.ok(!fs.existsSync(path.join(root, 'dist', 'nodes')));
 });
@@ -227,7 +228,10 @@ test('the seed manifest has one entry per definition file, shaped like an apps.j
 
 test('two definitions of one logical type are refused', async () => {
 	const { root, sync } = makeTree();
-	fs.writeFileSync(path.join(root, 'src', 'embed_y', 'services.again.json'), '{"protocol": "rocketride.provider_x://"}');
+	fs.writeFileSync(
+		path.join(root, 'src', 'embed_y', 'services.again.json'),
+		'{"protocol": "rocketride.provider_x://"}'
+	);
 
 	await assert.rejects(
 		syncNodes({}, sync),
@@ -436,6 +440,8 @@ test('nodes:test --nodes takes node folders, all or none, and turns them into py
 	assert.deepStrictEqual(nodeSelectionArgs(undefined, known), []);
 	assert.deepStrictEqual(nodeSelectionArgs('all', known), []);
 	assert.deepStrictEqual(nodeSelectionArgs('none', known), ['--only-nodes=none']);
+	assert.deepStrictEqual(nodeSelectionArgs(' all ', known), []);
+	assert.deepStrictEqual(nodeSelectionArgs(' none ', known), ['--only-nodes=none']);
 	assert.deepStrictEqual(nodeSelectionArgs('parse, chunker,,parse', known), ['--only-nodes=chunker,parse']);
 	for (const value of ['', ',', 'chunkr', 'chunker,nosuch', 'none,chunker', 'all,parse', 'core', 'chunker;x']) {
 		assert.throws(() => nodeSelectionArgs(value, known), /^Error: --nodes=/, value);

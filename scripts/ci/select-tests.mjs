@@ -32,8 +32,10 @@
  * own folder, a glob included), or imports a module the map's `reads.modules`
  * names (its Python). In nodes:test such a file runs the node of each test that
  * reads it, and every node when a helper of the node tests (conftest.py, a
- * module they import) reads it; a node test that puts the whole node folder on
- * sys.path reads only the nodes it imports. The ai tests check every
+ * module they import) reads it, but for a node's own file that the helper reads
+ * the way it reads every node's (a glob, the whole node folder): that node's
+ * tests cover it. A node test that puts the whole node folder on sys.path reads
+ * only the nodes it imports. The ai tests check every
  * node's services files and Python that way, so every node change runs
  * ai:test. With --base, a changed node's protocols there count too: a test may
  * still use the one the pull request renamed.
@@ -77,7 +79,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -148,7 +150,16 @@ const NODE_NAME_RE = /^[a-z0-9][a-z0-9_]*$/;
 /** The words `builder nodes:test --nodes=` takes for no list: a folder so named is no node either. */
 const NOT_NODE_NAMES = new Set(['all', 'none']);
 const isNodeName = (name) => NODE_NAME_RE.test(name) && !NOT_NODE_NAMES.has(name);
-const FROM_IMPORT_RE = /^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+([^\n#]+)/gm;
+// The list of a `from` import: in parentheses, over lines, or on one line and the lines a backslash continues
+const FROM_IMPORT_RE = /^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+(\([^)]*\)|(?:[^\n#\\]|\\\r?\n)+)/gm;
+/** The names a `from ... import` list brings in, without its parentheses, comments and `as` names. */
+const importedNames = (list) =>
+	list
+		.replace(/#[^\n]*/g, '')
+		.replace(/[()\\]/g, '')
+		.split(',')
+		.map((item) => item.trim().split(/\s+/)[0])
+		.filter(Boolean);
 const IMPORT_RE = /^[ \t]*import[ \t]+([\w., \t]+)/gm;
 // How a test names a file of the checkout it reads: a quoted path whose first part is an entry of the
 // checkout's top folder ('nodes/src/nodes/*/services*.json', "docs/README.md", '.config'), a path
@@ -263,9 +274,10 @@ function walk(root, dir, keep = () => true) {
 		}
 		for (const entry of entries) {
 			const child = `${rel}/${entry.name}`;
+			// Only folders and plain files: a link or a pipe of the pull request's checkout is never followed
 			if (entry.isDirectory()) {
 				if (!SKIP_DIRS.has(entry.name)) visit(child);
-			} else if (keep(child)) {
+			} else if (entry.isFile() && keep(child)) {
 				found.push(child);
 			}
 		}
@@ -277,7 +289,16 @@ function walk(root, dir, keep = () => true) {
 const isText = (file) => TEXT_EXTENSIONS.has(path.extname(file).toLowerCase());
 /** The files of a suite's tests the reads scan looks in: code, not the data they read. */
 const isTestSource = (file) => /\.(?:py|ts|tsx|js|mjs|cjs)$/.test(file);
-const readText = (root, file) => readFileSync(path.join(root, file), 'utf8');
+/** A plain file's text; nothing for a link, a pipe or a folder, which the pull request could point anywhere. */
+const readText = (root, file) => {
+	const full = path.join(root, file);
+	try {
+		if (!lstatSync(full).isFile()) return '';
+	} catch {
+		return '';
+	}
+	return readFileSync(full, 'utf8');
+};
 
 /** What select() reads from the checkout, built on first use. */
 export class Tree {
@@ -458,10 +479,7 @@ export class Tree {
 					if (target) {
 						add(target, node);
 					} else if (full.length === 1 && full[0] === 'nodes') {
-						for (const name of imported.replace(/[()]/g, '').split(',')) {
-							const word = name.trim().split(/\s+/)[0];
-							if (word) add(word, node);
-						}
+						for (const name of importedNames(imported)) add(name, node);
 					}
 				}
 				for (const [, list] of text.matchAll(IMPORT_RE)) {
@@ -534,6 +552,14 @@ export class Tree {
 						}
 					}
 				}
+				// `from nodes import parse, chunker` imports them too
+				for (const [, dots, module, imported] of text.matchAll(FROM_IMPORT_RE)) {
+					if (dots || module !== 'nodes') continue;
+					for (const name of importedNames(imported)) {
+						if (!found.runs.has(name)) found.runs.set(name, new Map());
+						if (!found.runs.get(name).has(owner)) found.runs.get(name).set(owner, file);
+					}
+				}
 			};
 			const corpus = new Map(); // owner -> the text of its tests
 			for (const file of walk(this.root, tests, isText)) {
@@ -598,6 +624,11 @@ export function areaOf(file, map, tree) {
 		if (node) return { area, node };
 	}
 	return null;
+}
+
+/** Whether a path a test reads stands for every node alike: a glob, or a folder that holds them all. */
+function readsEveryNode(ref, map) {
+	return /[*?{]/.test(ref) || wholeNodeFolders(map).has(ref);
 }
 
 /** The folders that hold every node's sources or tests, and the folders above them. */
@@ -705,8 +736,9 @@ export function select({ files, labels = [], baseBranch = '', event = 'pull_requ
 			goFull(`${file} (${hit.area.name})`);
 			continue;
 		}
-		// Whatever its area, a file that a suite's tests read by name or import runs that suite
-		for (const [suite, list] of tree.reads()) {
+		// Whatever its area, a file that a suite's tests read by name or import runs that suite. A full
+		// run needs no scan: one that fails would only lose it
+		for (const [suite, list] of result.full ? [] : tree.reads()) {
 			const readers = list.filter(({ re }) => re.test(file));
 			if (!readers.length) continue;
 			if (suite !== 'nodes:test') {
@@ -715,16 +747,16 @@ export function select({ files, labels = [], baseBranch = '', event = 'pull_requ
 			}
 			// A node test that reads it runs with its node, and a test of no node on every list. A helper
 			// of the node tests that is no test itself (conftest.py, a module they import) may serve any
-			// node: every node, unless the file is a node's own, which that node's tests cover. A test
-			// that puts a whole node folder on sys.path (REPO / 'nodes' / 'src' / 'nodes') reads only the
-			// nodes it then imports by name
+			// node: every node, unless it reads every node's files alike (a glob, a whole node folder) and
+			// the file is a node's own, which that node's tests cover. A test that puts a whole node folder
+			// on sys.path (REPO / 'nodes' / 'src' / 'nodes') reads only the nodes it then imports by name
 			for (const { test, ref } of readers) {
 				if (hit.node && wholeNodeFolders(map).has(ref) && !tree.importsByName(test, hit.node)) continue;
 				const text = `${file}, read by ${test}`;
 				const owner = nodeOf(test, 'tests', map, tree);
 				if (owner) {
 					nodes.add(owner);
-				} else if (!hit.node && isNodeTestHelper(test, map)) {
+				} else if (isNodeTestHelper(test, map) && !(hit.node && readsEveryNode(ref, map))) {
 					allNodes = true;
 					nodesWhy(`${text}, a helper of the node tests (every node)`);
 					continue;
@@ -941,11 +973,14 @@ function git(root, args) {
 	return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 }
 
+/** Paths NUL-separated (`git ... -z`), kept exactly as they are; else one a line, trimmed. */
 const splitList = (text) =>
-	text
-		.split(/[\0\r\n]+/)
-		.map((line) => line.trim())
-		.filter(Boolean);
+	text.includes('\0')
+		? text.split('\0').filter(Boolean)
+		: text
+				.split(/\r?\n/)
+				.map((line) => line.trim())
+				.filter(Boolean);
 
 /** Labels as a JSON array (`gh api ... --jq '[.labels[].name]'`) or as a comma-separated list. */
 export function parseLabels(text) {
