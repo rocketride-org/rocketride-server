@@ -27,8 +27,9 @@ normalizer's hard-failure set.
 """
 
 import asyncio
+import contextlib
 import weakref
-from typing import Any, Dict, Set, Tuple
+from typing import Any, AsyncIterator, Dict, Set, Tuple
 
 import anyio
 
@@ -367,6 +368,25 @@ async def _release_and_terminate_on_cancel(
     return released
 
 
+@contextlib.asynccontextmanager
+async def _claim_request_client(client: Any, *, enabled: bool = True) -> AsyncIterator[None]:
+    """Claim a per-request client out of ``REQUEST_CLIENTS`` so disconnect closes it after cancel teardown."""
+    bucket = identity.REQUEST_CLIENTS.get()
+    owns_client = False
+    if enabled and bucket is not None and client in bucket:
+        bucket.remove(client)
+        owns_client = True
+    try:
+        yield
+    finally:
+        if owns_client:
+            with anyio.move_on_after(CANCEL_CLOSE_TIMEOUT_SECONDS, shield=True):
+                try:
+                    await client.close()
+                except Exception:  # noqa: BLE001 - best-effort close of claimed per-request client
+                    pass
+
+
 async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
     if not args.get('pipeline'):
         return _bad('pipeline is required', 'pass an inline pipeline object')
@@ -377,21 +397,8 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
     # handle_request before cancelling the background dispatcher task, so letting
     # handle_mcp close the socket first would abort an in-flight use() reply or
     # force a reconnect during cancel-time terminate().
-    bucket = identity.REQUEST_CLIENTS.get()
-    owns_client = False
-    if inputs is not None and bucket is not None and client in bucket:
-        bucket.remove(client)
-        owns_client = True
-
-    try:
+    async with _claim_request_client(client, enabled=inputs is not None):
         return await _run_pipeline_body(client, tasks, args, inputs)
-    finally:
-        if owns_client:
-            with anyio.move_on_after(CANCEL_CLOSE_TIMEOUT_SECONDS, shield=True):
-                try:
-                    await client.close()
-                except Exception:  # noqa: BLE001 - best-effort close of claimed per-request client
-                    pass
 
 
 async def _run_pipeline_body(client, tasks, args: Dict[str, Any], inputs: Any) -> dict:
@@ -509,6 +516,11 @@ async def _run_dropper_pipe(client, tasks, args: Dict[str, Any]) -> dict:
     if not args.get('pipeline'):
         return _bad('pipeline is required', 'pass an inline pipeline object')
 
+    async with _claim_request_client(client):
+        return await _run_dropper_pipe_body(client, tasks, args)
+
+
+async def _run_dropper_pipe_body(client, tasks, args: Dict[str, Any]) -> dict:
     runs = _one_shot_runs(tasks)
     lock = runs.lock_for(_pipeline_lock_key(args))
 
@@ -573,6 +585,10 @@ async def _run_dropper_pipe(client, tasks, args: Dict[str, Any]) -> dict:
                 raise
             runs.release(token, keep_alive=True)
             released = True
+    except asyncio.CancelledError:
+        if not released:
+            released = await _release_and_terminate_on_cancel(client, tasks, runs, lock, token)
+        raise
     finally:
         if not released:
             runs.release(token)

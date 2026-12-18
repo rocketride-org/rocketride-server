@@ -695,6 +695,52 @@ async def test_run_pipeline_cancel_bounds_hung_terminate_and_closes_client(fake_
 
 
 @pytest.mark.asyncio
+async def test_cancelled_dropper_terminates_last_held_owned_run(fake_engine, monkeypatch):
+    """A cancelled run_dropper_pipe releasing the last hold terminates an owned run and removes it."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    pipe = {**PIPE, 'project_id': 'drop-cancel-proj'}
+    a_in_send = asyncio.Event()
+    release_a = asyncio.Event()
+    drop_in_check = asyncio.Event()
+
+    async def slow_send(token, data, objinfo=None, mimetype=None):
+        a_in_send.set()
+        await release_a.wait()
+        return {'echo': data}
+
+    async def slow_ingress(client, started):
+        drop_in_check.set()
+        await asyncio.sleep(60)
+        return None
+
+    fake_engine.use = _shared_use('ctrl-drop-cancel', 'drop-cancel-proj')
+    fake_engine.send = slow_send
+    monkeypatch.setattr(execution, '_no_data_ingress', slow_ingress)
+
+    task_a = asyncio.create_task(
+        registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a'})
+    )
+    await a_in_send.wait()
+
+    drop_task = asyncio.create_task(registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': pipe}))
+    await drop_in_check.wait()
+
+    release_a.set()
+    res_a = await task_a
+    assert res_a['ok'] is True and 'terminated' not in res_a
+    assert fake_engine.terminated == []
+
+    drop_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await drop_task
+
+    assert fake_engine.terminated == ['ctrl-drop-cancel']
+    assert tasks.get('ctrl-drop-cancel') is None
+
+
+@pytest.mark.asyncio
 async def test_run_dropper_pipe_attaching_to_one_shot_keeps_control_and_nonce(fake_engine):
     """A run_dropper_pipe attaching while a one-shot call is sending keeps the control and upload nonce alive."""
     registry = ToolRegistry()
