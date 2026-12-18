@@ -8,6 +8,29 @@ Receives questions on the `questions` lane, uses the required LLM, tool, and mem
 
 It can also act as a specialist for a parent agent through its registered `<nodeId>.run_agent` function. The service is marked experimental in its metadata.
 
+### Maturity and alternatives
+
+This node is experimental. Its service definition lists `experimental` in `capabilities`, and the pipeline canvas shows an Experimental badge on it. The mark alone does not stop it from running: the engine's test-node check refuses a node only when it carries both `internal` and `experimental` (and only outside a development layout), so this node starts like any shipped node. The label stays until a release ships the node without it; check the [changelog](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md) for that change.
+
+| Node | Status mark | Loop | Memory node | Settings beyond instructions |
+| --- | --- | --- | --- | --- |
+| `agent_rocketride` (this node) | Experimental | RocketRide's own wave loop: up to eight tool calls run at once per wave | Required, exactly one | `max_waves`, `require_tool_call`, `verify_tool` and `verify_args`, `tool_timeout` |
+| [`agent_langchain`](/nodes/agent_langchain) | None | LangChain's agent loop, one model and the connected tools | Not used | `require_tool_call` |
+| [`agent_crewai`](/nodes/agent_crewai) | None | CrewAI: a standalone Agent, or a Manager that delegates to CrewAI Subagents | Not used | `require_tool_call`, plus CrewAI's role, goal, backstory and task fields |
+
+All three take questions on the `questions` lane, answer on `answers`, need one `llm` connection, take optional `tool` connections, and register `<nodeId>.run_agent` so another agent can call them as a tool. Pick `agent_langchain` or `agent_crewai` when a node without the experimental mark matters more than the wave features in the table.
+
+What each part of this node has behind it today:
+
+| Part | Unit tests in the repository | Known limit |
+| --- | --- | --- |
+| Wave planning, parallel calls and the synthesis fallback | `nodes/test/agent_rocketride` (plan shape, wave failures, fallback) | At most eight calls run at once. At `max_waves` (10 by default, 50 at most) the run ends with a best-effort answer and the stop reason `max_waves`. |
+| Keyed memory and `{{memory.ref:key}}` | `nodes/test/agent_rocketride` (answer refs, memory refs, run state) | Keys last for one run and are cleared when it ends. |
+| Check tool (`verify_tool`, `verify_args`) | `nodes/test/agent_rocketride/test_wave_checks.py` | The check still gives way to `max_waves`. |
+| Tool time limit (`tool_timeout`) | `nodes/test/agent_rocketride/test_wave_timeouts.py` | A call that times out keeps running in the background and holds the run until it returns (see [Wave execution and failure handling](#wave-execution-and-failure-handling)). |
+| Require tool call | `packages/ai/tests/ai/common/agent/test_require_tool_call_integration.py` | Internal reads such as `memory.peek` do not count as a tool call. |
+| Pause for a person | None: not built | A run does not pause or resume. See [Human approval and review loops](/guides/human-in-the-loop). |
+
 ## Connections
 
 | Connection | Required | Description |
@@ -67,6 +90,10 @@ The check is recognized by its tool name. When that tool can also change things 
 `tool_timeout` is the longest one tool call may run, in seconds, counted from when the call starts; resolving its arguments and storing its result count as part of the call. The default is `300`; `0` turns the limit off. Raise it for tools meant to run long, such as a `tool_python` script given a long timeout, or another agent called as a tool, whose own calls and waits add up. A call that runs longer is reported to the model as timed out and the wave moves on; see [Wave execution and failure handling](#wave-execution-and-failure-handling) for what happens to the call itself.
 
 ## Notes
+
+### Review loops and approval
+
+A review loop runs inside the agent through `verify_tool` and `max_waves` (see [Check tool](#check-tool)), or through one agent calling a writer and a reviewer agent as tools. Approval by a person happens in your own app or in n8n, not inside the run. See [Loops, state and approval](/guides/human-in-the-loop#loops-state-and-approval) for a runnable draft, critique and revise pipeline.
 
 ### Wave execution and failure handling
 
