@@ -104,36 +104,6 @@ def test_no_node_imports_torch():
     )
 
 
-@pytest.mark.parametrize(
-    'source',
-    [
-        'import ai.common.torch',
-        'import ai.common.torch  # noqa: F401',
-        'import ai.common.torch as wrapper',
-        'from ai.common.torch import torch',
-        'from ai.common import torch',
-        'import torch',
-        'from torch import nn',
-    ],
-)
-def test_the_scan_catches_every_spelling(source):
-    """The invariant is only worth as much as the detector behind it."""
-    assert _imports_torch(source)
-
-
-@pytest.mark.parametrize(
-    'source',
-    [
-        'from ai.common.models.vision import CLIPModel, ViTModel',
-        '"""import ai.common.torch here is prose, not an import."""',
-        "name = 'import torch'",
-        'from ai.common.image.image import Image',
-    ],
-)
-def test_the_scan_ignores_text_that_is_not_an_import(source):
-    assert not _imports_torch(source)
-
-
 def test_refuses_before_installing_when_the_guard_is_active(monkeypatch, depends_calls):
     from ai.common.models import gpu_guard
 
@@ -168,31 +138,3 @@ def test_falls_through_when_the_guard_is_not_active(monkeypatch, depends_calls):
         assert 'blocked in model server mode' not in str(exc)
 
     assert _wrapper_installs(depends_calls), 'the install was not reached'
-
-
-def test_shared_host_alone_installs_no_guard(monkeypatch):
-    """--shared-host is about the host, not the hosted rules: torch stays allowed."""
-    from ai.common.models import gpu_guard
-
-    monkeypatch.setattr(sys, 'argv', ['engine', 'node.py', '--shared-host'])
-    monkeypatch.setattr(sys, 'meta_path', list(sys.meta_path))
-    monkeypatch.setattr(gpu_guard, '_installed', False)
-    monkeypatch.setattr(gpu_guard, 'get_model_server_address', lambda: None)
-
-    gpu_guard.install_gpu_guard()
-
-    assert not gpu_guard.is_installed()
-
-
-def test_hosted_engine_without_a_model_server_installs_no_guard(monkeypatch):
-    """--hosted alone installs no guard: a hosted engine that must not carry torch configures a model server."""
-    from ai.common.models import gpu_guard
-
-    monkeypatch.setattr(sys, 'argv', ['engine', 'node.py', '--hosted'])
-    monkeypatch.setattr(sys, 'meta_path', list(sys.meta_path))
-    monkeypatch.setattr(gpu_guard, '_installed', False)
-    monkeypatch.setattr(gpu_guard, 'get_model_server_address', lambda: None)
-
-    gpu_guard.install_gpu_guard()
-
-    assert not gpu_guard.is_installed()

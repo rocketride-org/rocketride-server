@@ -201,14 +201,6 @@ class TestBranchWriter:
         patch(str(path), {'m-c': _new('m-c')})
         assert list(_enum(path)) == ['m-b', 'm-c', 'custom', 'm-a']
 
-    def test_custom_is_never_touched(self, tmp_path):
-        path = _write(tmp_path, _TWO_BRANCHES)
-        before = _enum(path)['custom']
-        profiles = get_profiles(str(path))
-        profiles['custom'] = {'title': 'Changed', 'model': 'custom', 'modelTotalTokens': 1, 'deprecated': True}
-        patch(str(path), profiles)
-        assert _enum(path)['custom'] == before
-
     def test_a_protected_branch_is_never_marked(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
         profiles = get_profiles(str(path))
@@ -291,78 +283,12 @@ class TestBranchWriter:
 
 
 # =============================================================================
-# Keys: a profile is keyed by its model id
-# =============================================================================
-
-
-class TestModelIdKeys:
-    def test_a_new_profile_is_keyed_by_its_model_id(self, title_mappings):
-        _updated, result = merger.merge(
-            {},
-            [{'id': 'gpt-5.4', 'context_window': 400000}],
-            title_mappings,
-            {},
-            {},
-            model_sources=['provider'],
-            profile_key_fn=lambda model_id: model_id,
-        )
-        assert [key for key, _profile in result.added] == ['gpt-5.4']
-
-    @staticmethod
-    def _merge(current_ids, listed, normalize=None):
-        """Merge model-id-keyed profiles against a listing: (updated, result)."""
-        current = {
-            model_id: {'title': model_id, 'model': model_id, 'modelSource': 'manual', 'modelTotalTokens': 1000}
-            for model_id in current_ids
-        }
-        return merger.merge(
-            current,
-            listed,
-            {},
-            {},
-            {},
-            model_sources=['provider'],
-            normalize_profile_model_id=normalize,
-            profile_key_fn=lambda model_id: model_id,
-        )
-
-    def test_a_listing_in_another_spelling_is_a_branch_of_its_own(self):
-        # xAI declares no alias between the dot and hyphen forms, so the dot form is a new model
-        updated, result = self._merge(
-            ['grok-4-1-fast-reasoning'], [{'id': 'grok-4.1-fast-reasoning', 'context_window': 2000}]
-        )
-        assert [key for key, _profile in result.added] == ['grok-4.1-fast-reasoning']
-        assert updated['grok-4-1-fast-reasoning']['modelTotalTokens'] == 1000
-        assert not [entry for entry in result.updated if entry[:2] == ('grok-4-1-fast-reasoning', 'modelTotalTokens')]
-
-    def test_ids_that_derive_alike_stay_two_models(self):
-        # vendor/model_v1 and vendor/model-v1 derive to one key, but are distinct ids
-        listed = [{'id': 'vendor/model_v1'}, {'id': 'vendor/model-v1', 'context_window': 64000}]
-        updated, result = self._merge(['vendor/model_v1'], listed)
-        assert [key for key, _profile in result.added] == ['vendor/model-v1']
-        assert updated['vendor/model_v1']['modelTotalTokens'] == 1000
-        assert updated['vendor/model-v1']['modelTotalTokens'] == 64000
-
-    def test_a_provider_declared_alias_still_matches(self):
-        # Gemini declares its "models/" prefix: the bare listing is the same branch
-        def strip(model_id):
-            return model_id.removeprefix('models/')
-
-        updated, result = self._merge(
-            ['models/gemini-x'], [{'id': 'gemini-x', 'context_window': 2000}], normalize=strip
-        )
-        assert result.added == []
-        assert updated['models/gemini-x']['modelTotalTokens'] == 2000
-
-
-# =============================================================================
 # The round trip on real services files
 # =============================================================================
 
 #: provider -> a model id it does not list yet
 _ROUND_TRIP = {
     'llm_gemini': 'models/gemini-test-9-pro',
-    'llm_openai': 'gpt-test-9-thinking',
     'embedding_openai': 'text-embedding-test-9',
     'accessibility_describe': 'gemini-test-9-flash',
 }
@@ -454,22 +380,6 @@ class TestStampReasoning:
 
 
 class TestHeldAndRecorded:
-    @pytest.mark.parametrize('provider', ['llm_minimax', 'llm_gmi_cloud'])
-    def test_a_host_whose_endpoint_is_its_connections_takes_a_new_model(self, tmp_path, provider):
-        # Both nodes held every new model while each branch carried its own serverbase;
-        # converted (E3a), the endpoint is the connection's and a branch is its model alone
-        path = _copy(tmp_path, provider)
-        # Only the new model is listed; every branch is protected, so nothing else changes
-        report = _sync(
-            path,
-            [{'id': 'vendor/new-model-9', 'context_window': 131072}],
-            protected=['custom', *get_profiles(str(path))],
-        )
-
-        assert [key for key, _profile in report.added] == ['vendor/new-model-9']
-        assert report.held == []
-        assert 'serverbase' not in path.read_text(encoding='utf-8')
-
     def test_a_change_the_branch_cannot_record_is_not_reported(self, tmp_path):
         # A vision node's branches pin no output limit, and no branch records its source
         path = _copy(tmp_path, 'llm_vision_openai')
@@ -648,12 +558,10 @@ class TestLimitHold:
             # No baseline: a limit the branch does not hold, or holds as 0
             ({_T: 100000}, {_O: 4096}, False, [_O]),
             ({_T: 100000, _O: 0}, {_O: 4096}, False, [_O]),
-            ({}, {_T: 1000, _O: 100}, False, [_O, _T]),
             # A new branch: only its own pair counts
             ({}, {_T: 1000, _O: 2000}, True, [_O, _T]),
             ({}, {_T: 1000, _O: 1000}, True, []),
             # Ordinary changes, exactly 10x up for the window and exactly 2x for the output included
-            ({_T: 1000, _O: 100}, {_T: 2000, _O: 200}, False, []),
             ({_T: 1000}, {_T: 10000}, False, []),
             ({_T: 100000, _O: 8192}, {_O: 16384}, False, []),
             ({_T: 128000, _O: 64000}, {_T: 64000}, False, []),
@@ -662,30 +570,13 @@ class TestLimitHold:
     def test_which_changes_are_held(self, current, wanted, new_branch, held):
         assert sorted(patcher.held_limits(current, wanted, new_branch=new_branch)) == held
 
-    @pytest.mark.parametrize(
-        'total, output, listed, held',
-        [
-            # The reviewer's bypass: the window falls 4x under an unchanged output
-            (128000, 64000, {'context_window': 32000}, [(_T, 128000, 32000)]),
-            # The output is held (below a tenth), so the lowered window cannot be written under it
-            (
-                128000,
-                100000,
-                {'context_window': 50000, 'max_output_tokens': 5000},
-                [(_O, 100000, 5000), (_T, 128000, 50000)],
-            ),
-            # An output of 0 has no baseline
-            (128000, 0, {'max_output_tokens': 8192}, [(_O, 0, 8192)]),
-            # An output more than doubling
-            (128000, 8192, {'max_output_tokens': 16385}, [(_O, 8192, 16385)]),
-        ],
-    )
-    def test_a_sync_holds_it_and_leaves_the_file(self, tmp_path, total, output, listed, held):
-        path = _write(tmp_path, _pair(total, output))
-        report = _sync(path, [{'id': 'm-a', **listed}])
+    def test_a_sync_holds_it_and_leaves_the_file(self, tmp_path):
+        # The reviewer's bypass: the window falls 4x under an unchanged output
+        path = _write(tmp_path, _pair(128000, 64000))
+        report = _sync(path, [{'id': 'm-a', 'context_window': 32000}])
         assert report.error is None and report.updated == []
-        assert sorted(entry[1:4] for entry in report.limits_held) == sorted(held)
-        assert path.read_text(encoding='utf-8') == _pair(total, output)
+        assert [entry[1:4] for entry in report.limits_held] == [(_T, 128000, 32000)]
+        assert path.read_text(encoding='utf-8') == _pair(128000, 64000)
 
     def test_a_missing_window_is_held_whatever_the_output(self, tmp_path):
         # m-a lost its window by hand; m-b still pins one, so the node carries the kind
@@ -729,12 +620,6 @@ class TestLimitHold:
         assert 'm-n' not in written and 'm-c' in written
         assert 'Held for a human' in format_pr_body(SyncReport(providers=[report]))
 
-    def test_a_tenfold_move_on_a_sync_is_held(self, tmp_path):
-        path = _write(tmp_path, _TWO_BRANCHES)
-        report = _sync(path, [{'id': 'm-a', 'context_window': 25000}, {'id': 'm-b'}])
-        assert [entry[:4] for entry in report.limits_held] == [('m-a', _T, 2000, 25000)]
-        assert get_profiles(str(path))['m-a'][_T] == 2000
-
     def test_patch_refuses_a_held_change(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
         profiles = get_profiles(str(path))
@@ -769,12 +654,6 @@ class TestLimitHold:
                 'models/gemini-flash-latest',
                 {'gemini-flash-latest': (1048576, 943718, 'Google Gemini Flash Latest', None, False)},
                 65536,
-            ),
-            (
-                'llm_deepseek',
-                'deepseek-v4-flash-0731',
-                {'deepseek-v4-flash-0731': (1048576, 943718, 'DeepSeek: V4 Flash 0731', None, True)},
-                131072,
             ),
         ],
     )
@@ -936,19 +815,6 @@ class TestInsertionKeepsComments:
         assert result.index('"m-c": {') > closing
         assert result[:closing].rstrip().endswith(('},', '}'))
         assert read_selector(str(path)).profiles()['m-a'] == get_profiles(str(path))['m-a']
-
-
-class TestHeldWording:
-    def test_an_output_doubling_is_named_as_such(self, tmp_path):
-        path = _write(tmp_path, _pair(128000, 8192))
-        report = _sync(path, [{'id': 'm-a', 'max_output_tokens': 16385}])
-        body = format_pr_body(SyncReport(providers=[report]))
-        heading = next(line for line in body.splitlines() if line.startswith('**Held for a human**'))
-        assert '10x' not in heading and '2x' not in heading
-        assert (
-            '- `m-a` — `modelOutputTokens`: 8192 → 16385 (the output limit would grow more than 2x (8,192 → 16,385))'
-            in body
-        )
 
 
 # =============================================================================

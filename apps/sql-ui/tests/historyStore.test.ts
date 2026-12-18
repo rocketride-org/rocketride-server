@@ -160,40 +160,6 @@ describe('history store — the recording switch', () => {
 		}
 	});
 
-	it('keeps recording off across the detach that cancels pending writes', async () => {
-		const off = 'conn-kept-off';
-		const on = 'conn-kept-on';
-		const prefs = fakePrefs();
-
-		const first = attachPrefs(prefs.api);
-		try {
-			setRecording(off, false);
-		} finally {
-			// Switching apps immediately after the click: the pending batch is
-			// dropped here, so only a write-through survives.
-			first();
-		}
-
-		// What a RELOAD would read, since module memory is gone by then and
-		// only the file speaks. A batched switch-off never gets this far: the
-		// detach above cancels it, the file keeps saying nothing, and the next
-		// load resumes recording on a connection the user switched off.
-		assert.equal(storedRecording(prefs, off), false);
-
-		const second = attachPrefs(prefs.api);
-		try {
-			emitRun(off, run('kept-off-1', 'SELECT card_number FROM payments'));
-			emitRun(on, run('kept-on-1', 'SELECT 1'));
-			await settle();
-			assert.equal(storedEntries(prefs, off), undefined);
-			// The control: the same pipeline DID record the other connection,
-			// so the silence above is the switch and not a broken fixture.
-			assert.equal(storedEntries(prefs, on)?.length, 1);
-		} finally {
-			second();
-		}
-	});
-
 	it('does not let an in-memory switch outlive the file it came from', async () => {
 		const key = 'conn-stale-override';
 		const prefs = fakePrefs({ [PREF_RECORDING]: { [key]: true } });
@@ -237,31 +203,20 @@ describe('history store — the recording switch', () => {
 // =============================================================================
 
 describe('history store — runs that beat hydration', () => {
-	it('drops a queued run when the stored switch turns out to be off', async () => {
-		const key = 'conn-early-off';
+	it('drops a queued run whose stored switch is off and records one whose switch is on', async () => {
+		const off = 'conn-early-off';
+		const on = 'conn-early-on';
 		// Before hydration a stored `false` is indistinguishable from "never
 		// set", and the default is on — so the run has to wait, not record.
-		emitRun(key, run('early-off-1', 'SELECT card_number FROM payments'));
+		emitRun(off, run('early-off-1', 'SELECT card_number FROM payments'));
+		emitRun(on, run('early-on-1', 'SELECT 1'));
 
-		const prefs = fakePrefs({ [PREF_RECORDING]: { [key]: false } });
+		const prefs = fakePrefs({ [PREF_RECORDING]: { [off]: false } });
 		const detach = attachPrefs(prefs.api);
 		try {
 			await settle();
-			assert.equal(storedEntries(prefs, key), undefined);
-		} finally {
-			detach();
-		}
-	});
-
-	it('records a queued run once the switch is known to be on', async () => {
-		const key = 'conn-early-on';
-		emitRun(key, run('early-on-1', 'SELECT 1'));
-
-		const prefs = fakePrefs();
-		const detach = attachPrefs(prefs.api);
-		try {
-			await settle();
-			assert.deepEqual(storedEntries(prefs, key)?.map((entry) => entry.id), ['early-on-1']);
+			assert.equal(storedEntries(prefs, off), undefined);
+			assert.deepEqual(storedEntries(prefs, on)?.map((entry) => entry.id), ['early-on-1']);
 		} finally {
 			detach();
 		}

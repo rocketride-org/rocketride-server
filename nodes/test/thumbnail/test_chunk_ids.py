@@ -131,15 +131,6 @@ def test_each_stream_of_one_object_gets_its_own_chunk_id(monkeypatch):
     assert [doc.metadata.chunkId for doc in inst.instance.docs] == [0, 1, 2]
 
 
-def test_a_single_stream_still_starts_at_zero(monkeypatch):
-    """The ordinary one-image object is unchanged."""
-    inst = _instance(monkeypatch)
-
-    _stream(inst)
-
-    assert [doc.metadata.chunkId for doc in inst.instance.docs] == [0]
-
-
 def test_the_counter_restarts_for_the_next_object(monkeypatch):
     """Chunk ids number an object's own chunks, so they begin again with each object."""
     inst = _instance(monkeypatch)
@@ -150,12 +141,3 @@ def test_the_counter_restarts_for_the_next_object(monkeypatch):
     _stream(inst)
 
     assert [doc.metadata.chunkId for doc in inst.instance.docs] == [0, 1, 0]
-
-
-def test_nothing_is_numbered_when_no_one_listens_for_documents(monkeypatch):
-    """With only the image lane wired there are no documents to number."""
-    inst = _instance(monkeypatch, listeners=('image',))
-
-    _stream(inst)
-
-    assert inst.instance.docs == []

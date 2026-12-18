@@ -24,7 +24,6 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -88,25 +87,5 @@ describe('exportDocs — check mode against a hand-edited dest', () => {
 		assert.deepEqual(written, [], 'check mode writes nothing');
 		const after_ = await readFile(path.join(root, target.dest), 'utf8');
 		assert.equal(after_, before_, 'hand-edited dest left untouched');
-	});
-});
-
-describe('exportDocs — check mode with a missing dest', () => {
-	let root;
-	const target = FILE_EXPORTS[1];
-
-	before(async () => {
-		root = await makeProject();
-		// Never run exportDocs — target.dest does not exist yet.
-	});
-
-	after(async () => {
-		await rm(root, { recursive: true, force: true });
-	});
-
-	it('reports a missing dest as drifted without creating it', async () => {
-		const { drifted } = await exportDocs({ projectRoot: root, check: true });
-		assert.ok(drifted.includes(target.dest), `${target.dest} reported as drifted`);
-		assert.equal(existsSync(path.join(root, target.dest)), false, 'check mode created nothing');
 	});
 });

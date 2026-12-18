@@ -122,50 +122,15 @@ async def _mcp_test_app(monkeypatch, fake_engine):
 
 
 async def test_legacy_initialize_still_answered(monkeypatch, fake_engine):
+    from ai.modules.mcp.handlers import SERVER_INSTRUCTIONS
+
     async with _mcp_test_app(monkeypatch, fake_engine) as mcp_test_app:
         resp = await mcp_test_app.post('/mcp', json=LEGACY_INIT, headers=LEGACY_HEADERS)
         assert resp.status_code == 200
         body = _first_jsonrpc_payload(resp)
         assert 'result' in body
         assert body['result']['protocolVersion'] == '2025-11-25'
-
-
-async def test_legacy_client_can_list_tools_after_initialize(monkeypatch, fake_engine):
-    """The stronger regression pin: a legacy client that completes the full
-    initialize -> notifications/initialized -> tools/list handshake must
-    still get a real tool listing back, not just an `initialize` echo.
-
-    Note on session continuity: `__init__.py` wires the session manager with
-    `stateless=True`, and the legacy dispatch branch for stateless mode
-    (`StreamableHTTPSessionManager._handle_stateless_request`) builds a
-    brand-new transport per POST with `mcp_session_id=None` -- stateless mode
-    never mints an `Mcp-Session-Id` header at all (confirmed by reading
-    `streamable_http_manager.py`: "No session ID needed in stateless mode").
-    So there is no session id to capture or echo back here; each POST below
-    is independently a fresh legacy-dispatch transport, and the comment in
-    the SDK itself notes the stateless path is "born-ready" -- it seeds
-    `ctx.protocol_version` straight from the `MCP-Protocol-Version` header
-    and does not require having seen `initialize` first. This test still
-    sends the full three-message handshake sequence a real legacy client
-    would use, to pin that the whole flow -- not just a bare `tools/list` --
-    keeps working end to end.
-    """
-    async with _mcp_test_app(monkeypatch, fake_engine) as mcp_test_app:
-        init_resp = await mcp_test_app.post('/mcp', json=LEGACY_INIT, headers=LEGACY_HEADERS)
-        assert init_resp.status_code == 200
-        assert 'result' in _first_jsonrpc_payload(init_resp)
-
-        initialized_notification = {'jsonrpc': '2.0', 'method': 'notifications/initialized'}
-        notify_resp = await mcp_test_app.post('/mcp', json=initialized_notification, headers=LEGACY_HEADERS)
-        assert notify_resp.status_code in (200, 202)
-
-        list_tools = {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list', 'params': {}}
-        list_resp = await mcp_test_app.post('/mcp', json=list_tools, headers=LEGACY_HEADERS)
-        assert list_resp.status_code == 200
-        body = _first_jsonrpc_payload(list_resp)
-        assert 'result' in body, body
-        names = {tool['name'] for tool in body['result']['tools']}
-        assert 'list_components' in names
+        assert body['result']['instructions'] == SERVER_INSTRUCTIONS
 
 
 async def test_modern_client_can_list_tools_through_the_real_mount(monkeypatch, fake_engine):
@@ -173,7 +138,7 @@ async def test_modern_client_can_list_tools_through_the_real_mount(monkeypatch, 
     ladder through the real `/mcp` mount, not just the in-memory `Client`.
 
     Every other 2026-07-28 test in this module (test_cache_policy.py,
-    test_module_registration.py, etc.) drives `mcp.client.Client` directly,
+    etc.) drives `mcp.client.Client` directly,
     which never touches `StreamableHTTPSessionManager._handle_request`'s
     header-inspecting dual-revision branch (sdk-api-notes.md §6) or the ASGI
     mount/lifespan wiring at all. This is the one place in the suite that
@@ -213,6 +178,7 @@ async def test_modern_client_can_list_tools_through_the_real_mount(monkeypatch, 
         # in the module that goes through JSON serialization to see them.
         assert result['ttlMs'] == TOOLS_TTL_MS
         assert result['cacheScope'] == CACHE_SCOPE
+        _assert_listing_carries_explicit_annotations(result['tools'])
 
 
 def _assert_listing_carries_explicit_annotations(tools):
@@ -229,16 +195,6 @@ def _assert_listing_carries_explicit_annotations(tools):
         'destructiveHint': True,
         'openWorldHint': True,
     }
-
-
-async def test_legacy_initialize_carries_instructions(monkeypatch, fake_engine):
-    from ai.modules.mcp.handlers import SERVER_INSTRUCTIONS
-
-    async with _mcp_test_app(monkeypatch, fake_engine) as mcp_test_app:
-        resp = await mcp_test_app.post('/mcp', json=LEGACY_INIT, headers=LEGACY_HEADERS)
-
-    assert resp.status_code == 200
-    assert _first_jsonrpc_payload(resp)['result']['instructions'] == SERVER_INSTRUCTIONS
 
 
 async def test_modern_discover_carries_instructions(monkeypatch, fake_engine):
@@ -263,14 +219,6 @@ async def test_legacy_listing_carries_explicit_annotations_and_always_load(monke
             '/mcp', json={'jsonrpc': '2.0', 'method': 'notifications/initialized'}, headers=LEGACY_HEADERS
         )
         resp = await mcp_test_app.post('/mcp', json=list_tools, headers=LEGACY_HEADERS)
-
-    assert resp.status_code == 200
-    _assert_listing_carries_explicit_annotations(_first_jsonrpc_payload(resp)['result']['tools'])
-
-
-async def test_modern_listing_carries_explicit_annotations(monkeypatch, fake_engine):
-    async with _mcp_test_app(monkeypatch, fake_engine) as mcp_test_app:
-        resp = await mcp_test_app.post('/mcp', json=MODERN_TOOLS_LIST, headers=MODERN_HEADERS)
 
     assert resp.status_code == 200
     _assert_listing_carries_explicit_annotations(_first_jsonrpc_payload(resp)['result']['tools'])

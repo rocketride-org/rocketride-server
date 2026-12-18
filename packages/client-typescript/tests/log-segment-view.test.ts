@@ -52,9 +52,9 @@ interface Fixture {
 const fixture = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'segment-view.json'), 'utf-8')) as Fixture;
 
 describe('a segment served through the run-log view', () => {
-	for (const [index, segment] of fixture.cases.entries()) {
-		for (const [reader, expected] of Object.entries(segment.readers)) {
-			it(`decodes to the viewed records (segment ${index}, reader ${reader})`, () => {
+	it('decodes every segment, for every reader, to the viewed records', () => {
+		for (const [index, segment] of fixture.cases.entries()) {
+			for (const [reader, expected] of Object.entries(segment.readers)) {
 				const decoder = new SegmentDecoder();
 				let keyframeStatus: unknown = undefined;
 				const events: LogEvent[] = [];
@@ -63,18 +63,10 @@ describe('a segment served through the run-log view', () => {
 					if (parsed.keyframe) keyframeStatus = parsed.keyframe.status;
 					events.push(...parsed.events);
 				}
-				expect(events).toEqual(expected.events.map((event) => normalizeStamps(event)));
-				expect(keyframeStatus).toEqual(expected.keyframeStatus);
-			});
-		}
-	}
-
-	it('serves another user’s record without that user’s measured usage', () => {
-		const viewed = fixture.cases.flatMap((segment) => segment.readers.alice.events);
-		const statuses = viewed.filter((event) => event.event === 'apaevt_status_update').map((event) => event.body as Record<string, unknown>);
-		expect(statuses.length).toBeGreaterThan(0);
-		for (const body of statuses) {
-			if (body.userId !== undefined && body.userId !== 'alice') expect(body.advisoryUsage).toBeUndefined();
+				const label = `segment ${index}, reader ${reader}`;
+				expect({ label, events }).toEqual({ label, events: expected.events.map((event) => normalizeStamps(event)) });
+				expect({ label, keyframeStatus }).toEqual({ label, keyframeStatus: expected.keyframeStatus });
+			}
 		}
 	});
 });

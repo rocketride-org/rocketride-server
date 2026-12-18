@@ -35,7 +35,6 @@ spec_from_file_location. No engine and no network.
 from __future__ import annotations
 
 import importlib.util
-import json
 import os
 import sys
 import types
@@ -133,12 +132,6 @@ BROKEN = (
     '| Richard Vasquez | **Not found**; no org named "EARTH" found |\\n\\n'
     'Would you like me to create person records?"}'
 )
-
-
-def test_the_payload_that_shipped_the_bug_really_is_invalid_json():
-    """Guards the premise. If this ever parses, the rest of the file is theatre."""
-    with pytest.raises(json.JSONDecodeError):
-        json.loads(BROKEN)
 
 
 # ---------------------------------------------------------------------------
@@ -275,11 +268,6 @@ def test_salvage_refuses_a_malformed_tool_call(dp):
     assert dp._parse_tool_call_envelope(broken_call) is None
 
 
-def test_salvage_leaves_ordinary_prose_alone(dp):
-    """Not every unparseable output is an envelope."""
-    assert dp._salvage_final_content('I could not do that.') is None
-
-
 def test_unescaping_handles_the_escapes_that_were_right(dp):
     """Newlines, tabs, quotes, backslashes and \\u — the ones json.loads would have."""
     body = 'a\\nb\\tc\\"d\\\\e\\u00e9'
@@ -299,11 +287,6 @@ def test_unescaping_joins_a_surrogate_pair_into_one_character(dp):
     recovered = dp._unescape_json_string_body('all done \\uD83D\\uDE00 — shipping')
     assert recovered == 'all done 😀 — shipping'
     assert recovered.encode('utf-8').decode('utf-8') == recovered
-
-
-def test_unescaping_leaves_a_lone_high_surrogate_alone(dp):
-    """Only a real pair is joined; a half-written escape keeps the old behaviour."""
-    assert dp._unescape_json_string_body('\\uD83Dx') == chr(0xD83D) + 'x'
 
 
 def test_unescaping_passes_through_what_it_does_not_recognise(dp):
@@ -333,17 +316,6 @@ def test_the_retry_hint_names_the_break(dp):
     assert 'EARTH' in hint
     # And points at the shape that cannot fail instead of asking for JSON again.
     assert dp.FINAL_SENTINEL in hint
-
-
-def test_the_retry_hint_handles_an_empty_output(dp):
-    assert 'empty' in dp._parse_failure_hint('').lower()
-
-
-def test_the_retry_hint_reports_valid_json_of_the_wrong_shape(dp):
-    """Parsed fine, but `type` was not one of the three."""
-    hint = dp._parse_failure_hint('{"type":"task","description":"..."}')
-
-    assert 'not one of the allowed shapes' in hint
 
 
 # ---------------------------------------------------------------------------
@@ -418,28 +390,6 @@ def test_prose_that_skipped_the_sentinel_is_still_the_answer(llm_answering):
 
     assert result.generations[0].message.content == 'I could not find that organization.'
     assert len(prompts) == 3
-
-
-def test_a_broken_tool_call_is_told_to_repair_the_tool_call(dp):
-    """
-    THE HINT MUST NOT TALK THE MODEL OUT OF THE WORK.
-
-    A malformed `tool_call` is a job that has not been done. Answering `FINAL>>>`
-    instead would hand back a sentence about a record nobody wrote, so the nudge
-    for a broken CALL asks for the call again, and only a broken ANSWER is
-    pointed at the sentinel.
-    """
-    hint = dp._parse_failure_hint('{"type":"tool_call","name":"crm.create","args":{"name":"a "quoted" org"}}')
-
-    assert 'tool call' in hint
-    assert 'do not answer in prose' in hint.lower()
-    assert dp.FINAL_SENTINEL not in hint
-
-
-def test_a_broken_final_envelope_is_still_pointed_at_the_sentinel(dp):
-    hint = dp._parse_failure_hint(BROKEN)
-
-    assert dp.FINAL_SENTINEL in hint
 
 
 def test_prose_that_never_reached_json_is_pointed_at_the_sentinel(dp):

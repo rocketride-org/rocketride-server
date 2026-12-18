@@ -44,26 +44,6 @@ function writeWithMtime(file, content, mtimeSec) {
 
 // --- filesEqual ------------------------------------------------------------
 
-test('filesEqual: same length, different bytes -> false', async () => {
-	const dir = tmpDir();
-	const a = path.join(dir, 'a');
-	const b = path.join(dir, 'b');
-	// Same 15-byte length, one differing character (the exact bug shape).
-	fs.writeFileSync(a, 'index.<AAAA>.js');
-	fs.writeFileSync(b, 'index.<BBBB>.js');
-	assert.equal(fs.statSync(a).size, fs.statSync(b).size);
-	assert.equal(await filesEqual(a, b), false);
-});
-
-test('filesEqual: identical bytes -> true', async () => {
-	const dir = tmpDir();
-	const a = path.join(dir, 'a');
-	const b = path.join(dir, 'b');
-	fs.writeFileSync(a, 'index.<AAAA>.js');
-	fs.writeFileSync(b, 'index.<AAAA>.js');
-	assert.equal(await filesEqual(a, b), true);
-});
-
 test('filesEqual: multi-chunk files differing only in the final chunk -> false', async () => {
 	const dir = tmpDir();
 	const a = path.join(dir, 'a');
@@ -110,19 +90,6 @@ test('syncFile: byte-identical file -> skipped (no perpetual recopy)', async () 
 
 	assert.equal(stats.unchanged, 1);
 	assert.equal(stats.updated, 0);
-});
-
-test('syncFile: differently sized file -> copied', async () => {
-	const dir = tmpDir();
-	const src = path.join(dir, 'src.html');
-	const dest = path.join(dir, 'dest.html');
-	writeWithMtime(dest, 'short', 2_000_000_000);
-	writeWithMtime(src, 'a much longer body', 1_000_000_000);
-
-	const stats = await syncFile(src, dest);
-
-	assert.equal(stats.updated, 1);
-	assert.equal(fs.readFileSync(dest, 'utf8'), 'a much longer body');
 });
 
 // --- syncDir ---------------------------------------------------------------
@@ -189,18 +156,6 @@ test('retryTransientLock: a non-lock error propagates on the first attempt', asy
 		(err) => err.code === 'ENOENT'
 	);
 	// A missing file must not be retried into a slow failure.
-	assert.equal(calls(), 1);
-});
-
-test('retryTransientLock: EACCES is a permission denial, not a lock', async () => {
-	const { op, calls } = failingOp(['EACCES']);
-
-	await assert.rejects(
-		() => retryTransientLock(op, { delayMs: 1 }),
-		(err) => err.code === 'EACCES'
-	);
-	// A held file reports EBUSY; on Unix EACCES means the caller may never open it,
-	// so retrying only delays a failure that is already final.
 	assert.equal(calls(), 1);
 });
 

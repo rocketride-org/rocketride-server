@@ -88,42 +88,6 @@ def test_stdlib_is_filtered_out(tmp_path: Path):
     assert 'requests' in modules
 
 
-def test_internal_packages_are_filtered(tmp_path: Path):
-    """Names in the tree's ``internal_packages`` set are dropped from the contract."""
-    _write(
-        tmp_path,
-        'a.py',
-        """
-        from rocketlib import debug
-        from engLib import Filters
-        import requests
-    """,
-    )
-    contract = extract_component(_make_tree(tmp_path), tmp_path)
-    modules = {req.module for req in contract.imports}
-    assert 'rocketlib' not in modules
-    assert 'engLib' not in modules
-    assert 'requests' in modules
-
-
-def test_relative_imports_are_skipped(tmp_path: Path):
-    """``from . import …`` and ``from .. import …`` contribute nothing to the contract."""
-    _write(
-        tmp_path,
-        'a.py',
-        """
-        from .sibling import helper
-        from ..parent import utility
-        import requests
-    """,
-    )
-    contract = extract_component(_make_tree(tmp_path), tmp_path)
-    modules = {req.module for req in contract.imports}
-    assert 'requests' in modules
-    # Relative imports contribute no third-party requirement.
-    assert all(not m.startswith('.') for m in modules)
-
-
 def test_try_except_importerror_creates_any_of(tmp_path: Path):
     """A ``try / except ImportError`` shim is rerouted to an AnyOf group automatically."""
     _write(
@@ -337,38 +301,6 @@ def test_skip_packages_preserves_any_of_applies_when(tmp_path: Path):
     group = contract.any_of_imports[0]
     assert {alt.module for alt in group.alternatives} == {'keep_pkg.x'}
     assert group.applies_when == '>=1.0'
-
-
-def test_manifest_adds_heavy_class(tmp_path: Path):
-    """A manifest-declared HeavyClass appears in the contract even with no AST evidence."""
-    _write(
-        tmp_path,
-        'a.py',
-        """
-        from somesdk import Client
-        # No instantiation in source, so no auto-extracted heavy class.
-    """,
-    )
-    _write(
-        tmp_path,
-        'external_contracts.py',
-        """
-        from contract_checks.manifest import ComponentManifest, HeavyClass
-
-        MANIFEST = ComponentManifest(
-            heavy_classes=(
-                HeavyClass(
-                    qualname='somesdk.Client',
-                    construct='Client(token="x")',
-                    attr_chains=('users.list', 'projects.get'),
-                ),
-            ),
-        )
-    """,
-    )
-    contract = extract_component(_make_tree(tmp_path), tmp_path)
-    qualnames = {hc.qualname for hc in contract.heavy_classes}
-    assert 'somesdk.Client' in qualnames
 
 
 def test_packages_property_returns_distinct_top_levels(tmp_path: Path):

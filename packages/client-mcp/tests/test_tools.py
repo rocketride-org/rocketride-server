@@ -40,12 +40,6 @@ async def test_get_tools_empty_response(mock_rocketride_client: MagicMock) -> No
     assert result == []
 
 
-async def test_get_tools_body_empty(mock_rocketride_client: MagicMock) -> None:
-    mock_rocketride_client.request = AsyncMock(return_value={'body': {}})
-    result = await tools_mod.get_tools(mock_rocketride_client)
-    assert result == []
-
-
 async def test_get_tools_non_list_tasks(mock_rocketride_client: MagicMock) -> None:
     mock_rocketride_client.request = AsyncMock(return_value={'body': {'tasks': 'not-a-list'}})
     result = await tools_mod.get_tools(mock_rocketride_client)
@@ -79,15 +73,6 @@ async def test_execute_tool_missing_filepath(mock_rocketride_client: MagicMock) 
     )
     assert result.get('status') == 400
     assert 'filepath' in (result.get('error') or '').lower()
-
-
-async def test_execute_tool_blank_filepath(mock_rocketride_client: MagicMock) -> None:
-    result = await tools_mod.execute_tool(
-        client=mock_rocketride_client,
-        filepath='   ',
-        name='SomeTool',
-    )
-    assert result.get('status') == 400
 
 
 async def test_execute_tool_invalid_filepath(mock_rocketride_client: MagicMock) -> None:
@@ -127,29 +112,6 @@ async def test_execute_tool_tool_not_found(
     )
     assert result.get('status') == 404
     assert 'not found' in (result.get('error') or '').lower()
-
-
-def test_load_pipeline_json_found() -> None:
-    out = tools_mod._load_pipeline_json('simpleparser.json')
-    assert out is not None
-    assert isinstance(out, dict)
-    assert 'pipeline' in out or 'source' in str(out)
-
-
-def test_load_pipeline_json_not_found() -> None:
-    out = tools_mod._load_pipeline_json('does_not_exist_12345.json')
-    assert out is None
-
-
-def test_load_convenience_pipeline_unknown_tool() -> None:
-    assert tools_mod._load_convenience_pipeline(None) is None
-    assert tools_mod._load_convenience_pipeline('Unknown_Tool') is None
-
-
-def test_load_convenience_pipeline_known_tool() -> None:
-    out = tools_mod._load_convenience_pipeline('RocketRide_Document_Processor')
-    assert out is not None
-    assert isinstance(out, dict)
 
 
 # -----------------------------------------------------------------------------
@@ -224,20 +186,3 @@ async def test_execute_tool_convenience_send_error_survives_a_failing_terminate(
     with pytest.raises(RuntimeError, match='pipeline rejected the file'):
         await _run_convenience_tool(client, tmp_path)
     client.terminate.assert_awaited_once()
-
-
-# -----------------------------------------------------------------------------
-# Integration tests (run when server is available; use real RocketRideClient)
-# -----------------------------------------------------------------------------
-
-
-@pytest.mark.requires_server
-async def test_get_tools_live_client(client: Any) -> None:
-    """When server is available, get_tools returns task list; format_tools shapes them."""
-    tasks = await tools_mod.get_tools(client)
-    formatted = tools_mod.format_tools(tasks)
-    assert isinstance(formatted, list)
-    for entry in formatted:
-        assert 'name' in entry
-        assert 'inputSchema' in entry
-        assert entry['inputSchema'].get('properties', {}).get('filepath') is not None

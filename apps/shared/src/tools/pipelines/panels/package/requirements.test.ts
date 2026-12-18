@@ -25,7 +25,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { deployRequirements, isShortId, publicParametersOf, requirementsLead, storeLadder } from './requirements';
+import { deployRequirements, requirementsLead, storeLadder } from './requirements';
 import type { IRequirementsProject, IRequirementsVersion } from './requirements';
 
 /** A complete, listable document: every deploy row passes. */
@@ -45,29 +45,6 @@ function row(items: ReturnType<typeof deployRequirements>, id: string): ReturnTy
 	assert.ok(found, `row ${id} present`);
 	return found;
 }
-
-describe('isShortId', () => {
-	it('accepts one dot-free segment and refuses dotted, empty and spaced ids', () => {
-		assert.equal(isShortId('docBrain'), true);
-		assert.equal(isShortId('doc_brain-2'), true);
-		assert.equal(isShortId('draft.docBrain'), false);
-		assert.equal(isShortId(''), false);
-		assert.equal(isShortId('doc brain'), false);
-	});
-});
-
-describe('publicParametersOf', () => {
-	it('keeps the map order and pairs each name with its target', () => {
-		assert.deepEqual(publicParametersOf(COMPLETE), [
-			{ name: 'maxEdge', target: 'llm_1.max_edge' },
-			{ name: 'outputFormat', target: 'llm_1.format' },
-		]);
-	});
-
-	it('is empty without a map', () => {
-		assert.deepEqual(publicParametersOf({ project_id: 'x' }), []);
-	});
-});
 
 describe('deployRequirements', () => {
 	it('passes every row on a complete, listable document', () => {
@@ -129,10 +106,6 @@ describe('deployRequirements', () => {
 		assert.equal(row(items, 'assets').label, 'README declared');
 		assert.equal(row(items, 'assets').note, 'README.md');
 		assert.equal(row(deployRequirements(COMPLETE, 'acme'), 'assets').label, 'README and icon declared');
-	});
-
-	it('never mentions engine sharing', () => {
-		for (const item of deployRequirements(COMPLETE, 'acme')) assert.doesNotMatch(`${item.label} ${item.note ?? ''}`, /engine/i);
 	});
 });
 

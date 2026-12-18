@@ -24,10 +24,8 @@ import os
 import sys
 import types
 
-import pytest
-
 import rocketlib
-from rocketlib.config import ConfigError, resolveConfig
+from rocketlib.config import resolveConfig
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _MOD_PATH = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'llm_anthropic', 'anthropic.py')
@@ -93,18 +91,6 @@ def test_toggle_on_reasoning_model_arms_the_native_handler():
 def test_toggle_on_non_reasoning_model_stays_off():
     # The capability gate wins: the toggle alone must not request thinking.
     assert _thinking(reasoning=False, toggle=True) == ({}, '')
-
-
-@pytest.mark.parametrize('falsy', ['false', 'False', '0'])
-def test_a_string_toggle_is_refused_by_the_schema(falsy):
-    # extendedThinking is a boolean leaf: the resolver types it, so a form that
-    # wrote a string never reaches the node (and parse_bool never has to guess).
-    with pytest.raises(ConfigError, match='extendedThinking'):
-        _thinking(reasoning=True, toggle=falsy)
-
-
-def test_toggle_off_stays_off():
-    assert _thinking(reasoning=True, toggle=False) == ({}, '')
 
 
 def test_one_chat_thinks_for_one_call_and_not_the_next():

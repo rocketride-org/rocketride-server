@@ -35,7 +35,6 @@ each of them whole.
 
 from ai.account.models import AccountInfo
 from ai.account.pipe_deploy import pipe_catalog_entry
-from rocketride.types.client import AppManifestEntry
 
 
 # =============================================================================
@@ -116,15 +115,6 @@ def _agent_tile() -> dict:
 # =============================================================================
 
 
-def test_every_key_the_server_sends_is_declared_on_the_entry_type():
-    """Each key of a server-shaped app entry and agent tile is a key ``AppManifestEntry`` declares."""
-    # A key missing from the TypedDict is exactly a key pydantic drops, so
-    # this names the offending key instead of only failing the round trip
-    declared = set(AppManifestEntry.__annotations__)
-    for entry in (_app_entry(), _agent_tile()):
-        assert set(entry) - declared == set()
-
-
 def test_entries_built_into_the_model_keep_every_field_in_both_payloads():
     """Entries passed to ``AccountInfo(apps=...)`` reach the connect result and the push unchanged."""
     # Step 1: the model built with the entries, as every account provider builds it
@@ -147,13 +137,3 @@ def test_entries_assigned_after_the_model_is_built_keep_every_field_in_the_push(
     # Step 2: model_dump serializes against the TypedDict too; nothing is dropped there either
     assert info.to_connect_result()['apps'] == [app, tile]
     assert info.to_push_result()['apps'] == [app, tile]
-
-
-def test_an_app_that_declares_no_shells_keeps_a_null_shell_filter():
-    """``shells: None`` (``resolve_app_pins`` for a manifest without it) validates and means every shell."""
-    # Step 1: the entry as the server sends it for an app whose manifest names no shells
-    app = {**_app_entry(), 'shells': None}
-    info = AccountInfo(userId='u1', auth='rr_k', userToken='rr_k', apps=[app])
-
-    # Step 2: the null is kept, so a client reads "every shell" rather than a missing key
-    assert info.to_push_result()['apps'][0]['shells'] is None

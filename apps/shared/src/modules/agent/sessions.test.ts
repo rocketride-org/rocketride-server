@@ -50,19 +50,12 @@ function group(id: string) {
 describe('deleteAgentGroupIfEmpty', () => {
 	beforeEach(() => files.clear());
 
-	it('removes a group no session is under', async () => {
+	it('removes a group no session is under, and leaves another group alone', async () => {
 		await saveAgentGroup(group('acme.desk'));
+		await saveAgentGroup(group('acme.other'));
 
 		assert.equal(await deleteAgentGroupIfEmpty('acme.desk'), true);
-		assert.deepEqual((await getAgentGroups()).map((g) => g.id), []);
-	});
-
-	it('keeps a group a session is under, and the session', async () => {
-		await saveAgentGroup(group('acme.desk'));
-		await saveSessionMeta({ sessionId: 's1', date: 2, title: 'kept', group: 'acme.desk' });
-
-		assert.equal(await deleteAgentGroupIfEmpty('acme.desk'), false);
-		assert.deepEqual((await getAgentGroups()).map((g) => g.id), ['acme.desk']);
+		assert.deepEqual((await getAgentGroups()).map((g) => g.id), ['acme.other']);
 	});
 
 	it('keeps a group whose session committed after the caller looked, queued ahead of the delete', async () => {
@@ -74,13 +67,5 @@ describe('deleteAgentGroupIfEmpty', () => {
 		await committed;
 		assert.equal(await removed, false);
 		assert.deepEqual((await getAgentGroups()).map((g) => g.id), ['acme.desk']);
-	});
-
-	it('leaves another group alone', async () => {
-		await saveAgentGroup(group('acme.desk'));
-		await saveAgentGroup(group('acme.other'));
-
-		await deleteAgentGroupIfEmpty('acme.desk');
-		assert.deepEqual((await getAgentGroups()).map((g) => g.id), ['acme.other']);
 	});
 });

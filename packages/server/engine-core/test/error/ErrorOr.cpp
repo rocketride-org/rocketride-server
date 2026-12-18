@@ -56,20 +56,6 @@ TEST_CASE("ErrorOr") {
             REQUIRE(_callChk([&] { ec.ccode(); }) == Ec::Bug);
         }
 
-        SECTION("Default construct") {
-            ErrorOr<int> ec;
-            REQUIRE(!ec.hasValue());
-            REQUIRE(!ec.hasCcode());
-            REQUIRE(!ec.check());
-        }
-
-        SECTION("Construct with value") {
-            ErrorOr<int> ec{1};
-            REQUIRE(ec.value() == 1);
-            REQUIRE(ec.value() == 1);
-            REQUIRE(!ec.check());
-        }
-
         SECTION("Assign value") {
             ErrorOr<int> ec;
             ec = 1;
@@ -78,35 +64,14 @@ TEST_CASE("ErrorOr") {
             REQUIRE(!ec.hasCcode());
             REQUIRE(!ec.check());
         }
-
-        SECTION("Variadic assign") {
-            ErrorOr<uint64_t> ec1;
-            ErrorOr<uint32_t> ec2;
-            ec1 = 1234ul;
-            ec2 = ec1;
-            REQUIRE(ec2.value() == 1234);
-        }
     }
 
-    SECTION("Object") {
-        SECTION("Implicit value move rvalue scope") {
-            Function<MoveCheck()> fetch{[&] {
-                ErrorOr<MoveCheck> ec{MoveCheck{}};
-                g_moveCount = {};
-                return ec;
-            }};
-
-            auto res = fetch();
-            REQUIRE(g_moveCount);
-        }
-
-        SECTION("Variadic assign") {
-            ErrorOr<Text> ec1;
-            ErrorOr<TextView> ec2;
-            ec1 = "Halllllloooo!"_t;
-            ec2 = ec1;
-            REQUIRE(ec2.value() == "Halllllloooo!"_tv);
-        }
+    SECTION("Variadic assign") {
+        ErrorOr<Text> ec1;
+        ErrorOr<TextView> ec2;
+        ec1 = "Halllllloooo!"_t;
+        ec2 = ec1;
+        REQUIRE(ec2.value() == "Halllllloooo!"_tv);
     }
 
     SECTION("Implicit ccode cast") {

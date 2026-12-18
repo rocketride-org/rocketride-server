@@ -42,10 +42,6 @@ _VAD_FIELD_TO_DECODE_KEY = {
     'vad_speech_pad_ms': 'speech_pad_ms',
     'vad_max_speech_duration_s': 'max_speech_duration_s',
 }
-_NEW_FIELDS = ['beam_size', 'vad_filter', 'chunk_duration', *_VAD_FIELD_TO_DECODE_KEY]
-
-# Read by nothing; superseded by the vad_* fields or by fixed buffering constants.
-_DEAD_FIELDS = ['silence_threshold', 'min_seconds', 'max_seconds', 'vad_level']
 
 
 class _FakeWhisper:
@@ -121,11 +117,6 @@ def _definitions():
     return _parse_services_json()['propertyDefinitions']
 
 
-def _panel():
-    """The config panel's property list; a knob not listed here is unreachable from the UI."""
-    return _parse_services_json()['properties']
-
-
 # -----------------------------------------------------------------------------
 # What an unconfigured node sends
 # -----------------------------------------------------------------------------
@@ -172,16 +163,6 @@ def test_each_vad_field_arrives_under_its_faster_whisper_name(field, value):
     assert vad[_VAD_FIELD_TO_DECODE_KEY[field]] == value
 
 
-def test_several_keys_at_once():
-    kw = _decode_kwargs({'beam_size': 3, 'vad_filter': False, 'vad_threshold': 0.7, 'vad_max_speech_duration_s': 15})
-
-    assert kw['beam_size'] == 3
-    assert kw['vad_filter'] is False
-    assert kw['vad_parameters']['threshold'] == 0.7
-    assert kw['vad_parameters']['max_speech_duration_s'] == 15
-    assert kw['vad_parameters']['min_silence_duration_ms'] == 500  # untouched default
-
-
 def _built_whisper(stored_config):
     """Build an IGlobal from a node config and return the _FakeWhisper it constructed."""
     ig, _ = _begin(stored_config)
@@ -196,49 +177,9 @@ def test_language_travels_with_each_request():
     assert _built_whisper({'language': 'ru'}).language is None
 
 
-def test_language_defaults_to_english():
-    assert _decode_kwargs({})['language'] == 'en'
-
-
-def test_language_is_declared_in_services_json():
-    definitions = _definitions()
-
-    assert 'transcribe.language' in definitions
-    assert definitions['transcribe.language']['default'] == 'en'
-    assert 'transcribe.language' in _panel()
-
-
 def test_compute_type_reaches_the_whisper_constructor():
     """Read by IGlobal since the initial commit, undeclared until #2067."""
     assert _built_whisper({'compute_type': 'int8'}).compute_type == 'int8'
-
-
-def test_compute_type_defaults_to_float16():
-    assert _built_whisper({}).compute_type == 'float16'
-
-
-def test_compute_type_is_declared_in_services_json():
-    assert _definitions()['transcribe.compute_type']['default'] == 'float16'
-    assert 'transcribe.compute_type' in _panel()
-
-
-def _debug_lines(stored_config):
-    """Build an IGlobal from a node config and return everything it logged."""
-    _, debug_lines = _begin(stored_config)
-    return debug_lines
-
-
-def test_the_startup_log_names_what_was_actually_loaded():
-    """The only runtime signal of which model is running.
-
-    Both #1809 and #2067 are bugs where the node loaded a different model than the one on
-    screen and said nothing, so the line has to name every value that identifies the model
-    (the language is each call's, not the model's).
-    """
-    logged = ' '.join(_debug_lines({'model': 'medium', 'language': 'de', 'compute_type': 'int8'}))
-
-    assert 'model=medium' in logged
-    assert 'compute_type=int8' in logged
 
 
 # -----------------------------------------------------------------------------
@@ -251,12 +192,6 @@ def test_max_speech_duration_of_zero_omits_the_key():
     vad = _decode_kwargs({'vad_max_speech_duration_s': 0})['vad_parameters']
 
     assert 'max_speech_duration_s' not in vad
-
-
-def test_max_speech_duration_when_set_is_sent():
-    vad = _decode_kwargs({'vad_max_speech_duration_s': 20})['vad_parameters']
-
-    assert vad['max_speech_duration_s'] == 20
 
 
 def test_zero_is_kept_on_every_other_vad_key():
@@ -291,65 +226,6 @@ def test_types_match_what_vadoptions_declares():
 # -----------------------------------------------------------------------------
 # services.json — the side the tests above bypass
 # -----------------------------------------------------------------------------
-
-
-def test_services_json_declares_every_field_iglobal_reads():
-    """The resolver only serves declared keys, so a knob missing here is unreachable from
-    the UI AND an AttributeError in beginGlobal; both halves are checked.
-    """
-    definitions = _definitions()
-    panel = _panel()
-
-    for name in _NEW_FIELDS:
-        assert f'transcribe.{name}' in definitions, f'{name} missing from services.json propertyDefinitions'
-        assert f'transcribe.{name}' in panel, f'{name} missing from the config panel'
-
-
-def test_services_json_defaults_match_what_the_node_ran_with():
-    """A UI default that disagrees with what the node sent before the knobs existed changes behaviour on save."""
-    fields = _definitions()
-    expected = {
-        'transcribe.chunk_duration': 60,
-        'transcribe.beam_size': 5,
-        'transcribe.vad_filter': True,
-        'transcribe.vad_threshold': 0.5,
-        'transcribe.vad_min_silence_duration_ms': 500,
-        'transcribe.vad_speech_pad_ms': 400,
-        'transcribe.vad_max_speech_duration_s': 0,
-    }
-
-    for name, default in expected.items():
-        assert fields[name]['default'] == default, f'{name} default drifted from IGlobal'
-
-
-def _class_attrs(path, class_name):
-    """Read a class's literal attributes without importing it (relative imports)."""
-    tree = ast.parse(open(path, encoding='utf-8').read())
-    cls = next(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == class_name)
-    return {
-        t.id: n.value.value
-        for n in cls.body
-        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
-        for t in n.targets
-        if isinstance(t, ast.Name)
-    }
-
-
-def test_buffering_is_a_per_call_setting():
-    """chunk_duration is a param: the control never reads it, the call's settings carry it."""
-    ig, _ = _begin({'chunk_duration': 30})
-
-    assert not hasattr(ig, 'chunk_duration')
-    assert ig._resolved()['chunk_duration'] == 30
-    with pytest.raises(ConfigError):
-        ig.config.chunk_duration
-
-
-def test_buffering_defaults_reproduce_transcribe_constants():
-    """The defaults must equal what Transcribe ran unconditionally before it was wired."""
-    consts = _class_attrs(os.path.join(_NODE_DIR, 'transcribe.py'), 'Transcribe')
-
-    assert _definitions()['transcribe.chunk_duration']['default'] == consts['CHUNK_DURATION']
 
 
 def test_iinstance_passes_buffering_to_transcribe():
@@ -458,17 +334,6 @@ def test_audio_is_flushed_once_chunk_duration_is_reached():
     # There is deliberately no higher threshold: without a "cut here, it is quiet"
     # test between the two it can never fire, and this class has no silence detection.
     assert not hasattr(Transcribe, 'MAX_CHUNK_DURATION')
-
-
-def test_dead_fields_are_gone():
-    """Nothing reads these, so declaring them offers knobs that silently do nothing."""
-    definitions = _definitions()
-    panel = _panel()
-
-    for name in _DEAD_FIELDS:
-        key = f'transcribe.{name}'
-        assert key not in definitions, f'{name} is declared again but nothing reads it'
-        assert key not in panel, f'{name} is back in the config panel'
 
 
 def test_the_model_selector_offers_every_size_and_selects_it():

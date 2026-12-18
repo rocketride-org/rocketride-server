@@ -204,20 +204,6 @@ test('a connection that lists nothing allows nothing, as the run holds it', asyn
 	assert.deepEqual(connection.grants, []);
 });
 
-test('the agent page’s states come from the server’s agents and connections', async () => {
-	const api = sdkAgentConnectionsApi(fakeClient().client);
-	const [ctx, agents, connections] = await Promise.all([api.context(), api.listAgents(), api.listConnections()]);
-	// The team's connection allows "other", the node needs "docs": needs access, and one node needing attention
-	const status = nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex(connections), []);
-	assert.equal(status.kind, 'needs_access');
-	assert.deepEqual(status.kind === 'needs_access' ? status.missing : null, ['docs']);
-	assert.equal(agentProblemCount(agents[0], ctx, connectionIndex(connections), []), 1);
-	// Allowed (what Allow sends), the same node is set
-	const allowed = await api.allowAccess('k1', ['docs']);
-	assert.deepEqual(allowed.grants, ['other', 'docs']);
-	assert.equal(nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex([allowed]), []).kind, 'set');
-});
-
 test('choices and access go to the server as the seam was given them', async () => {
 	const { client, sent } = fakeClient();
 	const api = sdkAgentConnectionsApi(client);

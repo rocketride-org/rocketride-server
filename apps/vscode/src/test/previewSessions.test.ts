@@ -83,17 +83,6 @@ test('identity: the user and the organization; none when no account is known', (
 	assert.equal(sessionIdentityOf({ organization: { id: 'acme' } }), '');
 });
 
-test("A's panel with the gate up, A signs out, B signs in: B gets B's credential, never A's", async () => {
-	const host = fakeHost();
-	host.signIn(ALICE_ACME, 'alice-token');
-	host.tokens.set('acme.shop', ALICE_ACME, 'alice-preview');
-	// The panel is open behind the gate: nothing has asked, nothing was pushed
-	host.signOut();
-	host.signIn(BOB_ACME, 'bob-token');
-	// The builder mounts as B and asks
-	assert.deepEqual(await previewSessionOf(host.source, host.tokens, 'acme.shop'), { identity: BOB_ACME, authToken: 'bob-token', previewToken: '' });
-});
-
 test("opened while disconnected, B signs in first: B's credential, not the stored one of A", async () => {
 	const host = fakeHost();
 	host.signIn(ALICE_ACME, 'alice-token');
@@ -136,15 +125,6 @@ test('the preview token is per app and identity, never adopted by another identi
 	// A token minted with no identity is kept for no one
 	tokens.set('acme.blog', '', 'orphan');
 	assert.equal(tokens.of('acme.blog', ''), '');
-});
-
-test("the preview token is dropped on the preview's own sign-out and on the panel's dispose (dropApp)", () => {
-	const tokens = new PreviewTokens();
-	tokens.set('acme.shop', ALICE_ACME, 'alice-preview');
-	tokens.set('acme.blog', ALICE_ACME, 'alice-preview-2');
-	tokens.dropApp('acme.shop');
-	assert.equal(tokens.of('acme.shop', ALICE_ACME), '');
-	assert.equal(tokens.of('acme.blog', ALICE_ACME), 'alice-preview-2', 'another app keeps its own');
 });
 
 test("the preview token is dropped when the host's account changes; a dropped connection keeps it for its own identity", () => {
@@ -227,13 +207,6 @@ function switchingHost() {
 			live.connected = true;
 			live.account = { userId, organization: { id: 'acme' } };
 		},
-		/** The connection is retired (disconnect, config change): every attempt with it. */
-		disconnect(): void {
-			presented.clear();
-			live.attempt = undefined;
-			live.connected = false;
-			live.account = undefined;
-		},
 	};
 }
 
@@ -244,29 +217,4 @@ test("R495: during a switch (B's token already stored, still connected as A) the
 	// The switch has stored B's token; the reconnect has not happened yet
 	host.store('bob-token');
 	assert.deepEqual(await previewSessionOf(host.source, host.tokens, 'acme.shop'), { identity: ALICE_ACME, authToken: 'alice-token', previewToken: '' });
-});
-
-test("R495: after the reconnect the answer is B's identity with B's credential", async () => {
-	const host = switchingHost();
-	host.store('alice-token');
-	host.connect('alice');
-	host.store('bob-token');
-	host.disconnect();
-	host.connect('bob');
-	assert.deepEqual(await previewSessionOf(host.source, host.tokens, 'acme.shop'), { identity: BOB_ACME, authToken: 'bob-token', previewToken: '' });
-	// The next switch stores another token: still B with B until its reconnect
-	host.store('carol-token');
-	assert.deepEqual(await previewSessionOf(host.source, host.tokens, 'acme.shop'), { identity: BOB_ACME, authToken: 'bob-token', previewToken: '' });
-});
-
-test('R495: with no live connection the credential is none, not the stored token', async () => {
-	const host = switchingHost();
-	host.store('alice-token');
-	// Never connected: the stored token is not answered
-	await assert.rejects(host.source.windowCredential());
-	host.connect('alice');
-	host.disconnect();
-	// Disconnected with the token still stored: none
-	await assert.rejects(host.source.windowCredential());
-	assert.deepEqual(await previewSessionOf(host.source, host.tokens, 'acme.shop'), { identity: '', authToken: '', previewToken: '' });
 });

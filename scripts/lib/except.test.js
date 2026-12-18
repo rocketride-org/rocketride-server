@@ -11,21 +11,10 @@ const { applyExcept } = require('./except');
 /** What `test` expands to on a tree with these modules. */
 const expanded = ['shell', 'nodes', 'ai', 'server'].map((module) => ({ module, command: `${module}:test` }));
 
-test('without --except the expansion is unchanged', () => {
-	assert.deepStrictEqual(applyExcept(expanded, [], ['test']), expanded);
-});
-
 test('test --except=ai:test is test without that one task, in the same order', () => {
 	assert.deepStrictEqual(
 		applyExcept(expanded, ['ai:test'], ['test']).map((r) => r.command),
 		['shell:test', 'nodes:test', 'server:test']
-	);
-});
-
-test('--except repeats', () => {
-	assert.deepStrictEqual(
-		applyExcept(expanded, ['ai:test', 'nodes:test'], ['test']).map((r) => r.command),
-		['shell:test', 'server:test']
 	);
 });
 

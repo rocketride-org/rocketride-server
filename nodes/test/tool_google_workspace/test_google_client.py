@@ -85,7 +85,13 @@ def test_resolve_refresh_url_accepts_broker_hosts_and_rejects_untrusted_values(s
     )
     assert google_client.resolve_refresh_url(service, None) is None
 
-    for value in ('http://oauth2.rocketride.ai/refresh', 'https://attacker.example/refresh', 123):
+    for value in (
+        'http://oauth2.rocketride.ai/refresh',
+        'https://attacker.example/refresh',
+        'https://oauth2.rocketride.ai.evil.com/refresh',
+        'ftp://oauth2.rocketride.ai/refresh',
+        123,
+    ):
         with pytest.raises(ValueError):
             google_client.resolve_refresh_url(service, value)
 

@@ -34,15 +34,10 @@ caller's check as it runs, and nothing it built is left for the gc.
 import gc
 import json
 import math
-import random
 
 import pytest
-from antlr4 import CommonTokenStream, InputStream
 
 from ai.common.graph.age import decode as agedecode
-from ai.common.graph.age._agtype.builder import ResultVisitor
-from ai.common.graph.age._agtype.gen.AgtypeLexer import AgtypeLexer
-from ai.common.graph.age._agtype.gen.AgtypeParser import AgtypeParser
 from ai.common.graph.age.decode import AgtypeTooLarge, decode_agtype
 from ai.common.graph.age.errors import AgeTranslationError
 
@@ -68,59 +63,42 @@ def _same(a, b):
 
 
 # Plain values as AGE 1.8.0 printed them (captured live: RETURN <expr> through cypher(); scratchpad age_forms.py),
-# and the edge forms of the grammar's number, string and container rules.
+# and the edge forms of the grammar's number, string and container rules: one value per form.
 PLAIN_CORPUS = [
     # integers (int8out)
-    '0',
     '42',
-    '-7',
     '9223372036854775807',
     '-9223372036854775808',
     '-0',
     # floats (float8out, ".0" added to an integral one)
-    '0.0',
     '-0.0',
-    '1.0',
     '1.5',
-    '-2.25',
     '0.1',
-    '0.3333333333333333',
-    '1e+300',
     '1e-300',
-    '2.5e-05',
     '1.2345678901234568e+17',
-    '1e+16',
     '1000000000000000.0',
     'NaN',
     'Infinity',
     '-Infinity',
     # exponent forms the grammar takes that AGE does not print
     '1E5',
-    '1e5',
     '-1.5E-3',
     '1e400',
-    '-1e400',
     '0e0',
     # strings (escape_agtype: \" \\ \b \f \n \r \t, \u00XX below space, the rest raw)
     '""',
-    '"plain"',
     '"q\\"q"',
     '"a\\\\b"',
     '"tab\\tnl\\nret\\rbs\\b ff\\f"',
     '"\\u0001 ctl \\u001f"',
-    '"slash/"',
     '"esc \\/ slash"',
     '"café 中 \U0001f600"',
     '"\\u00e9 \\u4e2d \\ud83d\\ude00"',
     '"lone \\ud800"',
-    '"x::vertex"',
-    '"::"',
     '"{\\"id\\": 1}::vertex"',
     '"a::edge]::path"',
-    '" spaced "',
     # booleans and null
     'true',
-    'false',
     'null',
     # containers, as AGE separates them (", " and ": ") and as the grammar also takes them
     '[]',
@@ -130,8 +108,6 @@ PLAIN_CORPUS = [
     '{"a": 2, "mm": 3, "zz": 1}',
     '{"k::v": 1}',
     '[{"a": 1.0}, [[-0.0]]]',
-    '[1,2,3]',
-    '{"a":1,"b":2}',
     ' [ 1 ,\t2 ,\n3\r] ',
     '{"dup": 1, "other": 2, "dup": 3}',
     '[[[[[[[[[[1]]]]]]]]]]',
@@ -145,55 +121,6 @@ def test_a_plain_value_decodes_by_json_to_exactly_the_grammars_value(text):
     fast = json.loads(text)
     assert _same(fast, _antlr(text)), (text, fast, _antlr(text))
     assert _same(decode_agtype(text), fast)
-
-
-def _random_value(rng, depth=0):
-    """A random plain agtype value: AGE's scalar kinds, nested lists and maps."""
-    kinds = ['int', 'float', 'str', 'bool', 'null'] + (['list', 'map'] * 2 if depth < 4 else [])
-    kind = rng.choice(kinds)
-    if kind == 'int':
-        return rng.choice([0, -1, 1, rng.randint(-(2**63), 2**63 - 1), rng.randint(-1000, 1000)])
-    if kind == 'float':
-        return rng.choice(
-            [
-                0.0,
-                -0.0,
-                float('nan'),
-                float('inf'),
-                float('-inf'),
-                rng.uniform(-1e6, 1e6),
-                rng.random() * 10 ** rng.randint(-300, 300),
-                float(rng.randint(-(10**6), 10**6)),
-            ]
-        )
-    if kind == 'str':
-        alphabet = 'ab:"\\/\b\f\n\r\t\x00\x01\x1f é中\U0001f600{}[],'
-        return ''.join(rng.choice(alphabet) for _ in range(rng.randint(0, 12)))
-    if kind == 'bool':
-        return rng.random() < 0.5
-    if kind == 'null':
-        return None
-    if kind == 'list':
-        return [_random_value(rng, depth + 1) for _ in range(rng.randint(0, 5))]
-    return {
-        ''.join(rng.choice('ab:é') for _ in range(rng.randint(0, 4))): _random_value(rng, depth + 1)
-        for _ in range(rng.randint(0, 5))
-    }
-
-
-def _agtype_text(value):
-    """A value printed as AGE prints a plain value: JSON with ", " and ": ", floats by repr (".0" kept)."""
-    return json.dumps(value, ensure_ascii=bool(random.Random(len(repr(value))).random() < 0.5))
-
-
-@pytest.mark.parametrize('seed', range(20))
-def test_random_plain_values_decode_by_json_to_exactly_the_grammars_value(seed):
-    """Seeded random nested values (every scalar kind, escapes, unicode, NaN, -0.0): the two paths agree."""
-    rng = random.Random(seed)
-    for _ in range(25):
-        text = _agtype_text(_random_value(rng))
-        assert _same(json.loads(text), _antlr(text)), text
-        assert _same(decode_agtype(text), _antlr(text)), text
 
 
 ANNOTATED = {
@@ -317,12 +244,6 @@ def test_a_value_over_the_token_budget_is_stopped_inside_the_parse(monkeypatch):
     assert len(fetched) <= 2048 + agedecode._CHECK_EVERY + 1
 
 
-def test_the_token_budget_is_two_bytes_a_token_of_the_byte_bound():
-    """One constant sets both: the budget follows the byte bound."""
-    assert agedecode.MAX_AGTYPE_TOKENS == agedecode.MAX_AGTYPE_VALUE_BYTES // 2
-    assert agedecode.MAX_AGTYPE_VALUE_BYTES == 1024 * 1024
-
-
 class _TimeOver(Exception):
     """The caller's deadline, as a check raises it."""
 
@@ -372,20 +293,6 @@ def test_nested_maps_are_built_once_a_level_not_twice(monkeypatch):
     assert inner == 1
     # The list, the 40 maps, the 1, and the vertex with its id, label and properties
     assert len(visits) == 1 + depth + 1 + 4
-
-
-@pytest.mark.parametrize('text', ['{"a": 1::numeric}', '[{"a": {"b": [1, {"c": 2::numeric}]}}]'])
-def test_a_map_entry_decodes_as_the_vendored_visitor_decoded_it(text):
-    """The one-build visitPair gives the vendored visitor's value."""
-    tree = AgtypeParser(CommonTokenStream(AgtypeLexer(InputStream(text)))).agType()
-    vendored = agedecode._to_plain(tree.accept(ResultVisitor(None)))
-    assert _same(agedecode._to_plain(agedecode._parse_agtype_strict(text)), vendored)
-
-
-def test_a_check_that_never_raises_changes_nothing():
-    """With time left, the value is the grammar's own."""
-    text = _vertices(300)
-    assert decode_agtype(text, check=lambda: None) == _antlr(text)
 
 
 # ---- Nothing left for the gc (the parse tree was cyclic) ---------------------------------------

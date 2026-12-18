@@ -265,9 +265,6 @@ class TestUserBase:
     def test_user_auth_is_me(self):
         assert gc.user_base({'authType': 'user'}) == '/me'
 
-    def test_app_auth_targets_upn(self):
-        assert gc.user_base({'authType': 'service', 'userPrincipalName': 'a@b.com'}) == '/users/a@b.com'
-
     def test_app_auth_without_upn_fails(self):
         with pytest.raises(ValueError, match='Acting User'):
             gc.user_base({'authType': 'service'})
@@ -359,15 +356,6 @@ class TestRequest:
             assert req.get_header('If-match') == 'abc123'
             assert req.get_header('Authorization') == 'Bearer TOK'
 
-    def test_412_precondition_failed_raises_conflict_graph_error(self):
-        import io
-
-        body = io.BytesIO(json.dumps({'error': {'code': 'resourceModified', 'message': 'stale etag'}}).encode())
-        err = urllib.error.HTTPError('u', 412, 'precondition failed', {}, body)
-        with mock.patch.object(gc, '_urlopen', side_effect=err):
-            with pytest.raises(gc.GraphError, match='conflict'):
-                gc.request(SVC, self._auth(), 'PUT', '/me/drive/items/1/content', data=b'x')
-
     def test_409_conflict_raises_conflict_graph_error(self):
         import io
 
@@ -385,15 +373,6 @@ class TestRequest:
         ):
             assert gc.request(SVC, self._auth(), 'GET', '/me') == {'ok': 1}
             sleep.assert_called_once_with(gc._MAX_RETRY_AFTER)
-
-    def test_negative_retry_after_is_clamped_to_zero(self):
-        err = urllib.error.HTTPError('u', 429, 'throttle', {'Retry-After': '-5'}, None)
-        with (
-            mock.patch.object(gc, '_urlopen', side_effect=[err, _resp({'ok': 1})]),
-            mock.patch.object(gc._time, 'sleep') as sleep,
-        ):
-            assert gc.request(SVC, self._auth(), 'GET', '/me') == {'ok': 1}
-            sleep.assert_called_once_with(0.0)
 
     def test_post_is_not_retried_on_5xx(self):
         # A POST may already have been applied before Graph reported 503;

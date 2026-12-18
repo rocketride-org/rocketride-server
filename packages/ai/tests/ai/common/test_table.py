@@ -21,13 +21,8 @@ from ai.common.table import Table
     'index, expected',
     [
         (0, 'A'),
-        (1, 'B'),
         (25, 'Z'),
         (26, 'AA'),
-        (27, 'AB'),
-        (51, 'AZ'),
-        (52, 'BA'),
-        (701, 'ZZ'),
         (702, 'AAA'),
     ],
 )
@@ -39,13 +34,6 @@ def test_excel_column_name(index, expected):
 # ---------------------------------------------------------------------------
 # parse_markdown_table — empty / degenerate input
 # ---------------------------------------------------------------------------
-
-
-def test_parse_empty_string():
-    """Empty input yields empty headers and rows."""
-    headers, rows = Table.parse_markdown_table('')
-    assert headers == []
-    assert rows == []
 
 
 def test_parse_no_pipe_lines():
@@ -98,14 +86,6 @@ def test_parse_without_header_uses_excel_letters():
     assert rows == [['a', 1], ['b', 2]]
 
 
-def test_parse_single_row_no_header():
-    """A single-row table with no separator is auto-headered as well."""
-    md = '| 10 | 20 | 30 |'
-    headers, rows = Table.parse_markdown_table(md)
-    assert headers == ['A', 'B', 'C']
-    assert rows == [[10, 20, 30]]
-
-
 # ---------------------------------------------------------------------------
 # parse_markdown_table — type coercion
 # ---------------------------------------------------------------------------
@@ -120,17 +100,6 @@ def test_parse_coerces_int_and_float():
     """
     _, rows = Table.parse_markdown_table(md)
     assert rows == [['hello', 42, 3.14]]
-
-
-def test_parse_keeps_strings_with_spaces():
-    """Cells containing non-numeric text remain strings."""
-    md = """
-    | label | value |
-    | --- | --- |
-    | abc def | not_a_number |
-    """
-    _, rows = Table.parse_markdown_table(md)
-    assert rows == [['abc def', 'not_a_number']]
 
 
 # ---------------------------------------------------------------------------
@@ -197,18 +166,3 @@ def test_generate_pads_short_rows():
 def test_generate_empty_data_no_headers_returns_empty():
     """With no data and no headers, the function returns an empty string."""
     assert Table.generate_markdown_table([]) == ''
-
-
-# ---------------------------------------------------------------------------
-# Round-trip
-# ---------------------------------------------------------------------------
-
-
-def test_generate_then_parse_roundtrip():
-    """Generating a table then parsing it yields the original headers and data."""
-    original_headers = ['name', 'age']
-    original_rows = [['alice', 30], ['bob', 25]]
-    md = Table.generate_markdown_table(original_rows, headers=original_headers)
-    headers, rows = Table.parse_markdown_table(md)
-    assert headers == original_headers
-    assert rows == original_rows

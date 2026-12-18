@@ -149,14 +149,6 @@ async def test_get_mcp_without_credentials_is_challenged_not_the_shell_page(monk
     assert built == []
 
 
-def test_mcp_paths_are_not_public(monkeypatch, tmp_path):
-    server = _web_server(monkeypatch, tmp_path, [])
-    _eaas_order(server)
-
-    for path in ('/mcp', '/mcp/', '/mcp/anything'):
-        assert server.is_public_route(path) is False, path
-
-
 # --- the marketing page moved, and still serves publicly -------------------
 
 
@@ -170,21 +162,6 @@ async def _register_public_pages(monkeypatch, server):
 
     monkeypatch.setattr(public_pages.page_map, 'rebuild', no_store)
     await register_public_pages(server)
-
-
-@pytest.mark.asyncio
-async def test_mcp_server_page_is_public_and_served(monkeypatch, tmp_path):
-    server = _web_server(monkeypatch, tmp_path, [])
-    _eaas_order(server)
-    await _register_public_pages(monkeypatch, server)
-
-    assert server.is_public_route('/mcp-server') is True
-    async with _serve(server) as app:
-        resp = await app.get('/mcp-server')
-
-    assert resp.status_code == 200
-    # The shell document, with the page's head metadata injected.
-    assert '<title>MCP | RocketRide</title>' in resp.text
 
 
 @pytest.mark.asyncio
@@ -246,39 +223,13 @@ async def test_page_paths_on_the_mcp_api_are_rejected_as_reserved_and_live(monke
         assert len(errors) == 1 and "reserved prefix '/mcp'" in errors[0], path
 
 
-@pytest.mark.asyncio
-async def test_a_page_path_is_rejected_only_while_it_is_a_live_route(monkeypatch, tmp_path):
-    import ai.modules.shell.public_pages as public_pages
-    from ai.modules.shell.contract import check_manifest
-    from ai.modules.shell.legacy_manifest import legacy_page_manifest
-    from ai.modules.shell.shell import shell_static
-
-    manifest = legacy_page_manifest()
-    paths = [page['path'] for page in manifest['publicPages']]
-
-    # The shell registers no page routes: every home-ui page path is free.
-    server = _web_server(monkeypatch, tmp_path, [])
-    _eaas_order(server)
-    await _register_public_pages(monkeypatch, server)
-    pages, _, errors = check_manifest('rocketride.home', manifest, public_pages.live_conflict())
-    assert errors == [] and [p.path for p in pages] == paths
-
-    # A page path a real route serves (as the shell's per-page routes did) is refused.
-    server = _web_server(monkeypatch, tmp_path, [])
-    _eaas_order(server)
-    server.add_route(path='/pricing', routeHandler=shell_static, methods=['GET'], public=True)
-    await _register_public_pages(monkeypatch, server)
-    pages, _, errors = check_manifest('rocketride.home', manifest, public_pages.live_conflict())
-    assert '/pricing' not in [p.path for p in pages]
-    assert len(errors) == 1 and 'collides with the live server route GET /pricing' in errors[0]
-
-
 # --- authenticated callers reach the handler on both path forms -----------
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('path', ['/mcp', '/mcp/'])
-async def test_header_credential_reaches_handler_without_redirect(monkeypatch, tmp_path, path):
+async def test_header_credential_reaches_handler_without_redirect(monkeypatch, tmp_path):
+    # '/mcp/' (the Mount) is covered through the real WebServer in test_identity.py.
+    path = '/mcp'
     built = []
     server = _web_server(monkeypatch, tmp_path, built)
     _eaas_order(server)
@@ -311,8 +262,8 @@ def test_dev_bypass_makes_exactly_the_mcp_paths_public(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('path', ['/mcp', '/mcp/'])
-async def test_dev_bypass_serves_both_forms_on_the_shared_client(monkeypatch, tmp_path, path):
+async def test_dev_bypass_serves_on_the_shared_client(monkeypatch, tmp_path):
+    path = '/mcp'
     built = []
     server = _web_server(monkeypatch, tmp_path, built)
     _eaas_order(server, {'mcp_dev_no_auth': True})
@@ -340,7 +291,7 @@ async def _page(request):
     return None
 
 
-@pytest.mark.parametrize('path', ['/mcp', '/mcp/', '/mcp/docs'])
+@pytest.mark.parametrize('path', ['/mcp', '/mcp/docs'])
 def test_mcp_refuses_to_mount_over_a_route_claiming_its_paths(monkeypatch, tmp_path, path):
     server = _web_server(monkeypatch, tmp_path, [])
     server.add_route(path=path, routeHandler=_page, methods=['GET'], public=True)
@@ -352,16 +303,12 @@ def test_mcp_refuses_to_mount_over_a_route_claiming_its_paths(monkeypatch, tmp_p
 @pytest.mark.parametrize(
     'pattern',
     [
-        '/mcp/{rest:path}',
-        '/mcp/{name}',
-        '/mcp/probe',
         '/mcp',
         '/mcp/',
         # Converter-typed patterns match no probe LITERAL the guard can guess:
         # `/mcp/{id:int}` compiles to a digits-only regex, so probing alone
         # never sees it. It is caught by reading the registered patterns.
         '/mcp/{id:int}',
-        '/mcp/{when:uuid}',
         '  /mcp/{id:int}  ',
     ],
 )
@@ -442,7 +389,7 @@ def test_remove_route_takes_every_public_and_private_entry_of_the_path(monkeypat
     assert server.is_public_route('/door/abc') is False
 
 
-@pytest.mark.parametrize('pattern', ['/mcp-server', '/mcpx', '/mcp-server/{page}', '/mcpx/{rest:path}', '/'])
+@pytest.mark.parametrize('pattern', ['/mcp-server', '/'])
 def test_public_patterns_that_merely_start_with_mcp_do_not_trip_the_guard(monkeypatch, tmp_path, pattern):
     """The namespace is `/mcp` and `/mcp/...` -- not every path spelled `mcp*`.
 
@@ -458,22 +405,12 @@ def test_public_patterns_that_merely_start_with_mcp_do_not_trip_the_guard(monkey
     assert server.is_public_route('/mcp') is False
 
 
-def test_the_discovery_document_stays_public_and_does_not_trip_the_guard(monkeypatch, tmp_path):
-    """The RFC 9728 metadata document is public by necessity; it lives outside
-    the MCP namespace, so widening the probe must not catch it.
-    """
-    server = _web_server(monkeypatch, tmp_path, [])
-    _eaas_order(server)
-
-    assert server.is_public_route('/.well-known/oauth-protected-resource/mcp') is True
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize('path', ['/mcp', '/mcp/'])
-async def test_dev_bypass_still_needs_loopback_to_serve_anonymously(monkeypatch, tmp_path, path):
+async def test_dev_bypass_still_needs_loopback_to_serve_anonymously(monkeypatch, tmp_path):
     """Both halves agree: the public list AND auth.authorize read the same
     dev-bypass answer, so a non-loopback bind serves nobody anonymously.
     """
+    path = '/mcp'
     built = []
     server = _web_server(monkeypatch, tmp_path, built)
     server.config['host'] = '0.0.0.0'

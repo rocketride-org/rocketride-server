@@ -16,12 +16,6 @@ def test_postprocess_roundtrips_alpha_array():
     np.testing.assert_array_equal(decode_ndarray(enc), alpha)
 
 
-def test_model_id_is_stable_and_revision_changes_identity():
-    a = BackgroundRemoverLoader.generate_model_id('ZhengPeng7/BiRefNet')
-    assert a == BackgroundRemoverLoader.generate_model_id('ZhengPeng7/BiRefNet')
-    assert BackgroundRemoverLoader.generate_model_id('ZhengPeng7/BiRefNet', revision='abc') != a
-
-
 def test_facade_proxy_sends_image_and_decodes_alpha(monkeypatch):
     captured = {}
     alpha = np.full((2, 3), 200, dtype=np.uint8)

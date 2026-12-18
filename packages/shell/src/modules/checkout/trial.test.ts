@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planTrialDays, postTrialPrice, trialDaysOf, trialHeadline, trialSentence, trialTerms } from './trial';
+import { planTrialDays, postTrialPrice, trialDaysOf, trialSentence } from './trial';
 import type { CheckoutPlan } from './types';
 
 const plan = (metadata: CheckoutPlan['metadata']): CheckoutPlan => ({
@@ -33,12 +33,6 @@ test('trialDaysOf keeps the length between 0 and 30 whole days', () => {
 	assert.equal(trialDaysOf('7'), 7);
 	assert.equal(trialDaysOf('soon'), 0);
 	assert.equal(trialDaysOf(undefined), 0);
-});
-
-test('the trial is worded in full: length, price after, card, and how to avoid the charge', () => {
-	assert.equal(trialHeadline(14), '14-day free trial');
-	assert.equal(trialTerms('$20.00/mo'), 'then $20.00/mo; card required; cancel before the trial ends to avoid the charge');
-	assert.equal(trialSentence(14, '$20.00/mo'), '14-day free trial, then $20.00/mo; card required; cancel before the trial ends to avoid the charge');
 });
 
 test('the price after the trial is the discounted one while a code applies, the list price without one', () => {

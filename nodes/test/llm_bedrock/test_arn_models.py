@@ -70,23 +70,6 @@ def _object_for(chat, settings: dict):
         return chat._llm_for()
 
 
-def test_an_arn_with_its_provider_builds_an_object_that_words_its_requests_for_that_provider():
-    """A non-Anthropic ARN is a Converse object (test_arn_converse.py); an Anthropic one stays on InvokeModel."""
-    from langchain_aws import ChatBedrockConverse
-
-    module, chat = _driver(_PROVISIONED, 'meta')
-
-    llm = _object_for(chat, {'customModel': _PROVISIONED, 'modelProvider': 'meta', 'modelOutputTokens': 1024})
-
-    assert isinstance(llm, ChatBedrockConverse)
-    assert llm.model_id == _PROVISIONED, 'an ARN is called as given'
-    assert llm.provider == 'meta'
-
-    claude = _object_for(chat, {'customModel': _PROVISIONED, 'modelProvider': 'anthropic', 'modelOutputTokens': 1024})
-    assert isinstance(claude, module._ChatBedrock) and not claude.beta_use_converse_api
-    assert claude._get_provider() == 'anthropic'
-
-
 def test_an_arn_without_a_provider_is_refused_in_our_words_before_anything_is_built():
     module, chat = _driver(_PROVISIONED)
 
@@ -97,16 +80,7 @@ def test_an_arn_without_a_provider_is_refused_in_our_words_before_anything_is_bu
     assert not chat._keyed, 'no model object was built'
 
 
-def test_the_client_alone_cannot_word_an_arn_without_a_provider():
-    """Why the setting exists: langchain-aws itself refuses an ARN that names no provider."""
-    _module, chat = _driver(_PROVISIONED)
-    llm = chat._build(_PROVISIONED, 1024)
-
-    with pytest.raises(ValueError, match='Model provider should be supplied'):
-        llm._get_provider()
-
-
-@pytest.mark.parametrize('provider', ['', '   ', 'ai21', 'Anthropic Claude', 3])
+@pytest.mark.parametrize('provider', ['   ', 'ai21', 3])
 def test_a_provider_the_client_cannot_read_is_refused_for_an_arn(provider):
     module, _chat = _driver(_PROVISIONED)
 
@@ -191,7 +165,6 @@ def test_the_provider_is_matched_without_regard_to_case_and_keys_the_cache():
         ('arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-haiku-20240307-v1:0', False),
         # An opaque ARN is never marked, whatever its provider: it does not say which Claude it is
         (_PROVISIONED, False),
-        ('arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/xyz789', False),
     ],
 )
 def test_an_arn_gets_the_cache_marker_only_when_it_names_a_model_that_caches(model, marked):

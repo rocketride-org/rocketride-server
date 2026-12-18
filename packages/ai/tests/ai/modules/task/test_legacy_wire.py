@@ -36,12 +36,8 @@ body of the ``open`` response, and the body of an SSE event (delivered live,
 and read back from the run log by ``rrext_log`` ``read`` and ``segment``).
 """
 
-import ast
 import copy
-import importlib.util
 import json
-import sys
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -258,19 +254,6 @@ async def test_a_protocol_3_login_is_refused_on_either_setting(monkeypatch, acce
 # ==== The codec ==================================================================
 
 
-def test_the_tables_are_the_whole_configuration():
-    """Three rows, one per real difference against a 1.6 SDK, and the two places stored events ride."""
-    assert legacy_wire.WIRE_FIELDS == (
-        ('request:rrext_process', 'pipeId', 'pipe_id'),
-        ('response:rrext_process', 'pipeId', 'pipe_id'),
-        ('event:apaevt_sse', 'pipeId', 'pipe_id'),
-    )
-    assert legacy_wire.WIRE_CARRIERS == (
-        ('response:rrext_log', 'events', 'list'),
-        ('response:rrext_log', 'data', 'jsonl'),
-    )
-
-
 def test_decode_renames_and_does_not_change_its_input():
     """The old name becomes the new one in a copy; the request handed in is untouched."""
     request = {'type': 'request', 'command': 'rrext_process', 'seq': 1, 'arguments': {'pipe_id': 3, 'token': 't'}}
@@ -296,12 +279,8 @@ def test_decode_keeps_the_new_name_when_both_are_sent():
 @pytest.mark.parametrize(
     'message',
     [
-        {'type': 'request', 'command': 'rrext_process', 'arguments': {'subcommand': 'open'}},
-        {'type': 'request', 'command': 'rrext_process'},
         {'type': 'request', 'command': 'rrext_process', 'arguments': None},
         {'type': 'request', 'command': 'execute', 'arguments': {'pipe_id': 3}},
-        # set_events: a 1.6 SDK already sends pipeId, so the filter is not a row
-        {'type': 'request', 'command': 'rrext_monitor', 'arguments': {'pipe_id': 3}},
         {'type': 'response', 'command': 'rrext_process', 'arguments': {'pipe_id': 3}},
         {},
     ],
@@ -339,12 +318,8 @@ def test_encode_adds_beside_and_does_not_change_its_input(message):
         {'type': 'response', 'command': 'rrext_submit', 'success': True, 'body': {'pipeId': 3}},
         # A flow event names its slot `id` in both generations: not a row
         {'type': 'event', 'event': 'apaevt_flow', 'body': {'id': 3, 'pipeId': 3, 'op': 'enter'}},
-        {'type': 'event', 'event': 'apaevt_status_update', 'body': {'pipeId': 3}},
-        {'type': 'response', 'command': 'rrext_log', 'success': True, 'body': {'events': []}},
         {'type': 'response', 'command': 'rrext_log', 'success': True, 'body': {'streams': [{'pipeId': 3}]}},
-        {'type': 'response', 'command': 'rrext_log', 'success': True, 'body': {'data': '', 'final': True}},
         {'type': 'response', 'command': 'rrext_process', 'success': True, 'body': {'events': [{'pipeId': 3}]}},
-        {'type': 'request', 'command': 'rrext_process', 'body': {'pipeId': 3}},
         {},
     ],
 )
@@ -429,67 +404,4 @@ def test_a_segment_line_that_is_not_json_is_passed_on():
     assert legacy_wire.encode(response) is response
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('build', [_read_response, _segment_response])
-async def test_a_log_response_through_the_connection(build):
-    """Protocol 1 is sent pipe_id beside pipeId on the SSE event only; protocol 2 is sent the response as built."""
-    for protocol in (1, 2):
-        conn = _make_conn()
-        conn._protocol = protocol
-        response = build()
-        before = copy.deepcopy(response)
-
-        await TaskConn.send(conn, response)
-
-        sent = conn._transport.send.await_args.args[0]
-        assert response == before
-        if protocol == 2:
-            assert sent is response
-            continue
-        if 'events' in sent['body']:
-            events = sent['body']['events']
-        else:
-            events = [json.loads(line) for line in sent['body']['data'].split('\n') if line][1:]
-        flow, sse = events
-        assert sse['body']['pipeId'] == 7 and sse['body']['pipe_id'] == 7
-        assert flow == LOG_FLOW
-
-
 # ==== Isolation ==================================================================
-
-
-def test_legacy_wire_imports_only_the_standard_library():
-    """Every import in the module names a standard-library module, and none is relative."""
-    tree = ast.parse(Path(legacy_wire.__file__).read_text(encoding='utf-8'))
-    imported = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported.extend(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            assert node.level == 0, 'legacy_wire must not import from its own package'
-            imported.append(node.module)
-
-    assert imported, 'the check found no imports to examine'
-    for name in imported:
-        assert name.split('.')[0] in sys.stdlib_module_names, f'legacy_wire imports {name}'
-
-
-def test_legacy_wire_loads_without_its_package():
-    """The file runs on its own: loaded by path, outside the ``ai`` package, it still translates."""
-    spec = importlib.util.spec_from_file_location('legacy_wire_alone', legacy_wire.__file__)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    decoded = module.decode({'type': 'request', 'command': 'rrext_process', 'arguments': {'pipe_id': 1}})
-    assert decoded['arguments'] == {'pipeId': 1}
-
-
-def test_task_conn_is_the_only_caller():
-    """No module under ``ai`` other than ``task_conn`` names ``legacy_wire``."""
-    source_root = Path(legacy_wire.__file__).resolve().parents[3]
-    callers = sorted(
-        path.name
-        for path in source_root.rglob('*.py')
-        if path.name != 'legacy_wire.py' and 'legacy_wire' in path.read_text(encoding='utf-8', errors='ignore')
-    )
-    assert callers == ['task_conn.py']

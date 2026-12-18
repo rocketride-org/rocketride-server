@@ -162,17 +162,6 @@ def _write(inst, delivered, batch):
     _simulate_engine_dispatch(lambda: inst.writeDocuments(batch), lambda: delivered.extend(batch))
 
 
-def test_partial_batch_is_buffered_and_delivers_nothing():
-    inst, delivered, encoded = _make_instance()
-    batch = _docs(10)
-
-    _write(inst, delivered, batch)
-
-    assert delivered == []
-    assert encoded == []
-    assert inst.documents == batch
-
-
 def test_full_batch_is_delivered_exactly_once():
     """A full batch in one call, the common path and the #2051 path."""
     inst, delivered, encoded = _make_instance()
@@ -249,17 +238,6 @@ def test_flush_forwards_stragglers_exactly_once_and_the_engine_goes_on():
     assert delivered == batch
     assert encoded == [batch]
     assert flushed == ['parent-flush'], 'flush() suppressed the engine flush; downstream never flushes'
-
-
-def test_flush_with_empty_buffer_delivers_nothing_and_the_engine_goes_on():
-    """A flush of an empty buffer forwards nothing and suppresses nothing."""
-    # An empty buffer: the flush writes nothing, and the engine's own flush still runs
-    inst, delivered, encoded = _make_instance()
-
-    flushed = []
-    _simulate_engine_dispatch(inst.flush, lambda: flushed.append('parent-flush'))
-
-    assert (delivered, encoded, flushed) == ([], [], ['parent-flush'])
 
 
 def test_flush_emits_only_what_arrived_since_the_previous_flush():

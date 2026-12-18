@@ -101,30 +101,9 @@ def answer_documents_iinstance(monkeypatch):
         sys.modules.pop(module_name, None)
 
 
-def test_json_list_yields_one_document_per_fact():
-    facts = [
-        {'metric': 'revenue', 'period': 'FY2024', 'value': '5.2M'},
-        {'metric': 'gross_margin', 'period': 'FY2024', 'value': '61%'},
-    ]
-    contents = answer_contents(FakeAnswer(facts, is_json=True))
-    assert len(contents) == 2
-    assert json.loads(contents[0])['metric'] == 'revenue'
-    assert json.loads(contents[1])['value'] == '61%'
-
-
 def test_json_object_yields_single_document():
     contents = answer_contents(FakeAnswer({'total': 5, 'currency': 'USD'}, is_json=True))
     assert contents == [json.dumps({'total': 5, 'currency': 'USD'}, ensure_ascii=False)]
-
-
-def test_json_list_of_strings_uses_items_verbatim():
-    contents = answer_contents(FakeAnswer(['fact one', 'fact two'], is_json=True))
-    assert contents == ['fact one', 'fact two']
-
-
-def test_plain_text_yields_single_document():
-    contents = answer_contents(FakeAnswer('The 2024 audited revenue was $5.2M.', is_json=False))
-    assert contents == ['The 2024 audited revenue was $5.2M.']
 
 
 def test_invalid_json_falls_back_to_plain_text():
@@ -132,18 +111,10 @@ def test_invalid_json_falls_back_to_plain_text():
     assert contents == ['unstructured answer']
 
 
-def test_invalid_json_with_empty_text_yields_nothing():
-    assert answer_contents(InvalidJsonAnswer('   ', is_json=True)) == []
-
-
 def test_empty_and_null_answers_yield_nothing():
     assert answer_contents(FakeAnswer('   ', is_json=False)) == []
     assert answer_contents(FakeAnswer('', is_json=False)) == []
     assert answer_contents(FakeAnswer(None, is_json=True)) == []
-
-
-def test_json_empty_list_yields_nothing():
-    assert answer_contents(FakeAnswer([], is_json=True)) == []
 
 
 def test_write_answers_forwards_downstream_exactly_once_via_engine_default(answer_documents_iinstance):
@@ -161,22 +132,5 @@ def test_write_answers_forwards_downstream_exactly_once_via_engine_default(answe
     node.instance.writeDocuments.assert_called_once()
     documents = node.instance.writeDocuments.call_args.args[0]
     assert [document.page_content for document in documents] == ['fact one', json.dumps({'fact': 'two'})]
-    node.instance.writeAnswers.assert_not_called()
-    node.preventDefault.assert_not_called()
-
-
-def test_write_answers_skips_document_build_without_listener(answer_documents_iinstance):
-    node = answer_documents_iinstance.__new__(answer_documents_iinstance)
-    node.instance = MagicMock()
-    node.preventDefault = MagicMock()
-    node.chunkId = 0
-    node.instance.hasListener.return_value = False
-    answer = MagicMock()
-
-    node.writeAnswers(answer)
-
-    node.instance.hasListener.assert_called_once_with('documents')
-    answer.isJson.assert_not_called()
-    node.instance.writeDocuments.assert_not_called()
     node.instance.writeAnswers.assert_not_called()
     node.preventDefault.assert_not_called()

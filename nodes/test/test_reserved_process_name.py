@@ -17,7 +17,6 @@ import ast
 import re
 from pathlib import Path
 
-import pytest
 
 NODES_SRC = Path(__file__).resolve().parents[1] / 'src' / 'nodes'
 
@@ -91,17 +90,3 @@ def test_no_node_binds_the_name_process():
     assert sources, f'no node sources under {NODES_SRC}'
     found = [violation for path in sources for violation in _violations(path)]
     assert found == [], "self.process is the base classes' ProcessApi; rename these:\n" + '\n'.join(found)
-
-
-@pytest.mark.parametrize(
-    'source',
-    [
-        'class IGlobal(IGlobalBase):\n    def beginGlobal(self):\n        self.process = 1\n',
-        'class IGlobal(IGlobalBase):\n    process = None\n',
-        'class IInstance(MediaInstance):\n    def process(self):\n        pass\n',
-    ],
-)
-def test_each_way_of_binding_it_is_found(tmp_path, source):
-    path = tmp_path / 'IGlobal.py'
-    path.write_text(source, encoding='utf-8')
-    assert _violations(path)

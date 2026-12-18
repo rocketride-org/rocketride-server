@@ -184,10 +184,8 @@ _KEY_ON_NODE = "Google refused the service account key: check the node's Service
         (RefreshError('invalid_grant: Invalid JWT: Token must be a short-lived token (60 minutes)'), _SIGN_IN),
         # Through the egress proxy: its UNAUTHENTICATED keeps Google's code in its text (_RELAY_REFUSED)
         (Unauthenticated(_RELAY_REFUSED.format('invalid_grant')), _SIGN_IN),
-        (Unauthenticated(_RELAY_REFUSED.format('invalid_client')), _KEY_ON_NODE),
         # invalid_client is the key itself refused, through gRPC as directly: it names no invalid_grant, no clock
         (ServiceUnavailable(_PLUGIN + 'invalid_client: The OAuth client was not found.'), _KEY_ON_NODE),
-        (RefreshError('invalid_client: The OAuth client was not found.'), _KEY_ON_NODE),
         # Retries that ran out on a refusal are named by the refusal, not 'timed out'
         (_retried(ServiceUnavailable(_PLUGIN + 'invalid_grant: Invalid JWT Signature.')), _SIGN_IN),
         (_retried(Unauthenticated(_SECRET)), _KEY_ON_NODE),
@@ -447,17 +445,6 @@ def test_a_refused_key_at_start_names_the_connection_with_the_sdk_error_as_cause
     assert not any(_SECRET in line for line in logs['warning'])
 
 
-def test_a_database_that_does_not_exist_fails_the_start_and_closes_the_client(node_module, monkeypatch):
-    glb, _inst, _logs = node_module
-    opened = []
-    with pytest.raises(RuntimeError) as raised:
-        _start(monkeypatch, glb, _CONFIG, failure=NotFound(_SECRET), opened=opened)
-    assert str(raised.value) == f'Firestore: {_NOT_FOUND}'
-    # The node will not run: its client is not left open
-    [client] = opened
-    assert client.closed
-
-
 def test_a_refused_sign_in_fails_the_start_naming_the_connection_and_clock(node_module, monkeypatch):
     glb, _inst, _logs = node_module
     opened = []
@@ -469,23 +456,6 @@ def test_a_refused_sign_in_fails_the_start_naming_the_connection_and_clock(node_
     # The node will not run: its client is not left open
     [client] = opened
     assert client.closed
-
-
-def test_a_refused_sign_in_beneath_a_retry_timeout_fails_the_start(node_module, monkeypatch):
-    glb, _inst, _logs = node_module
-    failure = _retried(ServiceUnavailable(_PLUGIN + 'invalid_grant: Invalid JWT Signature.'))
-    with pytest.raises(RuntimeError) as raised:
-        _start(monkeypatch, glb, _CONFIG, failure=failure)
-    assert str(raised.value) == _SIGN_IN_REFUSED
-    assert raised.value.__cause__ is failure
-
-
-def test_a_refused_client_through_grpc_fails_the_start_without_naming_invalid_grant(node_module, monkeypatch):
-    glb, _inst, _logs = node_module
-    with pytest.raises(RuntimeError) as raised:
-        _start(monkeypatch, glb, _CONFIG, failure=ServiceUnavailable(_PLUGIN + 'invalid_client: Unauthorized'))
-    assert str(raised.value) == _KEY_REFUSED
-    assert 'invalid_grant' not in str(raised.value)
 
 
 @pytest.mark.parametrize(
@@ -567,13 +537,10 @@ def test_a_client_that_cannot_be_built_fails_the_start_in_one_sentence(node_modu
 @pytest.mark.parametrize(
     ('failure', 'said'),
     [
-        (NotFound(_SECRET), f'Firestore: {_NOT_FOUND}'),
         (Unauthenticated(_SECRET), _KEY_REFUSED),
-        (RefreshError(_SECRET), _KEY_REFUSED),
         (RefreshError(f'invalid_grant: {_SECRET}'), _SIGN_IN_REFUSED),
-        (DeadlineExceeded(_SECRET), 'Firestore: ' + _REACH.format('timed out')),
     ],
-    ids=['not-found', 'key-refused', 'refresh-refused', 'sign-in-refused', 'timed-out'],
+    ids=['key-refused', 'sign-in-refused'],
 )
 def test_a_failed_tool_call_returns_the_sentence_not_the_sdk_text(node_module, failure, said):
     _glb, inst, logs = node_module

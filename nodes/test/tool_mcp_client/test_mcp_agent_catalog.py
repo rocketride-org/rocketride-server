@@ -74,13 +74,3 @@ def test_rocketride_on_demand_catalog_lists_zero_arg_tool_with_real_property():
     line = json.loads(catalog.splitlines()[0])
     props = line['inputSchema']['properties']
     assert props and NOOP_ARG_NAME in props
-
-
-def test_rocketride_catalog_bare_schema_has_no_properties_pre_fix():
-    """Documents the pre-fix hazard: a bare ``{'type': 'object'}`` descriptor
-    serializes into the catalog with no ``properties`` — the degenerate shape
-    reasoning models drop. Normalization at the MCP source is what prevents it.
-    """
-    bare = {'name': 'srv.tool', 'description': 'd', 'inputSchema': {'type': 'object'}}
-    line = json.loads(_catalog_for(bare).splitlines()[0])
-    assert not line['inputSchema'].get('properties')

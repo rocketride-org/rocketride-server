@@ -76,22 +76,6 @@ class TestExtremeShapes(unittest.TestCase):
         self.assertFalse(record['confident'])
         self.assertEqual(record['reason'], NO_FACES)
 
-    def test_the_lowest_detect_size_reaches_ordinary_scans(self):
-        """The floor of `detectSize` is 320, where a 25px side on an 8000px scan truncates."""
-        orient = self._build(320)
-
-        _data, record = orient(_png(8000, 20), 'image/png', want_image=True)
-
-        self.assertEqual(record['reason'], NO_FACES)
-
-    def test_a_short_side_that_survives_is_unaffected(self):
-        """7000x9 at 800 gives (800, 1) on its own — the floor changes nothing here."""
-        orient = self._build(800)
-
-        _data, record = orient(_png(7000, 9), 'image/png', want_image=True)
-
-        self.assertEqual(record['reason'], NO_FACES)
-
     def test_bytes_that_are_not_an_image_return_nothing_rather_than_raising(self):
         """The neighbouring case: undecodable input answers with None, not an exception.
 

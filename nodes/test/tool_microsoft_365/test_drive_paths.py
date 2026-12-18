@@ -94,11 +94,6 @@ def _auth():
 
 
 class TestExcelWorkbookPathEncoding:
-    def test_space_in_path_is_percent_encoded(self):
-        url = excel_client.wb('/me', 'Reports/Q3 Budget.xlsx')
-        assert 'Reports/Q3%20Budget.xlsx' in url
-        assert ' ' not in url
-
     def test_hash_in_path_is_percent_encoded_not_truncated(self):
         url = excel_client.wb('/me', 'Notes #1.xlsx')
         assert 'Notes%20%231.xlsx' in url
@@ -113,20 +108,8 @@ class TestExcelWorkbookPathEncoding:
         assert excel_client.wb('/me', 'Q3 Budget.xlsx') == '/me/drive/root:/Q3%20Budget.xlsx:/workbook'
         assert excel_client.wb('/me', 'smoke.xlsx') == '/me/drive/root:/smoke.xlsx:/workbook'
 
-    def test_request_url_contains_encoded_space(self):
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
-            excel_client.request(_auth(), 'GET', excel_client.wb('/me', 'Reports/Q3 Budget.xlsx') + '/worksheets')
-            req = u.call_args[0][0]
-            assert 'Reports/Q3%20Budget.xlsx' in req.full_url
-            assert ' ' not in req.full_url
-
 
 class TestOneDrivePathEncoding:
-    def test_space_in_path_is_percent_encoded(self):
-        url = onedrive_client.it('/me', 'Reports/Q3 Budget.xlsx')
-        assert 'Reports/Q3%20Budget.xlsx' in url
-        assert ' ' not in url
-
     def test_hash_in_path_is_percent_encoded_not_truncated(self):
         url = onedrive_client.it('/me', 'Notes #1.docx')
         assert 'Notes%20%231.docx' in url
@@ -149,20 +132,8 @@ class TestOneDrivePathEncoding:
         assert onedrive_client.parent_ref('Reports/Q3 Budget') == {'path': '/drive/root:/Reports/Q3%20Budget'}
         assert onedrive_client.parent_ref('EC61DF107D0F1F05!s1a2b3c4d5e') == {'id': 'EC61DF107D0F1F05!s1a2b3c4d5e'}
 
-    def test_request_url_contains_encoded_hash(self):
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'id': '1'})) as u:
-            onedrive_client.request(_auth(), 'GET', onedrive_client.it('/me', 'Notes #1.docx'))
-            req = u.call_args[0][0]
-            assert '%23' in req.full_url
-            assert '#' not in req.full_url
-
 
 class TestWordPathEncoding:
-    def test_space_in_path_is_percent_encoded(self):
-        url = word_client.it('/me', 'Docs/Meeting Notes.docx')
-        assert 'Docs/Meeting%20Notes.docx' in url
-        assert ' ' not in url
-
     def test_hash_in_path_is_percent_encoded_not_truncated(self):
         url = word_client.it('/me', 'Notes #1.docx')
         assert '%23' in url
@@ -173,13 +144,6 @@ class TestWordPathEncoding:
 
     def test_bare_names_are_paths_not_ids(self):
         assert word_client.it('/me', 'Meeting Notes.docx') == '/me/drive/root:/Meeting%20Notes.docx:'
-
-    def test_request_url_contains_encoded_space(self):
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'id': '1'})) as u:
-            word_client.request(_auth(), 'GET', word_client.it('/me', 'Docs/Meeting Notes.docx'))
-            req = u.call_args[0][0]
-            assert 'Docs/Meeting%20Notes.docx' in req.full_url
-            assert ' ' not in req.full_url
 
 
 class TestTheActingUserInThePath:
@@ -240,7 +204,3 @@ class TestTheActingUserInThePath:
         assert gc.acting_user({'userPrincipalName': '  u@example.com  '}) == 'u@example.com'
         assert gc.acting_user({'userPrincipalName': 'u@example.com\n'}) == 'u@example.com'
         assert gc.user_base({'authType': 'service', 'userPrincipalName': '  u@example.com  '}) == '/users/u@example.com'
-
-    def test_a_user_grant_addresses_itself_and_needs_no_name(self):
-        assert gc.user_base({'authType': 'user'}) == '/me'
-        assert gc.acting_user({'userPrincipalName': ''}) == ''

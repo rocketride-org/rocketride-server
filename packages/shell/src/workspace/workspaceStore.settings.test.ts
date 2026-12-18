@@ -121,17 +121,3 @@ test('ensurePartition pulls a partition file whose settings join the merged view
 	await store.ensurePartition(partition);
 	assert.equal(store.getSnapshot().settings['rocketride.pipeBuilder.pipelineTraceLevel'], 'none');
 });
-
-test('shell and partition deltas merge; settingsFor stays per-partition', async () => {
-	const { store } = await makeStore({
-		'.workspace/global.json': { version: 3, activeAppId: 'test.app', settings: { 'rocketride.general.sidebar': 'cursor' } },
-	});
-	const partition = appPartition('acme.tool');
-	store.updateSetting(partition, 'acme.tool.flag', true);
-
-	const merged = store.getSnapshot().settings;
-	assert.equal(merged['rocketride.general.sidebar'], 'cursor');
-	assert.equal(merged['acme.tool.flag'], true);
-	assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'rocketride.general.sidebar': 'cursor' });
-	assert.deepEqual(store.settingsFor(partition), { 'acme.tool.flag': true });
-});

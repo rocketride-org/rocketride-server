@@ -58,13 +58,9 @@ test('audio guard rejects the legacy {url, aviAction, size} tracking dict', () =
 });
 
 // Renderers emit real players (base64) or a path row (#1374 shape).
-test('video base64 renders <video>', () => {
+test('base64 renders each lane player: <video>, <audio>, <img>', () => {
 	assert.match(renderToStaticMarkup(laneRenderer('video').render({ mime_type: 'video/mp4', video: 'QUJD' })), /<video/);
-});
-test('audio base64 renders <audio>', () => {
 	assert.match(renderToStaticMarkup(laneRenderer('audio').render({ mime_type: 'audio/mpeg', audio: 'QUJD' })), /<audio/);
-});
-test('image base64 renders <img>', () => {
 	assert.match(renderToStaticMarkup(laneRenderer('image').render({ mime_type: 'image/png', image: 'QUJD' })), /<img/);
 });
 test('path shape shows the path and no player', () => {

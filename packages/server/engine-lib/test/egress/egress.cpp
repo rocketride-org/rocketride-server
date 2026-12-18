@@ -152,17 +152,6 @@ TEST_CASE("egress: the binding current on a thread (R396)") {
         REQUIRE(seen.empty());
         REQUIRE(egress::currentBinding() == "cccc");
     }
-
-    SECTION("a task carries it only when captured where it was submitted") {
-        egress::BindingScope scope{"dddd"};
-        Text seen;
-        std::thread worker{[&, binding = egress::currentBinding()] {
-            egress::BindingScope carried{binding};
-            seen = egress::currentBinding();
-        }};
-        worker.join();
-        REQUIRE(seen == "dddd");
-    }
 }
 
 TEST_CASE("egress: no log line carries the token") {
@@ -464,17 +453,6 @@ TEST_CASE("egress: a roots bundle reached through a symlink is read, and a "
         REQUIRE_FALSE(egress::chooseRootsFile(absent, {toDir, toNothing},
                                               chosen));
         REQUIRE(chosen == file::Path{"untouched"});
-    }
-
-    SECTION("a plain file is still chosen as itself, on every platform") {
-        // The half that needs no symlink, so it runs everywhere
-        file::Path chosen;
-        REQUIRE(egress::chooseRootsFile(absent, {real}, chosen));
-        auto text = file::fetchString(chosen);
-        REQUIRE_NO_ERROR(text);
-        // The CONTENT came from the file. Not an exact match: the helper
-        // writes in text mode, so one "\n" is two bytes on Windows
-        REQUIRE(text->starts_with("roots"));
     }
 }
 

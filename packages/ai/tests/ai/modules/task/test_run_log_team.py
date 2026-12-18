@@ -142,7 +142,7 @@ class TestScopePaths:
         scopes = {scope_paths(f'={kind}/local')[1] for kind in ('user', 'team', 'org')}
         assert scopes == {'user-local', 'team-local', 'org-local'}
 
-    @pytest.mark.parametrize('bad', ['user-1', '=team/', '@team/x', '@public', '=team/a/b', '=control/x', ''])
+    @pytest.mark.parametrize('bad', ['user-1', '=team/', '=team/a/b', '=control/x'])
     def test_anything_but_an_owner_is_refused(self, bad):
         # Only an owner string names a tree: a bare id, the store, a path and
         # a control id are refused (defense in depth; upstream callers

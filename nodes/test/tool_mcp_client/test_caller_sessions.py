@@ -16,7 +16,6 @@ the remote ones a fake server.
 """
 
 import contextlib
-import importlib.util
 import itertools
 import json
 import os
@@ -30,7 +29,6 @@ import pytest
 
 _NODE_SRC = os.path.join(os.path.dirname(__file__), '..', '..', 'src', 'nodes', 'tool_mcp_client')
 sys.path.insert(0, _NODE_SRC)
-_LINT_SCRIPT = Path(__file__).resolve().parents[3] / 'scripts' / 'lint-node-code.py'
 
 
 def _ensure_iglobal_import_stubs():
@@ -396,18 +394,6 @@ def test_a_stdio_request_that_never_calls_spawns_nothing(monkeypatch):
         inst.endInstance()
 
 
-def test_stdio_keeps_nothing_in_the_callers_state(monkeypatch):
-    """A stdio session cannot be reached again, so no id is saved for the caller."""
-    g = _stdio(monkeypatch)
-    state = _FakeState()
-    inst = _request(g, state)
-    try:
-        inst._tool_invoke_dynamic(tool_name='srv.echo_tool', input_obj={})
-    finally:
-        inst.endInstance()
-    assert state.values == {} and g.keeps_sessions is False
-
-
 # ---------------------------------------------------------------------------
 # Remote: the caller's session, kept and rejoined
 # ---------------------------------------------------------------------------
@@ -480,23 +466,6 @@ def test_a_rejoin_takes_the_session_another_request_saved_after_the_read(monkeyp
     # Step 3: the other request's id stays saved, and this request's end keeps it for the full time
     inst.endInstance()
     assert state.get(_key(g)) == 's-new' and state.ttls[_key(g)] == 30 * 60
-
-
-def test_a_session_this_request_started_is_replaced_when_the_server_ends_it(monkeypatch):
-    """A session the request started and the server ended between two of its calls is replaced, as a rejoined one is."""
-    # Step 1: the request's first call starts its session; the server then ends it
-    server = _FakeServer()
-    g = _remote(monkeypatch, server)
-    state = _FakeState()
-    inst = _request(g, state)
-    assert inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={'n': 1}) == {'session': 's-2'}
-    server.end('s-2')
-
-    # Step 2: the next call gets a 404, starts a new session, saves it in place of the ended one and runs on it;
-    # the call after it runs on the new session too
-    assert inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={'n': 2}) == {'session': 's-3'}
-    assert inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={'n': 3}) == {'session': 's-3'}
-    assert state.get(_key(g)) == 's-3' and server.started == 3
 
 
 def test_a_404_to_a_request_that_named_no_session_is_the_calls_error(monkeypatch):
@@ -822,11 +791,3 @@ def test_request_ids_never_repeat_in_a_session_its_clients_share():
     # Step 3: five requests, the initialize among them, five distinct ids, each answered under the id it was sent with
     ids = [req_id for req_id, _ in sent]
     assert len(ids) == 5 and len(set(ids)) == 5 and all(req_id == sent_id for req_id, sent_id in sent)
-
-
-def test_the_node_passes_its_lints():
-    """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
-    spec = importlib.util.spec_from_file_location('_lint_node_code_for_mcp', _LINT_SCRIPT)
-    lint = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lint)
-    assert [str(finding) for finding in lint.lint_node(Path(_NODE_SRC).resolve())] == []

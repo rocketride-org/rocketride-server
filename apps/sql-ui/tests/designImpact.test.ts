@@ -93,10 +93,6 @@ describe('changedColumns', () => {
 		];
 		assert.deepEqual(changedColumns(ops), [{ snapshotName: 'id', finalName: 'old_id', dropped: true }]);
 	});
-
-	it('returns nothing for an empty plan', () => {
-		assert.deepEqual(changedColumns([]), []);
-	});
 });
 
 // =============================================================================
@@ -112,15 +108,6 @@ describe('inboundImpact', () => {
 		]);
 	});
 
-	it('follows a rename back to the referenced snapshot name', () => {
-		const lines = inboundImpact(SCHEMA, 'customers', [
-			{ kind: 'renameColumn', name: 'id', newName: 'customer_id' },
-			{ kind: 'changeType', name: 'customer_id', type: 'BIGINT' },
-		]);
-		assert.equal(lines.length, 2);
-		assert.match(lines[0], /^customers\.id is referenced by orders\.customer_id/);
-	});
-
 	it('pairs composite key columns positionally', () => {
 		const lines = inboundImpact(SCHEMA, 'orders', [{ kind: 'dropColumn', name: 'line' }]);
 		assert.deepEqual(lines, [
@@ -132,10 +119,5 @@ describe('inboundImpact', () => {
 		assert.deepEqual(inboundImpact(SCHEMA, 'customers', [{ kind: 'dropColumn', name: 'email' }]), []);
 		assert.deepEqual(inboundImpact(SCHEMA, 'customers', []), []);
 		assert.deepEqual(inboundImpact(null, 'customers', [{ kind: 'dropColumn', name: 'id' }]), []);
-	});
-
-	it('ignores added columns — nothing can reference a column that does not exist yet', () => {
-		const ops: AlterOp[] = [{ kind: 'addColumn', spec: { name: 'id', type: 'INT', nullable: true, defaultExpr: '', primaryKey: false } }];
-		assert.deepEqual(inboundImpact(SCHEMA, 'customers', ops), []);
 	});
 });

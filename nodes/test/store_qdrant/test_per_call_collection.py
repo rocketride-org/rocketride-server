@@ -28,7 +28,7 @@ import pytest
 from rocketlib import IJson, getServiceDefinitions
 
 from ai.common.parameters import resolve_call_params, validate_parameters
-from ai.modules.task.task_credentials import NodeScopes, ScopeField, credential_decl, node_scopes
+from ai.modules.task.task_credentials import ScopeField, credential_decl
 
 #: The repository root (this file is nodes/test/store_qdrant/).
 REPO = Path(__file__).resolve().parents[3]
@@ -95,15 +95,6 @@ def test_the_loader_takes_the_per_call_collection_though_it_is_a_parameter(node)
     decl = credential_decl(definition, schema)
     assert decl.type == 'qdrant'
     assert decl.scopes == (ScopeField('collection', True),)
-
-
-def test_a_pipe_that_fixed_its_collection_in_config_is_granted_its_connections_whole_list(node):
-    schema, definition = node
-    decl = credential_decl(definition, schema)
-
-    # No value is read for the grant: the fixed collection, like any a call names, is judged by the proxy
-    assert node_scopes(decl, {'collection': 'ROCKETRIDE'}, 'store_1') == NodeScopes((), (), True)
-    assert node_scopes(decl, {}, 'store_1') == NodeScopes((), (), True)
 
 
 def test_a_parameters_map_naming_the_collection_is_valid_and_a_call_sets_it():

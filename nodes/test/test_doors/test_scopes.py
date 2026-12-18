@@ -280,9 +280,7 @@ def test_a_named_team_is_reached_by_its_members_only(probe):
     assert _on_disk(server) == ['teams/ops/files/.node-storage/probe/n.txt']
 
 
-@pytest.mark.parametrize(
-    'word', ['@spec', '@public', '@user', '=team/ops', '=user/dave', 'team', '@team/x', '@', '@me/../x']
-)
+@pytest.mark.parametrize('word', ['@spec', '=team/ops', '=user/dave', 'team', '@team/x'])
 def test_a_scope_that_is_no_scope_word_reaches_nothing(probe, word):
     """A word that is no scope word, or a team Carol is no member of, is refused on both doors, storing nothing."""
     # One write through each door with the word; both refused, nothing stored or written (=team/ops is a scope

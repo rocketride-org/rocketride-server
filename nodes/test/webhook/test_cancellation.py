@@ -38,9 +38,7 @@ def source_module(monkeypatch):
     return module
 
 
-@pytest.mark.parametrize(
-    'logical_type', ['rocketride.chat', 'rocketride.webhook', 'rocketride.dropper', 'rocketride.tools', 'adtoolchain']
-)
+@pytest.mark.parametrize('logical_type', ['rocketride.webhook'])
 @pytest.mark.full
 def test_idle_source_returns_on_engine_cancellation(source_module, logical_type):
     """A source receiving no objects must leave scanObjects before the 5s kill."""

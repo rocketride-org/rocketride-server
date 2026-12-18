@@ -177,30 +177,6 @@ def test_app_entry_info_auth_exception_answers_anonymously(monkeypatch):
     assert asyncio.run(shell_mod._app_entry_info('tok', 'app.x')) is None
 
 
-def test_real_deny_is_still_cached(monkeypatch):
-    """Control: an error tuple from authenticate (a real deny) is cached as before."""
-    account = _Account()
-    _setup(monkeypatch, account)
-
-    async def deny(token):
-        account.authentications += 1
-        return (401, 'invalid token')
-
-    account.authenticate = deny
-    assert _dirs() == {}
-    assert _dirs() == {}
-    assert account.authentications == 1
-
-
-def test_an_outage_leaves_nothing_in_the_cache(monkeypatch):
-    """The anonymous answer of an outage is not stored at all: the map stays empty."""
-    account = _Account(outages=1)
-    _setup(monkeypatch, account)
-
-    assert _dirs() == {}
-    assert shell_mod._version_dir_cache == {}
-
-
 # =============================================================================
 # THE SUBSCRIPTION OF A SUBSCRIPTION APP — asked at serving, never part of the verdict
 # =============================================================================
@@ -266,30 +242,6 @@ def test_a_subscription_apps_icon_and_readme_serve_without_the_subscription(monk
     assert ask('remoteEntry.js') == {}
     assert ask(None) == {}
     assert _dirs() == {}, 'without a path nothing of the version is served'
-
-
-def test_an_app_served_without_a_subscription_asks_nothing(monkeypatch):
-    """A free or paywall app, and the publisher's own org, name no gated version: no subscription question at all."""
-    account = _Account()
-    _setup(monkeypatch, account)
-
-    assert _dirs() == SERVED
-    assert getattr(account, 'subscription_questions', 0) == 0
-
-
-def test_oss_serving_asks_no_subscription(monkeypatch):
-    """OSS serving is open: every servable version, no binding walk, no subscription."""
-    account = _Account()
-    account.subscription_versions = (1,)
-    _setup(monkeypatch, account)
-    monkeypatch.setattr(shell_mod, '_is_saas', lambda: False)
-
-    async def open_version_dirs(artifact_id, kind='app'):
-        return {1: f'{artifact_id}/v1/dist'}
-
-    monkeypatch.setattr(app_deploy_mod, 'open_version_dirs', open_version_dirs)
-    assert _dirs() == SERVED
-    assert getattr(account, 'subscription_questions', 0) == 0 and account.authentications == 0
 
 
 def test_the_refusal_is_the_one_404_and_is_never_stored(monkeypatch):

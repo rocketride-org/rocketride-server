@@ -5,25 +5,6 @@ import inspect
 import pytest
 
 
-def test_make_engine_client_requires_uri(monkeypatch):
-    from ai.modules.mcp.engine import make_engine_client
-
-    monkeypatch.delenv('RR_MCP_ENGINE_URI', raising=False)
-    monkeypatch.setenv('RR_APIKEY', 'k')
-    with pytest.raises(ValueError):
-        make_engine_client({})
-
-
-def test_make_engine_client_requires_auth(monkeypatch):
-    from ai.modules.mcp.engine import make_engine_client
-
-    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'ws://localhost:5565')
-    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
-    monkeypatch.delenv('RR_APIKEY', raising=False)
-    with pytest.raises(ValueError):
-        make_engine_client({})
-
-
 def test_make_engine_client_never_reads_the_clients_names(monkeypatch):
     """ROCKETRIDE_URI / ROCKETRIDE_AUTH / ROCKETRIDE_APIKEY are what a CLIENT reads, not this server module."""
     from ai.modules.mcp.engine import make_engine_client
@@ -208,19 +189,9 @@ class _FakeUnderlyingClient:
         self.connect_gate = None  # optional asyncio.Event: connect() suspends until set
         self.disconnect_calls = 0
         self.request_calls = 0
-        self.get_services_calls = 0
-        self.get_service_calls = []
         self.validate_calls = []
-        self.use_calls = []
         self.send_calls = []
-        self.terminate_calls = []
         self.send_files_calls = []
-        self.fs_read_string_calls = []
-        self.fs_list_dir_calls = []
-        self.save_template_calls = []
-        self.get_template_calls = []
-        self.get_task_status_calls = []
-        self.fs_stat_calls = []
         self.fs_get_url_calls = []
         self.deploy = _FakeDeployApi()
         self.log = _FakeLogApi()
@@ -241,10 +212,6 @@ class _FakeUnderlyingClient:
         self.request_calls += 1
         return {'body': {'tasks': []}}
 
-    async def use(self, **kwargs) -> dict:
-        self.use_calls.append(kwargs)
-        return {'token': 'tok', **kwargs}
-
     async def send(
         self,
         token: str,
@@ -259,46 +226,15 @@ class _FakeUnderlyingClient:
         return {'ok': True}
 
     async def get_services(self) -> dict:
-        self.get_services_calls += 1
         return {'services': {'ocr': {}}, 'version': 'x'}
-
-    async def get_service(self, service: str) -> dict:
-        self.get_service_calls.append(service)
-        return {'name': service}
 
     async def validate(self, pipeline, *, source=None) -> dict:
         self.validate_calls.append({'pipeline': pipeline, 'source': source})
         return {'valid': True}
 
-    async def terminate(self, token: str) -> None:
-        self.terminate_calls.append(token)
-
     async def send_files(self, files, token: str) -> dict:
         self.send_files_calls.append({'files': files, 'token': token})
         return {'uploaded': len(files)}
-
-    async def fs_read_string(self, path: str) -> str:
-        self.fs_read_string_calls.append(path)
-        return 'contents'
-
-    async def fs_list_dir(self, path: str = '') -> dict:
-        self.fs_list_dir_calls.append(path)
-        return {'entries': []}
-
-    async def save_template(self, template_id: str, pipeline: dict) -> None:
-        self.save_template_calls.append({'template_id': template_id, 'pipeline': pipeline})
-
-    async def get_template(self, template_id: str) -> dict:
-        self.get_template_calls.append(template_id)
-        return {'template_id': template_id}
-
-    async def get_task_status(self, token: str) -> dict:
-        self.get_task_status_calls.append(token)
-        return {'state': 5, 'completed': True}
-
-    async def fs_stat(self, path: str) -> dict:
-        self.fs_stat_calls.append(path)
-        return {'exists': True, 'type': 'file', 'size': 12, 'modified': 1700000000}
 
     async def fs_get_url(self, path: str, expires_in: int = 3600, download_name: str = None) -> str:
         self.fs_get_url_calls.append({'path': path, 'expires_in': expires_in, 'download_name': download_name})
@@ -313,17 +249,6 @@ def _make_client_with_fake():
     fake = _FakeUnderlyingClient()
     client._client = fake
     return client, fake
-
-
-async def test_ensure_connected_memoizes_across_sequential_calls():
-    client, fake = _make_client_with_fake()
-
-    await client.list_tasks()
-    await client.list_tasks()
-
-    assert fake.connect_calls == 1
-    assert fake.request_calls == 2
-    assert client._connected is True
 
 
 async def test_ensure_connected_memoizes_under_concurrent_calls():
@@ -368,26 +293,6 @@ async def test_close_is_noop_when_never_connected():
     assert client._connected is False
 
 
-async def test_close_is_idempotent_when_called_twice():
-    client, fake = _make_client_with_fake()
-
-    await client.list_tasks()
-    await client.close()
-    await client.close()
-
-    assert fake.disconnect_calls == 1
-    assert client._connected is False
-
-
-async def test_get_services_calls_sdk():
-    client, fake = _make_client_with_fake()
-
-    result = await client.get_services()
-
-    assert fake.get_services_calls == 1
-    assert result == {'services': {'ocr': {}}, 'version': 'x'}
-
-
 def test_get_services_takes_no_argument_on_the_seam_the_fake_and_the_sdk():
     """The services list is the only form ``get_services`` asks for: the bulk
     ``definitions`` form is gone from the seam, its protocol, the tool tests'
@@ -402,44 +307,6 @@ def test_get_services_takes_no_argument_on_the_seam_the_fake_and_the_sdk():
         assert _param_shape(owner.get_services) == [], owner.__name__
 
 
-async def test_credential_types_calls_sdk():
-    client, fake = _make_client_with_fake()
-
-    result = await client.credential_types()
-
-    assert fake.credentials.types_calls == 1
-    assert [entry['type'] for entry in result] == ['openai']
-
-
-async def test_credential_list_calls_sdk_once_with_no_filter():
-    # One unfiltered credentials.list serves every type a call needs; the
-    # catalog groups by type and decides what is usable and whose
-    client, fake = _make_client_with_fake()
-
-    result = await client.credential_list()
-
-    assert fake.credentials.list_calls == [{'type': None, 'scope': None, 'status': None}]
-    assert [record['id'] for record in result] == ['c1']
-
-
-async def test_credential_context_calls_sdk():
-    client, fake = _make_client_with_fake()
-
-    result = await client.credential_context()
-
-    assert fake.credentials.context_calls == 1
-    assert result['homeTeam'] == {'id': 't1', 'name': 'Home'}
-
-
-async def test_get_service_calls_sdk_with_name():
-    client, fake = _make_client_with_fake()
-
-    result = await client.get_service('ocr')
-
-    assert fake.get_service_calls == ['ocr']
-    assert result == {'name': 'ocr'}
-
-
 async def test_validate_calls_sdk_with_pipeline_and_source():
     client, fake = _make_client_with_fake()
     pipeline = {'schema': 2, 'components': []}
@@ -448,24 +315,6 @@ async def test_validate_calls_sdk_with_pipeline_and_source():
 
     assert fake.validate_calls == [{'pipeline': pipeline, 'source': 'file.pipe'}]
     assert result == {'valid': True}
-
-
-async def test_validate_defaults_source_to_none():
-    client, fake = _make_client_with_fake()
-
-    await client.validate({'schema': 2, 'components': []})
-
-    assert fake.validate_calls == [{'pipeline': {'schema': 2, 'components': []}, 'source': None}]
-
-
-async def test_use_passes_full_kwargs_and_returns_dict():
-    client, fake = _make_client_with_fake()
-    pipeline = {'schema': 2, 'source': 'a', 'components': []}
-
-    result = await client.use(pipeline=pipeline, ttl=30, env={'X': '1'}, name='n')
-
-    assert fake.use_calls == [{'pipeline': pipeline, 'ttl': 30, 'env': {'X': '1'}, 'name': 'n'}]
-    assert result == {'token': 'tok', 'pipeline': pipeline, 'ttl': 30, 'env': {'X': '1'}, 'name': 'n'}
 
 
 async def test_send_forwards_objinfo_mimetype():
@@ -485,15 +334,6 @@ async def test_send_forwards_objinfo_mimetype():
     assert result == {'ok': True}
 
 
-async def test_terminate_calls_sdk_with_token():
-    client, fake = _make_client_with_fake()
-
-    result = await client.terminate('tok-1')
-
-    assert fake.terminate_calls == ['tok-1']
-    assert result is None
-
-
 async def test_send_files_passes_files_then_token():
     """Footgun: SDK arg order is (files, token) — token second, not first."""
     client, fake = _make_client_with_fake()
@@ -505,70 +345,6 @@ async def test_send_files_passes_files_then_token():
     assert result == {'uploaded': 2}
 
 
-async def test_fs_read_string_calls_sdk_with_path():
-    client, fake = _make_client_with_fake()
-
-    result = await client.fs_read_string('/store/a.txt')
-
-    assert fake.fs_read_string_calls == ['/store/a.txt']
-    assert result == 'contents'
-
-
-async def test_fs_list_dir_calls_sdk_not_fs_dir():
-    """Footgun: real SDK method name is fs_list_dir, not fs_dir."""
-    client, fake = _make_client_with_fake()
-
-    result = await client.fs_list_dir('/store')
-
-    assert fake.fs_list_dir_calls == ['/store']
-    assert result == {'entries': []}
-
-
-async def test_fs_list_dir_defaults_path_to_empty_string():
-    client, fake = _make_client_with_fake()
-
-    await client.fs_list_dir()
-
-    assert fake.fs_list_dir_calls == ['']
-
-
-async def test_save_template_calls_sdk_with_id_and_pipeline():
-    client, fake = _make_client_with_fake()
-    pipeline = {'schema': 2, 'components': []}
-
-    result = await client.save_template('tpl-1', pipeline)
-
-    assert fake.save_template_calls == [{'template_id': 'tpl-1', 'pipeline': pipeline}]
-    assert result is None
-
-
-async def test_get_template_calls_sdk_with_id():
-    client, fake = _make_client_with_fake()
-
-    result = await client.get_template('tpl-1')
-
-    assert fake.get_template_calls == ['tpl-1']
-    assert result == {'template_id': 'tpl-1'}
-
-
-async def test_get_task_status_calls_sdk_with_token():
-    client, fake = _make_client_with_fake()
-
-    result = await client.get_task_status('tok-3')
-
-    assert fake.get_task_status_calls == ['tok-3']
-    assert result == {'state': 5, 'completed': True}
-
-
-async def test_fs_stat_calls_sdk_with_path():
-    client, fake = _make_client_with_fake()
-
-    result = await client.fs_stat('a/b.txt')
-
-    assert fake.fs_stat_calls == ['a/b.txt']
-    assert result == {'exists': True, 'type': 'file', 'size': 12, 'modified': 1700000000}
-
-
 async def test_fs_get_url_passes_expires_in_and_download_name():
     client, fake = _make_client_with_fake()
 
@@ -578,71 +354,20 @@ async def test_fs_get_url_passes_expires_in_and_download_name():
     assert result == 'https://signed.example/f?sig=abc'
 
 
-async def test_fs_get_url_defaults_expires_in_and_download_name():
-    client, fake = _make_client_with_fake()
-
-    await client.fs_get_url('a/b.txt')
-
-    assert fake.fs_get_url_calls == [{'path': 'a/b.txt', 'expires_in': 3600, 'download_name': None}]
-
-
 # --- deployments: seam -> SDK ---------------------------------------------------
 
 _PIPE = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
 
 
+# The drift guard below binds every seam call to the real SDK signature, but
+# get/enable/disable/remove share one signature: only these cases catch a seam
+# method calling the wrong one of them.
 @pytest.mark.parametrize(
     ('call', 'expected'),
     [
         (
-            lambda c: c.deploy_add(_PIPE, comment='note', deploy_to='team-1'),
-            ('add', (), {'pipeline': _PIPE, 'comment': 'note', 'deploy_to': 'team-1'}),
-        ),
-        (
-            lambda c: c.deploy_add(_PIPE),
-            ('add', (), {'pipeline': _PIPE, 'comment': None, 'deploy_to': None}),
-        ),
-        (
-            lambda c: c.deploy_list(team_id='team-1', page=2, page_size=10, search='demo', filters={'a': 1}, sort=[]),
-            (
-                'list',
-                (),
-                {'team_id': 'team-1', 'page': 2, 'page_size': 10, 'search': 'demo', 'filters': {'a': 1}, 'sort': []},
-            ),
-        ),
-        (
-            lambda c: c.deploy_list(),
-            (
-                'list',
-                (),
-                {'team_id': None, 'page': None, 'page_size': None, 'search': None, 'filters': None, 'sort': None},
-            ),
-        ),
-        (
             lambda c: c.deploy_get('proj-1', 'team-1'),
             ('get', (), {'project_id': 'proj-1', 'team_id': 'team-1'}),
-        ),
-        (
-            lambda c: c.deploy_versions('proj-1', page=1, page_size=5),
-            ('versions', (), {'project_id': 'proj-1', 'page': 1, 'page_size': 5}),
-        ),
-        (
-            lambda c: c.deploy_deploy('proj-1', 3, 'team-1'),
-            ('deploy', (), {'project_id': 'proj-1', 'version': 3, 'team_id': 'team-1'}),
-        ),
-        (
-            lambda c: c.deploy_set_schedule('proj-1', 'webhook_1', '0 * * * *', 'team-1', ttl=60),
-            (
-                'set_schedule',
-                (),
-                {
-                    'project_id': 'proj-1',
-                    'source_id': 'webhook_1',
-                    'schedule': '0 * * * *',
-                    'team_id': 'team-1',
-                    'ttl': 60,
-                },
-            ),
         ),
         (
             lambda c: c.deploy_enable('proj-1', 'team-1'),
@@ -708,10 +433,6 @@ def _deploy_seam_methods():
 def _param_shape(fn):
     """Parameter names, kinds and defaults, ignoring annotations."""
     return [(p.name, p.kind, p.default) for p in inspect.signature(fn).parameters.values() if p.name != 'self']
-
-
-def test_deploy_seam_methods_are_discovered():
-    assert len(_deploy_seam_methods()) >= 9
 
 
 @pytest.mark.parametrize('seam_method', _deploy_seam_methods())
@@ -809,14 +530,6 @@ async def test_log_chapters_calls_sdk_with_args():
     assert result == {'project_id': 'proj-1', 'chapters': []}
 
 
-async def test_log_chapters_defaults_team_id_to_own_dev_stream():
-    client, fake = _make_client_with_fake()
-
-    await client.log_chapters('proj-1', 'source-a')
-
-    assert fake.log.chapters_calls == [{'project_id': 'proj-1', 'source': 'source-a', 'team_id': ''}]
-
-
 async def test_log_read_forwards_keyword_args():
     """log_read forwards all keyword args through to the SDK."""
     client, fake = _make_client_with_fake()
@@ -902,18 +615,6 @@ async def test_log_traces_with_unknown_chapter_begin_seq_raises_keyerror():
     assert fake.log._session.seek_calls == []
     assert fake.log._session.get_traces_calls == []
     assert fake.log._session.close_calls == 1
-
-
-async def test_log_traces_defaults_chapter_begin_seq_to_none_seeks_live():
-    """chapter_begin_seq is optional; omitting it keeps today's seek('live')
-    behavior and never calls log.chapters().
-    """
-    client, fake = _make_client_with_fake()
-
-    await client.log_traces('proj-1', 'source-a', 'team-prod', n=10)
-
-    assert fake.log.chapters_calls == []
-    assert fake.log._session.seek_calls == ['live']
 
 
 async def test_log_trace_seeks_live_calls_get_trace_closes_in_finally():

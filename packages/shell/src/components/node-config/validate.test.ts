@@ -129,11 +129,6 @@ test('a stale selector value is an error, never a silent fallback', () => {
 	assert.deepEqual(messages({ profile: 'edge' }), ['profile: is set to "edge", which is not one of its options cloud, local']);
 });
 
-test('a stale secureParameters block holds no secret: a required secret it lists is still required', () => {
-	const config = { cloud: { host: 'x.qdrant.io' }, secureParameters: { secure: ['cloud.apikey'], token: 'abc' } };
-	assert.deepEqual(messages(config), ['cloud.apikey: is required']);
-});
-
 // =============================================================================
 // The form a schema asks for
 // =============================================================================

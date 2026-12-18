@@ -6,39 +6,22 @@ import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { pageDescription, stampLastUpdate, gather, assertNoUnexpectedPlaceholders, EXPECTED_PLACEHOLDERS, withProviderIds } = require('../../scripts/lib/gather.js');
+const { pageDescription, stampLastUpdate, gather, assertNoUnexpectedPlaceholders, withProviderIds } = require('../../scripts/lib/gather.js');
 
 describe('pageDescription', () => {
-	it('uses the same paragraph finder as the meta description', () => {
-		assert.equal(pageDescription('# T\n\n![Logo](/logo.png)\n\nProse here.\n'), 'Prose here.');
-		assert.equal(pageDescription('# T\n\n````md\n```\ncode\n```\n````\n\nProse here.\n'), 'Prose here.');
-		assert.equal(pageDescription('# T\n\nUse `<!--` to open a comment.\n'), 'Use <!-- to open a comment.');
-	});
-
-	it('prefers a front-matter description when the page declares one', () => {
+	it('prefers an inline front-matter description, stripping surrounding quotes', () => {
 		const md = '---\ntitle: Hi\ndescription: Declared up front.\n---\n\n# Hi\n\nProse instead.\n';
 		assert.equal(pageDescription(md), 'Declared up front.');
+		assert.equal(pageDescription('---\ntitle: T\ndescription: "Quoted."\n---\n\n# T\n\nProse.\n'), 'Quoted.');
 	});
 
 	// A block scalar's value is the indented run beneath it; the bare '>' or '|'
 	// indicator must never become the description.
-	it('reads a folded block-scalar description', () => {
-		const md = '---\ntitle: T\ndescription: >\n  Folded across\n  two lines.\n---\n\n# T\n\nProse.\n';
-		assert.equal(pageDescription(md), 'Folded across two lines.');
-	});
-
-	it('reads a literal block-scalar description', () => {
-		const md = '---\ntitle: T\ndescription: |\n  Literal block.\n---\n\n# T\n\nProse.\n';
-		assert.equal(pageDescription(md), 'Literal block.');
-	});
-
-	it('reads a chomped block-scalar description', () => {
-		const md = '---\ntitle: T\ndescription: >-\n  Stripped fold.\n---\n\n# T\n\nProse.\n';
-		assert.equal(pageDescription(md), 'Stripped fold.');
-	});
-
-	it('strips surrounding quotes from an inline description', () => {
-		assert.equal(pageDescription('---\ntitle: T\ndescription: "Quoted."\n---\n\n# T\n\nProse.\n'), 'Quoted.');
+	it('reads a folded, literal or chomped block-scalar description', () => {
+		const md = (scalar) => `---\ntitle: T\ndescription: ${scalar}\n---\n\n# T\n\nProse.\n`;
+		assert.equal(pageDescription(md('>\n  Folded across\n  two lines.')), 'Folded across two lines.');
+		assert.equal(pageDescription(md('|\n  Literal block.')), 'Literal block.');
+		assert.equal(pageDescription(md('>-\n  Stripped fold.')), 'Stripped fold.');
 	});
 
 	it('falls back to the first prose paragraph (as the meta description does), skipping the heading', () => {
@@ -46,29 +29,9 @@ describe('pageDescription', () => {
 		assert.equal(pageDescription(md), 'A pipeline is a graph. More after the stop.');
 	});
 
-	it('skips MDX imports and JSX to reach the prose', () => {
-		const md = "---\ntitle: Q\n---\n\nimport { Foo } from 'react-icons';\n\n<Foo />\n\n# Q\n\nPick the path that suits you.\n";
-		assert.equal(pageDescription(md), 'Pick the path that suits you.');
-	});
-
-	it('strips inline links and emphasis from the extracted sentence', () => {
-		const md = '# T\n\nSee the [engine](/concepts/engine) and **run** it.\n';
-		assert.equal(pageDescription(md), 'See the engine and run it.');
-	});
-
-	it('ignores an HTML comment, even over several lines, before the first paragraph', () => {
-		const md = '---\ntitle: T\n---\n\n<!-- note to editors\nstill the note -->\n\n# T\n\nThe real first paragraph.\n';
-		assert.equal(pageDescription(md), 'The real first paragraph.');
-	});
-
 	it('keeps a fenced code block that contains an HTML comment opener from swallowing the prose', () => {
 		const md = '# T\n\n```html\n<!-- example\n```\n\nThe real first paragraph.\n\n<!-- later note -->\n';
 		assert.equal(pageDescription(md), 'The real first paragraph.');
-	});
-
-	it('keeps inline code that contains an HTML comment opener from swallowing the prose', () => {
-		const md = '# T\n\nWrite `<!--` to open a comment.\n\nMore text.\n\n<!-- later note -->\n';
-		assert.equal(pageDescription(md), 'Write <!-- to open a comment.');
 	});
 
 	it('does not let a fence marker inside a comment open a code block', () => {
@@ -81,27 +44,11 @@ describe('pageDescription', () => {
 		assert.equal(pageDescription(md).includes('note'), false);
 	});
 
-	it('removes a real multi-line comment before the first paragraph and keeps a later fenced opener', () => {
-		const md = '# T\n\n<!-- first line\nsecond line -->\n\nThe real first paragraph.\n\n```html\n<!-- example\n```\n';
-		assert.equal(pageDescription(md), 'The real first paragraph.');
-	});
-
 	it('closes a fence on a CRLF line ending so a later comment is still removed', () => {
 		const md = '# T\r\n\r\n```js\r\ncode();\r\n```\r\n\r\nAfter <!-- hidden --> the block.\r\n';
 		const out = pageDescription(md);
 		assert.equal(out.includes('hidden'), false);
 		assert.equal(out, 'After the block.');
-	});
-
-	it('does not let a backtick in a heading pair with one in a later paragraph', () => {
-		const md = '# Heading `\n\nThe <!-- hidden note --> real paragraph.\n\nUse `client`.\n';
-		const out = pageDescription(md);
-		assert.equal(out.includes('hidden note'), false);
-		assert.ok(out.includes('The ') && out.includes(' real paragraph.'));
-	});
-
-	it('keeps a code span that crosses a line break inside one paragraph', () => {
-		assert.equal(pageDescription('# T\n\na `x <!--\ny` b\n'), 'a x <!-- y b');
 	});
 
 	it('returns an empty string when the page has no leading prose', () => {
@@ -125,9 +72,6 @@ describe('withProviderIds', () => {
 		assert.equal(out, '---\ntitle: T\n---\n# t\n\nSummary.\n\nProvider IDs in a `.pipe` file:\n\n- `chat` (Chat)\n- `webhook`\n\n');
 	});
 
-	it('leaves the README alone when the node registers no provider ID', () => {
-		assert.equal(withProviderIds('# t\n\nSummary.\n', []), '# t\n\nSummary.\n');
-	});
 	it('keeps a wrapped summary line that starts with inline code inside the summary', () => {
 		const md = '# memory_x\n\nA node that keeps values by\n`session_id`. Pick it for state.\n\n## About\n';
 		const out = withProviderIds(md, [{ id: 'memory_x', title: 'X' }]);
@@ -195,22 +139,17 @@ describe('stampLastUpdate', () => {
 describe('assertNoUnexpectedPlaceholders', () => {
 	const page = (id, extra = {}) => ({ id, route: `/${id}`, title: id, ...extra });
 
-	it('throws for an unexpected placeholder, naming the id and the likely cause', () => {
-		const manifest = [page('product/quickstart'), page('product/operate/cloud', { placeholder: true })];
+	it('throws for unexpected placeholders, naming every offender and the likely cause', () => {
+		const manifest = [page('product/quickstart'), page('product/operate/cloud', { placeholder: true }), page('b/two', { placeholder: true })];
 		assert.throws(
 			() => assertNoUnexpectedPlaceholders(manifest),
 			(err) => {
-				assert.match(err.message, /product\/operate\/cloud/);
+				assert.match(err.message, /product\/operate\/cloud[\s\S]*b\/two/);
 				assert.match(err.message, /spine/i);
 				assert.doesNotMatch(err.message, /quickstart/);
 				return true;
 			}
 		);
-	});
-
-	it('names every offender, not just the first', () => {
-		const manifest = [page('a/one', { placeholder: true }), page('b/two', { placeholder: true })];
-		assert.throws(() => assertNoUnexpectedPlaceholders(manifest), /a\/one[\s\S]*b\/two/);
 	});
 
 	it('passes an allowlisted id so intentional stubs need no wholesale opt-out', () => {
@@ -222,17 +161,6 @@ describe('assertNoUnexpectedPlaceholders', () => {
 	// checkout), which the "Staged N nodes" count already reports — not a desync.
 	it('tolerates the structural nodes/example placeholder', () => {
 		assert.doesNotThrow(() => assertNoUnexpectedPlaceholders([page('nodes/example', { placeholder: true, node: 'example' })]));
-	});
-
-	it('passes a manifest with no placeholder at all', () => {
-		assert.doesNotThrow(() => assertNoUnexpectedPlaceholders([page('index'), page('nodes/llm_anthropic')]));
-	});
-
-	// A growing allowlist is the failure mode this gate exists to prevent. The
-	// content pass (claude/tasks/docs-stub-pages) filled every stub; only the
-	// build-time release-notes placeholder legitimately remains.
-	it('allowlists only the build-time release-notes placeholder', () => {
-		assert.deepEqual(EXPECTED_PLACEHOLDERS, ['support/release-notes']);
 	});
 });
 

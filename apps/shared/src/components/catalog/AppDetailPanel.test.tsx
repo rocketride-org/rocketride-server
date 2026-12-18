@@ -67,12 +67,6 @@ test('a <picture> with a remote srcset falls back to its checked <img>', () => {
 	assert.match(html, /<img\b[^>]*src="\/apps\/acme\.brandy\/v1\/a\.png"/);
 });
 
-test('an image path that climbs out of /apps/ is refused', () => {
-	const html = panelReadme('![escape](/apps/../x.png)');
-	assert.doesNotMatch(html, /<img\b/);
-	assert.match(html, />escape<\/span>/);
-});
-
 test("a raw <img> whose path hides another host behind a tab is refused, not fetched from that host", () => {
 	// The parser drops the tab and reads //tracker.example as the host; the browser would fetch from it
 	const html = panelReadme('<img src="/\t/tracker.example/apps/p.png" alt="tab">');

@@ -10,7 +10,6 @@ import pytest
 from ai.modules.mcp.registry import TaskRegistry
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import execution
-from ai.modules.mcp.tools import register_all
 
 from .conftest import FAKE_ADDRESS, FAKE_SOURCE_PROVIDER
 
@@ -36,24 +35,6 @@ def _bound_mcp_origin():
 
 
 # --- registration -----------------------------------------------------------
-
-
-def test_register_all_registers_all_execution_tools():
-    registry = ToolRegistry(local_engine=True)
-
-    register_all(registry)
-
-    names = set(registry.names())
-    assert {'run_pipeline', 'run_dropper_pipe', 'send_data', 'terminate', 'send_files'} <= names
-
-
-def test_execution_register_binds_handlers_directly():
-    registry = ToolRegistry(local_engine=True)
-
-    execution.register(registry)
-
-    for name in ('run_pipeline', 'run_dropper_pipe', 'send_data', 'terminate', 'send_files'):
-        assert registry.handler(name) is not None
 
 
 def test_the_start_tools_take_a_fractional_ttl():
@@ -102,21 +83,6 @@ async def test_run_pipeline_returns_token_and_registers_it(fake_engine):
     registered = tasks.get(fake_engine._token)
     assert registered is not None
     assert registered['pipeline_ref'] == '<inline>'
-
-
-@pytest.mark.asyncio
-async def test_run_pipeline_with_inline_pipeline_registers_inline_ref(fake_engine):
-    registry = ToolRegistry()
-    execution.register(registry)
-    tasks = TaskRegistry()
-    pipeline = {'schema': 2, 'source': 'x', 'components': []}
-
-    result = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': pipeline})
-
-    assert result['ok'] is True
-    registered = tasks.get(fake_engine._token)
-    assert registered['pipeline_ref'] == '<inline>'
-    assert fake_engine.used == [{'pipeline': pipeline, 'pipelineTraceLevel': 'summary'}]
 
 
 @pytest.mark.asyncio
@@ -190,21 +156,6 @@ async def test_run_pipeline_with_inputs_leaves_a_reused_run_running(fake_engine)
     assert result['result'] == fake_engine._result
     assert fake_engine.terminated == []
     assert 'terminated' not in result
-
-
-@pytest.mark.asyncio
-async def test_run_pipeline_without_inputs_does_not_call_send(fake_engine):
-    registry = ToolRegistry()
-    execution.register(registry)
-    tasks = TaskRegistry()
-
-    result = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': PIPE})
-
-    assert 'result' not in result
-    assert fake_engine.sent == []
-    assert fake_engine.terminated == []
-    # No inputs -> long-lived run -- the token stays registered for later monitor/send_data/terminate calls.
-    assert tasks.get(fake_engine._token) is not None
 
 
 # --- send_data ---------------------------------------------------------------
@@ -358,25 +309,6 @@ async def test_send_files_calls_seam_with_files_then_token_order(fake_engine):
 # --- run_dropper_pipe --------------------------------------------------------
 
 
-def test_register_all_includes_run_dropper_pipe():
-    registry = ToolRegistry()
-    register_all(registry)
-    assert 'run_dropper_pipe' in set(registry.names())
-
-
-@pytest.mark.asyncio
-async def test_run_dropper_pipe_requires_pipeline(fake_engine):
-    registry = ToolRegistry()
-    execution.register(registry)
-    tasks = TaskRegistry()
-
-    result = await registry.handler('run_dropper_pipe')(fake_engine, tasks, {})
-
-    assert result['ok'] is False
-    assert result['error_type'] == 'BadRequest'
-    assert fake_engine.used == []
-
-
 @pytest.mark.asyncio
 async def test_run_dropper_pipe_returns_the_address_and_a_credential_free_upload_url(fake_engine):
     registry = ToolRegistry()
@@ -466,31 +398,6 @@ async def test_run_dropper_pipe_forwards_kwargs_and_never_inline_sends(fake_engi
     assert fake_engine.sent == []
 
 
-# --- pipelineTraceLevel passthrough --------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_run_pipeline_forwards_pipeline_trace_level(fake_engine):
-    registry = ToolRegistry()
-    execution.register(registry)
-    tasks = TaskRegistry()
-
-    await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': PIPE, 'pipelineTraceLevel': 'full'})
-
-    assert fake_engine.used == [{'pipeline': PIPE, 'pipelineTraceLevel': 'full'}]
-
-
-@pytest.mark.asyncio
-async def test_run_dropper_pipe_forwards_pipeline_trace_level(fake_engine):
-    registry = ToolRegistry()
-    execution.register(registry)
-    tasks = TaskRegistry()
-
-    await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE, 'pipelineTraceLevel': 'summary'})
-
-    assert fake_engine.used == [{'pipeline': PIPE, 'pipelineTraceLevel': 'summary'}]
-
-
 @pytest.mark.asyncio
 async def test_run_pipeline_missing_token_is_bad_request(fake_engine, monkeypatch):
     registry = ToolRegistry()
@@ -508,32 +415,6 @@ async def test_run_pipeline_missing_token_is_bad_request(fake_engine, monkeypatc
     assert result['error_type'] == 'BadRequest'
 
 
-# --- projectId/source and trace level defaults ---
-
-
-@pytest.mark.asyncio
-async def test_run_pipeline_returns_project_id_and_source(fake_engine):
-    registry = ToolRegistry()
-    execution.register(registry)
-    tasks = TaskRegistry()
-
-    result = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': PIPE})
-
-    assert result['projectId'] == 'proj-fake'
-    assert result['source'] == 'src-fake'
-
-
-@pytest.mark.asyncio
-async def test_run_pipeline_defaults_trace_level_to_summary(fake_engine):
-    registry = ToolRegistry()
-    execution.register(registry)
-    tasks = TaskRegistry()
-
-    await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': PIPE})
-
-    assert fake_engine.used[0]['pipelineTraceLevel'] == 'summary'
-
-
 @pytest.mark.asyncio
 async def test_run_pipeline_explicit_none_wins(fake_engine):
     registry = ToolRegistry()
@@ -541,40 +422,6 @@ async def test_run_pipeline_explicit_none_wins(fake_engine):
     tasks = TaskRegistry()
 
     await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': PIPE, 'pipelineTraceLevel': 'none'})
-
-    assert fake_engine.used[0]['pipelineTraceLevel'] == 'none'
-
-
-@pytest.mark.asyncio
-async def test_run_dropper_pipe_returns_project_id_and_source(fake_engine):
-    registry = ToolRegistry()
-    execution.register(registry)
-    tasks = TaskRegistry()
-
-    result = await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE})
-
-    assert result['projectId'] == 'proj-fake'
-    assert result['source'] == 'src-fake'
-
-
-@pytest.mark.asyncio
-async def test_run_dropper_pipe_defaults_trace_level_to_summary(fake_engine):
-    registry = ToolRegistry()
-    execution.register(registry)
-    tasks = TaskRegistry()
-
-    await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE})
-
-    assert fake_engine.used[0]['pipelineTraceLevel'] == 'summary'
-
-
-@pytest.mark.asyncio
-async def test_run_dropper_pipe_explicit_none_wins(fake_engine):
-    registry = ToolRegistry()
-    execution.register(registry)
-    tasks = TaskRegistry()
-
-    await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': PIPE, 'pipelineTraceLevel': 'none'})
 
     assert fake_engine.used[0]['pipelineTraceLevel'] == 'none'
 

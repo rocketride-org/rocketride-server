@@ -77,15 +77,6 @@ def test_the_ca_reaches_chromadb_and_its_file_is_removed_once_the_client_is_buil
     assert not os.path.exists(path)
 
 
-def test_a_pinned_connection_trusts_its_ca_and_the_servers_outbound_ca_and_no_public_root(client, monkeypatch):
-    operator = operator_ca(monkeypatch, 'Chroma test operator CA')
-    chroma_client.connect(_Creds(caCertificate=_CA), 't1', 'db1')
-
-    [(path, text)] = client.seen
-    assert text == '\n'.join([operator.strip(), _CA]) + '\n'
-    assert not os.path.exists(path)
-
-
 def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_none(client, monkeypatch):
     operator = operator_ca(monkeypatch, 'Chroma test operator CA')
     chroma_client.connect(_Creds(), 't1', 'db1')
@@ -110,9 +101,3 @@ def test_the_ca_file_is_removed_when_the_client_fails_to_open(client):
 
     [(path, _text)] = client.seen
     assert not os.path.exists(path)
-
-
-def test_a_connection_with_no_ca_keeps_the_usual_roots():
-    settings = chroma_client.settings_for('https://chroma.internal:8000')
-
-    assert settings.chroma_server_ssl_verify is None

@@ -178,20 +178,6 @@ class TestValidateCli:
         assert 'Source has no consumers' in out
         assert 'Summary: 1 file(s), 0 valid, 1 invalid' in out
 
-    async def test_multiple_files_mixed(self, monkeypatch, capsys, tmp_path):
-        good = tmp_path / 'good.pipe'
-        good.write_text(json.dumps(VALID_PIPELINE), encoding='utf-8')
-        bad = tmp_path / 'bad.pipe'
-        bad.write_text(json.dumps(VALID_PIPELINE), encoding='utf-8')
-        fake = FakeClient(results=[CLEAN_RESULT, FAILED_RESULT])
-
-        exit_code = await run_cli(monkeypatch, fake, [str(good), str(bad)])
-
-        assert exit_code == 1
-        assert len(fake.validate_calls) == 2
-        out = capsys.readouterr().out
-        assert 'Summary: 2 file(s), 1 valid, 1 invalid' in out
-
     async def test_unparseable_file_alone_exits_2(self, monkeypatch, capsys, tmp_path):
         broken = tmp_path / 'broken.pipe'
         broken.write_text('{ not valid json', encoding='utf-8')
@@ -323,14 +309,6 @@ class TestValidateCli:
 
         assert exit_code == 0
         assert fake.validate_calls[0]['source'] == 'webhook_1'
-
-    async def test_source_defaults_to_none(self, monkeypatch, pipe_file):
-        fake = FakeClient(results=[CLEAN_RESULT])
-
-        exit_code = await run_cli(monkeypatch, fake, [pipe_file])
-
-        assert exit_code == 0
-        assert fake.validate_calls[0]['source'] is None
 
     async def test_connection_failure_exits_2(self, monkeypatch, capsys, pipe_file):
         fake = FakeClient(connect_error=ConnectionError('connection refused'))

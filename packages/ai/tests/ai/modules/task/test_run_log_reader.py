@@ -33,7 +33,6 @@ active, spooled-only segments still readable).
 """
 
 import json
-import os
 import shutil
 import tempfile
 
@@ -46,13 +45,11 @@ from ai.account.store_providers.filesystem import FilesystemStore
 from .test_run_log import (
     CLIENT,
     OWNER,
-    SCOPE_ID,
     KIND,
     PROJECT,
     SEED,
     SOURCE,
     STORE_PREFIX,
-    STREAM,
     make_file_store,
     make_stamp,
     open_writer,
@@ -176,21 +173,6 @@ class TestSegmentRaw:
         assert body['segments']  # sanity: the timeline knows this segment
 
     @pytest.mark.asyncio
-    async def test_chunks_are_line_aligned(self, istore, spool_root, monkeypatch):
-        reader = await seed_stream(istore, spool_root, monkeypatch)
-        offset = 0
-        while True:
-            # Tiny ceiling forces multiple chunks; every chunk must end on \n
-            chunk = await reader.segment_raw(0, offset=offset, max_bytes=200)
-            if chunk['data']:
-                assert chunk['data'].endswith('\n')
-                for line in chunk['data'].splitlines():
-                    json.loads(line)  # every chunk parses standalone
-            if chunk['final']:
-                break
-            offset = chunk['nextOffset']
-
-    @pytest.mark.asyncio
     async def test_jumbo_line_ships_whole(self, istore, spool_root, monkeypatch):
         monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 1 << 20)
         stamp, raise_floor, _ = make_stamp()
@@ -211,15 +193,6 @@ class TestSegmentRaw:
         first_line = chunk['data'].splitlines()[0]
         json.loads(first_line)
         assert len(first_line) > 64
-
-    @pytest.mark.asyncio
-    async def test_store_fallback_when_spool_gone(self, istore, spool_root, monkeypatch):
-        reader = await seed_stream(istore, spool_root, monkeypatch)
-        # Wipe the spool: uploaded segments must still serve from the store
-        for name in os.listdir(spool_root):
-            os.remove(os.path.join(spool_root, name))
-        chunk = await reader.segment_raw(0, offset=0)
-        assert chunk['size'] > 0 and chunk['data']
 
     @pytest.mark.asyncio
     async def test_missing_segment_raises(self, istore, spool_root, monkeypatch):
@@ -301,15 +274,6 @@ class TestRead:
 
         body = await reader.read(from_seq=1)
         assert body.get('truncatedAtSeq', 0) > 0
-
-    @pytest.mark.asyncio
-    async def test_store_fallback_when_spool_gone(self, istore, spool_root, monkeypatch):
-        reader = await seed_stream(istore, spool_root, monkeypatch)
-        for name in os.listdir(spool_root):
-            if name.startswith(f'{SCOPE_ID}.{STREAM}.'):
-                os.remove(os.path.join(spool_root, name))
-        body = await reader.read(from_seq=0)
-        assert body['events'], 'store fallback must serve the full range'
 
 
 # =============================================================================

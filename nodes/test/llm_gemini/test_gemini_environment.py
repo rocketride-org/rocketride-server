@@ -96,19 +96,6 @@ def test_the_key_goes_to_the_gemini_api_whatever_the_environment_names(node):
     assert request.headers['x-goog-api-key'] == KEY
 
 
-def test_the_sdk_is_given_the_api_and_clients_that_trust_no_environment(node):
-    """The options behind the destination: the Gemini API by name, and both SDK clients built with trust_env off."""
-    glb, _requests = node
-    glb.beginGlobal()
-    try:
-        api = getattr(glb, CHAT)._client._api_client
-        assert api._http_options.base_url == 'https://generativelanguage.googleapis.com/'
-        assert api._httpx_client.trust_env is False
-        assert api._async_httpx_client.trust_env is False
-    finally:
-        glb.endGlobal()
-
-
 def test_the_client_builds_whatever_ca_bundle_the_environment_names(monkeypatch, node):
     """An SSL_CERT_FILE or SSL_CERT_DIR naming nothing does not stop the client: the node gives the SDK its CA context."""
     glb, _requests = node

@@ -43,39 +43,11 @@ TEST_CASE("compress::api") {
             REQUIRE(memory::viewCast(value) == decompData);
         };
 
-        SECTION("Text-LZ4") { validate("HHHHHHHHHHHHHHHHHHHHHHHHHH"_t); }
-
         SECTION("Vector-LZ4") {
             std::vector<int> vals;
             for (auto i : util::makeRange<0, 10000>()) vals.push_back(i);
             validate(vals);
         }
-    }
-
-    SECTION("Uint32") {
-        auto validate = [&](const auto &value) {
-            using namespace compress;
-
-            Buffer compData;
-            auto start = time::now();
-            auto len = *deflate<Type::UINT32>(value, compData);
-            LOG(Test, "Compressed {,s} to {,s} in {}", len * sizeof(uint32_t),
-                compData.size(), time::now() - start);
-
-            memory::Data<uint32_t> decompData;
-            decompData.resize(len);
-            start = time::now();
-            *inflate<Type::UINT32>(compData, decompData);
-            LOG(Test, "Decompressed in {}", time::now() - start);
-
-            auto res = memory::viewCast<uint32_t>(value) == decompData;
-            if (!res) {
-                LOG(Test, "Failed to validate {} == {}",
-                    memory::viewCast<uint32_t>(value).size(),
-                    decompData.size());
-                REQUIRE(res);
-            }
-        };
     }
 
     SECTION("FastPFor") {

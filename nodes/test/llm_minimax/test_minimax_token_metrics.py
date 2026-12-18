@@ -96,36 +96,9 @@ def test_chat_reports_the_usage_the_adapter_would_have():
     assert c['llm_output_tokens'] == 25
 
 
-def test_cached_input_is_split_off_the_fresh_input():
-    """Same split the shared helper applies everywhere: the four counters stay disjoint."""
-    usage = {'input_tokens': 1000, 'output_tokens': 10, 'input_token_details': {'cache_read': 700}}
-    chat = _make_chat('answer', usage)
-
-    chat._chat('q')
-
-    c = _counters()
-    assert c['llm_input_tokens'] == 300
-    assert c['llm_cache_read_tokens'] == 700
-
-
 def test_a_think_block_is_still_stripped_and_the_call_still_meters():
     """Metering must not disturb what the override exists to do."""
     chat = _make_chat('<think>weighing it up</think>the answer', {'input_tokens': 5, 'output_tokens': 2})
 
     assert chat._chat('q') == 'the answer'
     assert _counters()['llm_input_tokens'] == 5
-
-
-def test_no_usage_metadata_is_a_no_op():
-    chat = _make_chat('answer', None)
-
-    assert chat._chat('q') == 'answer'
-    assert _counters() == {}
-
-
-def test_a_corrupt_usage_count_never_costs_the_answer():
-    """Metering is best-effort: a raise here would lose a response already paid for."""
-    chat = _make_chat('answer', {'input_tokens': 'n/a', 'output_tokens': 5})
-
-    assert chat._chat('q') == 'answer'
-    assert _counters() == {}

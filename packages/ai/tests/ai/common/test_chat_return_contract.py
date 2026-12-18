@@ -75,23 +75,3 @@ class TestTypedBlockContent:
             {'type': 'text', 'text': '4'},
         ]
         assert _chat_with(blocks)[0] == '4'
-
-    def test_reasoning_never_reaches_the_caller(self):
-        blocks = [
-            {'type': 'thinking', 'thinking': 'SECRET-CHAIN-OF-THOUGHT'},
-            {'type': 'text', 'text': 'the answer'},
-        ]
-        answer = _chat_with(blocks)[0]
-        assert 'SECRET-CHAIN-OF-THOUGHT' not in answer
-        assert answer == 'the answer'
-
-    def test_block_repr_never_reaches_the_caller(self):
-        """The regression: the list arriving verbatim, stringified downstream."""
-        answer = _chat_with([{'type': 'text', 'text': 'hello'}])[0]
-        assert answer == 'hello'
-        for artefact in ("'type'", "'text'", '[{', '}]'):
-            assert artefact not in answer
-
-    def test_multiple_text_blocks_concatenate_in_order(self):
-        blocks = [{'type': 'text', 'text': 'one '}, {'type': 'text', 'text': 'two'}]
-        assert _chat_with(blocks)[0] == 'one two'

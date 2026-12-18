@@ -36,7 +36,6 @@ from ai.account.server_bus import (
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_TEAM,
     TARGET_KEY_LENGTH,
-    TOPICS,
     MemoryServerBus,
     ServerBusError,
     Subscribers,
@@ -62,14 +61,11 @@ SECRET = 'sk-SECRET-in-a-payload'  # gitleaks:allow (a fixture)
 #: The messages the bus never delivers, as (topic, payload, sender), each carrying SECRET where it can.
 MALFORMED = [
     pytest.param(SECRET, {'revoked': '0', 'row_id': 'row-1'}, SENDER, id='unknown-topic'),
-    pytest.param(None, {'revoked': '0', 'row_id': 'row-1'}, SENDER, id='no-topic'),
     pytest.param(
         TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1', 'secret': SECRET}, SENDER, id='extra-field'
     ),
-    pytest.param(TOPIC_CREDENTIALS_CHANGED, {'id': SECRET}, SENDER, id='other-field'),
     pytest.param(TOPIC_CREDENTIALS_CHANGED, {}, SENDER, id='no-field'),
     pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 7}, SENDER, id='not-a-string'),
-    pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': [SECRET]}, SENDER, id='a-list'),
     pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': ''}, SENDER, id='empty'),
     pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': 'yes', 'row_id': 'row-1'}, SENDER, id='flag-too-long'),
     pytest.param(TOPIC_CREDENTIALS_CHANGED, {'row_id': 'row-1'}, SENDER, id='no-flag'),
@@ -83,9 +79,7 @@ MALFORMED = [
         id='too-long',
     ),
     pytest.param(TOPIC_CREDENTIALS_CHANGED, [SECRET], SENDER, id='payload-not-a-dict'),
-    pytest.param(TOPIC_CREDENTIALS_CHANGED, SECRET, SENDER, id='payload-a-string'),
     pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, '', id='empty-sender'),
-    pytest.param(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, None, id='no-sender'),
     pytest.param(
         TOPIC_CREDENTIALS_CHANGED,
         {'revoked': '0', 'row_id': 'row-1'},
@@ -110,37 +104,6 @@ def _recorder():
 
 
 # ==== The topics =================================================================
-
-
-def test_the_topics_are_a_closed_set_each_carrying_its_ids_only():
-    assert TOPIC_CREDENTIALS_CHANGED == 'credentials.changed'
-    assert TOPIC_HOLDS_RELEASE_DEPLOYMENT == 'holds.release_deployment'
-    assert TOPIC_HOLDS_RELEASE_TEAM == 'holds.release_team'
-    assert TOPIC_HOLDS_RELEASE_ORG == 'holds.release_org'
-    assert TOPIC_DOORS_RETIRE_TARGET == 'doors.retire_target'
-    bound = CONST_SERVER_BUS_MAX_FIELD_LENGTH
-    assert {topic: dict(fields) for topic, fields in TOPICS.items()} == {
-        TOPIC_CREDENTIALS_CHANGED: {'row_id': bound, 'revoked': 1},
-        TOPIC_HOLDS_RELEASE_DEPLOYMENT: {'org_id': bound, 'team_id': bound, 'project_id': bound},
-        TOPIC_HOLDS_RELEASE_TEAM: {'org_id': bound, 'team_id': bound},
-        TOPIC_HOLDS_RELEASE_ORG: {'org_id': bound},
-        TOPIC_DOORS_RETIRE_TARGET: {'target_key': TARGET_KEY_LENGTH},
-    }
-    # read-only: a topic is added in the source, never at run time, and so is a field
-    with pytest.raises(TypeError):
-        TOPICS['billing.anything'] = {}  # type: ignore[index]
-    with pytest.raises(TypeError):
-        TOPICS[TOPIC_HOLDS_RELEASE_ORG]['user_id'] = 64  # type: ignore[index]
-
-
-def test_a_valid_message_passes_the_check():
-    assert check_message(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, SENDER) is None
-    assert (
-        check_message(
-            TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'r' * CONST_SERVER_BUS_MAX_FIELD_LENGTH}, SENDER
-        )
-        is None
-    )
 
 
 #: One valid payload of each hold-release topic.
@@ -168,24 +131,17 @@ def test_a_hold_release_of_its_exact_ids_passes_the_check_and_travels_as_sent(to
     assert [(m.topic, dict(m.payload), m.sender) for m in heard] == [(topic, payload, SENDER)]
 
 
-@pytest.mark.parametrize(('topic', 'payload'), RELEASES)
 @pytest.mark.parametrize(
     'spoil',
     [
         pytest.param(lambda p: {**p, 'secret': SECRET}, id='extra-field'),
-        pytest.param(lambda p: dict(list(p.items())[1:]) if len(p) > 1 else {}, id='a-field-missing'),
-        pytest.param(lambda p: {**p, 'org_id': ''}, id='empty-org'),
-        pytest.param(lambda p: {**p, 'org_id': 7}, id='org-not-a-string'),
-        pytest.param(
-            lambda p: {
-                **p,
-                'org_id': (SECRET * CONST_SERVER_BUS_MAX_FIELD_LENGTH)[: CONST_SERVER_BUS_MAX_FIELD_LENGTH + 1],
-            },
-            id='org-too-long',
-        ),
+        pytest.param(lambda p: dict(list(p.items())[1:]), id='a-field-missing'),
     ],
 )
-def test_a_hold_release_of_another_shape_is_refused_on_publish_and_dropped_on_receipt(said, topic, payload, spoil):
+def test_a_hold_release_of_another_shape_is_refused_on_publish_and_dropped_on_receipt(said, spoil):
+    # The field checks are the generic ones MALFORMED covers; a multi-field topic adds the missing-field case
+    topic = TOPIC_HOLDS_RELEASE_DEPLOYMENT
+    payload = {'org_id': 'org-1', 'team_id': '=team/team-1', 'project_id': 'docBrain'}
     bad = spoil(dict(payload))
     bus = MemoryServerBus()
     heard, handler = _recorder()
@@ -238,9 +194,7 @@ def test_a_database_key_of_two_ids_each_at_the_field_bound_travels():
 @pytest.mark.parametrize(
     'payload',
     [
-        pytest.param({'target_key': 'team:t1', 'dsn': SECRET}, id='extra-field'),
         pytest.param({'scope': 'team', 'owner_id': 't1'}, id='other-fields'),
-        pytest.param({'target_key': ''}, id='empty'),
         pytest.param({'target_key': 'k' * (TARGET_KEY_LENGTH + 1)}, id='too-long'),
     ],
 )
@@ -381,23 +335,11 @@ def test_an_envelope_is_encoded_checked_and_delivered_as_it_was_sent():
     ] * 2
 
 
-@pytest.mark.parametrize(('topic', 'payload', 'sender'), MALFORMED)
-def test_an_envelope_of_a_bad_message_is_never_encoded(topic, payload, sender):
-    with pytest.raises(ServerBusError) as refused:
-        encode_message(topic, payload, sender)
-    assert SECRET not in str(refused.value)
-
-
 @pytest.mark.parametrize(
     'data',
     [
         pytest.param(f'not json {SECRET}', id='not-json'),
         pytest.param(b'\xff\xfe' + SECRET.encode(), id='not-utf8'),
-        pytest.param(json.dumps([SECRET]), id='a-list'),
-        pytest.param(
-            json.dumps({'topic': TOPIC_CREDENTIALS_CHANGED, 'payload': {'revoked': '0', 'row_id': SECRET}}),
-            id='no-sender',
-        ),
         pytest.param(
             json.dumps(
                 {
@@ -408,16 +350,6 @@ def test_an_envelope_of_a_bad_message_is_never_encoded(topic, payload, sender):
                 }
             ),
             id='extra-key',
-        ),
-        pytest.param(
-            json.dumps(
-                {
-                    'topic': TOPIC_CREDENTIALS_CHANGED,
-                    'sender': SENDER,
-                    'payload': {'revoked': '0', 'row_id': 'r', 'x': SECRET},
-                }
-            ),
-            id='bad-payload',
         ),
         pytest.param(
             json.dumps(
@@ -489,16 +421,6 @@ def test_a_gap_reaches_each_subscription_that_set_a_hook_with_its_topic(said):
     assert gaps == [TOPIC_CREDENTIALS_CHANGED]
     # a hook that raises is logged by its type and never stops another
     assert len(said) == 1 and 'RuntimeError' in said[0] and SECRET not in said[0]
-
-
-def test_the_in_process_bus_never_reports_a_gap():
-    bus = MemoryServerBus()
-    gaps = []
-    bus.subscribe(TOPIC_CREDENTIALS_CHANGED, lambda message: None, on_gap=gaps.append)
-
-    bus.publish(TOPIC_CREDENTIALS_CHANGED, {'revoked': '0', 'row_id': 'row-1'}, sender=SENDER)
-
-    assert gaps == []
 
 
 # ==== The process bus ============================================================

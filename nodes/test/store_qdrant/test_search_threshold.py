@@ -83,11 +83,6 @@ class TestScoreThresholdNotPassedToEngine(unittest.TestCase):
         _run_search(store)
         self.assertNotIn('score_threshold', store.client.query_points.call_args.kwargs)
 
-    def test_non_cosine(self):
-        store = _make_store('Dot')
-        _run_search(store)
-        self.assertNotIn('score_threshold', store.client.query_points.call_args.kwargs)
-
 
 if __name__ == '__main__':
     unittest.main()

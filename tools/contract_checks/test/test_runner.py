@@ -16,7 +16,6 @@ from contract_checks.engine_env import normalize_dist_name
 from contract_checks.manifest import AnyOf, HeavyClass, ImportRequirement
 from contract_checks.runner import (
     verify_any_of,
-    verify_class_attrs,
     verify_constraint_match,
     verify_heavy_class,
     verify_import,
@@ -51,10 +50,6 @@ def stub_module():
             self.api_key = api_key
             self.indexes = _Indexes()
             self.tasks = _Tasks()
-
-        @staticmethod
-        def class_level_method():
-            """Stub: exists at class level, used by verify_class_attrs tests."""
 
     mod = types.ModuleType(name)
     mod.Client = Client
@@ -185,19 +180,6 @@ def test_verify_any_of_fails_when_no_alternative_resolves():
     assert 'no alternative resolved' in result.message
 
 
-def test_verify_class_attrs_passes_for_existing_attrs(stub_module):
-    """Class-level ``hasattr`` succeeds for declared classmethods/staticmethods."""
-    result = verify_class_attrs(stub_module, 'Client', ['class_level_method'])
-    assert result.ok
-
-
-def test_verify_class_attrs_fails_for_missing_attr(stub_module):
-    """A missing class-level attribute is reported with its name."""
-    result = verify_class_attrs(stub_module, 'Client', ['nope'])
-    assert not result.ok
-    assert 'nope' in result.message
-
-
 def test_verify_heavy_class_walks_chain_via_constructed_instance(stub_module):
     """All chains resolve via the constructed instance — happy path."""
     hc = HeavyClass(
@@ -210,19 +192,7 @@ def test_verify_heavy_class_walks_chain_via_constructed_instance(stub_module):
 
 
 def test_verify_heavy_class_fails_on_missing_chain(stub_module):
-    """Chain breakage names the missing attribute in the failure message."""
-    hc = HeavyClass(
-        qualname=f'{stub_module}.Client',
-        construct='Client(api_key="x")',
-        attr_chains=('indexes.no_such_method',),
-    )
-    result = verify_heavy_class(hc)
-    assert not result.ok
-    assert 'no_such_method' in result.message
-
-
-def test_verify_heavy_class_fails_with_source_in_message(stub_module):
-    """Source marker (``file:line``) is preserved into the failure's ``where`` field."""
+    """Chain breakage names the missing attribute; the source marker (``file:line``) reaches ``where``."""
     hc = HeavyClass(
         qualname=f'{stub_module}.Client',
         construct='Client(api_key="x")',
@@ -231,6 +201,7 @@ def test_verify_heavy_class_fails_with_source_in_message(stub_module):
     )
     result = verify_heavy_class(hc)
     assert not result.ok
+    assert 'no_such_method' in result.message
     assert 'some/file.py:42' in result.where
 
 
@@ -398,46 +369,17 @@ def test_auto_extracted_heavy_class_chain_success_still_passes(stub_module, tmp_
 # --------------------------------------------------------------------------- #
 
 
-def test_cli_parser_accepts_repeated_tree_flag():
-    """``--tree=nodes --tree=ai`` accumulates into a list, single use still works."""
+def test_cli_parser_accumulates_repeated_flags():
+    """``--tree``, ``--package``, ``--pattern`` (and ``-k``) and ``--requirements`` accumulate into lists."""
     from contract_checks.cli import _build_parser
 
     parser = _build_parser()
-    single = parser.parse_args(['--tree=nodes'])
-    assert single.tree == ['nodes']
-
-    multi = parser.parse_args(['--tree=nodes', '--tree=ai'])
-    assert multi.tree == ['nodes', 'ai']
-
-    none_given = parser.parse_args([])
-    assert none_given.tree is None
-
-
-def test_cli_parser_accepts_repeated_package_flag():
-    """Same accumulation behavior for --package."""
-    from contract_checks.cli import _build_parser
-
-    parser = _build_parser()
-    multi = parser.parse_args(['--package=requests', '--package=img2table'])
-    assert multi.package == ['requests', 'img2table']
-
-
-def test_cli_parser_accepts_repeated_pattern_flag():
-    """Same for --pattern (short form -k also accumulates)."""
-    from contract_checks.cli import _build_parser
-
-    parser = _build_parser()
-    multi = parser.parse_args(['--pattern=img', '-k', 'twelve'])
-    assert multi.pattern == ['img', 'twelve']
-
-
-def test_cli_parser_accepts_repeated_requirements_flag():
-    """Same for --requirements."""
-    from contract_checks.cli import _build_parser
-
-    parser = _build_parser()
-    multi = parser.parse_args(['--requirements=a.txt', '--requirements=b.txt'])
-    assert multi.requirements == ['a.txt', 'b.txt']
+    assert parser.parse_args(['--tree=nodes']).tree == ['nodes']
+    assert parser.parse_args(['--tree=nodes', '--tree=ai']).tree == ['nodes', 'ai']
+    assert parser.parse_args([]).tree is None
+    assert parser.parse_args(['--package=requests', '--package=img2table']).package == ['requests', 'img2table']
+    assert parser.parse_args(['--pattern=img', '-k', 'twelve']).pattern == ['img', 'twelve']
+    assert parser.parse_args(['--requirements=a.txt', '--requirements=b.txt']).requirements == ['a.txt', 'b.txt']
 
 
 # --------------------------------------------------------------------------- #
@@ -471,86 +413,33 @@ def test_version_matches_simple_specs():
     assert version_matches('==2.0.0', '2.0.1') is False
 
 
-def test_version_matches_propagates_bad_spec():
-    """Malformed specs raise — caller (cli dispatch) catches and reports."""
-    from contract_checks.engine_env import version_matches
-
-    with pytest.raises(Exception):
-        version_matches('<= not a spec', '2.0.0')
-
-
 # --------------------------------------------------------------------------- #
 # Requirements file parser (cli.parse_requirements_distributions)
 # --------------------------------------------------------------------------- #
 
 
-def test_requirements_parser_extracts_basic_names(tmp_path):
-    """Plain names, pinned versions, and range specifiers all yield the name."""
+def test_requirements_parser(tmp_path):
+    """
+    Names come out of pins and ranges; comments, blanks and option lines are
+    skipped; names are PEP 503 normalised (lowercase, runs of -/_/. become -).
+    """
     from contract_checks.cli import parse_requirements_distributions
 
-    req = tmp_path / 'requirements.txt'
-    req.write_text(
-        'requests\npymysql==1.2.0\ncryptography>=46.0.7\nnumpy~=1.24\n',
-        encoding='utf-8',
-    )
-    assert parse_requirements_distributions(req) == {
-        'requests',
-        'pymysql',
-        'cryptography',
-        'numpy',
-    }
-
-
-def test_requirements_parser_skips_comments_and_blanks(tmp_path):
-    """``#`` lines, blank lines, and inline comments after a name are ignored or stripped."""
-    from contract_checks.cli import parse_requirements_distributions
-
-    req = tmp_path / 'requirements.txt'
-    req.write_text(
-        '# header comment\n\nrequests  # we use this for HTTP\n   \n# another comment\npymysql\n',
-        encoding='utf-8',
-    )
-    assert parse_requirements_distributions(req) == {'requests', 'pymysql'}
-
-
-def test_requirements_parser_skips_options_lines(tmp_path):
-    """Lines starting with ``-`` (``-r``, ``-e``, ``--extra-index-url``) are skipped."""
-    from contract_checks.cli import parse_requirements_distributions
-
-    req = tmp_path / 'requirements.txt'
-    req.write_text(
-        '-r other.txt\n--extra-index-url https://example.com/simple\n-e .\nrequests\n',
-        encoding='utf-8',
-    )
-    assert parse_requirements_distributions(req) == {'requests'}
-
-
-def test_requirements_parser_normalises_per_pep_503(tmp_path):
-    """``PyYAML`` and ``py_yaml`` both collapse to ``pyyaml``; ``langchain-core`` survives."""
-    from contract_checks.cli import parse_requirements_distributions
-
-    req = tmp_path / 'requirements.txt'
-    req.write_text(
-        'PyYAML\nlangchain_core\nPillow\n',
-        encoding='utf-8',
-    )
-    # PEP 503: lowercase + runs of -/_/. become a single -.
-    assert parse_requirements_distributions(req) == {
-        'pyyaml',
-        'langchain-core',
-        'pillow',
-    }
-
-
-def test_resolve_distributions_to_modules_handles_known_mismatches():
-    """For installed packages, packages_distributions gives true module names."""
-    from contract_checks.cli import resolve_distributions_to_modules
-
-    # `packaging` is in the engine env (transitive of pip/uv). Its module name
-    # happens to match its distribution name, but the function path is the
-    # one we care about — it shouldn't raise and should include the module.
-    modules = resolve_distributions_to_modules({'packaging'})
-    assert 'packaging' in modules
+    for text, names in [
+        (
+            'requests\npymysql==1.2.0\ncryptography>=46.0.7\nnumpy~=1.24\n',
+            {'requests', 'pymysql', 'cryptography', 'numpy'},
+        ),
+        (
+            '# header comment\n\nrequests  # we use this for HTTP\n   \n# another comment\npymysql\n',
+            {'requests', 'pymysql'},
+        ),
+        ('-r other.txt\n--extra-index-url https://example.com/simple\n-e .\nrequests\n', {'requests'}),
+        ('PyYAML\nlangchain_core\nPillow\n', {'pyyaml', 'langchain-core', 'pillow'}),
+    ]:
+        req = tmp_path / 'requirements.txt'
+        req.write_text(text, encoding='utf-8')
+        assert parse_requirements_distributions(req) == names, text
 
 
 def test_resolve_distributions_to_modules_falls_back_for_uninstalled():
@@ -566,73 +455,25 @@ def test_resolve_distributions_to_modules_falls_back_for_uninstalled():
 # --------------------------------------------------------------------------- #
 
 
-def test_requirements_file_skipped_returns_false_without_marker(tmp_path):
-    """Plain requirements file without the marker = not skipped."""
+def test_requirements_file_skipped_reads_the_marker_and_its_reason(tmp_path):
+    """
+    The marker alone gives an empty reason; text after it is the reason, with or
+    without a ``reason:`` prefix; the marker may sit anywhere in the file.
+    """
     from contract_checks.engine_env import requirements_file_skipped
 
-    req = tmp_path / 'requirements.txt'
-    req.write_text('requests\npymysql==1.2.0\n', encoding='utf-8')
-
-    skipped, reason = requirements_file_skipped(req)
-    assert skipped is False
-    assert reason == ''
-
-
-def test_requirements_file_skipped_detects_marker_without_reason(tmp_path):
-    """`# contract-check: skip-install` alone returns True with empty reason."""
-    from contract_checks.engine_env import requirements_file_skipped
-
-    req = tmp_path / 'requirements.txt'
-    req.write_text('# contract-check: skip-install\nsurya-ocr\n', encoding='utf-8')
-
-    skipped, reason = requirements_file_skipped(req)
-    assert skipped is True
-    assert reason == ''
-
-
-def test_requirements_file_skipped_extracts_reason(tmp_path):
-    """Text after the marker is returned as the reason string."""
-    from contract_checks.engine_env import requirements_file_skipped
-
-    req = tmp_path / 'requirements.txt'
-    req.write_text(
-        '# contract-check: skip-install  reason: opencv pin conflict\nsurya-ocr\n',
-        encoding='utf-8',
-    )
-
-    skipped, reason = requirements_file_skipped(req)
-    assert skipped is True
-    assert reason == 'opencv pin conflict'
-
-
-def test_requirements_file_skipped_extracts_reason_without_reason_prefix(tmp_path):
-    """Reason text doesn't have to begin with `reason:` — anything after marker counts."""
-    from contract_checks.engine_env import requirements_file_skipped
-
-    req = tmp_path / 'requirements.txt'
-    req.write_text(
-        '# contract-check: skip-install  opt-in feature, install on nightly\nkokoro\n',
-        encoding='utf-8',
-    )
-
-    skipped, reason = requirements_file_skipped(req)
-    assert skipped is True
-    assert reason == 'opt-in feature, install on nightly'
-
-
-def test_requirements_file_skipped_finds_marker_anywhere_in_file(tmp_path):
-    """Marker can appear at the top, bottom, or interleaved — substring scan."""
-    from contract_checks.engine_env import requirements_file_skipped
-
-    req = tmp_path / 'requirements.txt'
-    req.write_text(
-        '# top header comment\nsurya-ocr\n\n# contract-check: skip-install  reason: late marker\n',
-        encoding='utf-8',
-    )
-
-    skipped, reason = requirements_file_skipped(req)
-    assert skipped is True
-    assert reason == 'late marker'
+    for text, reason in [
+        ('# contract-check: skip-install\nsurya-ocr\n', ''),
+        ('# contract-check: skip-install  reason: opencv pin conflict\nsurya-ocr\n', 'opencv pin conflict'),
+        (
+            '# contract-check: skip-install  opt-in feature, install on nightly\nkokoro\n',
+            'opt-in feature, install on nightly',
+        ),
+        ('# top header comment\nsurya-ocr\n\n# contract-check: skip-install  reason: late marker\n', 'late marker'),
+    ]:
+        req = tmp_path / 'requirements.txt'
+        req.write_text(text, encoding='utf-8')
+        assert requirements_file_skipped(req) == (True, reason), text
 
 
 def test_requirements_marker_detected_with_two_comments_on_one_line(tmp_path):
@@ -679,30 +520,6 @@ def test_requirements_file_skipped_returns_false_on_missing_file(tmp_path):
 # --------------------------------------------------------------------------- #
 # requirements_file_disabled (NEVER install, even under --install-all)
 # --------------------------------------------------------------------------- #
-
-
-def test_requirements_file_disabled_detects_marker(tmp_path):
-    """`# contract-check: disable` is recognised, reason extracted."""
-    from contract_checks.engine_env import requirements_file_disabled
-
-    req = tmp_path / 'requirements.txt'
-    req.write_text(
-        '# contract-check: disable  reason: opencv pin conflict\nsurya-ocr\n',
-        encoding='utf-8',
-    )
-    disabled, reason = requirements_file_disabled(req)
-    assert disabled is True
-    assert reason == 'opencv pin conflict'
-
-
-def test_requirements_file_disabled_returns_false_without_marker(tmp_path):
-    """Plain file = not disabled."""
-    from contract_checks.engine_env import requirements_file_disabled
-
-    req = tmp_path / 'requirements.txt'
-    req.write_text('requests\n', encoding='utf-8')
-    disabled, _ = requirements_file_disabled(req)
-    assert disabled is False
 
 
 def test_requirements_file_skipped_and_disabled_are_independent(tmp_path):

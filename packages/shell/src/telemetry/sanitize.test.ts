@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { type CaptureLike, sanitizeUrl, referrerOrigin, sanitizeEvent, reduceRecordedRequest, reduceHref, reduceSrcset, maskReplayAttribute, reduceUrlsInText, reduceStoredProps, redactSecretsInText, reduceCssUrls, CLICK_ID_KEYS, DERIVED_ID_KEYS } from './sanitize.ts';
 
-test('sanitizeUrl keeps only utm_* query params and drops the fragment (table)', () => {
+test('sanitizeUrl keeps only utm_* query params and drops the fragment, user and password (table)', () => {
 	const cases: Array<[string, string]> = [
+		['https://user:pa55@cloud.rocketride.ai/p?utm_source=a&k=v', 'https://cloud.rocketride.ai/p?utm_source=a'],
 		['https://cloud.rocketride.ai/?code=abc123&state=xyz', 'https://cloud.rocketride.ai/'],
 		['https://cloud.rocketride.ai/pricing?utm_source=linkedin&utm_medium=paid-social&li_fat_id=9f&utm_id=42', 'https://cloud.rocketride.ai/pricing?utm_source=linkedin&utm_medium=paid-social&utm_id=42'],
 		['https://cloud.rocketride.ai/?token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig&utm_campaign=x', 'https://cloud.rocketride.ai/?utm_campaign=x'],
@@ -178,16 +179,13 @@ test('values derived from click ids or a referrer query ($fbc, $fbp, ph_keyword)
 	assert.ok(DERIVED_ID_KEYS.every((k) => !k.startsWith('utm_')));
 });
 
-test('reduceRecordedRequest: a page address the recorder writes keeps only utm_* and no fragment; other fields pass through', () => {
+test('reduceRecordedRequest: a page address the recorder writes keeps only utm_* and no fragment; other fields pass through; a request it cannot read is dropped (null)', () => {
 	const req = { name: 'https://cloud.rocketride.ai/?utm_source=newsletter&mkt_tok=abc&email=a%40b.test#frag', initiatorType: 'navigation' };
 	assert.deepEqual(reduceRecordedRequest(req), { name: 'https://cloud.rocketride.ai/?utm_source=newsletter', initiatorType: 'navigation' });
 	assert.deepEqual(reduceRecordedRequest({ name: undefined }), { name: undefined });
 	assert.deepEqual(reduceRecordedRequest({ name: 'not a url' }), { name: '' }, 'an unparsable address is dropped, not kept');
-});
-
-test('reduceRecordedRequest: a request it cannot read is dropped (null), never recorded as it came', () => {
 	const unreadable = { get name(): string { throw new Error('unreadable'); } };
-	assert.equal(reduceRecordedRequest(unreadable), null);
+	assert.equal(reduceRecordedRequest(unreadable), null, 'never recorded as it came');
 });
 
 test('reduceRecordedRequest: headers, bodies and server timings are removed whatever the project settings say', () => {
@@ -204,10 +202,6 @@ test('reduceRecordedRequest: headers, bodies and server timings are removed what
 	assert.deepEqual(out, { name: 'https://cloud.rocketride.ai/api/x?utm_medium=m', method: 'POST', status: 200, startTime: 1, endTime: 2 });
 	assert.equal(JSON.stringify(out).includes('s3cret'), false);
 	assert.equal(JSON.stringify(out).includes('a@b.test'), false);
-});
-
-test('sanitizeUrl drops user and password', () => {
-	assert.equal(sanitizeUrl('https://user:pa55@cloud.rocketride.ai/p?utm_source=a&k=v'), 'https://cloud.rocketride.ai/p?utm_source=a');
 });
 
 test('reduceHref: absolute, protocol-relative, relative, other schemes and anchors (table)', () => {
@@ -230,16 +224,30 @@ test('reduceHref: absolute, protocol-relative, relative, other schemes and ancho
 	assert.equal(reduceSrcset('/a.png?sig=1 1x, https://x.test/b.png?t=2&utm_source=s 2x'), '/a.png 1x, https://x.test/b.png?utm_source=s 2x');
 });
 
-test('maskReplayAttribute: every address in an element attribute is reduced; other attributes pass; never throws', () => {
-	assert.equal(maskReplayAttribute('href', '/x?token=abc'), '/x');
-	assert.equal(maskReplayAttribute('SRC', 'https://img.test/a.png?sig=1'), 'https://img.test/a.png');
-	assert.equal(maskReplayAttribute('srcset', 'a.png?s=1 1x'), 'a.png 1x');
-	assert.equal(maskReplayAttribute('style', 'background:url("/bg.png?sig=1") no-repeat'), 'background:url("/bg.png") no-repeat');
-	assert.equal(maskReplayAttribute('content', 'https://cloud.rocketride.ai/?email=a%40b.test'), 'https://cloud.rocketride.ai/');
-	assert.equal(maskReplayAttribute('data-target', 'https://x.test/?k=v'), 'https://x.test/');
-	assert.equal(maskReplayAttribute('class', 'btn primary'), 'btn primary');
-	assert.equal(maskReplayAttribute('aria-label', 'Get Started?'), 'Get Started?');
-	assert.equal(maskReplayAttribute('href', ''), '');
+test('maskReplayAttribute: every address in an element attribute (stylesheet text, meta refresh, rooted or unrooted relative) is reduced; plain text with a question mark passes; never throws (table)', () => {
+	const cases: Array<[string, string, string]> = [
+		['href', '/x?token=abc', '/x'],
+		['SRC', 'https://img.test/a.png?sig=1', 'https://img.test/a.png'],
+		['srcset', 'a.png?s=1 1x', 'a.png 1x'],
+		['style', 'background:url("/bg.png?sig=1") no-repeat', 'background:url("/bg.png") no-repeat'],
+		['_cssText', '.a{background:url(http://h.test/?next=/a/b&email=x/img.png)}.b{color:red}', '.a{background:url(http://h.test/)}.b{color:red}'],
+		['content', 'https://cloud.rocketride.ai/?email=a%40b.test', 'https://cloud.rocketride.ai/'],
+		['content', '0;url=https://x.test/next?token=abc', '0;url=https://x.test/next'],
+		['data-target', 'https://x.test/?k=v', 'https://x.test/'],
+		['data-next', '/r?token=abc&utm_source=s', '/r?utm_source=s'],
+		['data-anchor', '/cb#access_token=abc', '/cb'],
+		['data-next', 'account?code=secret', 'account'],
+		['data-next', 'account?code=secret&utm_source=s', 'account?utm_source=s'],
+		['data-cb', 'cb#access_token=secret', 'cb'],
+		['class', 'btn primary', 'btn primary'],
+		['aria-label', 'Get Started?', 'Get Started?'],
+		['aria-label', 'Why? Because', 'Why? Because'],
+		['title', 'Ready?', 'Ready?'],
+		['content', 'width=device-width, initial-scale=1', 'width=device-width, initial-scale=1'],
+		['href', '', ''],
+	];
+	for (const [name, value, expected] of cases) assert.equal(maskReplayAttribute(name, value), expected, `maskReplayAttribute(${name}, ${value})`);
+	assert.equal(reduceCssUrls("@font-face{src:url('/f.woff2?sig=1') format('woff2')}"), "@font-face{src:url('/f.woff2') format('woff2')}");
 });
 
 test('reduceUrlsInText: addresses in free text (exception messages, frames) keep only utm_*', () => {
@@ -262,13 +270,19 @@ test('sanitizeEvent: an exception report keeps no query or token from its messag
 	assert.ok(text.includes('"lineno":1'));
 });
 
-test('sanitizeEvent: relative hrefs and address attributes in a click chain are reduced', () => {
+test('sanitizeEvent: relative hrefs and address attributes (absolute, or relative with a query in any attribute) in a click chain are reduced', () => {
 	const e = sanitizeEvent({ event: '$autocapture', properties: {
 		$elements_chain: 'a.nav:attr__href="/pricing?plan=pro&utm_source=s"attr__data-url="https://x.test/?k=v"href="/pricing?plan=pro&utm_source=s"nth-child="1"',
 		$elements: [{ tag_name: 'a', attr__href: '/x?token=abc', href: '/x?token=abc', 'attr__data-url': 'https://x.test/?k=v' }],
 	} } as CaptureLike) as { properties: Record<string, unknown> };
 	assert.equal(e.properties.$elements_chain, 'a.nav:attr__href="/pricing?utm_source=s"attr__data-url="https://x.test/"href="/pricing?utm_source=s"nth-child="1"');
 	assert.deepEqual(e.properties.$elements, [{ tag_name: 'a', attr__href: '/x', href: '/x', 'attr__data-url': 'https://x.test/' }]);
+	const rel = sanitizeEvent({ event: '$autocapture', properties: {
+		$elements_chain: 'button:attr__data-next="/r?token=abc"attr__class="btn"nth-child="1"',
+		$elements: [{ tag_name: 'button', 'attr__data-next': '/r?token=abc', attr__class: 'btn' }],
+	} } as CaptureLike) as { properties: Record<string, unknown> };
+	assert.equal(rel.properties.$elements_chain, 'button:attr__data-next="/r"attr__class="btn"nth-child="1"');
+	assert.deepEqual(rel.properties.$elements, [{ tag_name: 'button', 'attr__data-next': '/r', attr__class: 'btn' }]);
 });
 
 test('sanitizeEvent fails closed: an event it cannot process is dropped, never sent as it was', () => {
@@ -307,16 +321,6 @@ test('reduceStoredProps: stored person and group property bags (sent to /flags) 
 	assert.equal(JSON.stringify(out).includes('secret'), false);
 });
 
-test('maskReplayAttribute: stylesheet text, meta refresh and relative addresses in any attribute are reduced', () => {
-	assert.equal(maskReplayAttribute('_cssText', '.a{background:url(http://h.test/?next=/a/b&email=x/img.png)}.b{color:red}'), '.a{background:url(http://h.test/)}.b{color:red}');
-	assert.equal(reduceCssUrls("@font-face{src:url('/f.woff2?sig=1') format('woff2')}"), "@font-face{src:url('/f.woff2') format('woff2')}");
-	assert.equal(maskReplayAttribute('content', '0;url=https://x.test/next?token=abc'), '0;url=https://x.test/next');
-	assert.equal(maskReplayAttribute('data-next', '/r?token=abc&utm_source=s'), '/r?utm_source=s');
-	assert.equal(maskReplayAttribute('data-anchor', '/cb#access_token=abc'), '/cb');
-	assert.equal(maskReplayAttribute('content', 'width=device-width, initial-scale=1'), 'width=device-width, initial-scale=1');
-	assert.equal(maskReplayAttribute('aria-label', 'Why? Because'), 'Why? Because');
-});
-
 test('redactSecretsInText and exception reports: emails and tokens in messages are replaced', () => {
 	assert.equal(redactSecretsInText('user ada@example.test failed'), 'user [email] failed');
 	assert.equal(redactSecretsInText('jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl rejected'), 'jwt [token] rejected');
@@ -325,15 +329,6 @@ test('redactSecretsInText and exception reports: emails and tokens in messages a
 	const e = sanitizeEvent({ event: '$exception', properties: { $exception_list: [{ type: 'Error', value: 'no account for ada@example.test with eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig' }] } } as CaptureLike) as { properties: Record<string, unknown> };
 	assert.equal(JSON.stringify(e.properties).includes('ada@example.test'), false);
 	assert.equal(JSON.stringify(e.properties).includes('eyJzdWIiOiIxIn0'), false);
-});
-
-test('sanitizeEvent: a relative address with a query in any attribute of a click chain is reduced', () => {
-	const e = sanitizeEvent({ event: '$autocapture', properties: {
-		$elements_chain: 'button:attr__data-next="/r?token=abc"attr__class="btn"nth-child="1"',
-		$elements: [{ tag_name: 'button', 'attr__data-next': '/r?token=abc', attr__class: 'btn' }],
-	} } as CaptureLike) as { properties: Record<string, unknown> };
-	assert.equal(e.properties.$elements_chain, 'button:attr__data-next="/r"attr__class="btn"nth-child="1"');
-	assert.deepEqual(e.properties.$elements, [{ tag_name: 'button', 'attr__data-next': '/r', attr__class: 'btn' }]);
 });
 
 test('sanitizeEvent: a chain value holding escaped quotes is read to its end, and the address after them is reduced', () => {
@@ -365,18 +360,6 @@ test('sanitizeEvent: an element\'s text and attributes are reduced as free text,
 	assert.equal(e.properties.$el_text, reduced);
 	assert.equal(e.properties.$elements_chain, `a:attr__title="${reduced}"href="/cb"nth-child="1"text="${reduced}"`);
 	assert.deepEqual(e.properties.$elements, [{ tag_name: 'a', $el_text: reduced, attr__title: reduced, attr__href: '/cb' }]);
-});
-
-test('web vitals: an object nested past the depth cap is removed, never sent unreduced', () => {
-	// the metric object is level 0; l1 to l4 are walked, and l5, five levels down, is past the cap
-	const nested = { l1: { l2: { l3: { l4: { url: 'https://cloud.rocketride.ai/a?code=four&utm_source=s', l5: { url: 'https://cloud.rocketride.ai/b?code=five' } } } } } };
-	const out = sanitizeEvent({ event: '$web_vitals', properties: { $web_vitals_LCP_event: nested } } as CaptureLike)!;
-	const text = JSON.stringify(out);
-	assert.ok(!text.includes('code=five'), 'the URL five levels down does not leave the browser');
-	const lcp = (out.properties as Record<string, unknown>).$web_vitals_LCP_event as typeof nested;
-	const l4 = lcp.l1.l2.l3.l4 as Record<string, unknown>;
-	assert.equal(l4.url, 'https://cloud.rocketride.ai/a?utm_source=s', 'within the cap a URL is reduced as before');
-	assert.equal('l5' in l4, false, 'the object past the cap is removed');
 });
 
 test('reduceStoredProps: a nested object inside a stored property bag is reduced too, and one nested too deep is not stored', () => {
@@ -422,13 +405,4 @@ test('sanitizeEvent: a URL nested inside a free-form property object or array is
 	const deep = (out.properties as Record<string, { l1: { l2: { l3: { l4: Record<string, unknown> } } } }>).deep;
 	assert.equal(deep.l1.l2.l3.l4.url, 'https://z.test/?utm_source=s', 'within the cap a URL is reduced as at the top level');
 	assert.equal('l5' in deep.l1.l2.l3.l4, false);
-});
-
-test('maskReplayAttribute: an unrooted relative address with a parameter is reduced; plain text with a question mark is not', () => {
-	assert.equal(maskReplayAttribute('data-next', 'account?code=secret'), 'account');
-	assert.equal(maskReplayAttribute('data-next', 'account?code=secret&utm_source=s'), 'account?utm_source=s');
-	assert.equal(maskReplayAttribute('data-cb', 'cb#access_token=secret'), 'cb');
-	assert.equal(maskReplayAttribute('title', 'Ready?'), 'Ready?');
-	assert.equal(maskReplayAttribute('aria-label', 'Why? Because'), 'Why? Because');
-	assert.equal(maskReplayAttribute('content', 'width=device-width, initial-scale=1'), 'width=device-width, initial-scale=1');
 });

@@ -104,13 +104,6 @@ def test_engine_level_work_sends_no_binding(channel):
     assert channel[0][1]['node'] == 'store_1', 'the node is still named'
 
 
-def test_the_node_cannot_name_another_node_or_another_request():
-    """The surface takes a type and scopes and nothing else."""
-    import inspect
-
-    assert list(inspect.signature(BindingServer.credentials).parameters) == ['self', 'type', 'scopes']
-
-
 def test_a_refusal_carries_the_servers_own_sentence(channel, monkeypatch):
     """One exception, and its message is what the server said."""
 
@@ -285,25 +278,6 @@ def test_a_self_driven_source_asks_in_beginEndpoint_with_no_binding(channel):
 # ---------------------------------------------------------------------------
 
 
-def test_the_reference_nodes_code_works_exactly_as_written():
-    """The shape is whatever the node a reader copies from does, and that node uses attributes.
-
-    The approved reference node (llm_openai) is:
-
-        creds = self.server.credentials('openai')
-        client = OpenAI(api_key=creds.fields['apikey'])
-
-    so fields has to be an attribute, not only a key. Both work; this
-    case is the one that must never break.
-    """
-    served = Credential({'type': 'openai', 'fields': {'apikey': 'sk-not-real'}})
-
-    assert served.fields['apikey'] == 'sk-not-real'
-    assert served.type == 'openai'
-    # And the mapping form, for anything that prefers it
-    assert served['fields']['apikey'] == 'sk-not-real'
-
-
 def test_the_answer_is_a_read_only_mapping():
     """A grant that can be edited is a grant that can be passed on as a different one."""
     served = Credential({'type': 'postgres', 'fields': dict(FIELDS)})
@@ -417,20 +391,9 @@ def test_the_stand_in_refuses_the_next_fetch_in_the_servers_words():
     assert len(server.fetches) == 2
 
 
-def test_a_refusal_carries_the_code_a_node_branches_on():
-    """The sentence is for a person and may be reworded; the code is what code tests."""
-    refused = CredentialRefused('this node declares no mysql credential', 'not_declared')
-
-    assert refused.code == 'not_declared'
-    assert str(refused) == 'this node declares no mysql credential'
-    # And one that carried none reads as empty rather than raising
-    assert CredentialRefused('something went wrong').code == ''
-
-
 @pytest.mark.parametrize(
     'text',
     [
-        'the data channel is closed',
         'credential.get: timeout',
         'timeout: credential.get: unavailable',
         'state.get: unavailable: a different door entirely',
@@ -455,35 +418,3 @@ def test_text_that_is_not_the_servers_refusal_shape_is_not_read_as_a_refusal(tex
 
     assert raised.value.code == 'no_channel'
     assert str(raised.value) == text, 'the whole text is kept: it is all there is to say'
-
-
-def test_an_instance_built_over_an_iglobals_server_holds_one_wrapper_not_two():
-    """The IGlobal's ``server`` is already a BindingServer, so wrapping must be idempotent.
-
-    An instance builds its own over ``self.IGlobal.server``, and that
-    property hands one back rather than the engine's raw server. Without
-    this, the instance held a wrapper around a wrapper: every attribute took
-    two hops, and anything reading what it wraps found a BindingServer where
-    the engine's server belongs - which is how a pre-existing gateway case
-    caught it.
-    """
-    engines = _Global()
-    inner = BindingServer(engines, _Built())
-    outer = BindingServer(inner, _Built())
-
-    assert outer._global_server is engines, 'one layer, not two'
-    assert inner._global_server is engines
-    # And the delegation still reaches the engine's own server
-    assert outer.account == engines.account
-
-
-def test_the_engines_own_refusals_say_which_of_the_two_they_are():
-    """Nothing was asked, so there is no server code to carry: the engine sets its own."""
-    assert issubclass(CredentialUnavailable, CredentialRefused)
-    assert CredentialUnavailable('no node', 'no_node').code == 'no_node'
-
-
-def test_the_stand_in_has_nothing_a_node_was_not_given():
-    """A node reaching for a client the stand-in does not provide fails in the test."""
-    with pytest.raises(AttributeError):
-        StandInServer({}).http

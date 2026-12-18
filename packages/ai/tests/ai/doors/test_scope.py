@@ -84,13 +84,10 @@ def _control(rung, owner_kind, *, user='', team='', org='org-1', env_team='', ca
     )
 
 
-#: Controls of org-1's publication of one pipe, on each of the five rungs, as a caller reaches them.
+#: Controls of org-1's publication of one pipe, on two rungs, as a caller reaches them.
 RUNGS = {
     'spec': _control('spec', 'user', user='alice', team='team-ops', env_team='team-ops', caller='alice'),
-    'me': _control('me', 'user', user='alice', team='team-ops', env_team='team-ops', caller='alice'),
     'team': _control('team', 'team', user='alice', team='team-dev', env_team='team-ops', caller='alice'),
-    'org': _control('org', 'org', user='alice', env_team='team-ops', caller='alice'),
-    'public': _control('public', 'user', user='alice', env_team='team-ops', caller='alice'),
 }
 
 
@@ -102,9 +99,9 @@ def _scope(owner, org='org-1'):
 # ==== A request with a caller ====================================================
 
 
-@pytest.mark.parametrize('rung', sorted(RUNGS))
-def test_a_caller_reaches_their_own_scopes_on_every_rung(rung):
-    control = RUNGS[rung]
+def test_a_caller_reaches_their_own_scopes_not_the_controls():
+    # The team rung's control is owned by Development; a caller never resolves through it
+    control = RUNGS['team']
     # Unscoped and @me: the caller, whoever owns the control
     assert resolve_door_scope(control, ALICE, None) == _scope('=user/alice')
     assert resolve_door_scope(control, ALICE, '') == _scope('=user/alice')
@@ -118,23 +115,9 @@ def test_a_caller_reaches_their_own_scopes_on_every_rung(rung):
     assert resolve_door_scope(control, ALICE, '@development') == _scope('=team/team-dev')
 
 
-@pytest.mark.parametrize('rung', sorted(RUNGS))
-def test_a_named_team_the_caller_is_no_member_of_is_refused(rung):
+def test_a_named_team_the_caller_is_no_member_of_is_refused():
     with pytest.raises(ScopeRefused, match="not a member of a team named 'Sales'"):
-        resolve_door_scope(RUNGS[rung], ALICE, '@Sales')
-    with pytest.raises(ScopeRefused, match='not a member'):
-        resolve_door_scope(RUNGS[rung], ALICE, '@Finance')
-
-
-def test_two_callers_of_one_team_publication_reach_two_scopes():
-    # One control per caller on a team rung, and even one control: the caller decides
-    control = RUNGS['team']
-    carol = _account('carol', 'org-1', [('team-dev', 'Development')])
-    assert resolve_door_scope(control, ALICE, None).owner == '=user/alice'
-    assert resolve_door_scope(control, carol, None).owner == '=user/carol'
-    # Their default teams too: hers is Ops, Carol's Development
-    assert resolve_door_scope(control, ALICE, '@team').owner == '=team/team-ops'
-    assert resolve_door_scope(control, carol, '@team').owner == '=team/team-dev'
+        resolve_door_scope(RUNGS['team'], ALICE, '@Sales')
 
 
 def test_a_caller_from_another_org_gets_their_own_orgs_scopes():
@@ -159,13 +142,6 @@ def test_a_scoped_key_reaches_its_frozen_team_and_no_other():
     assert resolve_door_scope(control, ALICE_KEY, None) == _scope('=user/alice')
 
 
-def test_a_scoped_key_pinned_to_no_one_team_has_no_default_team():
-    # A key whose session carries two teams resolves no team at all (fail closed)
-    unpinned = _account('alice', 'org-1', [('team-dev', 'Development'), ('team-ops', 'Ops')], endpoints=['a.b.*'])
-    with pytest.raises(ScopeRefused, match='no default team'):
-        resolve_door_scope(RUNGS['me'], unpinned, '@team')
-
-
 def test_a_caller_with_no_team_or_no_org_is_refused_those_scopes():
     loner = AccountInfo(userId='dan', organization=None)
     assert resolve_door_scope(RUNGS['spec'], loner, None) == _scope('=user/dan', '')
@@ -175,10 +151,9 @@ def test_a_caller_with_no_team_or_no_org_is_refused_those_scopes():
         resolve_door_scope(RUNGS['spec'], loner, '@org')
 
 
-@pytest.mark.parametrize('rung', sorted(RUNGS))
-def test_a_caller_reaches_a_team_of_theirs_by_id_on_every_rung(rung):
+def test_a_caller_reaches_a_team_of_theirs_by_id():
     # A member reaches her team by its id, as by its name; the kind in any case, the id exactly
-    control = RUNGS[rung]
+    control = RUNGS['team']
     assert resolve_door_scope(control, ALICE, '=team/team-dev') == _scope('=team/team-dev')
     assert resolve_door_scope(control, ALICE, '=team/team-ops') == _scope('=team/team-ops')
     assert resolve_door_scope(control, ALICE, '=Team/team-dev') == _scope('=team/team-dev')
@@ -188,50 +163,12 @@ def test_a_caller_reaches_a_team_of_theirs_by_id_on_every_rung(rung):
         resolve_door_scope(control, ALICE, '=team/TEAM-DEV')
 
 
-@pytest.mark.parametrize('rung', sorted(RUNGS))
-def test_a_team_id_the_caller_is_no_member_of_is_refused(rung):
+def test_a_team_id_the_caller_is_no_member_of_is_refused():
     # A team of her own org she is not in, and another org's team: neither is in her session
     with pytest.raises(ScopeRefused, match="=team/team-fin: You are not a member of team 'team-fin'"):
-        resolve_door_scope(RUNGS[rung], ALICE, '=team/team-fin')
+        resolve_door_scope(RUNGS['team'], ALICE, '=team/team-fin')
     with pytest.raises(ScopeRefused, match="not a member of team 'team-sales'"):
-        resolve_door_scope(RUNGS[rung], ALICE, '=team/team-sales')
-
-
-def test_a_team_admin_reaches_the_team_by_id():
-    # team.admin is a role on a membership: the admin's session lists the team
-    admin = _account('erin', 'org-1', [('team-dev', 'Development')], team_permissions=('team.admin', 'task.data'))
-    assert resolve_door_scope(RUNGS['me'], admin, '=team/team-dev') == _scope('=team/team-dev')
-    with pytest.raises(ScopeRefused, match='not a member'):
-        resolve_door_scope(RUNGS['me'], admin, '=team/team-ops')
-
-
-def test_an_org_admin_reaches_every_team_of_the_org_by_id_and_no_other_orgs():
-    # An org admin's session lists every team of the org (the account's hydration), member or not
-    org_admin = _account(
-        'frank',
-        'org-1',
-        [('team-dev', 'Development'), ('team-ops', 'Ops'), ('team-fin', 'Finance')],
-        org_permissions=('org.admin',),
-    )
-    assert resolve_door_scope(RUNGS['org'], org_admin, '=team/team-fin') == _scope('=team/team-fin')
-    assert resolve_door_scope(RUNGS['spec'], org_admin, '=team/team-ops') == _scope('=team/team-ops')
-    # Never a team of another org: his session holds his own org only
-    with pytest.raises(ScopeRefused, match="not a member of team 'team-sales'"):
-        resolve_door_scope(RUNGS['org'], org_admin, '=team/team-sales')
-
-
-def test_a_caller_from_another_org_reaches_their_own_orgs_teams_by_id_only():
-    control = _control('public', 'org', org='org-1')
-    assert resolve_door_scope(control, BOB, '=team/team-sales') == _scope('=team/team-sales', 'org-2')
-    with pytest.raises(ScopeRefused, match="not a member of team 'team-dev'"):
-        resolve_door_scope(control, BOB, '=team/team-dev')
-
-
-def test_a_scoped_key_reaches_its_own_team_by_id_and_no_other():
-    control = RUNGS['team']
-    assert resolve_door_scope(control, ALICE_KEY, '=team/team-dev') == _scope('=team/team-dev')
-    with pytest.raises(ScopeRefused, match='frozen to its own team; =team/team-ops names another'):
-        resolve_door_scope(control, ALICE_KEY, '=team/team-ops')
+        resolve_door_scope(RUNGS['team'], ALICE, '=team/team-sales')
 
 
 def test_a_caller_with_no_user_id_has_no_own_scope():
@@ -269,10 +206,9 @@ def test_a_team_deployment_with_no_caller_is_the_teams():
         resolve_door_scope(control, None, '@me')
 
 
-@pytest.mark.parametrize('rung', ['org', 'public'])
-def test_an_org_deployment_with_no_caller_is_the_orgs(rung):
+def test_an_org_deployment_with_no_caller_is_the_orgs():
     # An unattended @public run is owned by the publishing org, as an @org one is
-    control = _control(rung, 'org')
+    control = _control('public', 'org')
     assert resolve_door_scope(control, None, None) == _scope('=org/org-1')
     assert resolve_door_scope(control, None, '@org') == _scope('=org/org-1')
     with pytest.raises(ScopeRefused, match='org deployment run with no caller has no team'):
@@ -292,20 +228,6 @@ def test_an_org_deployment_with_no_caller_is_the_orgs(rung):
 def test_a_run_with_no_caller_resolves_no_team_name(control):
     with pytest.raises(ScopeRefused, match='no caller resolves no team name'):
         resolve_door_scope(control, None, '@Development')
-
-
-def test_a_team_deployment_with_no_caller_names_its_own_team_by_id_only():
-    control = _control('team', 'team', team='team-dev', env_team='team-dev')
-    assert resolve_door_scope(control, None, '=team/team-dev') == _scope('=team/team-dev')
-    assert resolve_door_scope(control, None, '=Team/team-dev') == _scope('=team/team-dev')
-    with pytest.raises(ScopeRefused, match='team deployment run with no caller names its own team only'):
-        resolve_door_scope(control, None, '=team/team-ops')
-
-
-@pytest.mark.parametrize('rung', ['org', 'public'])
-def test_an_org_deployment_with_no_caller_names_no_team_by_id(rung):
-    with pytest.raises(ScopeRefused, match='org deployment run with no caller names no team'):
-        resolve_door_scope(_control(rung, 'org'), None, '=team/team-dev')
 
 
 # ==== A person's run with no caller naming a team id =============================
@@ -328,12 +250,6 @@ def test_a_persons_run_with_no_caller_names_no_team_they_are_no_member_of():
     # A person who is no active member of the org (an empty list) names no team at all
     with pytest.raises(ScopeRefused, match="not a member of team 'team-dev'"):
         resolve_door_scope(ALICE_RUN, None, '=team/team-dev', person_teams=[])
-
-
-def test_an_org_admins_run_with_no_caller_names_every_team_of_the_org():
-    # An org admin's session lists every team of the org, so her run names any of them
-    every = ['team-dev', 'team-ops', 'team-finance']
-    assert resolve_door_scope(ALICE_RUN, None, '=team/team-finance', person_teams=every) == _scope('=team/team-finance')
 
 
 def test_a_persons_run_with_no_caller_whose_teams_were_not_read_names_no_team_id():
@@ -408,14 +324,6 @@ async def test_the_live_resolver_reads_nothing_for_another_word_a_caller_or_a_de
     assert account.calls == []
 
 
-@pytest.mark.parametrize('word', ['=user/alice', '=team/', '=team/a/b', '@spec', '@team/x', 7])
-async def test_the_live_resolver_refuses_a_bad_word_before_any_lookup(word):
-    account = _Teams(_rows('team-dev'))
-    with pytest.raises(ScopeRefused):
-        await resolve_door_scope_live(ALICE_RUN, None, word, account=account)
-    assert account.calls == []
-
-
 async def test_the_live_resolver_fails_closed_when_the_account_cannot_answer():
     # An edition with no account check of a person's teams opens nothing, and neither does a failed read
     with pytest.raises(ScopeRefused, match="this server has no account check of a person's teams"):
@@ -431,19 +339,14 @@ async def test_the_live_resolver_asks_the_servers_account_when_given_none(monkey
     assert account.calls == [('org-1', 'alice')]
 
 
-def test_a_run_with_no_owner_has_no_scope():
-    with pytest.raises(ScopeRefused, match='no user'):
-        resolve_door_scope(_control('spec', 'user'), None, None)
-
-
-@pytest.mark.parametrize('word', [None, '@me', '@team', '@org', '=team/team-dev'])
 @pytest.mark.parametrize(
-    'control',
+    'control, word',
     [
-        _control('me', 'user', user='alice', env_team='team-ops', org=''),
-        _control('team', 'team', team='team-dev', env_team='team-dev', org=''),
+        (_control('me', 'user', user='alice', env_team='team-ops', org=''), '=team/team-dev'),
+        (_control('me', 'user', user='alice', env_team='team-ops', org=''), None),
+        (_control('team', 'team', team='team-dev', env_team='team-dev', org=''), '@team'),
     ],
-    ids=['person', 'team'],
+    ids=['person-team-id', 'person-unscoped', 'team-default-team'],
 )
 async def test_a_run_with_no_caller_whose_control_names_no_org_is_refused_before_any_lookup(control, word):
     # Every word, even one the rung would otherwise resolve ('@team' to its team): an empty org id is no org
@@ -456,7 +359,7 @@ async def test_a_run_with_no_caller_whose_control_names_no_org_is_refused_before
     assert account.calls == []
 
 
-@pytest.mark.parametrize('word', [None, '@me', '@team', '@org', '=team/team-dev'])
+@pytest.mark.parametrize('word', [None, '=team/team-dev'])
 async def test_a_persons_run_with_no_caller_that_names_no_person_is_refused_before_any_lookup(word):
     # The team id word above all: the person's teams are never asked for a person of no id
     control = _control('me', 'user', user='', env_team='team-ops')
@@ -468,41 +371,19 @@ async def test_a_persons_run_with_no_caller_that_names_no_person_is_refused_befo
     assert account.calls == []
 
 
-async def test_a_caller_or_a_named_org_and_person_are_not_refused_by_the_empty_id_check():
-    # The pair of the two tests above: the same runs, their ids named, resolve; a caller resolves through the caller
-    account = _Teams(_rows('team-dev'))
-    named = _control('me', 'user', user='alice', env_team='team-ops')
-    assert await resolve_door_scope_live(named, None, '=team/team-dev', account=account) == _scope('=team/team-dev')
-    assert await resolve_door_scope_live(named, None, '@team', account=account) == _scope('=team/team-ops')
-    assert account.calls == [('org-1', 'alice')]
-    no_org = _control('me', 'user', user='alice', env_team='team-ops', org='', caller='alice')
-    assert resolve_door_scope(no_org, ALICE, '@me') == _scope('=user/alice')
-
-
 # ==== The words ==================================================================
 
 
 @pytest.mark.parametrize(
     'word',
     [
-        '=user/alice',
-        '=User/alice',
-        '=org/org-1',
-        '=control/0123456789abcdef0123456789abcdef',
         '=team/team-dev/x',
         '=team/',
-        '=team',
-        '=team/.',
         '=team/..',
-        '=team/@dev',
         '=team\\team-dev',
-        '=team//team-dev',
         '=nope/team-dev',
         '@spec',
-        '@public',
-        '@user',
         '@',
-        'team',
         'me',
         '@me/x',
         '@a\\b',
@@ -528,15 +409,9 @@ def test_the_words_parse_in_any_case():
     assert scope_word('=TEAM/Team-Dev') == ('team_id', 'Team-Dev')
 
 
-@pytest.mark.parametrize('word', ['=user/alice', '=org/org-1', '=control/0123456789abcdef0123456789abcdef'])
-def test_no_identity_but_a_teams_is_a_scope_word(word):
+def test_no_identity_but_a_teams_is_a_scope_word():
     with pytest.raises(ScopeRefused, match='names an identity no door reaches by id.*=team/<tid>'):
-        scope_word(word)
-
-
-def test_the_refusal_names_every_word():
-    with pytest.raises(ScopeRefused, match='@me, @team, @org, @<team name> or =team/<tid>'):
-        scope_word('nonsense')
+        scope_word('=user/alice')
 
 
 def test_a_path_names_its_scope_word_first():

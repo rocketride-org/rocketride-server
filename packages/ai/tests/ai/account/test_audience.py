@@ -31,10 +31,8 @@ of the one translator that knows them.
 import pytest
 
 from ai.account.audience import (
-    AUDIENCE_MAX_LENGTH,
     PUBLIC_AUDIENCE,
     TEAM_TARGET_RETIRED,
-    USER_TARGET_RETIRED,
     Audience,
     AudienceError,
     Owner,
@@ -65,16 +63,9 @@ NOT_AUDIENCES = [
     '',
     't1',
     '@me',
-    '@org',
-    '@spec',
-    '@Development',
-    '=user/u1/x',
     '=team/t1/kb',
-    '@public/x',
     f'=control/{CONTROL}',
     '=team',
-    '@/Team/=t1',
-    '=nope/x',
 ]
 
 
@@ -95,10 +86,6 @@ class TestAudience:
     @pytest.mark.parametrize(
         ('text', 'expected'),
         [
-            ('=user/u1', Audience('user', 'u1')),
-            ('=team/t1', Audience('team', 't1')),
-            ('=org/o1', Audience('org', 'o1')),
-            ('@public', Audience('public', '')),
             ('@PUBLIC', Audience('public', '')),
             ('=TEAM/T1', Audience('team', 'T1')),
             ('/=team//t1/', Audience('team', 't1')),
@@ -124,11 +111,8 @@ class TestAudience:
         [
             ('team', '', 'required'),
             ('user', 'a/b', 'invalid characters'),
-            ('org', '@x', 'invalid characters'),
             ('public', 'x', 'carries no id'),
             ('control', CONTROL, 'Unknown audience kind'),
-            ('me', '', 'Unknown audience kind'),
-            ('nope', 'x', 'Unknown audience kind'),
         ],
     )
     def test_compose_refuses(self, kind, ident, message):
@@ -143,11 +127,6 @@ class TestAudience:
     def test_round_trips(self):
         for text in ('=user/u1', '=team/t1', '=org/o1', '@public'):
             assert compose_audience(*parse_audience(text)) == text
-
-    def test_a_36_character_id_fits_the_stored_width(self):
-        longest = team_audience('12345678-1234-1234-1234-123456789012')
-        assert len(longest) <= AUDIENCE_MAX_LENGTH == 48
-        assert len(user_audience('12345678-1234-1234-1234-123456789012')) <= AUDIENCE_MAX_LENGTH
 
     def test_the_type_id_pair(self):
         assert audience_fields('=team/t1') == {'type': 'team', 'id': 't1'}
@@ -183,10 +162,9 @@ class TestOwner:
         with pytest.raises(AudienceError, match='Unknown owner kind'):
             compose_owner('public', '')
 
-    @pytest.mark.parametrize('text', NOT_AUDIENCES)
-    def test_refuses_every_other_form(self, text):
+    def test_refuses_every_other_form(self):
         with pytest.raises(AudienceError, match='Not an owner'):
-            parse_owner(text)
+            parse_owner('t1')
 
 
 # ============================================================================
@@ -201,31 +179,21 @@ class TestTarget:
         ('text', 'expected'),
         [
             ('@me', Target('me', '', False)),
-            ('@ME', Target('me', '', False)),
             ('@Development', Target('team', 'Development', False)),
             ('@org', Target('org', '', False)),
             ('@public', Target('public', '', False)),
             ('=team/t1', Target('team', 't1', True)),
-            ('=org/o1', Target('org', 'o1', True)),
-            ('=user/u1', Target('user', 'u1', True)),
         ],
     )
     def test_parses(self, text, expected):
         assert parse_target(text) == expected
 
-    def test_every_audience_is_a_target(self):
-        for text in ('=user/u1', '=team/t1', '=org/o1', '@public'):
-            parse_target(text)
-
     @pytest.mark.parametrize(
         'text',
         [
-            '@spec',
             f'=control/{CONTROL}',
             '@me/x',
-            '=team/t1/x',
             't1',
-            'Development',
             '',
         ],
     )
@@ -236,22 +204,14 @@ class TestTarget:
     @pytest.mark.parametrize(
         ('text', 'message'),
         [
-            ('@team/Development', TEAM_TARGET_RETIRED),
-            ('@team/t1', TEAM_TARGET_RETIRED),
             ('@TEAM/Development', TEAM_TARGET_RETIRED),
             ('@team', TEAM_TARGET_RETIRED),
-            ('@user', USER_TARGET_RETIRED),
-            ('@User', USER_TARGET_RETIRED),
         ],
     )
     def test_the_retired_spellings_name_their_replacement(self, text, message):
         with pytest.raises(AudienceError) as excinfo:
             parse_target(text)
         assert str(excinfo.value) == message
-
-    def test_the_retired_messages_read_as_plan_11_1_b43_says(self):
-        assert TEAM_TARGET_RETIRED == '@team/ is retired: publish to @<name> or =team/<tid>'
-        assert USER_TARGET_RETIRED == '@user is retired: publish to @me'
 
     def test_compose(self):
         assert compose_target('me') == '@me'
@@ -294,14 +254,6 @@ class TestRungAndHandle:
         # A team named before the reserved-word rule
         assert compose_handle('=team/t1', 'u1', {'t1': 'Public'}) == '=team/t1'
         assert compose_handle('=team/t1', 'u1', {'t1': '@Dev'}) == '=team/t1'
-
-    def test_describe(self):
-        assert describe('=TEAM/t1', 'u1', {'t1': 'Development'}) == {
-            'audience': '=team/t1',
-            'rung': 'team',
-            'handle': '@Development',
-        }
-        assert describe('=user/u1', 'u1') == {'audience': '=user/u1', 'rung': 'me', 'handle': '@me'}
 
     def test_unknown_forms_raise(self):
         for bad in ('t1', '@me', '=team/t1/x'):

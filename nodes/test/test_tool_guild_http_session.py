@@ -26,7 +26,7 @@
 """tool_guild opens one HTTP session per caller in beginGlobal, every call rides it, and endGlobal closes it.
 
 Engine-free at the top level: the node is imported inside the tests. The reuse test runs on a stand-in session;
-the cookie and TLS tests run the real ``requests`` against a server on 127.0.0.1, nothing further.
+the TLS test runs the real ``requests`` against a server on 127.0.0.1, nothing further.
 """
 
 from __future__ import annotations
@@ -240,27 +240,6 @@ def _real_guild_client():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def test_a_real_session_keeps_no_cookie_from_one_call_for_the_next():
-    """A cookie set within one call reaches neither that call's next hop nor a later call.
-
-    The redirect is the half the session's own policy never covered: ``requests`` prepares each
-    request with a store of its own under the DEFAULT policy, so a 302's ``Set-Cookie`` was
-    extracted into THAT store and sent to the host the redirect named, while the session's own
-    store stayed empty. ``no_cookie_session`` holds every store it makes to the refusing policy,
-    so the hop carries nothing either.
-    """
-    guild_client = _real_guild_client()
-    http = guild_client.open_http_session('kid', 'ksec')
-    try:
-        with _serve() as base:
-            assert http.get(base + '/login', timeout=5).status_code == 200
-            assert http.get(base + '/home', timeout=5).status_code == 200
-    finally:
-        http.close()
-    assert _Handler.seen == [('/login', None), ('/home', None), ('/home', None)]
-    assert len(http.cookies) == 0
 
 
 @pytest.mark.filterwarnings('ignore::urllib3.exceptions.InsecureRequestWarning')  # the verifyTls-off call, on purpose

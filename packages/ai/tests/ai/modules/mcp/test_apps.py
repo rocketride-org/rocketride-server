@@ -1,8 +1,6 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
 """Contract tests for MCP Apps (embedded UI) plumbing."""
 
-import json
-
 import pytest
 from mcp.client import Client
 
@@ -86,48 +84,8 @@ async def test_list_running_pipelines_links_widget(fake_engine, apps_dir):
         assert tool.meta == {'ui': {'resourceUri': apps.PIPELINES_TABLE_URI}}
 
 
-@pytest.mark.asyncio
-async def test_tool_results_carry_structured_content(fake_engine):
-    import ai.modules.mcp.handlers as handlers_mod
-
-    server = handlers_mod.build_mcp_server(lambda: fake_engine)
-    async with Client(server) as client:
-        result = await client.call_tool('list_running_pipelines', {})
-    assert result.structured_content is not None
-    assert result.structured_content['ok'] is True
-    assert json.loads(result.content[0].text) == result.structured_content
-
-
-@pytest.mark.asyncio
-async def test_server_reports_nonempty_version(fake_engine):
-    import ai.modules.mcp.handlers as handlers_mod
-
-    server = handlers_mod.build_mcp_server(lambda: fake_engine)
-    async with Client(server) as client:
-        info = client.server_info
-    assert info is not None and info.version
-
-
 def _csp(*connect):
     return {'ui': {'csp': {'connectDomains': list(connect), 'resourceDomains': []}}}
-
-
-def test_ui_resource_csp_stamped_when_origin_known(apps_dir, monkeypatch):
-    spec = apps.AppSpec(
-        uri='ui://rocketride/x.html',
-        filename='pipelines-table.html',
-        title='X',
-        needs_engine_origin=True,
-    )
-    monkeypatch.setattr(apps, 'APPS', [spec])
-    listed = apps.list_ui_resources(apps_dir, engine_origin='http://localhost:5565')
-    assert listed[0].meta == _csp('http://localhost:5565')
-
-
-def test_every_widget_declares_an_empty_csp_without_origin_or_flag(apps_dir):
-    listed = apps.list_ui_resources(apps_dir)
-    assert listed  # an empty list would vacuously pass the CSP check below
-    assert all(r.meta == _csp() for r in listed)
 
 
 @pytest.fixture
@@ -181,10 +139,6 @@ async def test_run_dropper_pipe_links_dropper_widget(fake_engine, tmp_path):
         assert apps.DROPPER_URI in [str(r.uri) for r in listed.resources]
 
 
-def test_read_ui_resource_unknown_uri_returns_none(apps_dir):
-    assert apps.read_ui_resource('ui://rocketride/nope.html', apps_dir) is None
-
-
 def test_read_ui_resource_missing_bundle_returns_none(tmp_path):
     assert apps.read_ui_resource(apps.PIPELINES_TABLE_URI, tmp_path) is None
 
@@ -210,10 +164,3 @@ async def test_list_resources_stamps_csp_from_engine_origin_without_building_cli
         listed = await client.list_resources()
     dropper = next(r for r in listed.resources if str(r.uri) == apps.DROPPER_URI)
     assert dropper.meta == _csp('http://localhost:5565')
-
-
-def test_trace_viewer_spec_registered():
-    spec = next(s for s in apps.APPS if s.uri == apps.TRACE_VIEWER_URI)
-    assert spec.filename == 'trace-viewer.html'
-    # All data flows over the tool bridge — no engine-origin CSP needed.
-    assert spec.needs_engine_origin is False

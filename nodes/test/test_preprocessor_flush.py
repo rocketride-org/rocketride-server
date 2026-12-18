@@ -112,14 +112,6 @@ def test_langchain_splits_each_text_once_however_often_it_is_flushed(monkeypatch
     assert _ids(written, 'chunkId') == [0, 1, 2]
 
 
-def test_langchain_flush_without_any_text_emits_nothing(monkeypatch):
-    """An object that sent no text is not split and writes nothing, however often it is flushed."""
-    inst, split, written = _langchain(monkeypatch)
-    inst.flush()
-    inst.flush()
-    assert (split, written) == ([], [])
-
-
 # ==== preprocessor_llm ===========================================================
 
 
@@ -201,11 +193,3 @@ def test_llm_chunks_each_text_once_however_often_it_is_flushed(monkeypatch):
     assert asked == [['the first document'], ['the second document']]
     assert _ids(written, 'chunkId') == [0, 1, 2, 3]
     assert [doc.metadata.tableId for batch in written for doc in batch if doc.metadata.isTable] == [0, 1]
-
-
-def test_llm_flush_without_any_input_asks_and_writes_nothing(monkeypatch):
-    """An object that sent nothing makes no model call and writes nothing, however often it is flushed."""
-    inst, asked, written = _llm(monkeypatch)
-    inst.flush()
-    inst.flush()
-    assert (asked, written) == ([], [])

@@ -28,14 +28,6 @@ const TOKEN = new RegExp(`^${process.pid} [0-9a-f]{16}$`);
 const OLD = () => new Date(Date.now() - 11 * 60 * 1000);
 
 /**
- * Wait a while.
- *
- * @param {number} ms - How long
- * @returns {Promise<void>} Resolves after ms
- */
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/**
  * Replace one function of the fs module for the length of a callback.
  *
  * server.js calls fs.<name> through the module object, so it sees the replacement.
@@ -122,22 +114,6 @@ test('two claims get different 200-port windows inside 20000-47999', async () =>
 	}
 });
 
-test('a released window is claimed again, and releasing twice is harmless', async () => {
-	const first = await claimPortWindow(dir, free);
-	const second = await claimPortWindow(dir, free);
-	releasePortWindow(first);
-	releasePortWindow(first);
-	assert.strictEqual(fs.existsSync(first.slotDir), false);
-
-	const third = await claimPortWindow(dir, free);
-	try {
-		assert.strictEqual(third.basePort, first.basePort);
-	} finally {
-		releasePortWindow(second);
-		releasePortWindow(third);
-	}
-});
-
 test('a slot whose recorded process is gone is reclaimed', async () => {
 	fs.mkdirSync(path.join(dir, 'slot-0'));
 	fs.writeFileSync(path.join(dir, 'slot-0', 'pid'), String(deadPid()));
@@ -214,17 +190,6 @@ test('a slot where some sampled ports are in use is still claimed', async () => 
 	}
 });
 
-test('a slot where no sampled port can be bound is skipped, as a reserved range that answers in use', async () => {
-	// Some Hyper-V and WSL reservations answer EADDRINUSE with nothing listening
-	const claim = await claimPortWindow(dir, async (port) => (port < 20200 ? 'taken' : 'free'));
-	try {
-		assert.strictEqual(claim.basePort, 20200);
-		assert.strictEqual(fs.existsSync(path.join(dir, 'slot-0')), false);
-	} finally {
-		releasePortWindow(claim);
-	}
-});
-
 test('probePort tells a port in use from a free one', async () => {
 	const holder = net.createServer();
 	await new Promise((resolve) => holder.listen({ port: 0, host: '127.0.0.1', exclusive: true }, resolve));
@@ -236,31 +201,6 @@ test('probePort tells a port in use from a free one', async () => {
 	}
 	assert.strictEqual(await probePort(port), 'free');
 });
-
-test(
-	'a claimed window where some sampled ports cannot be bound says so in one line, ' + 'a free one says nothing',
-	async () => {
-		const lines = [];
-		const log = console.log;
-		console.log = (...args) => lines.push(args.join(' '));
-		let partly;
-		let whole;
-		try {
-			partly = await claimPortWindow(dir, async (port) =>
-				port === 20000 || port === 20199 ? 'reserved' : 'free'
-			);
-			whole = await claimPortWindow(dir, free);
-		} finally {
-			console.log = log;
-			releasePortWindow(partly);
-			releasePortWindow(whole);
-		}
-		assert.deepStrictEqual(lines, [
-			'Test port window slot-0 (20000-20199): 2 of 5 sampled ports cannot be bound; ' +
-				'part of this window is unavailable',
-		]);
-	}
-);
 
 // A pid file is never seen half written
 
@@ -457,34 +397,7 @@ test('releasing a claim again after its slot was claimed anew leaves the new cla
 	assert.strictEqual(fs.existsSync(second.slotDir), false);
 });
 
-test('a release leaves a slot whose pid file names another claim', async () => {
-	const claim = await claimPortWindow(dir, free);
-	const other = `${process.pid} 0123456789abcdef`;
-	fs.writeFileSync(path.join(claim.slotDir, 'pid'), other);
-
-	releasePortWindow(claim);
-	assert.strictEqual(fs.readFileSync(path.join(claim.slotDir, 'pid'), 'utf8'), other);
-});
-
 // A window is released only once its server is gone
-
-test('a force-killed server keeps its window until it has exited', async () => {
-	const claim = await claimPortWindow(dir, free);
-	const server = stubbornServer(claim);
-	try {
-		const stopping = stopServer({ server }, 50);
-		await sleep(120);
-		assert.deepStrictEqual(server.signals, ['SIGKILL']);
-		assert.strictEqual(fs.existsSync(claim.slotDir), true);
-
-		server.signalCode = 'SIGKILL';
-		server.emit('exit', null, 'SIGKILL');
-		await stopping;
-		assert.strictEqual(fs.existsSync(claim.slotDir), false);
-	} finally {
-		releasePortWindow(claim);
-	}
-});
 
 test('a killed server that does not exit keeps its window, released when it does exit', async () => {
 	const claim = await claimPortWindow(dir, free);

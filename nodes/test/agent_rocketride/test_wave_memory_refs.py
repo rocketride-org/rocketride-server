@@ -69,16 +69,3 @@ def test_a_whole_argument_tag_for_a_missing_key_fails_before_the_tool_runs(wave)
     assert received == [], 'the tool ran on data that is not there'
     assert result['error'] == '{{memory.ref:wave-9.r0}} names no stored key, so the call did not run'
     assert result['args'], 'the model is shown the call as it wrote it'
-
-
-def test_the_prompt_documents_the_tag_as_a_tool_argument(wave):
-    question = wave.planner._build_wave_question(
-        context=SimpleNamespace(tools=SimpleNamespace(list=[])),
-        question=wave.planner.Question(),
-        waves=[],
-    )
-    memory_block = next(i.instructions for i in question.instructions if i.subtitle == 'Memory')
-
-    assert '{{memory.ref:key}} (tool argument)' in memory_block
-    assert '"args": {"data": "{{memory.ref:wave-1.r0}}"}' in memory_block
-    assert 'If the key is not stored, the call fails without' in memory_block

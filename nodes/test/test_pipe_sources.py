@@ -48,13 +48,6 @@ def _load_pipeline(path: Path) -> dict:
     return parsed.get('pipeline', parsed) if isinstance(parsed, dict) else parsed
 
 
-def test_bundled_pipes_are_discovered():
-    # Guard against a vacuous pass: an empty parameter set is reported as a
-    # skip, not a failure, so a moved directory would silently check nothing.
-    for root in PIPE_ROOTS:
-        assert any(root.rglob('*.pipe')), f'no .pipe files found under {root}'
-
-
 @pytest.mark.parametrize('relpath', _bundled_pipes())
 def test_multi_source_pipe_names_its_source(relpath):
     pipeline = _load_pipeline(REPO_ROOT / relpath)

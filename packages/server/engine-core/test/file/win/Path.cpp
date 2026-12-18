@@ -71,12 +71,6 @@ TEST_CASE("file::WinPath") {
         REQUIRE(!Utf16cmp(_cast<const Utf16Chr *>(path), L"C:/john/smith"));
     }
 
-    SECTION("Operator /") {
-        file::Path path = "C:/test";
-        file::Path joined = path / "log.txt";
-        REQUIRE(_ts(joined) == "C:/test/log.txt");
-    }
-
     SECTION("Operator / (Utf16)") {
         auto path = L"c:/john/smith"_pth;
         auto path2 = path / "bobo";

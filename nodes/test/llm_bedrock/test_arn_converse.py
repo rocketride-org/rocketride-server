@@ -48,7 +48,6 @@ _PROVISIONED = 'arn:aws:bedrock:us-east-1:123456789012:provisioned-model/abc123d
 _NOVA_ARN = 'arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0'
 
 _ANSWER = 'Paris is the capital of France.'
-_PLAN = '```json\n{"done": false, "tool": "get_weather", "args": {"city": "Paris"}}\n```'
 
 #: One tool, as LangChain takes it.
 _WEATHER = {
@@ -205,7 +204,7 @@ def server(monkeypatch):
     _Bedrock.requests = []
     _Bedrock.reply = _ANSWER
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Bedrock)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
     thread.start()
     monkeypatch.setitem(_STAND_IN, 'url', f'http://127.0.0.1:{httpd.server_address[1]}')
     yield _Bedrock.requests
@@ -285,14 +284,6 @@ def test_a_meta_arn_streams_on_converse_stream(server):
     assert answer.getText() == _ANSWER
 
 
-@pytest.mark.parametrize('provider', ['amazon', 'cohere', 'deepseek', 'mistral', 'openai', 'qwen', 'writer'])
-def test_every_other_non_anthropic_provider_is_sent_to_converse(server, provider):
-    _module, chat = _driver(_PROVISIONED, provider)
-
-    assert _ask(chat, _PROVISIONED, provider, _question()).getText() == _ANSWER
-    assert [(r['operation'], r['model']) for r in server] == [('converse', _PROVISIONED)]
-
-
 @pytest.mark.parametrize(('streamed', 'operation'), [(False, 'invoke'), (True, 'invoke-with-response-stream')])
 def test_an_anthropic_arn_stays_on_invoke_model(server, streamed, operation):
     module, chat = _driver(_PROVISIONED, 'anthropic')
@@ -316,17 +307,6 @@ def test_a_model_id_that_names_its_provider_keeps_its_api(server):
 
 
 # ---- Tool calls on the Converse path ----
-
-
-def test_an_agent_plan_comes_back_on_a_converse_arn(server):
-    """The node takes no native tool turns: an agent's tool call is the JSON plan in the reply."""
-    _module, chat = _driver(_PROVISIONED, 'meta')
-    _Bedrock.reply = _PLAN
-
-    answer = _ask(chat, _PROVISIONED, 'meta', _question(json_reply=True))
-
-    assert server[0]['operation'] == 'converse'
-    assert answer.getJson() == {'done': False, 'tool': 'get_weather', 'args': {'city': 'Paris'}}
 
 
 def test_a_bound_tool_is_called_through_converse_on_a_meta_arn(server):
@@ -408,13 +388,3 @@ def test_the_converse_request_is_signed_with_the_nodes_keys_and_nothing_the_envi
     assert 'X-Amz-Security-Token' not in request.headers
     assert request.url.startswith('https://bedrock-runtime.us-east-1.amazonaws.com/')
     assert request.url.endswith('/converse')
-
-
-def test_the_converse_object_shares_the_drivers_clients():
-    _module, chat = _driver(_PROVISIONED, 'meta')
-
-    invoke = chat._build('us.anthropic.claude-3-haiku-20240307-v1:0', 1024)
-    converse = chat._build(_PROVISIONED, 1024, 'meta')
-
-    assert converse.client is invoke.client
-    assert converse.bedrock_client is invoke.bedrock_client

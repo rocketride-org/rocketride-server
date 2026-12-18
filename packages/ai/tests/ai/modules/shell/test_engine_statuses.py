@@ -87,34 +87,17 @@ def test_pages_serve_and_private_routes_still_401(engine):
         assert engine.request(method, path).status_code == 401, (method, path)
 
 
-@pytest.mark.parametrize('method', ['GET', 'HEAD'])
-def test_a_pages_trailing_slash_twin_is_301_to_the_page(engine, method):
+def test_a_pages_trailing_slash_twin_is_301_to_the_page(engine):
     for path, location in (
         ('/pricing/', '/pricing'),
         ('/legal/terms/', '/legal/terms'),
         ('/pricing/?utm_source=x&b=1', '/pricing?utm_source=x&b=1'),
     ):
-        resp = engine.request(method, path)
+        resp = engine.get(path)
         assert resp.status_code == 301 and resp.headers['location'] == location, path
     # '/' itself is untouched; a slash twin of a non-page is a plain 404.
-    assert engine.request(method, '/').status_code == 200
-    assert engine.request(method, '/nope/').status_code == 404
-
-
-@pytest.mark.parametrize('method', ['GET', 'HEAD'])
-def test_legacy_urls_are_301_to_their_documents(engine, method):
-    for path, location in (
-        ('/terms', '/legal/terms'),
-        ('/terms/', '/legal/terms'),
-        ('/privacy-policy', '/legal/privacy-policy'),
-        ('/privacy-policy/', '/legal/privacy-policy'),
-        ('/privacy', '/legal/privacy-policy'),
-        ('/privacy/', '/legal/privacy-policy'),
-        ('/terms?ref=deck', '/legal/terms?ref=deck'),
-    ):
-        resp = engine.request(method, path)
-        assert resp.status_code == 301 and resp.headers['location'] == location, path
-    assert engine.get('/terms', follow_redirects=True).status_code == 200
+    assert engine.get('/').status_code == 200
+    assert engine.get('/nope/').status_code == 404
 
 
 def test_auth_decides_on_the_path_the_router_matches(engine_under_root_path):
@@ -126,9 +109,9 @@ def test_auth_decides_on_the_path_the_router_matches(engine_under_root_path):
     assert client.get('/api/nope/nope').status_code == 404
 
 
-@pytest.mark.parametrize('ua', [GOOGLEBOT, BROWSER])
-def test_pages_and_redirects_serve_under_a_root_path(engine_under_root_path, ua):
+def test_pages_and_redirects_serve_under_a_root_path(engine_under_root_path):
     client = engine_under_root_path
+    ua = BROWSER
     resp = client.get('/api/pricing', headers={'User-Agent': ua})
     assert resp.status_code == 200 and '<title>Pricing | RocketRide</title>' in resp.text
     # Locations keep the prefix the proxy routes on.

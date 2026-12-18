@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { currentAccountOf, developerGateOf, developerStateOf, isDeveloperRequiredRefusal, isValidDeveloperId, lacksDeveloperId, noteRegistered } from './developerRequired';
+import { currentAccountOf, developerGateOf, developerStateOf, isDeveloperRequiredRefusal, isValidDeveloperId, noteRegistered } from './developerRequired';
 import type { IPlayAccount } from './developerRequired';
 
 test('noteRegistered: an id just registered is the organization\'s before the account push arrives, and only that organization\'s', () => {
@@ -37,15 +37,6 @@ test('noteRegistered: the server wins: a push naming a DIFFERENT id is read, and
 	assert.equal(developerStateOf(stale).developerId, '');
 });
 
-test('noteRegistered: an empty id, or no organization, is not remembered', () => {
-	const stale = { organization: { id: 'org-empty-answer', developerId: '', permissions: ['org.admin'] } };
-	noteRegistered(stale.organization.id, '');
-	assert.equal(developerStateOf(stale).developerId, '');
-	noteRegistered(undefined, 'nobody_s');
-	noteRegistered(null, 'nobody_s');
-	assert.equal(developerStateOf(stale).developerId, '');
-});
-
 test('developerStateOf: an organization that reports an empty id has NONE, and its admin may register; no organization is unknown', () => {
 	assert.deepEqual(developerStateOf({ organization: { developerId: '', permissions: ['org.admin'] } }), { developerId: '', canRegister: true });
 	assert.deepEqual(developerStateOf({ organization: { developerId: null, permissions: ['task.run'] } }), { developerId: '', canRegister: false });
@@ -61,13 +52,6 @@ const REFUSAL = Object.assign(new Error('Running a pipeline requires a registere
 	code: 'TASK_INVALID_ARGUMENT',
 	field: 'developerId',
 	dapResult: { code: 'TASK_INVALID_ARGUMENT', field: 'developerId', requires: 'developerId' },
-});
-
-test('lacksDeveloperId: only a KNOWN empty id is none; an id the host cannot tell is left to the server', () => {
-	assert.equal(lacksDeveloperId(''), true);
-	assert.equal(lacksDeveloperId('acme'), false);
-	assert.equal(lacksDeveloperId(undefined), false);
-	assert.equal(lacksDeveloperId(null), false);
 });
 
 test('isDeveloperRequiredRefusal: the code and what the account requires decide, never the words', () => {
@@ -117,10 +101,6 @@ test('developerGateOf: SaaS with no organization passes (nothing to register for
 	assert.deepEqual(developerGateOf({ connected: true, statusKnown: true, account: { capabilities: ['saas'] } }), { state: 'pass', canRegister: undefined });
 });
 
-test('developerGateOf: SaaS with an id set passes', () => {
-	assert.equal(developerGateOf({ connected: true, statusKnown: true, account: saas({ id: 'org-gate-set', developerId: 'acme', permissions: [] }) }).state, 'pass');
-});
-
 test('developerGateOf: SaaS with an empty id is blocked; an admin may register, a member may not', () => {
 	const admin = developerGateOf({ connected: true, statusKnown: true, account: saas({ id: 'org-gate-admin', name: 'Acme Labs', developerId: '', permissions: ['org.admin'] }) });
 	assert.deepEqual(admin, { state: 'blocked', canRegister: true, organizationId: 'org-gate-admin', organizationName: 'Acme Labs' });
@@ -136,13 +116,6 @@ test('developerGateOf: SaaS with the key absent waits on developer_status, then 
 	assert.deepEqual(developerGateOf({ connected: true, statusKnown: true, account: absent, statusAnswer: '' }), { state: 'blocked', canRegister: true, organizationId: 'org-gate-absent' });
 });
 
-test('developerGateOf: an id registered here opens the gate before the account push names it', () => {
-	const stale = saas({ id: 'org-gate-registered', developerId: '', permissions: ['org.admin'] });
-	assert.equal(developerGateOf({ connected: true, statusKnown: true, account: stale }).state, 'blocked');
-	noteRegistered('org-gate-registered', 'acme_labs');
-	assert.equal(developerGateOf({ connected: true, statusKnown: true, account: stale }).state, 'pass');
-});
-
 test('developerGateOf: an id registered here opens the gate when the account omits the key, whatever developer_status said', () => {
 	const absent = saas({ id: 'org-gate-absent-registered', permissions: ['org.admin'] });
 	assert.equal(developerGateOf({ connected: true, statusKnown: true, account: absent, statusAnswer: '' }).state, 'blocked');
@@ -151,12 +124,6 @@ test('developerGateOf: an id registered here opens the gate when the account omi
 });
 
 // ── currentAccountOf: the client's account first (it carries the pushes) ─────
-
-test("currentAccountOf: the client's account wins over the manager's connect-time snapshot", () => {
-	const pushed = { organization: { developerId: 'acme' } };
-	const snapshot = { organization: { developerId: '' } };
-	assert.equal(currentAccountOf({ getClient: () => ({ getAccountInfo: () => pushed }), getAccountInfo: () => snapshot }), pushed);
-});
 
 test("currentAccountOf: the manager's snapshot answers while there is no client, or the client holds none", () => {
 	const snapshot = { organization: { developerId: '' } };

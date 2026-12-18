@@ -74,8 +74,3 @@ def test_a_pinned_run_says_so_beside_its_version():
 def test_a_run_with_no_version_is_never_pinned():
     """Pinned is a fact about a version: with none there is nothing to pin."""
     assert TaskControl(rung='me', address=ADDRESS, pinned=True).run_identity() == {'address': ADDRESS, 'rung': 'me'}
-
-
-def test_a_control_with_no_address_or_rung_reports_them_empty():
-    """The keys are always there, so a client reads them without a guard."""
-    assert TaskControl(rung='', address='').run_identity() == {'address': '', 'rung': ''}

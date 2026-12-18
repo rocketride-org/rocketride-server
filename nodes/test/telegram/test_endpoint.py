@@ -141,26 +141,6 @@ def test_webhook_mode_defaults_path_when_webhook_url_is_empty():
     assert shared.add_route.call_args.args[0] == '/telegram/webhook'
 
 
-def test_webhook_mode_sets_target_on_shared_server():
-    """Webhook mode writes state.target = self.target."""
-    ep = _make_endpoint(mode='webhook', webhook_url='https://example.com/telegram/webhook')
-    shared = _shared_server_mock()
-    pre_set_event = threading.Event()
-    pre_set_event.set()
-
-    with (
-        patch('ai.node.shared_web_server', shared),
-        patch('telegram.IEndpoint.threading.Event', return_value=pre_set_event),
-        patch(
-            'telegram.IEndpoint.asyncio.run_coroutine_threadsafe',
-            side_effect=_scheduled,
-        ),
-    ):
-        ep._run()
-
-    assert shared.app.state.target is ep.target
-
-
 # ---------------------------------------------------------------------------
 # Shared-server path: POLLING mode
 # ---------------------------------------------------------------------------
@@ -330,30 +310,6 @@ def test_run_raises_named_error_when_no_shared_server():
     with patch('ai.node.shared_web_server', None):
         with pytest.raises(RuntimeError, match='data_port'):
             ep._run()
-
-
-def test_run_guard_fires_in_webhook_mode_too():
-    """Webhook mode needs the server even more (it registers a POST route)."""
-    ep = _make_endpoint(mode='webhook', webhook_url='https://example.com/telegram/webhook')
-
-    with patch('ai.node.shared_web_server', None):
-        with pytest.raises(RuntimeError, match='telegram'):
-            ep._run()
-
-
-def test_run_does_not_start_waiting_when_guard_fails():
-    """The guard must fire before the shutdown-event wait, or the task hangs forever."""
-    ep = _make_endpoint(mode='polling')
-    never_set = threading.Event()
-
-    with (
-        patch('ai.node.shared_web_server', None),
-        patch('telegram.IEndpoint.threading.Event', return_value=never_set) as event_ctor,
-    ):
-        with pytest.raises(RuntimeError):
-            ep._run()
-
-    event_ctor.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

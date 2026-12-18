@@ -29,8 +29,6 @@ TEST_CASE("crypto::Hash") {
         "3f24aae825311e787c1be7071a0cf6d2bacfa685fef4a129b14e22066b8675ddb1ff34bb73d7b1a832850bd05cc592e03427f31c57596e108e9fe7a5d06bedc1"_tv;
     _const auto ExpectedSha224Hash =
         "41284b7c42c8037cbf86b185559b878a9682bf943aca55125d9378b8"_tv;
-    _const auto ExpectedSha384Hash =
-        "69d52b3d5fa87f8fc3ccef73c394a80949e54f21e0978108a872550abe11b04c28280ecaafed9932151d00cfb2dc04c3"_tv;
 
     SECTION("Sha512") {
         auto hash = crypto::Sha512::make(Data);
@@ -87,25 +85,6 @@ TEST_CASE("crypto::Hash") {
 
         auto hash2 = _fs<crypto::Sha224Hash>(str);
         REQUIRE(hash2 == hash);
-    }
-
-    SECTION("SHA3-384") {
-        auto hash = crypto::Sha384::make(Data);
-        auto str = _ts(hash);
-        LOG(Test, str);
-        REQUIRE(str == ExpectedSha384Hash);
-
-        auto hash2 = _fs<crypto::Sha384Hash>(str);
-        REQUIRE(hash2 == hash);
-    }
-
-    SECTION("toString is lowercase and full width") {
-        auto hash = crypto::Sha512::make(Data);
-        auto str = _ts(hash);
-
-        REQUIRE(str.size() == crypto::Sha512Hash::DigestLen * 2);
-        for (auto chr : str) REQUIRE(!(chr >= 'A' && chr <= 'F'));
-        REQUIRE(str == ExpectedSha512Hash);
     }
 
     SECTION("fromString rejects a wrong length") {

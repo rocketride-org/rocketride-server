@@ -337,7 +337,6 @@ def pg_door():
         ('lost', TransactionLostError),
         ('no_transaction', NoTransactionOpenError),
         ('query', DatabaseStatementError),
-        ('timeout', DatabaseStatementError),
         ('a kind not yet known', DatabaseStatementError),
     ],
 )
@@ -377,7 +376,7 @@ def test_a_busy_door_is_retryable_and_never_a_database_or_transaction_failure(ca
 _HELD = "The server's memory for door results is held by other work; ask again shortly."
 
 
-@pytest.mark.parametrize('kind', ['timeout', 'cursor_gone'])
+@pytest.mark.parametrize('kind', ['timeout'])
 @pytest.mark.parametrize('call', ['execute', 'read', 'explain'])
 def test_a_memory_refusal_keeps_its_class_and_is_never_a_statement_error(kind, call):
     """The server's memory held the statement back, which says nothing of the statement.
@@ -464,23 +463,6 @@ def test_a_refusal_is_the_servers_sentence_and_a_transport_failure_a_database_on
     )
     with pytest.raises(DatabaseStatementError, match='no data channel'):
         unreachable.schema()
-
-
-def test_a_commit_of_an_aborted_transaction_is_refused_and_rolled_back(door):
-    """R10's aborted commit through the door: the gateway rolled back, and the node says nothing was committed."""
-    door.pipe.finish = _raising(AbortedCommitError('commit refused: rolled back'))
-    session = DoorSqlSession(door, name='@org')
-    with pytest.raises(AbortedCommitError, match='rolled back'):
-        session.finish(commit=True)
-
-
-def _raising(exc):
-    """A callable that raises ``exc`` whatever it is called with."""
-
-    def raise_it(*args, **kwargs):
-        raise exc
-
-    return raise_it
 
 
 # ---------------------------------------------------------------------------

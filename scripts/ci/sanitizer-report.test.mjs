@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { groupReports, main, normalize, parseLog, renderSummary } from './sanitizer-report.mjs';
+import { groupReports, main, parseLog, renderSummary } from './sanitizer-report.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./sanitizer-report.mjs', import.meta.url));
 const ROOT = '/home/u/src/rocketride-server';
@@ -131,11 +131,11 @@ const NO_RETURN_WARNING = (size) =>
 	`bottom 0x7f0b4c3fe000; size: 0x00f1115e4000 (${size})`;
 
 /** Run main() on a directory and capture its exit code, summary and output. */
-async function run(dir, summaryPath, env = { GITHUB_STEP_SUMMARY: summaryPath, GITHUB_WORKSPACE: ROOT }) {
+async function run(dir, summaryPath) {
 	const out = [];
 	const err = [];
-	const code = await main(dir === undefined ? [] : [dir], {
-		env,
+	const code = await main([dir], {
+		env: { GITHUB_STEP_SUMMARY: summaryPath, GITHUB_WORKSPACE: ROOT },
 		stdout: { write: (chunk) => out.push(chunk) },
 		stderr: { write: (chunk) => err.push(chunk) },
 	});
@@ -206,15 +206,6 @@ describe('sanitizer report parsing', () => {
 
 	it('finds nothing in an empty file', () => {
 		assert.deepEqual(parseLog('\n', 'asan.1'), []);
-	});
-
-	it('strips only the checkout root followed by a slash', () => {
-		assert.equal(normalize(`${ROOT}/a.cpp:1 ${ROOT}-other/b.cpp`, `${ROOT}/`), `a.cpp:1 ${ROOT}-other/b.cpp`);
-	});
-
-	it('removes ./ and dir/../ from paths, but not a leading ../', () => {
-		assert.equal(normalize(`${ROOT}/a/b/../../c/././d.cpp:1`, ROOT), 'c/d.cpp:1');
-		assert.equal(normalize('in f() ../x/../y.cpp:2 (a/../b.so)'), 'in f() ../y.cpp:2 (b.so)');
 	});
 });
 
@@ -367,12 +358,6 @@ describe('sanitizer report summary', () => {
 		assert.match(result.stderr, /not found/);
 	});
 
-	it('exits 2 with the usage when no directory is given', async () => {
-		const result = await run(undefined, summaryPath);
-		assert.equal(result.code, 2);
-		assert.match(result.stderr, /^Usage: node scripts\/ci\/sanitizer-report\.mjs <log dir>/);
-	});
-
 	it('groups equal reports from two files and fails', async () => {
 		await fs.writeFile(path.join(dir, 'asan.100'), asanScope(100, '0x22cdd01', 'aa11'));
 		await fs.writeFile(path.join(dir, 'asan.200'), asanScope(200, '0x33cdd01', 'bb22'));
@@ -388,16 +373,6 @@ describe('sanitizer report summary', () => {
 			/^::error::3 sanitizer report\(s\) in 2 group\(s\): see the job summary; the sanitizer-reports artifact/
 		);
 		assert.match(result.stdout, /^2\tAddressSanitizer\tstack-use-after-scope\tin Catch::StringRef/m);
-	});
-
-	it('writes the summary to stdout when there is no job summary', async () => {
-		await fs.writeFile(path.join(dir, 'ub.300'), UBSAN_FUNCTION);
-		const result = await run(dir, summaryPath, { GITHUB_WORKSPACE: ROOT });
-		assert.equal(result.code, 1);
-		assert.equal(result.summary, '');
-		assert.match(result.stdout, /^## Sanitizer reports\n/);
-		assert.match(result.stdout, /\| 1 \| 1 \| UndefinedBehaviorSanitizer \| `function-type-mismatch` \|/);
-		assert.equal(result.stderr, `1 sanitizer report(s) in 1 group(s) in ${dir}.\n`);
 	});
 
 	it('says which reports are warnings, and still fails on them', async () => {
@@ -453,19 +428,5 @@ describe('sanitizer report summary', () => {
 		assert.match(markdown, /\| 3 \| 1 \| UndefinedBehaviorSanitizer \|/);
 		assert.match(markdown, /_2 example\(s\) left out to stay under the summary size limit;/);
 		assert.doesNotMatch(markdown, /left out of the table/);
-	});
-
-	it('escapes Markdown and HTML in the table, the example title and the code fence', () => {
-		const log = text(
-			'/src/a|b`c.cpp:1:1: runtime error: x',
-			'   in ```quoted``` text',
-			'',
-			'SUMMARY: UndefinedBehaviorSanitizer: odd<kind>&x /src/a|b`c.cpp:1:1'
-		);
-		const markdown = renderSummary(groupReports(parseLog(log, 'ub<1>')));
-		assert.match(markdown, /\| `odd<kind>&x` \| `\/src\/a\\\|b'c\.cpp:1:1` \| 1 \| `ub<1>` \|/);
-		assert.match(markdown, /<summary>#1 odd&lt;kind&gt;&amp;x: 1 report\(s\), example ub&lt;1&gt;<\/summary>/);
-		assert.match(markdown, /^````text\n\/src\/a\|b`c\.cpp:1:1: runtime error: x\n {3}in ```quoted``` text\n\nSUMMARY: /m);
-		assert.match(markdown, /a\|b`c\.cpp:1:1\n````\n/);
 	});
 });

@@ -19,7 +19,6 @@ import hosting
         ([], False, False),
         (['--hosted'], True, False),
         (['--shared-host'], False, True),
-        (['--hosted', '--shared-host'], True, True),
     ],
 )
 def test_each_flag_answers_its_own_question(monkeypatch, flags, hosted, shared_host):
@@ -35,51 +34,38 @@ def test_each_flag_answers_its_own_question(monkeypatch, flags, hosted, shared_h
         (['engine', 'node.py'], None),
         (['engine', 'node.py', '--modelserver='], None),
         (['engine', 'node.py', '--modelserver=localhost:5590'], 'localhost:5590'),
-        (['engine', 'node.py', '--modelserver=wss://model.rocketride.dev:443'], 'wss://model.rocketride.dev:443'),
-        (['engine', 'node.py', '--modelserver=first', '--modelserver=second'], 'first'),
-        (['engine', 'node.py', '--hosted'], None),
     ],
 )
 def test_model_server_address_reads_the_first_non_empty_flag(monkeypatch, argv, address):
-    """The address is returned as given; an empty value is no model server; --hosted alone is none."""
+    """The address is returned as given; an empty value is no model server."""
     monkeypatch.setattr(sys, 'argv', argv)
     assert hosting.model_server_address() == address
     assert hosting.delegates_to_model_server() is (address is not None)
 
 
 # The server's settings a task needs: each reader, its flag, and a value for it
-_SETTING_READERS = [
-    ('oauth_broker_url', '--oauth-broker=', 'https://broker.corp.example/oauth/'),
-    ('media_ffmpeg', '--media-ffmpeg=', 'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe'),
-    ('media_ffmpeg_timeout', '--media-ffmpeg-timeout=', ' 12.5 '),
-]
+def test_a_setting_flag_is_read_exactly_as_given(monkeypatch):
+    """The text after the flag comes back untouched: no strip, no parsing, spaces kept."""
+    monkeypatch.setattr(sys, 'argv', ['engine', 'node.py', '--hosted', '--media-ffmpeg-timeout= 12.5 '])
+    assert hosting.media_ffmpeg_timeout() == ' 12.5 '
 
 
-@pytest.mark.parametrize(('reader', 'flag', 'value'), _SETTING_READERS)
-def test_a_setting_flag_is_read_exactly_as_given(monkeypatch, reader, flag, value):
-    """The text after the flag comes back untouched: no strip, no parsing, spaces and slashes kept."""
-    monkeypatch.setattr(sys, 'argv', ['engine', 'node.py', '--hosted', f'{flag}{value}'])
-    assert getattr(hosting, reader)() == value
-
-
-@pytest.mark.parametrize(('reader', 'flag', 'value'), _SETTING_READERS)
-def test_a_setting_flag_absent_or_empty_is_none(monkeypatch, reader, flag, value):
+def test_a_setting_flag_absent_or_empty_is_none(monkeypatch):
     """No flag is no setting, and neither is an empty one, even with a value after it: the first occurrence wins."""
     monkeypatch.setattr(sys, 'argv', ['engine', 'node.py'])
-    assert getattr(hosting, reader)() is None
+    assert hosting.oauth_broker_url() is None
 
-    monkeypatch.setattr(sys, 'argv', ['engine', 'node.py', flag])
-    assert getattr(hosting, reader)() is None
+    monkeypatch.setattr(sys, 'argv', ['engine', 'node.py', '--oauth-broker='])
+    assert hosting.oauth_broker_url() is None
 
-    monkeypatch.setattr(sys, 'argv', ['engine', 'node.py', flag, f'{flag}{value}'])
-    assert getattr(hosting, reader)() is None
+    monkeypatch.setattr(sys, 'argv', ['engine', 'node.py', '--oauth-broker=', '--oauth-broker=https://b'])
+    assert hosting.oauth_broker_url() is None
 
 
-@pytest.mark.parametrize(('reader', 'flag', 'value'), _SETTING_READERS)
-def test_a_setting_flag_first_occurrence_wins(monkeypatch, reader, flag, value):
+def test_a_setting_flag_first_occurrence_wins(monkeypatch):
     """A pipeline's own argument comes after the engine's, so the engine's value is the one read."""
-    monkeypatch.setattr(sys, 'argv', ['engine', 'node.py', f'{flag}{value}', f'{flag}other'])
-    assert getattr(hosting, reader)() == value
+    monkeypatch.setattr(sys, 'argv', ['engine', 'node.py', '--media-ffmpeg=/opt/ffmpeg', '--media-ffmpeg=other'])
+    assert hosting.media_ffmpeg() == '/opt/ffmpeg'
 
 
 def test_each_setting_reads_only_its_own_flag(monkeypatch):

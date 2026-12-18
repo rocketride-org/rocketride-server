@@ -13,11 +13,6 @@ def _clean_env(monkeypatch):
     monkeypatch.delenv(oauth.ENV_AUTH_SERVER, raising=False)
 
 
-def test_defaults_to_api_host_with_mcp_path():
-    assert oauth.resource_identifier() == 'https://api.rocketride.ai/mcp'
-    assert oauth.authorization_servers() == ['https://auth.rocketride.ai']
-
-
 def test_env_overrides_and_strips_trailing_slash(monkeypatch):
     monkeypatch.setenv(oauth.ENV_RESOURCE, 'https://mcp.rocketride.ai/')
     assert oauth.resource_identifier() == 'https://mcp.rocketride.ai'

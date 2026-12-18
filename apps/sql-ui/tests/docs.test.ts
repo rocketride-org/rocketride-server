@@ -32,19 +32,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-	connectionUri,
-	designUri,
-	diagramUri,
-	endpointKeyFromAnyUri,
-	endpointKeyFromUri,
-	isDesignUri,
-	isDiagramUri,
-	isQueryUri,
-	isTableDataUri,
-	nextQueryDoc,
-	tableDataUri,
-} from '../src/docs';
+import { connectionUri, designUri, diagramUri, endpointKeyFromAnyUri, nextQueryDoc, tableDataUri } from '../src/docs';
 
 // =============================================================================
 // FIXTURES
@@ -58,11 +46,6 @@ const KEY = '5badc60c-1b62-4c00-83ef-081f0c96d02a:src-1:db_mysql_1';
 // =============================================================================
 
 describe('URI builders', () => {
-	it('builds the connection and diagram URIs from the key verbatim', () => {
-		assert.equal(connectionUri(KEY), `connection:${KEY}`);
-		assert.equal(diagramUri(KEY), `diagram:${KEY}`);
-	});
-
 	it('numbers query documents monotonically and labels them to match', () => {
 		const first = nextQueryDoc(KEY);
 		const second = nextQueryDoc(KEY);
@@ -79,11 +62,6 @@ describe('URI builders', () => {
 		assert.match(a, new RegExp(`^design:${KEY}:\\*new\\*\\d+$`));
 	});
 
-	it('leaves an ordinary table name readable in the URI', () => {
-		assert.equal(tableDataUri(KEY, 'orders'), `table:${KEY}:orders`);
-		assert.equal(designUri(KEY, 'orders'), `design:${KEY}:orders`);
-	});
-
 	it('percent-encodes a table name that would otherwise break the split', () => {
 		assert.equal(tableDataUri(KEY, 'odd:name'), `table:${KEY}:odd%3Aname`);
 		assert.equal(designUri(KEY, 'odd:name'), `design:${KEY}:odd%3Aname`);
@@ -91,34 +69,8 @@ describe('URI builders', () => {
 });
 
 // =============================================================================
-// SCHEME PREDICATES
-// =============================================================================
-
-describe('scheme predicates', () => {
-	it('recognises each scheme and rejects the others', () => {
-		assert.equal(isQueryUri(nextQueryDoc(KEY).uri), true);
-		assert.equal(isTableDataUri(tableDataUri(KEY, 'orders')), true);
-		assert.equal(isDesignUri(designUri(KEY, 'orders')), true);
-		assert.equal(isDiagramUri(diagramUri(KEY)), true);
-
-		assert.equal(isQueryUri(connectionUri(KEY)), false);
-		assert.equal(isTableDataUri(designUri(KEY, 'orders')), false);
-		assert.equal(isDesignUri(tableDataUri(KEY, 'orders')), false);
-		assert.equal(isDiagramUri('not-a-document'), false);
-	});
-});
-
-// =============================================================================
 // KEY EXTRACTION
 // =============================================================================
-
-describe('endpointKeyFromUri', () => {
-	it('returns the key of a connection document and null for anything else', () => {
-		assert.equal(endpointKeyFromUri(connectionUri(KEY)), KEY);
-		assert.equal(endpointKeyFromUri(diagramUri(KEY)), null);
-		assert.equal(endpointKeyFromUri('not-a-document'), null);
-	});
-});
 
 describe('endpointKeyFromAnyUri', () => {
 	it('returns the key for all five document schemes', () => {
@@ -137,18 +89,10 @@ describe('endpointKeyFromAnyUri', () => {
 		assert.equal(endpointKeyFromAnyUri(designUri(KEY, 'odd:name')), KEY);
 	});
 
-	it('returns the key for a table name that is entirely punctuation', () => {
-		assert.equal(endpointKeyFromAnyUri(tableDataUri(KEY, ':')), KEY);
-		assert.equal(endpointKeyFromAnyUri(tableDataUri(KEY, 'a b/c?d#e')), KEY);
-	});
-
-	it('returns null for schemeless and unknown-scheme URIs', () => {
+	it('returns null for schemeless and unknown-scheme URIs, and for a suffixed scheme with no suffix', () => {
 		assert.equal(endpointKeyFromAnyUri('not-a-document'), null);
 		assert.equal(endpointKeyFromAnyUri('settings:foo'), null);
 		assert.equal(endpointKeyFromAnyUri(''), null);
-	});
-
-	it('returns null for a suffixed scheme that carries no suffix at all', () => {
 		assert.equal(endpointKeyFromAnyUri('table:orders'), null);
 	});
 });

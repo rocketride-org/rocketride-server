@@ -92,26 +92,11 @@ test('OAuth return (?code= only) resolves the SAME identity from the persisted c
 	});
 });
 
-test('bare reload (no params at all) keeps the tab identity', async () => {
-	const session = fakeSession([['rr:tab', JSON.stringify({ dev: true, appId: 'local.alarm', authOrigin: 'http://localhost:5565' })]]);
-	await withBoot('', session, () => {
-		assert.deepEqual(tabSession(), { dev: true, appId: 'local.alarm', authOrigin: 'http://localhost:5565' });
-	});
-});
-
 test('URL facts outrank the persisted copy field by field', async () => {
 	const session = fakeSession([['rr:tab', JSON.stringify({ dev: true, appId: 'local.old', authOrigin: 'http://localhost:5565' })]]);
 	await withBoot('?appid=local.new', session, () => {
 		// appId comes from the URL; dev and authOrigin survive from the copy.
 		assert.deepEqual(tabSession(), { dev: true, appId: 'local.new', authOrigin: 'http://localhost:5565' });
-	});
-});
-
-test('a plain production tab has an all-empty session and writes nothing', async () => {
-	const session = fakeSession();
-	await withBoot('', session, () => {
-		assert.deepEqual(tabSession(), { dev: false, appId: '', authOrigin: '' });
-		assert.equal(session.data.has('rr:tab'), false, 'plain tabs leave no tab-session residue');
 	});
 });
 

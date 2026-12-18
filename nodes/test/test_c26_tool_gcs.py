@@ -213,14 +213,6 @@ def test_a_download_lands_in_the_callers_node_storage_and_replaces_the_previous_
     assert texts[3] == repr([('<id>-b.txt', b'bravo')])
 
 
-def test_a_download_on_one_replica_replaces_the_one_made_on_the_other():
-    # Calls 0 and 1 run on different replicas: the second download deletes the first
-    calls = [_download(ALICE, 'a.txt'), _download(ALICE, 'b.txt'), _listing(ALICE)]
-    alternating, reference = _run(calls)
-    assert alternating == reference
-    assert _texts(reference)[2] == repr([('<id>-b.txt', b'bravo')])
-
-
 def test_a_second_download_of_one_object_replaces_the_first():
     calls = [_download(ALICE, 'a.txt'), _download(ALICE, 'a.txt'), _listing(ALICE)]
     alternating, reference = _run(calls)

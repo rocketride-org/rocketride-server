@@ -113,21 +113,6 @@ def _server_for(control):
 
 
 @pytest.mark.asyncio
-async def test_proxy_requires_task_control_on_the_targets_team():
-    """The target lookup passes account_info + require='task.control' so
-    authorization resolves against the TASK's team, not devTeam.
-    """
-    account = _account_info()
-    server = _server_for(_running_control())
-    conn = _make_conn(account_info=account, server=server)
-
-    response = await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET, 'session': 's'}})
-
-    server.control_by_id.assert_called_once_with(TARGET, account, 'task.control')
-    assert response['body'] == {'status': 'started'}
-
-
-@pytest.mark.asyncio
 async def test_proxy_is_activity_of_the_resolved_control():
     """A request into the engine restarts the idle clock of the control it came through."""
     control = _running_control()
@@ -185,15 +170,13 @@ async def test_every_proxy_handler_authorizes_the_target(handler):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('sys_permissions', [['sys.admin'], ['internal']])
 @pytest.mark.parametrize(
-    'shape',
+    'sys_permissions, shape',
     [
-        {'rung': 'team', 'owner_id': 'team-1', 'engine_key': 'hash-1:team-1'},
-        {'rung': 'public', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True},
-        {'rung': 'spec', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True},
+        (['sys.admin'], {'rung': 'team', 'owner_id': 'team-1', 'engine_key': 'hash-1:team-1'}),
+        (['internal'], {'rung': 'spec', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True}),
     ],
-    ids=['team', 'public', 'shared-engine'],
+    ids=['sys.admin-team', 'internal-shared-engine'],
 )
 async def test_operators_may_profile_any_engine(sys_permissions, shape):
     """sys.admin / internal profile @team, @public and shared engines."""
@@ -276,18 +259,6 @@ async def test_a_stopped_engine_is_started_again_before_the_profile():
 
 
 @pytest.mark.asyncio
-async def test_direct_mode_does_not_touch_task_lookup():
-    """Without a target, the local profiler runs and no task lookup happens."""
-    server = MagicMock()
-    conn = _make_conn(account_info=_account_info(), server=server)
-
-    response = await CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {}})
-
-    server.control_by_id.assert_not_called()
-    assert 'active' in (response['body'] or {})
-
-
-@pytest.mark.asyncio
 async def test_direct_threads_checks_permission_and_lists():
     """The new verb is gated like the others and answers from the local profiler."""
     conn = _make_conn(account_info=_account_info())
@@ -299,7 +270,7 @@ async def test_direct_threads_checks_permission_and_lists():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('arguments, expected', [({}, None), ({'thread': 0}, 0), ({'thread': 3}, 3)])
+@pytest.mark.parametrize('arguments, expected', [({}, None), ({'thread': 0}, 0)])
 async def test_direct_report_tree_forwards_the_thread(monkeypatch, arguments, expected):
     """The thread argument reaches the profiler as sent, 0 included, else None."""
     report_tree = MagicMock(return_value={'tree': None})

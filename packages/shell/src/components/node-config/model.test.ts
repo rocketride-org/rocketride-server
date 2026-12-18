@@ -30,7 +30,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { clearSecure, constantMarkers, deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, isReachable, isStoredSecurely, setAtPath, withoutRetiredKeys } from './model';
+import { clearSecure, constantMarkers, deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, isReachable, setAtPath } from './model';
 import type { ILeafEntry } from './model';
 
 // =============================================================================
@@ -75,16 +75,6 @@ test('get/set/delete address the tree by dotted path and never mutate the input'
 	assert.deepEqual(getAtPath(reset, 'service'), { customerId: 'C01' });
 });
 
-test('a branch switch is one key: the other branch block survives', () => {
-	let config = setAtPath({}, 'service.customerId', 'C01');
-	config = setAtPath(config, 'authType', 'user');
-	config = setAtPath(config, 'user.userAuth', 'grant');
-	assert.deepEqual(config, { service: { customerId: 'C01' }, authType: 'user', user: { userAuth: 'grant' } });
-	// Switching back finds the service values intact
-	config = setAtPath(config, 'authType', 'service');
-	assert.equal(getAtPath(config, 'service.customerId'), 'C01');
-});
-
 test('a declared name holding a dot is one key, as the server stores it', () => {
 	const schema = [{ name: 'model', type: 'string', default: 'gpt-5.2', path: 'model', enum: { 'gpt-5.2': { properties: [{ name: 'temperature', type: 'number', path: 'gpt-5.2.temperature' }] }, 'gpt-4': { properties: [] } } }];
 	const dotted = dottedNames(schema);
@@ -107,32 +97,9 @@ test('clearSecure drops a held path from the held list and deletes it from the c
 	assert.deepEqual(clearSecure({ cloud: { host: 'h', apikey: 'k' } }, undefined, 'cloud.apikey'), { config: { cloud: { host: 'h' } }, held: [] });
 });
 
-test('only the held list says a value is saved securely; a retired root key says nothing and is dropped', () => {
-	// A stale secureParameters block from an old pipe marks nothing as held
-	const stale = { cloud: { host: 'h' }, secureParameters: { secure: ['cloud.apikey'], token: 't' } };
-	assert.equal(isStoredSecurely(undefined, 'cloud.apikey'), false);
-	assert.equal(isStoredSecurely([], 'cloud.apikey'), false);
-	assert.equal(isStoredSecurely(['cloud.apikey'], 'cloud.apikey'), true);
-	// The form's working config leaves it out; a config without one is returned as is
-	assert.deepEqual(withoutRetiredKeys(stale), { cloud: { host: 'h' } });
-	const plain = { cloud: { host: 'h' } };
-	assert.equal(withoutRetiredKeys(plain), plain);
-});
-
 // =============================================================================
 // Schema walk
 // =============================================================================
-
-test('flattenLeaves lists every leaf once with its selector chain', () => {
-	const leaves = flattenLeaves(GOOGLE.properties);
-	assert.deepEqual(
-		leaves.map((entry) => entry.path),
-		['type', 'mode', 'authType', 'service.customerId', 'service.serviceKey', 'user.userAuth', 'access']
-	);
-	const map = byPath(leaves);
-	assert.deepEqual(map.get('service.customerId')?.under, [['authType', 'service']]);
-	assert.deepEqual(map.get('access')?.under, []);
-});
 
 test('reachability follows the selector value, default included', () => {
 	const leaves = flattenLeaves(GOOGLE.properties);

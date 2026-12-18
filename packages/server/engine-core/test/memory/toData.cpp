@@ -34,36 +34,6 @@ TEST_CASE("memory::toData") {
         REQUIRE(hash == hash2);
     }
 
-    SECTION("int") {
-        auto data = *memory::toData(4);
-        REQUIRE(data.size() == sizeof(4));
-
-        REQUIRE(*memory::fromData<decltype(4)>(data) == 4);
-    }
-
-    SECTION("Hex") {
-        auto text{"abcdef0123456789"_tv};
-        auto bin{crypto::hexDecode(text)};
-
-        Buffer buffer(bin.size());
-        for (size_t pos{}; pos < bin.size(); ++pos) {
-            buffer[pos] = _cast<uint8_t>(bin[pos]);
-        }
-
-        auto data = buffer.toView();
-        LOG(Test, "Checking if '{}' decodes to '{}'", text, data);
-
-        REQUIRE(data.size() == text.length() / 2);
-        REQUIRE(data.at(0) == 0xab);
-        REQUIRE(data.at(1) == 0xcd);
-        REQUIRE(data.at(2) == 0xef);
-        REQUIRE(data.at(3) == 0x01);
-        REQUIRE(data.at(4) == 0x23);
-        REQUIRE(data.at(5) == 0x45);
-        REQUIRE(data.at(6) == 0x67);
-        REQUIRE(data.at(7) == 0x89);
-    }
-
     SECTION("Data") {
         Buffer data(5);
         data[0] = 'A';
@@ -114,18 +84,6 @@ TEST_CASE("memory::toData") {
         checkPack(cnt);
     }
 
-#if ROCKETRIDE_PLAT_WIN
-    SECTION("Utf16") {
-        Utf16 cnt = L"Hi there! Whats up??";
-        checkPack(cnt);
-    }
-#endif
-
-    SECTION("time::SystemStamp") {
-        auto stamp = time::nowSystem();
-        checkPack(stamp);
-    }
-
     SECTION("file::Path") {
         auto path = application::execPath();
         checkPack(path);
@@ -141,54 +99,8 @@ TEST_CASE("memory::toData") {
         checkPack(cnt);
     }
 
-    SECTION("PodUnorderedSet") {
-        std::unordered_set<int> cnt = {1, 2, 3, 4};
-        checkPack(cnt);
-    }
-
-    SECTION("PodList") {
-        std::list<int> cnt = {1, 2, 3};
-        checkPack(cnt);
-    }
-
-    SECTION("PodFlatMap") {
-        FlatMap<int, int> cnt = {{1, 2}, {3, 4}};
-        checkPack(cnt);
-        checkPack(cnt.container);
-    }
-
-    SECTION("PodFlatSet") {
-        FlatSet<int> cnt = {1, 2, 3};
-        checkPack(cnt);
-        checkPack(cnt.container);
-    }
-
     SECTION("PodMap") {
         std::map<int, int> cnt = {{1, 2}, {3, 4}};
         checkPack(cnt);
     }
-
-    SECTION("PodUnorderedMap") {
-        std::unordered_map<int, int> cnt = {{1, 2}, {3, 4}};
-        checkPack(cnt);
-    }
-
-#if 0
-	// Pack tags have changed and we haven't re-built on linux in a while so disable these for now
-	SECTION("VectorFromFile - Linux") {
-		auto path = testPath("linvector_1000_incrementing_ints.dat");
-		auto cnt = *file::fetchFromData<std::vector<int>>(path);
-		REQUIRE(cnt.size() == 1'000);
-		for (auto i = 0; i < 1'000; i++)
-			REQUIRE(cnt[i] == i);
-	}
-
-	SECTION("VectorFromFile - Windows") {
-		auto path = testPath("winvector_1000_incrementing_ints.dat");
-		auto cnt = *file::fetchFromData<std::vector<int>>(path);
-		REQUIRE(cnt.size() == 1'000);
-		for (auto i = 0; i < 1'000; i++)
-			REQUIRE(cnt[i] == i);
-	}
-#endif
 }

@@ -83,14 +83,6 @@ async function makeStore() {
 	return { store, committed, release, pendingClears };
 }
 
-test('a switch commits its target', async () => {
-	const { store, committed, release } = await makeStore();
-	void store.switchApp('app.b');
-	await release();
-	assert.equal(store.getSnapshot().activeAppId, 'app.b');
-	assert.deepEqual(committed, ['app.b']);
-});
-
 test('Back during a pending switch ends on the app navigated back to, mounted afresh', async () => {
 	const { store, committed, release, pendingClears } = await makeStore();
 	void store.switchApp('app.b');

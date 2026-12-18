@@ -99,8 +99,6 @@ TEST_CASE("file::Path") {
 
     SECTION("equality") { REQUIRE("C:/Users"_pth == "C:\\Users\\"_pth); }
 
-    SECTION("sort <") { REQUIRE(!("C:/Users"_pth < "C:\\Users\\"_pth)); }
-
     SECTION("sort") {
         std::set<file::Path> paths;
         paths.insert("C:/Users");

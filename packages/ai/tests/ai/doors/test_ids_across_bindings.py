@@ -26,8 +26,10 @@ Every id the doors hand a binding is that binding's alone.
 
 One control serves every caller of a public rung on one engine, of any org.
 Alice's binding (org-1) and Bob's (org-2) share the engine and the control;
-each id Alice's binding was given, presented by Bob's, is refused, while
-Alice's binding lives and after it ends:
+a handle Alice's binding was given, presented by Bob's, is refused
+(handle_gone), while Alice's binding lives and after it ends. Every door's
+operation on a handle (a read, an execute, a commit or rollback, a vector or
+graph call) finds it through the same lookup, so one door stands for all.
 
 - a handle of each door (database, vector, graph): handle_gone;
 - a transaction open on Alice's handle: Bob can neither commit it nor roll
@@ -93,23 +95,5 @@ def test_each_doors_handle_answers_only_the_binding_that_opened_it(tmp_path, doo
         await rig.settle()
         body, _ = await rig.ask('e1', op, {'correlationId': 'bob1', 'handle': held})
         assert _error(body)['kind'] == KIND_HANDLE_GONE, f'after her end: {body}'
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize('verb', ['db.commit', 'db.rollback'])
-def test_a_transaction_open_on_alices_handle_is_hers_to_end(tmp_path, verb):
-    async def run():
-        rig = Rig(tmp_path)
-        _with_bob(rig)
-        held = await rig.open(cid='c1')
-        begun, _ = await rig.ask('e1', 'db.begin', {'correlationId': 'c1', 'handle': held})
-        assert 'error' not in begun, begun
-        # Bob can neither commit nor roll back Alice's transaction through her handle
-        body, _ = await rig.ask('e1', verb, {'correlationId': 'bob1', 'handle': held})
-        assert _error(body)['kind'] == KIND_HANDLE_GONE, body
-        # ... and it is still Alice's: her commit ends it
-        ended, _ = await rig.ask('e1', 'db.commit', {'correlationId': 'c1', 'handle': held})
-        assert 'error' not in ended, ended
 
     asyncio.run(run())

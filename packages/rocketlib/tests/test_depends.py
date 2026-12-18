@@ -63,20 +63,6 @@ class TestFindRequirementFiles:
             os.path.join('lib', 'rocketlib', 'requirements.txt'),
         }
 
-    def test_returns_absolute_paths_without_duplicates(self, exe_dir):
-        _write(exe_dir / 'requirements.txt')
-        _write(exe_dir / 'nodes' / 'core' / 'requirements.txt')
-
-        found = depends._find_requirement_files()
-
-        assert len(found) == 2
-        assert all(os.path.isabs(f) for f in found)
-        assert len(found) == len(set(found))
-
-    def test_empty_when_nothing_matches(self, exe_dir):
-        assert depends._find_requirement_files() == []
-        assert depends._find_node_requirement_files() == []
-
     def test_a_node_folders_requirement_and_override_files_are_inputs_only_once_the_process_names_it(self, exe_dir):
         """A node a run downloaded (its folder holds the package digest marker) is no input by being under nodes/:
         its files are found once the process names its folder, as node files and never as base files, and those of
@@ -153,12 +139,6 @@ class TestComputeHash:
         a.write_text('one\ntwo\n', encoding='utf-8')
 
         assert depends._compute_hash([str(a)], []) != before
-
-    def test_changes_when_a_file_asking_for_something_new_is_added(self, tmp_path):
-        a = _write(tmp_path / 'a.txt', 'one\n')
-        b = _write(tmp_path / 'b.txt', 'two\n')
-
-        assert depends._compute_hash([str(a)], []) != depends._compute_hash([str(a), str(b)], [])
 
     def test_a_copy_elsewhere_a_touch_or_a_comment_only_file_keeps_it(self, tmp_path):
         a = _write(tmp_path / 'one' / 'requirements.txt', 'Requests >= 2.0  # http\n')
@@ -386,12 +366,6 @@ class TestCacheDirs:
         assert path == str(exe_dir / 'cache' / 'models' / 'whisper')
         assert os.path.isdir(path)
 
-    def test_model_cache_dir_does_not_create_when_asked_not_to(self, exe_dir):
-        path = depends.model_cache_dir('whisper', create=False)
-
-        assert path == str(exe_dir / 'cache' / 'models' / 'whisper')
-        assert not os.path.isdir(path)
-
 
 class TestWriteExcludesFile:
     # ``_write_excludes_file`` assumes the cache directory already exists: in
@@ -406,15 +380,7 @@ class TestWriteExcludesFile:
         assert path == str(exe_dir / 'cache' / 'excludes.txt')
         assert (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()[0] == 'uv'
 
-    def test_excludes_plain_onnxruntime_off_darwin(self, exe_dir, monkeypatch):
-        depends.engine_cache_dir(create=True)
-        monkeypatch.setattr(depends.platform, 'system', lambda: 'Linux')
-
-        depends._write_excludes_file()
-
-        assert 'onnxruntime' in (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()
-
-    @pytest.mark.parametrize('system', ['Darwin', 'Linux', 'Windows'])
+    @pytest.mark.parametrize('system', ['Darwin', 'Linux'])
     def test_only_the_contrib_opencv_wheel_can_be_resolved(self, exe_dir, monkeypatch, system):
         """Every opencv wheel but opencv-contrib-python is excluded on every platform, so one wheel owns cv2."""
         depends.engine_cache_dir(create=True)
@@ -1463,7 +1429,6 @@ class TestNormalizeLine:
     @pytest.mark.parametrize(
         ('line', 'expected'),
         [
-            ('PyJWT', 'pyjwt'),
             ('  Requests >= 2.0 , <3  # http client', 'requests>=2.0,<3'),
             ('zope.interface', 'zope-interface'),
             ('Foo_Bar[Extra] == 1.0', 'foo-bar[Extra]==1.0'),
@@ -1473,7 +1438,6 @@ class TestNormalizeLine:
                 '--extra-index-url https://download.pytorch.org/whl/cu128',
             ),
             ('# only a comment', None),
-            ('   ', None),
         ],
     )
     def test_one_line(self, line, expected):

@@ -11,16 +11,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addressRow, allRows, highlightAt, moveHighlight, pipeOf, pipeRows, runningRows, storeRows } from '../src/core/openList';
+import { addressRow, allRows, highlightAt, moveHighlight, pipeRows, runningRows, storeRows } from '../src/core/openList';
 import type { IPipeEntry } from 'shared/components/pipe-picker/pipePickerLogic';
 
 /** A publication as the catalog verb lists it. */
 const entry = (pipe: string, name: string, rung: IPipeEntry['rung'] = 'org', description = ''): IPipeEntry => ({ kind: 'pipe', id: pipe, pipe, name, rung, description });
-
-test('pipeOf: the pipe part of a source address; a pipe address is itself', () => {
-	assert.equal(pipeOf('acme.claimsDesk.webhook_1'), 'acme.claimsDesk');
-	assert.equal(pipeOf('acme.claimsDesk'), 'acme.claimsDesk');
-});
 
 test('runningRows: only dev runs, one per address, named by the pipe, the source on the line', () => {
 	const rows = runningRows(

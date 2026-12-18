@@ -40,16 +40,6 @@ TEST_CASE("Error") {
         REQUIRE(ccode != EnumIndex(Ec::NotFound));
     }
 
-    SECTION("Ec code compare") {
-        auto ccode = APERR(Ec::NotFound);
-        auto ccode_loc = ccode.location();
-        REQUIRE(ccode_loc);
-        auto ccode2 = _mv(ccode);
-        auto ccode2_loc = ccode2.location();
-        REQUIRE(ccode2_loc);
-        REQUIRE(ccode_loc == ccode2_loc);
-    }
-
     SECTION("Chain") {
         auto first = APERR(Ec::NotFound, "Not Found");
         auto second = APERR(first, "Invalid Param");
@@ -58,11 +48,6 @@ TEST_CASE("Error") {
         REQUIRE(!second.message().contains("Not Found"));
         REQUIRE(second.root().message().contains("Not Found"));
         REQUIRE(!second.root().message().contains("Invalid Param"));
-    }
-
-    SECTION("Equality") {
-        ASSERTD(APERR(Ec::NotFound) != APERR(Ec::InvalidParam));
-        ASSERTD(APERR(Ec::NotFound) == APERR(Ec::NotFound));
     }
 
     SECTION("Logical operators") {

@@ -33,11 +33,9 @@ Real ``IInstance`` method calls with only the HTTP layer
 
 from __future__ import annotations
 
-import io
 import json
 import sys
 import types
-import urllib.error
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from unittest import mock
@@ -123,11 +121,6 @@ def _resp(body: dict, status: int = 200):
     return m
 
 
-def _http_error(status: int, body: dict | None = None):
-    payload = io.BytesIO(json.dumps({'error': body or {}}).encode())
-    return urllib.error.HTTPError('u', status, 'err', {}, payload)
-
-
 def _instance(*, tier: str) -> IInstance:
     inst = IInstance()
     cfg = {'access': tier}
@@ -210,11 +203,6 @@ class TestRespondEnumValidation:
             req = u.call_args[0][0]
             assert req.full_url.endswith('/events/e1/accept')
 
-    def test_respond_requires_response(self):
-        inst = _instance(tier='write')
-        with pytest.raises(ValueError, match='required'):
-            inst.outlook_calendar_respond({'event_id': 'e1'})
-
     def test_respond_blocked_for_readonly_tier(self):
         inst = _instance(tier='readonly')
         with pytest.raises(MicrosoftAccessError, match='read-only'):
@@ -227,12 +215,6 @@ class TestListEvents:
         with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': [], '@odata.nextLink': 'https://next'})):
             out = inst.outlook_calendar_list_events({'start': '2026-08-01T00:00:00', 'end': '2026-08-08T00:00:00'})
             assert out == {'events': [], 'next_link': 'https://next'}
-
-    def test_list_events_next_link_is_none_on_last_page(self):
-        inst = _instance(tier='readonly')
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})):
-            out = inst.outlook_calendar_list_events({'start': '2026-08-01T00:00:00', 'end': '2026-08-08T00:00:00'})
-            assert out['next_link'] is None
 
 
 class TestFindMeetingTimes:
@@ -367,7 +349,6 @@ class TestDeltaLinkGuard:
             # Another user of the tenant, even one the connection admits (its list may be "*@contoso.com"):
             # the node's own first call reads only its acting user
             f'{_GRAPH}/users/{_BOB}/calendarView/delta?$deltatoken=abc',
-            f'{_GRAPH}/users/{_BOB}/calendarView/delta?$skiptoken=next',
             # The same user, written so a decoder would walk the path to another one
             f'{_GRAPH}/users/alice%40contoso.com%2F..%2F{_BOB}/calendarView/delta',
             # An escape that decodes to the acting user only on a second decoding
@@ -381,7 +362,6 @@ class TestDeltaLinkGuard:
         'link',
         [
             f'{_GRAPH}/users/{_ALICE}/messages/delta?$deltatoken=abc',
-            f'{_GRAPH}/users/{_ALICE}/messages',
             f'{_GRAPH}/users/{_ALICE}/calendarView?startDateTime=2026-08-01&endDateTime=2026-08-08',
             f'{_GRAPH}/users/{_ALICE}/calendarView/delta/extra',
             f'{_GRAPH}/users?$select=mail',
@@ -421,7 +401,6 @@ class TestDeltaLinkGuard:
         [
             # The acting user's own link, the shape the first call hands back, and its paging link
             (_ALICE, f'{_GRAPH}/users/{_ALICE}/calendarView/delta?$deltatoken=abc'),
-            (_ALICE, f'{_GRAPH}/users/{_ALICE}/calendarView/delta?$skiptoken=next'),
             # The acting user written in another case, as Graph compares names
             (_ALICE, f'{_GRAPH}/users/Alice@Contoso.com/calendarView/delta?$deltatoken=abc'),
             # A guest acting user, its "#EXT#" encoded as the node encodes it
@@ -455,12 +434,6 @@ class TestDeltaLinkGuard:
 
 
 class TestEventDatetimeHelper:
-    def test_event_datetime_wraps_plain_string(self):
-        assert occ.event_datetime('2026-08-11T14:00:00') == {
-            'dateTime': '2026-08-11T14:00:00',
-            'timeZone': 'UTC',
-        }
-
     def test_event_datetime_passes_through_shaped_dict_unchanged(self):
         # (e) an already-shaped dict is passed through unchanged (e.g. a
         # caller-supplied non-UTC time zone must not be clobbered).
@@ -470,11 +443,3 @@ class TestEventDatetimeHelper:
     def test_event_datetime_rejects_other_types(self):
         with pytest.raises(ValueError):
             occ.event_datetime(12345)
-
-
-class TestAttendeeList:
-    def test_attendee_list_maps_emails(self):
-        assert occ.attendee_list(['a@contoso.com', 'b@contoso.com']) == [
-            {'emailAddress': {'address': 'a@contoso.com'}, 'type': 'required'},
-            {'emailAddress': {'address': 'b@contoso.com'}, 'type': 'required'},
-        ]

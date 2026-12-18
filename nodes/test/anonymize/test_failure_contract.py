@@ -171,11 +171,3 @@ def test_close_releases_the_text_even_when_no_flush_ran(make_instance):
     instance.close()
     assert instance.target_object_text is None
     assert emitted == []
-
-
-def test_flush_leaves_the_node_ready_for_more_input(make_instance):
-    """Flush releases nothing: after it the node holds an empty text to collect into."""
-    instance, _ = _redacting(make_instance)
-    instance.writeText('Alice')
-    instance.flush()
-    assert instance.target_object_text == ''

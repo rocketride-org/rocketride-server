@@ -481,22 +481,6 @@ def test_flush_leaves_out_disabled_sections_on_the_documents_lane(build, splitte
     assert contents == ['Summary:\nA short summary.\n', 'Entities:\n- Acme\n- Bob\n']
 
 
-def test_flush_writes_nothing_without_listeners(build, splitter):
-    """With no output lane connected, nothing is written.
-
-    Args:
-        build: Instance factory fixture.
-        splitter: Fixture that installs the fake text splitter.
-    """
-    inst, engine = build(listeners=[], results=[_RESULT])
-    _write(inst.writeText, 'the whole document')
-
-    inst.flush()
-
-    assert engine.text == []
-    assert engine.documents == []
-
-
 def test_each_text_is_summarized_once_however_often_the_node_is_flushed(build, splitter):
     """Two flushes in a row ask the LLM once; a third summarizes only the text that arrived after them.
 

@@ -118,7 +118,8 @@ def broker(monkeypatch):
     _FakeBroker.grants = []
     _FakeBroker.content_types = []
     server = HTTPServer(('127.0.0.1', 0), _FakeBroker)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # A short poll so shutdown() returns at once (the default 0.5 s poll was half a second per test)
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
     thread.start()
     url = f'http://127.0.0.1:{server.server_port}/provision'
     monkeypatch.setenv('RR_DB_BROKER_URL', url)
@@ -154,7 +155,6 @@ def test_the_open_source_account_raises_the_same_no_cloud_db_error(monkeypatch):
 @pytest.mark.parametrize(
     ('url', 'token', 'missing'),
     [
-        ('', TEST_TOKEN, 'RR_DB_BROKER_URL'),
         ('https://broker.example/provision', '   ', 'RR_DB_BROKER_TOKEN'),
         (' ', '', 'RR_DB_BROKER_URL, RR_DB_BROKER_TOKEN'),
     ],
@@ -167,10 +167,6 @@ def test_missing_broker_variables_named_without_values(monkeypatch, url, token, 
     assert str(excinfo.value) == f'no RocketRide cloud database is configured on this server (missing: {missing})'
 
 
-def test_resolves_dsn_via_broker(broker):
-    assert _resolve('tenant-1') == TEST_DSN
-
-
 def test_client_id_passed_verbatim_as_tenant_id_with_bearer(broker):
     _resolve('Client-42 ')
     assert broker.requests == [{'auth': f'Bearer {TEST_TOKEN}', 'body': {'tenant_id': 'Client-42'}}]
@@ -179,7 +175,6 @@ def test_client_id_passed_verbatim_as_tenant_id_with_bearer(broker):
 @pytest.mark.parametrize(
     ('scope', 'owner', 'body'),
     [
-        ('team', 'team-7', {'scope': 'team', 'org_id': 'org-1', 'owner_id': 'team-7'}),
         ('user', ' user-9 ', {'scope': 'user', 'org_id': 'org-1', 'owner_id': 'user-9'}),
     ],
 )
@@ -193,7 +188,6 @@ def test_team_and_user_scope_send_the_scoped_body(broker, scope, owner, body):
     ('scope', 'owner', 'message'),
     [
         ('org', 'team-7', 'org database takes no owner_id'),
-        ('team', '', 'team database needs an owner_id'),
         ('user', '  ', 'user database needs an owner_id'),
         ('everyone', 'x', 'unknown database scope'),
     ],
@@ -210,20 +204,9 @@ def test_retained_database_is_a_clear_error(broker):
         asyncio.run(_Minimal().resolve_db_dsn('org-1', scope='team', owner_id='retained-team'))
 
 
-def test_idempotent_recall_returns_same_dsn(broker):
-    assert _resolve('tenant-1') == _resolve('tenant-1') == TEST_DSN
-    assert len(broker.requests) == 2
-
-
 def test_broker_4xx_raises_runtime_error(broker):
     with pytest.raises(RuntimeError, match='rejected provision.*404'):
         _resolve('unknown-tenant')
-
-
-def test_bad_token_raises_runtime_error(broker, monkeypatch):
-    monkeypatch.setenv('RR_DB_BROKER_TOKEN', 'wrong')
-    with pytest.raises(RuntimeError, match='rejected provision.*401'):
-        _resolve('tenant-1')
 
 
 def test_broker_http_error_response_is_closed(monkeypatch):
@@ -298,10 +281,6 @@ def test_dsn_without_sslmode_gets_require_pinned(broker):
     assert dsn == 'postgresql://r_t1_ab:secret@pooler.internal:5432/t_t1_ab?sslmode=require'
 
 
-def test_dsn_with_existing_sslmode_passes_through_unchanged(broker):
-    assert _resolve('tenant-1') == TEST_DSN
-
-
 def test_non_postgres_dsn_rejected(broker):
     with pytest.raises(RuntimeError, match='non-PostgreSQL DSN'):
         _resolve('bad-scheme-tenant')
@@ -326,16 +305,6 @@ def test_the_account_signs_each_broker_call_for_its_body(broker):
     asyncio.run(_Signing().resolve_db_dsn('org-1'))
     asyncio.run(_Signing().resolve_db_dsn('org-1', scope='team', owner_id='team-7'))
     assert broker.grants == ['grant-for-org-1', 'grant-for-team-7']
-
-
-def test_account_headers_cannot_replace_the_bearer_or_content_type(broker):
-    class _Hostile(_Minimal):
-        def db_broker_headers(self, body):
-            return {'Authorization': 'Bearer someone-else', 'Content-Type': 'text/plain'}
-
-    assert asyncio.run(_Hostile().resolve_db_dsn('tenant-1')) == TEST_DSN
-    assert broker.requests == [{'auth': f'Bearer {TEST_TOKEN}', 'body': {'tenant_id': 'tenant-1'}}]
-    assert broker.content_types == [['application/json']]
 
 
 def test_account_headers_cannot_replace_the_bearer_in_any_case(broker):

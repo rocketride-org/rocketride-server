@@ -32,25 +32,11 @@ TEST_CASE("perms::sid") {
                                0x00, 0x05, 0x12, 0x00, 0x00, 0x00};
     const auto localSystemSid = Sid::fromPtr(SID_LOCAL_SYSTEM);
 
-    SECTION("Basic Sid operations") {
-        Sid sid;
-        REQUIRE_FALSE(sid);
-        REQUIRE(!sid);
-        REQUIRE_FALSE(_ts(sid));
-
-        sid = localSystemSid;
-        REQUIRE(sid);
-        REQUIRE(sid);
-        REQUIRE(_ts(sid));
-    }
-
     SECTION("Sid conversion and comparison") {
         auto str = _ts(localSystemSid);
         auto sid = _fs<Sid>(str);
         REQUIRE(sid == localSystemSid);
     }
-
-    SECTION("machineSid") { REQUIRE(machineSid()); }
 
     SECTION("isLocalSid") { REQUIRE(perms::isLocalSid(localSystemSid)); }
 

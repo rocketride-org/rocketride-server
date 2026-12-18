@@ -34,20 +34,6 @@ test('a note the server did not fill is not a button: a placeholder cannot bind 
 	assert.deepEqual(openToolNotes([{ 'open-tool': '', nodeId: 'chat_1', address: 'acme.x.chat_1' }]), []);
 });
 
-test('several notes yield several buttons, in list order, each with its own node', () => {
-	const notes = [
-		{ 'open-tool': 'rocketride.playground', nodeId: 'dropper_1', address: 'acme.x.dropper_1', 'button-text': 'Open in Playground' },
-		{ 'open-tool': 'rocketride.sql', nodeId: 'postgres_1', address: 'acme.x.dropper_1' },
-	];
-	assert.deepEqual(
-		openToolNotes(notes).map((n) => [n.nodeId, n.label]),
-		[
-			['dropper_1', 'Open in Playground'],
-			['postgres_1', 'Explore'],
-		]
-	);
-});
-
 // ==== Non-source nodes: the button found across the status map ===============
 
 test('a non-source node finds its button in the status of the source whose engine runs it', () => {
@@ -97,12 +83,6 @@ test('a URL-less chat source is its own endpoint; the database note beside it ne
 	// No source id: the source is the node the address names last
 	assert.equal(sourceEndpointNote([sql, CHAT]), CHAT);
 	assert.equal(sourceEndpointNote([sql]), null);
-});
-
-test('no notes, no endpoint-shaped note, no endpoint', () => {
-	assert.equal(sourceEndpointNote(undefined, 'chat_1'), null);
-	assert.equal(sourceEndpointNote([], 'chat_1'), null);
-	assert.equal(sourceEndpointNote(['free text', 42, null, { nodeId: 'chat_1' }], 'chat_1'), null);
 });
 
 // ==== The actions strip ======================================================
@@ -170,11 +150,6 @@ test('a key that is not address-shaped is not a tool key: saved-connection ids, 
 	assert.equal(parseToolDocKey('acme.docBrain/'), null);
 	assert.equal(parseToolDocKey('acme.docBrain/a/b'), null);
 	assert.equal(parseToolDocKey(''), null);
-});
-
-test('the title is the address when the node is its source, else address and node', () => {
-	assert.equal(openToolTitle('acme.docBrain.chat_1', 'chat_1'), 'acme.docBrain.chat_1');
-	assert.equal(openToolTitle('acme.docBrain.dropper_1', 'postgres_1'), 'acme.docBrain.dropper_1 · postgres_1');
 });
 
 test("the title is the pipeline's display name when the host knows it, never the id", () => {

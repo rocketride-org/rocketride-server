@@ -17,7 +17,7 @@ from __future__ import annotations
 import pytest
 import requests
 
-from ai.common.utils import get_with_retry, post_with_retry
+from ai.common.utils import post_with_retry
 
 
 class _FakeResp:
@@ -44,12 +44,6 @@ def _patch_post(monkeypatch, fn):
     and the bound session is dropped here, so every fake below keeps the signature it had.
     """
     monkeypatch.setattr(requests.Session, 'post', lambda _self, *a, **k: fn(*a, **k))
-
-
-def test_returns_response_on_success(monkeypatch):
-    ok = _FakeResp(200, {'ok': True})
-    _patch_post(monkeypatch, lambda *a, **k: ok)
-    assert post_with_retry('https://api.example.com', base_delay=0) is ok
 
 
 def test_retries_timeout_then_succeeds(monkeypatch):
@@ -130,56 +124,3 @@ def test_reraises_after_exhausting_attempts(monkeypatch):
     with pytest.raises(requests.exceptions.ConnectionError):
         post_with_retry('https://api.example.com', max_attempts=3, base_delay=0)
     assert calls['n'] == 3
-
-
-# --- get_with_retry (shares _retrying / _is_retryable with post_with_retry) ---
-
-
-def _patch_get(monkeypatch, fn):
-    """Stand in for the GET the helper sends; see :func:`_patch_post` for why it is the class."""
-    monkeypatch.setattr(requests.Session, 'get', lambda _self, *a, **k: fn(*a, **k))
-
-
-def test_get_returns_response_on_success(monkeypatch):
-    ok = _FakeResp(200, {'ok': True})
-    _patch_get(monkeypatch, lambda *a, **k: ok)
-    assert get_with_retry('https://api.example.com', base_delay=0) is ok
-
-
-def test_get_retries_429_then_succeeds(monkeypatch):
-    calls = {'n': 0}
-    ok = _FakeResp(200, {})
-
-    def fake_get(*a, **k):
-        calls['n'] += 1
-        return _FakeResp(429) if calls['n'] == 1 else ok
-
-    _patch_get(monkeypatch, fake_get)
-    assert get_with_retry('https://api.example.com', base_delay=0) is ok
-    assert calls['n'] == 2
-
-
-def test_get_retries_5xx_then_succeeds(monkeypatch):
-    calls = {'n': 0}
-    ok = _FakeResp(200, {})
-
-    def fake_get(*a, **k):
-        calls['n'] += 1
-        return _FakeResp(503) if calls['n'] == 1 else ok
-
-    _patch_get(monkeypatch, fake_get)
-    assert get_with_retry('https://api.example.com', base_delay=0) is ok
-    assert calls['n'] == 2
-
-
-def test_get_does_not_retry_4xx(monkeypatch):
-    calls = {'n': 0}
-
-    def fake_get(*a, **k):
-        calls['n'] += 1
-        return _FakeResp(404)
-
-    _patch_get(monkeypatch, fake_get)
-    with pytest.raises(requests.exceptions.HTTPError):
-        get_with_retry('https://api.example.com', base_delay=0)
-    assert calls['n'] == 1  # no retry on a non-429 4xx

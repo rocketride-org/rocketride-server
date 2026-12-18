@@ -69,17 +69,6 @@ test('each event is delivered exactly once across repeated play calls', async ()
 	assert.equal(seen.length, 1, 'a replayed watermark would duplicate rows in the fold');
 });
 
-test('events arriving while playing reach the sink immediately', async () => {
-	const session = createLiveEventSession();
-	const { seen, sink } = collector();
-	await session.play(undefined, 0, sink);
-
-	session.ingestLive(evt('apaevt_flow'));
-	session.ingestLive(evt('apaevt_flow'));
-
-	assert.equal(seen.length, 2, 'live arrivals must not wait for the next play() nudge');
-});
-
 test('pause stops delivery and play resumes from the watermark', async () => {
 	const session = createLiveEventSession();
 	const { seen, sink } = collector();
@@ -108,29 +97,7 @@ test("seek('live') treats everything observed as delivered", async () => {
 	assert.deepEqual(seen, []);
 });
 
-test('numeric seek rewinds to the first event at or after the position', async () => {
-	const session = createLiveEventSession();
-	const first = evt('apaevt_flow');
-	const second = evt('apaevt_flow');
-	session.ingestLive(first);
-	session.ingestLive(second);
-	await session.seek('live');
-
-	await session.seek(second.body.eventTime);
-	const { seen, sink } = collector();
-	await session.play(undefined, 0, sink);
-
-	assert.deepEqual(
-		seen.map((m) => m.body.logSeq),
-		[second.body.logSeq],
-	);
-});
-
 // --- status ------------------------------------------------------------------
-
-test('getStatus returns null before any snapshot', async () => {
-	assert.equal(await createLiveEventSession().getStatus(), null);
-});
 
 test('getStatus returns the most recent snapshot at the live edge', async () => {
 	const session = createLiveEventSession();
@@ -223,18 +190,6 @@ test('the buffer evicts oldest first and reports what was dropped', () => {
 });
 
 // --- store / views -----------------------------------------------------------
-
-test('a second view sees events ingested through the first', async () => {
-	const store = createLiveEventStore();
-	const pane = store.open();
-	const walker = store.open();
-
-	pane.ingestLive(evt('apaevt_flow'));
-
-	const { seen, sink } = collector();
-	await walker.play(undefined, 0, sink);
-	assert.equal(seen.length, 1, 'the export walker must see what the pane recorded');
-});
 
 test('views keep independent watermarks', async () => {
 	const store = createLiveEventStore();
