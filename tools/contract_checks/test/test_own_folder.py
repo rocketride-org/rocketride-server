@@ -62,11 +62,14 @@ class _FakeEngineDepends:
         install_fails=(),
         install_error='Failed to install requirements: no network',
         compile_errors=None,
+        named_conflicts=None,
     ):
         """Name the files that do not resolve, whose compile meets changing inputs or no index, or whose install fails."""
         self.install_error = install_error
         # A file whose compile fails with these words while the process has no folder of its own
         self.compile_errors = {str(p): words for p, words in (compile_errors or {}).items()}
+        # A file whose failed compile the engine names the node for, from a probe with these words
+        self.named_conflicts = {str(p): words for p, words in (named_conflicts or {}).items()}
         self.unresolved = {str(p) for p in unresolved}
         self.unsettled = {str(p) for p in unsettled}
         self.fetch_fails = {str(p) for p in fetch_fails}
@@ -98,7 +101,11 @@ class _FakeEngineDepends:
         if requirements in self.unresolved and not self.own_folder:
             raise RuntimeError(_NO_SOLUTION)
         if requirements in self.compile_errors and not self.own_folder:
-            raise RuntimeError(self.compile_errors[requirements])
+            failure = RuntimeError(self.compile_errors[requirements])
+            if requirements in self.named_conflicts:
+                probe = self.named_conflicts[requirements]
+                raise RuntimeError(f'own_node cannot be installed with the engine: {probe}') from failure
+            raise failure
         return str(self.moved_pins if requirements and self.own_folder else self.engine_pins)
 
     def depends(self, requirements, shared=False):
@@ -166,6 +173,8 @@ def test_the_engine_refuses_a_file_in_the_words_the_classification_reads():
     # The last compile's verdict first, then the wheel cache's after these words
     assert f"_FROM_CACHE_ALONE = '{engine_env._FROM_CACHE_ALONE}'" in source
     assert "tail = f'{tail} | {_FROM_CACHE_ALONE}{offline_tail}'" in source
+    # A conflict that names the node is raised from the failed compile, whose verdict stays the last cause
+    assert 'raise RequirementsConflict(conflict) from failure' in source
 
 
 def test_depends_refuses_a_file_that_does_not_resolve_and_gets_no_folder(monkeypatch, tmp_path, requirements_file):
@@ -191,6 +200,33 @@ def test_depends_refuses_a_file_whose_compile_with_the_network_finds_no_versions
     with pytest.raises(DoesNotResolve, match='not found in the cache'):
         engine_env.depends(str(requirements_file))
 
+    assert fake.installed == []
+    assert not fake.own_folder
+
+
+@pytest.mark.parametrize(
+    'compiled, probed, refused',
+    [
+        (_NO_SOLUTION, 'Failed to compile constraints: Request failed after 3 retries', True),
+        ('Failed to compile constraints: Request failed after 3 retries', _NO_SOLUTION, False),
+    ],
+    ids=['compile-finds-no-versions', 'compile-reaches-no-index'],
+)
+def test_depends_routes_by_the_refused_compile_not_the_probe_that_names_the_node(
+    monkeypatch, tmp_path, requirements_file, compiled, probed, refused
+):
+    """A conflict that names the node carries a probe's verdict: the compile's own decides, the message keeps both."""
+    fake = _engine(
+        monkeypatch,
+        _FakeEngineDepends(
+            tmp_path, compile_errors={requirements_file: compiled}, named_conflicts={requirements_file: probed}
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match='own_node cannot be installed with the engine') as caught:
+        engine_env.depends(str(requirements_file))
+
+    assert isinstance(caught.value, DoesNotResolve) is refused
     assert fake.installed == []
     assert not fake.own_folder
 

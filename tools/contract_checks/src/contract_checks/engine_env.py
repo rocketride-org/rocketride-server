@@ -95,6 +95,23 @@ def ensure_constraints(requirements_path: Optional[str] = None) -> Optional[Path
         return None
 
 
+def _compile_verdict(refusal: BaseException) -> str:
+    """
+    The resolver's verdict on the compile the engine refused a file for.
+
+    That compile's error is the last in the refusal's chain of causes: the
+    engine may raise a conflict that names the node from it, with a probe's
+    verdict of its own, which can differ (a probe that reached no index). Of
+    that error, the part before the wheel cache's verdict: the compile it ran
+    again with the network.
+    """
+    cause, seen = refusal.__cause__, set()
+    while cause is not None and cause.__cause__ is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        cause = cause.__cause__
+    return str(cause).split(_FROM_CACHE_ALONE, 1)[0]
+
+
 def _engine_set_compiles(mod) -> bool:
     """Whether the engine's own set compiles alone: when it does not, no file resolves, whatever it asks for."""
     try:
@@ -126,8 +143,9 @@ def depends(requirements_path: str, shared: bool = True) -> None:
     Raises:
         DoesNotResolve: ``shared``, the engine refused the file for its
             compile, the resolver found no versions for the file beside the
-            engine's own in its last compile (with the network, when the one
-            from the wheel cache failed), and the engine's own set compiles.
+            engine's own in the compile it refused the file for (not a later
+            probe that names the node; with the network, when the one from
+            the wheel cache failed), and the engine's own set compiles.
         Exception: Propagates whatever the engine's underlying ``depends()``
                    raises (typically uv resolution / network / disk errors).
                    Callers are expected to handle per-file failures and
@@ -155,10 +173,9 @@ def depends(requirements_path: str, shared: bool = True) -> None:
         fn(requirements_path, shared=True)
     except RuntimeError as e:
         # The engine refuses a file whose compile with its versions failed, for any reason (an install
-        # after a good compile fails otherwise); only the resolver's verdict says no versions hold it,
-        # and only the last compile's: a cache that lacks a version finds none, then no index is reached
-        verdict = str(e.__cause__).split(_FROM_CACHE_ALONE, 1)[0]
-        if _REFUSED in str(e) and _NO_SOLUTION in verdict and _engine_set_compiles(mod):
+        # after a good compile fails otherwise); only the resolver's verdict on that compile says no
+        # versions hold it. The message keeps the engine's words, a conflict's node name included
+        if _REFUSED in str(e) and _NO_SOLUTION in _compile_verdict(e) and _engine_set_compiles(mod):
             raise DoesNotResolve(str(e.__cause__)) from e
         raise
 
