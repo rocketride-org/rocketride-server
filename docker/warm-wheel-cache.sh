@@ -195,20 +195,25 @@ done
 # MOVED=<how many of the engine's packages the resolve moved>. Under a model
 # server it also installs, as such a run does before anything else, what the
 # resolve moved of the engine's packages, into the run folder: the cache holds
-# those wheels too.
+# those wheels too. A resolve that fails because the node cannot be installed
+# with the engine's packages (the installer names it) prints CONFLICT=1 first.
 model_server=ws://model-server.invalid:5590
 resolve_node() {
     ./engine -c "
 import sys
 if sys.argv[3]:
     sys.argv.append('--modelserver=' + sys.argv[3])
-from depends import _base_constraints_path, _read_pins, ensure_constraints, install_nodes, use_environment, use_node_folders
+from depends import RequirementsConflict, _base_constraints_path, _read_pins, ensure_constraints, install_nodes, use_environment, use_node_folders
 use_environment(sys.argv[1])
 use_node_folders([sys.argv[2]])
-if sys.argv[3]:
-    install_nodes()
-else:
-    ensure_constraints()
+try:
+    if sys.argv[3]:
+        install_nodes()
+    else:
+        ensure_constraints()
+except RequirementsConflict:
+    print('CONFLICT=1', flush=True)
+    raise
 base = {name: version for name, version, _ in _read_pins(_base_constraints_path())[1]}
 run = _read_pins(sys.argv[1] + '/cache/constraints.txt')[1]
 print('MOVED=%d' % sum(1 for name, version, _ in run if version and name in base and base[name] != version))
@@ -284,18 +289,24 @@ for dir in "$seed_nodes"/*/; do
         run_env=$(mktemp -d)
         moved=$(resolve_node "$run_env" "$name" "$model_server" | sed -n 's/^MOVED=//p' | tail -n 1) || true
         if [ -n "$moved" ]; then
-            # The index has just answered: a resolve with torch that fails now as well is a conflict with
-            # torch, not an outage that ended meanwhile. One that resolves now is taken as it is
+            # Once more with torch: one that resolves now (an outage ended meanwhile) is taken as it is.
+            # Only a failure the installer calls a conflict makes the node one that conflicts with torch
+            # alone; any other (the index of torch out of reach, say) leaves that question open
             plain_env=$(mktemp -d)
-            plain=$(resolve_node "$plain_env" "$name" | sed -n 's/^MOVED=//p' | tail -n 1) || true
+            plain_out=$(resolve_node "$plain_env" "$name") || true
+            plain=$(printf '%s\n' "$plain_out" | sed -n 's/^MOVED=//p' | tail -n 1)
             if [ -n "$plain" ]; then
                 rm -rf "$run_env"
                 run_env=$plain_env
                 moved=$plain
-            else
+            elif printf '%s\n' "$plain_out" | grep -qx 'CONFLICT=1'; then
                 rm -rf "$plain_env"
                 echo "The requirements of $name resolve only under a model server (torch left out)."
                 hosted_only=1
+            else
+                echo "FATAL: could not tell whether $name conflicts with torch: it resolves under a model server, and with torch it failed 4 times, for another reason than a conflict (its error is above)."
+                rm -rf "$plain_env" "$run_env" "nodes/$name" "$excludes" "$shipped"
+                exit 1
             fi
         fi
     fi
