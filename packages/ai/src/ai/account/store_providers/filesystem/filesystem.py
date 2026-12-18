@@ -660,9 +660,11 @@ def _replace_at_new_version(
     return str(after.st_mtime)
 
 
-#: How long a Windows lock is waited for before the call fails, and how often it is tried meanwhile
+#: How long a lock is waited for before the call fails, and how often it is tried meanwhile
 _LOCK_WAIT_SECONDS = 10.0
 _LOCK_RETRY_SECONDS = 0.05
+# macOS has EDEADLK without the EDEADLOCK alias; Windows and Linux share the same number for both
+_LOCK_TIMEOUT_ERRNO = getattr(errno, 'EDEADLOCK', errno.EDEADLK)
 
 if sys.platform == 'win32':
 
@@ -705,37 +707,71 @@ if sys.platform == 'win32':
     _ERROR_NOT_LOCKED = 158
 
 
-def _lock_blocking(lock_fd: int, shared: bool) -> None:
+def _raise_lock_timeout(shared: bool, filename: str) -> None:
+    """Log a warning (when ``filename`` is given) and raise the lock-timeout ``OSError``."""
+    kind = 'shared' if shared else 'exclusive'
+    msg = f'the {kind} lock was not granted in {_LOCK_WAIT_SECONDS:g} seconds: another holder kept it'
+    if filename:
+        from rocketlib import warning
+
+        warning(f'FilesystemStore: {filename}: {msg}')
+    raise OSError(_LOCK_TIMEOUT_ERRNO, msg) from None
+
+
+def _lock_blocking(
+    lock_fd: int,
+    shared: bool,
+    filename: str = '',
+    cancel: Optional[threading.Event] = None,
+) -> None:
     """
     Take a file's lock (``FilesystemStore._acquire_lock``'s rule), blocking: for a worker thread.
 
-    A shared lock is held by any number of readers at once; an exclusive lock is held alone. On Windows the lock
-    is the first byte of the lock file (``LockFileEx``), tried until it is granted or ``_LOCK_WAIT_SECONDS`` have
-    passed.
+    A shared lock is held by any number of readers at once; an exclusive lock is held alone. On every
+    platform the lock is polled non-blocking until it is granted, ``cancel`` is set, or
+    ``_LOCK_WAIT_SECONDS`` have passed (``fcntl.flock`` with ``LOCK_NB`` on POSIX; ``LockFileEx`` on
+    byte 0 on Windows). Returns cleanly without raising or warning if ``cancel`` is set first.
 
     Raises:
-        OSError: On Windows, when the lock was not granted in time (``errno.EDEADLOCK``), or the call failed.
+        OSError: When the lock was not granted in time (``_LOCK_TIMEOUT_ERRNO``), or the call failed.
     """
+    deadline = time.monotonic() + _LOCK_WAIT_SECONDS
     if sys.platform != 'win32':
-        fcntl.flock(lock_fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        op = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
+        while cancel is None or not cancel.is_set():
+            try:
+                fcntl.flock(lock_fd, op)
+                return
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                    raise
+                if cancel is not None and cancel.is_set():
+                    return
+                if time.monotonic() >= deadline:
+                    _raise_lock_timeout(shared, filename)
+                if e.errno != errno.EINTR:
+                    if cancel is not None:
+                        cancel.wait(_LOCK_RETRY_SECONDS)
+                    else:
+                        time.sleep(_LOCK_RETRY_SECONDS)
         return
 
     handle = msvcrt.get_osfhandle(lock_fd)
     flags = _LOCKFILE_FAIL_IMMEDIATELY | (0 if shared else _LOCKFILE_EXCLUSIVE_LOCK)
-    deadline = time.monotonic() + _LOCK_WAIT_SECONDS
-    while True:
+    while cancel is None or not cancel.is_set():
         if _lock_file_ex(handle, flags, 0, 1, 0, ctypes.byref(_Overlapped())):
             return
         error = ctypes.get_last_error()
         if error != _ERROR_LOCK_VIOLATION:
             raise ctypes.WinError(error)
+        if cancel is not None and cancel.is_set():
+            return
         if time.monotonic() >= deadline:
-            kind = 'shared' if shared else 'exclusive'
-            raise OSError(
-                errno.EDEADLOCK,
-                f'the {kind} lock was not granted in {_LOCK_WAIT_SECONDS:g} seconds: another holder kept it',
-            )
-        time.sleep(_LOCK_RETRY_SECONDS)
+            _raise_lock_timeout(shared, filename)
+        if cancel is not None:
+            cancel.wait(_LOCK_RETRY_SECONDS)
+        else:
+            time.sleep(_LOCK_RETRY_SECONDS)
 
 
 def _unlock_blocking(lock_fd: int) -> None:
@@ -995,13 +1031,23 @@ class FilesystemStore(IStore):
         """
         Read data from file.
 
-        Uses shared locking to prevent reading while write is in progress.
+        On POSIX every locked writer replaces the target atomically (``os.replace``), so reading opens the file
+        directly without taking the path lock (like ``read_bytes``); a reader sees either the previous or the new
+        whole file and is not stalled by a stuck lock holder. On Windows a conditional write can fall back to an
+        in-place copy past a reader's hold, so reads take a shared lock.
         """
         try:
             full_path = self._get_full_path(filename)
 
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
+
+            if sys.platform != 'win32':
+                try:
+                    async with _open_shared(full_path, 'r', encoding='utf-8') as f:
+                        return await f.read()
+                except FileNotFoundError:
+                    raise StorageNotFoundError(f'File not found: {filename}') from None
 
             # Create lock file for this resource
             lock_path = self._lock_path(full_path)
@@ -1014,7 +1060,7 @@ class FilesystemStore(IStore):
 
             try:
                 # Acquire shared lock (allows multiple concurrent reads)
-                await self._acquire_lock(lock_fd, shared=True)
+                await self._acquire_lock(lock_fd, shared=True, filename=filename)
 
                 # Read file while holding shared lock (on Windows sharing delete, so a replace is not held off)
                 async with _open_shared(full_path, 'r', encoding='utf-8') as f:
@@ -1053,7 +1099,7 @@ class FilesystemStore(IStore):
 
             try:
                 # Acquire shared lock (allows multiple concurrent reads)
-                await self._acquire_lock(lock_fd, shared=True)
+                await self._acquire_lock(lock_fd, shared=True, filename=filename)
 
                 # Read file while holding shared lock; the version is the modification time of the file
                 # just read (its open descriptor), not of whatever the name points at by now: a writer
@@ -1116,7 +1162,7 @@ class FilesystemStore(IStore):
                 # Acquire exclusive lock (blocks until available)
                 # This makes the entire read-check-write sequence atomic
                 # Exclusive lock blocks both readers and other writers
-                await self._acquire_lock(lock_fd, shared=False)
+                await self._acquire_lock(lock_fd, shared=False, filename=filename)
 
                 # Now we have exclusive access - check version
                 try:
@@ -1179,7 +1225,7 @@ class FilesystemStore(IStore):
             try:
                 # Acquire exclusive lock
                 # Blocks until no readers or writers
-                await self._acquire_lock(lock_fd, shared=False)
+                await self._acquire_lock(lock_fd, shared=False, filename=filename)
 
                 # Check file still exists (might have been deleted while waiting for lock)
                 if not full_path.exists():
@@ -1365,7 +1411,7 @@ class FilesystemStore(IStore):
             """Lock, check, replace, move the version on, unlock: one blocking unit."""
             lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
             try:
-                _lock_blocking(lock_fd, shared=False)
+                _lock_blocking(lock_fd, shared=False, filename=filename)
                 try:
                     # 1. Only the version the caller read may be replaced (gone meanwhile: a mismatch too)
                     try:
@@ -1784,7 +1830,7 @@ class FilesystemStore(IStore):
     # Private Methods
     # =========================================================================
 
-    async def _acquire_lock(self, lock_fd: int, shared: bool = False) -> None:
+    async def _acquire_lock(self, lock_fd: int, shared: bool = False, filename: str = '') -> None:
         """
         Acquire file lock (platform-specific).
 
@@ -1792,10 +1838,23 @@ class FilesystemStore(IStore):
             lock_fd: File descriptor for lock file
             shared: If True, acquire shared lock (multiple readers).
                    If False, acquire exclusive lock (single writer).
+            filename: Optional store-relative path named in the timeout warning.
 
-        Note: on Windows the wait is bounded (``_LOCK_WAIT_SECONDS``); elsewhere it lasts until granted.
+        Note: the wait is bounded (``_LOCK_WAIT_SECONDS``) on every platform. On cancellation,
+        the worker thread is signalled to stop and awaited before returning so the caller's
+        ``finally`` never closes ``lock_fd`` while ``_lock_blocking`` is still using it.
         """
-        await asyncio.get_event_loop().run_in_executor(None, _lock_blocking, lock_fd, shared)
+        cancel = threading.Event()
+        future = asyncio.get_event_loop().run_in_executor(None, _lock_blocking, lock_fd, shared, filename, cancel)
+        try:
+            await asyncio.shield(future)
+        except BaseException:
+            cancel.set()
+            try:
+                await run_to_end(future)
+            except (OSError, asyncio.CancelledError):
+                pass
+            raise
 
     async def _release_lock(self, lock_fd: int) -> None:
         """Release file lock (platform-specific)."""
