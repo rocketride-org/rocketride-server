@@ -4402,6 +4402,79 @@ async def test_stop_task_cancel_and_teardown_abort_drain(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_stop_task_allows_admitted_continuation_during_graceful_drain():
+    """During STOPPING before _is_terminating, admitted pipe continuations pass while new bindings fail."""
+    t = _stoppable_task()
+    t.state = EngineState.STOPPING
+    t._is_terminating = False
+    t._drain_aborted = False
+    t._channel_signalled = False
+    t._data_lock = asyncio.Lock()
+    t._data_token = 'tok'
+    t._bindings = {'cid-1': SimpleNamespace(control_key='ctrl-1')}
+    t.trace_ref = lambda _n: 'prefix/0'
+    t._data_client = SimpleNamespace(
+        dap_request=AsyncMock(return_value={'success': True, 'body': {'ok': True}}),
+        did_fail=lambda _r: False,
+        build_event=lambda name, body: {'event': name, 'body': body},
+        _send=AsyncMock(),
+    )
+
+    for rejected in (
+        {'command': 'rrext_process', 'arguments': {'subcommand': 'open', '_caller': {'correlationId': 'cid-1'}}},
+        {'command': 'rrext_process', 'arguments': {'subcommand': 'process', '_caller': {'correlationId': 'cid-1'}}},
+        {
+            'command': 'rrext_process',
+            'arguments': {'subcommand': 'write', 'pipeId': 1, '_caller': {'correlationId': 'unknown'}},
+        },
+    ):
+        with pytest.raises(RuntimeError, match='terminating'):
+            await TaskEngine._send_data(t, rejected)
+
+    cont = {
+        'command': 'rrext_process',
+        'arguments': {'subcommand': 'write', 'pipeId': 1, '_caller': {'correlationId': 'cid-1'}},
+    }
+    resp = await TaskEngine._send_data(t, cont)
+    assert resp == {'success': True, 'body': {'ok': True}}
+
+    t._is_terminating = True
+    with pytest.raises(RuntimeError, match='terminating'):
+        await TaskEngine._send_data(t, cont)
+
+
+@pytest.mark.asyncio
+async def test_release_hold_drains_before_releasing_last_hold_when_graceful():
+    """Graceful release of the last hold stops and drains the engine before engine.release() closes bindings."""
+    from ai.modules.task.task_server import TaskServer
+
+    order = []
+    engine = SimpleNamespace(holds={'ctrl-1'}, is_live=True)
+
+    def _release(key):
+        order.append(('release', key))
+        engine.holds.discard(key)
+        return len(engine.holds)
+
+    engine.release = _release
+
+    async def _stop(eng, reason, *, graceful=False):
+        order.append(('stop', graceful))
+        assert ('ctrl-1' in eng.holds) is graceful
+
+    ts = SimpleNamespace(_stop_engine_now=_stop)
+    control = SimpleNamespace(key='ctrl-1', draining=[])
+    await TaskServer.release_hold(ts, engine, control, 'user', graceful=True)
+    assert order == [('stop', True), ('release', 'ctrl-1')]
+
+    order.clear()
+    engine.holds = {'ctrl-1'}
+    await TaskServer.release_hold(ts, engine, control, 'ops', graceful=False)
+    assert order[0] == ('release', 'ctrl-1')
+    assert order[1][0] == 'stop'
+
+
+@pytest.mark.asyncio
 async def test_a_crash_before_running_is_a_failed_start():
     """An engine that crashed before it confirmed running failed its start and is not retried."""
     t = _ending_task(-6, was_running=False)

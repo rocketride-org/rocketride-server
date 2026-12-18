@@ -4201,7 +4201,14 @@ class TaskServer(DAPBase):
         if control.key not in engine.holds:
             return
 
-        # Step 3: the last hold stops a live engine, and with it every IGlobal
+        # Step 3: the last hold stops a live engine, and with it every IGlobal.
+        # Keep the hold and its bindings alive through a graceful drain before releasing.
+        if graceful and len(engine.holds) == 1 and engine.is_live:
+            try:
+                await self._stop_engine_now(engine, reason, graceful=True)
+            finally:
+                engine.release(control.key)
+            return
         if engine.release(control.key) == 0 and engine.is_live:
             await self._stop_engine_now(engine, reason, graceful=graceful)
             return

@@ -3317,10 +3317,29 @@ class TaskEngine(DAPBase):
         Raises:
             RuntimeError: If task is terminating or connection fails
         """
-        # Prevent operations during termination (activity is recorded on the
-        # control the request came through, by the caller)
-        if self._is_terminating or getattr(self, 'state', None) is EngineState.STOPPING:
+        # Prevent new operations during termination; while gracefully draining (STOPPING
+        # before _is_terminating), allow validated continuation frames for admitted bindings
+        # so open streams can send their final write/close and settle their in-flight bracket.
+        if self._is_terminating:
             raise RuntimeError('Task is terminating, cannot process data requests')
+        if getattr(self, 'state', None) is EngineState.STOPPING:
+            args_check = data.get('arguments') if isinstance(data, dict) else None
+            subcommand = args_check.get('subcommand') if isinstance(args_check, dict) else None
+            pipe_id = args_check.get('pipeId') if isinstance(args_check, dict) else None
+            stamp_check = args_check.get('_caller') if isinstance(args_check, dict) else None
+            cid = stamp_check.get('correlationId') if isinstance(stamp_check, dict) else None
+            bindings = getattr(self, '_bindings', None)
+            is_continuation = (
+                not getattr(self, '_drain_aborted', False)
+                and subcommand in ('write', 'write_stream', 'close', 'cancel')
+                and pipe_id is not None
+                and isinstance(cid, str)
+                and bool(cid)
+                and isinstance(bindings, dict)
+                and cid in bindings
+            )
+            if not is_continuation:
+                raise RuntimeError('Task is terminating, cannot process data requests')
 
         if self._channel_signalled:
             # Outside the lock: the dial the signal started runs under the lock
