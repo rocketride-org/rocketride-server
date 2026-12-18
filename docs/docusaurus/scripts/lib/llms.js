@@ -37,6 +37,7 @@ const SITE_CONNECT = [
 		'or `ws://localhost:5565` for a local engine.',
 	'- A self-hosted engine reads its own key from `RR_APIKEY`, not from `ROCKETRIDE_APIKEY`. Setup for Cursor, ' +
 		'Codex and a local engine is on the page "RocketRide for coding agents".',
+	'- Agent onboarding skill (connect and check, written for a coding agent): https://docs.rocketride.ai/agent-onboarding/SKILL.md',
 ];
 const SITE_WHEN = [
 	'Use RocketRide when:',
@@ -77,6 +78,7 @@ const SITE_AGENTS = [
 	'- A smaller bundle of the pages needed to get started: https://docs.rocketride.ai/llms-start.txt. ' +
 		'Every page in one file: https://docs.rocketride.ai/llms-full.txt (large).',
 	'- Pricing for RocketRide Cloud: https://cloud.rocketride.ai/pricing.',
+	'- Agent skills index: https://docs.rocketride.ai/.well-known/agent-skills/index.json.',
 ];
 // Pages in llms-start.txt: quickstart, coding agents, concepts, connect/MCP,
 // clients overview, the CLI and the agent templates. Ids missing from the
@@ -143,6 +145,8 @@ const OVERVIEW_INTRO = [
 	'',
 	'This page explains how a node is structured on disk and how the runtime loads and',
 	'executes it, then catalogs every node that ships with the toolchain, grouped by type.',
+	'For agents that loop, keep state between runs or wait for a person, see',
+	'[Human approval and review loops](/guides/human-in-the-loop).',
 ].join('\n');
 
 const ANATOMY_PROSE = [
