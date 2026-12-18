@@ -240,6 +240,20 @@ def test_timeout_error_maps_to_timed_out_message(monkeypatch):
         node.endGlobal()
 
 
+def test_openai_mock_exports_api_timeout_error():
+    """The RR_MOCK openai stub defines APITimeoutError so openai_client imports cleanly when RR_MOCK is set."""
+    import importlib.util
+    from pathlib import Path
+
+    mock_path = Path(__file__).resolve().parent.parent / 'mocks' / 'openai' / '__init__.py'
+    spec = importlib.util.spec_from_file_location('_rr_mock_openai_check', mock_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert hasattr(mod, 'APITimeoutError')
+    assert issubclass(mod.APITimeoutError, mod.APIConnectionError)
+
+
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in (NODES_SRC / 'llm_openai_api').glob('*.py'):
         source = path.read_text(encoding='utf-8')
