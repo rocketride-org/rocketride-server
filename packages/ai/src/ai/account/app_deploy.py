@@ -798,6 +798,9 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         'build': {'status': 'queued', 'queuedAt': time.time(), 'attempt': 0},
         'pipes': pipes,
     }
+    # Born 'private' first (matching cmd_deploy._add_version) so a killed or
+    # failed content write never leaves a 'ready' version; OSS promotes after
+    # the bytes land.
     entry = await account.deployments_publish(
         org_id,
         app_id,
@@ -805,9 +808,6 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         actor,
         comment=comment,
         metadata=metadata,
-        # No review ladder -> no reviewer: the deployment is born 'ready'
-        # (the docstring's OSS case) instead of the ladder's 'private'.
-        state=None if account.review_ladder else 'ready',
     )
     version = int(entry.get('version', 0))
 
@@ -876,6 +876,10 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         return conn.build_error(
             request, f'deploy failed while storing content (version {version} marked failed): {exc}'
         )
+
+    if not account.review_ladder:
+        # No reviewer exists: promote to 'ready' once all content bytes landed.
+        entry = await account.set_artifact_state(org_id, app_id, version, 'ready', actor)
 
     # ── Deploying supersedes pending reviews ─────────────────────────────
     # Every OTHER version still sitting in 'submit' is WITHDRAWN (submit →

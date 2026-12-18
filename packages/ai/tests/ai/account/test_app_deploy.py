@@ -1298,16 +1298,60 @@ async def test_add_withdraws_stale_pending_reviews(registry, content_store):
 
 
 @pytest.mark.asyncio
-async def test_add_without_review_ladder_is_born_ready(registry, content_store, monkeypatch):
+async def test_add_without_review_ladder_promotes_to_ready_after_write(registry, content_store, monkeypatch):
     """Without the review ladder (OSS — the deployer IS the approver) a
-    deployment is born 'ready', the same pre-approved state seeded platform
-    apps get, instead of the ladder's 'private' draft.
+    deployment is born 'private' (state omitted) while content is written and
+    promoted to 'ready' only after all bytes land.
     """
+    from ai.account.file_store import FileStore
+
     monkeypatch.setattr(account_singleton, 'review_ladder', False, raising=False)
+    publish_kwargs = []
+    real_publish = account_singleton.deployments_publish
+
+    async def spy_publish(*args, **kwargs):
+        publish_kwargs.append(kwargs)
+        return await real_publish(*args, **kwargs)
+
+    states_during_write = []
+    real_write = FileStore.write
+
+    async def spy_write(self, path, data):
+        states_during_write.append(registry.versions[0]['state'])
+        return await real_write(self, path, data)
+
+    monkeypatch.setattr(account_singleton, 'deployments_publish', spy_publish)
+    monkeypatch.setattr(FileStore, 'write', spy_write)
     conn = _FakeConn()
     result = await handle_app_add(conn, _add_request(data=_app_zip()))
     assert result['success'] is True
+    assert len(publish_kwargs) == 1 and 'state' not in publish_kwargs[0]
+    assert states_during_write and set(states_during_write) == {'private'}
     assert registry.versions[0]['state'] == 'ready'
+    assert result['body']['artifact']['state'] == 'ready'
+
+
+@pytest.mark.asyncio
+async def test_add_content_write_failure_without_review_ladder_lands_on_failed(registry, content_store, monkeypatch):
+    """With review_ladder=False, a version born 'private' can still transition to 'failed' when content writes fail."""
+    from ai.account.file_store import FileStore
+
+    monkeypatch.setattr(account_singleton, 'review_ladder', False, raising=False)
+    real_write = FileStore.write
+
+    async def failing_write(self, path, data):
+        if '/source/' in path:
+            raise OSError('disk full')
+        return await real_write(self, path, data)
+
+    monkeypatch.setattr(FileStore, 'write', failing_write)
+    conn = _FakeConn()
+    result = await handle_app_add(conn, _add_request(data=_app_zip()))
+
+    assert result['success'] is False
+    assert 'marked failed' in result['message']
+    assert registry.versions[0]['state'] == 'failed'
+    assert _written(content_store) == {}
 
 
 @pytest.mark.asyncio
