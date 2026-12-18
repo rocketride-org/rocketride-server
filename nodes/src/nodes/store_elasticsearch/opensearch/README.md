@@ -4,10 +4,6 @@ date: 2026-04-08
 sidebar_position: 1
 ---
 
-<head>
-  <title>OpenSearch - RocketRide Documentation</title>
-</head>
-
 ## What it does
 
 OpenSearch node with two modes: **Index** (BM25 full-text search) and **Vector Store** (kNN semantic search). Switch between modes with the Store Mode toggle, no pipeline rewiring needed.

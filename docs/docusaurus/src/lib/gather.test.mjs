@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { pageDescription, nodeDescription, stampLastUpdate, gather, assertNoUnexpectedPlaceholders, EXPECTED_PLACEHOLDERS, withProviderIds } = require('../../scripts/lib/gather.js');
+const { pageDescription, nodeDescription, stampLastUpdate, stampSourcePath, gather, assertNoUnexpectedPlaceholders, EXPECTED_PLACEHOLDERS, withProviderIds } = require('../../scripts/lib/gather.js');
 
 describe('pageDescription', () => {
 	it('uses the same paragraph finder as the meta description', () => {
@@ -301,5 +301,24 @@ describe('gather — top-level docs/ root mounts', () => {
 		assert.doesNotMatch(staged, /Export source for docs:export/, 'README.md content not staged as the mount page');
 		const entry = manifest.find((m) => m.source && m.source.endsWith('README.md'));
 		assert.equal(entry, undefined, 'no manifest entry sourced from README.md');
+	});
+});
+
+describe('stampSourcePath', () => {
+	// A file inside the repo, so the path comes out repo-relative.
+	const SRC = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..', '..', 'docs', 'public', 'x.md');
+	const REL = 'docs/public/x.md';
+
+	it('creates a front-matter block when the page has none', () => {
+		assert.equal(stampSourcePath('# Body\n', SRC), `---\nsource_path: ${REL}\n---\n\n# Body\n`);
+	});
+
+	it('merges into an existing front-matter block', () => {
+		assert.equal(stampSourcePath('---\ntitle: Hi\n---\n\n# Body\n', SRC), `---\ntitle: Hi\nsource_path: ${REL}\n---\n\n# Body\n`);
+	});
+
+	it('is a no-op when the page already declares source_path', () => {
+		const already = '---\nsource_path: elsewhere.md\n---\n\n# Body\n';
+		assert.equal(stampSourcePath(already, SRC), already);
 	});
 });
