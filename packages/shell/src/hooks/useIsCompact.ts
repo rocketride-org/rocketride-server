@@ -7,7 +7,8 @@
  * survives. Below the breakpoint the sidebar becomes an overlay drawer instead,
  * and this is the one place that decides when.
  *
- * ONE OWNER. `ShellLayout` calls this and hands the boolean down. Two
+ * ONE OWNER PER BREAKPOINT. `ShellLayout` calls this for the sidebar's width
+ * and hands the boolean down; `SettingsPage` calls it for its own. Two
  * components subscribing to the same media query can disagree for a frame while
  * a window is dragged across the boundary, and a sidebar that thinks it is a
  * drawer while the layout thinks it is a column is a blank screen.
@@ -38,9 +39,9 @@ export const NARROW_BREAKPOINT_PX = 640;
 const queryBelow = (breakpointPx: number): string => `(max-width: ${breakpointPx - 0.02}px)`;
 
 /**
- * Whether the viewport is below a breakpoint right now, read once with no
- * subscription. For a choice that must not change while mounted (a grid's
- * column definitions, which it re-applies whenever they change).
+ * Whether the viewport is below a breakpoint right now, with no subscription.
+ * For a value read only at one moment, such as a grid's options, which it
+ * reads only when it builds.
  *
  * @param breakpointPx - The width to test against.
  * @returns True below the breakpoint; false at or above it, or with no window.
@@ -50,7 +51,7 @@ export function isBelow(breakpointPx: number): boolean {
 }
 
 /**
- * Whether the viewport is narrower than a permanent sidebar deserves.
+ * Whether the viewport is below a breakpoint, kept current as the window resizes.
  *
  * @param breakpointPx - The width to test against; the sidebar's by default.
  * @returns True below the breakpoint, false at or above it.

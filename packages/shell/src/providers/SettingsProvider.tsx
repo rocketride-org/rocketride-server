@@ -492,6 +492,30 @@ function matchesSearch(entry: RegistryEntry, query: string): boolean {
 	return haystack.includes(query);
 }
 
+/**
+ * A nav entry's label in the phone dropdown: the label, then its count, then
+ * "needs attention" when the side nav would draw it in the error colour (an
+ * option cannot take a colour reliably, so it says so in words).
+ *
+ * @param entry - The nav entry.
+ */
+function navLabel(entry: ViewMenuEntry): string {
+	const notes: string[] = [];
+	if (entry.count !== undefined) notes.push(String(entry.count));
+	if (entry.severity === 'error') notes.push('needs attention');
+	if (notes.length === 0) return entry.label;
+	return `${entry.label} (${notes.join(', ')})`;
+}
+
+/** One nav entry as an option of the phone dropdown. */
+function navOption(entry: ViewMenuEntry): React.ReactNode {
+	return (
+		<option key={entry.id} value={entry.id} disabled={entry.disabled}>
+			{navLabel(entry)}
+		</option>
+	);
+}
+
 /** The HOST's store adapter for 'host'-scoped settings (VS Code config).
  *  Entries declaring `store: 'host'` are HIDDEN when the page has none. */
 export interface SettingsHostStore {
@@ -819,18 +843,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 
 	// Below a phone's width the 200px nav column would leave the content
 	// about 100px: stack them, with the nav as one dropdown (groups become
-	// option groups, a count follows its label). An option cannot take the
-	// side nav's error colour, so an error count says so in words.
+	// option groups, a count follows its label).
 	const narrow = useIsCompact(NARROW_BREAKPOINT_PX);
-	const navLabel = (entry: ViewMenuEntry): string => {
-		const notes = [entry.count, entry.severity === 'error' ? 'needs attention' : undefined].filter((note) => note !== undefined);
-		return notes.length ? `${entry.label} (${notes.join(', ')})` : entry.label;
-	};
-	const navOption = (entry: ViewMenuEntry): React.ReactNode => (
-		<option key={entry.id} value={entry.id} disabled={entry.disabled}>
-			{navLabel(entry)}
-		</option>
-	);
 
 	const hasAny = visibleSections.length > 0 || richMatches.length > 0 || activeRich !== undefined;
 
@@ -876,7 +890,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 						)}
 						{navMenu.entries.map((entry) =>
 							entry.children ? (
-								<optgroup key={entry.id} label={entry.severity === 'error' ? `${entry.label} (needs attention)` : entry.label}>
+								<optgroup key={entry.id} label={entry.label}>
 									{entry.children.map(navOption)}
 								</optgroup>
 							) : (

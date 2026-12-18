@@ -69,31 +69,48 @@ test('loading SettingsProvider, as every Settings host does, registers the Agent
 // PHONE WIDTH
 // =============================================================================
 
-test("below a phone's width the section nav is one dropdown, with groups as option groups", async () => {
-	// Step 1: a window as wide as a phone: only the narrow query matches
+/** Runs `fn` with a window whose `matchMedia` matches only the phone-width query when `phone`, and nothing otherwise. */
+async function withWindow(phone: boolean, fn: () => Promise<void>): Promise<void> {
 	const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
 	Object.defineProperty(globalThis, 'window', {
 		configurable: true,
-		value: { matchMedia: (query: string) => ({ matches: query === '(max-width: 639.98px)' }) },
+		value: { matchMedia: (query: string) => ({ matches: phone && query === '(max-width: 639.98px)' }) },
 	});
 	try {
-		const { SettingsPage } = await import('./SettingsProvider');
-		const extraSections = [
-			{ id: 'account:keys', title: 'API Keys', group: { id: 'account', label: 'Account' }, order: 10, render: () => <p>keys pane</p> },
-			{ id: 'connections:agent', title: 'Agent', group: { id: 'connections', label: 'Connections' }, order: 20, count: 2, severity: 'error' as const, render: () => <p>agent pane</p> },
-		];
-		const html = renderToStaticMarkup(<SettingsPage registry={{ sections: [], schemas: new Map(), defaults: {} }} overrides={{}} updateSetting={() => undefined} extraSections={extraSections} initialSectionId="account:keys" />);
+		await fn();
+	} finally {
+		if (original) Object.defineProperty(globalThis, 'window', original);
+		else delete (globalThis as { window?: unknown }).window;
+	}
+}
 
-		// Step 2: no nav column (its rows are role="button"); one dropdown on the open section, then the pane
+/** Renders the Settings page with an Account group and a Connections group whose member needs attention. */
+async function renderSettings(): Promise<string> {
+	const { SettingsPage } = await import('./SettingsProvider');
+	const extraSections = [
+		{ id: 'account:keys', title: 'API Keys', group: { id: 'account', label: 'Account' }, order: 10, render: () => <p>keys pane</p> },
+		{ id: 'connections:agent', title: 'Agent', group: { id: 'connections', label: 'Connections' }, order: 20, count: 2, severity: 'error' as const, render: () => <p>agent pane</p> },
+	];
+	return renderToStaticMarkup(<SettingsPage registry={{ sections: [], schemas: new Map(), defaults: {} }} overrides={{}} updateSetting={() => undefined} extraSections={extraSections} initialSectionId="account:keys" />);
+}
+
+test("below a phone's width the section nav is one dropdown, with groups as option groups", () =>
+	withWindow(true, async () => {
+		const html = await renderSettings();
+
+		// Step 1: no nav column (its rows are role="button"); one dropdown on the open section, then the pane
 		assert.doesNotMatch(html, /role="button"/);
 		assert.match(html, /<select[^>]*aria-label="Settings section"/);
 		assert.match(html, /<optgroup label="Account"><option value="account:keys" selected="">API Keys<\/option><\/optgroup>/);
 		assert.match(html, /keys pane/);
 
-		// Step 3: an error count, drawn in the error colour in the side nav, says so in words
-		assert.match(html, /<optgroup label="Connections \(needs attention\)"><option value="connections:agent">Agent \(2, needs attention\)<\/option><\/optgroup>/);
-	} finally {
-		if (original) Object.defineProperty(globalThis, 'window', original);
-		else delete (globalThis as { window?: unknown }).window;
-	}
-});
+		// Step 2: an error count, drawn in the error colour in the side nav, says so in words
+		assert.match(html, /<optgroup label="Connections"><option value="connections:agent">Agent \(2, needs attention\)<\/option><\/optgroup>/);
+	}));
+
+test('at 640px and wider the section nav stays a side nav', () =>
+	withWindow(false, async () => {
+		const html = await renderSettings();
+		assert.match(html, /role="button"/);
+		assert.doesNotMatch(html, /aria-label="Settings section"/);
+	}));

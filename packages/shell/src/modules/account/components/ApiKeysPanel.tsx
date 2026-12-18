@@ -33,7 +33,7 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import type { CellComponent } from 'tabulator-tables';
+import type { CellComponent, Options } from 'tabulator-tables';
 import { Card } from '../../../components/card/Card';
 import { Button } from '../../../components/button/Button';
 import { Banner } from '../../../components/banner/Banner';
@@ -296,6 +296,16 @@ function endpointScope(k: ApiKeyRecord): string {
 }
 
 /**
+ * The grid's options on a phone. Fitting every column into the card leaves
+ * each about 40px, too narrow to read a key's name, so each column gets a
+ * readable width and the grid scrolls sideways instead. The grid reads its
+ * options only when it builds (on mount and on Reset layout), so a rotation
+ * never resets the user's column choices.
+ */
+const PHONE_COLUMN_MIN_PX = 120;
+const PHONE_GRID_OPTIONS: Options = { columnDefaults: { minWidth: PHONE_COLUMN_MIN_PX } };
+
+/**
  * One endpoint pattern: an exact address `developerId.pipelineId.source`, or
  * `developerId.pipelineId.*` for any source of that pipe. Nothing broader
  * (plan §2.4); the server enforces the same grammar.
@@ -381,13 +391,8 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 	// Contract flags (rrDefault, array order) declare the default layout. Created stays declared but
 	// unindexed (hidden, toggleable) and carries the grid's newest-first
 	// default sort — the server's own key ordering.
-	// On a phone, fitting every column into the card leaves each about 40px,
-	// too narrow to read a key's name: give each column a readable width and
-	// let the grid scroll sideways instead. The width is read once, at mount:
-	// the grid re-applies its default layout whenever this list changes, which
-	// would undo the user's column choices on every rotation or resize.
-	const columns = useMemo<GridColumnDefinition[]>(() => {
-		const all: GridColumnDefinition[] = [
+	const columns = useMemo<GridColumnDefinition[]>(
+		() => [
 			{ title: 'Name', field: 'name', rrType: 'string', rrDefault: true, rrDescription: 'Key label chosen at creation (e.g. "Production Server"). Purely descriptive, not part of the secret.', headerSort: true },
 			{
 				title: 'Status',
@@ -451,9 +456,9 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 				},
 			},
 			{ title: 'Created', field: 'createdAt', rrType: 'date', rrDefaultSort: 'desc', rrDescription: 'UTC creation time of the key; the grid sorts newest-first on it by default.', headerSort: true, formatter: autoFormatter },
-		];
-		return isBelow(NARROW_BREAKPOINT_PX) ? all.map((column) => ({ ...column, minWidth: 120 })) : all;
-	}, []);
+		],
+		[]
+	);
 
 	// ── Panel lifecycle ─────────────────────────────────────────────────────
 
@@ -553,6 +558,7 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 					}
 					columns={columns}
 					data={rows}
+					options={isBelow(NARROW_BREAKPOINT_PX) ? PHONE_GRID_OPTIONS : undefined}
 					noSearch
 					onRowClick={(row) => {
 						setError(null);
