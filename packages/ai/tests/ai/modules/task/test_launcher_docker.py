@@ -48,7 +48,7 @@ import pytest
 from rocketride import TASK_STATE
 
 from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
-from ai.modules.task import task_engine
+from ai.modules.task import credential_scrub, task_engine
 from ai.modules.task.launcher import LaunchSpec, create_launcher
 from ai.modules.task.launcher import docker as dk
 from ai.modules.task.launcher import subprocess as spawn
@@ -1107,7 +1107,7 @@ def _cut_through_the_secret(head=''):
     ids=['exited', 'refused'],
 )
 async def test_what_a_container_that_never_starts_said_is_masked_before_it_is_cut(monkeypatch, states, end, cut):
-    """The CLI's stderr in the start's error goes through the spec's mask whole: no piece of a held value is left."""
+    """The CLI's stderr in the start's error is masked before it is cut: no piece of a held value is left."""
     monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
     head = 'Error response from daemon: '
     said = _cut_through_the_secret(head) if cut else f'{head}{TASK_SECRET} refused'
@@ -1118,6 +1118,89 @@ async def test_what_a_container_that_never_starts_said_is_masked_before_it_is_cu
         await _launcher(cli).start(_spec(scrub=_masked))
     assert TASK_SECRET[-10:] not in str(raised.value)
     assert str(raised.value) == f'Container c0ffee did not start: {_masked(said)[-4000:]}'
+
+
+async def _what_the_start_shows(monkeypatch, place, said, scrub):
+    """What a start shows of what its attached CLI said: in its error when the CLI exited or the daemon refused the
+    start, in the debug line when the start was undone after the task exited.
+    """
+    monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
+    logged = []
+    monkeypatch.setattr(dk, 'debug', logged.append)
+    cli = FakeCli()
+    if place == 'undone':
+
+        class Crashed(FakeProcess):
+            """A task that wrote on stderr and exited with 3."""
+
+            async def communicate(self, input=None):
+                """What it wrote on stderr before it went."""
+                return b'', said.encode()
+
+        async def gone(args):
+            """The attached CLI of a task that has already exited."""
+            return Crashed(returncode=3)
+
+        cli.networks = json.dumps({'bridge': {'IPAddress': ''}})
+        cli.attach = gone
+    else:
+        cli.states = ['created'] if place == 'exited' else ['created', 'gone']
+        end = {'returncode': 1} if place == 'exited' else {'exit_code': 1}
+        cli.start_cli = dict(end, stderr=f'{said}\n'.encode())
+    with pytest.raises(DockerError) as raised:
+        await _launcher(cli).start(_spec(scrub=scrub))
+    if place == 'undone':
+        undone = '[docker] task proj.src wrote before its start was undone: '
+        return next(line[len(undone) :] for line in logged if line.startswith(undone))
+    return str(raised.value).removeprefix('Container c0ffee did not start: ')
+
+
+@pytest.mark.parametrize('place', ['exited', 'refused', 'undone'])
+async def test_the_mask_reads_only_the_last_16000_bytes_of_what_the_cli_said(monkeypatch, place):
+    """However much the task wrote, the mask reads only the CLI's last 16000 bytes, as for kubectl attach: its work on
+    the server's event loop, before the container is removed, stays small.
+    """
+    read = []
+
+    def scrub(text):
+        read.append(len(text))
+        return _masked(text)
+
+    lines = ('z' * 99 + '\n') * 200
+    said = f'Error response from daemon:\n{lines}{TASK_SECRET} refused'
+    shown = await _what_the_start_shows(monkeypatch, place, said, scrub)
+    assert read and max(read) <= 16000
+    assert shown == _masked(said)[-4000:]
+
+
+@pytest.mark.parametrize('place', ['exited', 'refused'])
+async def test_a_value_cut_at_the_start_of_what_the_cli_said_never_shows(monkeypatch, place):
+    """The line the kept 16000 bytes start inside goes, and a piece of a one-line value with it, as for kubectl
+    attach.
+    """
+    # With the line break the CLI ends on, the kept bytes start with the value's last 10 characters; blanks, which the
+    # strip drops, fill the rest
+    said = f'Error response from daemon: {TASK_SECRET}{" " * (16000 - 11)}'
+    shown = await _what_the_start_shows(monkeypatch, place, said, _masked)
+    assert shown == '(one line longer than the last 16000 bytes kept, not shown)'
+
+
+@pytest.mark.parametrize('place', ['exited', 'refused', 'undone'])
+async def test_a_value_of_several_lines_the_kept_bytes_start_inside_never_shows(monkeypatch, place):
+    """A key of several lines began before the kept 16000 bytes: the engine's mask (credential_scrub.mask_cut) masks
+    what of it they begin with, its last line included, which is too short to be held on its own.
+    """
+    key = '\n'.join([f'key-line-{n:03d}-' + 'q' * 48 for n in range(300)] + ['key-end-9z'])
+    control = 'control-docker-kept-bytes'
+    credential_scrub.register_values(control, credential_scrub.handed_forms([key], []))
+    try:
+        said = f'Error response from daemon:\n{key}\nrefused'
+        shown = await _what_the_start_shows(
+            monkeypatch, place, said, lambda text: credential_scrub.mask_cut(text, [control])
+        )
+    finally:
+        credential_scrub.release_control(control)
+    assert shown == '***\nrefused'
 
 
 @pytest.mark.full

@@ -51,7 +51,7 @@ import tarfile
 import time
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from urllib.parse import urlsplit, urlunsplit
 
 from rocketlib import debug, nodesSourceDir
@@ -78,6 +78,9 @@ CONST_CLI_TIMEOUT = 60.0
 # often. The API server gives up a request after 60 s by default; the docker daemon has no such bound
 CONST_LATE_CREATE_WINDOW = CONST_CLI_TIMEOUT
 CONST_LATE_CREATE_POLL = 2.0
+
+# Bytes of what a CLI attached to a starting task passed on that are masked; 4000 characters take at most 16000 bytes
+CONST_SAID_KEPT = 16000
 
 # Seconds the look for an oom event may take; the engine asks it while it ends a task that crashed
 CONST_OOM_LOOK_TIMEOUT = 2.0
@@ -396,6 +399,32 @@ async def answer_through_cancels(command: Awaitable[CliResult]) -> CliResult:
         if not running.cancelled():
             running.exception()
         raise
+
+
+def masked_said(said: Union[bytes, bytearray], scrub: Callable[[str], str], cut: bool = False) -> str:
+    """
+    What a CLI attached to a starting task passed on, masked from its last ``CONST_SAID_KEPT`` bytes alone.
+
+    The bound keeps the mask's work small on the event loop that also undoes
+    the start, however much the task wrote. When more came, the first line of
+    the kept bytes may be only a part of one, which may hold a part of a value
+    the mask would not know, so it goes. A value of several lines that began
+    before the kept bytes is the engine's mask's (``masked_cut_text``): it
+    masks a head that ends a held value.
+
+    Args:
+        said: What the CLI passed on.
+        scrub: Masks it (``LaunchSpec.scrub``).
+        cut: More came before ``said`` than it holds: its reader kept only the last bytes.
+
+    Returns:
+        The kept text, masked; its caller cuts it to 4000 characters.
+    """
+    cut = cut or len(said) > CONST_SAID_KEPT
+    text = said[-CONST_SAID_KEPT:].decode(errors='replace')
+    if cut:
+        text = text.partition('\n')[2] or f'(one line longer than the last {CONST_SAID_KEPT} bytes kept, not shown)'
+    return scrub(text)
 
 
 async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]) -> bool:
@@ -1648,7 +1677,7 @@ class DockerLauncher(Launcher):
             if process.returncode is not None:
                 # The daemon's reason, a port already allocated for one, is on the CLI's stderr
                 _, said = await process.communicate()
-                detail = scrub(said.decode(errors='replace')).strip()[-4000:]
+                detail = masked_said(said, scrub).strip()[-4000:]
                 raise DockerError(f'Container {container_id[:12]} did not start: {detail or "no message"}')
             await asyncio.sleep(0.05)
         raise DockerError(f'Container {container_id[:12]} did not start')
@@ -1808,7 +1837,7 @@ class DockerLauncher(Launcher):
             _, said = await process.communicate()
             # What the task wrote before its start was undone: its crash message, for one
             if said:
-                written = scrub(said.decode(errors='replace'))[-4000:]
+                written = masked_said(said, scrub)[-4000:]
                 debug(f'[docker] task {task_id} wrote before its start was undone: {written}')
         # The start's own failure is the one to report: what the rollback meets is logged
         if unanswered:
@@ -1885,7 +1914,7 @@ async def _start_refusal(process: asyncio.subprocess.Process, scrub: Callable[[s
     """
     said = await process.stderr.read()
     if process.returncode == 1 and said.startswith(b'Error response from daemon:'):
-        return scrub(said.decode(errors='replace')).strip()[-4000:]
+        return masked_said(said, scrub).strip()[-4000:]
     process.stderr = asyncio.StreamReader(limit=CONST_SUBPROCESS_BUFFER_LIMIT)
     process.stderr.feed_data(said)
     process.stderr.feed_eof()

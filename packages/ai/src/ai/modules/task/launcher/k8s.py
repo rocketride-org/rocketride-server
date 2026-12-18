@@ -73,6 +73,7 @@ from .docker import (
     CONST_CONTAINER_DATA_PATH,
     CONST_IMAGE_GID,
     CONST_IMAGE_UID,
+    CONST_SAID_KEPT,
     CONST_TASK_DATA_PORT_CONTAINER,
     LABEL_EAS,
     LABEL_TASK,
@@ -82,6 +83,7 @@ from .docker import (
     answer_through_cancels,
     engine_version,
     is_host_only,
+    masked_said,
     refuse_an_index_offline,
     remove_made_late,
     rewrite_loopback,
@@ -583,8 +585,7 @@ async def _tail(stream: asyncio.StreamReader, limit: float, scrub: Callable[[str
 
     A process the helper left behind can hold the output open after the helper
     ended; what came before the deadline or a read error is kept. Only the last
-    16000 bytes are kept: when more came, the first line of those is only a part
-    of one, which may hold a part of a value the mask would not know, so it goes.
+    ``CONST_SAID_KEPT`` bytes are kept, and masked as ``masked_said`` does.
 
     Args:
         stream: The output.
@@ -601,19 +602,15 @@ async def _tail(stream: asyncio.StreamReader, limit: float, scrub: Callable[[str
         nonlocal cut
         while chunk := await stream.read(4096):
             received.extend(chunk)
-            # 4000 characters take at most 16000 bytes
-            if len(received) > 16000:
-                del received[:-16000]
+            if len(received) > CONST_SAID_KEPT:
+                del received[:-CONST_SAID_KEPT]
                 cut = True
 
     try:
         await asyncio.wait_for(read(), limit)
     except (asyncio.TimeoutError, OSError):
         pass
-    said = received.decode(errors='replace')
-    if cut:
-        said = said.partition('\n')[2] or '(one line longer than the last 16000 bytes kept, not shown)'
-    return scrub(said).strip()[-4000:]
+    return masked_said(received, scrub, cut).strip()[-4000:]
 
 
 class KubectlCli:

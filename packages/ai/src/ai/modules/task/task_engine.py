@@ -3738,8 +3738,9 @@ class TaskEngine(DAPBase):
         """
         As :meth:`masked_log_line`, for what a task or its runtime's CLI wrote while the task started.
 
-        That text may end inside a value (a CLI killed while it passed the task's output on, a read cut short): a tail
-        that begins a held value is masked too (``credential_scrub.mask_cut``).
+        That text may begin inside a value (only its last bytes are kept) or end inside one (a CLI killed while it
+        passed the task's output on, a read cut short): a head that ends a held value and a tail that begins one are
+        masked too (``credential_scrub.mask_cut``).
         """
         return credential_scrub.mask_cut(text, self.masking_keys())
 

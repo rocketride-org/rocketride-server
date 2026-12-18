@@ -399,6 +399,35 @@ def test_a_text_that_may_end_inside_a_value_has_that_tail_masked(control, monkey
     assert credential_scrub.mask_cut(f'fail {SECRET[:6]}', [control]) == credential_scrub.WITHHELD
 
 
+#: A value of several lines whose last line is shorter than MIN_LINE_LENGTH: on its own, that line is held by no form
+_KEY = '\n'.join([f'key-line-{n:02d}-' + 'q' * 40 for n in range(6)] + ['key-end-9z'])
+
+
+def test_a_text_that_may_begin_inside_a_value_has_that_head_masked(control):
+    """mask_cut masks a head of MIN_TAIL characters or more that ends a held value: what of a value of several lines a
+    text begins with, its short last line included, where mask leaves that line showing.
+    """
+    credential_scrub.register_values(control, credential_scrub.handed_forms([_KEY, SECRET], []))
+    rest = _KEY.partition('\n')[2]
+
+    assert credential_scrub.mask_cut(f'{rest}\nrefused', [control]) == '***\nrefused'
+    assert 'key-end-9z' in credential_scrub.mask(f'{rest}\nrefused', [control])
+    assert credential_scrub.mask_cut(f'{SECRET[-6:]} then {SECRET[:6]}', [control]) == '*** then ***'
+    assert credential_scrub.mask_cut(f'{SECRET[-3:]} then', [control]) == f'{SECRET[-3:]} then'
+    # A head that runs into a whole value is one masked span with it
+    assert credential_scrub.mask_cut(f'{SECRET[-6:]}{SECRET} then', [control]) == '*** then'
+
+
+def test_the_longest_cut_head_is_masked_whichever_form_it_ends(control):
+    """Two held values end alike: the head is read against each, and the longer match is the one masked."""
+    credential_scrub.register_values(control, ['one-0123-wxyz-wxyz', '456789-two-wxyz'])
+    forms = credential_scrub.held_forms([control])
+
+    assert credential_scrub._mask_cut_ends('wxyz-wxyz text', forms) == '*** text'
+    assert credential_scrub._mask_cut_ends('wo-wxyz text', forms) == '*** text'
+    assert credential_scrub._mask_cut_ends('xyz text', forms) == 'xyz text'
+
+
 def test_the_longest_cut_tail_is_masked_whichever_form_it_begins(control):
     """Two held values begin alike: the tail is read against each, and the longer match is the one masked."""
     credential_scrub.register_values(control, ['abcd-abcd-one-0123', 'abcd-two-456789'])
