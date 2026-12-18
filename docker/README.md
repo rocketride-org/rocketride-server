@@ -183,7 +183,9 @@ resolution needs a local inference runtime — torch, or onnxruntime, which
 depends() installs as the 430 MB onnxruntime-gpu on Linux — are not warmed: the
 warm step lists them, and fails the build unless the file is installed only
 without a model server (`inference_allowed` in `docker/warm-wheel-cache.sh`) —
-otherwise every run would download it. Then it runs `nodes:test` with every task
+otherwise every run would download it. A node the installer refuses as a
+conflict with the engine's packages is listed too; a node whose resolve fails
+three times for another reason (the index out of reach) fails the build. Then it runs `nodes:test` with every task
 in a container (`--runtime=docker`, see the self-hosting docs) and compares
 nothing by itself: the same tests pass under both runtimes. Without a daemon the
 image and test steps skip loudly; the staging steps before them (`nodes:build`,
