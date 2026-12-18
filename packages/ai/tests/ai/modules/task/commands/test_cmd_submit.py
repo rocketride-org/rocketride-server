@@ -780,3 +780,67 @@ async def test_a_session_replaced_while_the_frame_runs_keeps_its_caller_and_gets
         await _submit(conn, name=ADDRESS, data=b'hello')
     assert [(sub, user) for sub, user, _ in callers] == [('process', 'user-a')]
     assert all(binding is first for _, _, binding in callers)
+
+
+# =============================================================================
+# ENDPOINTS-SCOPED API KEYS (R15-C06-04-b2)
+# =============================================================================
+
+_SCOPED_DENIED = 'Command not permitted for an API key with an endpoints scope'
+
+
+@pytest.mark.asyncio
+async def test_endpoints_scoped_key_cannot_submit_pipeline_or_app(
+    catalog, engines, deployments, data_path, monkeypatch
+):
+    """A scoped key cannot enter the @spec or app-pipe execute path via submit(), even with task.control."""
+    ts = _server()
+    deployments.deploy('=user/user-a', billing='team-1')
+
+    # Owner starts a live @spec run at the same address as the key's scope
+    owner_conn = _conn(ts, _caller())
+    spec_res = await _submit(owner_conn, pipeline=_pipeline())
+    assert spec_res['resolved'] == '@spec'
+    controls_before = set(ts._task_control)
+    engines_before = set(ts._engines)
+
+    scoped = _caller(endpoints=[ADDRESS])
+    scoped_conn = _conn(ts, scoped)
+    on_execute_spy = AsyncMock()
+    monkeypatch.setattr(scoped_conn, 'on_execute', on_execute_spy)
+
+    # Full-permission scoped key: pipeline, pipeline+useExisting against live @spec, and app are all refused
+    for payload in (
+        {'pipeline': _pipeline(), 'data': b'injected'},
+        {'pipeline': _pipeline(), 'useExisting': True, 'data': b'injected'},
+        {'app': {'appId': 'acme.app', 'pipe': 'p', 'version': '1'}},
+    ):
+        with pytest.raises(PermissionError, match=f'^{_SCOPED_DENIED}$') as err:
+            await _submit(scoped_conn, **payload)
+        assert not isinstance(err.value, TaskError)
+
+    # Empty scope is still a scope; data-only key is also refused by the scope gate (not task.control)
+    empty_conn = _conn(ts, _caller(endpoints=[]))
+    with pytest.raises(PermissionError, match=f'^{_SCOPED_DENIED}$'):
+        await _submit(empty_conn, pipeline=_pipeline())
+
+    data_only = _caller(endpoints=[ADDRESS])
+    data_only.organization['teams'] = [{'id': 'team-1', 'name': 'Team-1', 'permissions': ['task.data']}]
+    data_only_conn = _conn(ts, data_only)
+    with pytest.raises(PermissionError, match=f'^{_SCOPED_DENIED}$'):
+        await _submit(data_only_conn, pipeline=_pipeline())
+
+    on_execute_spy.assert_not_awaited()
+    assert set(ts._task_control) == controls_before
+    assert set(ts._engines) == engines_before
+    assert data_path == []
+
+    # Explicit @spec/<address> name does not attach to the owner's live @spec run
+    with pytest.raises(TaskError) as err:
+        await _submit(scoped_conn, name=f'@spec/{ADDRESS}')
+    assert err.value.code == TaskError.NOT_REGISTERED
+
+    # In-scope published @me endpoint still works via submit({name})
+    name_res = await _submit(scoped_conn, name=ADDRESS, data=b'hello')
+    assert name_res['resolved'] == '@me'
+    assert name_res['answer'] == 'ok'
