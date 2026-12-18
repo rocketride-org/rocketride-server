@@ -41,6 +41,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
+from urllib.parse import quote, quote_plus
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
@@ -757,6 +758,119 @@ def test_a_bucket_name_carrying_credentials_never_reaches_the_sentence(monkeypat
         _require_store_with(monkeypatch, store)
     assert 'supersecret' not in str(exc.value)
     assert str(exc.value).startswith('The store bucket ***@bucket-x (RR_STORE_URL) does not exist.')
+
+
+_DELIMITER_USERINFO = [
+    ('AKIA:CANARY/xyz123', ('AKIA', 'CANARY', 'xyz123')),
+    ('AKIA:CANARY?a=1', ('AKIA', 'CANARY')),
+    ('AKIA:CANARY#frag', ('AKIA', 'CANARY', 'frag')),
+    ('AKIA:CANARY@extra', ('AKIA', 'CANARY', 'extra')),
+]
+
+
+@pytest.mark.parametrize(('userinfo', 'secrets'), _DELIMITER_USERINFO)
+def test_s3_probe_masks_userinfo_containing_delimiters(boto, userinfo, secrets):
+    from botocore.exceptions import ParamValidationError
+
+    raw_bucket = f'{userinfo}@bucket'
+    boto.client_obj.put_object.side_effect = ParamValidationError(
+        report=f'Invalid bucket name "{raw_bucket}": Bucket name must match the regex'
+    )
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(S3Store(f's3://{raw_bucket}/p', None))
+    assert exc.value.what == 'The store bucket ***@bucket'
+    assert '***@bucket' in exc.value.reason
+    assert '(p/.store-probe-' in exc.value.reason
+    for secret in secrets:
+        assert secret not in exc.value.what and secret not in exc.value.reason
+
+
+@pytest.mark.parametrize(('userinfo', 'secrets'), _DELIMITER_USERINFO)
+def test_azure_probe_masks_userinfo_containing_delimiters(userinfo, secrets):
+    raw_container = f'{userinfo}@container'
+    store = AzureBlobStore(f'azureblob://{raw_container}/p', '{"account_name": "acct", "account_key": "a2V5"}')
+    service = Mock()
+    blob_client = Mock()
+    blob_client.upload_blob.side_effect = _AzureError(
+        f'failed at http://127.0.0.1:9/qa/{quote(raw_container, safe="/")}/p/x ({raw_container})'
+    )
+    service.get_blob_client.return_value = blob_client
+    store._blob_service_client = service
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(store)
+    assert exc.value.what == 'The store container ***@container'
+    assert '(p/.store-probe-' in exc.value.reason
+    for secret in secrets:
+        assert secret not in exc.value.what and secret not in exc.value.reason
+
+
+@pytest.mark.parametrize(
+    ('url', 'secrets'),
+    [
+        ('S3://AKIA:CANARY/xyz@bucket/p', ('AKIA', 'CANARY', 'xyz')),
+        ('s3://AKIA:CANARY?sig=1/xyz@bucket/p', ('AKIA', 'CANARY', 'xyz')),
+        ('s3://AKIA:CANARY#frag@bucket/p', ('AKIA', 'CANARY', 'frag')),
+        ('s3://AKIA:CANARY@extra@bucket/p', ('AKIA', 'CANARY', 'extra')),
+    ],
+)
+def test_require_store_redacts_store_url_with_delimiters_in_userinfo(monkeypatch, url, secrets):
+    with pytest.raises(SystemExit) as exc:
+        _require_store_with(monkeypatch, ValueError(f'Invalid S3 URL: {url}'))
+    message = str(exc.value)
+    assert 'bucket/p' in message
+    for secret in secrets:
+        assert secret not in message
+
+
+def test_store_create_masks_userinfo_in_schemeless_url_error():
+    with pytest.raises(ValueError) as exc:
+        Store.create('AKIA:CANARY/xyz@bucket')
+    assert 'AKIA' not in str(exc.value) and 'CANARY' not in str(exc.value) and 'xyz' not in str(exc.value)
+
+
+def test_store_target_preserves_legitimate_at_in_prefix():
+    s3 = S3Store('s3://my-bucket/users/alice@example.com/data', None)
+    assert (s3._bucket, s3._prefix) == ('my-bucket', 'users/alice@example.com/data')
+    azure = AzureBlobStore('azureblob://container/foo@bar', None)
+    assert (azure._container, azure._prefix) == ('container', 'foo@bar')
+    assert store_module.split_store_target(':SEC/x@b') == (':SEC/x@b', '')
+    assert store_module.split_store_target('a@b/c@d') == ('a@b/c@d', '')
+    assert store_module.split_store_target('/AKIA:CANARY@bucket/p') == ('/AKIA:CANARY@bucket', 'p')
+    assert store_module.split_store_target('') == ('', '')
+
+
+@pytest.mark.parametrize(
+    ('url', 'expected', 'secrets'),
+    [
+        ('S3://AKIA:CANARY/xyz@bucket/p', 'S3://***@bucket/p', ('AKIA', 'CANARY', 'xyz')),
+        ('S3://AKIA:CANARY,part@bucket/p', 'S3://***@bucket/p', ('AKIA', 'CANARY', 'part')),
+        ('S3://AKIA:CANARY part@bucket/p', 'S3://***@bucket/p', ('AKIA', 'CANARY', 'part')),
+        ('AZURE://AKIA:CANARY,part@container/p', 'AZURE://***@container/p', ('AKIA', 'CANARY', 'part')),
+        ('FILESYSTEM://AKIA:CANARY part@/tmp/store', 'FILESYSTEM://***@/tmp/store', ('AKIA', 'CANARY', 'part')),
+    ],
+)
+def test_store_create_masks_userinfo_in_invalid_provider_url_error(url, expected, secrets):
+    with pytest.raises(ValueError) as exc:
+        Store.create(url)
+    message = str(exc.value)
+    assert expected in message
+    for secret in secrets:
+        assert secret not in message
+
+
+@pytest.mark.parametrize(
+    'encoder',
+    [
+        lambda s: quote(s, safe=''),
+        lambda s: quote(s, safe='').lower(),
+        lambda s: quote(s, safe=':'),
+        quote_plus,
+    ],
+)
+def test_redact_store_name_masks_percent_and_plus_encodings(encoder):
+    raw_name = 'acct:CANARY xyz/1@container'
+    masked = store_module.redact_store_name(f'failed at https://host/{encoder(raw_name)}/p', raw_name)
+    assert masked == 'failed at https://host/***@container/p'
 
 
 def test_only_the_server_probes_the_store():

@@ -69,6 +69,7 @@ def _record(name, msg, args):
 ORIGIN_FORM_ARGS = ('127.0.0.1:1', 'GET', '/oauth/callback?code=SECRET&state=ST', '1.1', 302)
 ABSOLUTE_FORM_ARGS = ('127.0.0.1:1', 'GET', 'http%3A//localhost/oauth/callback?code=SECRET&state=ST', '1.1', 200)
 PATH_TOKEN_ARGS = ('127.0.0.1:1', 'GET', '/task/fetch/SECRET/remoteEntry.js', '1.1', 200)
+UPLOAD_NONCE_ARGS = ('127.0.0.1:1', 'POST', '/mcp/upload/SECRET', '1.1', 413)
 WEBSOCKET_TEMPLATES = (
     ('%s - "WebSocket %s" [accepted]', ('127.0.0.1:1', '/ws?auth=SECRET')),
     ('%s - "WebSocket %s" 403', ('127.0.0.1:1', '/ws?auth=SECRET')),
@@ -113,6 +114,15 @@ class TestRedactRequestTarget:
             ('//task/fetch/eyJ.abc.def/x', '//task/fetch/[redacted]/x'),
             ('/task/fetch/eyJ.abc.def', '/task/fetch/[redacted]'),
             ('/task/fetch/eyJ.abc.def/x?token=t&a=1', '/task/fetch/[redacted]/x?token=[redacted]&a=1'),
+            # MCP upload nonce, origin and absolute form
+            ('/mcp/upload/rAZ4j7j8j-BOhuv2P1pa', '/mcp/upload/[redacted]'),
+            ('/mcp/upload/rAZ4j7j8j/', '/mcp/upload/[redacted]/'),
+            (
+                'http%3A//localhost:5565/mcp/upload/rAZ4j7j8j',
+                'http%3A//localhost:5565/mcp/upload/[redacted]',
+            ),
+            ('//mcp/upload/rAZ4j7j8j', '//mcp/upload/[redacted]'),
+            ('/mcp/upload/rAZ4j7j8j?auth=x&a=1', '/mcp/upload/[redacted]?auth=[redacted]&a=1'),
             # Userinfo in an absolute-form target, plain and as h11 logs it
             ('http%3A//user%3Apass%40localhost/x?a=1', 'http%3A//[redacted]%40localhost/x?a=1'),
             ('http%3A//user:pass@host/x', 'http%3A//[redacted]@host/x'),
@@ -128,6 +138,10 @@ class TestRedactRequestTarget:
             ('/task/fetch/', '/task/fetch/'),
             ('/task/fetching/abc/x', '/task/fetching/abc/x'),
             ('/other/fetch/abc/x', '/other/fetch/abc/x'),
+            ('/mcp/upload', '/mcp/upload'),
+            ('/mcp/upload/', '/mcp/upload/'),
+            ('/mcp/uploading/abc', '/mcp/uploading/abc'),
+            ('/other/upload/abc', '/other/upload/abc'),
         ],
     )
     def test_table(self, target, expected):
@@ -237,6 +251,7 @@ class TestFilterOnRecords:
             (ORIGIN_FORM_ARGS, '302 Found', 'code=[redacted]'),
             (ABSOLUTE_FORM_ARGS, '200 OK', 'code=[redacted]'),
             (PATH_TOKEN_ARGS, '200 OK', '/task/fetch/[redacted]/remoteEntry.js'),
+            (UPLOAD_NONCE_ARGS, '413', '/mcp/upload/[redacted]'),
         ],
     )
     def test_stock_access_formatter_renders_redacted_line(self, args, status, target):

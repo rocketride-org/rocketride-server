@@ -16,7 +16,10 @@ from ...store import (
     StoreUnavailable,
     VersionMismatchError,
     call_within,
+    redact_store_name,
+    split_store_target,
     store_display_name,
+    store_display_url,
 )
 
 
@@ -148,13 +151,11 @@ class AzureBlobStore(IStore):
         elif url.startswith('azure://'):
             path_part = url[len('azure://') :]
         else:
-            raise ValueError(f'Invalid Azure Blob URL: {url}')
+            raise ValueError(f'Invalid Azure Blob URL: {store_display_url(url)}')
 
-        parts = path_part.split('/', 1)
-        self._container = parts[0]
-        # A trailing '/' names the same prefix (``azureblob://box/tenant/`` is ``azureblob://box/tenant``); kept,
-        # every blob name would normalise to one that no longer starts with ``<prefix>/`` and be refused
-        self._prefix = parts[1].rstrip('/') if len(parts) > 1 else ''
+        # Keep any userinfo (including raw '/') inside the container name so it is masked instead of spilling into the
+        # prefix; also strip a trailing '/' on the prefix so blobs remain under ``<prefix>/``
+        self._container, self._prefix = split_store_target(path_part)
 
         # Parse credentials
         self._account_name = None
@@ -256,7 +257,8 @@ class AzureBlobStore(IStore):
             # The reason is Azure's code and the first line of its message (the rest is a request id and a time)
             first_line = (str(getattr(e, 'message', '') or e).strip().splitlines() or [''])[0]
             detail = f'{code}: {first_line}' if code else f'{type(e).__name__}: {first_line}'
-            raise StoreUnavailable(what, missing=False, reason=f'could not {step["name"]}: {detail}') from None
+            reason = redact_store_name(f'could not {step["name"]}: {detail}', self._container)
+            raise StoreUnavailable(what, missing=False, reason=reason) from None
 
     @_retried
     async def write_object(self, filename: str, data: bytes) -> None:
