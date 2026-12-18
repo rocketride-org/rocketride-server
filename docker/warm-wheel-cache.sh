@@ -44,8 +44,11 @@
 #   430 MB of CUDA kernels for a container without a GPU. Excluded transitively
 #   too.
 # - Best effort: a file that does not resolve here does not install at run time
-#   either, and neither does a node whose files cannot be compiled with the
-#   engine's. Each one is listed at the end.
+#   either, and neither does a node the installer refuses as a conflict with the
+#   engine's packages, with a model server or without. Each one is listed at the
+#   end. A node whose resolve fails for another reason, three times (the index
+#   out of reach, a moved package that does not install), stops the build: the
+#   image could promise nothing for it.
 # - Each file is also resolved with them allowed. A file that needs one goes to
 #   $UV_CACHE_DIR/needs-inference.txt and is only allowed where it is installed
 #   without a model server (inference_allowed below); anywhere else every run
@@ -220,30 +223,57 @@ print('MOVED=%d' % sum(1 for name, version, _ in run if version and name in base
 " "$1" "nodes/$2" "${3:-}"
 }
 
+# Resolves node $1 as resolve_node does (under a model server when $2 is one's
+# address) in a run folder of its own, up to three times, as plan_with_inference
+# plans: a resolve uv could not make (PyPI out of reach, say) is tried again,
+# one that resolved or that the installer refused as a conflict is not. Sets
+# tries_env (the run folder of the last try), tries_moved (its MOVED= count,
+# empty when it failed) and tries_conflict (1 when the installer refused the
+# node as a conflict).
+resolve_tries() {
+    for attempt in 1 2 3; do
+        tries_env=$(mktemp -d)
+        tries_out=$(resolve_node "$tries_env" "$1" "${2:-}") || true
+        tries_moved=$(printf '%s\n' "$tries_out" | sed -n 's/^MOVED=//p' | tail -n 1)
+        tries_conflict=''
+        if printf '%s\n' "$tries_out" | grep -qx 'CONFLICT=1'; then
+            tries_conflict=1
+        fi
+        if [ -n "$tries_moved" ] || [ -n "$tries_conflict" ] || [ "$attempt" -eq 3 ]; then
+            return 0
+        fi
+        rm -rf "$tries_env"
+        sleep 10
+    done
+}
+
 # A run of node $1 that moves one of the engine's packages, under a model
 # server: resolved with torch left out, and its files $2 installed against that
 # result, so what that resolve picks is in the cache too. Lists nothing: the
-# files are listed as they were warmed without one. What fails here fails the
-# offline test, which says why.
+# files are listed as they were warmed without one. A file that does not install
+# here fails the offline test, which says why; a resolve that fails (leaving
+# torch out cannot make a conflict) stops the build.
 warm_with_model_server() {
-    hosted_env=$(mktemp -d)
-    if resolve_node "$hosted_env" "$1" "$model_server" >/dev/null; then
-        set -- "$1" "$2" -c "$hosted_env/cache/constraints.txt"
-        if [ -s "$hosted_env/cache/overrides-combined.txt" ]; then
-            set -- "$@" --override "$hosted_env/cache/overrides-combined.txt"
-        fi
-        hosted_name=$1
-        hosted_files=$2
-        shift 2
-        for file in $hosted_files; do
-            target=$(mktemp -d)
-            uv_install "$target" "nodes/$hosted_name/$file" "$@" ||
-                echo "nodes/$hosted_name/$file did not install under a model server."
-            rm -rf "$target"
-        done
-    else
-        echo "nodes/$1 did not resolve under a model server, or what it moved did not install."
+    resolve_tries "$1" "$model_server"
+    hosted_env=$tries_env
+    if [ -z "$tries_moved" ]; then
+        echo "FATAL: nodes/$1 resolves with torch but not under a model server, or what that resolve moved did not install (the error is above)."
+        rm -rf "$hosted_env" "$run_env" "nodes/$1" "$excludes" "$shipped"
+        exit 1
     fi
+    set -- "$1" "$2" -c "$hosted_env/cache/constraints.txt"
+    if [ -s "$hosted_env/cache/overrides-combined.txt" ]; then
+        set -- "$@" --override "$hosted_env/cache/overrides-combined.txt"
+    fi
+    hosted_name=$1
+    hosted_files=$2
+    shift 2
+    for file in $hosted_files; do
+        target=$(mktemp -d)
+        uv_install "$target" "nodes/$hosted_name/$file" "$@" ||
+            echo "nodes/$hosted_name/$file did not install under a model server."
+        rm -rf "$target"
+    done
     rm -rf "$hosted_env"
 }
 
@@ -269,46 +299,27 @@ for dir in "$seed_nodes"/*/; do
     # constraints of that run folder. The MOVED= line is how many of the engine's packages the resolve
     # moved: with any, a run of this node resolves the engine's own set again, torch's pin among it
     # unless a model server is used (see needs-network.txt above). No such line: the resolve failed
-    # Three tries, as in plan_with_inference: a resolve uv could not make (PyPI out of reach, say)
-    # would read as a node that conflicts with the engine's packages or with torch
-    for attempt in 1 2 3; do
-        run_env=$(mktemp -d)
-        moved=$(resolve_node "$run_env" "$name" | sed -n 's/^MOVED=//p' | tail -n 1) || true
-        if [ -n "$moved" ] || [ "$attempt" -eq 3 ]; then
-            break
-        fi
-        rm -rf "$run_env"
-        sleep 10
-    done
+    resolve_tries "$name"
+    run_env=$tries_env
+    moved=$tries_moved
     hosted_only=''
-    if [ -z "$moved" ]; then
+    if [ -z "$moved" ] && [ -n "$tries_conflict" ]; then
         # That resolve holds torch at the engine's pin. Under a model server torch is left out, and a
         # node that conflicts with torch alone resolves there: its files are warmed against that resolve
         # and listed in needs-network.txt, which the offline test installs under a model server
         rm -rf "$run_env"
-        run_env=$(mktemp -d)
-        moved=$(resolve_node "$run_env" "$name" "$model_server" | sed -n 's/^MOVED=//p' | tail -n 1) || true
+        resolve_tries "$name" "$model_server"
+        run_env=$tries_env
+        moved=$tries_moved
         if [ -n "$moved" ]; then
-            # Once more with torch: one that resolves now (an outage ended meanwhile) is taken as it is.
-            # Only a failure the installer calls a conflict makes the node one that conflicts with torch
-            # alone; any other (the index of torch out of reach, say) leaves that question open
-            plain_env=$(mktemp -d)
-            plain_out=$(resolve_node "$plain_env" "$name") || true
-            plain=$(printf '%s\n' "$plain_out" | sed -n 's/^MOVED=//p' | tail -n 1)
-            if [ -n "$plain" ]; then
-                rm -rf "$run_env"
-                run_env=$plain_env
-                moved=$plain
-            elif printf '%s\n' "$plain_out" | grep -qx 'CONFLICT=1'; then
-                rm -rf "$plain_env"
-                echo "The requirements of $name resolve only under a model server (torch left out)."
-                hosted_only=1
-            else
-                echo "FATAL: could not tell whether $name conflicts with torch: it resolves under a model server, and with torch it failed 4 times, for another reason than a conflict (its error is above)."
-                rm -rf "$plain_env" "$run_env" "nodes/$name" "$excludes" "$shipped"
-                exit 1
-            fi
+            echo "The requirements of $name resolve only under a model server (torch left out)."
+            hosted_only=1
         fi
+    fi
+    if [ -z "$moved" ] && [ -z "$tries_conflict" ]; then
+        echo "FATAL: the requirements of $name did not resolve, three times, for another reason than a conflict (the error is above): the image could promise nothing for them."
+        rm -rf "$run_env" "nodes/$name" "$excludes" "$shipped"
+        exit 1
     fi
     if [ -n "$moved" ]; then
         constraints=$run_env/cache/constraints.txt
@@ -327,7 +338,7 @@ for dir in "$seed_nodes"/*/; do
         constraints=cache/constraints.txt
         overrides=cache/overrides-combined.txt
     else
-        echo "The requirements of $name do not resolve with the engine's, with a model server or without."
+        echo "The requirements of $name cannot be installed with the engine's, with a model server or without."
         for file in $files; do
             total=$((total + 1))
             failed="$failed nodes/$name/$file"
