@@ -477,6 +477,10 @@ def _serve_docs_bundle(monkeypatch):
             """An empty catalog."""
             return {'services': {}}
 
+        async def get_service(self, service):
+            """Never asked: the catalog is empty, so init fetches no node."""
+            raise AssertionError(f'unexpected get_service({service!r})')
+
     async def connect(uri, apikey='', on_event=None):
         return _Client()
 
