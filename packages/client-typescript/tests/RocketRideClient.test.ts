@@ -2250,6 +2250,7 @@ describe('RocketRideClient URI normalization', () => {
 		['https://api.rocketride.ai', 'wss://api.rocketride.ai/task/service'],
 		['ws://localhost:5565', 'ws://localhost:5565/task/service'],
 		['http://localhost:5565', 'ws://localhost:5565/task/service'],
+		['http://user:s3cret@:1', 'http://:1/task/service'],
 	])('normalizes %s to %s', (inputUri, expectedUri) => {
 		const client = new RocketRideClient({ auth: 'test-key', uri: inputUri });
 		expect((client as any)._uri).toBe(expectedUri);

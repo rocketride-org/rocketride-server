@@ -193,6 +193,11 @@ def _headers_keyword() -> str:
     return 'additional_headers' if major >= 14 else 'extra_headers'
 
 
+def _without_userinfo(text: str) -> str:
+    """Take any user:password@ out of the addresses in text, for error messages (TypeScript never dials one)."""
+    return re.sub(r'([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s]*@', r'\1', text)
+
+
 class TransportWebSocket(TransportBase):
     """
     WebSocket transport implementation for DAP protocol communication.
@@ -639,8 +644,18 @@ class TransportWebSocket(TransportBase):
             self._receive_task = None
 
             await self._close_websocket()
-            await self._transport_disconnected(f'{e}', has_error=True)
-            raise ConnectionError(f'{e}')
+            # Name the address, as TypeScript does; the library's own timeout says neither it nor the time
+            # (an OS-level connect timeout carries an errno and keeps its own text)
+            address = _without_userinfo(self._uri)
+            if isinstance(e, (asyncio.TimeoutError, TimeoutError)) and getattr(e, 'errno', None) is None:
+                ms = timeout if timeout is not None else CONST_SOCKET_TIMEOUT * 1000
+                ms = int(ms) if float(ms).is_integer() else ms
+                message = f'Connection timeout after {ms}ms: no answer from {address} while opening the connection (TCP connect, TLS or the WebSocket handshake)'
+            else:
+                # The library's own text can quote the URI as given, password included
+                message = f'Failed to connect to {address}: {_without_userinfo(str(e))}'
+            await self._transport_disconnected(message, has_error=True)
+            raise ConnectionError(message)
 
     async def accept(self, websocket) -> None:
         """

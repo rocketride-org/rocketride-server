@@ -687,7 +687,7 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 
 		await expect(connected).resolves.toMatchObject({
 			status: 'rejected',
-			error: { message: 'Connection timeout after 10ms' },
+			error: { message: `Connection timeout after 10ms: no answer from ${harness.uri('pre-open-timeout')} while opening the connection (TCP connect, TLS or the WebSocket handshake)` },
 		});
 		await transport.disconnect();
 		expect(transport.isConnected()).toBe(false);
