@@ -443,7 +443,8 @@ Get-CimInstance Win32_Process -Filter "Name='engine.exe'" |
 
 **docker.** Every task container is named `rr-<task id>-<12 hex>`, a name
 chosen before `docker create` runs, so a create timed out on its way is
-removed by that name; one the daemon makes only after that removal is never
+removed by that name: the rollback looks for it for another 60 s, as the
+daemon may make it after its CLI is killed. One made later still is never
 started, and stays until the engine's next start sweeps it. A start stopped
 during the create waits for the create's answer, then removes the container.
 It carries two labels: `rocketride.task` (the task id) and `rocketride.eas`
@@ -475,7 +476,11 @@ whole value, so two instances do not share one: select by the value the
 annotations `rocketride.task-id` and `rocketride.eas-instance` hold the values
 as they were. A start stopped during `kubectl create` waits for the create's
 answer, then deletes the Job: the API server makes it even when its kubectl
-is killed.
+is killed. A create timed out on its way is looked for the same way, for
+another 60 s, and its Job deleted; the API server gives up a request after
+60 s by default, and a Job it makes later still is left to the engine's
+next start sweep. A create refused because a Job of that name exists
+deletes nothing: that Job is another run's.
 
 ```bash
 kubectl -n rocketride-tasks get jobs,pods -l rocketride.task -L rocketride.task,rocketride.eas

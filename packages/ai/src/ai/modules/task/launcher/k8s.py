@@ -83,6 +83,7 @@ from .docker import (
     engine_version,
     is_host_only,
     refuse_an_index_offline,
+    remove_made_late,
     rewrite_loopback,
     tar_member,
 )
@@ -1570,14 +1571,18 @@ class K8sLauncher(Launcher):
         elif names:
             debug(f'[k8s] removed {len(names)} job(s) left by an earlier run of {self.config["instance"]}')
 
-    async def _roll_back(self, job: str, port: Optional[int], process: Optional[asyncio.subprocess.Process]) -> None:
+    async def _roll_back(
+        self, job: str, port: Optional[int], process: Optional[asyncio.subprocess.Process], create: str
+    ) -> None:
         """
-        Undo a start that failed or was stopped: give the port back, end the attach, delete the Job.
+        Undo a start that failed or was stopped: give the port back, end the attach, delete the Job it made.
 
         Args:
-            job: The Job's name, made or not.
+            job: The Job's name.
             port: The forwarded port, or None.
             process: The ``kubectl attach``, or None before it ran.
+            create: 'answered'; 'unanswered' when kubectl's timeout cut it short, and the API server may make the
+                Job later; 'not sent', or 'taken' when the name is another run's Job: none of this run to delete.
         """
         # A forward that did not come to listen has ended itself
         if port:
@@ -1585,7 +1590,34 @@ class K8sLauncher(Launcher):
         try:
             await _stop(process)
         finally:
-            await self.remove(job)
+            if create == 'answered':
+                await self.remove(job)
+            else:
+                self._watcher.forget(job)
+                if create == 'unanswered':
+                    await remove_made_late(f'[k8s] job {job}', lambda timeout: self._delete_if_made(job, timeout))
+
+    async def _delete_if_made(self, job: str, timeout: float) -> bool:
+        """
+        Delete by name a Job a create cut short may have made, its pod with it.
+
+        Args:
+            job: The Job's name.
+            timeout: Seconds kubectl may take.
+
+        Returns:
+            True when there was one, False when there was none.
+
+        Raises:
+            K8sError: If the API server refused, or kubectl did not end within ``timeout``.
+        """
+        result = await self._cli.run(
+            ['delete', 'job', job, '--ignore-not-found', '--wait=false', '-o', 'name'], check=False, timeout=timeout
+        )
+        if result.returncode != 0:
+            raise K8sError(f'kubectl delete failed (exit {result.returncode}): {result.stderr.strip()}')
+        # -o name: the Job deleted, nothing when there was none
+        return bool(result.stdout.strip())
 
     async def remove(self, job: str) -> None:
         """
@@ -1908,12 +1940,31 @@ class K8sLauncher(Launcher):
         port: Optional[int] = None
         process: Optional[asyncio.subprocess.Process] = None
         forward: Optional[asyncio.subprocess.Process] = None
+        # What the rollback deletes: no Job before the create, or when kubectl did not start; the Job by its name
+        # once the API server answered; none when it answered that a Job of that name exists, another run's; and
+        # one it may still make, when kubectl's timeout cut the create short
+        create = 'not sent'
         try:
-            manifest = self.manifest(spec, job, len(payload), task_args)
+            manifest = json.dumps(self.manifest(spec, job, len(payload), task_args)).encode('utf-8')
+            create = 'unanswered'
+
+            async def create_job() -> CliResult:
+                """The create to its answer, which says what the rollback deletes, a stop come meanwhile or not."""
+                nonlocal create
+                try:
+                    answer = await self._cli.run(['create', '-f', '-'], stdin=manifest, check=False)
+                except OSError:
+                    create = 'not sent'
+                    raise
+                taken = answer.returncode != 0 and '(AlreadyExists)' in answer.stderr
+                create = 'taken' if taken else 'answered'
+                return answer
+
             # A stop waits for the API server's answer, then the rollback deletes the Job it made
-            await answer_through_cancels(
-                self._cli.run(['create', '-f', '-'], stdin=json.dumps(manifest).encode('utf-8'))
-            )
+            created = await answer_through_cancels(create_job())
+            if created.returncode != 0:
+                detail = created.stderr.strip() or created.stdout.strip()
+                raise K8sError(f'kubectl create failed (exit {created.returncode}): {detail}')
             await self._wait_running(pod)
             process = await self._cli.attach(['attach', '-i', '-q', '-c', CONST_CONTAINER_NAME, pod.name])
             await self._send(process, payload)
@@ -1928,7 +1979,7 @@ class K8sLauncher(Launcher):
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
             # or the Job stays, watched by no one
-            await finish_through_cancels(self._roll_back(job, port, process))
+            await finish_through_cancels(self._roll_back(job, port, process, create))
             raise
         launch = K8sLaunch(process, address, self._cli, job, pod, port, forward, self._server, self, spec.task_id)
         if spec.launch_line is not None:

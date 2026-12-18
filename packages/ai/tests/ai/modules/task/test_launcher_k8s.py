@@ -2408,6 +2408,73 @@ async def test_a_stop_while_a_failed_start_rolls_back_lets_the_rollback_finish(f
     assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
 
 
+@pytest.mark.parametrize('when', ['before the timeout', 'after the first removal', 'never'])
+async def test_a_create_timed_out_deletes_the_job_the_api_server_made(when, monkeypatch):
+    """The CLI's timeout cut kubectl create short, while the API server made the Job all the same: before the
+    rollback's first delete, after it, or not at all (#3503).
+
+    The rollback deletes it by its name, and looks for it again for one more CLI timeout: that window ends the wait
+    when none comes.
+    """
+    monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_POLL', 0.01)
+    if when == 'never':
+        monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_WINDOW', 0.1)
+    cli = FakeKubectl()
+    api_server = _MadeLate(
+        cli,
+        created=lambda args, stdin: json.loads(stdin)['metadata']['name'] if args[0] == 'create' else None,
+        removed=lambda args: args[2:3] if args[:2] == ['delete', 'job'] else [],
+        timeout=K8sError('kubectl create timed out after 60 s'),
+        when=when,
+        answer=lambda names, found: CliResult(0, f'job.batch/{found[0]}\n' if found else '', ''),
+    )
+    with pytest.raises(K8sError, match='timed out'):
+        await _launcher(cli).start(_spec())
+    assert not await api_server.left(), 'the Job the API server made is left'
+    deletes = [call for call in cli.calls if call.args[:2] == ['delete', 'job']]
+    assert all(
+        delete.args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false', '-o', 'name']
+        for delete in deletes
+    )
+    assert (len(deletes) == 1) if when == 'before the timeout' else (len(deletes) > 1)
+    if when == 'never':
+        # About 11 looks 0.01 s apart in 0.1 s, with no pause thousands; each given what is left of the window
+        assert len(deletes) <= 20
+        assert all(delete.timeout <= 0.1 for delete in deletes)
+
+
+def _kubectl_missing(args, stdin):
+    raise FileNotFoundError(2, 'No such file or directory', 'kubectl')
+
+
+@pytest.mark.parametrize(
+    'create, error, match',
+    [
+        # A Job of that name exists, another run's
+        pytest.param(
+            CliResult(
+                1,
+                '',
+                'Error from server (AlreadyExists): error when creating "STDIN": jobs.batch "rr-x" already exists',
+            ),
+            K8sError,
+            'AlreadyExists',
+            id='name taken',
+        ),
+        # No create reached the API server
+        pytest.param(_kubectl_missing, FileNotFoundError, 'No such file', id='kubectl did not start'),
+    ],
+)
+async def test_a_create_that_made_no_job_of_this_run_deletes_nothing(create, error, match, monkeypatch):
+    """The create made no Job of this run, so the rollback deletes none, nor looks for one."""
+    monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_POLL', 0.01)
+    monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_WINDOW', 0.1)
+    cli = FakeKubectl(create=create)
+    with pytest.raises(error, match=match):
+        await _launcher(cli).start(_spec())
+    assert [call.args for call in cli.calls if call.args[:2] == ['delete', 'job']] == []
+
+
 async def test_an_attach_that_does_not_take_the_start_stream_is_given_up():
     cli = FakeKubectl()
     original = cli.attach

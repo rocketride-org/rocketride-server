@@ -3437,20 +3437,25 @@ async def _stop_while_starting(launcher, reached, monkeypatch):
 
 class _MadeLate:
     """
-    A fake runtime under a fake CLI: what a create asks for is made 0.2 s after the create came, its CLI killed or not
-    (#3503), as the docker daemon (measured on Linux) and the API server (measured on k3s) do.
+    A fake runtime under a fake CLI: what a create asks for is made whatever comes to its CLI (#3503), as the docker
+    daemon (measured on Linux) and the API server (measured on k3s) do.
 
-    The CLI answers once the thing is made; a removal by name forgets it. ``reached`` is set once a create came.
+    By default it is made 0.2 s after the create came, and the CLI answers once it is. With ``timeout`` the CLI's own
+    timeout cuts the create short, that error raised, and the thing is made before it, after the rollback's first
+    removal, or never (``when``). A removal by name forgets it. ``reached`` is set once a create came.
     """
 
-    def __init__(self, cli, created, removed):
+    def __init__(self, cli, created, removed, timeout=None, when='', answer=None):
         """
         Args:
             cli: The fake CLI, whose ``run`` this wraps.
             created: The name a command's args and stdin create, or None.
             removed: The names a command's args remove.
+            timeout: The CLI's timeout error, raised for the create; None: the create answers.
+            when: With ``timeout``: 'before the timeout', 'after the first removal' or 'never'.
+            answer: A removal's answer from the names it removes and those it found made; None: the fake CLI's own.
         """
-        self.reached = asyncio.Event()
+        self.reached, self._removal = asyncio.Event(), asyncio.Event()
         self._made, self._making = set(), []
         run = cli.run
 
@@ -3458,17 +3463,40 @@ class _MadeLate:
             result = await run(args, **kwargs)
             name = created(args, kwargs.get('stdin'))
             if name is not None:
-                self._making.append(asyncio.ensure_future(self._make(name)))
                 self.reached.set()
-                await asyncio.shield(self._making[-1])
-            self._made.difference_update(removed(args))
+                if timeout is None:
+                    self._making.append(asyncio.ensure_future(self._make(name, asyncio.sleep(0.2))))
+                    await asyncio.shield(self._making[-1])
+                    return result
+                if when == 'before the timeout':
+                    self._made.add(name)
+                elif when == 'after the first removal':
+                    self._making.append(asyncio.ensure_future(self._make(name, self._after_removal())))
+                raise timeout
+            names = removed(args)
+            if names:
+                found = [n for n in names if n in self._made]
+                self._made.difference_update(names)
+                self._removal.set()
+                if answer is not None:
+                    return answer(names, found)
             return result
 
         cli.run = made_late
 
-    async def _make(self, name):
+    async def _after_removal(self):
+        """Until just after the rollback's first removal, which finds nothing yet; made all the same after 5 s with
+        no removal, so that left() names it instead of waiting for ever.
+        """
+        try:
+            await asyncio.wait_for(self._removal.wait(), 5)
+        except asyncio.TimeoutError:
+            return
+        await asyncio.sleep(0.05)
+
+    async def _make(self, name, wait):
         """The runtime's own create: a kill of the CLI does not reach it."""
-        await asyncio.sleep(0.2)
+        await wait
         self._made.add(name)
 
     async def left(self):

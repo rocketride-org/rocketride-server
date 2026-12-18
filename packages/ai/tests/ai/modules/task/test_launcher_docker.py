@@ -1487,51 +1487,68 @@ async def test_a_stop_while_the_container_starts_cancels_the_start_and_removes_i
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
 
 
-async def test_a_create_timed_out_removes_the_container_the_daemon_made():
-    """The daemon made the container, but the CLI's timeout cut its docker create short and no id came back: the
-    rollback removes the container by the name it was created under (#3503).
+@pytest.mark.parametrize(
+    'none',
+    [
+        # Measured with docker 29.8: an rm -f of no container ends with 0 and says nothing, as from docker 20.10
+        pytest.param(lambda name: CliResult(0, '', ''), id='docker 20.10 and later'),
+        pytest.param(
+            lambda name: CliResult(1, '', f'Error response from daemon: No such container: {name}'), id='older docker'
+        ),
+    ],
+)
+@pytest.mark.parametrize('when', ['before the timeout', 'after the first removal', 'never'])
+async def test_a_create_timed_out_removes_the_container_the_daemon_made(when, none, monkeypatch):
+    """The CLI's timeout cut docker create short and no id came back, while the daemon made the container all the same:
+    before the rollback's first removal, after it, or not at all (#3503).
+
+    The rollback removes it by the name it was created under, and looks for it again for one more CLI timeout: that
+    window ends the wait when none comes.
     """
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_POLL', 0.01)
+    if when == 'never':
+        monkeypatch.setattr(dk, 'CONST_LATE_CREATE_WINDOW', 0.1)
     cli = FakeCli()
-    # The daemon's containers, by name
-    made = set()
-    original = cli.run
-
-    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI over a fake daemon, whose create makes the container but does not answer in time."""
-        result = await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
-        if args[0] == 'create':
-            made.add(args[args.index('--name') + 1])
-            raise DockerError('docker create timed out after 60 s')
-        if args[0] == 'rm':
-            made.difference_update(args[2:])
-        return result
-
-    cli.run = run
+    daemon = _MadeLate(
+        cli,
+        created=lambda args, stdin: args[args.index('--name') + 1] if args[0] == 'create' else None,
+        removed=lambda args: args[2:] if args[0] == 'rm' else [],
+        timeout=DockerError('docker create timed out after 60 s'),
+        when=when,
+        # rm -f names the container it removed
+        answer=lambda names, found: CliResult(0, f'{found[0]}\n', '') if found else none(names[0]),
+    )
     server = _server()
     with pytest.raises(DockerError, match='timed out'):
         await _launcher(cli, server=server, publish='true').start(_spec())
-    assert not made, 'the container the daemon made is left'
+    assert not await daemon.left(), 'the container the daemon made is left'
     create = cli.call('create').args
-    assert cli.calls[-1].args == ['rm', '-f', create[create.index('--name') + 1]]
+    removals = [call for call in cli.calls if call.args[0] == 'rm']
+    assert all(removal.args == ['rm', '-f', create[create.index('--name') + 1]] for removal in removals)
+    assert (len(removals) == 1) if when == 'before the timeout' else (len(removals) > 1)
+    if when == 'never':
+        # About 11 looks 0.01 s apart in 0.1 s, with no pause thousands; each given what is left of the window
+        assert len(removals) <= 20
+        assert all(removal.timeout <= 0.1 for removal in removals)
     server.release_port.assert_called_once_with(20009)
 
 
 async def test_a_stop_during_create_removes_the_container_the_daemon_makes_after_it(monkeypatch):
     """A stop while docker create runs: the daemon makes the container even when its CLI is killed, and an rm -f by
     name right after the kill finds nothing yet (measured on Linux, #3503). The start waits for the create's answer,
-    then removes the container by its name.
+    then removes the container by the id it gave.
     """
     cli = FakeCli()
     daemon = _MadeLate(
         cli,
-        created=lambda args, stdin: args[args.index('--name') + 1] if args[0] == 'create' else None,
+        # The fake daemon's container, by the id its create answers
+        created=lambda args, stdin: 'c0ffee' if args[0] == 'create' else None,
         removed=lambda args: args[2:] if args[0] == 'rm' else [],
     )
     server = _server()
     await _stop_while_starting(_launcher(cli, server=server, publish='true'), daemon.reached, monkeypatch)
     assert not await daemon.left(), 'the container the daemon made after the stop is left'
-    create = cli.call('create').args
-    assert cli.calls[-1].args == ['rm', '-f', create[create.index('--name') + 1]]
+    assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
     server.release_port.assert_called_once_with(20009)
 
 
@@ -1541,6 +1558,43 @@ async def test_a_create_the_daemon_refuses_leaves_nothing_to_remove():
     with pytest.raises(DockerError, match=r'docker create failed \(exit 1\): .*network tasks not found'):
         await _launcher(cli).start(_spec())
     assert cli.commands()[-1] == 'create'
+
+
+async def test_the_late_look_logs_its_failed_tries_once(monkeypatch):
+    """A look that fails every time (the daemon gone) is tried until the window ends, each try given what is left of
+    it, and logged once at the end, not once a try.
+    """
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_POLL', 0.01)
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_WINDOW', 0.1)
+    logged, given = [], []
+    monkeypatch.setattr(dk, 'debug', logged.append)
+
+    async def failing(timeout):
+        given.append(timeout)
+        raise DockerError('docker rm failed (exit 1): daemon gone')
+
+    assert not await dk.remove_made_late('[docker] container rr-x', failing)
+    assert len(given) > 1 and all(timeout <= 0.1 for timeout in given)
+    assert logged == [
+        f'[docker] container rr-x: {len(given)} looks for it after its create timed out failed, the last: '
+        'docker rm failed (exit 1): daemon gone'
+    ]
+
+
+async def test_a_create_whose_cli_does_not_start_leaves_nothing_to_remove(monkeypatch):
+    """The docker CLI could not be run: no create reached the daemon, so the rollback looks for no container."""
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_POLL', 0.01)
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_WINDOW', 0.1)
+
+    def missing(args):
+        raise FileNotFoundError(2, 'No such file or directory', 'docker')
+
+    cli = FakeCli(create=missing)
+    server = _server()
+    with pytest.raises(FileNotFoundError):
+        await _launcher(cli, server=server, publish='true').start(_spec())
+    assert cli.commands()[-1] == 'create'
+    server.release_port.assert_called_once_with(20009)
 
 
 def test_each_container_gets_a_name_of_its_own_from_its_task():
