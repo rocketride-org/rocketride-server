@@ -21,10 +21,13 @@ queue it is skipped (`changes` runs on PRs only), so there it does not hold
 `CI OK`.
 
 - It fails on any sanitizer report except the exact entries of the known list
-  `KNOWN_THIRD_PARTY` in `scripts/ci/sanitizer-report.mjs`. Today there is one
-  entry, `libcxxabi-exception-free`: libc++abi destroys a caught exception and
+  `KNOWN_THIRD_PARTY` in `scripts/ci/sanitizer-report.mjs`. Today there are two
+  entries. `libcxxabi-exception-free`: libc++abi destroys a caught exception and
   frees its message with its own `free`, while ASan's `operator new` allocated
-  it. Any other error fails, also one that stops inside a toolchain library. The
+  it. `aws-sdk-checksum-names-vector`: a `container-overflow` inside the AWS
+  SDK function `GetObjectRequest::GetResponseChecksumAlgorithmNames` of the
+  objstore node, matched on the first frame outside libc++'s headers in both
+  stacks, so a frame of ours above it fails. Any other error fails, also one that stops inside a toolchain library. The
   job summary lists the known groups in a "Known third-party" section.
 - Processes write their reports without symbolization (`symbolize=0`): a test
   server kills a task 5 s after it asks it to stop, and a report written while
