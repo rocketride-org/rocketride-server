@@ -1250,7 +1250,7 @@ class Store:
                 return
             try:
                 # Commit (or discard) a write handle, close a read handle, at the backend.
-                if handle.mode == FileHandleMode.WRITE and discard:
+                if handle.mode == FileHandleMode.WRITE and (discard or handle.write_error is not None):
                     await run_to_end(self._store.discard_write(handle.path, handle.context))
                 elif handle.mode == FileHandleMode.WRITE:
                     await run_to_end(self._store.close_write(handle.path, handle.context))
