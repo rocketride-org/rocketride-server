@@ -234,3 +234,18 @@ def test_a_video_without_a_descriptor_emits_no_name(node):
 
     assert node.instance.docs, 'frames are still embedded without a descriptor'
     assert all(getattr(doc.metadata, 'name', None) is None for doc in node.instance.docs)
+
+
+class _NoCountCapture(_FakeCapture):
+    """A container that plays but reports 0 frames, as browser-recorded WebM can."""
+
+    def get(self, prop):
+        return 1.0 if prop == _FakeCv2.CAP_PROP_FPS else 0.0
+
+
+def test_a_video_reporting_no_frame_count_is_read_to_the_end(node, monkeypatch):
+    """A 0 frame count meant a 0s duration, so no frame was read (#4324)."""
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: _NoCountCapture(3)))
+
+    _video(node)
+    assert [doc.metadata.frame_number for doc in node.instance.docs] == [0, 1, 2]

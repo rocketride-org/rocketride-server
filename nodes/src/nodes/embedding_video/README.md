@@ -51,7 +51,7 @@ The node declares GPU capability and uses a vision model plus OpenCV. The source
 
 ### Frame documents
 
-Each output contains a base64 PNG Image, `embedding`, `embedding_model`, a frame number, and a timestamp. If the input provides stream details, source metadata and a `<video-stem>.frame<N>` name are retained. A missing reported frame rate falls back to 30 fps for timestamp calculation.
+Each output contains a base64 PNG Image, `embedding`, `embedding_model`, a frame number, and a timestamp. If the input provides stream details, source metadata and a `<video-stem>.frame<N>` name are retained. A missing reported frame rate falls back to 30 fps for timestamp calculation. A video whose container reports no frame count, such as a WebM recorded in a browser, is read until the stream ends; a video that yields no frames logs a warning.
 
 ### Supported containers
 
