@@ -1792,6 +1792,124 @@ def test_a_restarted_server_that_got_its_predecessors_pid_sweeps_the_predecessor
     assert os.path.exists(os.path.join(own, segment)), 'this process lost its own spooled segment'
 
 
+@pytest.mark.asyncio
+async def test_recover_spool_root_salvages_sealed_and_active_segments_and_drops_partial_line(
+    istore, tmp_path, monkeypatch
+):
+    """After a hard kill, startup recovery uploads sealed + active segments (minus truncated tail) and lifts lastSeq."""
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 300)
+    monkeypatch.setenv('RR_LOG_SPOOL_ROOT', str(tmp_path))
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor)
+    await writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc123', trace_level='summary')
+    # Pause worker so neither sealed segments nor updated control reach the store before the simulated kill -9
+    writer._worker.cancel()
+    try:
+        await writer._worker
+    except asyncio.CancelledError:
+        pass
+    for i in range(5):
+        writer.append(stamp(output_event(f'ev-{i}-' + 'x' * 60)))
+    # Keep the last event in an unsealed active segment alongside the sealed segment(s)
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 100_000)
+    writer.append(stamp(output_event('ev-5-active')))
+    last_written_seq = writer.last_seq
+    active_path = writer._active_path
+    assert len(writer._control['segments']) >= 1
+    assert active_path is not None
+    # Simulate mid-line truncation from kill -9 on the active segment and drop in-memory process state
+    writer._active_file.write('{"event":"output","body":{"logSeq":999999')
+    writer._active_file.flush()
+    writer._close_spool_handle()
+    dead_folder = os.path.dirname(writer._spool_path(0))
+    run_log.WRITERS.clear()
+    run_log._PROCESS_SPOOL_DIRS.clear()
+
+    await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: make_file_store(istore))
+    assert not os.path.exists(dead_folder)
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND)
+    events = (await reader.read(from_seq=0))['events']
+    outputs = [e['body']['output'] for e in events if e.get('event') == 'output']
+    assert len(outputs) == 6
+    assert 999999 not in [e['body']['logSeq'] for e in events]
+
+    # Next run resumes strictly above the recovered lastSeq (no seq reuse)
+    stamp2, raise_floor2, state2 = make_stamp()
+    writer2 = RunLogWriter(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp2, raise_floor2)
+    await writer2.open(trigger='manual', user=CLIENT, pipeline_hash='abc123', trace_level='summary')
+    assert state2['floor_calls'] and state2['floor_calls'][0] == last_written_seq + 1
+    await writer2.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_recover_spool_root_skips_another_stores_dead_folder(istore, tmp_path, monkeypatch):
+    """A dead folder tagged for a different store on a shared temp dir is kept until stale and not uploaded."""
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    other_tag = '0' * 12 if run_log._store_tag() != '0' * 12 else 'f' * 12
+    foreign = os.path.join(str(tmp_path), f'rocketride-log-spool-{dead_pid()}-s{other_tag}-abcd1234')
+    os.makedirs(foreign)
+    seg_file = os.path.join(foreign, f'{SCOPE_ID}.{STREAM}.000000.jsonl')
+    with open(seg_file, 'w', encoding='utf-8') as f:
+        f.write('{"event":"output","body":{"logSeq":2,"eventTime":1.0,"output":"other"}}\n')
+
+    called = []
+    await run_log.recover_spool_root(
+        str(tmp_path), store_factory=lambda cid: called.append(cid) or make_file_store(istore)
+    )
+    assert os.path.exists(seg_file)
+    assert called == []
+
+
+def test_scan_spool_segment_decodes_delta_event_time_from_keyframe(tmp_path):
+    """A sole delta-encoded status update inherits eventTime from the segment keyframe instead of 0.0."""
+    seg = tmp_path / 'seg.jsonl'
+    keyframe = {'type': 'keyframe', 'status': {'eventTime': 1700000123.5, 'state': 'running'}}
+    delta = {'event': 'apaevt_status_update', 'body': {run_log.DELTA_KEY: {'logSeq': 7, 'state': 'busy'}}}
+    seg.write_text(json.dumps(keyframe) + '\n' + json.dumps(delta) + '\n', encoding='utf-8')
+
+    scanned = run_log._scan_spool_segment(str(seg))
+    assert scanned is not None
+    _data, first_seq, last_seq, start_time, end_time, _has_chapter = scanned
+    assert (first_seq, last_seq) == (7, 7)
+    assert (start_time, end_time) == (1700000123.5, 1700000123.5)
+
+
+@pytest.mark.asyncio
+async def test_recover_spool_root_uses_newest_entry_mtime_for_staleness(tmp_path, monkeypatch):
+    """An old dead folder containing a recently modified file is not treated as stale."""
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stale = time.time() - run_log._FLAT_SPOOL_STALE_SECONDS - 3600
+
+    other_tag = '0' * 12 if run_log._store_tag() != '0' * 12 else 'f' * 12
+    foreign = tmp_path / f'rocketride-log-spool-{dead_pid()}-s{other_tag}-abcd1234'
+    nested = foreign / 'sub'
+    nested.mkdir(parents=True)
+    fresh_foreign = nested / 'seg.jsonl'
+    fresh_foreign.write_text('{}\n', encoding='utf-8')
+    os.utime(nested, (stale, stale))
+    os.utime(foreign, (stale, stale))
+
+    own_tag = run_log._store_tag()
+    own = tmp_path / f'rocketride-log-spool-{dead_pid()}-s{own_tag}-ef567890'
+    own.mkdir()
+    fresh_own = own / f'{SCOPE_ID}.{STREAM}.000000.jsonl'
+    fresh_own.write_text('{"event":"output","body":{"logSeq":1,"eventTime":1.0,"output":"x"}}\n', encoding='utf-8')
+    os.utime(own, (stale, stale))
+
+    class _FailingStore:
+        async def read(self, _path):
+            raise RuntimeError('transient')
+
+    await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: _FailingStore())
+    assert fresh_foreign.exists()
+    assert fresh_own.exists()
+
+
 class _Stub:
     """A stand-in for the module's long-lived services at a stop: each step it is asked to take does nothing."""
 

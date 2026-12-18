@@ -3,7 +3,6 @@ from typing import Dict, Any
 from ai.web import WebServer
 from .task_server import TaskServer
 from .task_scheduler import TaskScheduler
-from .run_log import sweep_spool_root
 from .task_home import start_task_home_sweep
 from .fetch import handle_fetch, handle_fetch_dir
 
@@ -22,14 +21,6 @@ def initModule(server: WebServer, config: Dict[str, Any]):
         - PUT `/pipe/process`: Calls `pipe_Process` to handle pipe processing requests.
 
     """
-    # Run-log startup hygiene: delete the spool folders of server processes
-    # that are gone. Recovery is store-side only, so leftover spool state
-    # is never salvaged — this just prevents disk leaks on hosts whose
-    # filesystem (unlike a replaced K8s container) survives restarts. A
-    # server still running on this machine keeps its spool (its folder is
-    # named with its pid, and the sweep skips a running one's).
-    sweep_spool_root()
-
     # The launch homes a previous server left (killed, or a removal that
     # failed): removed once a day old and their server gone, on a daemon
     # thread of their own so the start does not wait (task_home)

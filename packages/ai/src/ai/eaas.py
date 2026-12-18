@@ -383,6 +383,9 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     loadInstalledNodes([])
 
+    from ai.modules.task.run_log import recover_spool_root
+
+    await recover_spool_root()
     try:
         server.use('task')
     except OutboundStartError as e:
