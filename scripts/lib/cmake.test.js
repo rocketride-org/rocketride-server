@@ -83,3 +83,8 @@ test('getBuildArgs leaves --parallel out for a target that asked for no jobs', (
 	const args = withLevel('4', () => getBuildArgs('/b', 'Release', { target: 'engine', jobs: 0 }));
 	assert.deepStrictEqual(args, ['--build', '/b', '--config', 'Release', '--target', 'engine']);
 });
+
+test('getBuildArgs names several targets after one --target', () => {
+	const args = withLevel('4', () => getBuildArgs('/b', 'Release', { target: ['aptest', 'engtest'], jobs: 0 }));
+	assert.deepStrictEqual(args, ['--build', '/b', '--config', 'Release', '--target', 'aptest', 'engtest']);
+});
