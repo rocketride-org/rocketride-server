@@ -284,8 +284,19 @@ for dir in "$seed_nodes"/*/; do
         run_env=$(mktemp -d)
         moved=$(resolve_node "$run_env" "$name" "$model_server" | sed -n 's/^MOVED=//p' | tail -n 1) || true
         if [ -n "$moved" ]; then
-            echo "The requirements of $name resolve only under a model server (torch left out)."
-            hosted_only=1
+            # The index has just answered: a resolve with torch that fails now as well is a conflict with
+            # torch, not an outage that ended meanwhile. One that resolves now is taken as it is
+            plain_env=$(mktemp -d)
+            plain=$(resolve_node "$plain_env" "$name" | sed -n 's/^MOVED=//p' | tail -n 1) || true
+            if [ -n "$plain" ]; then
+                rm -rf "$run_env"
+                run_env=$plain_env
+                moved=$plain
+            else
+                rm -rf "$plain_env"
+                echo "The requirements of $name resolve only under a model server (torch left out)."
+                hosted_only=1
+            fi
         fi
     fi
     if [ -n "$moved" ]; then
