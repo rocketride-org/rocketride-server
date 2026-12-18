@@ -425,38 +425,43 @@ def _check_in_own_process(
     Returns:
         ``(passed, skipped, failed)``. A process that ends with a code other
         than 0 or 1 (killed, aborted, a bad argument), or without counts it
-        wrote, is one failure, reported as a row.
+        wrote, is one failure, reported as a row; so is one that could not be
+        started (its folder, its files or the process itself).
     """
-    with tempfile.TemporaryDirectory(prefix='rr-check-externals-', ignore_cleanup_errors=True) as folder:
-        counts_file = Path(folder) / 'counts.json'
-        command = [
-            sys.executable,
-            str(_ENTRY_SCRIPT),
-            *argv,
-            '--own-folder',
-            str(requirements_file),
-            '--counts-file',
-            str(counts_file),
-        ]
-        if allowed_modules is not None:
-            modules_file = Path(folder) / 'modules.json'
-            modules_file.write_text(json.dumps(sorted(allowed_modules)), encoding='utf-8')
-            command += ['--modules-file', str(modules_file)]
-        if components is not None:
-            components_file = Path(folder) / 'components.json'
-            components_file.write_text(json.dumps(components), encoding='utf-8')
-            command += ['--components-file', str(components_file)]
-        # The rows printed so far come before the other process's
-        sys.stdout.flush()
-        sys.stderr.flush()
-        code = subprocess.run(command, check=False).returncode
-        if code in (0, 1):
-            try:
-                counts = json.loads(counts_file.read_text(encoding='utf-8'))
-                return int(counts['passed']), int(counts['skipped']), int(counts['failed'])
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-    ending = f'ended with code {code}' + (' without counts' if code in (0, 1) else '')
+    try:
+        with tempfile.TemporaryDirectory(prefix='rr-check-externals-', ignore_cleanup_errors=True) as folder:
+            counts_file = Path(folder) / 'counts.json'
+            command = [
+                sys.executable,
+                str(_ENTRY_SCRIPT),
+                *argv,
+                '--own-folder',
+                str(requirements_file),
+                '--counts-file',
+                str(counts_file),
+            ]
+            if allowed_modules is not None:
+                modules_file = Path(folder) / 'modules.json'
+                modules_file.write_text(json.dumps(sorted(allowed_modules)), encoding='utf-8')
+                command += ['--modules-file', str(modules_file)]
+            if components is not None:
+                components_file = Path(folder) / 'components.json'
+                components_file.write_text(json.dumps(components), encoding='utf-8')
+                command += ['--components-file', str(components_file)]
+            # The rows printed so far come before the other process's
+            sys.stdout.flush()
+            sys.stderr.flush()
+            code = subprocess.run(command, check=False).returncode
+            if code in (0, 1):
+                try:
+                    counts = json.loads(counts_file.read_text(encoding='utf-8'))
+                    return int(counts['passed']), int(counts['skipped']), int(counts['failed'])
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+        ending = f'ended with code {code}' + (' without counts' if code in (0, 1) else '')
+    except OSError as e:
+        # Nothing of the file was checked, and the run goes on to its other files
+        ending = f'could not be started: {type(e).__name__}: {e}'
     _emit(str(requirements_file), '', 'fail', f'the process that checks it in its own folder {ending}', False)
     return 0, 0, 1
 

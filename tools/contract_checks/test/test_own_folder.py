@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -32,6 +33,17 @@ _NO_SOLUTION = (
 )
 #: An install after a good compile can carry uv's verdict too, in its text and in its cause; it is no refusal
 _INSTALL_NO_SOLUTION = 'Dependency resolution failed: ... we can conclude that your requirements are unsatisfiable.'
+#: The engine's compile from the wheel cache alone found no versions, the one again with the network reached no
+#: index; the engine keeps both verdicts, the last compile's first
+_NO_INDEX_AFTER_CACHE = (
+    'Failed to compile constraints: Request failed after 3 retries | '
+    'from the wheel cache alone: ... we can conclude that your requirements are unsatisfiable.'
+)
+#: The same two compiles, where the one with the network found no versions
+_NO_SOLUTION_AFTER_CACHE = (
+    'Failed to compile constraints: ... we can conclude that your requirements are unsatisfiable. | '
+    'from the wheel cache alone: ... crewai was not found in the cache'
+)
 
 
 class _FakeEngineDepends:
@@ -49,9 +61,12 @@ class _FakeEngineDepends:
         fetch_fails=(),
         install_fails=(),
         install_error='Failed to install requirements: no network',
+        compile_errors=None,
     ):
         """Name the files that do not resolve, whose compile meets changing inputs or no index, or whose install fails."""
         self.install_error = install_error
+        # A file whose compile fails with these words while the process has no folder of its own
+        self.compile_errors = {str(p): words for p, words in (compile_errors or {}).items()}
         self.unresolved = {str(p) for p in unresolved}
         self.unsettled = {str(p) for p in unsettled}
         self.fetch_fails = {str(p) for p in fetch_fails}
@@ -82,6 +97,8 @@ class _FakeEngineDepends:
             raise RuntimeError('Failed to compile constraints: Request failed after 3 retries')
         if requirements in self.unresolved and not self.own_folder:
             raise RuntimeError(_NO_SOLUTION)
+        if requirements in self.compile_errors and not self.own_folder:
+            raise RuntimeError(self.compile_errors[requirements])
         return str(self.moved_pins if requirements and self.own_folder else self.engine_pins)
 
     def depends(self, requirements, shared=False):
@@ -146,6 +163,9 @@ def test_the_engine_refuses_a_file_in_the_words_the_classification_reads():
     source = (REPO_ROOT / 'packages' / 'rocketlib' / 'lib' / 'depends.py').read_text(encoding='utf-8')
 
     assert engine_env._REFUSED in source
+    # The last compile's verdict first, then the wheel cache's after these words
+    assert f"_FROM_CACHE_ALONE = '{engine_env._FROM_CACHE_ALONE}'" in source
+    assert "tail = f'{tail} | {_FROM_CACHE_ALONE}{offline_tail}'" in source
 
 
 def test_depends_refuses_a_file_that_does_not_resolve_and_gets_no_folder(monkeypatch, tmp_path, requirements_file):
@@ -156,6 +176,21 @@ def test_depends_refuses_a_file_that_does_not_resolve_and_gets_no_folder(monkeyp
         engine_env.depends(str(requirements_file))
 
     assert fake.calls == [(str(requirements_file), True)]
+    assert fake.installed == []
+    assert not fake.own_folder
+
+
+def test_depends_refuses_a_file_whose_compile_with_the_network_finds_no_versions(
+    monkeypatch, tmp_path, requirements_file
+):
+    """The verdict is the last compile's: the one with the network found no versions, whatever the cache said."""
+    fake = _engine(
+        monkeypatch, _FakeEngineDepends(tmp_path, compile_errors={requirements_file: _NO_SOLUTION_AFTER_CACHE})
+    )
+
+    with pytest.raises(DoesNotResolve, match='not found in the cache'):
+        engine_env.depends(str(requirements_file))
+
     assert fake.installed == []
     assert not fake.own_folder
 
@@ -177,6 +212,7 @@ def test_depends_installs_a_file_that_resolves_into_the_engines_packages(monkeyp
         ('engine_set_fails', "engine's own set"),
         ('unsettled', 'a file went away'),
         ('fetch_fails', 'Request failed'),
+        ('no_index_after_cache', 'Request failed'),
         ('install_fails', 'no network'),
         ('install_finds_no_versions', 'Dependency resolution failed'),
     ],
@@ -188,12 +224,14 @@ def test_depends_raises_every_other_failure_as_an_install_failure(
     Only the engine's refusal with the resolver's verdict on this file sends it to a process of its own.
 
     No file resolves when the engine's own set does not compile; files that
-    kept changing, a compile that cannot reach the index, and an install after
-    a good compile, even one whose resolution finds no versions, fail the
-    same in any process.
+    kept changing, a compile that cannot reach the index (also after one from
+    the wheel cache alone found no versions), and an install after a good
+    compile, even one whose resolution finds no versions, fail the same in
+    any process.
     """
     options = {
         'engine_set_fails': {'engine_set_fails': True},
+        'no_index_after_cache': {'compile_errors': {requirements_file: _NO_INDEX_AFTER_CACHE}},
         'install_finds_no_versions': {'install_fails': [requirements_file], 'install_error': _INSTALL_NO_SOLUTION},
     }.get(failure, {failure: [requirements_file]})
     fake = _engine(monkeypatch, _FakeEngineDepends(tmp_path, **options))
@@ -368,6 +406,47 @@ def test_a_process_of_its_own_without_counts_it_wrote_is_one_failure(
 
     out = capsys.readouterr().out
     assert f'[FAIL] {two_components["own_node"]}: the process that checks it in its own folder {ending}\n' in out
+    assert '1 passed, 0 skipped, 1 failed (2 checks total)' in out
+    assert code == 1
+
+
+@pytest.mark.parametrize('where', ['process', 'folder'])
+def test_a_process_of_its_own_that_cannot_be_started_is_one_failure_and_the_run_goes_on(
+    two_components, monkeypatch, capsys, where
+):
+    """The system refusing the process, or its folder, fails that file's row; the next file's process still runs."""
+    fake, _ = _refuse({two_components['ok_node'], two_components['own_node']})
+    monkeypatch.setattr(cli, 'depends', fake)
+    started = []
+
+    def fake_run(command, check):
+        started.append(command[command.index('--own-folder') + 1])
+        if where == 'process' and len(started) == 1:
+            raise PermissionError(13, 'Permission denied')
+        Path(command[command.index('--counts-file') + 1]).write_text(
+            '{"passed": 1, "skipped": 0, "failed": 0}', encoding='utf-8'
+        )
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, 'run', fake_run)
+    folders = []
+    real_folder = tempfile.TemporaryDirectory
+
+    def folder_once_refused(*args, **kwargs):
+        folders.append(args)
+        if where == 'folder' and len(folders) == 1:
+            raise OSError(28, 'No space left on device')
+        return real_folder(*args, **kwargs)
+
+    monkeypatch.setattr(cli.tempfile, 'TemporaryDirectory', folder_once_refused)
+
+    code = cli.main([])
+
+    out = capsys.readouterr().out
+    error = 'PermissionError: [Errno 13] Permission denied' if where == 'process' else 'OSError: [Errno 28] No space'
+    first = two_components['ok_node']
+    assert f'[FAIL] {first}: the process that checks it in its own folder could not be started: {error}' in out
+    assert started[-1] == str(two_components['own_node'])
     assert '1 passed, 0 skipped, 1 failed (2 checks total)' in out
     assert code == 1
 

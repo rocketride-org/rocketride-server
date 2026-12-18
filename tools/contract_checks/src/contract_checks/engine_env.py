@@ -61,6 +61,9 @@ class DoesNotResolve(RuntimeError):
 _REFUSED = "it does not resolve under the engine's versions"
 #: uv's verdict when no versions satisfy the requirements; a download or a line it cannot read fails otherwise
 _NO_SOLUTION = 'unsatisfiable'
+#: The engine's words before the verdict of a compile from the wheel cache alone, which it puts after the
+#: verdict of the compile it ran again with the network: only that last compile's verdict counts
+_FROM_CACHE_ALONE = 'from the wheel cache alone: '
 
 #: The requirements file whose resolve ``read_constraints`` reads, or None for the engine's own set
 _constraints_of: Optional[str] = None
@@ -123,7 +126,8 @@ def depends(requirements_path: str, shared: bool = True) -> None:
     Raises:
         DoesNotResolve: ``shared``, the engine refused the file for its
             compile, the resolver found no versions for the file beside the
-            engine's own, and the engine's own set compiles.
+            engine's own in its last compile (with the network, when the one
+            from the wheel cache failed), and the engine's own set compiles.
         Exception: Propagates whatever the engine's underlying ``depends()``
                    raises (typically uv resolution / network / disk errors).
                    Callers are expected to handle per-file failures and
@@ -151,8 +155,10 @@ def depends(requirements_path: str, shared: bool = True) -> None:
         fn(requirements_path, shared=True)
     except RuntimeError as e:
         # The engine refuses a file whose compile with its versions failed, for any reason (an install
-        # after a good compile fails otherwise); only the resolver's verdict says no versions hold it
-        if _REFUSED in str(e) and _NO_SOLUTION in str(e.__cause__) and _engine_set_compiles(mod):
+        # after a good compile fails otherwise); only the resolver's verdict says no versions hold it,
+        # and only the last compile's: a cache that lacks a version finds none, then no index is reached
+        verdict = str(e.__cause__).split(_FROM_CACHE_ALONE, 1)[0]
+        if _REFUSED in str(e) and _NO_SOLUTION in verdict and _engine_set_compiles(mod):
             raise DoesNotResolve(str(e.__cause__)) from e
         raise
 
