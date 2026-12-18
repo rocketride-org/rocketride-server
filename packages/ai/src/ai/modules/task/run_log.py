@@ -52,6 +52,7 @@ import os
 import re
 import json
 import hashlib
+import logging
 import posixpath
 import stat
 import time
@@ -809,15 +810,28 @@ async def _salvage_stream(
             return False
         try:
             control = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
-        except Exception:
-            for _seg_id, path in files:
-                _try_remove(path)
-            return True
+        except Exception as exc:
+            logging.getLogger(__name__).warning('run-log recovery: unreadable control for %s: %s', ctrl_path, exc)
+            return False
         if not isinstance(control, dict):
-            return True
+            logging.getLogger(__name__).warning('run-log recovery: non-object control for %s', ctrl_path)
+            return False
 
-        segments: List[Dict[str, Any]] = control.setdefault('segments', [])
-        by_id = {int(s['id']): s for s in segments}
+        if 'segments' not in control:
+            control['segments'] = []
+        segments = control['segments']
+        if not isinstance(segments, list):
+            logging.getLogger(__name__).warning('run-log recovery: malformed segments field in %s', ctrl_path)
+            return False
+        try:
+            by_id: Dict[int, Dict[str, Any]] = {}
+            for seg in segments:
+                if not isinstance(seg, dict):
+                    raise TypeError('segment entry must be an object')
+                by_id[int(seg['id'])] = seg
+        except (KeyError, TypeError, ValueError) as exc:
+            logging.getLogger(__name__).warning('run-log recovery: malformed segment entry in %s: %s', ctrl_path, exc)
+            return False
         for seg_id, path in sorted(files):
             existing = by_id.get(seg_id)
             next_seg_id = int(control.get('nextSegmentId', 0))
@@ -955,7 +969,12 @@ async def recover_spool_root(
                 (int(seg_str), fpath)
             )
         for (owner, ident, project_id, source, run_kind, version), files in grouped.items():
-            await _salvage_stream(owner, ident, project_id, source, run_kind, version, files, store_factory)
+            try:
+                await _salvage_stream(owner, ident, project_id, source, run_kind, version, files, store_factory)
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    'run-log recovery: failed to salvage %s/%s.%s.%s: %s', owner, project_id, source, run_kind, exc
+                )
         try:
             os.rmdir(path)
         except OSError:

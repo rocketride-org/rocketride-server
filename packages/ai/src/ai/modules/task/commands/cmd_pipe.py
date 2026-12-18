@@ -67,7 +67,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from croniter import croniter
 
 from ai.account import account
-from ai.account.app_deploy import _UPLOADING_VERSIONS, publish_block_of
+from ai.account.app_deploy import _UPLOADING_VERSIONS, is_withdrawn_version, publish_block_of
 from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, user_audience
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
 from ai.account.file_store import normalize_path, parse_scope
@@ -373,7 +373,12 @@ class DeployPipeCommands(_DeployBase):
                     f'Version {version} of {project_id} is still uploading — '
                     'wait for the upload to finish before deploying'
                 )
-            elif not refusal and not account.review_ladder and entry.get('state') == 'private':
+            elif (
+                not refusal
+                and not account.review_ladder
+                and entry.get('state') == 'private'
+                and not await is_withdrawn_version(account, org_id, project_id, version)
+            ):
                 refusal = (
                     f'Version {version} of {project_id} is not ready to deploy (state {entry["state"]!r}): '
                     'its deploy did not finish, so deploy it again'

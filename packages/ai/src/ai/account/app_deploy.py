@@ -108,6 +108,26 @@ PUBLISHED_KINDS = ('app', 'pipe')
 #: ``_add_version``: internal rung moves and review submits refuse them until the write finishes.
 _UPLOADING_VERSIONS: Set[Tuple[str, str, int]] = set()
 
+
+async def is_withdrawn_version(account: Any, org_id: str, project_id: str, version: int) -> bool:
+    """Whether deployment history records that ``version`` was withdrawn from review."""
+    history_fn = getattr(account, 'deployments_history', None)
+    if history_fn is None:
+        return False
+    page = 1
+    while True:
+        result = await history_fn(org_id, project_id, None, {'page': page, 'page_size': 100})
+        if not isinstance(result, dict):
+            return False
+        rows = result.get('rows') or ()
+        if any(row.get('action') == 'withdrawn' and int(row.get('version') or 0) == version for row in rows):
+            return True
+        total = int(result.get('total') or 0)
+        if not rows or page * 100 >= total:
+            return False
+        page += 1
+
+
 #: The appManifest fields that reach every caller's app entry (through the
 #: publish row's snapshot, ``manifest_snapshot``), held at deploy to the type
 #: ``AppManifestEntry`` declares for them. ``configuration`` is read from
@@ -1567,7 +1587,11 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
                 request,
                 f'Version {version} of {app_id} is still uploading — wait for the upload to finish before submitting',
             )
-        if not account.review_ladder and (submit_entry or {}).get('state') == 'private':
+        if (
+            not account.review_ladder
+            and (submit_entry or {}).get('state') == 'private'
+            and not await is_withdrawn_version(account, home, app_id, version)
+        ):
             return conn.build_error(
                 request,
                 f"Version {version} of {app_id} is not ready to submit (state 'private'): "

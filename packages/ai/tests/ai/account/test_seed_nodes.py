@@ -612,3 +612,48 @@ def test_concurrent_seeds_mint_one_version_per_node_and_reclaim_expired_lock(env
         assert not os.path.exists(
             os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments', f'.seed-node-{node_id}.lock')
         )
+
+
+def test_seed_lock_bounds_long_node_id_and_releases_on_cancel(env, monkeypatch):
+    store_dir, _seed = env
+    Store.reset()
+    long_id = 'rocketride.' + 'a' * 245
+
+    async def run():
+        async with seed_nodes.seed_lock('local', 'node', long_id):
+            locks = [
+                f
+                for f in os.listdir(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments'))
+                if f.endswith('.lock')
+            ]
+            assert len(locks) == 1 and len(locks[0].encode('utf-8')) <= 255
+
+        raw = Store.instance().raw_store()
+        real_write = raw.write_bytes_if_absent
+        started = asyncio.Event()
+        release_write = asyncio.Event()
+
+        async def slow_write(path, data):
+            started.set()
+            await release_write.wait()
+            return await real_write(path, data)
+
+        monkeypatch.setattr(raw, 'write_bytes_if_absent', slow_write)
+
+        async def holder():
+            async with seed_nodes.seed_lock('local', 'node', 'rocketride.cancel_me'):
+                pass
+
+        task = asyncio.create_task(holder())
+        await started.wait()
+        task.cancel()
+        release_write.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not [
+            f
+            for f in os.listdir(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments'))
+            if f.endswith('.lock')
+        ]
+
+    asyncio.run(run())

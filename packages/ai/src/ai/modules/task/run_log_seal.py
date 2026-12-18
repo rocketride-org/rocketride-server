@@ -59,6 +59,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import os
 import re
 import secrets
@@ -192,12 +193,15 @@ def client_chunk(text: str) -> str:
     """
     seal_markers = ('\\ue000', '\\ue002', TOKEN_START, ESCAPE)
     nonfinite_markers = ('NaN', 'Infinity')
-    if not any(marker in text for marker in (*seal_markers, *nonfinite_markers)):
+    has_overflow = _EXP_OVERFLOW_RE.search(text) is not None
+    if not any(marker in text for marker in (*seal_markers, *nonfinite_markers)) and not has_overflow:
         return text
     served: List[str] = []
     for line in text.splitlines(keepends=True):
         maybe_sealed = '"seal"' in line and any(marker in line for marker in seal_markers)
-        maybe_nonfinite = any(marker in line for marker in nonfinite_markers)
+        maybe_nonfinite = any(marker in line for marker in nonfinite_markers) or (
+            has_overflow and _EXP_OVERFLOW_RE.search(line) is not None
+        )
         if not maybe_sealed and not maybe_nonfinite:
             served.append(line)
             continue
@@ -210,11 +214,27 @@ def client_chunk(text: str) -> str:
             continue
         if is_sealed_record(record):
             record = client_record(record)
-        elif not maybe_nonfinite:
+        elif not _has_nonfinite_float(record):
             served.append(line)
             continue
         served.append(dumps_json(record, separators=(',', ':'), default=str) + ending)
     return ''.join(served)
+
+
+_EXP_OVERFLOW_RE = re.compile(r'\d[eE]\+?0*(?:30[89]|3[1-9]\d|[4-9]\d{2}|\d{4,})')
+
+
+def _has_nonfinite_float(value: Any) -> bool:
+    stack = [value]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, float) and not math.isfinite(cur):
+            return True
+        if isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return False
 
 
 def backstop(value: Any) -> Any:

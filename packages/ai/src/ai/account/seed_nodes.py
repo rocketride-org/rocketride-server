@@ -55,6 +55,7 @@
 """Edition-neutral seeding of the seeded nodes from nodes.json."""
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -488,15 +489,38 @@ async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[None]:
     from ai.account.store import StorageNotFoundError, Store, VersionMismatchError
 
     store = Store.instance().raw_store()
-    path = f'orgs/{org_id}/files/.deployments/.seed-{kind}-{name}.lock'
+    filename = f'.seed-{kind}-{name}.lock'
+    if len(filename.encode('utf-8')) > 255:
+        filename = f'.seed-{kind}-{hashlib.sha256(name.encode("utf-8")).hexdigest()[:32]}.lock'
+    path = f'orgs/{org_id}/files/.deployments/{filename}'
     token = uuid.uuid4().hex
     deadline = time.monotonic() + _SEED_LOCK_WAIT
 
     def _payload() -> bytes:
         return json.dumps({'token': token, 'expiresAt': time.time() + _SEED_LOCK_TTL}).encode('utf-8')
 
+    async def _release() -> None:
+        try:
+            raw, cas_version = await store.read_file_with_metadata(path)
+            if json.loads(raw).get('token') == token:
+                await store.delete_file(path, expected_version=cas_version)
+        except Exception as exc:
+            debug(f'[seed] {name}: seed lock release skipped: {exc}')
+
+    async def _acquire(coro: Awaitable[Any]) -> Any:
+        task = asyncio.ensure_future(coro)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                await task
+            except Exception:
+                pass
+            await _release()
+            raise
+
     while True:
-        if await store.write_bytes_if_absent(path, _payload()):
+        if await _acquire(store.write_bytes_if_absent(path, _payload())):
             break
         try:
             raw, cas_version = await store.read_file_with_metadata(path)
@@ -508,7 +532,7 @@ async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[None]:
             expires_at = 0.0
         if time.time() >= expires_at:
             try:
-                await store.write_object_if_version(path, _payload(), cas_version)
+                await _acquire(store.write_object_if_version(path, _payload(), cas_version))
                 break
             except (VersionMismatchError, StorageNotFoundError):
                 continue
@@ -519,12 +543,7 @@ async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        try:
-            raw, cas_version = await store.read_file_with_metadata(path)
-            if json.loads(raw).get('token') == token:
-                await store.delete_file(path, expected_version=cas_version)
-        except Exception as exc:
-            debug(f'[seed] {name}: seed lock release skipped: {exc}')
+        await _release()
 
 
 async def seed_public_current(

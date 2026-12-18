@@ -1354,6 +1354,20 @@ async def test_salvage_stale_run_end_leaves_newer_open_chapter_alone(istore, tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('payload', [b'{corrupt', b'null', b'{"segments":null}', b'{"segments":["bad"]}'])
+async def test_salvage_preserves_spool_on_malformed_control(istore, tmp_path, monkeypatch, payload):
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    store, ctrl_path = make_file_store(istore), control_store_path(PROJECT, SOURCE, KIND)
+    await store.put_bytes(ctrl_path, payload)
+    seg = tmp_path / 'seg-0.jsonl'
+    seg.write_text('{"event":"apaevt_log_lifecycle","body":{"action":"run-begin","logSeq":1,"eventTime":1.0}}\n')
+    assert not await run_log._salvage_stream(
+        OWNER, CLIENT, PROJECT, SOURCE, KIND, None, [(0, str(seg))], lambda _: store
+    )
+    assert seg.exists()
+
+
+@pytest.mark.asyncio
 async def test_a_catalog_the_store_refused_keeps_the_spool_copy_of_a_segment_it_never_listed(
     istore, spool_root, monkeypatch
 ):

@@ -70,6 +70,10 @@ class DeploymentMoved(StorageError):
     """A state write named the version it judged, and the deployment points at another one now."""
 
 
+class _CorruptMetaError(StorageError):
+    """A project's meta.json could not be parsed or normalized into a valid object."""
+
+
 # How many CAS retries a meta.json read-modify-write attempts before failing.
 # Mirrors the store's own retry posture for read-modify-write records.
 _CAS_ATTEMPTS = 5
@@ -1049,7 +1053,10 @@ class FileDeploymentBackend:
             team_id = normalize_audience(team_id)
         out: List[Dict[str, Any]] = []
         for project_id in await self._project_ids(org_id):
-            meta = await self._read_meta(org_id, project_id)
+            try:
+                meta = await self._read_meta(org_id, project_id)
+            except _CorruptMetaError:
+                continue
             if meta is None:
                 continue
             # Pipe pointer rows only: a team, personal or store slot (the
@@ -1461,7 +1468,10 @@ class FileDeploymentBackend:
         keys = {self._audience_key(a) for a in audiences}
         out: List[Dict[str, Any]] = []
         for project_id in await self._project_ids(org_id):
-            meta = await self._read_meta(org_id, project_id)
+            try:
+                meta = await self._read_meta(org_id, project_id)
+            except _CorruptMetaError:
+                continue
             if meta is None:
                 continue
             for key, row in self._publishes_of(meta).items():
@@ -1667,7 +1677,10 @@ class FileDeploymentBackend:
         """One org's app versions whose build status matches (raises on a storage failure)."""
         out: List[Dict[str, Any]] = []
         for project_id in await self._project_ids(org_id):
-            meta = await self._read_meta(org_id, project_id)
+            try:
+                meta = await self._read_meta(org_id, project_id)
+            except _CorruptMetaError:
+                continue
             if meta is None:
                 continue
             for entry in meta['versions']:
@@ -1933,7 +1946,7 @@ class FileDeploymentBackend:
         except Exception as e:
             msg = f'deployments: corrupt meta for {org_id}/{project_id}: {e}'
             error(msg)
-            raise StorageError(msg) from e
+            raise _CorruptMetaError(msg) from e
 
     def _normalize_meta(self, meta: Dict[str, Any], org_id: str, project_id: str) -> Dict[str, Any]:
         """Shape a meta for this backend, folding a pre-C.17 file's team pointers into the publish map.

@@ -2004,3 +2004,29 @@ class TestFailIncompleteDeploys:
         entry = (await backend.versions('local', 'rocketride.retry'))[0]
         assert entry['state'] == 'failed'
         assert entry['metadata']['build']['status'] == 'failed'
+
+    @pytest.mark.asyncio
+    async def test_scan_org_builds_skips_corrupt_meta_and_keeps_healthy(self, store, backend):
+        app = {'kind': 'app', 'id': 'rocketride.ok', 'name': 'ok'}
+        await backend.publish('local', 'rocketride.ok', app, ACTOR)
+        await backend.set_build('local', 'rocketride.ok', 1, {'status': 'queued'})
+        await backend.publish('local', 'rocketride.bad', app, ACTOR)
+        store._get_full_path('orgs/local/files/.deployments/rocketride.bad/meta.json').write_bytes(b'{corrupt')
+        rows = await backend._scan_org_builds('local', ('queued',))
+        assert [r['projectId'] for r in rows] == ['rocketride.ok']
+
+    @pytest.mark.asyncio
+    async def test_is_withdrawn_version_distinguishes_withdrawn_private(self, backend):
+        from ai.account.app_deploy import is_withdrawn_version
+
+        await backend.publish('local', 'rocketride.wd', {**PIPE, 'project_id': 'wd'}, ACTOR)
+        await backend.set_artifact_state('local', 'rocketride.wd', 1, 'submit', ACTOR)
+        await backend.set_artifact_state('local', 'rocketride.wd', 1, 'private', ACTOR)
+        await backend.publish('local', 'rocketride.inc', {**PIPE, 'project_id': 'inc'}, ACTOR)
+
+        class _Acct:
+            async def deployments_history(self, org_id, project_id, team_id=None, list_args=None):
+                return await backend.history(org_id, project_id, team_id, list_args)
+
+        assert await is_withdrawn_version(_Acct(), 'local', 'rocketride.wd', 1) is True
+        assert await is_withdrawn_version(_Acct(), 'local', 'rocketride.inc', 1) is False

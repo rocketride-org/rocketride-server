@@ -186,7 +186,11 @@ def test_deeply_nested_records_mask_and_backstop_without_hitting_recursion_limit
         leaf = leaf[step]
     assert leaf == 'v=***'
 
-    chunk_line = json.dumps(record, separators=(',', ':')) + '\n'
+    chunk_val = f'v={token}'
+    for _ in range(100):
+        chunk_val = wrap(chunk_val)
+    chunk_record = {'event': 'apaevt_sse', 'seal': 1, 'body': {'v': chunk_val}}
+    chunk_line = json.dumps(chunk_record, separators=(',', ':')) + '\n'
     chunk_served = seal.client_chunk(chunk_line)
     assert SECRET not in chunk_served and 'rr2.' not in chunk_served and 'v=***' in chunk_served
 
@@ -304,3 +308,10 @@ def test_every_keyring_row_reader_refuses_or_skips_the_internal_type():
             found[path.relative_to(src).as_posix()] = 'is_internal_type' in text or path.name == 'run_log_seal.py'
     assert found, 'no keyring reader found: the walk is broken'
     assert all(found.values()), {name: ok for name, ok in found.items() if not ok}
+
+
+def test_client_chunk_normalizes_exponent_overflow_and_preserves_finite():
+    overflow = '{"type":"event","event":"output","body":{"v":1e309}}\n'
+    assert seal.client_chunk(overflow) == '{"type":"event","event":"output","body":{"v":null}}\n'
+    finite = '{"type":"event","event":"output","body":{"v":1e308}}\n'
+    assert seal.client_chunk(finite) == finite
