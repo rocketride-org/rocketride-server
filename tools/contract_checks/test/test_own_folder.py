@@ -430,15 +430,27 @@ def test_own_folder_process_that_cannot_install_its_file_reports_its_packages_as
     [
         ('missing', 'error: requirements file not found: '),
         ('no_install', 'error: --own-folder installs its file; it cannot be combined with --no-install'),
+        ('disable', 'is marked not to be installed'),
+        ('skip_install', 'is marked not to be installed'),
+        ('outside_tree', 'is not a requirement*.txt file of a scanned tree (see --tree)'),
+        ('other_name', 'is not a requirement*.txt file of a scanned tree (see --tree)'),
     ],
 )
 def test_own_folder_refuses_a_file_it_cannot_install_before_installing_anything(
     two_components, monkeypatch, tmp_path, capsys, given, refusal
 ):
-    """A file that is not there, or ``--no-install`` beside it: an argument error, before any install."""
+    """A file that is not there, ``--no-install`` beside it, or a file the run never installs: refused, before any install."""
     installed = []
     monkeypatch.setattr(cli, 'depends', lambda path, shared=True: installed.append(path))
-    file = two_components['own_node'].with_name('requirement.txt') if given == 'missing' else two_components['own_node']
+    file = two_components['own_node']
+    if given == 'missing':
+        file = file.with_name('requirement.txt')
+    elif given in ('outside_tree', 'other_name'):
+        file = tmp_path / 'requirements.txt' if given == 'outside_tree' else file.with_name('deps.txt')
+        file.write_text('ccownfolderpkg\n', encoding='utf-8')
+    elif given in ('disable', 'skip_install'):
+        marker = 'disable' if given == 'disable' else 'skip-install'
+        file.write_text(f'ccownfolderpkg  # contract-check: {marker}\n', encoding='utf-8')
     extra = ['--no-install'] if given == 'no_install' else []
 
     code = cli.main([*extra, '--own-folder', str(file), '--counts-file', str(tmp_path / 'counts.json')])
@@ -449,10 +461,29 @@ def test_own_folder_refuses_a_file_it_cannot_install_before_installing_anything(
     assert code == 2
 
 
-def test_a_component_with_another_file_beside_a_refused_one_is_a_failure(two_components, monkeypatch, capsys):
-    """Its process checks against the refused file's resolve alone: the other file's packages would go unchecked."""
-    (two_components['own_node'].parent / 'requirements_extra.txt').write_text('ccownfolderpkg\n', encoding='utf-8')
-    fake, _ = _refuse({two_components['own_node']})
+def test_own_folder_installs_a_skip_install_file_with_install_all(two_components, monkeypatch, tmp_path):
+    """``--install-all`` lets the run install such a file, and hands it on with the same arguments."""
+    installed = []
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: installed.append(path))
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+    file = two_components['own_node']
+    file.write_text('ccownfolderpkg  # contract-check: skip-install\n', encoding='utf-8')
+
+    code = cli.main(['--install-all', '--own-folder', str(file), '--counts-file', str(tmp_path / 'counts.json')])
+
+    assert installed == [str(file)]
+    assert code == 0
+
+
+@pytest.mark.parametrize('second_refused', [False, True], ids=['second-installed', 'second-refused'])
+def test_a_component_with_another_file_beside_a_refused_one_is_a_failure(
+    two_components, monkeypatch, capsys, second_refused
+):
+    """Its process checks against one file's resolve alone: another file's packages would go unchecked."""
+    extra = two_components['own_node'].parent / 'requirements_extra.txt'
+    extra.write_text('ccownfolderpkg\n', encoding='utf-8')
+    refused = {two_components['own_node'], extra.resolve()} if second_refused else {two_components['own_node']}
+    fake, _ = _refuse(refused)
     monkeypatch.setattr(cli, 'depends', fake)
 
     def fake_run(command, check):
@@ -466,6 +497,58 @@ def test_a_component_with_another_file_beside_a_refused_one_is_a_failure(two_com
     code = cli.main([])
 
     out = capsys.readouterr().out
-    assert '[FAIL] t/own_node: holds requirements files beside one that does not resolve' in out
-    assert '2 passed, 0 skipped, 1 failed (3 checks total)' in out
+    assert out.count('[FAIL] t/own_node: holds more than one requirements file, and one does not resolve') == 1
+    # ok_node's check, one per process started, the component's row
+    assert f'{3 if second_refused else 2} passed, 0 skipped, 1 failed' in out
     assert code == 1
+
+
+@pytest.mark.parametrize('marker', ['disable', 'skip-install'])
+def test_a_file_the_run_does_not_install_beside_a_refused_one_is_no_failure(
+    two_components, monkeypatch, capsys, marker
+):
+    """A file the run does not install leaves nothing unchecked; with --install-all a skip-install file counts."""
+    extra = two_components['own_node'].parent / 'requirements_extra.txt'
+    extra.write_text(f'ccownfolderpkg  # contract-check: {marker}\n', encoding='utf-8')
+    fake, _ = _refuse({two_components['own_node']})
+    monkeypatch.setattr(cli, 'depends', fake)
+
+    def fake_run(command, check):
+        Path(command[command.index('--counts-file') + 1]).write_text(
+            json.dumps({'passed': 1, 'skipped': 0, 'failed': 0}), encoding='utf-8'
+        )
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, 'run', fake_run)
+
+    assert cli.main([]) == 0
+    assert '2 passed, 0 skipped, 0 failed' in capsys.readouterr().out
+    if marker == 'skip-install':
+        assert cli.main(['--install-all']) == 1
+        assert '[FAIL] t/own_node: holds more than one requirements file' in capsys.readouterr().out
+
+
+def test_a_component_with_another_file_is_no_failure_of_a_run_that_does_not_select_it(
+    two_components, monkeypatch, capsys
+):
+    """A run filtered to other components neither fails on it nor hands its file on; a filter on it keeps both."""
+    (two_components['own_node'].parent / 'requirements_extra.txt').write_text('ccownfolderpkg\n', encoding='utf-8')
+    fake, _ = _refuse({two_components['own_node']})
+    monkeypatch.setattr(cli, 'depends', fake)
+    runs = []
+
+    def fake_run(command, check):
+        runs.append(command[command.index('--own-folder') + 1])
+        Path(command[command.index('--counts-file') + 1]).write_text(
+            json.dumps({'passed': 0, 'skipped': 0, 'failed': 0}), encoding='utf-8'
+        )
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, 'run', fake_run)
+
+    assert cli.main(['--pattern=t/ok_node']) == 0
+    assert 'own_node' not in capsys.readouterr().out.replace(str(two_components['own_node']), '')
+    assert runs == []
+    assert cli.main(['--pattern=t/own_node']) == 1
+    assert '[FAIL] t/own_node: holds more than one requirements file' in capsys.readouterr().out
+    assert runs == [str(two_components['own_node'])]

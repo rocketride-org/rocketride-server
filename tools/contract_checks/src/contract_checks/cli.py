@@ -360,7 +360,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help='Check only the components FILE belongs to, after installing FILE as '
         'a process with no folder of its own does: into a folder of its own when '
         "FILE does not resolve under the engine's versions. A run starts one such "
-        'process for each such file; the other filters apply too.',
+        'process for each such file whose component holds a selected check; the '
+        'other filters apply too. FILE must be a requirement*.txt the run would '
+        'install, under a tree --tree selects.',
     )
     # With --own-folder: the counts go to this JSON file, for the run that started the process
     parser.add_argument('--counts-file', metavar='FILE', help=argparse.SUPPRESS)
@@ -500,9 +502,7 @@ def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> lis
             try:
                 depends(str(req))
             except DoesNotResolve as e:
-                print(
-                    f"[own-folder] {req}: does not resolve under the engine's versions, checked in a process of its own: {e}"
-                )
+                print(f"[own-folder] {req}: does not resolve under the engine's versions: {e}")
                 unresolved.append(req)
             except Exception as e:
                 # Don't abort the run — a single failing file shouldn't
@@ -578,6 +578,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         if not only.is_file():
             print(f'error: requirements file not found: {only}', file=sys.stderr)
             return 2
+        # Only a file the run would install, as the run installs it: it never hands another on
+        if not only.match('requirement*.txt') or not any(only.is_relative_to(tree.root.resolve()) for tree in trees):
+            print(f'error: {only} is not a requirement*.txt file of a scanned tree (see --tree)', file=sys.stderr)
+            return 2
+        if requirements_file_disabled(only)[0] or (requirements_file_skipped(only)[0] and not args.install_all):
+            print(
+                f'error: {only} is marked not to be installed (disable, or skip-install without --install-all)',
+                file=sys.stderr,
+            )
+            return 2
         try:
             depends(str(only), shared=False)
             # Its versions are that resolve's: the engine's own pins hold only for what it did not move
@@ -595,7 +605,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         # `requirements.txt` and only at the tree-root immediate subdir).
         unresolved = _install_all_requirements(trees, install_all=args.install_all, verbose=args.verbose)
 
+    def selected(triple_id: str, package: str) -> bool:
+        """Whether --package, --requirements and --pattern let this check through."""
+        if package_filter is not None and package not in package_filter:
+            return False
+        if allowed_modules is not None and package not in allowed_modules:
+            return False
+        return pattern_filter is None or any(p in triple_id for p in pattern_filter)
+
     passed = skipped = failed = 0
+    # The refused files whose component holds a selected check, each for a process of its own
+    hand_on: list[Path] = []
 
     for tree in trees:
         for component_dir in iter_components(tree):
@@ -604,14 +624,29 @@ def main(argv: Optional[list[str]] = None) -> int:
             delegated = [req for req in unresolved if _belongs_to(component_dir, req)]
             if delegated:
                 # Checked by the process of that file, with the versions the engine gives it. That
-                # process holds only that file's resolve: another file of the component goes unchecked
-                if any(other.resolve() not in delegated for other in component_dir.rglob('requirement*.txt')):
+                # process holds that file's resolve alone: any other file of the component goes unchecked
+                component = f'{tree.name}/{component_dir.name}'
+                if not any(
+                    selected(f'{component}/{package}', package)
+                    for package in extract_component(tree, component_dir).packages
+                ):
+                    continue
+                hand_on.extend(req for req in delegated if req not in hand_on)
+                # The files a run installs: a refused one, and any other the markers let through
+                files = set(delegated) | {
+                    other.resolve()
+                    for other in component_dir.rglob('requirement*.txt')
+                    if other.is_file()
+                    and not requirements_file_disabled(other)[0]
+                    and not (requirements_file_skipped(other)[0] and not args.install_all)
+                }
+                if len(files) > 1:
                     _emit(
-                        f'{tree.name}/{component_dir.name}',
+                        component,
                         '',
                         'fail',
-                        "holds requirements files beside one that does not resolve under the engine's versions; "
-                        'only that file is checked, in a process of its own',
+                        "holds more than one requirements file, and one does not resolve under the engine's "
+                        "versions; a process of its own checks it against that file's resolve alone",
                         False,
                     )
                     failed += 1
@@ -619,12 +654,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             contract = extract_component(tree, component_dir)
 
             for package in contract.packages:
-                if package_filter is not None and package not in package_filter:
-                    continue
-                if allowed_modules is not None and package not in allowed_modules:
-                    continue
                 triple_id = f'{tree.name}/{component_dir.name}/{package}'
-                if pattern_filter is not None and not any(p in triple_id for p in pattern_filter):
+                if not selected(triple_id, package):
                     continue
 
                 # Mirror pytest.importorskip: a missing top-level package is
@@ -657,7 +688,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0 if failed == 0 else 1
 
     run_argv = list(sys.argv[1:] if argv is None else argv)
-    for req in unresolved:
+    for req in hand_on:
         own_passed, own_skipped, own_failed = _check_in_own_process(req, run_argv)
         passed += own_passed
         skipped += own_skipped
