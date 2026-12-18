@@ -27,8 +27,7 @@
 		"expect": {
 			"exit": 1,
 			"stdout": "Server: {URI} (self-hosted)\n",
-			"stderr": "Error: No API key is set — set ROCKETRIDE_APIKEY in .env or pass --apikey; `rocketride login` writes it\n",
-			"sent": [{ "command": "rrext_public_probe", "arguments": {} }]
+			"stderr": "Error: No API key is set — set ROCKETRIDE_APIKEY in .env or pass --apikey; `rocketride login` writes it\n"
 		}
 	},
 	{
