@@ -5,10 +5,6 @@ date: 2026-07-26
 sidebar_position: 1
 ---
 
-<head>
-  <title>Tools - RocketRide Documentation</title>
-</head>
-
 ## What it does
 
 Source node that transfers no data: it exists to host tool nodes. Connect tools

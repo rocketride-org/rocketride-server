@@ -159,6 +159,7 @@ const SPINE = [
 			{ id: 'support/security-policy', label: 'Security Policy' },
 			{ id: 'support/release-notes', label: 'Release Notes' },
 			{ id: 'support/versioning-and-stability', label: 'Versioning and Stability' },
+			{ id: 'support/about-these-docs', label: 'About these docs' },
 		],
 	},
 ];

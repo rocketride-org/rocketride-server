@@ -4,10 +4,6 @@ date: 2026-04-11
 sidebar_position: 3
 ---
 
-<head>
-  <title>CrewAI Agent - RocketRide Documentation</title>
-</head>
-
 ## What it does
 
 Standalone single-agent [CrewAI](https://docs.crewai.com/) node. Receives a question, runs a one-agent `Crew`, and emits an answer. Can also be invoked as a tool by other agents via `<nodeId>.run_agent`.

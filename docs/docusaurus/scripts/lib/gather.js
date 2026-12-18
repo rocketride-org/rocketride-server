@@ -13,6 +13,7 @@
  * the LLM surface (Phase 3) and copy-as-markdown control can fetch it.
  */
 
+const fs = require('fs');
 const path = require('path');
 const { glob } = require('glob');
 const { exists, mkdir, rm, copyFile, writeFileEnsure, readFile, readDir, symlink } = require('../../../../scripts/lib');
@@ -358,7 +359,39 @@ function rewriteExampleRefs(body, nodeRel) {
 			new RegExp(String.raw`(\]\(|src=["']|href=["'])(?:\./)?${name}(?=[)"'])`, 'g'),
 			(_, prefix) => `${prefix}${base}/${nodeRel}/${name}`
 		);
-	return [rewrite('example.png', REPO_RAW), rewrite('example.pipe', REPO_BLOB)].reduce((s, f) => f(s), body);
+	const out = [rewrite('example.png', REPO_RAW), rewrite('example.pipe', REPO_BLOB)].reduce((s, f) => f(s), body);
+	return sizeExampleImages(out, nodeRel);
+}
+
+// Give the two images a node page embeds an explicit width and height, so the page
+// does not shift while they load. The screenshot's size is read from the PNG header
+// of the file in the node folder; the Download badge has a fixed size.
+function pngSize(file) {
+	try {
+		const head = Buffer.alloc(24);
+		const fd = fs.openSync(file, 'r');
+		fs.readSync(fd, head, 0, 24, 0);
+		fs.closeSync(fd);
+		if (head.toString('latin1', 1, 4) !== 'PNG') return null;
+		return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) };
+	} catch {
+		return null;
+	}
+}
+
+function sizeExampleImages(body, nodeRel) {
+	const size = pngSize(path.join(__dirname, '..', '..', '..', '..', nodeRel, 'example.png'));
+	let out = body;
+	if (size) {
+		const png = new RegExp(String.raw`!\[([^\]]*)\]\((${REPO_RAW}/${nodeRel}/example\.png)\)`, 'g');
+		out = out.replace(
+			png,
+			(_, alt, src) => `<img src="${src}" alt="${alt}" width="${size.width}" height="${size.height}" />`
+		);
+	}
+	const badge =
+		/!\[([^\]]*)\]\((https:\/\/img\.shields\.io\/badge\/example\.pipe-Download-41b6e6\?style=for-the-badge)\)/g;
+	return out.replace(badge, (_, alt, src) => `<img src="${src}" alt="${alt}" width="212" height="28" />`);
 }
 
 function stageNodeMarkdown(content, { slug, title, nodeRel }) {
@@ -510,6 +543,8 @@ async function clearGeneratedStatic(staticDir) {
 // `last_update` front-matter entry over git when present.
 const { execFileSync } = require('node:child_process');
 const _gitDateCache = new Map();
+// gather.js lives in docs/docusaurus/scripts/lib, so the repository root is four levels up.
+const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
 /**
  * Last commit date (YYYY-MM-DD) of a source file, or null outside a git
@@ -558,6 +593,27 @@ function stampLastUpdate(content, date) {
 }
 
 /**
+ * Merge `source_path: <repo-relative path>` into a page's front matter so the
+ * theme can link the page to its source file on GitHub. Creates the block when
+ * the page has none; no-op when the page already declares `source_path`.
+ * @param {string} content - staged page content (md/mdx).
+ * @param {string} srcAbs - absolute path of the source file.
+ * @return {string}
+ */
+function stampSourcePath(content, srcAbs) {
+	const rel = path.relative(REPO_ROOT, srcAbs).split(path.sep).join('/');
+	if (!rel || rel.startsWith('..')) return content;
+	const declared = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
+	if (declared && /(^|\n)source_path\s*:/.test(declared[1])) return content;
+	if (/^---\r?\n/.test(content)) {
+		const end = content.indexOf('\n---', 4);
+		if (end !== -1) return `${content.slice(0, end)}\nsource_path: ${rel}${content.slice(end)}`;
+		return content;
+	}
+	return `---\nsource_path: ${rel}\n---\n\n${content}`;
+}
+
+/**
  * Stage one doc file into the assembled content tree and write its raw pre-MDX
  * sibling for the LLM surface.
  * @param {object} args
@@ -580,7 +636,7 @@ async function stageFile({ srcAbs, destAbs, siblingAbs, content, mode }) {
 	} else {
 		// Real write instead of a byte copy so the staged page carries the source
 		// file's git date (the assembled content tree itself is not git-tracked).
-		await writeFileEnsure(destAbs, stampLastUpdate(content, gitLastUpdate(srcAbs)));
+		await writeFileEnsure(destAbs, stampSourcePath(stampLastUpdate(content, gitLastUpdate(srcAbs)), srcAbs));
 	}
 	// Raw pre-MDX sibling for the LLM surface.
 	await writeFileEnsure(siblingAbs, content);
@@ -979,6 +1035,7 @@ module.exports = {
 	pageDescription,
 	nodeDescription,
 	stampLastUpdate,
+	stampSourcePath,
 	assertNoUnexpectedPlaceholders,
 	EXPECTED_PLACEHOLDERS,
 };
