@@ -1210,17 +1210,61 @@ async def test_a_run_whose_engine_is_tearing_down_writes_its_own_outcome(istore,
 
 
 @pytest.mark.asyncio
-async def test_a_tail_the_store_refused_is_not_counted_and_its_spool_copy_stays(istore, spool_root, monkeypatch):
+async def test_a_tail_the_store_refused_is_not_counted_and_its_spool_copy_stays(istore, tmp_path, monkeypatch):
     """A seal is counted only when the tail and the final catalog are both in the store."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
-    writer = await open_writer(istore, spool_root)
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    monkeypatch.setenv('RR_LOG_SPOOL_ROOT', str(tmp_path))
+    warnings: list[str] = []
+    monkeypatch.setattr(run_log, '_warn', warnings.append)
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor)
+    await writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc123', trace_level='summary')
+    writer.append(stamp(output_event('before refused stop')))
 
     async def refused(path, data):
-        raise StorageError('the store refused the segment')
+        raise StorageError('[Errno 13] Permission denied')
 
     monkeypatch.setattr(writer._store, 'put_bytes', refused)
     assert await run_log.end_live_runs(bound_seconds=30) == 0
-    assert read_spool_lines(spool_root) != []
+    spool_file = writer._spool_path(0)
+    assert os.path.exists(spool_file)
+    assert len(warnings) == 1
+    assert STREAM in warnings[0] and 'Permission denied' in warnings[0]
+
+    # After restart when the store accepts writes again, startup recovery
+    # uploads the sealed spool and closes the chapter from its trailing run-end.
+    dead_folder = os.path.dirname(spool_file)
+    run_log.WRITERS.clear()
+    run_log._PROCESS_SPOOL_DIRS.clear()
+    await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: make_file_store(istore))
+    assert not os.path.exists(dead_folder)
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND)
+    events = (await reader.read(from_seq=0))['events']
+    assert [e['body']['output'] for e in events if e.get('event') == 'output'] == ['before refused stop']
+    control = json.loads(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    chapter = control['chapters'][-1]
+    assert (chapter['outcome'], chapter['reason']) == ('interrupted', 'shutdown')
+    assert chapter['endTime'] is not None and control['completed'] is True
+
+
+@pytest.mark.asyncio
+async def test_salvage_stale_run_end_leaves_newer_open_chapter_alone(istore, tmp_path, monkeypatch):
+    """Salvaging an older spooled run-end must not close a newer open chapter."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    store, ctrl_path = make_file_store(istore), control_store_path(PROJECT, SOURCE, KIND)
+    run2 = {'beginSeq': 10, 'beginTime': 5.0, 'endTime': None}
+    ch1 = {'beginSeq': 0, 'beginTime': 1.0, 'endTime': 2.0, 'outcome': 'ok'}
+    seg_meta = {'id': 0, 'seq': 0, 'state': 'spooled', 'startTime': 1.0, 'endTime': 2.0, 'chapterStart': True}
+    ctrl = {'nextSegmentId': 2, 'lastSeq': 10, 'completed': False, 'segments': [seg_meta], 'chapters': [ch1, run2]}
+    await store.put_bytes(ctrl_path, json.dumps(ctrl).encode('utf-8'))
+    seg = tmp_path / 'seg-0.jsonl'
+    body = {'action': 'run-end', 'logSeq': 2, 'eventTime': 2.0, 'outcome': 'interrupted', 'reason': 'old'}
+    seg.write_text(json.dumps({'event': 'apaevt_log_lifecycle', 'body': body}) + '\n')
+    assert await run_log._salvage_stream(OWNER, CLIENT, PROJECT, SOURCE, KIND, None, [(0, str(seg))], lambda _: store)
+    after = json.loads(await store.read(ctrl_path))
+    assert after['segments'][0]['state'] == 'uploaded' and not seg.exists()
+    assert after['chapters'][1] == run2 and after['completed'] is False
 
 
 @pytest.mark.asyncio
@@ -1974,6 +2018,23 @@ async def test_a_clean_stop_keeps_the_servers_spool_folder_when_a_segment_in_it_
         f.write('{}\n')
     await stop()
     assert os.path.exists(unsent)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_hook_warns_when_end_live_runs_raises(tmp_path, monkeypatch):
+    """The lifespan shutdown hook logs a warning instead of swallowing end_live_runs errors."""
+    import rocketlib
+
+    warnings: list[str] = []
+    monkeypatch.setattr(rocketlib, 'warning', warnings.append)
+
+    async def boom(**_kwargs):
+        raise RuntimeError('store vanished')
+
+    monkeypatch.setattr(run_log, 'end_live_runs', boom)
+    stop = _task_module_stop(tmp_path, monkeypatch)
+    await stop()
+    assert any('store vanished' in msg for msg in warnings)
 
 
 @pytest.mark.asyncio

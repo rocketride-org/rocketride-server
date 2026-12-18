@@ -449,6 +449,13 @@ def live_writer(
 # =============================================================================
 
 
+def _warn(message: str) -> None:
+    """Emit a warning to the server log."""
+    from rocketlib import warning
+
+    warning(message)
+
+
 async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS, *, deadline: Optional[float] = None) -> int:
     """
     Complete every live run's recording when the server is stopped properly.
@@ -513,24 +520,32 @@ async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS, *, d
             # close the chapter in front of them. It gets half the bound: an
             # engine whose teardown never reaches its end_run is sealed after
             # that, as a run still active is
+            stored: Optional[bool] = None
             if writer.is_ending:
                 try:
-                    return await asyncio.wait_for(asyncio.shield(writer.wait_ended()), timeout / 2)
+                    stored = await asyncio.wait_for(asyncio.shield(writer.wait_ended()), timeout / 2)
                 except asyncio.TimeoutError:
                     pass
             # end_run takes the writer's lock, so an end already in flight is
             # waited for here, and finds the writer closed
-            return await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
-        except Exception:
+            if stored is None:
+                stored = await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
+            if not stored:
+                detail = getattr(writer, '_last_store_error', None) or 'store write failed'
+                _warn(f'Run-log seal at shutdown failed for {writer._stream} (spool kept on disk): {detail}')
+            return stored
+        except Exception as e:
+            _warn(f'Run-log seal at shutdown failed for {writer._stream} (spool kept on disk): {e}')
             return False
 
     # The late ones are cancelled with a sliver of the bound left, and the
     # stop waits for their cancellation no longer than that: a cancelled
     # write's thread may outlive its task, and is abandoned to the exit
     grace = min(_STOP_CANCEL_GRACE_SECONDS, timeout / 10)
-    ending = [asyncio.ensure_future(end(writer)) for writer in registered]
+    ending = {asyncio.ensure_future(end(writer)): writer for writer in registered}
     done, late = await asyncio.wait(ending, timeout=timeout - grace)
     for task in late:
+        _warn(f'Run-log seal at shutdown timed out for {ending[task]._stream} (spool kept on disk)')
         task.cancel()
     if late:
         await asyncio.wait(late, timeout=grace)
@@ -680,6 +695,22 @@ def _scan_spool_segment(path: str) -> Optional[Tuple[bytes, int, int, float, flo
     return b''.join(chunks), first_seq, last_seq, start_time or 0.0, end_time, has_chapter_start
 
 
+def _segment_run_end(data: bytes) -> Optional[Dict[str, Any]]:
+    """Return the body of a trailing ``run-end`` lifecycle event in ``data``, or None."""
+    tail = data.rstrip(b'\r\n')
+    if not tail:
+        return None
+    try:
+        msg = json.loads(tail.rsplit(b'\n', 1)[-1])
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if isinstance(msg, dict) and msg.get('event') == 'apaevt_log_lifecycle':
+        body = msg.get('body')
+        if isinstance(body, dict) and body.get('action') == 'run-end':
+            return body
+    return None
+
+
 async def _salvage_stream(
     owner: str,
     ident: str,
@@ -771,6 +802,19 @@ async def _salvage_stream(
             active = control.get('active')
             if isinstance(active, dict) and int(active.get('id', -1)) == seg_id:
                 control.pop('active', None)
+            run_end = _segment_run_end(data)
+            if run_end is not None:
+                chapters = control.get('chapters', [])
+                for chapter in reversed(chapters):
+                    if chapter.get('endTime') is None and int(chapter.get('beginSeq') or 0) <= last_seq:
+                        chapter['endTime'] = run_end.get('eventTime') or end_time
+                        if run_end.get('outcome') is not None:
+                            chapter['outcome'] = run_end['outcome']
+                        if run_end.get('reason'):
+                            chapter['reason'] = run_end['reason']
+                        break
+                if chapters and all(ch.get('endTime') is not None for ch in chapters):
+                    control['completed'] = True
             try:
                 await file_store.put_bytes(
                     ctrl_path, json.dumps(control, separators=(',', ':'), default=str).encode('utf-8')
@@ -1261,6 +1305,7 @@ class RunLogWriter:
         self._ended = asyncio.Event()
         # Whether the run that ended is durable: its tail and final catalog in the store
         self._durable = False
+        self._last_store_error: Optional[str] = None
 
         # Identity-derived names/paths. STORAGE scope is the OWNER's tree,
         # NOT the ledger team's: a team-owned deploy lives in the team tree
@@ -2215,6 +2260,7 @@ class RunLogWriter:
                     await self._store.put_bytes(self._segment_path(seg_id), data)
                 except Exception as e:
                     # Leave it queued — reads still serve from the spool copy.
+                    self._last_store_error = str(e)
                     self._debug(f'run-log {self._stream}: upload of segment {seg_id} failed (will retry): {e}')
                     return False
                 # Evicted while the upload was awaited (retention on an append,
@@ -2368,6 +2414,7 @@ class RunLogWriter:
         # Seal (closes the handle, records the 'spooled' control entry,
         # queues the upload) and push it to the store NOW — the reader
         # serves the finished run from durable segments, no active tail.
+        self._last_store_error = None
         self._seal_active()
         drained = await self._drain_uploads()
         published = await self._write_control()
@@ -2442,6 +2489,7 @@ class RunLogWriter:
             )
             return True
         except Exception as e:
+            self._last_store_error = str(e)
             self._debug(f'run-log {self._stream}: control write failed: {e}')
             return False
 
