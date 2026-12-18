@@ -1116,6 +1116,8 @@ class FilesystemStore(IStore):
                 await self._release_lock(lock_fd)
                 os.close(lock_fd)
 
+        except FileNotFoundError as e:
+            raise StorageNotFoundError(f'File not found: {filename}') from e
         except StorageError:
             raise
         except Exception as e:
