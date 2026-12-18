@@ -115,7 +115,7 @@ test('ai:run-pytest runs the quick tests: no slow or full case, no doors folder,
 	assert.ok(indexOfRun(main, ['-m', 'not slow and not full']) >= 0);
 	const ignored = main[main.indexOf('--ignore') + 1];
 	assert.strictEqual(path.resolve(ignored), path.resolve(DOORS_DIR));
-	assert.ok(main.includes('--cov'), 'the quick tests measure coverage');
+	assert.ok(main.includes('--no-cov') && !main.includes('--cov'), 'the quick tests measure no coverage');
 	assert.ok(!ran.some(({ args }) => args.includes('--collect-only')), 'no slow test is listed');
 });
 
