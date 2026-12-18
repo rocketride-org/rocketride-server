@@ -206,6 +206,8 @@ When `depends()` raises for a file that was attempted (i.e., NOT `disable`d AND 
 
 So is a file the run can no longer read, and one that differs after its install from what the run read before it judged its markers (`RuntimeError: the file changed or went away during its install`): `depends()` skips a file it cannot find, so its normal return alone does not say the file was installed.
 
+The run lists the components once, before it installs anything, and checks those. A component that appears while it installs, and holds a check that `--package`, `--requirements` and `--pattern` select, is one `[FAIL] <component>: appeared while the run installed; none of its checks ran` row. A listed component whose folder went away while it installs is one `[FAIL] <component>: went away while the run installed` row, whatever the filters: nothing is left to read its checks from. Run the check again once the tree holds still.
+
 This is the drift signal for the install layer itself. If a previously-installable file starts failing, the `[install-failed]` line appears in nightly logs and we can act. Files with fundamental conflicts should use `disable` precisely so they never reach this branch, `[install-failed]` lines are reserved for unexpected failures.
 
 ### `[own-folder]` (stdout)

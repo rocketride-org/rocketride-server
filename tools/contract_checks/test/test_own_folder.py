@@ -15,6 +15,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -844,6 +845,87 @@ def test_a_file_gone_before_the_run_reads_it_is_an_install_failure(two_component
     assert code == 0
 
 
+@pytest.mark.parametrize(
+    'args, summary, exit_code',
+    [
+        ([], '2 passed, 0 skipped, 1 failed', 1),
+        (['--pattern=t/new_node'], '0 passed, 0 skipped, 1 failed', 1),
+        (['--pattern=t/ok_node'], '1 passed, 0 skipped, 0 failed', 0),
+    ],
+    ids=['unfiltered', 'selected', 'not-selected'],
+)
+def test_a_component_that_appears_while_the_run_installs_is_a_failure(
+    two_components, monkeypatch, capsys, args, summary, exit_code
+):
+    """The run checks the components it listed before it installed: one that appears after is reported, not passed over."""
+    new = two_components['ok_node'].parent.parent / 'new_node'
+    fake, _ = _refuse(set())
+
+    def depends(path: str, shared: bool = True) -> None:
+        fake(path, shared)
+        if not new.exists():
+            new.mkdir()
+            (new / 'node.py').write_text('import ccownfolderpkg\n', encoding='utf-8')
+            (new / 'requirements.txt').write_text('ccownfolderpkg\n', encoding='utf-8')
+
+    monkeypatch.setattr(cli, 'depends', depends)
+
+    code = cli.main(args)
+
+    out = capsys.readouterr().out
+    row = '[FAIL] t/new_node: appeared while the run installed; none of its checks ran'
+    assert (row in out) == (exit_code == 1)
+    assert 't/new_node/ccownfolderpkg' not in out
+    assert summary in out
+    assert code == exit_code
+
+
+def test_own_folder_process_checks_what_its_run_handed_on_though_a_component_appears(
+    two_components, monkeypatch, tmp_path, capsys
+):
+    """The tree is its run's to judge: a component that appears while the process installs is not its failure."""
+    new = two_components['ok_node'].parent.parent / 'new_node'
+
+    def depends(path: str, shared: bool = True) -> None:
+        new.mkdir()
+        (new / 'node.py').write_text('import ccownfolderpkg\n', encoding='utf-8')
+        (new / 'requirements.txt').write_text('ccownfolderpkg\n', encoding='utf-8')
+
+    monkeypatch.setattr(cli, 'depends', depends)
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+    counts = tmp_path / 'counts.json'
+
+    code = cli.main(['--own-folder', str(two_components['own_node']), '--counts-file', str(counts)])
+
+    assert 'appeared while the run installed' not in capsys.readouterr().out
+    assert json.loads(counts.read_text(encoding='utf-8')) == {'passed': 1, 'skipped': 0, 'failed': 0}
+    assert code == 0
+
+
+@pytest.mark.parametrize('args', [[], ['--pattern=t/ok_node']], ids=['unfiltered', 'filtered-to-another'])
+def test_a_component_whose_folder_goes_away_while_the_run_installs_is_a_failure(
+    two_components, monkeypatch, capsys, args
+):
+    """Nothing is left to read its checks from, so no filter can pass it over: the run is incomplete."""
+    gone = two_components['own_node'].parent
+    fake, _ = _refuse(set())
+
+    def depends(path: str, shared: bool = True) -> None:
+        fake(path, shared)
+        if gone.exists():
+            shutil.rmtree(gone)
+
+    monkeypatch.setattr(cli, 'depends', depends)
+
+    code = cli.main(['--verbose', *args])
+
+    out = capsys.readouterr().out
+    assert '[FAIL] t/own_node: went away while the run installed; none of its checks ran' in out
+    assert '[OK  ] t/ok_node/ccownfolderpkg' in out
+    assert '1 passed, 0 skipped, 1 failed' in out
+    assert code == 1
+
+
 def test_the_client_python_tree_names_what_its_pyproject_declares_for_run_time():
     """The client's packages come from a file with pyproject's dependencies and [otel] extra alone: no test-only one."""
     (tree,) = [tree for tree in SCANNED_TREES if tree.name == 'client-python']
@@ -1116,9 +1198,14 @@ def test_a_contract_has_the_same_digest_in_another_process(tmp_path):
     script = tmp_path / 'digests.py'
     script.write_text(_DIGESTS, encoding='utf-8')
     source = str(Path(cli.__file__).resolve().parents[1])
-    written = [tmp_path / 'digests-1.txt', tmp_path / 'digests-2.txt']
-    # Side by side: each reads every component of the scanned trees
-    processes = [subprocess.Popen([sys.executable, str(script), source, str(path)]) for path in written]
+    seeds = ('1', '2')
+    written = [tmp_path / f'digests-{seed}.txt' for seed in seeds]
+    # Side by side, each reading every component of the scanned trees. A seed of its own each: an
+    # interpreter that takes PYTHONHASHSEED hashes the two apart whatever seed the caller set
+    processes = [
+        subprocess.Popen([sys.executable, str(script), source, str(path)], env={**os.environ, 'PYTHONHASHSEED': seed})
+        for seed, path in zip(seeds, written)
+    ]
 
     assert [process.wait(timeout=600) for process in processes] == [0, 0]
     (hash_one, *one), (hash_two, *two) = (path.read_text(encoding='utf-8').splitlines() for path in written)

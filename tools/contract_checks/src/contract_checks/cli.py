@@ -748,6 +748,37 @@ def main(argv: Optional[list[str]] = None) -> int:
         return pattern_filter is None or any(p in triple_id for p in pattern_filter)
 
     passed = skipped = failed = 0
+    # The run checks the components it listed before it installed. One that appeared while it installed
+    # holds checks that did not run, and one whose folder went away leaves nothing to read its checks
+    # from, so none can be selected or passed over: the run is incomplete. Its processes of their own
+    # check what it handed on
+    if only is None:
+        for tree, component_dir in listed:
+            if not component_dir.is_dir():
+                _emit(
+                    f'{tree.name}/{component_dir.name}',
+                    '',
+                    'fail',
+                    'went away while the run installed; none of its checks ran (run again once the tree holds still)',
+                    False,
+                )
+                failed += 1
+        known = {(tree.name, component_dir) for tree, component_dir in listed}
+        for tree in trees:
+            for component_dir in iter_components(tree):
+                if (tree.name, component_dir) in known:
+                    continue
+                component = f'{tree.name}/{component_dir.name}'
+                contract = extract_component(tree, component_dir)
+                if any(selected(f'{component}/{package}', package) for package in contract.packages):
+                    _emit(
+                        component,
+                        '',
+                        'fail',
+                        'appeared while the run installed; none of its checks ran (run again once the tree holds still)',
+                        False,
+                    )
+                    failed += 1
     # The refused files whose component holds a selected check, each for a process of its own,
     # with the components it checks and the packages selected in each
     hand_on: dict[Path, dict[str, dict]] = {}
