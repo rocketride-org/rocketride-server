@@ -548,12 +548,13 @@ def _install_all_requirements(
         # STDERR since it's a real failure event.
         try:
             # The bytes the markers below and the install judge: depends() skips a file it cannot find, so
-            # only a file that still holds them after its install was installed as admitted
+            # only a file that still holds them after its install was installed as admitted. The engine reads
+            # the file again to install it: a marker written after this read takes effect on the next run
             admitted_bytes = req.read_bytes()
         except OSError as e:
             print(f'[install-failed] {req}: {type(e).__name__}: {e}', file=sys.stderr)
             continue
-        disabled, disable_reason = requirements_file_disabled(req)
+        disabled, disable_reason = requirements_file_disabled(req, admitted_bytes)
         if disabled:
             msg = f'[disable] {req}'
             if disable_reason:
@@ -561,7 +562,7 @@ def _install_all_requirements(
             print(msg)
             continue
 
-        skipped, reason = requirements_file_skipped(req)
+        skipped, reason = requirements_file_skipped(req, admitted_bytes)
         if skipped and not install_all:
             msg = f'[skip-install] {req}'
             if reason:
@@ -673,7 +674,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         try:
             # The bytes the markers, the admission of its components and the install below all judge:
             # depends() skips a file it cannot find, so only a file that still holds them after its
-            # install was installed as admitted
+            # install was installed as admitted. The engine reads the file again to install it, into
+            # this process's own folder: a marker written after this read takes effect on the next run
             admitted_bytes = only.read_bytes()
         except OSError as e:
             print(f'error: requirements file not found: {only} ({type(e).__name__})', file=sys.stderr)
@@ -682,7 +684,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         if only not in scan:
             print(f'error: {only} is not a requirements file the run installs (see --tree)', file=sys.stderr)
             return 2
-        if requirements_file_disabled(only)[0] or (requirements_file_skipped(only)[0] and not args.install_all):
+        if requirements_file_disabled(only, admitted_bytes)[0] or (
+            requirements_file_skipped(only, admitted_bytes)[0] and not args.install_all
+        ):
             print(
                 f'error: {only} is marked not to be installed (disable, or skip-install without --install-all)',
                 file=sys.stderr,

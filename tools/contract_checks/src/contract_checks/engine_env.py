@@ -260,7 +260,7 @@ _SKIP_INSTALL_MARKER = 'contract-check: skip-install'
 _DISABLE_MARKER = 'contract-check: disable'
 
 
-def _scan_marker(req_path: Path, marker: str) -> tuple[bool, str]:
+def _scan_marker(req_path: Path, marker: str, content: Optional[bytes] = None) -> tuple[bool, str]:
     """
     Scan a requirements file for a specific ``# contract-check: …`` marker.
 
@@ -271,6 +271,9 @@ def _scan_marker(req_path: Path, marker: str) -> tuple[bool, str]:
         req_path: Path to a ``requirement*.txt`` file.
         marker:   The full marker text to look for after ``#`` (e.g.,
                   ``"contract-check: disable"``).
+        content:  The file's bytes as the caller read them, judged instead
+                  of the file as it is now: the install the caller admits
+                  is checked against those same bytes.
 
     Returns:
         ``(True, reason)`` when the marker is found, where ``reason`` is
@@ -280,7 +283,7 @@ def _scan_marker(req_path: Path, marker: str) -> tuple[bool, str]:
         unreadable.
     """
     try:
-        text = req_path.read_text(encoding='utf-8')
+        text = req_path.read_text(encoding='utf-8') if content is None else content.decode('utf-8')
     except (OSError, UnicodeDecodeError):
         return False, ''
     for raw_line in text.splitlines():
@@ -302,7 +305,7 @@ def _scan_marker(req_path: Path, marker: str) -> tuple[bool, str]:
     return False, ''
 
 
-def requirements_file_skipped(req_path: Path) -> tuple[bool, str]:
+def requirements_file_skipped(req_path: Path, content: Optional[bytes] = None) -> tuple[bool, str]:
     """
     Scan a requirements.txt for the ``# contract-check: skip-install`` marker.
 
@@ -311,9 +314,10 @@ def requirements_file_skipped(req_path: Path) -> tuple[bool, str]:
     Tier-2 bundles whose install is fine on a fresh env but slow to download
     (kokoro, whisper, gliner, doctr, easyocr, sentence_transformers, vision).
 
-    For files that should NEVER be installed (uv resolution conflicts with
-    the engine's pinned env that can't be resolved at uv level), use the
-    stronger :func:`requirements_file_disabled` marker instead.
+    For files that should NEVER be installed (their checks cannot hold even
+    in a folder of their own: a file that only conflicts with the engine's
+    pins is checked in a process of its own), use the stronger
+    :func:`requirements_file_disabled` marker instead.
 
     The marker is plain pip-syntax comment so the file remains valid:
 
@@ -323,6 +327,7 @@ def requirements_file_skipped(req_path: Path) -> tuple[bool, str]:
 
     Args:
         req_path: Path to a ``requirement*.txt`` file.
+        content:  Its bytes as the caller read them, if it did (see :func:`_scan_marker`).
 
     Returns:
         ``(True, reason)`` when the file carries the marker, where
@@ -330,10 +335,10 @@ def requirements_file_skipped(req_path: Path) -> tuple[bool, str]:
         none). ``(False, '')`` when the marker is absent or the file
         can't be read.
     """
-    return _scan_marker(req_path, _SKIP_INSTALL_MARKER)
+    return _scan_marker(req_path, _SKIP_INSTALL_MARKER, content)
 
 
-def requirements_file_disabled(req_path: Path) -> tuple[bool, str]:
+def requirements_file_disabled(req_path: Path, content: Optional[bytes] = None) -> tuple[bool, str]:
     """
     Scan a requirements.txt for the ``# contract-check: disable`` marker.
 
@@ -343,6 +348,8 @@ def requirements_file_disabled(req_path: Path) -> tuple[bool, str]:
     incompatibilities** with the engine's pinned environment that uv
     cannot resolve — typically because a transitive dependency pins a
     library to a version the engine has overridden via a runtime shim.
+    A file that only conflicts with the engine's pins needs no marker: the
+    run checks it in a process of its own, with its own resolve.
 
     Canonical examples:
 
@@ -361,13 +368,14 @@ def requirements_file_disabled(req_path: Path) -> tuple[bool, str]:
 
     Args:
         req_path: Path to a ``requirement*.txt`` file.
+        content:  Its bytes as the caller read them, if it did (see :func:`_scan_marker`).
 
     Returns:
         ``(True, reason)`` when the file carries the marker, where
         ``reason`` is the text after the marker on its line. ``(False, '')``
         when the marker is absent or the file can't be read.
     """
-    return _scan_marker(req_path, _DISABLE_MARKER)
+    return _scan_marker(req_path, _DISABLE_MARKER, content)
 
 
 def installed_version(package: str) -> Optional[str]:

@@ -587,13 +587,52 @@ def test_own_folder_process_whose_file_changes_during_its_install_reports_its_pa
 def _marked_disable_once_read(path: Path, marks: list[Path]):
     """A requirements_file_disabled that finds no marker, and puts one in the file just after it read it."""
 
-    def disabled(read: Path):
+    def disabled(read: Path, content=None):
         if read == path:
             marks.append(read)
             path.write_text(path.read_text(encoding='utf-8') + '# contract-check: disable\n', encoding='utf-8')
         return False, None
 
     return disabled
+
+
+#: Each marker, the reader that judges it, and the row a run prints for a file that carries it
+_MARKERS = [
+    pytest.param('disable', 'requirements_file_disabled', '[disable]', id='disable'),
+    pytest.param('skip-install', 'requirements_file_skipped', '[skip-install]', id='skip-install'),
+]
+
+
+def _marked_before_its_check(path: Path, marker: str, reader: str):
+    """The real marker reader, once ``marker`` was written into the file the run read already."""
+    real = getattr(engine_env, reader)
+
+    def judged(read: Path, content=None):
+        if read == path and f'# contract-check: {marker}' not in path.read_text(encoding='utf-8'):
+            path.write_text(path.read_text(encoding='utf-8') + f'# contract-check: {marker}\n', encoding='utf-8')
+        return real(read, content)
+
+    return judged
+
+
+@pytest.mark.parametrize('marker, reader, row', _MARKERS)
+def test_own_folder_process_judges_the_markers_of_the_file_as_it_read_it(
+    two_components, monkeypatch, tmp_path, capsys, marker, reader, row
+):
+    """A marker written after the process read its file takes effect on the next run, not at this one's install."""
+    own = two_components['own_node']
+    monkeypatch.setattr(cli, reader, _marked_before_its_check(own, marker, reader))
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: None)
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+    counts_file = tmp_path / 'counts.json'
+
+    code = cli.main(['--own-folder', str(own), '--counts-file', str(counts_file)])
+
+    err = capsys.readouterr().err
+    assert 'is marked not to be installed' not in err
+    assert f'[install-failed] {own}: RuntimeError: the file changed or went away during its install' in err
+    assert json.loads(counts_file.read_text(encoding='utf-8')) == {'passed': 0, 'skipped': 1, 'failed': 0}
+    assert code == 0
 
 
 def test_own_folder_process_installs_its_file_as_it_read_it_before_the_markers(
@@ -948,6 +987,33 @@ def test_the_run_installs_a_file_as_it_read_it_before_the_markers(two_components
     assert f'[install-failed] {ok}: RuntimeError: the file changed or went away during its install' in (
         capsys.readouterr().err
     )
+
+
+@pytest.mark.parametrize('marker, reader, row', _MARKERS)
+def test_the_run_judges_the_markers_of_a_file_as_it_read_it_and_the_next_run_sees_a_later_one(
+    two_components, monkeypatch, capsys, marker, reader, row
+):
+    """A marker written after the run read the file: an install failure now, the marker's row on the next run."""
+    ok = two_components['ok_node']
+    monkeypatch.setattr(cli, reader, _marked_before_its_check(ok, marker, reader))
+    fake, installed = _refuse(set())
+    monkeypatch.setattr(cli, 'depends', fake)
+
+    cli.main([])
+
+    out, err = capsys.readouterr()
+    assert f'{row} {ok}' not in out
+    assert installed == [ok, two_components['own_node']]
+    assert f'[install-failed] {ok}: RuntimeError: the file changed or went away during its install' in err
+
+    monkeypatch.setattr(cli, reader, getattr(engine_env, reader))
+    fake, installed = _refuse(set())
+    monkeypatch.setattr(cli, 'depends', fake)
+
+    cli.main([])
+
+    assert f'{row} {ok}' in capsys.readouterr().out
+    assert installed == [two_components['own_node']]
 
 
 def test_a_file_gone_before_the_run_reads_it_is_an_install_failure(two_components, monkeypatch, capsys):

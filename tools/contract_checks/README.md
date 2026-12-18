@@ -204,7 +204,7 @@ When `depends()` raises for a file that was attempted (i.e., NOT `disable`d AND 
 [install-failed] /path/to/requirements_kokoro.txt: RuntimeError: uv pip install error: ...
 ```
 
-So is a file the run can no longer read, and one that differs after its install from what the run read before it judged its markers (`RuntimeError: the file changed or went away during its install`): `depends()` skips a file it cannot find, so its normal return alone does not say the file was installed.
+So is a file the run can no longer read, and one that differs after its install from what the run read before it judged its markers (`RuntimeError: the file changed or went away during its install`): `depends()` skips a file it cannot find, so its normal return alone does not say the file was installed. The run reads each file once and judges its markers from those bytes. The engine reads the file again to install it, so a marker written after the run's read takes effect on the next run: in this one the file is that `[install-failed]` row and none of its packages is checked; what its install put in place, in a process of its own, stays in that process's own folder, which no other process reads.
 
 The run lists the components once, before it reads the requirements files or installs anything, and checks those. A component that appears while it installs, and holds a check that `--package`, `--requirements` and `--pattern` select, is one `[FAIL] <component>: appeared while the run installed; none of its checks ran` row. A listed component whose folder went away while it installs is one `[FAIL] <component>: went away while the run installed` row, whatever the filters: nothing is left to read its checks from. Run the check again once the tree holds still.
 
@@ -250,7 +250,7 @@ Use **`skip-install`** when:
 
 Use **`disable`** when:
 
-- A file's install reproducibly fails uv resolution against the engine's pinned constraints AND the conflict isn't going to resolve (typically a transitive opencv/torch/numpy pin override handled by a runtime shim).
+- A file whose checks cannot hold even in a folder of its own: its install fails there too (the process the run starts for it prints `[install-failed]`), or what it installs there is not what its code runs with (typically a transitive opencv/torch/numpy pin that a runtime shim overrides), AND that isn't going to change. A file that only conflicts with the engine's pinned constraints needs no marker: the run checks it in a process of its own (`[own-folder]`), and `disable` would drop those checks.
 - You've confirmed the consuming code handles the package being absent (typically via try/except), so contract verification is meaningless without install.
 - **Also add `# contract-check: ignore` on every import of that package's modules** so the framework doesn't try to verify a contract whose dependency is permanently absent.
 
