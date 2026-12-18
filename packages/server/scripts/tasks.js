@@ -1537,14 +1537,29 @@ function makeCompileEngineAction(options = {}) {
 			await requireEngineDigest(digest, 'before the compile');
 			await syncFile(ENGINE_DIGEST_BUILD, ENGINE_DIGEST_DIST, packed);
 
-			// Save the signature after successful compilation
-			await setState('server.buildHash', ctx.engineSignature);
+			// Marked as built by engine:mark-built, once what the engine needs is staged
+			ctx.engineCompiled = ctx.engineSignature;
 			// A local compile supersedes any prior downloaded-engine marker;
 			// clear it so `server:test` doesn't read a stale `downloadHash` and
 			// wrongly skip the test block for a freshly-compiled engine.
 			await setState('server.downloadHash', null);
 
 			task.output = `Compiled v${version}`;
+		},
+	};
+}
+
+/**
+ * Marks dist/server's engine as built from the signature engine:compile compiled
+ * (engine:mark-built). engine:fetch takes an engine marked so as ready and skips
+ * every step that stages what it needs, so this runs after them.
+ */
+function makeMarkBuiltAction() {
+	return {
+		run: async (ctx, task) => {
+			if (!ctx.engineCompiled) throw new Error('No engine was compiled in this run: nothing to mark as built');
+			await setState('server.buildHash', ctx.engineCompiled);
+			task.output = `Engine marked as built (${ctx.engineCompiled.slice(0, 16)})`;
 		},
 	};
 }
@@ -1915,14 +1930,13 @@ function makeEngineBuildCoreAction() {
 						'Setup build tools'
 					),
 					'engine:configure',
-					// The Python is staged before the compile marks the engine built, as in
-					// server:compile: a run stopped between the two would leave the old Python
-					// beside an engine taken as ready, which server:check-embedded-python refuses
-					'engine:setup-python',
 					'engine:compile',
-					'engine:setup-jre',
+					parallel(['engine:setup-python', 'engine:setup-jre'], 'Setup dependencies'),
 					parallel(['engine:setup-runtime-libs', 'engine:setup-samba'], 'Setup runtime'),
 					'java:submodule-build',
+					// Last: a ready engine skips every step above, so a build stopped
+					// before here leaves the engine to be staged again
+					'engine:mark-built',
 				],
 			}),
 		],
@@ -2073,7 +2087,8 @@ function makeBuildAllAction() {
 function makeCompileAction() {
 	return {
 		description: 'Compiling server',
-		steps: ['engine:configure', 'engine:setup-python', 'engine:compile'],
+		// The Python is staged after the compile, whose CMake run can reinstall it
+		steps: ['engine:configure', 'engine:compile', 'engine:setup-python', 'engine:mark-built'],
 	};
 }
 
@@ -2449,6 +2464,7 @@ const engineModule = {
 		{ name: 'engine:setup-runtime-libs', action: makeSetupRuntimeLibsAction },
 		{ name: 'engine:setup-samba', action: makeSetupSambaAction },
 		{ name: 'engine:compile', action: makeCompileEngineAction },
+		{ name: 'engine:mark-built', action: makeMarkBuiltAction },
 		{ name: 'engine:compile-tests', action: makeCompileEngineTestsAction },
 		{ name: 'engine:run-aptest', action: makeRunAptestAction },
 		{ name: 'engine:run-engtest', action: makeRunEngtestAction },
