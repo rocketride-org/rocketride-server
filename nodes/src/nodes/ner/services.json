@@ -123,9 +123,9 @@
 					]
 				},
 				"biomedical": {
-					"title": "BioBERT (Biomedical) - Medical/scientific entities",
+					"title": "Biomedical (English) - Clinical and medical entities",
 					"properties": [
-						{ "name": "model", "type": "constant", "default": "dmis-lab/biobert-base-cased-v1.1" },
+						{ "name": "model", "type": "constant", "default": "d4data/biomedical-ner-all" },
 						"ner.biomedical.min_confidence",
 						"ner.aggregation_strategy",
 						"ner.store_in_metadata"

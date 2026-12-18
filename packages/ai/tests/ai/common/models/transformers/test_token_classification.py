@@ -23,6 +23,8 @@
 
 """Preserve complete HF token-classification entities across the batch boundary."""
 
+import sys
+import types
 from types import SimpleNamespace
 
 import numpy as np
@@ -73,3 +75,20 @@ def test_individual_fields_without_entities_keep_their_output_shape():
     raw = [{'word': 'Alice', 'score': 0.99}, {'word': 'Bob', 'score': 0.98}]
     result = TransformersLoader.postprocess(SimpleNamespace(task='ner'), raw, 1, ['word', 'score'])
     assert result == raw
+
+
+def test_a_base_checkpoint_with_an_untrained_head_is_refused_at_load(monkeypatch):
+    """Before: a base model loaded with a random head and returned LABEL_<n> entities."""
+    model = SimpleNamespace(
+        config=SimpleNamespace(id2label={0: 'LABEL_0', 1: 'LABEL_1'}), eval=lambda: None, parameters=lambda: []
+    )
+    transformers = types.ModuleType('transformers')
+    transformers.pipeline = lambda **kwargs: SimpleNamespace(model=model)
+    torch = types.ModuleType('ai.common.torch')
+    torch.torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
+    monkeypatch.setitem(sys.modules, 'transformers', transformers)
+    monkeypatch.setitem(sys.modules, 'ai.common.torch', torch)
+    monkeypatch.delenv('RR_TRUSTED_MODEL_CODE', raising=False)
+
+    with pytest.raises(ValueError, match='^The model org/base-model has no trained ner head'):
+        TransformersLoader._load_pipeline('ner', 'org/base-model', 'cpu', None, [])
