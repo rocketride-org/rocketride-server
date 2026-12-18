@@ -569,15 +569,22 @@ def main(argv: Optional[list[str]] = None) -> int:
     # that do not resolve under the engine's versions, each for a process of its own
     only: Optional[Path] = Path(args.own_folder).resolve() if args.own_folder else None
     unresolved: list[Path] = []
+    # Its file was not installed: its packages are reported as not installed, never checked
+    not_installed = False
     if only is not None:
+        if args.no_install:
+            print('error: --own-folder installs its file; it cannot be combined with --no-install', file=sys.stderr)
+            return 2
+        if not only.is_file():
+            print(f'error: requirements file not found: {only}', file=sys.stderr)
+            return 2
         try:
             depends(str(only), shared=False)
             # Its versions are that resolve's: the engine's own pins hold only for what it did not move
             use_constraints_of(str(only))
         except Exception as e:
             print(f'[install-failed] {only}: {type(e).__name__}: {e}', file=sys.stderr)
-            # Its versions were never installed: nothing here can be checked against them
-            trees = []
+            not_installed = True
     elif not args.no_install:
         ensure_constraints()
         # Recursive install hook: walks every requirement*.txt under each
@@ -594,8 +601,20 @@ def main(argv: Optional[list[str]] = None) -> int:
         for component_dir in iter_components(tree):
             if only is not None and not _belongs_to(component_dir, only):
                 continue
-            if any(_belongs_to(component_dir, req) for req in unresolved):
-                # Checked by the process of that file, with the versions the engine gives it
+            delegated = [req for req in unresolved if _belongs_to(component_dir, req)]
+            if delegated:
+                # Checked by the process of that file, with the versions the engine gives it. That
+                # process holds only that file's resolve: another file of the component goes unchecked
+                if any(other.resolve() not in delegated for other in component_dir.rglob('requirement*.txt')):
+                    _emit(
+                        f'{tree.name}/{component_dir.name}',
+                        '',
+                        'fail',
+                        "holds requirements files beside one that does not resolve under the engine's versions; "
+                        'only that file is checked, in a process of its own',
+                        False,
+                    )
+                    failed += 1
                 continue
             contract = extract_component(tree, component_dir)
 
@@ -610,12 +629,15 @@ def main(argv: Optional[list[str]] = None) -> int:
 
                 # Mirror pytest.importorskip: a missing top-level package is
                 # SKIP, not FAIL — we report interface drift, not absence.
-                if importlib.util.find_spec(package) is None:
+                missing = 'its requirements file could not be installed' if not_installed else None
+                if missing is None and importlib.util.find_spec(package) is None:
+                    missing = 'package not installed in engine env'
+                if missing is not None:
                     if args.fail_on_missing:
-                        _emit(triple_id, package, 'fail', 'package not installed in engine env', args.verbose)
+                        _emit(triple_id, package, 'fail', missing, args.verbose)
                         failed += 1
                     else:
-                        _emit(triple_id, package, 'skip', 'package not installed in engine env', args.verbose)
+                        _emit(triple_id, package, 'skip', missing, args.verbose)
                         skipped += 1
                     continue
 

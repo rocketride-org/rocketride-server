@@ -390,22 +390,82 @@ def test_own_folder_process_checks_only_its_files_components_against_its_resolve
     assert code == 0
 
 
-def test_own_folder_process_that_cannot_install_its_file_says_so_and_checks_nothing(
-    two_components, monkeypatch, tmp_path, capsys
+@pytest.mark.parametrize(
+    'strict, row, counts, exit_code',
+    [
+        ([], '[SKIP] t/own_node/ccownfolderpkg', {'passed': 0, 'skipped': 1, 'failed': 0}, 0),
+        (['--fail-on-missing'], '[FAIL] t/own_node/ccownfolderpkg', {'passed': 0, 'skipped': 0, 'failed': 1}, 1),
+    ],
+)
+def test_own_folder_process_that_cannot_install_its_file_reports_its_packages_as_not_installed(
+    two_components, monkeypatch, tmp_path, capsys, strict, row, counts, exit_code
 ):
-    """An install failure there is an ``[install-failed]`` row, as in the run; no versions were installed to check."""
+    """
+    An install failure there is an ``[install-failed]`` row, and its packages are not installed: none is checked.
+
+    Each is a skip, or a failure with ``--fail-on-missing``, as a package the
+    run finds missing; an importable copy left from elsewhere changes nothing.
+    """
 
     def no_network(path: str, shared: bool = True) -> None:
         raise RuntimeError('no network')
 
     monkeypatch.setattr(cli, 'depends', no_network)
     monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
-    counts = tmp_path / 'counts.json'
+    counts_file = tmp_path / 'counts.json'
 
-    code = cli.main(['--verbose', '--own-folder', str(two_components['own_node']), '--counts-file', str(counts)])
+    code = cli.main(
+        ['--verbose', *strict, '--own-folder', str(two_components['own_node']), '--counts-file', str(counts_file)]
+    )
 
     out, err = capsys.readouterr()
     assert f'[install-failed] {two_components["own_node"]}: RuntimeError: no network' in err
-    assert 'own_node/ccownfolderpkg' not in out
-    assert json.loads(counts.read_text(encoding='utf-8')) == {'passed': 0, 'skipped': 0, 'failed': 0}
-    assert code == 0
+    assert f'{row}: ccownfolderpkg: its requirements file could not be installed' in out
+    assert json.loads(counts_file.read_text(encoding='utf-8')) == counts
+    assert code == exit_code
+
+
+@pytest.mark.parametrize(
+    'given, refusal',
+    [
+        ('missing', 'error: requirements file not found: '),
+        ('no_install', 'error: --own-folder installs its file; it cannot be combined with --no-install'),
+    ],
+)
+def test_own_folder_refuses_a_file_it_cannot_install_before_installing_anything(
+    two_components, monkeypatch, tmp_path, capsys, given, refusal
+):
+    """A file that is not there, or ``--no-install`` beside it: an argument error, before any install."""
+    installed = []
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: installed.append(path))
+    file = two_components['own_node'].with_name('requirement.txt') if given == 'missing' else two_components['own_node']
+    extra = ['--no-install'] if given == 'no_install' else []
+
+    code = cli.main([*extra, '--own-folder', str(file), '--counts-file', str(tmp_path / 'counts.json')])
+
+    assert refusal in capsys.readouterr().err
+    assert installed == []
+    assert not (tmp_path / 'counts.json').exists()
+    assert code == 2
+
+
+def test_a_component_with_another_file_beside_a_refused_one_is_a_failure(two_components, monkeypatch, capsys):
+    """Its process checks against the refused file's resolve alone: the other file's packages would go unchecked."""
+    (two_components['own_node'].parent / 'requirements_extra.txt').write_text('ccownfolderpkg\n', encoding='utf-8')
+    fake, _ = _refuse({two_components['own_node']})
+    monkeypatch.setattr(cli, 'depends', fake)
+
+    def fake_run(command, check):
+        Path(command[command.index('--counts-file') + 1]).write_text(
+            json.dumps({'passed': 1, 'skipped': 0, 'failed': 0}), encoding='utf-8'
+        )
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, 'run', fake_run)
+
+    code = cli.main([])
+
+    out = capsys.readouterr().out
+    assert '[FAIL] t/own_node: holds requirements files beside one that does not resolve' in out
+    assert '2 passed, 0 skipped, 1 failed (3 checks total)' in out
+    assert code == 1
