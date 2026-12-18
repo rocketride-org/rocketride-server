@@ -30,10 +30,12 @@ import os
 import zipfile
 
 import pytest
+from linear_time import assert_linear_time
 
 from rocketride._app_scaffold import PLACEHOLDER_ICON_SVG
 from rocketride._pipe_bundle import (
     PIPE_ICON_SVG,
+    _decode_attribute,
     default_store_block,
     pack_pipe,
     pipe_store_files,
@@ -205,6 +207,44 @@ def test_store_files_resolve_against_the_readme_relative_to_the_pipe():
     )
     assert files == {'declared': ['docs/README.md', 'icon.svg'], 'referenced': ['images/a.png', 'docs/b.png']}
     assert pipe_store_files(None, None, None) == {'declared': [], 'referenced': []}
+
+
+def test_scan_readme_references_handles_oversized_and_zero_padded_character_references():
+    huge_dec = f'&#{"9" * 5000};'
+    huge_hex = f'&#x{"f" * 5000};'
+    assert _decode_attribute(f'{huge_dec}.png') == f'{huge_dec}.png'
+    assert _decode_attribute(f'{huge_hex}.png') == f'{huge_hex}.png'
+    assert _decode_attribute('&#00000065;&#x00000042;.png') == 'AB.png'
+    assert _decode_attribute('&#0000;.png') == '&#0000;.png'
+    assert scan_readme_references(f'<img src="a{huge_dec}.png"> <img src="&#00000065;.png">') == ['a&', 'A.png']
+
+
+def test_pipe_store_files_deduplicates_in_linear_time():
+    def build(count: int) -> str:
+        return ' '.join(f'![i](a{i}.png)' for i in range(count))
+
+    assert_linear_time(lambda md: pipe_store_files(None, md, 'docs/README.md'), build(2_500), build(10_000))
+
+
+def test_scan_readme_references_handles_unclosed_delimiters_in_linear_time():
+    assert scan_readme_references('<img alt="a > b" src="gt.png"> <img alt="a < b" src="lt.png">') == [
+        'gt.png',
+        'lt.png',
+    ]
+    assert scan_readme_references('[![badge](a.png)](https://example.com)') == ['a.png']
+
+    def build(count: int):
+        return (
+            '<img ' * count,
+            '<img ' * count + 'alt=">',
+            '<img ' * count + "alt='>",
+            '<img alt="x" ' * count,
+            '[' * count,
+            '[\n' * count,
+            '[](' * count,
+        )
+
+    assert_linear_time(lambda samples: [scan_readme_references(s) for s in samples], build(5_000), build(20_000))
 
 
 def test_pack_takes_the_pipe_declared_and_referenced_files_nothing_else_deterministically(tmp_path):
