@@ -105,6 +105,39 @@ def staleness_note():
 
 
 # ---------- catalog loading (for --static) ----------
+def read_catalog(path):
+    """Load and check the catalog shape before lane checks trust its entries."""
+    with open(path) as stream:
+        data = json.load(stream)
+    if not isinstance(data, list):
+        raise ValueError('catalog must be an array')
+    catalog = {}
+    for index, entry in enumerate(data):
+        if not isinstance(entry, dict):
+            raise ValueError(f'catalog entry {index} must be an object')
+        name = entry.get('name')
+        if not isinstance(name, str) or not name:
+            raise ValueError(f'catalog entry {index} must have a nonempty string name')
+        if name in catalog:
+            raise ValueError(f'duplicate catalog name: {name}')
+        classes = entry.get('classType')
+        if classes is not None and (
+            not isinstance(classes, list) or not all(isinstance(value, str) for value in classes)
+        ):
+            raise ValueError(f'catalog entry {name}: classType must be an array of strings')
+        lanes = entry.get('lanes')
+        if lanes is not None:
+            if not isinstance(lanes, dict):
+                raise ValueError(f'catalog entry {name}: lanes must be an object')
+            for outputs in lanes.values():
+                if outputs is not None and (
+                    not isinstance(outputs, list) or not all(isinstance(value, str) for value in outputs)
+                ):
+                    raise ValueError(f'catalog entry {name}: lane outputs must be arrays of strings')
+        catalog[name] = entry
+    return catalog
+
+
 def load_catalog(start):
     """Find the node catalog: live .rocketride/services-catalog.json (walk up), else the bundled
     LAYER1_NODE_INDEX.json next to the skills. Returns {name: entry} or None.
@@ -114,9 +147,8 @@ def load_catalog(start):
         cand = os.path.join(here, '.rocketride', 'services-catalog.json')
         if os.path.isfile(cand):
             try:
-                data = json.load(open(cand))
-                return {e['name']: e for e in data}
-            except (json.JSONDecodeError, OSError, TypeError, KeyError) as e:
+                return read_catalog(cand)
+            except (ValueError, OSError, TypeError, KeyError) as e:
                 # Corrupt/truncated cache: treat as a cache miss and fall through
                 # to the bundled index instead of crashing.
                 sys.stderr.write(f'[validate] catalog cache unreadable ({cand}: {e}); ignoring it\n')
@@ -145,8 +177,8 @@ def load_catalog(start):
     )
     if os.path.isfile(bundled):
         try:
-            return {e['name']: e for e in json.load(open(bundled))}
-        except (json.JSONDecodeError, OSError, TypeError, KeyError) as e:
+            return read_catalog(bundled)
+        except (ValueError, OSError, TypeError, KeyError) as e:
             sys.stderr.write(f'[validate] bundled index unreadable ({bundled}: {e})\n')
             sys.stderr.write(
                 'ERROR_JSON: '
