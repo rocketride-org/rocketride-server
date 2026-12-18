@@ -28,7 +28,7 @@
  * runs every node's tests.
  *
  * Usage:
- *     node scripts/ci/select-tests.mjs --base origin/feat/named-pipes-v3
+ *     node scripts/ci/select-tests.mjs --base origin/develop
  *     node scripts/ci/select-tests.mjs --files changed.txt --labels '["ci:test"]' --base-branch develop
  *     node scripts/ci/select-tests.mjs --file nodes/src/nodes/llm_openai/IGlobal.py
  *     node scripts/ci/select-tests.mjs --check-map
@@ -90,26 +90,33 @@ const REASONS_SHOWN = 3;
 /** How many changed files the summary lists: a step summary over 1 MiB is not shown. */
 const FILES_SHOWN = 500;
 
-// How a test names a node. It RUNS the node when it puts it in a pipeline
-// (`"provider": "llm_openai"`), opens it by protocol (`llm_openai://`) or
-// imports it (`nodes.llm_openai`): any change to the node counts. It only
-// MENTIONS the node when it reads a file of the node's folder
-// (nodes/src/nodes/llm_openai/services.json) or lists the name
-// (`'llm_openai'`): a change to the node's Python does not reach such a test,
-// a change to its other files (services*.json, requirements, README) does.
-// Quoted names only with an underscore: a quoted `response` or `prompt` is a
-// dictionary key far more often than a node.
+// How a test names a node. Every node RocketRide ships is named in full,
+// rocketride.<type> (the build refuses any other protocol), and a test may
+// still write the bare type; a node of another namespace (an uploaded
+// `acme.x`) is none of these folders. A test RUNS the node when it puts it in
+// a pipeline (`"provider": "rocketride.llm_openai"`), opens it by protocol
+// (`rocketride.llm_openai://`) or imports it (`nodes.llm_openai`): any change
+// to the node counts. It only MENTIONS the node when it reads a file of the
+// node's folder (nodes/src/nodes/llm_openai/services.json) or lists the name
+// (`'rocketride.llm_openai'`, `'llm_openai'`): a change to the node's Python
+// does not reach such a test, a change to its other files (services*.json,
+// requirements, README) does. Quoted bare names only with an underscore: a
+// quoted `response` or `prompt` is a dictionary key far more often than a node.
 const RUN_PATTERNS = [
-	/\bprovider['"]?\s*[:=]\s*['"]([a-z][a-z0-9_]*)['"]/g,
-	/\b([a-z][a-z0-9_]*):\/\//g,
+	/\bprovider['"]?\s*[:=]\s*['"](?:rocketride\.)?([a-z][a-z0-9_]*)['"]/g,
+	/(?<![\w.])(?:rocketride\.)?([a-z][a-z0-9_]*):\/\//g,
 	/\bnodes\.([a-z][a-z0-9_]*)/g,
 ];
-const MENTION_PATTERNS = [/\bnodes\/([a-z][a-z0-9_]*)/g, /['"]([a-z][a-z0-9]*_[a-z0-9_]+)['"]/g];
-// The nodes the node test framework puts into every node's pipeline (`'provider': 'webhook'`): a
-// change to one reaches every node's tests. Only a dictionary entry: the framework's docstrings name
-// other nodes as examples (`provider='llm_openai'`)
-const FRAMEWORK_PROVIDER_RE = /['"]provider['"]\s*:\s*['"]([a-z][a-z0-9_]*)['"]/g;
-const PROTOCOL_RE = /"protocol"\s*:\s*"([a-z0-9_]+):\/\//g;
+const MENTION_PATTERNS = [
+	/\bnodes\/([a-z][a-z0-9_]*)/g,
+	/['"]rocketride\.([a-z][a-z0-9_]*)['"]/g,
+	/['"]([a-z][a-z0-9]*_[a-z0-9_]+)['"]/g,
+];
+// The nodes the node test framework puts into every node's pipeline (`'provider': 'rocketride.webhook'`):
+// a change to one reaches every node's tests. Only a dictionary entry: the framework's docstrings name
+// other nodes as examples (`provider='rocketride.llm_openai'`)
+const FRAMEWORK_PROVIDER_RE = /['"]provider['"]\s*:\s*['"](?:rocketride\.)?([a-z][a-z0-9_]*)['"]/g;
+const PROTOCOL_RE = /"protocol"\s*:\s*"(?:rocketride\.)?([a-z0-9_]+):\/\//g;
 /**
  * What a node folder's name may be. A path in the pull request gives it, and it
  * goes to $GITHUB_OUTPUT and on to a builder command line, so a folder named

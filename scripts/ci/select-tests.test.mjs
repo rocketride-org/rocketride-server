@@ -42,22 +42,26 @@ const FIXTURE = {
 	'nodes/src/nodes/tool_beta/IGlobal.py': 'from nodes.llm_alpha.client import Client\n',
 	'nodes/src/nodes/tool_gamma/IGlobal.py': 'from ..tool_beta import IGlobal\n',
 	'nodes/src/nodes/tool_delta/IGlobal.py': 'def run():\n    import nodes.core.shared\n',
-	// The folder is webhook, the provider the tests use is chat
-	'nodes/src/nodes/webhook/services.chat.json': '{ "protocol": "chat://" }\n',
+	// The folder is webhook, the provider the tests use is rocketride.chat
+	'nodes/src/nodes/webhook/services.chat.json': '{ "protocol": "rocketride.chat://" }\n',
 	'nodes/src/nodes/lonely/services.json': '{ "protocol": "lonely://" }\n',
 	// The ai tests only list tool_listed and read its services.json: they never run it
 	'nodes/src/nodes/tool_listed/IGlobal.py': 'import os\n',
 	'nodes/src/nodes/tool_listed/services.json': '{ "protocol": "listed://" }\n',
 	'packages/ai/tests/test_registry.py':
-		"ALLOWED = {'tool_listed', 'removed_node'}\nSPEC = REPO / 'nodes/src/nodes/tool_listed/services.json'\n",
+		"ALLOWED = {'tool_listed', 'removed_node', 'rocketride.quiet'}\n" +
+		"SPEC = REPO / 'nodes/src/nodes/tool_listed/services.json'\n",
 	'nodes/test/conftest.py': '',
 	'nodes/test/llm_alpha/test_alpha.py': '',
 	'nodes/test/test_llm_alpha_api_cases.py': '',
 	'nodes/test/test_everything.py': '',
-	'packages/ai/tests/test_chat.py': 'PIPE = {"components": [{"id": "c", "provider": "chat"}]}\n',
+	// acme.quiet is a node of another developer, not the quiet folder
+	'packages/ai/tests/test_chat.py':
+		'PIPE = {"components": [{"id": "c", "provider": "rocketride.chat"}]}\n' +
+		"OTHER = {'provider': 'acme.quiet', 'url': 'acme.quiet://a'}\n",
 	'packages/client-python/tests/test_pipe.py': "PIPE = load('flows.pipe')\n",
 	'packages/client-typescript/tests/x.test.ts': "it('runs', () => {});\n",
-	'testdata/flows.pipe': '{ "components": [{ "provider": "lonely" }] }\n',
+	'testdata/flows.pipe': '{ "components": [{ "provider": "rocketride.lonely" }] }\n',
 	'testdata/unread.pipe': '{ "components": [{ "provider": "plain" }] }\n',
 	// The tests of tool_user run sink_echo, name tool_named, and read a data file that runs via_data
 	'nodes/src/nodes/tool_user/IGlobal.py': 'import os\n',
@@ -66,12 +70,17 @@ const FIXTURE = {
 	'nodes/src/nodes/tool_named/services.json': '{ "protocol": "named://" }\n',
 	'nodes/src/nodes/via_data/IGlobal.py': 'import os\n',
 	'nodes/test/tool_user/test_pipeline.py':
-		"PIPE = [{'provider': 'sink_echo'}]\nSPEC = 'nodes/tool_named/services.json'\nFLOW = 'echo_flow.pipe'\n",
+		"PIPE = [{'provider': 'rocketride.sink_echo'}]\n" +
+		"SPEC = 'nodes/tool_named/services.json'\nFLOW = 'echo_flow.pipe'\n",
 	'testdata/echo_flow.pipe': '{ "components": [{ "provider": "via_data" }] }\n',
 	// The framework puts response_sink into every node's pipeline; its docstring only names llm_alpha
 	'nodes/src/nodes/response_sink/IGlobal.py': 'import os\n',
 	'nodes/test/framework/pipeline.py':
-		`"""Credentials, e.g. (provider='llm_alpha')."""\n` + "SINK = {'id': 's', 'provider': 'response_sink'}\n",
+		`"""Credentials, e.g. (provider='rocketride.llm_alpha')."""\n` +
+		"SINK = {'id': 's', 'provider': 'rocketride.response_sink'}\n",
+	// The ai tests list quiet by its full name: a name with no underscore counts so
+	'nodes/src/nodes/quiet/IGlobal.py': 'import os\n',
+	'nodes/src/nodes/quiet/services.json': '{ "protocol": "rocketride.quiet://" }\n',
 };
 
 let root;
@@ -257,6 +266,14 @@ describe('select: nodes', () => {
 			s.reasons.get('ai:test')[0],
 			/services\.json → node tool_listed, named in packages\/ai\/tests\/test_registry\.py/
 		);
+	});
+
+	it('reads a full node name, and no node of another namespace', () => {
+		// test_chat.py runs acme.quiet and opens acme.quiet://: another developer's node
+		assert.deepEqual(pick('nodes/src/nodes/quiet/IGlobal.py').targets, ['nodes:test', 'docs:test']);
+		const s = pick('nodes/src/nodes/quiet/services.json');
+		assert.deepEqual(s.targets, ['nodes:test', 'docs:test', 'ai:test']);
+		assert.match(s.reasons.get('ai:test')[0], /node quiet, named in packages\/ai\/tests\/test_registry\.py/);
 	});
 
 	it('does not count a data file no test reads', () => {
@@ -461,5 +478,14 @@ describe('the real checkout', () => {
 			return;
 		}
 		assert.deepEqual(unmapped(files, map, new Tree(DEFAULT_ROOT, map)), []);
+	});
+
+	// A new way to write a node's name must not make the pick read no node at all: it would narrow the tests
+	it('still reads the way the services files and the tests name the nodes', () => {
+		const tree = new Tree(DEFAULT_ROOT, map);
+		assert.deepEqual([...tree.nodeNames('webhook')].sort(), ['chat', 'dropper', 'tools', 'webhook']);
+		// The ai tests put chunker into their pipelines by provider
+		assert.ok(tree.references().get('ai:test').runs.has('chunker'));
+		assert.deepEqual([...tree.nodeTests().everyTest.keys()].sort(), ['response', 'webhook']);
 	});
 });
