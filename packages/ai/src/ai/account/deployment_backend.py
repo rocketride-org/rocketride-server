@@ -406,7 +406,8 @@ def delete_block_of(entry: Dict[str, Any], pins: List[Dict[str, Any]]) -> str:
     - no publish row pins it (``pins`` — the rows bound to this version
       that are not soft-removed; the message names each rung's handle),
     - it is not in the review queue (``state == 'submit'``),
-    - its build is not queued or running (``metadata.build.status``).
+    - its build is not queued or running (``metadata.build.status``,
+      ignored once ``state == 'failed'``).
 
     Args:
         entry: The registry version row.
@@ -420,12 +421,14 @@ def delete_block_of(entry: Dict[str, Any], pins: List[Dict[str, Any]]) -> str:
     if pins:
         handles = sorted({audience_handle(dict(pin.get('audience') or {})) for pin in pins})
         return f'v{version} is published to {", ".join(handles)}; unpublish it first'
-    if str(entry.get('state') or DEFAULT_REVIEW_STATE) == 'submit':
+    state = str(entry.get('state') or DEFAULT_REVIEW_STATE)
+    if state == 'submit':
         return f'v{version} is in review; withdraw it first'
-    metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
-    build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
-    if str(build.get('status') or '') in _BUILD_IN_FLIGHT:
-        return f'v{version} is still building; wait for the build to finish'
+    if state != 'failed':
+        metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+        build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+        if str(build.get('status') or '') in _BUILD_IN_FLIGHT:
+            return f'v{version} is still building; wait for the build to finish'
     return ''
 
 
@@ -1670,11 +1673,69 @@ class FileDeploymentBackend:
             for entry in meta['versions']:
                 if str(entry.get('kind') or 'pipe') != 'app':
                     continue
+                if entry.get('state') == 'failed':
+                    continue
                 metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
                 build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
                 if str(build.get('status') or '') in statuses:
                     out.append({'orgId': org_id, 'projectId': project_id, 'version': int(entry.get('version', 0))})
         return out
+
+    async def fail_incomplete_deploys(self, org_id: str, actor: Dict[str, Any]) -> int:
+        """Mark pipe/node/app versions left explicitly ``'private'`` as ``'failed'`` and drop their partial content.
+
+        On a server without a review ladder (OSS), deploy doors publish a
+        version ``'private'``, write its content, and promote it to ``'ready'``
+        in the same request; a process killed in between leaves it ``'private'``
+        with incomplete bytes. Run once at startup before serving and before
+        the app build worker sweeps. Legacy rows without a ``state`` key and
+        withdrawn versions are left alone.
+        """
+        recovered = 0
+        for project_id in await self._project_ids(org_id):
+            try:
+                meta = await self._read_meta(org_id, project_id)
+            except Exception as exc:
+                error(f'deployments: incomplete-deploy recovery could not read {project_id}: {exc}')
+                continue
+            if meta is None:
+                continue
+            withdrawn = {
+                int(row.get('version') or 0) for row in meta.get('history', ()) if row.get('action') == 'withdrawn'
+            }
+            for entry in list(meta['versions']):
+                kind = str(entry.get('kind') or 'pipe')
+                if kind not in ('pipe', 'node', 'app'):
+                    continue
+                if entry.get('state') != 'private':
+                    continue
+                version = int(entry.get('version', 0))
+                if version < 1 or version in withdrawn:
+                    continue
+                if kind == 'app':
+                    metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+                    build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+                    if str(build.get('status') or '') in _BUILD_IN_FLIGHT:
+                        try:
+                            await self.set_build(
+                                org_id, project_id, version, {**build, 'status': 'failed', 'endedAt': time.time()}
+                            )
+                        except Exception as exc:
+                            error(f'deployments: could not fail interrupted build for {project_id} v{version}: {exc}')
+                            continue
+                try:
+                    await self.set_artifact_state(org_id, project_id, version, 'failed', actor)
+                except Exception as exc:
+                    error(f'deployments: could not fail interrupted {project_id} v{version}: {exc}')
+                    continue
+                artifact_file = str(entry.get('artifactPath') or '')
+                if artifact_file:
+                    try:
+                        await self._store.delete_tree(artifact_content_dir(artifact_file))
+                    except StorageError as exc:
+                        error(f'deployments: could not remove partial content for {project_id} v{version}: {exc}')
+                recovered += 1
+        return recovered
 
     async def history_append(
         self,

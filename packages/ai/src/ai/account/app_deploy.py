@@ -65,7 +65,7 @@ org/user 'local') and SaaS alike — no marketplace dependency.
 
 import hashlib
 import time
-from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional
+from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
 from rocketlib import debug
@@ -103,6 +103,10 @@ REVIEWED_KINDS = ('app', 'pipe', 'node')
 #: The artifact kinds whose publish rows the ``where`` verb and the version
 #: chips read: a pipe's rows read as an app's do (plan 10.1).
 PUBLISHED_KINDS = ('app', 'pipe')
+
+#: Registry versions ``(org_id, project_id, version)`` whose content bytes are being written by
+#: ``_add_version``: internal rung moves and review submits refuse them until the write finishes.
+_UPLOADING_VERSIONS: Set[Tuple[str, str, int]] = set()
 
 #: The appManifest fields that reach every caller's app entry (through the
 #: publish row's snapshot, ``manifest_snapshot``), held at deploy to the type
@@ -798,6 +802,9 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         'build': {'status': 'queued', 'queuedAt': time.time(), 'attempt': 0},
         'pipes': pipes,
     }
+    # Born 'private' first (matching cmd_deploy._add_version) so a killed or
+    # failed content write never leaves a 'ready' version; OSS promotes after
+    # the bytes land.
     entry = await account.deployments_publish(
         org_id,
         app_id,
@@ -805,9 +812,6 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         actor,
         comment=comment,
         metadata=metadata,
-        # No review ladder -> no reviewer: the deployment is born 'ready'
-        # (the docstring's OSS case) instead of the ladder's 'private'.
-        state=None if account.review_ladder else 'ready',
     )
     version = int(entry.get('version', 0))
 
@@ -863,19 +867,33 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
             except Exception:
                 pass  # best-effort: the 'failed' state alone gates serving
         try:
+            await account.deployments_set_build(
+                org_id, app_id, version, {**metadata['build'], 'status': 'failed', 'endedAt': time.time()}
+            )
+        except Exception as build_exc:
+            debug(f'[app_deploy] could not fail build for {app_id} v{version}: {build_exc}')
+        try:
             await account.set_artifact_state(org_id, app_id, version, 'failed', actor)
+            marked = 'marked failed'
+        except Exception as flip_exc:
+            debug(f'[app_deploy] could not flip {app_id} v{version} to failed: {flip_exc}')
+            marked = f'could not be marked failed: {flip_exc}'
+        if marked == 'marked failed':
             # Teammates' rails show the dead version without a manual refresh.
             fail_server = getattr(conn, '_server', None)
             if fail_server is not None:
-                from ai.modules.task.deploy_events import broadcast_review_state
+                try:
+                    from ai.modules.task.deploy_events import broadcast_review_state
 
-                await broadcast_review_state(fail_server, org_id, app_id, version, 'failed')
-        except Exception as flip_exc:
-            debug(f'[app_deploy] could not flip {app_id} v{version} to failed: {flip_exc}')
+                    await broadcast_review_state(fail_server, org_id, app_id, version, 'failed')
+                except Exception as bcast_exc:
+                    debug(f'[app_deploy] could not broadcast failed state for {app_id} v{version}: {bcast_exc}')
         debug(f'[app_deploy] content write failed for {app_id} v{version}: {exc}')
-        return conn.build_error(
-            request, f'deploy failed while storing content (version {version} marked failed): {exc}'
-        )
+        return conn.build_error(request, f'deploy failed while storing content (version {version} {marked}): {exc}')
+
+    if not account.review_ladder:
+        # No reviewer exists: promote to 'ready' once all content bytes landed.
+        entry = await account.set_artifact_state(org_id, app_id, version, 'ready', actor)
 
     # ── Deploying supersedes pending reviews ─────────────────────────────
     # Every OTHER version still sitting in 'submit' is WITHDRAWN (submit →
@@ -1544,6 +1562,17 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
         submit_entry = await _registry_entry_of(account, home, app_id, version)
         if (artifact.get('kind') or 'pipe') == 'app' and not _is_built(submit_entry):
             return conn.build_error(request, _not_built_error(app_id, version, submit_entry))
+        if (home, app_id, version) in _UPLOADING_VERSIONS:
+            return conn.build_error(
+                request,
+                f'Version {version} of {app_id} is still uploading — wait for the upload to finish before submitting',
+            )
+        if not account.review_ladder and (submit_entry or {}).get('state') == 'private':
+            return conn.build_error(
+                request,
+                f"Version {version} of {app_id} is not ready to submit (state 'private'): "
+                'its deploy did not finish, so deploy it again',
+            )
         if conn.changed():
             return conn.refused(request)
         try:

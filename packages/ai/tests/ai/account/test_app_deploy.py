@@ -250,6 +250,15 @@ class _FakeRegistry:
                     return dict(v)
             raise KeyError(version)
 
+        async def deployments_set_build(org_id, project_id, version, build):
+            for v in self.versions:
+                if int(v.get('version', 0)) == int(version):
+                    meta = dict(v.get('metadata') or {})
+                    meta['build'] = dict(build)
+                    v['metadata'] = meta
+                    return dict(v)
+            raise KeyError(version)
+
         async def publish_set(org_id, kind, app_id, audience, version, snapshot, actor):
             row = {
                 'orgId': org_id,
@@ -335,6 +344,7 @@ class _FakeRegistry:
             ('deployments_artifact', deployments_artifact),
             ('deployments_publish', deployments_publish),
             ('set_artifact_state', set_artifact_state),
+            ('deployments_set_build', deployments_set_build),
             ('publish_set', publish_set),
             ('publish_get', publish_get),
             ('publish_of_app', publish_of_app),
@@ -1298,16 +1308,62 @@ async def test_add_withdraws_stale_pending_reviews(registry, content_store):
 
 
 @pytest.mark.asyncio
-async def test_add_without_review_ladder_is_born_ready(registry, content_store, monkeypatch):
+async def test_add_without_review_ladder_promotes_to_ready_after_write(registry, content_store, monkeypatch):
     """Without the review ladder (OSS — the deployer IS the approver) a
-    deployment is born 'ready', the same pre-approved state seeded platform
-    apps get, instead of the ladder's 'private' draft.
+    deployment is born 'private' (state omitted) while content is written and
+    promoted to 'ready' only after all bytes land.
     """
+    from ai.account.file_store import FileStore
+
     monkeypatch.setattr(account_singleton, 'review_ladder', False, raising=False)
+    publish_kwargs = []
+    real_publish = account_singleton.deployments_publish
+
+    async def spy_publish(*args, **kwargs):
+        publish_kwargs.append(kwargs)
+        return await real_publish(*args, **kwargs)
+
+    states_during_write = []
+    real_write = FileStore.write
+
+    async def spy_write(self, path, data):
+        states_during_write.append(registry.versions[0]['state'])
+        return await real_write(self, path, data)
+
+    monkeypatch.setattr(account_singleton, 'deployments_publish', spy_publish)
+    monkeypatch.setattr(FileStore, 'write', spy_write)
     conn = _FakeConn()
     result = await handle_app_add(conn, _add_request(data=_app_zip()))
     assert result['success'] is True
+    assert len(publish_kwargs) == 1 and 'state' not in publish_kwargs[0]
+    assert states_during_write and set(states_during_write) == {'private'}
     assert registry.versions[0]['state'] == 'ready'
+    assert result['body']['artifact']['state'] == 'ready'
+
+
+@pytest.mark.asyncio
+async def test_add_content_write_failure_without_review_ladder_lands_on_failed(registry, content_store, monkeypatch):
+    """With review_ladder=False, a version born 'private' can still transition to 'failed' when content writes fail."""
+    from ai.account.file_store import FileStore
+
+    monkeypatch.setattr(account_singleton, 'review_ladder', False, raising=False)
+    real_write = FileStore.write
+
+    async def failing_write(self, path, data):
+        if '/source/' in path:
+            raise OSError('disk full')
+        return await real_write(self, path, data)
+
+    monkeypatch.setattr(FileStore, 'write', failing_write)
+    conn = _FakeConn()
+    result = await handle_app_add(conn, _add_request(data=_app_zip()))
+
+    assert result['success'] is False
+    assert 'marked failed' in result['message']
+    assert registry.versions[0]['state'] == 'failed'
+    assert registry.versions[0]['metadata']['build']['status'] == 'failed'
+    assert registry.versions[0]['metadata']['build']['endedAt']
+    assert _written(content_store) == {}
 
 
 @pytest.mark.asyncio
@@ -1364,10 +1420,41 @@ async def test_add_content_write_failure_flips_row_to_failed(registry, content_s
 
     assert result['success'] is False
     assert 'marked failed' in result['message']
-    # The allocated row was compensated to 'failed' — never publishable
+    # The allocated row was compensated to 'failed' — never publishable or left queued
     assert registry.versions[0]['state'] == 'failed'
+    assert registry.versions[0]['metadata']['build']['status'] == 'failed'
     # The partial bundle write was cleaned up
     assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+async def test_add_content_write_failure_reports_unmarked_when_state_flip_fails(registry, content_store, monkeypatch):
+    """If set_artifact_state fails during compensation, the reply must not falsely claim 'marked failed';
+    if only deployments_set_build fails, the row still flips to 'failed'.
+    """
+    from ai.account.file_store import FileStore
+
+    async def failing_write(self, path, data):
+        raise OSError('disk full')
+
+    async def failing_set_build(*args, **kwargs):
+        raise OSError('meta lock failed')
+
+    monkeypatch.setattr(FileStore, 'write', failing_write)
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', failing_set_build)
+    res_build = await handle_app_add(_FakeConn(), _add_request(data=_app_zip()))
+    assert res_build['success'] is False
+    assert '(version 1 marked failed)' in res_build['message']
+    assert registry.versions[0]['state'] == 'failed'
+
+    async def failing_set_state(*args, **kwargs):
+        raise RuntimeError('transition refused')
+
+    monkeypatch.setattr(account_singleton, 'set_artifact_state', failing_set_state)
+    res_state = await handle_app_add(_FakeConn(), _add_request(data=_app_zip()))
+    assert res_state['success'] is False
+    assert 'could not be marked failed: transition refused' in res_state['message']
+    assert '(version 2 marked failed)' not in res_state['message']
 
 
 # =============================================================================
@@ -1709,6 +1796,24 @@ async def test_submit_and_withdraw_take_a_pipe_whose_json_carries_no_kind(regist
     result = await handle_deploy_app(dev, _request('withdraw', version=1, appId='proj-1'))
     assert result['success'] is True, result
     assert registry.versions[0]['state'] == 'private'
+
+
+@pytest.mark.asyncio
+async def test_submit_refuses_inflight_upload_and_ladderless_private(registry, quiet_push, monkeypatch):
+    from ai.account.app_deploy import _UPLOADING_VERSIONS
+
+    registry.add_version(1, '1.0.0', publisher_id='u1', kind='node', state='private', build=None)
+    dev = _FakeConn(teams=_TEAMS, developer_id='acme')
+    key = ('org1', 'proj-1', 1)
+    _UPLOADING_VERSIONS.add(key)
+    try:
+        refused = await handle_deploy_app(dev, _request('submit', version=1, appId='proj-1'))
+        assert refused['success'] is False and 'still uploading' in refused['message']
+    finally:
+        _UPLOADING_VERSIONS.discard(key)
+    monkeypatch.setattr(account_singleton, 'review_ladder', False, raising=False)
+    refused = await handle_deploy_app(dev, _request('submit', version=1, appId='proj-1'))
+    assert refused['success'] is False and 'not ready to submit' in refused['message']
 
 
 @pytest.mark.asyncio

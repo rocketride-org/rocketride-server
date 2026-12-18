@@ -1237,6 +1237,9 @@ class TestDeleteVersion:
         assert delete_block_of({**free, 'state': 'submit'}, []) == 'v5 is in review; withdraw it first'
         building = {**free, 'metadata': {'build': {'status': 'building'}}}
         assert delete_block_of(building, []) == 'v5 is still building; wait for the build to finish'
+        # A failed deployment is never pinned by a stale in-flight build status.
+        assert delete_block_of({**building, 'state': 'failed'}, []) == ''
+        assert delete_block_of({**free, 'state': 'failed', 'metadata': {'build': {'status': 'queued'}}}, []) == ''
         # The pin outranks the other reasons: unpublishing is the first step.
         assert 'unpublish' in delete_block_of({**building, 'state': 'submit'}, [pin])
 
@@ -1865,3 +1868,113 @@ class TestAMetaStoredUnderAnotherName:
         await store.write_file(path, json.dumps(meta))
 
         assert [v['version'] for v in await backend.versions('org-1', 'acme.mypipe')] == [1]
+
+
+class TestFailIncompleteDeploys:
+    """Startup recovery of pipe/node/app versions stranded ``'private'`` by a killed OSS deploy."""
+
+    @pytest.mark.asyncio
+    async def test_fails_private_deploys_and_deletes_partial_content(self, backend, store):
+        pipe_v1 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        pipe_v2 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        await backend.set_artifact_state('local', 'rocketride.proj-1', pipe_v2['version'], 'ready', ACTOR)
+        pipe_v3 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        meta_path = backend._meta_path('local', 'rocketride.proj-1')
+        meta = json.loads(await store.read_file(meta_path))
+        del next(v for v in meta['versions'] if v['version'] == pipe_v3['version'])['state']
+        await store.write_file(meta_path, json.dumps(meta))
+
+        node_v1 = await backend.publish(
+            'local', 'rocketride.n', {'kind': 'node', 'nodeId': 'rocketride.n', 'module': 'n'}, ACTOR
+        )
+        app_v1 = await backend.publish(
+            'local',
+            'rocketride.a',
+            {'kind': 'app', 'id': 'a'},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+
+        partial_pipe = f'{artifact_content_dir(pipe_v1["artifactPath"])}/store/README.md'
+        partial_node = f'{artifact_content_dir(node_v1["artifactPath"])}/pkg.rrnode'
+        partial_app = f'{artifact_content_dir(app_v1["artifactPath"])}/source/a/src/f0.ts'
+        partial_app_tmp = f'{artifact_content_dir(app_v1["artifactPath"])}/source/a/src/.rr-create-abc.new'
+        await store.write_file(partial_pipe, '# partial')
+        await store.write_file(partial_node, 'bytes')
+        await store.write_file(partial_app, 'export const x = 1;')
+        await store.write_file(partial_app_tmp, 'tmp')
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 3
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+
+        pipe_states = {v['version']: v.get('state') for v in await backend.versions('local', 'rocketride.proj-1')}
+        assert pipe_states == {1: 'failed', 2: 'ready', 3: None}
+        assert (await backend.versions('local', 'rocketride.n'))[0]['state'] == 'failed'
+        app_entry = (await backend.versions('local', 'rocketride.a'))[0]
+        assert app_entry['state'] == 'failed'
+        assert app_entry['metadata']['build']['status'] == 'failed'
+        assert await backend.scan_builds(('queued', 'building')) == []
+        for path in (partial_pipe, partial_node, partial_app, partial_app_tmp):
+            with pytest.raises(StorageNotFoundError):
+                await store.read_file(path)
+
+    @pytest.mark.asyncio
+    async def test_preserves_withdrawn_private_version(self, backend, store):
+        pipe_v1 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        pipe_v2 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        meta_path = backend._meta_path('local', 'rocketride.proj-1')
+        meta = json.loads(await store.read_file(meta_path))
+        del next(v for v in meta['versions'] if v['version'] == pipe_v1['version'])['state']
+        await store.write_file(meta_path, json.dumps(meta))
+
+        await backend.set_artifact_state('local', 'rocketride.proj-1', pipe_v1['version'], 'submit', ACTOR)
+        await backend.set_artifact_state('local', 'rocketride.proj-1', pipe_v1['version'], 'private', ACTOR)
+        kept = f'{artifact_content_dir(pipe_v1["artifactPath"])}/store/README.md'
+        await store.write_file(kept, '# kept')
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 1
+        states = {v['version']: v.get('state') for v in await backend.versions('local', 'rocketride.proj-1')}
+        assert states == {pipe_v1['version']: 'private', pipe_v2['version']: 'failed'}
+        assert await store.read_file(kept) == '# kept'
+
+    @pytest.mark.asyncio
+    async def test_scan_builds_skips_failed_app_with_queued_build(self, backend):
+        app_v1 = await backend.publish(
+            'local',
+            'rocketride.dead',
+            {'kind': 'app', 'id': 'dead'},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+        await backend.set_artifact_state('local', 'rocketride.dead', app_v1['version'], 'failed', ACTOR)
+        assert await backend.scan_builds(('queued', 'building')) == []
+
+    @pytest.mark.asyncio
+    async def test_fail_incomplete_deploys_keeps_private_when_set_build_fails(self, backend, monkeypatch):
+        await backend.publish(
+            'local',
+            'rocketride.retry',
+            {'kind': 'app', 'id': 'retry'},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+        real_set_build = backend.set_build
+        failed_once = False
+
+        async def flaky_set_build(*args, **kwargs):
+            nonlocal failed_once
+            if not failed_once:
+                failed_once = True
+                raise StorageError('boom')
+            return await real_set_build(*args, **kwargs)
+
+        monkeypatch.setattr(backend, 'set_build', flaky_set_build)
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+        entry = (await backend.versions('local', 'rocketride.retry'))[0]
+        assert entry['state'] == 'private'
+        assert entry['metadata']['build']['status'] == 'queued'
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 1
+        entry = (await backend.versions('local', 'rocketride.retry'))[0]
+        assert entry['state'] == 'failed'
+        assert entry['metadata']['build']['status'] == 'failed'

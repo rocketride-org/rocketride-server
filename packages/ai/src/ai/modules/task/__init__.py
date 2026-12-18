@@ -48,7 +48,6 @@ def initModule(server: WebServer, config: Dict[str, Any]):
 
     build_worker = init_worker(task_server)
     server.app.state.app_build = build_worker
-    build_worker.start()
 
     async def _shutdown() -> None:
         # The live runs' recordings first: the build worker and the scheduler
