@@ -63,11 +63,12 @@ the caller's decision, made on the client.
 """
 
 import uuid
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp
-from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
+from .engine_access import call_by_name, engine_for, refuse_data_to_self_driven, takes_any_rung, wait_running
 from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
@@ -75,7 +76,8 @@ from ..types import TaskError, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
-    from ..task_server import TaskServer
+    from ..task_engine import TaskEngine
+    from ..task_server import Resolution, TaskServer
 
 
 # ==== Shapes ===================================================================
@@ -86,6 +88,26 @@ SERVER_CONTROLLED = ('threads', 'args', 'env', 'ttl', 'appId')
 
 #: The refusal of a submit whose session was replaced while it awaited (R314)
 _SESSION_CHANGED = 'The session changed while the request was submitted: submit it again'
+
+
+@dataclass
+class _Begun:
+    """
+    A submit on the control that answers it, up to its admission: nothing has been sent yet.
+
+    Attributes:
+        control: The control.
+        stamps: The reply's stamps; a name call's are read from the control when the request is admitted.
+        admitted_params: The call's params by public name, checked against the control.
+        engine: The engine the request was admitted on; None when the SDK streams the data.
+        correlation_id: The admitted request's id; '' with no engine.
+    """
+
+    control: 'TaskControl'
+    stamps: Dict[str, Any]
+    admitted_params: Dict[str, Any]
+    engine: Optional['TaskEngine'] = None
+    correlation_id: str = ''
 
 
 class SubmitCommands(DAPConn):
@@ -163,45 +185,31 @@ class SubmitCommands(DAPConn):
                 limit=CONST_SUBMIT_INLINE_MAX,
             )
 
-        # Step 3: resolve to a control
+        # Step 3: resolve to a control and begin the request on it, up to its
+        # admission. A name whose copy is withdrawn or moved meanwhile begins
+        # again on the copy that serves it now (call_by_name)
         if name is not None:
-            control, stamps = await self._resolve_name(args)
+            begun = await self._begin_name(args, data, info, epoch)
         else:
             control, stamps = await self._resolve_spec(request, args)
-        # The control was resolved for the snapshot session: one a second
-        # `auth` replaced meanwhile is refused before its engine is started
-        # again or its params admitted (R314)
-        require_session(self, epoch, _SESSION_CHANGED)
-
-        # Step 3b: per-call params, admitted by public name against the
-        # control's parameters map and by value against the node descriptors
-        # (plan 5.4 item 5; a name the pipeline does not expose is refused,
-        # never dropped). They ride the inline open's _caller, resolved per
-        # node by the stamp against the control as it is then; the streaming
-        # fallback carries them on the SDK's own open.
-        admitted = caller_stamp.admit_params(control, args.get('params'))
+            begun = await self._begin(control, args, data, info, epoch, lambda: stamps)
 
         # Step 4: deliver inline, or hand the control id back for streaming
         body: Dict[str, Any] = {}
         if data is not None:
             seq = request.get('seq')
             body = await self._deliver(
-                control,
-                args,
-                data,
-                admitted,
-                session=(info, epoch),
-                request_seq=seq if isinstance(seq, int) else None,
+                begun, args, data, caller=info, request_seq=seq if isinstance(seq, int) else None
             )
         # The control (and the delivery's answer) are the snapshot session's:
         # a session that replaced it during any await above gets neither
         require_session(self, epoch, _SESSION_CHANGED)
-        body.update(stamps)
+        body.update(begun.stamps)
         return self.build_response(request, body=body)
 
     # ==== Resolution =============================================================
 
-    async def _resolve_name(self, args: Dict[str, Any]) -> 'tuple[TaskControl, Dict[str, Any]]':
+    async def _begin_name(self, args: Dict[str, Any], data: Optional[bytes], info: Any, epoch: int) -> _Begun:
         """
         A NAME call: the rungs, attach-only on ``@spec``, published rungs started when needed.
 
@@ -212,14 +220,23 @@ class SubmitCommands(DAPConn):
         """
         # Step 1: the target, with source= overriding its third segment
         target = parse_target(args.get('name')).with_source(args.get('source'))
-
-        # Step 2: THE resolver (plan 3.2)
-        resolution = await self._server.resolve_target(self._account_info, target, 'task.data')
-        control = resolution.control
-
-        # Step 3: the stamps
         ignored = [key for key in SERVER_CONTROLLED if args.get(key) is not None]
-        return control, self._stamps(control, converged='started' if resolution.started else 'none', ignored=ignored)
+
+        # Step 2: THE resolver (plan 3.2), then the request on the control it answers with
+        async def begin(resolution: 'Resolution') -> _Begun:
+            """The request on one resolved control, its stamps saying whether this call started it."""
+            control, converged = resolution.control, 'started' if resolution.started else 'none'
+            return await self._begin(
+                control,
+                args,
+                data,
+                info,
+                epoch,
+                lambda: self._stamps(control, converged=converged, ignored=ignored),
+                may_look_again=takes_any_rung(target),
+            )
+
+        return await call_by_name(self, info, target, begin, epoch=epoch, refusal=_SESSION_CHANGED)
 
     async def _resolve_spec(
         self, request: Dict[str, Any], args: Dict[str, Any]
@@ -267,72 +284,129 @@ class SubmitCommands(DAPConn):
 
     # ==== Delivery ===============================================================
 
-    async def _deliver(
+    async def _begin(
         self,
         control: 'TaskControl',
         args: Dict[str, Any],
-        data: bytes,
-        admitted_params: Optional[Dict[str, Any]] = None,
+        data: Optional[bytes],
+        caller: Any,
+        epoch: int,
+        stamps: Callable[[], Dict[str, Any]],
         *,
-        session: Optional[Tuple[Any, int]] = None,
+        may_look_again: bool = False,
+    ) -> _Begun:
+        """
+        Begin the request on ``control``: its params, its engine and its admission. No frame goes out.
+
+        ``caller`` and ``epoch`` are the handler's session snapshot (R314): the
+        control was resolved for it, and the binding is admitted only while that
+        session is the connection's. A refusal leaves nothing of the request on
+        the control or its engine.
+
+        Args:
+            control: The resolved control.
+            args: The submit's arguments.
+            data: The inline payload; None when the SDK streams it.
+            caller: The account the request is made for.
+            epoch: Its ``_session_epoch``.
+            stamps: Reads the reply's stamps off the control, called once the request is admitted.
+            may_look_again: The request came by bare name: a control on another version by its admission refuses
+                it, so the name is looked up, and everything checked, again.
+
+        Returns:
+            The begun request: the caller must ``_deliver`` one that has an engine.
+        """
+        # The control was resolved for the snapshot session: one a second
+        # `auth` replaced meanwhile is refused before its engine is started
+        # again or its params admitted (R314)
+        require_session(self, epoch, _SESSION_CHANGED)
+
+        # Step 1: per-call params, admitted by public name against the
+        # control's parameters map and by value against the node descriptors
+        # (plan 5.4 item 5; a name the pipeline does not expose is refused,
+        # never dropped). They ride the inline open's _caller, resolved per
+        # node by the stamp against the control as it is then; the streaming
+        # fallback carries them on the SDK's own open.
+        version = control.version if may_look_again else None
+        admitted = caller_stamp.admit_params(control, args.get('params'))
+        if data is None:
+            return _Begun(control, stamps(), admitted)
+
+        # Step 2: data for a source that takes none (a listener, a scan) is
+        # refused before a dormant engine is started for it
+        refuse_data_to_self_driven(control)
+
+        # Step 3: the engine (started again if it stopped, after the team
+        # re-check), ready; the request is in flight through this control
+        # until it returns, so its ttl cannot expire it mid-flight, the wait
+        # for running included
+        task = await engine_for(self, control, 'task.data', epoch=epoch, refusal=_SESSION_CHANGED, data=True)
+        # One server-minted request id for the whole round trip: the open is
+        # idempotent on it (ALB seam 7) and every frame's _caller carries it
+        correlation_id = uuid.uuid4().hex
+        control.begin_request()
+        try:
+            await wait_running(task)
+            # Step 4: admitted with no await since the wait for running, so a
+            # restart that moved the control meanwhile refuses it (send again)
+            # instead of racing the drain of the engine it resolved. The
+            # binding is the control's on the engine from before its frame to
+            # after its answer (plan 5.7). A session replaced meanwhile is
+            # refused here, before the binding or any frame (R314)
+            require_session(self, epoch, _SESSION_CHANGED)
+            # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
+            # never by the credential; a connection that does not say so is not it
+            dispatch = getattr(self, 'deploy_dispatch', False) is True
+            self._server.admit_binding(control, task, correlation_id, caller, dispatch=dispatch, version=version)
+            return _Begun(control, stamps(), admitted, task, correlation_id)
+        except BaseException:
+            await self._end(control, task, correlation_id)
+            raise
+
+    async def _end(self, control: 'TaskControl', task: 'TaskEngine', correlation_id: str) -> None:
+        """End a request begun on ``control``: its binding, its place in flight, and a hold it was the last to need."""
+        task.end_binding(correlation_id)
+        control.end_request()
+        # The round trip may have been the last request open on an engine
+        # a restart moved the control off: that hold goes now
+        if control.draining:
+            await self._server.settle_drains(control)
+
+    async def _deliver(
+        self,
+        begun: _Begun,
+        args: Dict[str, Any],
+        data: bytes,
+        *,
+        caller: Any,
         request_seq: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        Run ``data`` through the control's engine in one ``process`` frame; the close body.
+        Run ``data`` through the begun request's engine in one ``process`` frame; the close body.
 
         The engine opens a pipe, writes ``data`` and closes it for the one
-        frame (``DataConn._process``). ``admitted_params`` (already admitted,
-        ``caller_stamp.admit_params``, by the PUBLIC name the pipeline
-        exposes) ride it, the one door every per-call value enters by (plan
-        3.1): the stamp resolves their per-node form against the control as
-        it is when the frame goes out, so a restart during the awaits below
-        cannot pair this request's old targets with the control's new config.
-        A server-minted ``correlationId`` rides it too (the engine runs a
-        request once, ALB seam 7), and so does the request tree's number, so
-        the tree is this control's before the frame goes out. Nothing here
-        bounds the request: the server adds no deadline.
+        frame (``DataConn._process``). The admitted params (by the PUBLIC name
+        the pipeline exposes) ride it, the one door every per-call value
+        enters by (plan 3.1): the stamp resolves their per-node form against
+        the control as it is when the frame goes out, so a restart during the
+        awaits before it cannot pair this request's old targets with the
+        control's new config. The server-minted ``correlationId`` rides it too
+        (the engine runs a request once, ALB seam 7), and so does the request
+        tree's number, so the tree is this control's before the frame goes
+        out. Nothing here bounds the request: the server adds no deadline.
 
         ``request_seq`` is the caller's own number of the submit request: the
         tree's events reach the caller stamped with it
         (``TraceOwner.request_seq``), so an SSE callback is served on an
         inline delivery too.
 
-        ``session`` is the handler's ``(account, epoch)`` snapshot (R314):
-        the binding is admitted only while that session is the connection's,
-        and it and every frame's ``_caller`` carry that account, whatever a
-        second ``auth`` does to the connection during the round trip. None
-        reads the connection's account.
+        Every frame's ``_caller`` carries ``caller``, the handler's session
+        snapshot (R314), whatever a second ``auth`` does to the connection
+        during the round trip.
         """
-        caller, epoch = session if session is not None else (self._account_info, 0)
-        # Step 0: data for a source that takes none (a listener, a scan) is
-        # refused before a dormant engine is started for it
-        refuse_data_to_self_driven(control)
-
-        # Step 1: the engine (started again if it stopped, after the team
-        # re-check), ready; the request is in flight through this control
-        # until it returns, so its ttl cannot expire it mid-flight, the wait
-        # for running included. A wait that fails ends the request here: the
-        # round trip below, whose cleanup ends it otherwise, never starts
-        task = await engine_for(
-            self,
-            control,
-            'task.data',
-            epoch=epoch if session is not None else None,
-            refusal=_SESSION_CHANGED,
-            data=True,
-        )
-        control.begin_request()
-        try:
-            await wait_running(task)
-        except BaseException:
-            control.end_request()
-            raise
-
-        # One server-minted request id for the whole round trip: the open is
-        # idempotent on it (ALB seam 7) and every frame's _caller carries it
-        correlation_id = uuid.uuid4().hex
-        # ... and one server-numbered request tree: its owner is claimed
-        # before the open goes out (the open's _caller carries the number)
+        control, task, correlation_id = begun.control, begun.engine, begun.correlation_id
+        # One server-numbered request tree: its owner is claimed before the
+        # open goes out (the open's _caller carries the number)
         trace_number = task.next_trace()
 
         def _stamped(arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -342,7 +416,7 @@ class SubmitCommands(DAPConn):
                 control,
                 arguments,
                 correlation_id=correlation_id,
-                admitted_params=admitted_params,
+                admitted_params=begun.admitted_params,
                 caller=caller,
                 trace_number=trace_number,
             )
@@ -426,35 +500,16 @@ class SubmitCommands(DAPConn):
                     control.stats.failedSize += len(data)
                 owners.release(trace_id)
 
-        # Step 2: the request, unbounded: it ends when the pipeline answers
-        # or fails. A caller that wants a bound streams through its own pipe
-        # and cancels it. The binding is the control's on the engine from
-        # before its frame to after its answer (plan 5.7). It is admitted
-        # with no await since the wait for running, so a restart that moved
-        # the control meanwhile refuses it (send again) instead of racing the
-        # drain of the engine it resolved
+        # The request, unbounded: it ends when the pipeline answers or fails. A
+        # caller that wants a bound streams through its own pipe and cancels it
         try:
-            # The control was resolved, and its engine started, for the
-            # snapshot session: one replaced meanwhile is refused here, as a
-            # refused admission is, before the binding or any frame (R314)
-            if session is not None:
-                require_session(self, epoch, _SESSION_CHANGED)
-            # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
-            # never by the credential; a connection that does not say so is not it
-            dispatch = getattr(self, 'deploy_dispatch', False) is True
-            self._server.admit_binding(control, task, correlation_id, caller, dispatch=dispatch)
             # In flight from the frame's send to its answer: the engine's CPU
             # meanwhile is billable work (R190), as a streamed pipe's frames
             # are (cmd_data's forward)
             with task.request_in_flight(control.key):
                 return await _round_trip()
         finally:
-            task.end_binding(correlation_id)
-            control.end_request()
-            # The round trip may have been the last request open on an engine
-            # a restart moved the control off: that hold goes now
-            if control.draining:
-                await self._server.settle_drains(control)
+            await self._end(control, task, correlation_id)
 
     def _data_request(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """One ``rrext_process`` request for the engine's data path."""

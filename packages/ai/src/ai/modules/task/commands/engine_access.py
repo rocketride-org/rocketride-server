@@ -32,13 +32,104 @@ without asking whether they are still on the team; this is where that question
 is asked.
 """
 
-from typing import TYPE_CHECKING, Any, Optional
+import time
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, TypeVar, Union
 
+from ai.account.roots import KIND_NONE
+
+from ..address import Target, parse_target
 from ..types import EngineState, TaskError, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
     from ..task_engine import TaskEngine
+    from ..task_server import Resolution
+
+T = TypeVar('T')
+
+#: How many times one call by name looks for a copy that can answer it. A look is lost only to a copy withdrawn
+#: or moved under the call, so a second one is rare; the limit ends a call whose publisher keeps publishing and unpublishing
+CALL_LOOKS = 5
+
+
+def takes_any_rung(target: Union[str, Target]) -> bool:
+    """
+    Whether a target is a bare name, which the first rung that serves it answers: no rung, version or run id.
+
+    Read from what the caller sent: a resolution's own target has lost its version (``_resolve_version``).
+    """
+    if not target:
+        return False
+    parsed = target if isinstance(target, Target) else parse_target(target)
+    return parsed.root == KIND_NONE and parsed.version is None
+
+
+async def call_by_name(
+    conn,
+    info: Any,
+    target: Union[str, Target],
+    begin: Callable[['Resolution'], Awaitable[T]],
+    *,
+    epoch: int,
+    refusal: str,
+) -> T:
+    """
+    Resolve a target for a data request and begin the request on the copy that answers it.
+
+    A bare name means the first rung that serves the pipe. The copy a look
+    chose can be unpublished or disabled before the request reaches an engine,
+    or its run moved to another version or engine; the call
+    then looks again, from the first rung, with the publications read
+    anew. ``begin`` does everything up to the request's admission on the engine
+    and nothing after it, so a request an engine has is never sent twice, and
+    what it checks (payment, permission, parameters, credit) is checked on the
+    copy that answers.
+
+    A target that names its rung, its version or a control id is looked up once.
+
+    Args:
+        conn: The command connection.
+        info: The account the request is made for.
+        target: The target, as text or parsed.
+        begin: Prepares the request on the resolved control, up to its admission.
+            It leaves nothing behind when it raises.
+        epoch: The handler's ``_session_epoch`` snapshot.
+        refusal: The ``SessionChanged`` message when the session was replaced.
+
+    Returns:
+        What ``begin`` returned for the copy that answered.
+
+    Raises:
+        Exception: The last look's refusal, as ``resolve_target`` or ``begin`` raised it.
+    """
+    server = conn._server
+    left = None
+    look = 0
+    while True:
+        look += 1
+        since = time.monotonic()
+        control = chosen = None
+        try:
+            resolution = await server.resolve_target(info, target, 'task.data')
+            control = resolution.control
+            chosen = server.copy_as_it_is(control)
+            if left is not None:
+                server.log_call_moved(target, left, chosen.label)
+                left = None
+            return await begin(resolution)
+        except RuntimeError as error:
+            # Step 1: only a copy a bare name lost is looked past, and only so often
+            lost = None
+            if look < CALL_LOOKS:
+                lost = server.copy_withdrawn(error, control, since) or server.copy_moved(error, control, chosen)
+            if lost is None or not takes_any_rung(target):
+                raise
+            if left is not None:
+                server.log_call_moved(target, left, lost.copy)
+            left = lost
+
+        # Step 2: the next look is for the same session
+        require_session(conn, epoch, refusal)
 
 
 async def engine_for(
