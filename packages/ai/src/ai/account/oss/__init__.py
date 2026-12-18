@@ -334,7 +334,7 @@ class Account(AccountBase):
                 'accepts any credential as an admin. Set RR_APIKEY, or bind to 127.0.0.1.'
             )
 
-        # Step 3: fail any pipe/node version left 'private' by a killed deploy
+        # Step 3: fail any pipe/node/app version left 'private' by a killed deploy
         try:
             await self._recover_incomplete_deploys()
         except Exception as exc:
@@ -359,7 +359,7 @@ class Account(AccountBase):
             debug(f'[oss] platform pipeline seeding failed: {exc}')
 
     async def _recover_incomplete_deploys(self) -> None:
-        """Fail pipe/node versions left ``'private'`` by a killed deploy (OSS promotes every finished one to ``'ready'``)."""
+        """Fail pipe/node/app versions left ``'private'`` by a killed deploy (OSS promotes every finished one to ``'ready'``)."""
         from ai.account.seed_apps import SYSTEM_ACTOR
 
         recovered = await self._deployment_backend().fail_incomplete_deploys(LOCAL_ORG_ID, SYSTEM_ACTOR)

@@ -401,6 +401,10 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     await account.init_account(server)
 
+    # Start the build worker after init_account so incomplete-deploy recovery
+    # finishes before the startup build sweep inspects queued rows.
+    server.app.state.app_build.start()
+
     # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
     # are settled from them. After init_account, which makes the rail readable and, on OSS, seeds it
     from ai.modules.task import node_store
