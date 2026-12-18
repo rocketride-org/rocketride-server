@@ -45,6 +45,34 @@ lives does: locally behind the [VS Code extension](/clients/vscode) while you
 build, self-hosted in your own network, or managed on RocketRide Cloud. See
 [Choose How to Run RocketRide](/operate) for the comparison.
 
+## Do I need to run an engine?
+
+An engine has to run somewhere, but not necessarily on your machine and never
+inside your app. The Python and TypeScript `rocketride` packages are clients:
+`pip install rocketride` and `npm install rocketride` install no engine, and
+there is no in-process mode. A client sends the pipeline to an engine over a
+WebSocket and reads the results back.
+
+- **Your app, the SDK, the CLI or an MCP client** builds the request, sends
+  data and reads the reply.
+- **The engine** parses the `.pipe`, runs the nodes, calls the model providers
+  and stores, and streams results back. Its MCP server runs on the engine too.
+
+You choose where the engine runs:
+
+- **Nothing to run yourself: RocketRide Cloud.** Set `ROCKETRIDE_URI` to
+  `https://api.rocketride.ai` and `ROCKETRIDE_APIKEY` to an `rr_` key. See
+  [Cloud](/operate/cloud).
+- **On your machine while you build: the VS Code extension.** It downloads and
+  starts a local engine for you. See [VS Code](/clients/vscode).
+- **On your machine or a server: one Docker container.** The engine reads its
+  own key from `RR_APIKEY`, and clients send it as `ROCKETRIDE_APIKEY`. See
+  [Self-hosting](/operate/self-hosting) and
+  [Docker](/operate/self-hosting/docker).
+
+The same `.pipe` file runs on all three. If a client cannot reach an engine, see
+[connect() fails or times out](/support/troubleshooting#connect-fails-or-times-out).
+
 ## Talking to the engine
 
 You never call the engine's internals directly. Clients connect over one of two

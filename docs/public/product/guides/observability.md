@@ -60,6 +60,12 @@ gets recorded (and emitted live as flow events):
 | `summary` | Above, plus the final answers | Modest — the debugging sweet spot |
 | `full` | Payloads: text and table lanes cut at 2,000 UTF-8 bytes, audio, image and video as type and size only | Can slow runs and swell the log |
 
+The measured detail of each level, including the size limits of the run log,
+is in [Debug a pipeline](/guides/debugging#3-re-run-with-a-trace-level). A
+run's failure outside the trace (a provider error written as the answer, a
+blocked guardrail item) is covered in
+[Error Handling](/guides/error-handling#what-a-failed-run-returns).
+
 **The default depends on where you start the run** — each surface picks what
 its users typically want, so don't assume:
 
