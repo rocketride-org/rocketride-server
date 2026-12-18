@@ -1,3 +1,7 @@
+---
+description: "Agent reference for the RocketRide Python SDK: install, connect, run pipelines, send data, chat, the file store, run logs, deploy and schedules."
+---
+
 # RocketRide Client SDK (Python)
 
 A Python SDK for executing RocketRide pipelines using the Debug Adapter Protocol (DAP). This client provides a simplified interface for connecting to RocketRide servers, executing pipelines, managing data transfer operations, and interacting with AI services.
@@ -591,9 +595,9 @@ response = await client.chat(token=token, question=question, on_sse=handle_sse)
 
 ### `async chat(*, token: str, question: Question, on_sse=None) -> Dict[str, Any]`
 
-Ask a question to RocketRide's AI and get an intelligent response. All arguments are keyword-only: `token` (the chat pipeline's task token), `question` (a Question object), and optional `on_sse` for streamed SSE events (see [Streaming Callback](#streaming-callback-on_sse)).
+Ask a question to RocketRide's AI and get an intelligent response. All arguments are keyword-only: `token` (the control id a `use()`/`submit()` result returns as `token`, or the pipeline's address), `question` (a `Question` object, never a plain string), and optional `on_sse` for streamed SSE events (see [Streaming Callback](#streaming-callback-on_sse)).
 
-**Returns:** Response dictionary containing answers (typically `response['answers']`, a list; for `expectJson=True` questions each answer is already parsed into a dict/list).
+**Returns:** Response dictionary containing answers (typically `response['answers']`, a list with one entry per answer: a string, or for `expectJson=True` questions a parsed dict/list), plus `result_types`, `objectId` and, when the model reports them, `tokens`. A node failure adds an `error` key.
 
 **Raises:** `RuntimeError` if the question is empty or the chat operation fails; `PipeException` on transfer failure.
 
@@ -924,11 +928,11 @@ Polling with `get_task_status()` in an `asyncio.sleep` loop also works when even
 
 List-shaped reads (`list`, `versions`, `history`, `failures`) return the standard envelope `{'rows', 'total', 'page', 'pageSize'}` and accept `page`, `page_size`, `search`, `filters`, `sort` (`[{'field': ..., 'dir': 'asc'|'desc'}]`) keyword arguments; only supplied values are sent.
 
-#### `async deploy.add(pipeline=None, *, kind='pipe', data=None, metadata=None, comment=None, deploy_to=None) -> PublishResult`
+### `async deploy.add(pipeline=None, *, kind='pipe', data=None, metadata=None, comment=None, deploy_to=None) -> PublishResult`
 
 Deploy an object to the server as the next immutable registry version — the ONE generic rail door for every kind. `kind='pipe'` (default): pass `pipeline`, the full definition dict; its `name` is REQUIRED (server-enforced — artifacts are immutable and the name renders on every deploy surface forever). `kind='app'`: pass `data`, one zip of the app's SOURCE (see [Apps](#10-apps)). `metadata` is an optional blob (e.g. provenance, `appRoot` for app zips); `comment` is a "what changed" note kept in the registry; `deploy_to` optionally points a team at the new version immediately (one-step add+deploy; pipes only). Returns `{'artifact': ...}` plus `'deployment'` when `deploy_to` was given.
 
-#### `async deploy.add_pipe(pipe_path: str, *, comment=None, deploy_to=None) -> PublishResult`
+### `async deploy.add_pipe(pipe_path: str, *, comment=None, deploy_to=None) -> PublishResult`
 
 Pack one pipeline and deploy it as the next registry version (the call behind the DEPLOY card and `rocketride deploy add <pipe>`). The pipe rides as the artifact; the zip beside it carries the pipe at its root plus what the pipe's root `store` block names — the declared `readme` and `icon` (paths relative to the pipe file) and every file the README references (markdown images and links, HTML `<img src>`), laid out as they sit relative to the pipe. Every pipeline carries the block when it is deployed (a version stored by an earlier release can lack it): a pipe without one is packed with the default block added (its `readme` kept only when `README.md` sits beside the pipe; the file on disk is not rewritten). `icon` is optional. A declared or referenced file that is missing, or that resolves outside the pipe's directory, raises `ValueError` naming it before any call; a folder is not accepted. `deploy.add(pipeline)` stays the raw door for a pipeline dict. The block's keys and the pack rules: ROCKETRIDE_PIPELINES.md, "The `store` block".
 
@@ -936,7 +940,7 @@ Pack one pipeline and deploy it as the next registry version (the call behind th
 await client.deploy.add_pipe('./pipelines/docBrain/docBrain.pipe', comment='v2: faster OCR')
 ```
 
-#### `async deploy.create_pipe(pipe_id: str, *, workspace_root=None, name=None, dir='pipelines') -> dict`
+### `async deploy.create_pipe(pipe_id: str, *, workspace_root=None, name=None, dir='pipelines') -> dict`
 
 Scaffold a new pipeline — the programmatic twin of `rocketride pipe new` (mirrors the TypeScript `deploy.createPipe`). Writes `<dir>/<pipe_id>/<pipe_id>.pipe` carrying `components: []`, `project_id`, `name`, `description: ''` and the default `store` block, plus a `README.md` stub and an empty `assets/` directory; the block names no icon and no icon file is written. `pipe_id` is one dot-free segment of letters, digits, `_` or `-`; the deploying organization attaches its developer id. Scaffolding only — `add_pipe` deploys it. Returns `{'folder', 'pipePath', 'files'}` (workspace-relative POSIX paths); raises `ValueError` on an invalid id, a `dir` outside the workspace, or an existing output file (the pipe and the README are never replaced).
 
@@ -945,7 +949,7 @@ created = await client.deploy.create_pipe('ingest', name='Document ingest')
 await client.deploy.add_pipe(created['pipePath'])
 ```
 
-#### `async deploy.deploy(project_id: str, version: int, team_id: str) -> Deployment`
+### `async deploy.deploy(project_id: str, version: int, team_id: str) -> Deployment`
 
 Point an audience at a published version. Promotion (Staging to Production) and rollback (v3 to v2) are both this call — the audience's pointer moves, nothing else changes. The audience is always explicit (no default-team fallback): `'@<team>'` (a team by name) or `'=team/<tid>'` (a row's `teamId` passed back; either requires `task.control` on it; a bare team id is refused), `'@me'` (your own space), or `'@public'` (the store: your organization needs a developer id, and on a server that reviews only an approved `'ready'` version is accepted; a server without a reviewer takes any version that did not fail). A pointer on `'@me'` or `'@public'` is stamped with your development team, which its schedules and run-now bill; every caller of a public pipe pays for their own calls. Raises, with nothing changed, when the version's stored artifact is missing, changed or could not be read, or another request moved the audience's deployment to another version, or removed it, between the looks before and after the read. A change after the last look, just before the registry writes the pointer, is overwritten.
 
@@ -962,7 +966,7 @@ for use in pointed.get('unavailable') or []:
         print(f'{use["node"]} needs a {use["label"]} connection called "{use["name"]}" for this team')
 ```
 
-#### Reads
+### Reads
 
 - `async deploy.list(*, team_id=None, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployListResult` — deployments visible to the caller: their teams, their own space and the organization's store rows. Each row's `teamId` (also `audience`) is the audience the server composed (`=user/<uid>`, `=team/<tid>`, `@public`), with the reader's `rung` and the `handle` to show; pass `teamId` back unchanged and never parse it. `team_id` restricts to one audience: a row's `teamId`, `'@me'`, `'@public'` or `'@<team>'` by name. Search covers projectId/pipelineName/teamId; filters e.g. `{'state': 'enabled'}`.
 - `async deploy.get(project_id: str, team_id: str) -> Deployment` — one team's deployment of a project, registry-joined (version, state, schedules, actors).
@@ -971,15 +975,15 @@ for use in pointed.get('unavailable') or []:
 - `async deploy.history(project_id: str, *, team_id=None, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployHistoryResult` — the immutable audit trail, newest first (who published what when, who put which version live where). Rows carry `seq` (stable append-order key) as identity; `filters` supports `at__gte`/`at__lte` in epoch seconds.
 - `async deploy.failures(project_id: str, version: int | None = None, *, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployFailuresResult` — why a deployment failed, newest first: its shared engine failed to start, stopped unexpectedly or exited with an error, or its schedule was refused. Each row is a history row (action `engine_failed`) with its record in `data`: `kind` (`'failed_to_start'`, `'stopped_unexpectedly'`, `'exited_with_error'` or `'schedule_refused'`), `sentence`, and when known `text`, `startedBy`, `audience`, `source` and `repeated` (how many more of the same version and kind were held back since the last row). `text` is the engine's own text of a failed start the publishing side started, or the server's own refusal of a scheduled run; `startedBy` stands in place of `text` on a failed start that a caller outside the publishing team started. A crash or an error exit carries neither. A version's rows are readable by an org admin. Any other caller needs `task.monitor` on at least one team, and then reads a version it published itself, or every version of a deployment that someone else pointed (a deploy or a rollback) at a team the caller monitors; a pointer the caller set does not count. With `version`, a caller who may not read it is answered as for a version that does not exist; without it, the rows are those of every version the caller may read. `deploy.history` shows the same rows without their `data`.
 
-#### State & Runs
+### State & Runs
 
-- `async deploy.run(project_id: str, source_id: str, team_id: str) -> dict` — start one deployed source NOW (manual trigger). The run executes as the team and carries no human identity; billing attributes to the org and team, and who fired it is recorded in the audit history. The deployment must be enabled, and the source must not be a request source (a webhook, chat, dropper or tools source is refused: its callers start it). Returns `{'token', 'version'}`; a scan that finishes cleanly before it is seen running (a small folder) has started and returns the same way, and a run that fails raises its failure. A manual run has no run window: it executes until the pipeline finishes or the returned token is terminated (the schedule's `ttl` applies to scheduled fires only), so a long-lived pipeline can keep running and billing until it finishes or is terminated; disabling the deployment refuses new runs but does not stop one already going.
+- `async deploy.run(project_id: str, source_id: str, team_id: str) -> dict` — start one deployed source NOW (manual trigger). The run executes as the team and carries no human identity; billing attributes to the org and team, and who fired it is recorded in the audit history. The deployment must be enabled, and the source must not be a request source (a webhook, chat, dropper or tools source is refused: its callers start it). Returns `{'token', 'address', 'version'}`; a scan that finishes cleanly before it is seen running (a small folder) has started and returns the same way, and a run that fails raises its failure. A manual run has no run window: it executes until the pipeline finishes or the returned token is terminated (the schedule's `ttl` applies to scheduled fires only), so a long-lived pipeline can keep running and billing until it finishes or is terminated; disabling the deployment refuses new runs but does not stop one already going.
 - `async deploy.disable(project_id: str, team_id: str) -> Deployment` — the kill switch: nothing new runs (schedules stop firing, manual runs are refused) until enabled again. A run already in progress is not stopped; terminate it by token.
 - `async deploy.enable(project_id: str, team_id: str) -> Deployment` — enable a disabled deployment.
 - `async deploy.remove(project_id: str, team_id: str) -> Deployment` — soft-remove one team's deployment. Listings hide it; the audit history and every registry artifact survive. Re-deploying any version revives it.
 - `async deploy.delete(project_id: str, version: int) -> DeployDeleteResult` — delete ONE deployed version from the server (apps and pipes alike, the same door). Allowed only while nothing points at it: refused by name when any rung pins it (unpublish first), when it is in review (withdraw first), or while its build is queued/running. ALL of the version's server storage goes (registry JSON, content dir, registry entry); the history keeps the deploy line and gains a `delete` line (who, when), and the version number is never reused. Needs `task.control` on one of your teams (the deploy gate). Returns `{'projectId', 'version', 'kind', 'sha256', 'deleted', 'orgId'}`.
 
-#### Schedules
+### Schedules
 
 - `async deploy.set_schedule(project_id: str, source_id: str, schedule: str | None, team_id: str, *, ttl: int | None = None) -> Deployment` — set (or clear) one source's schedule on any publication of the pipe: a team, `'@me'` or `'@public'`; a scheduled run is billed to the team stamped on the pointer when it was published. `schedule` is a 5-field cron expression; `None` or `'manual'` clears it. `ttl` is **the run-window bound** in seconds — how long each scheduled run may execute before the server ends it; `None` = run each task until the pipeline finishes on its own. Editing cron/ttl preserves the paused flag (a new schedule starts unpaused). A request source is refused (its callers start it), and a listener's schedule needs a `ttl`.
 - `async deploy.pause_schedule(project_id: str, source_id: str, team_id: str) -> Deployment` — pause ONE source's schedule; cron/ttl stay configured, it just stops firing until resumed.

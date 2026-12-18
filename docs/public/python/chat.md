@@ -1,6 +1,7 @@
 ---
 title: Chat
 sidebar_position: 7
+description: "Ask a pipeline questions from Python: build a Question, send it with chat(token=..., question=...), and read the answers list."
 ---
 
 # Chat
@@ -43,7 +44,8 @@ multi-turn), `addDocuments`, `addGoal`, and `addQuestion`.
 response = await client.chat(token=token, question=question)
 ```
 
-`chat(*, token, question, on_sse=None)` is keyword-only; the optional `on_sse`
+`chat(*, token, question, on_sse=None)` is keyword-only. `token` is the control id
+from `use()` or `submit()`, or the pipeline's address. The optional `on_sse`
 callback streams server-sent events (token-by-token output) as they arrive. The
 final answer is in the result body.
 
