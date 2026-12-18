@@ -85,6 +85,11 @@ def _exit_message(req_id: Optional[int], code: Optional[int], *, sending: bool =
     return f'MCP server exited {when}{exited}. {ENV_SETTING_HINT}'
 
 
+#: Upper bound on unread stdout lines so a notification burst preserves OS-pipe backpressure.
+_MAX_STDOUT_QUEUE = 1024
+_QUEUE_PUT_POLL_S = 0.05
+
+
 class McpProtocolError(RuntimeError):
     pass
 
@@ -123,6 +128,7 @@ class McpStdioClient:
 
         self._proc: subprocess.Popen[str] | None = None  # noqa: TID251 - annotation only; started by self._process.popen
         self._lines: queue.Queue[Optional[str]] | None = None
+        self._stop_event: threading.Event | None = None
         self._reader_thread: threading.Thread | None = None  # noqa: TID251 - annotation only; started by self._process.thread
         self._next_id = 1
         # One request in flight at a time: responses are matched by id but read
@@ -165,10 +171,12 @@ class McpStdioClient:
         )
 
         try:
-            lines: queue.Queue[Optional[str]] = queue.Queue()
+            lines: queue.Queue[Optional[str]] = queue.Queue(maxsize=_MAX_STDOUT_QUEUE)
+            stop_event = threading.Event()
             self._lines = lines
+            self._stop_event = stop_event
             self._reader_thread = self._process.thread(
-                self._read_stdout, self._proc.stdout, lines, name='mcp-stdio-stdout', daemon=True
+                self._read_stdout, self._proc.stdout, lines, stop_event, name='mcp-stdio-stdout', daemon=True
             )
 
             # MCP lifecycle: initialize then notifications/initialized
@@ -192,9 +200,11 @@ class McpStdioClient:
         proc = self._proc
         reader = self._reader_thread
         lines = self._lines
+        stop_event = self._stop_event
         self._proc = None
         self._reader_thread = None
         self._lines = None
+        self._stop_event = None
         if proc is None:
             return
 
@@ -231,8 +241,13 @@ class McpStdioClient:
             except Exception:
                 pass
         finally:
+            if stop_event is not None:
+                stop_event.set()
             if lines is not None:
-                lines.put(None)
+                try:
+                    lines.put_nowait(None)
+                except queue.Full:
+                    pass
             if reader is not None and reader is not threading.current_thread():
                 try:
                     reader.join(timeout=0.5)
@@ -313,31 +328,50 @@ class McpStdioClient:
         return poll() if poll is not None else None
 
     @staticmethod
-    def _read_stdout(stdout: Any, lines: queue.Queue[Optional[str]]) -> None:  # noqa: ANN401
+    def _read_stdout(
+        stdout: Any,  # noqa: ANN401
+        lines: queue.Queue[Optional[str]],
+        stop_event: threading.Event,
+    ) -> None:
         """Read stdout lines onto ``lines`` so ``_recv_response`` can enforce a deadline across platforms."""
+
+        def _put(item: Optional[str]) -> bool:
+            while not stop_event.is_set():
+                try:
+                    lines.put(item, timeout=_QUEUE_PUT_POLL_S)
+                    return True
+                except queue.Full:
+                    continue
+            try:
+                lines.put_nowait(None)
+            except queue.Full:
+                pass
+            return False
+
         try:
-            while True:
+            while not stop_event.is_set():
                 line = stdout.readline()
-                if not line:
+                if not line or not _put(line):
                     break
-                lines.put(line)
         except Exception:
             pass
         finally:
-            lines.put(None)
+            _put(None)
             try:
                 stdout.close()
             except Exception:
                 pass
 
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
-        proc, lines = self._proc, self._lines
+        proc, lines, stop_event = self._proc, self._lines, self._stop_event
         if proc is None or proc.stdout is None or lines is None:
             raise RuntimeError('MCP stdio client not started')
 
         deadline = time.monotonic() + self._timeout_s
 
         while True:
+            if stop_event is not None and stop_event.is_set():
+                raise RuntimeError(_exit_message(req_id, self._exit_code(proc)))
             remaining = deadline - time.monotonic()
             try:
                 if remaining <= 0:

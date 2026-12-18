@@ -129,6 +129,39 @@ def test_notification_and_response_in_single_write_succeeds():
     assert len(procs) == 1 and procs[0].poll() is not None
 
 
+def test_stdout_queue_is_bounded_and_stop_does_not_hang_when_full(monkeypatch):
+    """Unread notifications are bounded and stop() unblocks a reader waiting on a full queue."""
+    import mcp_stdio_client
+
+    script = """
+import json, sys, time
+req = json.loads(sys.stdin.readline())
+res = {'protocolVersion': '2024-11-05', 'capabilities': {}, 'serverInfo': {'name': 's', 'version': '1'}}
+sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': res}) + '\\n')
+for i in range(50):
+    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/message', 'params': {'i': i}}) + '\\n')
+sys.stdout.flush()
+time.sleep(60)
+"""
+    monkeypatch.setattr(mcp_stdio_client, '_MAX_STDOUT_QUEUE', 4)
+    client, procs = _make_client(script, timeout_s=5.0)
+    client.start()
+    try:
+        lines = client._lines
+        assert lines is not None and lines.maxsize == 4
+        deadline = time.monotonic() + 2.0
+        while not lines.full() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert lines.full()
+        assert lines.qsize() == 4
+    finally:
+        started = time.monotonic()
+        client.stop()
+        assert time.monotonic() - started < 5.0
+    assert client._proc is None
+    assert len(procs) == 1 and procs[0].poll() is not None
+
+
 def test_stop_does_not_block_when_grandchild_holds_stdout_open(tmp_path):
     pid_file = tmp_path / 'grandchild.pid'
     client, procs = _make_client(_SPAWNS_GRANDCHILD.format(pid_file=repr(str(pid_file))), timeout_s=1.0)
