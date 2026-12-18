@@ -35,6 +35,27 @@ With a model server configured, inference runs there. Otherwise it runs locally 
 
 The colorized map is encoded as JPEG after the depth result is restored to the original image size. The emitted statistics are calculated from that restored depth array. If a frame cannot be decoded, or depth estimation or writing the outputs fails, the node raises an error that names the cause, and the engine marks the object as failed: the image, or the whole video the frame came from. The task goes on with the next object. Output already written is not withdrawn, such as the depth statistics when only the depth map fails, or other frames of the same video.
 
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On the `image` lane, for the depth map, as JPEG:
+
+- `source_mime` — the emitted stream's own mime type; the mime this node encodes to
+- `size` — the stream's byte length; always known: the image is encoded before it is sent
+- `origin` — how the stream came about; always `extracted`
+- `stream_index` — one more than the number the inbound stream carried, because this node forwards that stream on and emits its own beside it. It is NOT a count of this lane's streams: with inbound streams 0 and 1 the lane carries 0 and 1 forwarded and 1 and 2 emitted, so the number 1 appears twice and a consumer cannot use it alone to tell two streams apart. When the inbound stream named no number — nothing requires it to — this node falls back to a count of its own, which counts only the streams it had to number this way: an inbound 0 followed by an unnumbered stream gives 1 and then 0
+- `width` — pixel width; best-effort, read from the bytes
+- `height` — pixel height; best-effort, read from the bytes
+- `name` — a name for this output; the input's name, kept; else derived from the object
+
+A description this node received is nested under `source`, exactly as its producer sent
+it: nothing is filtered out of it. The chain goes as deep as the pipeline is long, and
+a key in there is that producer's statement about its own stream, not this node's. A
+stream that arrived with no description, or with an empty one, gets no `source` key at all.
+
 ## Upstream docs
 
 - [Depth Anything V2 Small model page](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf)

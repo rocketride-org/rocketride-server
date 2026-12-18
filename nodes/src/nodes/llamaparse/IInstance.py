@@ -25,9 +25,50 @@ import base64
 import json
 from typing import List, Optional
 from rocketlib import IInstanceBase, Entry, debug
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.schema import Doc
 from .IGlobal import IGlobal
 from .scale import extract_markdown_tables
+
+#: What a document fails with when its processing raised an error that is not a refusal. Fixed: an
+#: error body is never written as the document's text, since it may echo a value the job submitted
+#: (a 422 naming the webhook_url or a key of the advanced block).
+PARSE_FAILED = 'LlamaParse: the document could not be parsed'
+
+
+def parse_failure(error: BaseException) -> str:
+    """
+    The sentence a document fails with when its processing raised: fixed, the provider's words sanitized after it.
+
+    Args:
+        error: What the processing raised.
+
+    Returns:
+        A ``parser.LlamaParseRefused``'s own sentence, as it is (sanitizing it
+        would read "the key: check ..." as a labelled key). A
+        ``parser.LlamaParseFailed``'s: ``PARSE_FAILED`` then its sentence, the
+        node's own words. Anything else: ``PARSE_FAILED`` with the error's
+        type, then the error's text through ``sanitize_provider_message`` (no
+        URL, host or key; one line of at most 300 characters) when any is left.
+    """
+    # The parser's own failure types; a parser that never loaded raised neither
+    try:
+        from .parser import LlamaParseFailed, LlamaParseRefused
+    except Exception:  # noqa: BLE001 - the parser never loaded, so nothing it raises is here
+        LlamaParseFailed = LlamaParseRefused = ()
+
+    # A refusal names its cause and where to fix it, in the node's own words
+    if isinstance(error, LlamaParseRefused):
+        return str(error)
+
+    # A failure the parser saw itself (no answer within its wait, no document) is the node's sentence too
+    said = sanitize_provider_message(str(error))
+    if isinstance(error, LlamaParseFailed):
+        return f'{PARSE_FAILED}: {said}'
+
+    # Anything else is named by its type, the provider's words sanitized after it
+    sentence = f'{PARSE_FAILED} ({type(error).__name__})'
+    return f'{sentence}: {said}' if said else sentence
 
 
 class IInstance(IInstanceBase):
@@ -39,6 +80,23 @@ class IInstance(IInstanceBase):
     _current_text: Optional[str]
     _document_data: bytes
     _target_object_writer: Optional[object]
+
+    # This call's parser, from the control's cache for its parse configuration
+    _call_parser = None
+
+    def _parser(self):
+        """
+        This call's parser: the control's client for the call's parse configuration.
+
+        Returns:
+            The ``Parser`` (built on the control's first call with this configuration).
+
+        Raises:
+            RuntimeError: The call's advanced block is not a JSON object.
+        """
+        if self._call_parser is None:
+            self._call_parser = self.IGlobal.parser_for(self.settings)
+        return self._call_parser
 
     def open(self, object: Entry):
         """Call from engLib, process object startup."""
@@ -73,8 +131,8 @@ class IInstance(IInstanceBase):
                 # Parse the document using LlamaParse
                 with self.IGlobal._parserLock:
                     debug('LlamaParse Instance: Acquired parser lock')
-                    if self.IGlobal._parser:
-                        result = self.IGlobal._parser.parse(
+                    if self._parser():
+                        result = self._parser().parse(
                             file_data=self._document_data,
                             file_name=self._current_object.fileName,
                         )
@@ -137,9 +195,11 @@ class IInstance(IInstanceBase):
                 debug('LlamaParse Instance: Skipping document processing (no data or object failed)')
 
         except Exception as e:
-            debug(f'LlamaParse Instance: Error processing document: {str(e)}')
+            debug(f'LlamaParse Instance: Error processing document: {sanitize_provider_message(str(e))}')
             if hasattr(self, '_current_object') and self._current_object:
-                self._current_object.completionCode(str(e))
+                # A refusal is the node's own sentence; anything else is the fixed sentence and the
+                # error's words sanitized, never its raw text (parse_failure); nothing was written for it
+                self._current_object.completionCode(parse_failure(e))
 
         finally:
             # Clean up
@@ -177,7 +237,7 @@ class IInstance(IInstanceBase):
                     else:
                         debug('LlamaParse Instance: OMET tag has no value attribute')
                 except (json.JSONDecodeError, UnicodeDecodeError) as e:
-                    debug(f'LlamaParse Instance: Could not parse OMET metadata: {e}')
+                    debug(f'LlamaParse Instance: Could not parse OMET metadata: {type(e).__name__}')
                     self._current_metadata = None
 
             # Begin tag - start of a data stream
@@ -213,7 +273,7 @@ class IInstance(IInstanceBase):
                             )
 
                     except Exception as e:
-                        debug(f'LlamaParse Instance: asBytes access failed: {e}')
+                        debug(f'LlamaParse Instance: asBytes access failed: {type(e).__name__}')
 
                         # Method 2: Try to get size at least for logging
                         try:
@@ -225,7 +285,7 @@ class IInstance(IInstanceBase):
                             debug(f'LlamaParse Instance: Even size access failed: {e2}')
 
                 except Exception as e:
-                    debug(f'LlamaParse Instance: Complete SDAT tag processing failed: {e}')
+                    debug(f'LlamaParse Instance: Complete SDAT tag processing failed: {type(e).__name__}')
 
             # End tag - end of data stream, process the accumulated data
             elif tag_id_str.endswith('SEND'):
@@ -249,7 +309,7 @@ class IInstance(IInstanceBase):
                     self._document_data = b''  # clear buffer
                     debug('LlamaParse Instance: Completed processing tag stream')
                 except Exception as e:
-                    debug(f'LlamaParse Instance: Error processing document data: {e}')
+                    debug(f'LlamaParse Instance: Error processing document data: {type(e).__name__}')
 
             # Object begin/end tags - just log them
             elif tag_id_str.endswith('OBEG'):
@@ -270,25 +330,51 @@ class IInstance(IInstanceBase):
             )
 
     def _process_document(self, document_data: bytes, mime_type: str):
-        """Process document data using LlamaParse."""
+        """
+        Process document data using LlamaParse.
+
+        The call's parse configuration is resolved first: one that cannot build
+        a client (an advanced block that is not a JSON object, an argument the
+        SDK refuses, an option the node does not pass) fails the object through
+        ``completionCode``, as ``close()`` reports a parse error, and nothing is
+        emitted for it. So does a parse LlamaParse refused
+        (``parser.LlamaParseRefused``: the connection's key).
+        Any other error past that point fails the object with
+        ``parse_failure``'s fixed sentence, the provider's words sanitized
+        after it; its text is never written to a lane.
+
+        Args:
+            document_data: The document's bytes, gathered from the tag lane.
+            mime_type: Its MIME type from the object's metadata; empty when unknown.
+        """
+        # Step 1: this call's parser; a configuration error fails the object, it is never parsed text
+        try:
+            self._parser()
+        except Exception as e:
+            debug(f'LlamaParse Instance: Parse configuration refused: {e}')
+            if getattr(self, '_current_object', None):
+                self._current_object.completionCode(str(e))
+            return
+
+        # Step 2: parse the document and emit what it holds
         try:
             debug(f'LlamaParse Instance: Sending document to LlamaParse: {len(document_data)} bytes, MIME: {mime_type}')
 
             # Parse the document using LlamaParse
             with self.IGlobal._parserLock:
                 debug('LlamaParse Instance: Acquired parser lock')
-                if self.IGlobal._parser:
+                if self._parser():
                     # For images, ensure we get markdown output
                     if mime_type.startswith('image/'):
                         debug('LlamaParse Instance: Processing image file')
                         # Parse image - result_type is configured in the parser
-                        result = self.IGlobal._parser.parse(
+                        result = self._parser().parse(
                             file_data=document_data,
                             file_name=self._current_object.fileName,
                         )
                     else:
                         # For documents, use the configured result_type
-                        result = self.IGlobal._parser.parse(
+                        result = self._parser().parse(
                             file_data=document_data,
                             file_name=self._current_object.fileName,
                         )
@@ -307,10 +393,8 @@ class IInstance(IInstanceBase):
                             f'LlamaParse Instance: Parser returned {len(text) if text else 0} characters (legacy format)'
                         )
 
+                    # The type and the length above are logged; the text is the caller's document and never is
                     debug(f'LlamaParse Instance: Parser result type: {type(result)}')
-
-                    if text:
-                        debug(f'LlamaParse Instance: First 200 chars of result: {str(text)[:200]}')
                 else:
                     debug('LlamaParse Instance: No parser available')
                     text = ''
@@ -320,13 +404,14 @@ class IInstance(IInstanceBase):
                 text = ' '.join(text)
                 debug('LlamaParse Instance: Converted list to string')
 
-            # Ensure we have text content
+            # A parse that failed raised above, so no text here is a parse that completed on a blank
+            # document: the note says so in its place
             if not text or len(text.strip()) == 0:
                 debug('LlamaParse Instance: No text content extracted, creating fallback message')
                 if mime_type.startswith('image/'):
-                    text = f'# Image Processing Result\n\nThis image was processed by LlamaParse but no text content was extracted.\n\n**File Type:** {mime_type}\n**File Size:** {len(document_data)} bytes\n\n*Note: This may indicate that the image contains no readable text or the OCR processing was unsuccessful.*'
+                    text = f'# Image Processing Result\n\nThis image was processed by LlamaParse but no text content was extracted.\n\n**File Type:** {mime_type}\n**File Size:** {len(document_data)} bytes\n\n*Note: This may indicate that the image contains no readable text.*'
                 else:
-                    text = f'# Document Processing Result\n\nThis document was processed by LlamaParse but no text content was extracted.\n\n**File Type:** {mime_type}\n**File Size:** {len(document_data)} bytes\n\n*Note: This may indicate that the document is empty or the parsing was unsuccessful.*'
+                    text = f'# Document Processing Result\n\nThis document was processed by LlamaParse but no text content was extracted.\n\n**File Type:** {mime_type}\n**File Size:** {len(document_data)} bytes\n\n*Note: This may indicate that the document is empty.*'
 
             # Extract tables from the parsed text and structured data
             self.extract_tables_from_text(text)
@@ -359,17 +444,29 @@ class IInstance(IInstanceBase):
                 debug('LlamaParse Instance: Sent document to documents lane')
 
         except Exception as e:
-            debug(f'LlamaParse Instance: LlamaParse processing failed: {type(e).__name__}: {e}')
+            # A refused parse (the connection's key) fails the object with
+            # the sentence that names it, as close() does; nothing is emitted for it. The parser
+            # module is loaded by now: it built this call's parser
+            from .parser import LlamaParseRefused
+
+            if isinstance(e, LlamaParseRefused):
+                debug(f'LlamaParse Instance: Parse refused: {e}')
+                if getattr(self, '_current_object', None):
+                    self._current_object.completionCode(str(e))
+                return
+            debug(
+                f'LlamaParse Instance: LlamaParse processing failed: {type(e).__name__}: '
+                f'{sanitize_provider_message(str(e))}'
+            )
             import traceback
 
-            debug(f'LlamaParse Instance: Full traceback: {traceback.format_exc()}')
+            # The frames alone: the exception's own line is the provider's text, logged sanitized above
+            debug(f'LlamaParse Instance: Full traceback: {"".join(traceback.format_tb(e.__traceback__))}')
 
-            # Create error message as markdown
-            error_text = f'# LlamaParse Processing Error\n\n**Error Type:** {type(e).__name__}\n**Error Message:** {str(e)}\n\n**File Type:** {mime_type}\n**File Size:** {len(document_data)} bytes\n\n*The document could not be processed due to an error in the LlamaParse service.*'
-
-            # Write error message to text lane
-            if self.instance.hasListener('text'):
-                self.instance.writeText(error_text)
+            # Any other failure fails the object too, with a fixed sentence and the provider's words
+            # sanitized: an error body is never written to the text lane as the document's content
+            if getattr(self, '_current_object', None):
+                self._current_object.completionCode(parse_failure(e))
 
     def extract_tables_from_text(self, text: str):
         """Extract tables from parsed text and write them to the table lane."""
@@ -390,7 +487,7 @@ class IInstance(IInstanceBase):
                     self.instance.writeTable(table)
 
         except Exception as e:
-            debug(f'LlamaParse Instance: Error extracting tables: {str(e)}')
+            debug(f'LlamaParse Instance: Error extracting tables: {type(e).__name__}')
 
     def extract_tables_from_structured_data(self, structured_data: list):
         """Extract tables from structured data and write them to the table lane."""
@@ -416,7 +513,7 @@ class IInstance(IInstanceBase):
             debug(f'LlamaParse Instance: Processed {tables_found} structured tables')
 
         except Exception as e:
-            debug(f'LlamaParse Instance: Error extracting structured tables: {str(e)}')
+            debug(f'LlamaParse Instance: Error extracting structured tables: {type(e).__name__}')
 
     def _convert_table_to_markdown(self, table_item: dict) -> str:
         """Convert a structured table item to markdown format."""
@@ -447,7 +544,7 @@ class IInstance(IInstanceBase):
             return '\n'.join(markdown_lines)
 
         except Exception as e:
-            debug(f'LlamaParse Instance: Error converting table to markdown: {str(e)}')
+            debug(f'LlamaParse Instance: Error converting table to markdown: {type(e).__name__}')
             return ''
 
     def writeText(self, text: str):
@@ -491,7 +588,33 @@ class IInstance(IInstanceBase):
         return self.preventDefault()
 
     def writeDocuments(self, documents: List[Doc]):
-        """Call from engLib, process document objects."""
+        """
+        Call from engLib, process document objects: each supported document parsed, its text emitted.
+
+        The parsed documents go out together on the documents lane once every
+        document of the call is parsed. Each document's text is also handed to
+        this node's own ``writeText`` handler, which only adds it to
+        ``_current_text``; nothing writes that buffer to the text lane, so this
+        call puts nothing on the text lane.
+
+        A parse that fails (``parser.Parser.parse`` raised) fails the object
+        through ``completionCode`` with ``parse_failure``'s sentence and ends
+        the call there: no lane is written, so none of the call's documents,
+        those parsed before the failed one included, goes out. A later call on
+        the failed object parses nothing and writes nothing.
+
+        Args:
+            documents: The documents received, their ``page_content`` base64.
+
+        Returns:
+            ``preventDefault()``: the original documents are never forwarded.
+        """
+        # A failed object gets nothing more: a later call's documents are neither
+        # parsed nor forwarded, since close cannot take back what was emitted
+        if getattr(getattr(self, '_current_object', None), 'objectFailed', False):
+            debug('LlamaParse Instance: Skipping document processing (object failed)')
+            return self.preventDefault()
+
         debug(f'LlamaParse Instance: Processing {len(documents)} document objects')
         txtdocs: List[Doc] = []
 
@@ -515,11 +638,21 @@ class IInstance(IInstanceBase):
             # Parse the document using LlamaParse
             with self.IGlobal._parserLock:
                 debug('LlamaParse Instance: Acquired parser lock for document object')
-                if self.IGlobal._parser:
+                if self._parser():
                     debug(f'LlamaParse Instance: Calling parser for document object: {self._current_object.fileName}')
-                    result = self.IGlobal._parser.parse(
-                        file_data=document_data, file_name=self._current_object.fileName
-                    )
+                    try:
+                        result = self._parser().parse(file_data=document_data, file_name=self._current_object.fileName)
+                    except Exception as e:
+                        # A failed parse fails the object and ends the call before the documents
+                        # lane is written, so no document of the call goes out; its error's words
+                        # are logged sanitized, never written as content
+                        debug(
+                            f'LlamaParse Instance: LlamaParse processing failed: {type(e).__name__}: '
+                            f'{sanitize_provider_message(str(e))}'
+                        )
+                        if getattr(self, '_current_object', None):
+                            self._current_object.completionCode(parse_failure(e))
+                        return self.preventDefault()
                     # Handle both old string format and new dict format
                     if isinstance(result, dict):
                         text = result.get('text', '')

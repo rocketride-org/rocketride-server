@@ -31,8 +31,8 @@ A skill is a ``SKILL.md`` file: YAML frontmatter carrying ``name`` and
 read from a folder may also bundle other files (references, templates,
 scripts) that an agent reads on demand.
 
-Pure Python apart from the async file store calls in ``load_folder``, so the
-parsing rules can be tested without an engine.
+Pure Python apart from the file store calls in ``load_folder`` (the node's
+``self.files``), so the parsing rules can be tested without an engine.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ MAX_DESCRIPTION_LENGTH = 1024
 # Longest name or description accepted before it is normalized or cut.
 MAX_FIELD_CHARS = 8 * 1024
 
-# Limits on what one folder may make the node read at startup.
+# Limits on what one folder may make the node read for a call.
 MAX_SKILL_MD_BYTES = 256 * 1024
 MAX_FILES_PER_SKILL = 200
 MAX_FOLDER_DEPTH = 5
@@ -275,34 +275,42 @@ def relative_file_path(raw: Any) -> str:
     return path.lstrip('/')
 
 
-async def load_folder(store: Any, folder: str) -> Tuple[List[Skill], List[str]]:
-    """Read the skills in ``folder`` of a file store.
+def load_folder(store: Any, folder: str) -> Tuple[List[Skill], List[str]]:
+    """Read the skills in ``folder`` of a file store (the node's ``self.files``).
 
     ``folder`` is either one skill (it holds a SKILL.md) or a folder of skills
-    (each subfolder holding a SKILL.md). Returns ``(skills, warnings)``; a
-    subfolder that cannot be read or parsed is reported and skipped.
+    (each subfolder holding a SKILL.md), a path inside the ``.node-storage``
+    folder the files door reaches (it may begin with a scope word, as
+    ``@team/skills``). Returns ``(skills, warnings)``; a subfolder that cannot
+    be read or parsed is reported and skipped.
     """
+    # Step 1: the folder's entries: a folder no one wrote to lists empty
     folder = folder.strip().strip('/')
-    listing = await store.list_dir(folder)
+    listing = store.list_dir(folder)
     entries = listing.get('entries') or []
 
+    # Step 2: one skill when the folder holds a SKILL.md itself, else one per subfolder
     if any(e.get('type') == 'file' and e.get('name') == SKILL_FILE for e in entries):
         skill_dirs = [folder]
     else:
         skill_dirs = [_join(folder, e['name']) for e in entries if e.get('type') == 'dir']
 
+    # Step 3: an empty or skill-less folder is reported, never raised
     skills: List[Skill] = []
     warnings: List[str] = []
     if not entries:
-        warnings.append(f'no skills found: folder {folder!r} is empty or does not exist in your files')
+        warnings.append(
+            f'no skills found: folder {folder!r} is empty or does not exist in your node storage (.node-storage)'
+        )
         return skills, warnings
     if not skill_dirs:
         warnings.append(f'no skills found in folder {folder!r}: expected a SKILL.md, or subfolders that each hold one')
         return skills, warnings
 
+    # Step 4: each skill folder read on its own: one that fails is reported and skipped
     for skill_dir in skill_dirs:
         try:
-            skill = await _load_skill_dir(store, skill_dir, warnings)
+            skill = _load_skill_dir(store, skill_dir, warnings)
         except SkillError as e:
             warnings.append(f'folder {skill_dir!r}: {e}')
             continue
@@ -314,14 +322,14 @@ async def load_folder(store: Any, folder: str) -> Tuple[List[Skill], List[str]]:
     return skills, warnings
 
 
-async def _load_skill_dir(store: Any, skill_dir: str, warnings: List[str]) -> Optional[Skill]:
+def _load_skill_dir(store: Any, skill_dir: str, warnings: List[str]) -> Optional[Skill]:
     """Read one skill folder: its SKILL.md and the list of its other files."""
-    paths = await _walk(store, skill_dir, warnings)
+    paths = _walk(store, skill_dir, warnings)
     if SKILL_FILE not in paths:
         warnings.append(f'folder {skill_dir!r} was skipped: it has no {SKILL_FILE}')
         return None
 
-    raw = await store.read(paths.pop(SKILL_FILE), max_size=MAX_SKILL_MD_BYTES)
+    raw = store.read(paths.pop(SKILL_FILE), max_size=MAX_SKILL_MD_BYTES)
     try:
         text = raw.decode('utf-8')
     except UnicodeDecodeError as e:
@@ -335,7 +343,7 @@ async def _load_skill_dir(store: Any, skill_dir: str, warnings: List[str]) -> Op
     )
 
 
-async def _walk(store: Any, root: str, warnings: List[str]) -> Dict[str, str]:
+def _walk(store: Any, root: str, warnings: List[str]) -> Dict[str, str]:
     """Map every file under ``root`` (path relative to root) to its store path, within the limits.
 
     SKILL.md is always kept; the file cap applies only to the bundled files.
@@ -345,11 +353,12 @@ async def _walk(store: Any, root: str, warnings: List[str]) -> Dict[str, str]:
     pending: List[Tuple[str, int]] = [('', 0)]
     while pending and not capped:
         rel_dir, depth = pending.pop(0)
-        listing = await store.list_dir(_join(root, rel_dir))
+        listing = store.list_dir(_join(root, rel_dir))
         for entry in listing.get('entries') or []:
             rel = _join(rel_dir, entry['name'])
             if entry.get('type') == 'dir':
-                if depth + 1 < MAX_FOLDER_DEPTH:
+                # The skill folder is depth 0: a folder MAX_FOLDER_DEPTH levels below it is read, a deeper one is not
+                if depth + 1 <= MAX_FOLDER_DEPTH:
                     pending.append((rel, depth + 1))
                 continue
             if rel != SKILL_FILE and len(found) - (SKILL_FILE in found) >= MAX_FILES_PER_SKILL:

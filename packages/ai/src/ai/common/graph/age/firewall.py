@@ -23,14 +23,23 @@
 
 """Query firewall for the Cypher -> AGE pipeline.
 
-Two rule families, applied per the design:
+Three rule families, applied per the design:
 
 - **Resource caps** — enforced on BOTH paths (safe and raw EXECUTE). Raw
-  execute skips *semantic* checks, never resource limits: a runaway traversal
+  execute skips the read-only rule, never resource limits: a runaway traversal
   is just as expensive when a trusted app submits it. The database-side
   backstop is a ``statement_timeout`` the emitter sets per transaction.
-- **Semantic rules** — safe path only. Writes and procedure CALLs are
-  rejected here before translation; the true guard is the read-only
+- **Reach rules** — enforced on BOTH paths (:func:`check_reach`). Procedure
+  CALLs and any function off :data:`READ_ONLY_FUNCTIONS` (a schema-qualified
+  one above all: AGE runs it as the Postgres function it names) are rejected,
+  and :data:`REFUSED_FUNCTIONS` / :data:`REFUSED_FUNCTION_PREFIXES` name the
+  ones that run SQL text or reach outside the graph, refused even if the list
+  ever grows to hold one. A write is a write of graph data (CREATE, MERGE,
+  SET, DELETE, REMOVE clauses), never a licence to call Postgres: on develop
+  the raw path ran ``pg_catalog.query_to_xml('<any SQL>', ...)`` as the
+  connection's role and committed it.
+- **Read-only rule** — safe path only. Write clauses are rejected here
+  before translation; the true guard against writes is the read-only
   transaction the node runs safe queries in (server-side, like FalkorDB's
   RO_QUERY), with this check giving precise, pre-flight errors.
 
@@ -141,13 +150,172 @@ def check_resource_caps(facts: CypherFacts, config: FirewallConfig) -> None:
             raise AgeFirewallRejected('invalid_var_length_range', f'lower bound {lower} exceeds upper bound {upper}')
 
 
+#: The functions a query may call, read or write (both paths): openCypher's and Apache AGE's own aggregates and
+#: scalar, list, string and math functions, by their lower-case names (the analysis lower-cases what it collects).
+#: Nothing else, so a Postgres function is never reachable from either path: AGE runs a schema-qualified
+#: name (``pg_catalog.query_to_xml``, ``pg_catalog.set_config``, ``pg_catalog.pg_advisory_lock``) as the
+#: Postgres function it names, and a READ ONLY transaction refuses none of those.
+#: ``datetime`` and ``shortestpath`` are listed so the capability table refuses them with its own guidance.
+READ_ONLY_FUNCTIONS = frozenset(
+    {
+        # a predicate the openCypher grammar parses as a function invocation (EXISTS is an oC_FunctionName):
+        # WHERE exists(n.prop) runs on the node today
+        'exists',
+        # aggregates
+        'avg',
+        'collect',
+        'count',
+        'max',
+        'min',
+        'percentilecont',
+        'percentiledisc',
+        'stdev',
+        'stdevp',
+        'sum',
+        # scalars
+        'coalesce',
+        'end_id',
+        'endnode',
+        'head',
+        'id',
+        'label',
+        'last',
+        'length',
+        'properties',
+        'size',
+        'start_id',
+        'startnode',
+        'timestamp',
+        'toboolean',
+        'tofloat',
+        'tointeger',
+        'type',
+        # lists
+        'keys',
+        'labels',
+        'nodes',
+        'range',
+        'relationships',
+        'reverse',
+        'tail',
+        'tobooleanlist',
+        'tofloatlist',
+        'tointegerlist',
+        'tostringlist',
+        # strings
+        'left',
+        'ltrim',
+        'replace',
+        'right',
+        'rtrim',
+        'split',
+        'substring',
+        'tolower',
+        'tostring',
+        'toupper',
+        'trim',
+        # numbers
+        'abs',
+        'ceil',
+        'floor',
+        'rand',
+        'round',
+        'sign',
+        'e',
+        'exp',
+        'log',
+        'log10',
+        'sqrt',
+        'pi',
+        'acos',
+        'asin',
+        'atan',
+        'atan2',
+        'cos',
+        'cot',
+        'degrees',
+        'haversin',
+        'radians',
+        'sin',
+        'tan',
+        # refused by the capability table, with its guidance
+        'datetime',
+        'shortestpath',
+    }
+)
+
+
+#: Postgres functions that run SQL text, touch files, sessions, settings, locks or sequences, or reach another
+#: database: refused on BOTH paths by name, whatever :data:`READ_ONLY_FUNCTIONS` holds. A Cypher write needs
+#: none of them (its clauses are CREATE, MERGE, SET, DELETE, REMOVE; AGE's own sequences are advanced by the SQL
+#: AGE generates, never by a Cypher function call), so ``nextval`` and its kin are refused outright.
+REFUSED_FUNCTIONS = frozenset(
+    {
+        'set_config',
+        'pg_notify',
+        'pg_terminate_backend',
+        'pg_cancel_backend',
+        'nextval',
+        'setval',
+        'currval',
+        'lastval',
+    }
+)
+
+#: Name prefixes of the same kind: the query-text and table XML helpers (``query_to_xml``,
+#: ``query_to_xmlschema``, ``query_to_xml_and_xmlschema``, ``cursor_to_xml``, ``table_to_xml``, ...),
+#: ``dblink*``, large objects (``lo_import``, ``lo_export``, ...), file reads and listings, advisory locks
+#: and ``pg_sleep*``.
+REFUSED_FUNCTION_PREFIXES = (
+    'query_to_xml',
+    'cursor_to_xml',
+    'table_to_xml',
+    'schema_to_xml',
+    'database_to_xml',
+    'dblink',
+    'lo_',
+    'pg_read_',
+    'pg_ls_',
+    'pg_advisory',
+    'pg_sleep',
+)
+
+
+def check_reach(facts: CypherFacts) -> None:
+    """
+    Reach rules — BOTH paths. Rejects procedure CALLs and any function that is not a listed Cypher function.
+
+    A schema-qualified name is refused first (AGE runs it as the Postgres function it names), then a name on
+    :data:`REFUSED_FUNCTIONS` or starting with one of :data:`REFUSED_FUNCTION_PREFIXES`, then any name off
+    :data:`READ_ONLY_FUNCTIONS`.
+    """
+    if facts.has_call:
+        raise AgeFirewallRejected('procedure_call', 'CALL is not allowed; a query calls only the Cypher functions')
+    for name in sorted(facts.function_names):
+        # Back-quotes name the same function (`pg_catalog`.`set_config`); a dot left after them is a schema
+        bare = name.replace('`', '')
+        if '.' in bare:
+            raise AgeFirewallRejected(
+                'schema_qualified_function',
+                f'{bare}() names a schema; a query calls only the Cypher functions',
+            )
+        if bare in REFUSED_FUNCTIONS or bare.startswith(REFUSED_FUNCTION_PREFIXES):
+            raise AgeFirewallRejected(
+                'function_refused',
+                f'{bare}() runs SQL text or reaches outside the graph; a query calls only the Cypher functions',
+            )
+        if bare not in READ_ONLY_FUNCTIONS:
+            raise AgeFirewallRejected(
+                'function_not_allowed',
+                f'{bare}() is not one of the Cypher functions a query may call',
+            )
+
+
 def check_semantics_readonly(facts: CypherFacts) -> None:
-    """Semantic rules — safe path only. Rejects writes and procedure CALLs."""
+    """Read-only rule — safe path only. Rejects write clauses; :func:`check_reach` runs on both paths."""
     if facts.write_clauses:
         clauses = ', '.join(sorted(facts.write_clauses))
         raise AgeFirewallRejected(
             'write_clause',
             f'{clauses} not allowed on the read-only path (use the execute path for writes)',
         )
-    if facts.has_call:
-        raise AgeFirewallRejected('procedure_call', 'CALL is not allowed on the read-only path')

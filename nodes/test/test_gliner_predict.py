@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -60,13 +61,9 @@ def _load_recognizer_module():
             Config=types.SimpleNamespace(getNodeConfig=lambda *a, **k: {}),
         ),
         'ai.common.models': types.SimpleNamespace(GLiNER=lambda *a, **k: None),
-        # glinerRecognizer imports make_device_lock from here; a plain lock stands in
-        # for it, since these tests set _predict_lock themselves.
-        'ai.common.models.base': types.SimpleNamespace(make_device_lock=threading.Lock),
     }
     stubs[package_name].__path__ = [os.path.abspath(_ANON_DIR)]
     stubs['ai'].common = stubs['ai.common']
-    stubs['ai.common.models'].base = stubs['ai.common.models.base']
 
     path = os.path.join(_ANON_DIR, 'glinerRecognizer.py')
     spec = importlib.util.spec_from_file_location(f'{package_name}.glinerRecognizer', path)
@@ -139,11 +136,19 @@ class _MarkerModel:
                 self.active -= 1
 
 
+class _Process:
+    """Stands in for the IGlobal's ``self.process``: predict() takes a pool of its own from it."""
+
+    def new_executor(self, max_workers=None):
+        return ThreadPoolExecutor(max_workers=max_workers)
+
+
 def make_recognizer(model):
     """Build a recognizer with only what predict() touches."""
     instance = GliNERRecognizer.__new__(GliNERRecognizer)
     instance.model = model
     instance._predict_lock = threading.Lock()
+    instance._process = _Process()
     return instance
 
 
@@ -322,9 +327,9 @@ def test_a_cause_without_a_message_is_named_by_its_type():
 def test_successful_empty_prediction_still_returns_original_text():
     """A prediction that succeeds and finds nothing is a valid result, not a failure."""
     recognizer = make_recognizer(_MarkerModel(marker='NOT_PRESENT'))
-    recognizer.redaction_style = 'mask'
-    recognizer.anonymize_char = 'X'
-    assert recognizer.process('Nothing matched.', ['person']) == 'Nothing matched.'
+    # The redaction is the call's, passed in; the recognizer holds none
+    result = recognizer.process('Nothing matched.', ['person'], redaction_style='mask', anonymize_char='X')
+    assert result == 'Nothing matched.'
 
 
 @pytest.mark.parametrize('label_count', [1, 40, 70])

@@ -2,13 +2,12 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Ask a question",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -21,24 +20,17 @@
     },
     {
       "id": "db_hotdata_1",
-      "provider": "db_hotdata",
+      "provider": "rocketride.db_hotdata",
       "name": "Hotdata",
       "config": {
-        "profile": "default",
-        "default": {
-          "apikey": "${ROCKETRIDE_DB_HOTDATA_KEY}",
-          "workspace_id": "${ROCKETRIDE_DB_HOTDATA_WORKSPACE_ID}",
-          "api_url": "",
-          "ttl": "24h",
-          "table": "pipeline_data",
-          "db_description": "Scratch database for this run. Load data with load_data before asking questions.",
-          "max_attempts": 3,
-          "max_execute_rows": 25000,
-          "allow_execute": false,
-          "job_timeout_secs": 300,
-          "async_after_ms": 5000
-        },
-        "parameters": {}
+        "db_description": "Scratch database for this run. Load data with load_data before asking questions.",
+        "allow_execute": false,
+        "async_after_ms": 5000,
+        "job_timeout_secs": 300,
+        "max_attempts": 3,
+        "max_execute_rows": 25000,
+        "table": "pipeline_data",
+        "ttl": "24h"
       },
       "input": [
         {
@@ -57,15 +49,9 @@
     },
     {
       "id": "llm_anthropic_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-        },
-        "parameters": {}
-      },
+      "config": {"model": "claude-sonnet-4-6"},
       "control": [
         {
           "classType": "llm",
@@ -83,7 +69,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {
         "laneName": "answers"
@@ -105,7 +91,7 @@
     },
     {
       "id": "response_table_1",
-      "provider": "response_table",
+      "provider": "rocketride.response_table",
       "name": "Return Table",
       "config": {
         "laneName": "table"
@@ -126,6 +112,7 @@
       }
     }
   ],
+  "schema": 2,
   "version": 1,
   "isLocked": false,
   "project_id": "a1488265-190a-4dbc-b8bc-4b4e6a0759a6"

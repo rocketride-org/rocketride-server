@@ -58,15 +58,19 @@ const styles: Record<string, CSSProperties> = {
  * (self and the home app filtered out — they are launchers, not launchable).
  */
 const DesktopProvider: React.FC = () => {
+	// The identity's entries: on OSS they include every reachable app and the
+	// agents just taken off the desktop, each with onDesktop false
 	const { desktopApps } = useSubscriptions();
 
+	// What the desktop shows: the entries on it, launchers excluded, by name
 	const apps = useMemo(
 		() => desktopApps
-			.filter((a) => a.id !== 'rocketride.home' && a.id !== 'rocketride.hello' && a.id !== 'rocketride.pipeBuilder')
+			.filter((a) => a.onDesktop && a.id !== 'rocketride.home' && a.id !== 'rocketride.hello' && a.id !== 'rocketride.pipeBuilder')
 			.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '')),
 		[desktopApps],
 	);
 
+	// A host whose shell predates DesktopView gets a notice, not a crash
 	if (!DesktopView) {
 		return <div style={styles.unavailable}>The desktop requires a newer shell.</div>;
 	}

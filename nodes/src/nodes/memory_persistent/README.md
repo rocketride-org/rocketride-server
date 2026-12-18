@@ -1,23 +1,29 @@
 # memory_persistent
 
-A RocketRide filter node that carries session memory across pipeline work by
-`session_id`. Pick it when downstream nodes need prior session state; use
-`memory_internal` for temporary, instance-scoped agent scratch space.
+A RocketRide filter node designed to carry session memory across pipeline work
+by `session_id`. Do not pick it for conversation memory until questions can
+carry a `session_id`; use `memory_internal` for temporary, instance-scoped agent
+scratch space.
+
+Experimental: a `Question` has no metadata field today, so no `session_id`
+reaches the node and it stores nothing. To continue a conversation, send the
+history with each question.
 
 ## About Redis
 
 Redis is an optional backend this node uses for session values, metadata, and
 operation history. Select it when memory must outlive the Python process; the
-alternative backend keeps the same data in process for testing and development.
+default backend keeps the same data in the node's state, which the server holds.
 
 ## What it does
 
-On the `questions` lane, the node resumes or creates the session named in
+Intended behavior, once a question can carry a `session_id` (today nothing is
+stored): on the `questions` lane, the node resumes or creates the session named in
 question metadata and attaches its stored values as `memory_context` before
 forwarding the question. On the `answers` lane, it writes the answer text to
 `last_answer`, increments `answer_count`, and forwards the answer unchanged.
-Choose it over `memory_internal` when this lane-based session context, a Redis
-backend, or configurable expiry is needed.
+Once that works, choose it over `memory_internal` when this lane-based session
+context, a Redis backend, or configurable expiry is needed.
 
 ## Lanes
 
@@ -28,31 +34,55 @@ backend, or configurable expiry is needed.
 
 ## Profiles
 
-Default: `memory`, the in-process store.
+Default: `memory` (**In-Memory (testing)**), which keeps the sessions in the
+node's state.
 
 | Profile | Backend | Session lifetime |
 | --- | --- | --- |
-| `memory` *(default)* | In-memory | No expiry. |
+| `memory` *(default)* | The node's state | Up to seven days after the last write. |
 | `redis` | Redis at `localhost:6379` | 24 hours. |
-| `custom` | Redis at a supplied connection | 24 hours. |
+| `connection` | The Redis of a connection chosen in Settings > Agent Connections | 24 hours. |
 
-Start with `memory` for a local test, then select `redis` when a process-local
-store is not sufficient, or `custom` to point at a Redis instance other than
-the default `localhost:6379`.
+Start with `memory`, then select `redis` when fifteen sessions per caller are
+not enough; change its host and port to reach a Redis instance other than
+the default `localhost:6379`. Select `connection` to use a Redis connection
+chosen in Settings > Agent Connections instead of the node's own Redis
+settings.
 
 ## Configuration
 
-Choose a backend first. The in-memory default is appropriate for testing; a
-Redis deployment needs its connection values and a retention policy. The
-generated schema below is the complete field reference.
+Choose a backend first. The default keeps sessions in the node's state, which
+the server stores for the caller, so any engine replica serves the next call;
+it holds at most 15 sessions per caller and keeps a session at most seven days
+after its last write. A Redis deployment needs its connection values and a
+retention policy. The history cap, auto-summarization and session TTL are
+per-call parameters. The generated schema below is the complete field
+reference.
 
 ### Backend
 
-`backend` accepts `memory` or `redis` and defaults to `memory`. The memory
-backend is thread-safe and limits itself to 1,000 active sessions; it is useful
-for testing and development but its contents live only in the engine process.
-Switch to `redis` for a shared or process-surviving store. Any other backend
-value stops initialization with a `ValueError`.
+`backend` accepts `memory`, `redis` or `connection` and defaults to `memory`. The memory
+backend keeps each session as one value of the node's state, plus one index
+of the sessions, under the keys `memory_persistent.session:<id>` and
+`memory_persistent.sessions`. A scope holds at most 64 state keys, shared by
+every node of every pipeline that reaches it, so this node keeps at most 15
+sessions per caller (a quarter of them), and the server, not the engine
+process, holds them. Switch to `redis` for more sessions or for a retention
+policy of your own; `connection` is the Redis backend on a Redis connection.
+
+### Whose sessions
+
+A session is one caller's conversation. A call with a caller (a chat, a
+webhook) keeps its sessions in that caller's own scope, whichever rung
+answered it: two people calling one team deployment with the same
+`session_id` have two separate sessions. A run with no caller (a listener or
+a scan) keeps them in the scope of the rung it was started from. The memory
+nodes of one caller's pipelines share the caller's sessions when they use the
+same backend: the same `session_id` sent to two pipelines continues one
+conversation when both nodes use `memory`, or both use Redis (`redis` or
+`connection`) and reach the same Redis server. A `memory` node and a Redis
+node keep separate stores,
+so the same `session_id` names two conversations there.
 
 ### Redis connection
 
@@ -62,14 +92,27 @@ and port to reach a deployed server. A non-empty password is passed to the
 Redis client, while an empty password becomes no password. Keep the memory
 backend selected when no reachable Redis service is available.
 
+The `connection` backend reaches Redis through a Redis connection chosen in
+Settings > Agent Connections. The connection holds the server's host and
+port, with a username, password and TLS switch where the server takes them.
+On that backend the node's own `redis_host`, `redis_port` and
+`redis_password` are not used: it connects with the connection's values only
+and sends the password only to that server, while the session TTL and the
+history settings stay the node's own. The `redis` backend asks for no
+connection and runs as before, an empty password included (a server with no
+authentication).
+
 ### Session TTL (hours)
 
 `session_ttl_hours` controls the TTL assigned when a new session is created.
 The default `0` means no expiry; a value greater than zero expires all data,
 keys, history, and metadata for that session together. Set a positive value
-when stale context should be discarded automatically. With the in-memory
-backend, expiry is removed lazily when the session is accessed or sessions are
-listed; Redis aligns the backend keys with the session metadata TTL.
+when stale context should be discarded automatically. With the state backend
+no value outlives the state store's seven-day ceiling: a session record is
+written with its remaining TTL, and a session with no TTL (or a longer one)
+lives seven days, less an hour, after its last write; the index of sessions
+is rewritten before any record could outlive it. Redis aligns the backend
+keys with the session metadata TTL.
 
 ### History retention
 
@@ -84,10 +127,13 @@ summarization check.
 
 ## Authentication
 
-For the Redis backend, provide `redis_password` only when the target Redis
+For the `redis` backend, provide `redis_password` only when the target Redis
 server requires a password. The node passes that non-empty value directly to
 the Redis client; the source does not configure any additional authentication
-mechanism.
+mechanism. For a login kept out of the pipeline, select the `connection`
+backend: a Redis connection, chosen in Settings > Agent Connections, holds the
+host, port, username, password and TLS switch, and the node uses it in place
+of its own Redis settings.
 
 ## Notes
 
@@ -109,9 +155,21 @@ use Redis `INCRBY` with the Redis backend.
 ### Backend behavior
 
 Both backends return deep copies for stored values and history entries. Redis
-serializes stored values as JSON under the `rr:memory` key prefix, while the
-in-memory backend has no external dependency. The global store is initialized
-once for a pipe and its backend is closed when the pipe ends.
+serializes stored values as JSON under the caller's key prefix,
+`rr:memory:@<namespace>`: the namespace is a random id the node creates on the
+caller's first call and keeps in the caller's node storage, at
+`.node-storage/memory_persistent/redis-namespace.json` in the caller's files,
+so two callers whose calls reach the same Redis and name the same session ID
+keep separate sessions. Deleting that file starts a new namespace, and the
+sessions stored under the old one are no longer reachable. Versions before
+the namespace kept Redis sessions under `rr:memory:<session id>`, one space
+for every caller of the Redis server; after the upgrade each caller starts in
+a namespace of their own, so those sessions are not continued. They stay in
+Redis until their own TTL ends, and the node never reads them back: they were
+every caller's, and reading them would hand one caller's conversation to
+another. The state backend
+stores JSON in the node's state, which the server keys by caller. The Redis
+connection is opened once per control and closed when the control ends.
 
 ## Upstream docs
 

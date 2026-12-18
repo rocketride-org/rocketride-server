@@ -24,7 +24,7 @@ manager-pipeline.pipe
     ↓ invokes via tool call
     specialist-pipeline.pipe
       source_1 (webhook)
-      llm_1 (llm_openai)
+      llm_1 (llm_openai or llm_anthropic)
       target_1 (response)
 ```
 
@@ -63,23 +63,23 @@ with `save_template`.
 
 ## Memory strategies
 
-Memory nodes give agents context across turns. The right choice depends on
-what you need to survive and how:
+An agent's memory node and a conversation's history are different things:
 
-| Strategy | Node | Persists across | Use when |
-| --- | --- | --- | --- |
-| **Session memory** | [`memory_internal`](/nodes/memory_internal) | Nothing (resets on restart) | Conversation context within one session only |
-| **Persistent memory** | [`memory_persistent`](/nodes/memory_persistent) | Pipeline restarts (Redis backend only) | Context must survive restarts; the default in-memory backend does not persist |
-| **Long-term semantic memory** | `tool_mem0` | Restarts; searchable | Agent should recall extracted facts and user preferences across many sessions. Requires a Mem0 account or self-hosted instance |
+| What you need | How | Lasts |
+| --- | --- | --- |
+| **Working memory** while the agent answers one question | [`memory_internal`](/nodes/memory_internal), the memory node `agent_rocketride` requires | One question; the run tries to clear it before the answer is sent, so a slow delete delays the answer (a failed delete is logged and the value stays) |
+| **Conversation history** across messages | Send earlier messages with each question (`Question.history`). The chat page sends the current question and up to five earlier messages with each question | As long as the caller keeps the history |
+| **Facts recalled across many chats** | [`tool_mem0`](/nodes/tool_mem0): the agent calls remember and recall tools | Stored in Mem0; requires a Mem0 account |
 
-For most conversational agents, `memory_internal` is the right default. Add
-`memory_persistent` when sessions must resume after a restart. Use `tool_mem0`
-when the agent is expected to build a model of the user or domain over many
-interactions.
+The engine does not keep a conversation between messages, and there is no
+built-in store for chat history across chats yet. Keep the history in your
+application and send it with each question; see
+[How agents run](/concepts/how-agents-run#memory-and-conversations).
+[`memory_persistent`](/nodes/memory_persistent) is experimental and does not
+carry chat history yet.
 
-When using persistent or long-term memory, scope it tightly. Storing everything
-degrades retrieval quality. Use the memory node's summarisation or extraction
-settings to store only meaningful context.
+Send only the history the agent needs: every message in it is sent to the LLM
+on every planning step.
 
 ## Guardrails in agent pipelines
 
@@ -91,14 +91,57 @@ caller:
 agent_1 → (answers lane) → guardrails_1 → target_1 (response)
 ```
 
+A guardrails node checks what passes through it, so this one checks answers
+only: the question reaches `agent_1` without passing it, and under every
+profile the checks on questions (prompt injection, oversized input) do not
+run. To check questions too, add a second `guardrails` node on the
+`questions` lane, between the caller and `agent_1`.
+
+On the `questions` lane the node checks a question's text, its context
+and, when the question carries its conversation as `messages`,
+the last message (its text and tool results). It passes the rest on
+unchecked: the question's instructions, its documents and the earlier
+conversation (`history`, or the messages before the last). A
+[`prompt`](/nodes/prompt) node carries forward the whole question it
+receives, so the instructions and documents a caller puts on a question
+reach the model through it, and a guardrails node on the `questions` lane
+does not check them. The answer they lead to still goes through the checks
+of a guardrails node on the `answers` lane before it reaches the caller.
+
 The guardrails node can check for:
 
-- Harmful or policy-violating content.
-- Outputs that fail a format constraint (e.g. must be valid JSON).
-- Answers that contain PII when they should not.
+- Prompt injection in questions, and PII in answers. **Basic** and **Strict**
+  always run both; under **Custom** each has its own switch, on by default,
+  and a check that is switched off does not run.
+- Harmful content, ungrounded answers and oversized input (the **Strict**
+  profile, or each one switched on under **Custom**). Oversized input has no
+  switch under Custom: it is checked once **Max input length (chars)** or
+  **Max tokens (estimate)** is set above 0, and both are 0 there by default.
+- Outputs that fail a format constraint (`json`, `markdown`, `bullet_list` or
+  `numbered_list`), set under **Strict** or **Custom**.
 
-If a check fails, the guardrails node blocks the output. The pipeline run
-stops cleanly rather than returning an invalid answer to the caller.
+What a failed check does is the node's **Policy mode**. Under **Block** (the
+Strict profile's default) the node does not pass the question or answer on and
+logs a warning naming the rule; the run goes on, and the caller gets no answer
+from that output. Under **Warn** (the default of the Basic and Custom profiles)
+it logs the warning and passes the output on unchanged; under **Log** it passes
+it on. Choose Block when an answer a check fails must never reach the caller.
+
+Block acts only on what a check finds. The ungrounded-answer check compares an
+answer with the documents that have reached the node's `documents` lane by the
+time the answer is checked. With nothing wired to that lane, or when the
+answer arrives before any non-blank document has, the check is skipped and
+the answer passes that check, under any policy mode; the node's other checks
+still run on it and can still withhold it. Wire the retrieved documents to the
+guardrails node as well as the answers, upstream of the answer, so they
+arrive first.
+
+The check is a heuristic, not a guarantee. It looks for the words of each
+sentence of the answer in the documents and passes over sentences of 10
+characters or fewer, so a very short unsupported answer, or one that reuses the
+documents' words to say something they do not, can pass with the documents
+in hand. Use it to catch answers that drift from the sources, not as proof
+that an answer is supported.
 
 ## Limiting agent scope
 

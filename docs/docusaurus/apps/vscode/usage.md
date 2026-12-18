@@ -2,6 +2,7 @@
 title: Usage Guide
 date: 2026-03-02
 sidebar_position: 3
+description: "How to use the RocketRide VS Code extension: create, run, debug and deploy pipelines, switch connection modes and monitor execution."
 ---
 
 ## Creating a Pipeline
@@ -21,17 +22,7 @@ sidebar_position: 3
 
 ## Debugging a Pipeline
 
-1. In the **Run and Debug** view, start the **RocketRide: Launch Pipeline** debug configuration (a `rocketride`-type launch configuration).
-2. The debugger opens with breakpoint support.
-3. Set breakpoints on components to pause execution.
-4. Step through the pipeline and inspect variable values at each breakpoint.
-
-## Attaching to a Running Pipeline
-
-If a pipeline is already running on the server:
-
-1. In the **Run and Debug** view, start the **RocketRide: Attach to Pipeline** debug configuration.
-2. The **Status** page opens and streams real-time data from the running pipeline.
+The extension contributes no debug configuration: the **Run and Debug** view has no RocketRide launch or attach entry, and there are no breakpoints on components. To see what a run does, start it as above and follow it on its **Status** page; **RocketRide: Server Monitor** shows the server's pipeline status. For more detail in the run's trace, raise the trace level or turn on debug output in the pipeline settings (see [Pipeline Execution Defaults](#pipeline-execution-defaults) below).
 
 ## Connection Modes
 
@@ -50,7 +41,7 @@ In VS Code's own Settings editor, the descriptions of `rocketride.development.co
 Deploying, publishing and developer registration go to the server the development connection points at. The extension checks only that the connection is live, not that you are signed in to RocketRide Cloud. The server decides what they do:
 
 - **Open-source server.** Local, Docker and Service run the open-source edition, and a Direct Connect server can too. Apps deploy and publish to that server only, under its fixed developer id `rocketride`, and an app id outside that namespace is refused. `@public` publishes to that server's store directly, without review. Developer registration does not exist there: the server answers "Developer registration requires SaaS mode".
-- **RocketRide Cloud server.** Cloud mode always connects to one. An organization admin registers the organization's developer id once, on the App Builder's Deploy tab, before any app can be deployed or published. App ids start with that id, and a `@public` release goes live only after review. The [App Builder guide](/guides/apps/app-builder) has the details.
+- **RocketRide Cloud server.** Cloud mode always connects to one. An organization admin registers the organization's developer id once, on the page the extension shows while the organization has none. Until it is set, the extension's tool views (the sidebar's tools, the pipeline editor, the App Builder, the dev tools) show that page in place of their content, so nothing runs, deploys or publishes; Settings and the sidebar footer (sign-out, organization switching) stay available, and offline use is not gated. App ids start with that id, and a `@public` release goes live only after review. The [App Builder guide](/guides/apps/app-builder) has the details.
 
 The status bar, the sidebar and the Direct Connect panel do not say which of the two a Direct Connect server is (its **Test connection** button reports only success or failure).
 
@@ -91,14 +82,20 @@ When you choose another mode on the Settings page (or on the Welcome page) and s
 - The extension disconnects from the old target and connects to the new one. A Local engine that no connection uses any more is stopped. A Docker container or system service keeps running; the extension only stops using it.
 - Your Cloud sign-in and stored API keys stay. API keys are stored per connection (Development, Deployment), not per mode.
 - The next successful connection rewrites that connection's pair in the workspace `.env`.
-- What you can do may change with the server. On a RocketRide Cloud server, the canvas Run button needs an active subscription (a trial counts) and shows a padlock without one; an open-source server does not check. App ids follow the server's developer id, so an app created against an open-source server (`rocketride.<name>`) is outside a Cloud organization's namespace, and its Store and Deploy tabs are read-only there until you rename the id. The component palette lists the new server's nodes; RocketRide Cloud loads no custom nodes.
+- What you can do may change with the server. On a RocketRide Cloud server, a run uses your organization's tokens, and the server refuses a run when the organization has none; the Run button does not ask for a subscription. RocketRide's own developer tools in the sidebar (Server Monitor and the others) are different: they are included with every RocketRide plan, and an organization with no plan sees the tool locked, with **Choose a plan** for its admins, which opens Settings at Account > Billing. An open-source server does not check. An app's files carry only its slug, and the developer id of the server's organization is attached when you deploy, so the same app deploys to either server. The component palette lists the new server's nodes; RocketRide Cloud loads no custom nodes.
 - Nothing moves between servers. Deployed pipelines and published apps stay on the server that received them, and the new server does not have them. The `.pipe` files and app folders in your workspace do not change.
 
 ## Deploying a Pipeline
 
 1. Open the pipeline's **DEPLOY** page from the RocketRide sidebar (the file view's DEPLOY page).
-2. Configure deployment settings.
-3. Click **Publish** to store the saved pipeline as the next version, then deploy that version to a team. Both happen on the server the **development** connection uses, which is not necessarily RocketRide Cloud (see [Connection Modes](#connection-modes)).
+2. Click **+ Deploy** to store the saved pipeline as the next version. Unsaved changes are saved first. A deployed version serves nobody yet, and it never changes.
+3. On the version's card, click **Publish to…** and choose an audience: **Me** (`@me`, only you), one of your teams, or **Public: the store** (`@public`), which opens only once the version is `ready`. Publishing points that audience at the version, so a first release, an update and a rollback are the same move, and each is confirmed before it runs.
+
+Both happen on the server the **development** connection uses, which is not necessarily RocketRide Cloud (see [Connection Modes](#connection-modes)).
+
+Each version card shows the version's review state: `draft`, `in review`, `ready`, `rejected` or `failed`. On a RocketRide Cloud server, **Submit for review** on the newest draft asks RocketRide to approve the version for the store, and **Withdraw** takes a version out of review again; review never holds up publishing to you or your teams. An open-source server has no reviewer: its versions are `ready` as soon as they are deployed, and the cards offer neither button.
+
+**Where this project is live** has one row per audience that has the pipeline: **Me** first, then your teams, then **Store**, each with the version it serves and the pipeline's sources. A source runs when it is called, and any row's sources can also run on a schedule; a scheduled run is billed to the team stamped when that audience was published (your development team for Me and Store). **Unpublish** stops an audience being served and keeps every version, the schedules and the history; publishing to that audience again brings it back.
 
 ## Cloud Connection — Custom Server
 

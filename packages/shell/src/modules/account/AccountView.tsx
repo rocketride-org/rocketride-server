@@ -27,12 +27,12 @@ import type { ViewMenu } from '../../types/viewMenu';
 import type { IDataGridPageRequest } from '../../components/data-grid/DataGrid';
 import { commonStyles } from '../../themes/styles';
 import type { ConnectResult, ApiKeyRecord, OrgDetail, MemberRecord, TeamRecord, TeamDetail, AccountSection, ProfileUpdate } from './types';
-import type { BillingDetail, CreditBalance, TransactionsResult, UsageRollup } from '../billing/types';
+import type { BillingDetail, CreditBalance, PublicationUsage, TransactionsResult, UsageRollup } from '../billing/types';
 import type { ActiveTask } from '../billing/components/BillingDashboard';
 import { ProfilePanel } from './components/ProfilePanel';
 import { ProfileSection } from './components/ProfileSection';
-// EnvScopeCard removed — env management is now in the standalone Environment page
 import { BillingPanel } from './components/BillingPanel';
+import type { IBillingReads } from './components/billingReads';
 import { ApiKeysPanel } from './components/ApiKeysPanel';
 import { OrganizationPanel } from './components/OrganizationPanel';
 import { TeamsPanel } from './components/TeamsPanel';
@@ -74,7 +74,7 @@ const styles = {
 const embeddedStyles = {
 	/** Embedded pane root: UNLIKE styles.root this must NOT clamp height or
 	 *  clip — the Settings page's content pane owns the scroll, so this
-	 *  container just grows with its content (the EnvironmentView pattern).
+	 *  container just grows with its content.
 	 *  Deliberately NOT position:relative: the record drawers (`contained`
 	 *  DetailPanels) anchor to the nearest positioned ancestor, which must be
 	 *  the settings dialog/viewport — not this scrolling pane, or the drawer
@@ -172,6 +172,12 @@ export interface IAccountViewProps {
 	usageByUser?: UsageRollup[];
 	/** Per-team usage rollup. */
 	usageByTeam?: UsageRollup[];
+	/** The org's own usage by the publication that served it (plan 8.3). */
+	usageByPublication?: PublicationUsage[];
+	/** Label of the period the publication breakdown covers (e.g. "November 2026"). */
+	publicationPeriod?: string;
+	/** Why the served-by-publication read failed, or null when it answered (rows or none). */
+	publicationError?: string | null;
 	/** Currently running tasks with live token data. */
 	activeTasks?: ActiveTask[];
 	/** Whether dashboard data is still loading. */
@@ -190,8 +196,19 @@ export interface IAccountViewProps {
 	allPlans?: any[];
 	/** Called to purchase a top-up pack (charges card on file). */
 	onPurchaseTopup?: (plan: any) => Promise<{ status: string; clientSecret?: string }>;
+	/** Why the price read (allPlans) failed, or null when it answered, packs or none. */
+	pricesError?: string | null;
+	/** Reads the prices again after a failed read. */
+	onRetryPrices?: () => void;
 	/** Called when the user confirms a plan upgrade/downgrade from the billing panel. */
 	onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<void>;
+	/**
+	 * The on-demand billing reads (token lots, usage by day and by month,
+	 * history, earnings, payouts), bound by the host to its client and org.
+	 * Optional so a host written for an earlier contract still compiles:
+	 * without them the Billing pane renders as it did before.
+	 */
+	billingReads?: IBillingReads;
 
 	// -- Navigation state ------------------------------------------------------
 	/** The currently active section / tab. */
@@ -226,8 +243,20 @@ export interface IAccountViewProps {
 	// -- Callbacks (async, host handles actual server calls) --------------------
 	/** Persists updated profile fields. */
 	onSaveProfile: (fields: ProfileUpdate) => Promise<void>;
-	/** Sets the user's dev team (dev-run billing + env layer). */
-	onSetDevTeam: (teamId: string) => Promise<void>;
+	/**
+	 * Persists the user's team order in the active org (B39): home team first.
+	 * Optional so a host written for contract v14, which passes `onSetDevTeam`
+	 * instead, still compiles: without it the Teams card shows the order and
+	 * offers no way to change it.
+	 */
+	onSetTeamOrder?: (order: string[]) => Promise<void>;
+	/**
+	 * @deprecated Ignored. The development team became the team order (B39):
+	 * the home team is the first team in the order, set through
+	 * `onSetTeamOrder`. Kept optional so a host written for contract v14 still
+	 * compiles; the view never calls it.
+	 */
+	onSetDevTeam?: (teamId: string) => Promise<void>;
 	/** Switches the user's active organization. */
 	onSetDefaultOrg: (orgId: string) => Promise<void>;
 	/**
@@ -268,10 +297,6 @@ export interface IAccountViewProps {
 	onRemoveTeamMember: (params: { teamId: string; userId: string }) => Promise<void>;
 	/** Requests the host to load full detail for a specific team. */
 	onLoadTeamDetail: (teamId: string) => void;
-
-	// Environment secrets are now managed by the standalone Environment page
-	// (EnvironmentProvider / EnvironmentWebview). The onLoadEnv, onSaveEnv,
-	// and refreshSignal props have been removed.
 }
 
 // =============================================================================
@@ -286,7 +311,7 @@ export interface IAccountViewProps {
  * to the host via async callback props defined in IAccountViewProps.
  */
 const AccountView: React.FC<IAccountViewProps> = (props) => {
-	const { isConnected, sectionError, profile, authUser, keys, org, members, teams, teamDetail, subscriptions, billingLoading, billingError, creditBalance, apps, onCancelSubscription, onOpenPortal, onSubscribe, transactions, usageByUser, usageByTeam, activeTasks, dashboardLoading, onTransactionPage, fetchTransactions, fetchTransactionDistinct, topupPlans, onBuyTopup, allPlans, onPurchaseTopup, onUpgradeSubscription, section, onSectionChange, activeTeamId, onActiveTeamIdChange, embeddedSection, onNavigateSection, onRenameWorkspace, onCreateWorkspace, onLeaveWorkspace, onDeleteWorkspace, onDeleteWorkspacePrecheck, onSaveProfile, onSetDevTeam, onSetDefaultOrg, onSaveOrgName, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onResendInvite, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, onLoadTeamDetail } = props;
+	const { isConnected, sectionError, profile, authUser, keys, org, members, teams, teamDetail, subscriptions, billingLoading, billingError, creditBalance, apps, onCancelSubscription, onOpenPortal, onSubscribe, transactions, usageByUser, usageByTeam, usageByPublication, publicationPeriod, publicationError, activeTasks, dashboardLoading, onTransactionPage, fetchTransactions, fetchTransactionDistinct, topupPlans, onBuyTopup, allPlans, onPurchaseTopup, pricesError, onRetryPrices, onUpgradeSubscription, billingReads, section, onSectionChange, activeTeamId, onActiveTeamIdChange, embeddedSection, onNavigateSection, onRenameWorkspace, onCreateWorkspace, onLeaveWorkspace, onDeleteWorkspace, onDeleteWorkspacePrecheck, onSaveProfile, onSetTeamOrder, onSetDefaultOrg, onSaveOrgName, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onResendInvite, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, onLoadTeamDetail } = props;
 
 	// =========================================================================
 	// PERMISSION HELPERS
@@ -296,6 +321,17 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 	const isOrgAdmin = useMemo(() => {
 		return profile?.organization?.permissions?.includes('org.admin') ?? false;
 	}, [profile]);
+	/** True when the org publishes (it has a developer id): its admins get the Earnings tab. */
+	const isPublisher = !!profile?.organization?.developerId;
+	// The user's HOME team (first of the team order, B39): the API-key mint
+	// form's default scope. Read from ONE snapshot (the current profile, else
+	// the cached auth user) so an empty stored order falls back to that same
+	// snapshot's devTeam rather than to a stale cached order. '' when neither
+	// has arrived.
+	const homeTeamId = useMemo(() => {
+		const snapshot = profile ?? authUser;
+		return snapshot?.teamOrder?.[0] ?? snapshot?.devTeam ?? '';
+	}, [profile, authUser]);
 
 	/**
 	 * Returns true when the current user has team.admin on the given team.
@@ -384,7 +420,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 						<ContentHeader title="Profile" subtitle="Your identity, sign-in, and defaults for this account." />
 						<div style={commonStyles.tabContent}>
 							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<ProfilePanel profile={profile} authUser={authUser} onSave={onSaveProfile} onSetDevTeam={onSetDevTeam} onSetDefaultOrg={onSetDefaultOrg} />
+							<ProfilePanel profile={profile} authUser={authUser} onSave={onSaveProfile} onSetTeamOrder={onSetTeamOrder} onSetDefaultOrg={onSetDefaultOrg} />
 						</div>
 					</>
 				),
@@ -394,7 +430,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 					<>
 						<ContentHeader title="Billing" subtitle="Subscriptions, account balance, and payment methods." />
 						<div style={commonStyles.tabContent}>
-							<BillingPanel isConnected={isConnected} subscriptions={subscriptions} loading={billingLoading} error={portalError ?? billingError} creditBalance={creditBalance} apps={apps} onCancelSubscription={onCancelSubscription} onOpenPortal={handlePortal} isOrgAdmin={isOrgAdmin} onSubscribe={onSubscribe} transactions={transactions} usageByUser={usageByUser} usageByTeam={usageByTeam} activeTasks={activeTasks} dashboardLoading={dashboardLoading} onTransactionPage={onTransactionPage} fetchTransactions={fetchTransactions} fetchTransactionDistinct={fetchTransactionDistinct} topupPlans={topupPlans} onBuyTopup={onBuyTopup} allPlans={allPlans} onPurchaseTopup={onPurchaseTopup} onUpgradeSubscription={onUpgradeSubscription} />
+							<BillingPanel isConnected={isConnected} subscriptions={subscriptions} loading={billingLoading} error={portalError ?? billingError} creditBalance={creditBalance} apps={apps} onCancelSubscription={onCancelSubscription} onOpenPortal={handlePortal} isOrgAdmin={isOrgAdmin} onSubscribe={onSubscribe} transactions={transactions} usageByUser={usageByUser} usageByTeam={usageByTeam} usageByPublication={usageByPublication} publicationPeriod={publicationPeriod} publicationError={publicationError} activeTasks={activeTasks} dashboardLoading={dashboardLoading} onTransactionPage={onTransactionPage} fetchTransactions={fetchTransactions} fetchTransactionDistinct={fetchTransactionDistinct} topupPlans={topupPlans} onBuyTopup={onBuyTopup} allPlans={allPlans} onPurchaseTopup={onPurchaseTopup} pricesError={pricesError} onRetryPrices={onRetryPrices} onUpgradeSubscription={onUpgradeSubscription} reads={billingReads} isPublisher={isPublisher} />
 						</div>
 					</>
 				),
@@ -405,7 +441,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 						<ContentHeader title="API Keys" subtitle="Create and revoke keys for programmatic access." />
 						<div style={commonStyles.tabContent}>
 							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<ApiKeysPanel keys={keys} teams={teams} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />
+							<ApiKeysPanel keys={keys} teams={teams} homeTeamId={homeTeamId} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />
 						</div>
 					</>
 				),
@@ -444,7 +480,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 				),
 			},
 		}),
-		[sectionError, profile, authUser, keys, org, teams, teamDetail, activeTeamId, members, isConnected, subscriptions, billingLoading, billingError, portalError, creditBalance, transactions, apps, usageByUser, usageByTeam, activeTasks, dashboardLoading, topupPlans, allPlans, fetchTransactions, fetchTransactionDistinct, onSaveProfile, onSetDevTeam, onSetDefaultOrg, onSubscribe, onTransactionPage, onBuyTopup, onPurchaseTopup, onUpgradeSubscription, onSaveOrgName, onResendInvite, onActiveTeamIdChange, onLoadTeamDetail, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onCancelSubscription, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, handlePortal, isOrgAdmin, isActiveTeamAdmin]
+		[sectionError, profile, authUser, keys, org, teams, teamDetail, activeTeamId, members, isConnected, subscriptions, billingLoading, billingError, portalError, creditBalance, transactions, apps, usageByUser, usageByTeam, usageByPublication, publicationPeriod, publicationError, activeTasks, dashboardLoading, topupPlans, allPlans, pricesError, onRetryPrices, fetchTransactions, fetchTransactionDistinct, onSaveProfile, onSetTeamOrder, onSetDefaultOrg, onSubscribe, onTransactionPage, onBuyTopup, onPurchaseTopup, onUpgradeSubscription, billingReads, isPublisher, onSaveOrgName, onResendInvite, onActiveTeamIdChange, onLoadTeamDetail, onCreateKey, onRevokeKey, onInviteMember, onUpdateMemberRole, onRemoveMember, onCancelSubscription, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, handlePortal, isOrgAdmin, isActiveTeamAdmin, homeTeamId]
 	);
 
 	// =========================================================================
@@ -485,7 +521,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 								onActiveTeamIdChange={onActiveTeamIdChange}
 								onLoadTeamDetail={onLoadTeamDetail}
 								onSaveProfile={onSaveProfile}
-								onSetDevTeam={async (id) => onSetDevTeam(id)}
+								onSetTeamOrder={onSetTeamOrder}
 								onSetDefaultOrg={async (id) => onSetDefaultOrg(id)}
 								onRenameWorkspace={onRenameWorkspace ?? (async (_orgId, name) => onSaveOrgName(name))}
 								{...(onCreateWorkspace ? { onCreateWorkspace } : {})}
@@ -510,7 +546,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 						<ContentHeader title="Billing" subtitle="Subscriptions, account balance, and payment methods." />
 						<div style={commonStyles.tabContent}>
 							{chip}
-							<BillingPanel isConnected={isConnected} subscriptions={subscriptions} loading={billingLoading} error={portalError ?? billingError} creditBalance={creditBalance} apps={apps} onCancelSubscription={onCancelSubscription} onOpenPortal={handlePortal} isOrgAdmin={isOrgAdmin} onSubscribe={onSubscribe} transactions={transactions} usageByUser={usageByUser} usageByTeam={usageByTeam} activeTasks={activeTasks} dashboardLoading={dashboardLoading} onTransactionPage={onTransactionPage} fetchTransactions={fetchTransactions} fetchTransactionDistinct={fetchTransactionDistinct} topupPlans={topupPlans} onBuyTopup={onBuyTopup} allPlans={allPlans} onPurchaseTopup={onPurchaseTopup} onUpgradeSubscription={onUpgradeSubscription} />
+							<BillingPanel isConnected={isConnected} subscriptions={subscriptions} loading={billingLoading} error={portalError ?? billingError} creditBalance={creditBalance} apps={apps} onCancelSubscription={onCancelSubscription} onOpenPortal={handlePortal} isOrgAdmin={isOrgAdmin} onSubscribe={onSubscribe} transactions={transactions} usageByUser={usageByUser} usageByTeam={usageByTeam} usageByPublication={usageByPublication} publicationPeriod={publicationPeriod} publicationError={publicationError} activeTasks={activeTasks} dashboardLoading={dashboardLoading} onTransactionPage={onTransactionPage} fetchTransactions={fetchTransactions} fetchTransactionDistinct={fetchTransactionDistinct} topupPlans={topupPlans} onBuyTopup={onBuyTopup} allPlans={allPlans} onPurchaseTopup={onPurchaseTopup} pricesError={pricesError} onRetryPrices={onRetryPrices} onUpgradeSubscription={onUpgradeSubscription} reads={billingReads} isPublisher={isPublisher} />
 						</div>
 					</>
 				)}
@@ -520,7 +556,7 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 						<div style={commonStyles.tabContent}>
 							{chip}
 							{sectionError && <p style={{ color: 'var(--rr-color-error)', fontSize: 13, marginBottom: 12 }}>{sectionError}</p>}
-							<ApiKeysPanel keys={keys} teams={teams} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />
+							<ApiKeysPanel keys={keys} teams={teams} homeTeamId={homeTeamId} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />
 						</div>
 					</>
 				)}

@@ -23,19 +23,20 @@
 
 import os
 from rocketlib import IGlobalBase
-from ai.common.config import Config
 
 
 class IGlobal(IGlobalBase):
     """Global handler for the Accessibility Describe node.
 
     Manages the singleton lifecycle of the Gemini Vision chat instance
-    used for accessibility-optimized scene descriptions.
+    used for accessibility-optimized scene descriptions, built from the
+    key of the node's ``gemini`` connection.
     """
 
     chat = None
 
     def beginGlobal(self):
+        """Fetch the node's Gemini connection and build the chat from its key."""
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -44,10 +45,15 @@ class IGlobal(IGlobalBase):
 
         # Shared runtime state
         bag = self.IEndpoint.endpoint.bag
-        # Get this node's config
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        # Create the chat interface
-        self.chat = Chat(self.glb.logicalType, config, bag)
+
+        # The node's connection: the key comes from its fields
+        creds = self.server.credentials('gemini')
+
+        # Create the chat interface on the resolved config (defaults applied, flat)
+        self.chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'])
 
     def endGlobal(self):
-        self.chat = None
+        """Close the chat's client and drop the chat."""
+        chat, self.chat = self.chat, None
+        if chat is not None:
+            chat.close()

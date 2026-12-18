@@ -123,8 +123,30 @@ octet_iterator utf16to8(u16bit_iterator start, u16bit_iterator end,
         uint32_t cp = utf8::internal::mask16(*start++);
         // Take care of surrogate pairs first
         if (utf8::internal::is_lead_surrogate(cp)) {
+            // THE PARTNER IS ONLY TAKEN WHEN THERE IS ONE. This read was
+            // unconditional, and "unchecked" is about trusting the DATA,
+            // never about reading past the caller's buffer: text whose last
+            // unit is a lead surrogate had the unit AFTER `end` taken as its
+            // partner, and `start` then sat one past `end`, so `start != end`
+            // could never hold again - the loop walked off the end of the
+            // buffer, appending as it went, until it faulted. UTF-16 that
+            // reaches us from the system can carry an unpaired surrogate (a
+            // Windows environment value or file name set through the wide
+            // API), and that is malformed text, not a reason to crash
+            if (start == end || !utf8::internal::is_trail_surrogate(
+                                    utf8::internal::mask16(*start))) {
+                result = utf8::unchecked::append(
+                    utf8::internal::REPLACEMENT_CHARACTER, result);
+                continue;
+            }
             uint32_t trail_surrogate = utf8::internal::mask16(*start++);
             cp = (cp << 10) + trail_surrogate + internal::SURROGATE_OFFSET;
+        } else if (utf8::internal::is_trail_surrogate(cp)) {
+            // A trail surrogate with no lead ahead of it is malformed the
+            // same way, and encoding it as a code point would write three
+            // bytes that are not valid UTF-8 at all - a reader downstream
+            // would meet those instead of this unit
+            cp = utf8::internal::REPLACEMENT_CHARACTER;
         }
         result = utf8::unchecked::append(cp, result);
     }

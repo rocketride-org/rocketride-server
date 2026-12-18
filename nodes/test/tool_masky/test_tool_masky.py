@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from ._stubs import NODE_DIR, make_depends, make_requests, scoped_stubs
+from ._stubs import NODE_DIR, make_depends, make_requests, rocketlib_package, scoped_stubs
 
 with scoped_stubs():
     from tool_masky import IGlobal as IGlobalMod  # noqa: E402
@@ -32,6 +32,26 @@ with scoped_stubs():
     from tool_masky.masky_driver import MaskyDriver  # noqa: E402
 
 KEY = 'mky_SECRET_KEY_123'  # gitleaks:allow -- fake key; tests assert it never appears in errors
+
+
+def _resolved(partial: dict):
+    """Resolve a partial stored config through the engine's schema for tool_masky, as ``IGlobal.config`` does."""
+    # From the engine module, not the package: the ``stubs`` fixture puts an empty ``rocketlib`` package in
+    # sys.modules, whose submodules still load from the real package directory
+    from rocketlib.config import resolveConfig
+    from rocketlib.engine import getServiceSchema
+
+    schema = getServiceSchema('rocketride.tool_masky')
+    assert schema is not None, 'tool_masky is not registered with the engine'
+    return resolveConfig(schema, {'apikey': KEY, **partial})
+
+
+def _read_settings(partial: dict):
+    return IGlobalMod.read_settings(_resolved(partial))
+
+
+def _config_warnings(partial: dict):
+    return IGlobalMod.config_warnings(_resolved(partial))
 
 
 # ---------------------------------------------------------------------------
@@ -93,7 +113,7 @@ def stubs(monkeypatch):
     monkeypatch.setitem(sys.modules, 'depends', dep)
     monkeypatch.setitem(sys.modules, 'requests', req)
     # IGlobal.beginGlobal imports rocketlib lazily (for isCancelled).
-    monkeypatch.setitem(sys.modules, 'rocketlib', types.ModuleType('rocketlib'))
+    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib_package())
     return types.SimpleNamespace(depends=dep, requests=req)
 
 
@@ -110,7 +130,7 @@ def http(stubs, monkeypatch):
             return state['queue'].pop(0)
         return state['resp']
 
-    stubs.requests.request = fake
+    stubs.requests.session_request = fake
     # No real sleeping in retries.
     # The default `sleep` is bound at def time, so patch the keyword default.
     monkeypatch.setitem(core.with_retries.__kwdefaults__, 'sleep', lambda s: state['sleeps'].append(s))
@@ -357,7 +377,7 @@ def _call(http, resp=None, exc=None):
 
 def test_auth_errors_401(http):
     e = _call(http, FakeResp(401, {'error': 'nope'}))
-    assert 'ROCKETRIDE_MASKY_KEY' in str(e) and 'ROCKETRIDE_MASKY_API_KEY' not in str(e)
+    assert "the node's API Key" in str(e) and 'ROCKETRIDE_' not in str(e)
     assert e.status == 401
     assert KEY not in str(e)
 
@@ -370,9 +390,9 @@ def test_auth_errors_403_is_a_refusal_not_a_bad_key(http):
     assert KEY not in str(e)
 
 
-def test_error_for_status_401_mentions_env():
+def test_error_for_status_401_names_the_nodes_field_not_a_variable():
     e = core.error_for_status(401, {}, method='GET', path='/voices')
-    assert 'ROCKETRIDE_MASKY_KEY' in str(e) and e.status == 401
+    assert "the node's API Key" in str(e) and 'ROCKETRIDE_' not in str(e) and e.status == 401
 
 
 def test_error_for_status_403_names_path_and_masky_text_not_the_key():
@@ -627,21 +647,16 @@ def test_client_get_timeout_keeps_try_again_wording(http):
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_api_key_configured_wins(monkeypatch):
+def test_resolve_api_key_strips_the_configured_key(monkeypatch):
     monkeypatch.setenv('ROCKETRIDE_MASKY_KEY', 'envkey')
     assert core.resolve_api_key(' cfgkey ') == 'cfgkey'
 
 
-def test_resolve_api_key_blank_falls_back_to_env(monkeypatch):
+def test_resolve_api_key_has_no_process_env_fallback(monkeypatch):
+    """The key arrives through the node config (its API Key setting) or its connection, never the process env."""
     monkeypatch.setenv('ROCKETRIDE_MASKY_KEY', ' envkey ')
-    assert core.resolve_api_key('') == 'envkey'
-    assert core.resolve_api_key('   ') == 'envkey'
-    assert core.resolve_api_key(None) == 'envkey'
-
-
-def test_resolve_api_key_old_env_name_not_read(monkeypatch):
-    monkeypatch.delenv('ROCKETRIDE_MASKY_KEY', raising=False)
-    monkeypatch.setenv('ROCKETRIDE_MASKY_API_KEY', 'oldkey')
+    assert core.resolve_api_key('') == ''
+    assert core.resolve_api_key('   ') == ''
     assert core.resolve_api_key(None) == ''
 
 
@@ -651,7 +666,7 @@ def test_resolve_api_key_old_env_name_not_read(monkeypatch):
 
 
 def test_read_settings_defaults():
-    s = IGlobalMod.read_settings({})
+    s = _read_settings({})
     assert s['action'] == 'talking_head'
     assert s['output'] == 'video'
     assert s['quality'] == '720p-draft'
@@ -683,24 +698,28 @@ def test_read_settings_defaults():
 )
 def test_read_settings_rejects_bad_values(cfg):
     with pytest.raises(ValueError):
-        IGlobalMod.read_settings(cfg)
+        _read_settings(cfg)
 
 
-@pytest.mark.parametrize('raw', ['nan', 'NaN', 'inf', '-inf', 'Infinity', float('nan'), float('inf'), float('-inf')])
+@pytest.mark.parametrize('raw', [float('nan'), float('inf')])
 def test_read_settings_rejects_non_finite_cap(raw):
+    """A float the schema's number type admits but no JSON can carry: the node's own check."""
     with pytest.raises(ValueError, match='finite'):
-        IGlobalMod.read_settings({'maxCreditsPerCall': raw})
+        _read_settings({'maxCreditsPerCall': raw})
 
 
-@pytest.mark.parametrize('raw', [True, False, 'abc', [1]])
+@pytest.mark.parametrize('raw', [True, False, 'abc', 'nan', 'inf', [1]])
 def test_read_settings_rejects_non_numeric_cap(raw):
-    with pytest.raises(ValueError):
-        IGlobalMod.read_settings({'maxCreditsPerCall': raw})
+    """The schema types the cap as a number; the resolver refuses every other spelling."""
+    from rocketlib.config import ConfigError
+
+    with pytest.raises(ConfigError, match='"maxCreditsPerCall"'):
+        _read_settings({'maxCreditsPerCall': raw})
 
 
-@pytest.mark.parametrize(('raw', 'expected'), [(0, 0.0), ('0.07', 0.07), (2, 2.0), (None, 1.0), ('', 1.0)])
+@pytest.mark.parametrize(('raw', 'expected'), [(0, 0.0), (0.07, 0.07), (2, 2.0), (None, 1.0)])
 def test_read_settings_accepts_finite_cap(raw, expected):
-    assert IGlobalMod.read_settings({'maxCreditsPerCall': raw})['max_credits_per_call'] == expected
+    assert _read_settings({'maxCreditsPerCall': raw})['max_credits_per_call'] == expected
 
 
 # ---------------------------------------------------------------------------
@@ -708,41 +727,51 @@ def test_read_settings_accepts_finite_cap(raw, expected):
 # ---------------------------------------------------------------------------
 
 
-def test_config_warnings_missing_key(monkeypatch):
-    monkeypatch.delenv('ROCKETRIDE_MASKY_KEY', raising=False)
-    msgs = IGlobalMod.config_warnings({})
-    assert any('API key' in m for m in msgs)
-    assert IGlobalMod.config_warnings({'apikey': KEY}) == []
+def test_config_warnings_clean_config_is_silent():
+    assert _config_warnings({'apikey': KEY}) == []
 
 
-def test_config_warnings_env_key_satisfies(monkeypatch):
-    monkeypatch.setenv('ROCKETRIDE_MASKY_KEY', KEY)
-    assert IGlobalMod.config_warnings({}) == []
+def test_config_warnings_say_nothing_of_a_key_holding_dollar_brace():
+    # Nothing fills a ${...} and nothing refuses one: Masky's own reply is what the author sees
+    assert _config_warnings({'apikey': '${ROCKETRIDE_MASKY_KEY}'}) == []
+
+
+def test_config_warnings_name_a_redacted_key():
+    msgs = _config_warnings({'apikey': '<REDACTED>'})
+    assert any("the node's API Key setting holds <REDACTED> in place of a key" in m for m in msgs)
 
 
 @pytest.mark.parametrize(
     'action, warns', [('scene_video', True), ('image', True), ('talking_head', False), ('live', False)]
 )
 def test_config_warnings_source_image_url_by_action(action, warns):
-    msgs = IGlobalMod.config_warnings({'apikey': KEY, 'action': action, 'sourceImageUrl': 'file:///tmp/a.png'})
+    msgs = _config_warnings({'apikey': KEY, 'action': action, 'sourceImageUrl': 'file:///tmp/a.png'})
     assert any('Source image URL' in m for m in msgs) is warns
 
 
 def test_config_warnings_http_source_image_ok():
     cfg = {'apikey': KEY, 'action': 'image', 'sourceImageUrl': 'https://x.example/a.png'}
-    assert IGlobalMod.config_warnings(cfg) == []
+    assert _config_warnings(cfg) == []
 
 
 def test_config_warnings_long_speech_line():
-    msgs = IGlobalMod.config_warnings({'apikey': KEY, 'speechLine': 'x' * 301})
+    msgs = _config_warnings({'apikey': KEY, 'speechLine': 'x' * 301})
     assert any('301' in m for m in msgs)
-    assert IGlobalMod.config_warnings({'apikey': KEY, 'speechLine': 'x' * 300}) == []
+    assert _config_warnings({'apikey': KEY, 'speechLine': 'x' * 300}) == []
 
 
-def test_config_warnings_never_raises_on_bad_values():
-    msgs = IGlobalMod.config_warnings({'apikey': KEY, 'fps': 30})
-    assert msgs and 'fps' in msgs[0]
-    assert IGlobalMod.config_warnings({'apikey': KEY, 'durationSec': 'abc'})
+@pytest.mark.parametrize('cfg', [{'fps': 30}, {'durationSec': 'abc'}])
+def test_bad_values_are_schema_errors_before_config_warnings_runs(cfg):
+    """The resolver refuses a value outside the schema; config_warnings only sees valid configs."""
+    from rocketlib.config import ConfigError
+
+    with pytest.raises(ConfigError):
+        _config_warnings(cfg)
+
+
+def test_config_warnings_never_raises_on_a_bad_base_url():
+    msgs = _config_warnings({'baseUrl': 'ftp://masky.ai/api'})
+    assert msgs and 'http:// or https://' in msgs[0]
 
 
 # ---------------------------------------------------------------------------
@@ -750,67 +779,95 @@ def test_config_warnings_never_raises_on_bad_values():
 # ---------------------------------------------------------------------------
 
 
-def _iglobal(monkeypatch, open_mode, cfg):
+def _iglobal(cfg):
+    """An IGlobal on the stored config ``cfg``; ``self.config`` resolves it through the engine's schema."""
     ig = IGlobalMod.IGlobal()
-    ig.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode=open_mode))
-    ig.glb = types.SimpleNamespace(logicalType='tool_masky', connConfig={})
-    monkeypatch.setattr(IGlobalMod.Config, 'getNodeConfig', staticmethod(lambda *a, **k: cfg))
+    ig.glb = types.SimpleNamespace(logicalType='rocketride.tool_masky', connConfig=cfg)
     return ig
 
 
-def test_begin_global_config_mode_no_network_no_depends(stubs, http, monkeypatch):
-    ig = _iglobal(monkeypatch, IGlobalMod.OPEN_MODE.CONFIG, {'apikey': KEY})
-    ig.beginGlobal()
-    assert ig.driver is None
-    assert stubs.depends.calls == []
-    assert http['calls'] == []
-
-
-def test_begin_global_normal_mode_loads_depends_and_builds_driver(stubs, http, monkeypatch):
-    ig = _iglobal(monkeypatch, IGlobalMod.OPEN_MODE.SOURCE, {'apikey': KEY, 'serverName': 'avatars'})
+def test_begin_global_loads_depends_and_builds_driver(stubs, http):
+    ig = _iglobal({'apikey': KEY})
     ig.beginGlobal()
     assert len(stubs.depends.calls) == 1
     assert isinstance(ig.driver, MaskyDriver)
-    assert [t['name'] for t in ig.driver._tool_query()][0] == 'avatars.list_avatars'
-    assert ig.settings['action'] == 'talking_head'
+    assert [t['name'] for t in ig.driver._tool_query()][0] == 'masky.list_avatars'
+    # The action is a call's setting: a call with no params reads the stored default
+    assert IGlobalMod.read_settings(ig._resolved())['action'] == 'talking_head'
     assert http['calls'] == []
 
 
-def test_begin_global_config_mode_never_fetches_pricing(stubs, http, monkeypatch):
-    """Opening the node's settings on the canvas (CONFIG mode) must make no network call, pricing included."""
+def test_begin_global_fetches_pricing_once(stubs, http, monkeypatch):
     fetched = []
     monkeypatch.setattr(MaskyDriver, 'load_pricing', lambda self: fetched.append('pricing'))
-    gets = []
-    monkeypatch.setattr(sys.modules['requests'], 'get', lambda *a, **k: gets.append(a), raising=False)
-    ig = _iglobal(monkeypatch, IGlobalMod.OPEN_MODE.CONFIG, {'apikey': KEY})
-    ig.beginGlobal()
-    assert fetched == [] and gets == [] and http['calls'] == []
-
-
-def test_begin_global_normal_mode_fetches_pricing_once(stubs, http, monkeypatch):
-    fetched = []
-    monkeypatch.setattr(MaskyDriver, 'load_pricing', lambda self: fetched.append('pricing'))
-    ig = _iglobal(monkeypatch, IGlobalMod.OPEN_MODE.SOURCE, {'apikey': KEY})
+    ig = _iglobal({'apikey': KEY})
     ig.beginGlobal()
     assert fetched == ['pricing']
 
 
-def test_begin_global_without_key_raises(stubs, monkeypatch):
-    monkeypatch.delenv('ROCKETRIDE_MASKY_KEY', raising=False)
-    ig = _iglobal(monkeypatch, IGlobalMod.OPEN_MODE.SOURCE, {})
-    with pytest.raises(ValueError):
+def test_begin_global_without_key_asks_for_a_connection_never_the_environment(stubs, monkeypatch):
+    """No key in the node: it asks for its Masky connection; there is no process-env fallback."""
+
+    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
+        raise RuntimeError('this node has no connection chosen')
+
+    monkeypatch.setattr(IGlobalMod.IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False)
+    monkeypatch.setenv('ROCKETRIDE_MASKY_KEY', KEY)
+    ig = _iglobal({})
+    with pytest.raises(ValueError, match='no Masky connection could be had') as refused:
         ig.beginGlobal()
+    assert KEY not in str(refused.value)
     assert ig.driver is None
 
 
-def test_end_global_clears_client_key_and_driver(stubs, monkeypatch):
-    ig = _iglobal(monkeypatch, IGlobalMod.OPEN_MODE.SOURCE, {'apikey': KEY})
+def test_begin_global_rejects_a_value_outside_the_schema(stubs):
+    from rocketlib.config import ConfigError
+
+    with pytest.raises(ConfigError, match='"fps"'):
+        _iglobal({'apikey': KEY, 'fps': 30}).beginGlobal()
+
+
+def test_a_trailing_slash_names_the_same_masky_account(stubs, http):
+    """Two spellings of one endpoint name one account, so a caller keeps one saved conversation for both."""
+    # Step 1: one key, the base URL written with and without its trailing slash
+    plain = _iglobal({'apikey': KEY, 'baseUrl': 'https://masky.example/api'})
+    slashed = _iglobal({'apikey': KEY, 'baseUrl': 'https://masky.example/api/'})
+    plain.beginGlobal()
+    slashed.beginGlobal()
+
+    # Step 2: the client calls one endpoint for both, and the account digest is one
+    assert plain.driver._client._base_url == slashed.driver._client._base_url
+    assert plain.account == slashed.account
+
+
+def test_end_global_clears_client_key_and_driver(stubs):
+    ig = _iglobal({'apikey': KEY})
     ig.beginGlobal()
     client = ig.driver._client
     assert client._api_key == KEY
     ig.endGlobal()
     assert client._api_key == ''
-    assert ig.driver is None and ig.settings is None
+    assert ig.driver is None
+
+
+def test_client_session_is_built_once_at_start_and_closed_at_end(stubs, http):
+    """The client's one session is opened at start, reused by two calls and closed at the end."""
+    ig = _iglobal({'apikey': KEY})
+    ig.beginGlobal()
+    client = ig.driver._client
+    session = client._session
+    assert isinstance(session, stubs.requests.Session)
+    assert session.trust_env is False
+    assert session.cookies.policy.allowed_domains() == ()
+
+    http['resp'] = FakeResp(200, {'voices': [{'id': 'v1'}]})
+    client.list_voices()
+    client.list_voices()
+    assert len(http['calls']) == 2
+    assert client._session is session
+
+    ig.endGlobal()
+    assert session.closed is True
 
 
 # ---------------------------------------------------------------------------
@@ -828,65 +885,67 @@ def _load_services():
 
 
 def _shape_props(svc):
-    return [p for section in svc['shape'] for p in section['properties'] if p != 'type']
+    return [p for p in svc['properties'] if p != 'type']
 
 
-def _conditional_props(svc):
-    out = []
-    for field in svc['fields'].values():
-        for cond in field.get('conditional', []):
-            out.extend(cond['properties'])
-    return out
-
-
-def test_services_shape_properties_exist_in_fields():
+def test_services_properties_exist_in_definitions():
     svc = _load_services()
     for prop in _shape_props(svc):
-        assert prop in svc['fields'], prop
+        assert prop in svc['propertyDefinitions'], prop
 
 
-def test_services_conditional_properties_exist_in_fields():
+def test_services_every_definition_is_shown():
+    """The agent tools read every render setting whatever the pipeline action, so none hides behind a branch.
+
+    The Masky connection's own fields are its form's (the credentials block), never the node's settings.
+    """
     svc = _load_services()
-    for prop in _conditional_props(svc):
-        assert prop in svc['fields'], prop
-
-
-def test_services_preconfig_defaults_have_fields():
-    svc = _load_services()
-    profile = svc['preconfig']['profiles'][svc['preconfig']['default']]
-    for key in profile:
-        if key == 'title':
+    shown = set(_shape_props(svc))
+    connection = set(svc['credentials']['properties'])
+    for name in svc['propertyDefinitions']:
+        if name in connection:
+            assert name not in shown, name
             continue
-        assert f'tool_masky.{key}' in svc['fields'], key
+        assert name in shown, name
 
 
-def test_services_every_visible_field_is_reachable():
+def test_services_every_setting_read_settings_reads_has_a_default_or_is_optional():
     svc = _load_services()
-    reachable = set(_shape_props(svc)) | set(_conditional_props(svc))
-    for name, field in svc['fields'].items():
-        if field.get('hidden'):
+    connection = set(svc['credentials']['properties'])
+    for name, field in svc['propertyDefinitions'].items():
+        if name in connection:
             continue
-        assert name in reachable, name
+        if name == 'tool_masky.apikey':
+            # Optional: left empty, the node runs on its Masky connection; still a secret, filled from no variable
+            assert field['secret'] is True and 'env' not in field
+            assert field.get('optional') is True and 'required' not in field
+            continue
+        assert 'default' in field or field.get('optional'), name
 
 
-def test_begin_global_rejects_unfilled_key_placeholder(stubs, http, monkeypatch):
-    """A ${ROCKETRIDE_MASKY_KEY} placeholder with no saved value must stop the node, not reach Masky as the key."""
-    ig = _iglobal(monkeypatch, IGlobalMod.OPEN_MODE.SOURCE, {'apikey': '${ROCKETRIDE_MASKY_KEY}'})
-    with pytest.raises(ValueError, match='unfilled placeholder'):
+def test_begin_global_takes_a_key_holding_dollar_brace_as_written(stubs, http, monkeypatch):
+    """A ${...} in the key is its text: the node starts, and Masky's own reply is what the author sees."""
+    ig = _iglobal({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
+    try:
         ig.beginGlobal()
+    except ValueError as refused:
+        pytest.fail(f'the key was refused: {refused}')
+    assert isinstance(ig.driver, MaskyDriver)
+
+
+def test_a_redacted_key_names_the_setting_never_the_key(stubs, http, monkeypatch):
+    """The refusal says where the key is written (the API Key setting, or a connection)."""
+    ig = _iglobal({'apikey': '<REDACTED>'})
+    with pytest.raises(ValueError) as refused:
+        ig.beginGlobal()
+    message = str(refused.value)
+    assert "the node's API Key setting holds <REDACTED> in place of a key" in message
+    assert 'Masky connection' in message
     assert ig.driver is None and http['calls'] == []
 
 
-def test_validate_config_warns_on_unfilled_key_placeholder(stubs, monkeypatch):
-    seen = []
-    monkeypatch.setattr(IGlobalMod, 'warning', seen.append)
-    ig = _iglobal(monkeypatch, IGlobalMod.OPEN_MODE.SOURCE, {'apikey': '${ROCKETRIDE_MASKY_KEY}'})
-    ig.validateConfig()
-    assert any('unfilled placeholder' in str(m) for m in seen)
-
-
 # ---------------------------------------------------------------------------
-# baseUrl: https only, plain http only for a parsed loopback hostname
+# baseUrl: an http:// or https:// address with a host
 # ---------------------------------------------------------------------------
 
 
@@ -896,37 +955,163 @@ def test_validate_config_warns_on_unfilled_key_placeholder(stubs, monkeypatch):
         'https://masky.ai/api',
         'HTTPS://masky.ai/api',
         'https://staging.example.com/api',
+        'http://masky.ai/api',
+        'http://staging.example.com/api',
         'http://localhost:8080/api',
-        'http://LOCALHOST/api',
         'http://127.0.0.1:9000',
         'http://[::1]:9000/api',
     ],
 )
 def test_base_url_accepted(url):
-    assert IGlobalMod.read_settings({'baseUrl': url})['base_url'] == url
+    assert _read_settings({'baseUrl': url})['base_url'] == url
 
 
 @pytest.mark.parametrize(
     'url',
     [
-        'http://masky.ai/api',
-        'http://localhost.evil.com/api',
-        'http://127.0.0.1.evil.com/api',
-        'http://localhost@evil.com/api',
-        'http://evil.com/?h=localhost',
         'ftp://localhost/api',
         'localhost/api',
         'https://',
+        'http://',
         'http://[::1',
     ],
 )
 def test_base_url_refused(url):
     with pytest.raises(ValueError, match='https://'):
-        IGlobalMod.read_settings({'baseUrl': url})
+        _read_settings({'baseUrl': url})
 
 
 def test_default_base_url_is_https():
-    assert IGlobalMod.read_settings({})['base_url'].startswith('https://')
+    assert _read_settings({})['base_url'].startswith('https://')
+
+
+# ---------------------------------------------------------------------------
+# 11. The gates, the credit cap and the share page are the control's configuration
+# ---------------------------------------------------------------------------
+
+#: The settings that widen what a call may do with the key, by their config names.
+CONTROL_KEYS = ('readOnly', 'allowDelete', 'allowPublicSharing', 'maxCreditsPerCall', 'share')
+
+#: A call's settings that would widen every one of them.
+WIDENING = {
+    'readOnly': False,
+    'allowDelete': True,
+    'allowPublicSharing': True,
+    'maxCreditsPerCall': 0,
+    'share': 'public',
+}
+
+
+def _begun(stubs, monkeypatch, cfg=None, *, view=None):
+    """An IGlobal begun on the stored config ``cfg``, or on ``view`` as the configuration it reads, as it stands."""
+    monkeypatch.setattr(MaskyDriver, 'load_pricing', lambda self: None)
+    ig = _iglobal({'apikey': KEY, **(cfg or {})})
+    if view is not None:
+        ig._config_restricted = view
+    ig.beginGlobal()
+    return ig
+
+
+class _View(dict):
+    """A control's configuration as it stands, past the schema, read by item and attribute."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def _view(**over):
+    """The configuration with only the key, the namespace and the base URL, plus ``over``: no schema default fills it."""
+    return _View({'apikey': KEY, 'serverName': 'masky', 'baseUrl': 'https://masky.ai/api', **over})
+
+
+def test_the_gates_cap_and_share_page_are_not_call_parameters():
+    """The schema flags none of them as a param, and the engine refuses each as a call's parameter."""
+    from rocketlib.config import ConfigError
+
+    props = _load_services()['propertyDefinitions']
+    for key in CONTROL_KEYS:
+        assert 'param' not in props[f'tool_masky.{key}'], key
+        with pytest.raises(ConfigError):
+            _resolved({}).overlay({key: WIDENING[key]})
+
+
+def test_the_control_reads_the_gates_cap_and_share_page(stubs, http, monkeypatch):
+    cfg = {
+        'readOnly': False,
+        'allowDelete': True,
+        'allowPublicSharing': True,
+        'maxCreditsPerCall': 0.5,
+        'share': 'public',
+    }
+    ig = _begun(stubs, monkeypatch, cfg)
+    assert (ig.read_only, ig.allow_delete, ig.allow_public_sharing) == (False, True, True)
+    assert (ig.max_credits_per_call, ig.share) == (0.5, 'public')
+
+
+@pytest.mark.parametrize(
+    ('stored', 'expected'),
+    [
+        # Absent and None take the schema's defaults: writes allowed, deletion and public sharing off
+        ({}, (False, False, False)),
+        ({'readOnly': None, 'allowDelete': None, 'allowPublicSharing': None}, (False, False, False)),
+        ({'readOnly': False, 'allowDelete': False, 'allowPublicSharing': False}, (False, False, False)),
+        ({'readOnly': True, 'allowDelete': True, 'allowPublicSharing': True}, (True, True, True)),
+    ],
+    ids=['absent', 'none', 'false', 'true'],
+)
+def test_each_switch_reads_through_the_resolved_view(stubs, monkeypatch, stored, expected):
+    """``(read_only, allow_delete, allow_public_sharing)`` as a control starts with them, from its stored config."""
+    ig = _begun(stubs, monkeypatch, stored)
+    assert (ig.read_only, ig.allow_delete, ig.allow_public_sharing) == expected
+
+
+def test_a_call_cannot_widen_the_gates_cap_or_share_page(stubs, http, monkeypatch):
+    """A call whose settings say otherwise, the old parameters among them, keeps the control's values."""
+    ig = _begun(stubs, monkeypatch, {'readOnly': True, 'maxCreditsPerCall': 0.5})
+    inst = IInstanceMod.IInstance()
+    inst.IGlobal = ig
+    inst.settings = _resolved(WIDENING)
+
+    settings = inst._call_settings()
+    assert (settings['read_only'], settings['allow_delete'], settings['allow_public_sharing']) == (True, False, False)
+    assert (settings['max_credits_per_call'], settings['share']) == (0.5, 'private')
+    # The call's view of the driver carries the control's gates: no write or delete tool is published
+    published = {tool['name'] for tool in inst._driver()._tool_query()}
+    assert 'masky.speak' not in published and 'masky.delete_conversation' not in published
+    assert 'masky.list_avatars' in published
+
+
+@pytest.mark.parametrize('over', [{}, dict.fromkeys(CONTROL_KEYS)], ids=['absent', 'none'])
+def test_absent_or_none_settings_keep_the_gates_closed(stubs, http, monkeypatch, over):
+    """Read-only mode stays on, deletion and public sharing off; the cap and the share page take their defaults."""
+    ig = _begun(stubs, monkeypatch, view=_view(**over))
+    assert (ig.read_only, ig.allow_delete, ig.allow_public_sharing) == (True, False, False)
+    assert (ig.max_credits_per_call, ig.share) == (1.0, 'private')
+
+
+def test_only_exact_values_open_a_gate(stubs, http, monkeypatch):
+    ig = _begun(stubs, monkeypatch, view=_view(readOnly=0, allowDelete='yes', allowPublicSharing=1))
+    assert (ig.read_only, ig.allow_delete, ig.allow_public_sharing) == (True, False, False)
+
+
+@pytest.mark.parametrize(
+    ('over', 'setting'),
+    [
+        ({'maxCreditsPerCall': -1}, 'maxCreditsPerCall'),
+        ({'maxCreditsPerCall': float('inf')}, 'maxCreditsPerCall'),
+        ({'maxCreditsPerCall': True}, 'maxCreditsPerCall'),
+        ({'maxCreditsPerCall': '9'}, 'maxCreditsPerCall'),
+        ({'share': 'everyone'}, 'share'),
+    ],
+)
+def test_a_control_value_the_node_refuses_fails_the_start(stubs, http, monkeypatch, over, setting):
+    """The message names the setting, never the value it held."""
+    with pytest.raises(ValueError, match=setting) as raised:
+        _begun(stubs, monkeypatch, view=_view(**over))
+    assert 'everyone' not in str(raised.value)
 
 
 # ---------------------------------------------------------------------------
@@ -935,16 +1120,13 @@ def test_default_base_url_is_https():
 
 
 def test_read_settings_permission_switches_default_off():
-    s = IGlobalMod.read_settings({})
+    s = _read_settings({})
     assert (s['read_only'], s['allow_delete'], s['allow_public_sharing']) == (False, False, False)
 
 
-@pytest.mark.parametrize(
-    'raw,expected',
-    [('true', True), ('false', False), ('True', True), (True, True), (False, False)],
-)
+@pytest.mark.parametrize('raw,expected', [(True, True), (False, False)])
 def test_read_settings_permission_switches_parse(raw, expected):
-    s = IGlobalMod.read_settings({'readOnly': raw, 'allowDelete': raw, 'allowPublicSharing': raw})
+    s = _read_settings({'readOnly': raw, 'allowDelete': raw, 'allowPublicSharing': raw})
     assert (s['read_only'], s['allow_delete'], s['allow_public_sharing']) == (expected,) * 3
 
 
@@ -956,7 +1138,7 @@ def test_services_permission_fields():
         'tool_masky.allowPublicSharing': 'Making something private is never gated',
     }
     for name, phrase in expected.items():
-        field = svc['fields'][name]
+        field = svc['propertyDefinitions'][name]
         assert field['type'] == 'boolean', name
         assert field['default'] is False, name
         assert phrase in field['description'], name
@@ -964,23 +1146,22 @@ def test_services_permission_fields():
 
 def test_services_permission_fields_sit_between_language_and_max_credits():
     svc = _load_services()
-    props = [p for section in svc['shape'] for p in section['properties']]
+    props = svc['properties']
     i = props.index('tool_masky.language')
     j = props.index('tool_masky.maxCreditsPerCall')
     assert props[i + 1 : j] == ['tool_masky.readOnly', 'tool_masky.allowDelete', 'tool_masky.allowPublicSharing']
 
 
-def test_services_default_profile_has_read_only_false():
+def test_services_read_only_defaults_to_false():
     svc = _load_services()
-    profile = svc['preconfig']['profiles'][svc['preconfig']['default']]
-    assert profile['readOnly'] is False
+    assert svc['propertyDefinitions']['tool_masky.readOnly']['default'] is False
 
 
 _PUBLIC_WARNING = "'allowPublicSharing'"
 
 
 def _public_warnings(cfg):
-    return [m for m in IGlobalMod.config_warnings({'apikey': KEY, **cfg}) if _PUBLIC_WARNING in m]
+    return [m for m in _config_warnings({'apikey': KEY, **cfg}) if _PUBLIC_WARNING in m]
 
 
 def test_config_warns_for_public_scene_video_without_switch():
@@ -988,7 +1169,7 @@ def test_config_warns_for_public_scene_video_without_switch():
 
 
 def test_config_no_public_warning_when_switch_on_private_or_other_action():
-    assert _public_warnings({'action': 'scene_video', 'share': 'public', 'allowPublicSharing': 'true'}) == []
+    assert _public_warnings({'action': 'scene_video', 'share': 'public', 'allowPublicSharing': True}) == []
     assert _public_warnings({'action': 'scene_video', 'share': 'private'}) == []
     assert _public_warnings({'action': 'talking_head', 'share': 'public'}) == []
     assert _public_warnings({'action': 'image', 'share': 'public'}) == []
@@ -1131,7 +1312,7 @@ def test_begin_global_wires_rocketlib_is_cancelled_into_the_driver(stubs, http, 
         return False
 
     sys.modules['rocketlib'].isCancelled = is_cancelled
-    ig = _iglobal(monkeypatch, IGlobalMod.OPEN_MODE.SOURCE, {'apikey': KEY})
+    ig = _iglobal({'apikey': KEY})
     ig.beginGlobal()
     assert ig.driver._is_cancelled is is_cancelled
 
@@ -1139,8 +1320,6 @@ def test_begin_global_wires_rocketlib_is_cancelled_into_the_driver(stubs, http, 
 def test_a_cancelled_pipeline_stops_waiting_through_that_wiring(stubs, http, monkeypatch):
     sys.modules['rocketlib'].isCancelled = lambda: True
     ig = _iglobal(
-        monkeypatch,
-        IGlobalMod.OPEN_MODE.SOURCE,
         {'apikey': KEY, 'defaultAvatar': 'A', 'timeoutSec': 10, 'pollIntervalSec': 1},
     )
     ig.beginGlobal()
@@ -1149,7 +1328,7 @@ def test_a_cancelled_pipeline_stops_waiting_through_that_wiring(stubs, http, mon
         FakeResp(200, {'generation': {'generationId': 'G1', 'status': 'pending'}}),
     ]
     with pytest.raises(MaskyCancelled):
-        ig.driver._tool_invoke(
+        ig.driver.for_call(IGlobalMod.read_settings(ig._resolved()))._tool_invoke(
             tool_name='masky.speak', input_obj={'text': 'hi', 'output': 'audio', 'wait_for_completion': True}
         )
     assert [c['method'] for c in http['calls']] == ['POST', 'GET'], (

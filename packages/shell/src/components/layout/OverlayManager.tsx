@@ -29,25 +29,23 @@ import type { CSSProperties } from 'react';
 import { commonStyles } from '../../themes/styles';
 import { ConnectionManager } from '../../connection/connection';
 import SettingsProvider from '../../providers/SettingsProvider';
+import { takeSettingsLink } from '../../util/settingsLink';
 
 // =============================================================================
 // TYPES
 // =============================================================================
 
 /** Shell overlay pages that render as modal dialogs over the client area.
- *  'environment' is LEGACY: Environment Variables is a Settings section now,
- *  so the id stays accepted (frozen `shell:openOverlay` vocabulary) but maps
- *  to the settings overlay at that section. */
+ *  'environment' stays in the type because the frozen `shell:openOverlay`
+ *  vocabulary and the Sidebar's `onOverlay` name it; stored environment
+ *  variables are removed, so a request for it opens nothing. */
 export type ShellOverlay = 'account' | 'settings' | 'environment' | null;
 
 /** Opaque overlay ids a guest app is allowed to request via `shell:openOverlay`. */
-const OPENABLE_OVERLAYS = ['account', 'settings', 'environment'] as const;
+const OPENABLE_OVERLAYS = ['account', 'settings'] as const;
 
 /** Type guard: is `id` a valid openable overlay id (not null/unknown)? */
-const isOpenableOverlay = (id: unknown): id is Exclude<ShellOverlay, null> => typeof id === 'string' && (OPENABLE_OVERLAYS as readonly string[]).includes(id);
-
-/** The Settings section id the legacy 'environment' overlay maps to. */
-const ENVIRONMENT_SECTION_ID = 'environment';
+const isOpenableOverlay = (id: unknown): id is (typeof OPENABLE_OVERLAYS)[number] => typeof id === 'string' && (OPENABLE_OVERLAYS as readonly string[]).includes(id);
 
 /** The Settings section id the legacy 'account' overlay maps to. */
 const ACCOUNT_SECTION_ID = 'account:profile';
@@ -126,13 +124,11 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 	/** Settings deep link: the nav section the NEXT settings open lands on. */
 	const [settingsSection, setSettingsSection] = useState<string | undefined>(undefined);
 
-	/** Overlay setter with the legacy mappings: 'environment' and 'account'
-	 *  open Settings at their sections (their own modals are gone). */
+	/** Overlay setter: 'account' opens Settings at its section (its own modal
+	 *  is gone); 'environment' opens nothing. */
 	const setOverlay = useCallback((id: ShellOverlay) => {
-		if (id === 'environment') {
-			setOverlayState('settings');
-			setSettingsSection(ENVIRONMENT_SECTION_ID);
-		} else if (id === 'account') {
+		if (id === 'environment') return;
+		if (id === 'account') {
 			setOverlayState('settings');
 			setSettingsSection(ACCOUNT_SECTION_ID);
 		} else {
@@ -164,6 +160,18 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 		setOverlayState('settings');
 		setSettingsSection(ACCOUNT_SECTION_ID);
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only: the flag is consumed once per (re)mount
+	}, []);
+
+	// --- Settings deep link ----------------------------------------------------
+	// `?settings=<section id>` (a server's credential refusal links one as its
+	// authUrl): the shell held it at boot, past any sign-in round trip, and the
+	// first mount that finds it opens Settings at that section. A section not
+	// listed yet (a rich source still loading) is selected once it appears.
+	useEffect(() => {
+		const section = takeSettingsLink();
+		if (!section) return;
+		setOverlayState('settings');
+		setSettingsSection(section);
 	}, []);
 
 	// --- Open-overlay requests from guest apps -------------------------------

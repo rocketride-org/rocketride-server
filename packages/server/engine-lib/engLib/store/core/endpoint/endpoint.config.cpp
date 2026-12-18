@@ -24,161 +24,9 @@
 
 #include <engLib/eng.h>
 
+#include <cctype>
+
 namespace engine::store {
-namespace {
-//---------------------------------------------------------------------
-/// @details
-///		Decrypts the secrets within the service parameters and
-///     populates the parameters with the hidden token values
-///	@param[inout] service
-///		Service to decrypt
-//---------------------------------------------------------------------
-Error decryptParameters(json::Value &service) noexcept {
-    // Ge the service configuration information
-    auto serviceInfo = IServices::getServiceDefinitionFromService(service);
-    if (!serviceInfo) return serviceInfo.ccode();
-
-    // Get the parameters section
-    if (!service.isMember("parameters")) return {};
-    auto &parameters = service["parameters"];
-
-    // If it doesn't have secure parameters, we are done
-    if (!parameters.isMember("secureParameters")) return {};
-    auto &secureSection = parameters["secureParameters"];
-
-    // Find the token
-    Text token;
-    if (auto ccode = secureSection.lookupAssign("token", token)) return ccode;
-    if (!token) return {};
-
-    // Decode the token
-    auto decoded = crypto::base64Decode(token);
-    if (!decoded) return decoded.ccode();
-
-    // Decrypt the token
-    auto plaintext = crypto::paramTokenDecrypt(*decoded);
-    if (!plaintext) return plaintext.ccode();
-
-    // Parse the JSON
-    auto res = json::parse(plaintext->toTextView());
-    if (!res) return res.ccode();
-    auto secureValues = *res;
-
-    // Extract each from the config
-    for (auto &param : (*serviceInfo)->secureParameters) {
-        // Get the key and flags from the parameter specs
-        const auto keyName = param.first;
-        const auto type = param.second;
-
-        // Based on the type
-        switch (type) {
-            case PARAM_TYPE::SECURE: {
-                // If this is already defined, we can skip it. This
-                // allows us to update passwords, etc
-                if (parameters.isMember(keyName)) continue;
-
-                // If it not here either, skip it
-                if (!secureValues.isMember(keyName)) continue;
-
-                // Get the value
-                auto value = secureValues[keyName];
-
-                // Save it into the parameters
-                parameters[keyName] = value;
-                break;
-            }
-            default:
-                // For other types, ignore it
-                continue;
-        }
-    }
-
-    // Remove the secure section now
-    parameters.removeMember("secureParameters");
-    return {};
-}
-
-//---------------------------------------------------------------------
-/// @details
-///		Encrypts the secrets within the service parameters. For secure
-///		parameters, it places the values int the secure section with the
-///		name and removes it from the parameters list. For readonly parameters
-///		it leaves the value in the parameters, but copies it into secure
-///		so we can ensure it is not overwritten
-///	@param[in]	configParam
-///		Parameter configuration info
-///	@param[inout] target
-///		Parameters set to encrypt
-//---------------------------------------------------------------------
-Error encryptParameters(IServiceConfig &config, json::Value &service) noexcept {
-    json::Value secureNames(json::arrayValue);
-    json::Value readonlyNames(json::arrayValue);
-    json::Value secretValues;
-
-    // Ge the service configuration information
-    auto serviceInfo =
-        IServices::getServiceDefinitionFromService(config.serviceConfig);
-    if (!serviceInfo) return serviceInfo.ccode();
-
-    // Make sure we have parameters
-    if (!config.serviceConfig.isMember("parameters")) return {};
-
-    // Make a copy of them to return
-    service["parameters"] = config.serviceConfig["parameters"];
-
-    // Get a references to the parameters we are going to return
-    auto &parameters = service["parameters"];
-
-    // Extract each from the config
-    for (auto &param : (*serviceInfo)->secureParameters) {
-        // Get the key and flags from the parameter specs
-        const auto keyName = param.first;
-        const auto type = param.second;
-
-        // If we do not have a value on the input, skip this
-        if (!parameters.isMember(keyName)) continue;
-
-        // Get the value
-        auto value = parameters[keyName];
-
-        // Based on the type
-        switch (type) {
-            case PARAM_TYPE::SECURE:
-                // Remove it from the parameters
-                parameters.removeMember(keyName);
-
-                // And add it to the secret names for the UI
-                secureNames.append(keyName);
-                break;
-
-            default:
-                // For other types, ignore it
-                continue;
-        }
-
-        // Copy it over regard
-        secretValues[keyName] = value;
-    }
-
-    // Encrypt secrets
-    auto ciphertext = crypto::paramTokenEncrypt(secretValues.stringify());
-    if (!ciphertext) return ciphertext.ccode();
-
-    // Convert into a string
-    auto token = crypto::base64Encode(*ciphertext);
-
-    // Create secureSection object
-    json::Value secureSection;
-    secureSection["readonly"] = readonlyNames;
-    secureSection["secure"] = secureNames;
-    secureSection["token"] = token;
-
-    // Save it into the parameters
-    parameters["secureParameters"] = secureSection;
-    return {};
-}
-
-}  // namespace
 
 //------------------------------------------------------------------
 /// @details
@@ -199,9 +47,6 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
     config.jobConfig = _jobConfig;
     config.taskConfig = _taskConfig;
     config.serviceConfig = _serviceConfig;
-
-    // Make a copy of it
-    config.originalServiceConfig = _serviceConfig;
 
     // Clear the level - this is setup by the bind
     config.level = 0;
@@ -239,10 +84,28 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
         return APERR(Ec::InvalidParam, "Invalid service mode", mode,
                      "specified");
 
-    // Decrypt our copy of the parameters
-    if (ccode = decryptParameters(config.serviceConfig)) return ccode;
+    // A STORED SEALED VALUE IS NEITHER OPENED, CHECKED NOR REFUSED HERE ANY
+    // MORE. This read used to decrypt the config's sealed block and put each
+    // value back at its registered path, and then refuse two things: a block
+    // of the wrong shape, and a setting listed as sealed with no plain value
+    // beside it.
+    //
+    // The engine neither seals a value nor opens one now, so a
+    // `secureParameters` block a stored pipeline still carries means nothing
+    // on this path, as on every other: it is left exactly where it sits and
+    // ignored. An optional setting with no value resolves to nothing, as it
+    // always did.
+    //
+    // WHERE A REQUIRED SETTING WITH NO VALUE IS REFUSED, since it is not
+    // here: in rocketlib's config view, which raises on a required leaf with
+    // no value ("<key>" is required, lib/rocketlib/config.py), and which is
+    // built for a PYTHON node's config - at its start, and at validate for
+    // the node's own validateConfig. A C++ node builds no such view: it
+    // reads this config directly, so its required settings are refused by
+    // the check that node makes for itself, wherever it makes it (azure's
+    // account, at its endpoint's setup). This read refuses neither
 
-    // Save the decrypted parameters
+    // Save the parameters
     if (auto ccode =
             config.serviceConfig.lookupAssign("parameters", config.parameters))
         return ccode;
@@ -275,18 +138,70 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
     else
         config.exportUpdateBehavior = EXPORT_UPDATE_BEHAVIOR::UNKNOWN;
 
-    // Lookup the pipeline trace level
+    // Lookup the pipeline trace level - this is the endpoint DEFAULT, the
+    // level a binding gets when getPipe() names none (C++-driven work);
+    // every Python binding passes its own
     Text traceLevelStr;
     config.taskConfig.lookupAssign("pipelineTraceLevel", traceLevelStr);
-    if (traceLevelStr == "metadata"_tv)
-        config.pipelineTraceLevel = PIPELINE_TRACE_LEVEL::METADATA;
-    else if (traceLevelStr == "summary"_tv)
-        config.pipelineTraceLevel = PIPELINE_TRACE_LEVEL::SUMMARY;
-    else if (traceLevelStr == "full"_tv)
-        config.pipelineTraceLevel = PIPELINE_TRACE_LEVEL::FULL;
+    parseTraceLevel(traceLevelStr, config.pipelineTraceLevel);
 
     // Done
     return ccode;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Parses a trace level name as it travels on the wire
+///	@param[in]	name
+///		none / metadata / summary / full (case-insensitive)
+///	@param[out]	level
+///		Set only when the name is one of the four
+///	@returns
+///		true when the name was recognized
+//-------------------------------------------------------------------------
+bool IServiceEndpoint::parseTraceLevel(TextView name,
+                                       PIPELINE_TRACE_LEVEL &level) noexcept {
+    // Case-insensitive compare against a lower-case name, without
+    // allocating: this is noexcept, so a copy of the wire name has no place
+    // here. "Full" and "SUMMARY" name the same levels as their lower case
+    auto equalsNoCase = [&](const char *lower) noexcept {
+        size_t length = 0;
+        while (lower[length]) length++;
+        if (name.length() != length) return false;
+        for (size_t i = 0; i < length; i++)
+            if (std::tolower((unsigned char)name.data()[i]) != lower[i])
+                return false;
+        return true;
+    };
+
+    if (equalsNoCase("none"))
+        level = PIPELINE_TRACE_LEVEL::NONE;
+    else if (equalsNoCase("metadata"))
+        level = PIPELINE_TRACE_LEVEL::METADATA;
+    else if (equalsNoCase("summary"))
+        level = PIPELINE_TRACE_LEVEL::SUMMARY;
+    else if (equalsNoCase("full"))
+        level = PIPELINE_TRACE_LEVEL::FULL;
+    else
+        return false;
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The wire name of a trace level
+//-------------------------------------------------------------------------
+TextView IServiceEndpoint::traceLevelName(PIPELINE_TRACE_LEVEL level) noexcept {
+    switch (level) {
+        case PIPELINE_TRACE_LEVEL::METADATA:
+            return "metadata"_tv;
+        case PIPELINE_TRACE_LEVEL::SUMMARY:
+            return "summary"_tv;
+        case PIPELINE_TRACE_LEVEL::FULL:
+            return "full"_tv;
+        default:
+            return "none"_tv;
+    }
 }
 
 //-------------------------------------------------------------------------
@@ -302,7 +217,6 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
 Error IServiceEndpoint::getConfig(json::Value &_serviceConfig) noexcept {
     using namespace ap::url;
 
-    Error ccode;
     // Get the actual unique key from the unencoded parameters
     Text subkey;
     if (auto ccode = getConfigSubKey(subkey)) return ccode;
@@ -311,20 +225,20 @@ Error IServiceEndpoint::getConfig(json::Value &_serviceConfig) noexcept {
     // Build the url
     Url key = builder() << protocol(config.protocol) << component(subkey);
 
-    // Get the original values
-    _serviceConfig = config.originalServiceConfig;
+    // The config as it stands: nothing was lifted out of the tree, so
+    // nothing has to be put back
+    _serviceConfig = config.serviceConfig;
 
     // Update the settings we need
     _serviceConfig["name"] = config.name;
     _serviceConfig["type"] = config.logicalType;
     _serviceConfig["key"] = (TextView)key;
 
-    // Make a copy of the parameters
-    json::Value params = config.parameters;
-
-    // Encrypt the parameters that matter
-    if ((ccode = encryptParameters(config, _serviceConfig))) return ccode;
-
+    // NOTHING IS SEALED ON THE WAY OUT. This wrote each secret into a token
+    // in the config's `secureParameters` block and took it out of the tree;
+    // the engine no longer seals or opens one, so the config written here is
+    // the config as it stands, secrets included where the stored pipeline
+    // holds them. A connection is how a secret stays out of a pipeline
     return {};
 }
 

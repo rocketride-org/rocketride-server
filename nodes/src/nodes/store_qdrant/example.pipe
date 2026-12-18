@@ -2,12 +2,11 @@
   "components": [
     {
       "id": "webhook_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "webhook"
+        "type": "rocketride.webhook"
       },
       "ui": {
         "position": {
@@ -24,7 +23,7 @@
     },
     {
       "id": "parse_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "input": [
         {
@@ -47,16 +46,8 @@
     },
     {
       "id": "preprocessor_langchain_1",
-      "provider": "preprocessor_langchain",
-      "config": {
-        "profile": "default",
-        "default": {
-          "mode": "strlen",
-          "splitter": "RecursiveCharacterTextSplitter",
-          "strlen": 512
-        },
-        "parameters": {}
-      },
+      "provider": "rocketride.preprocessor_langchain",
+      "config": {"mode": "strlen", "splitter": "RecursiveCharacterTextSplitter", "strlen": 512},
       "input": [
         {
           "lane": "text",
@@ -78,11 +69,8 @@
     },
     {
       "id": "embedding_transformer_1",
-      "provider": "embedding_transformer",
-      "config": {
-        "profile": "miniLM",
-        "parameters": {}
-      },
+      "provider": "rocketride.embedding_transformer",
+      "config": {"profile": "miniLM"},
       "input": [
         {
           "lane": "documents",
@@ -104,15 +92,9 @@
     },
     {
       "id": "qdrant_1",
-      "provider": "qdrant",
+      "provider": "rocketride.qdrant",
       "config": {
-        "profile": "local",
-        "local": {
-          "host": "${ROCKETRIDE_QDRANT_HOST}",
-          "port": 6333,
-          "collection": "${ROCKETRIDE_COLLECTION_NAME}"
-        },
-        "parameters": {}
+        "collection": "documents"
       },
       "input": [
         {
@@ -135,12 +117,11 @@
     },
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -157,11 +138,8 @@
     },
     {
       "id": "embedding_transformer_2",
-      "provider": "embedding_transformer",
-      "config": {
-        "profile": "miniLM",
-        "parameters": {}
-      },
+      "provider": "rocketride.embedding_transformer",
+      "config": {"profile": "miniLM"},
       "input": [
         {
           "lane": "questions",
@@ -183,15 +161,9 @@
     },
     {
       "id": "qdrant_2",
-      "provider": "qdrant",
+      "provider": "rocketride.qdrant",
       "config": {
-        "profile": "local",
-        "local": {
-          "host": "${ROCKETRIDE_QDRANT_HOST}",
-          "port": 6333,
-          "collection": "${ROCKETRIDE_COLLECTION_NAME}"
-        },
-        "parameters": {}
+        "collection": "documents"
       },
       "input": [
         {
@@ -214,12 +186,11 @@
     },
     {
       "id": "prompt_1",
-      "provider": "prompt",
+      "provider": "rocketride.prompt",
       "config": {
         "instructions": [
           "Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."
-        ],
-        "parameters": {}
+        ]
       },
       "input": [
         {
@@ -246,13 +217,9 @@
     },
     {
       "id": "llm_openai_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": {
-        "profile": "openai-4o",
-        "openai-4o": {
-          "apikey": "${ROCKETRIDE_OPENAI_KEY}"
-        },
-        "parameters": {}
+        "model": "gpt-4o"
       },
       "input": [
         {
@@ -275,7 +242,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {
         "laneName": "answers"
       },
@@ -306,5 +273,6 @@
     "y": 0,
     "zoom": 1
   },
+  "schema": 2,
   "version": 1
 }

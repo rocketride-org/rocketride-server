@@ -97,6 +97,18 @@ export type ClientMonitorKey = Parameters<C['addMonitor']>[0];
 export const CLIENT_EVENT_OP = 'client.event';
 
 /**
+ * The op a root BROADCASTS when its person signs out — the sign-out EDGE a
+ * mirrored realm cannot read off the retained `shell:account` topic, which
+ * goes null on every disconnect, a dropped network included.
+ *
+ * Fire-and-forget to every attached realm, like {@link CLIENT_EVENT_OP}. Each
+ * mirrored realm's ConnectionManager clears its mirrored account and emits
+ * `shell:logout`, as the root's own `logout()` does. A realm that owns a
+ * client never registers it: its sign-out is its own `logout()`.
+ */
+export const CLIENT_LOGOUT_OP = 'client.logout';
+
+/**
  * The brokered client vocabulary, strictly typed.
  */
 export interface ClientOpMap extends ShellOpMap {
@@ -126,7 +138,7 @@ export interface ClientOpMap extends ShellOpMap {
 	//    `log.event.<sessionId>` as ITS op; the broker's play loop emits
 	//    items into it (registration-is-routing — no new push machinery).
 	//    A reused id releases its old stream first (leak guard). ─────────────
-	'client.log.openStream': ShellOpSpec<{ sessionId: string; projectId: string; source: string; teamId?: string }, void>;
+	'client.log.openStream': ShellOpSpec<{ sessionId: string; projectId: string; source: string; teamId?: string; owner?: string; version?: number }, void>;
 	/** seek/getStatus/getTrace — gated on the runtime allowlist (the typed
 	 *  map gives NO runtime guarantee at a process boundary). Result stays
 	 *  `unknown`: it is the union of three methods' returns, dispatched by a
@@ -135,6 +147,14 @@ export interface ClientOpMap extends ShellOpMap {
 	/** LONG-LIVED: resolves at STREAM COMPLETION, not at start — callers pass
 	 *  an explicit generous timeoutMs. pos=null means resume-from-position. */
 	'client.log.streamPlay': ShellOpSpec<{ sessionId: string; pos: number | 'live' | null; speed: number }, void>;
+	/** "Show this time, and play forward" (the SDK's `LogEventStream.show`):
+	 *  ONE `{ snapshot }` item, then `{ event }` items, on the realm's
+	 *  `log.event.<sessionId>` op. Resolves once the position is reached and
+	 *  delivery started (or a retry is pending), NOT at stream completion.
+	 *  `showId` names this show: it is stamped on every item emitted for
+	 *  it, so the realm drops items of a show it already replaced that are
+	 *  still in flight on the session's one channel. */
+	'client.log.streamShow': ShellOpSpec<{ sessionId: string; pos: number | 'live'; speed: number; showId?: number }, void>;
 	'client.log.streamPause': ShellOpSpec<{ sessionId: string }, void>;
 	/** `event` is a live engine event forwarded verbatim — schemaless. */
 	'client.log.streamIngest': ShellOpSpec<{ sessionId: string; event: unknown }, void>;
@@ -205,7 +225,18 @@ export function registerClientOps(bus: IOpBus, source: IClientOpsSource, options
 			// A reused session id must release its old stream first — the
 			// overwrite would otherwise leak the stream and its monitor.
 			logSessions.get(p.sessionId)?.closeEventStream();
-			logSessions.set(p.sessionId, client().log.openEventStream({ projectId: p.projectId, source: p.source, ...(p.teamId ? { teamId: p.teamId } : {}) }));
+			// The owner names the tree an org- or team-owned run logs in, and the
+			// version a pinned run's own stream: both ride the ref unchanged
+			logSessions.set(
+				p.sessionId,
+				client().log.openEventStream({
+					projectId: p.projectId,
+					source: p.source,
+					...(p.teamId ? { teamId: p.teamId } : {}),
+					...(p.owner ? { owner: p.owner } : {}),
+					...(p.version !== undefined ? { version: p.version } : {}),
+				})
+			);
 		},
 		'client.log.streamCall': async (p) => {
 			const session = logSessions.get(p.sessionId);
@@ -223,6 +254,15 @@ export function registerClientOps(bus: IOpBus, source: IClientOpsSource, options
 			// timeout owns the lifetime).
 			await session.play(p.pos === null ? undefined : p.pos, p.speed, (item: unknown) => {
 				bus.emitOp(`log.event.${p.sessionId}`, item);
+			});
+		},
+		'client.log.streamShow': async (p) => {
+			const session = logSessions.get(p.sessionId);
+			if (!session) throw new Error('Session is closed');
+			// The snapshot and the events ride the same realm op, in order, each
+			// stamped with the show it belongs to (when the realm named one)
+			await session.show(p.pos, p.speed, (item: object) => {
+				bus.emitOp(`log.event.${p.sessionId}`, p.showId === undefined ? item : { ...item, showId: p.showId });
 			});
 		},
 		'client.log.streamPause': (p) => {

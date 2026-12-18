@@ -26,201 +26,266 @@
 """Abstract IGlobal layer shared by every vector store node.
 
 Vector stores differ in transport (Qdrant REST/gRPC, Weaviate, Pinecone, ...)
-and in how they validate a collection name, but they share a lifecycle: skip the
-driver in CONFIG mode, resolve the tool namespace, open the store, wire an
-optional embedder for the control-plane tool path, and register a transform key.
-That lifecycle lives here; the driver-specific pieces live in the hooks below.
+and in how they validate a collection name, but they share a lifecycle: open
+one client, open the store a call names on it and expose the agent tools. That
+lifecycle lives here; the driver-specific piece lives in the hooks below.
 
-A concrete node implements ``_open_store``, ``_sub_key`` and ``_probe_connection``
-and inherits the rest. See ``nodes/src/nodes/store_qdrant/IGlobal.py`` for a
-worked example.
+The IGlobal is one caller's, so its client is too: a node naming a credential
+type (``CREDENTIAL_TYPE``) has that caller's connection fetched in
+``beginGlobal`` and builds the driver's client from it (``_build_client``),
+every store the caller opens is opened on that client (``_open_store``), and
+``endGlobal`` closes the stores and then the client.
+
+The collection, the score threshold and the other values a store reads are
+parameters: one control serves calls that name different collections. The
+IGlobal therefore keeps a BOUNDED cache of driver stores on that one client,
+keyed by the store-shaping values of the call's settings. It is a cache, never
+state: an evicted store is dropped and opened again on its next use. A store
+that holds a connection of its own (a database session, an index handle) is
+not closed on eviction, since a call may still be using it: its connection is
+released when the store is collected, and ``endGlobal`` closes every store
+still cached.
+The tool namespace and the two tool switches are read per call by the tool
+mixin, so they are not part of the key.
+
+A concrete node implements ``_open_store`` and ``_build_client`` and inherits
+the rest. See ``nodes/src/nodes/store_qdrant/IGlobal.py`` for a worked
+example. Save-time validation is not part of this class: the engine imports
+the package's ``IValidator`` alone in CONFIG mode, so a driver with a
+connectivity probe ships it in ``IValidator.py``.
 """
 
+import hashlib
+import json
+import threading
+
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional, Tuple
+from collections import OrderedDict
+from typing import Any, Dict, Mapping, Optional, Tuple
 
-from rocketlib import OPEN_MODE, warning
+from rocketlib import IGlobalBase, warning
 
-from ai.common.config import Config, check_credential_resolved
-from ai.common.transform import IGlobalTransform
+from ai.common.targets import admit
 
 from .document_store import DocumentStoreBase
 
+# The most driver stores one control keeps open. A call names its collection
+# (and its threshold and the like) as parameters; past this many distinct
+# combinations the least recently used store is dropped and opened again when
+# a call returns to it. A cache, never state (plan 4.1 rule 1).
+STORE_CACHE_MAX = 8
 
-class StoreGlobalBase(IGlobalTransform, ABC):
-    """Abstract base for the IGlobal layer of any vector store node."""
+# The settings the tool mixin reads per call. They shape the tool surface, not
+# the store, so two calls that differ only in them share one store.
+TOOL_SURFACE_KEYS = frozenset({'serverName', 'expose_tools', 'allow_write'})
 
-    # Namespace prefix for agent-facing tool names (``<serverName>.search`` ...).
-    # Overridden by the driver and, when present, by the merged node config.
+
+def _close_store(store: Any) -> None:
+    """Close a store that owns something closable; a store that fails to close is reported and let go."""
+    close = getattr(store, 'close', None)
+    if not callable(close):
+        return
+    try:
+        close()
+    except Exception as e:  # noqa: BLE001 - nothing more can be done with a store that will not close
+        warning(f'A vector store did not close cleanly: {e}')
+
+
+class StoreGlobalBase(IGlobalBase, ABC):
+    """
+    Abstract base for the IGlobal layer of any vector store node.
+
+    One caller's client, built once in ``beginGlobal``, the stores opened on
+    it, and both closed in ``endGlobal``.
+    """
+
+    # The credential type the node's service declares. Empty means the node's
+    # secret is a field of the pipeline's configuration, or its stores open
+    # their own connection: ``_build_client`` is then called with None.
+    CREDENTIAL_TYPE: str = ''
+
+    # The call setting holding what the connection's scopes list, where they list what a call names: the
+    # collection, for a type whose scopes are collections. A call naming one the connection does not
+    # list is refused before anything is sent, since nothing in front of the node judges that now.
+    # Empty for a node whose connection lists something its calls do not name (a tenant, a database).
+    CREDENTIAL_TARGET: str = ''
+
+    # The node's own settings whose values the connection's list must admit: a tenant or a database the
+    # node names rather than a call. They are known when the control starts, so one the connection does
+    # not list fails the start instead of every call.
+    CREDENTIAL_CONFIG_TARGETS: Tuple[str, ...] = ()
+
+    # What the caller's connection lists, as the fetch reported it; empty for a type with no scopes
+    scopes: Tuple[str, ...] = ()
+
+    # The driver's default namespace prefix for agent-facing tool names
+    # (``<serverName>.search`` ...); a call's ``serverName`` setting overrides it.
     serverName: str = ''
 
     # Whether the write tools (upsert, delete, soft_delete, restore) may change
-    # the store (read by VectorStoreToolMixin). True keeps every existing driver as it was; a
-    # driver whose store is shared or managed sets the class default to False
-    # and lets the node owner opt in through an ``allow_write`` config field.
-    # Resolved from the merged node config in beginGlobal, like serverName.
-    allow_write: bool = True
-
-    # Whether the node offers its tool surface at all (read by
+    # the store when the node declares no ``allow_write`` field (read by
     # VectorStoreToolMixin). True keeps every existing driver as it was; a
     # driver whose store is shared or managed sets the class default to False
-    # and lets the node owner opt in through an ``expose_tools`` config field.
-    # Resolved from the merged node config in beginGlobal, like allow_write.
+    # and declares the field, which a call then sets.
+    allow_write: bool = True
+
+    # Whether the node offers its tool surface at all when the node declares
+    # no ``expose_tools`` field (read by VectorStoreToolMixin), like
+    # allow_write.
     expose_tools: bool = True
 
-    # The live store, opened in beginGlobal and read by StoreInstanceBase.
-    store: Optional[DocumentStoreBase] = None
+    # The caller's client, built in beginGlobal and shared by every store it
+    # opens; None before beginGlobal and after endGlobal.
+    client: Any = None
 
-    # Embedder wiring for the control-plane tool path (search/upsert). Bound in
-    # beginGlobal only when an embedding sub-block is configured.
+    # Driver stores by the digest of the store-shaping settings, least
+    # recently used first; created in beginGlobal, bounded by STORE_CACHE_MAX.
+    _stores: Optional['OrderedDict[str, DocumentStoreBase]'] = None
+
+    # Guards the cache: one store is opened per key, even when the calls of a
+    # control that name a new collection arrive together.
+    _stores_lock: Optional[threading.Lock] = None
+
+    # Embedder hook for the control-plane tool path (search/upsert). Nothing
+    # binds it today: the store embeds in the data lane only, and the tool
+    # path reports semantic search as unavailable. A query-embedding provider
+    # on the store node is a planned addition (plan section 15, item 13).
     embed_query = None
     embed_model_name: Optional[str] = None
 
     # ------------------------------------------------------------------
-    # Abstract interface — every store driver must implement these
+    # Abstract interface - every store driver must implement this
     # ------------------------------------------------------------------
 
     @abstractmethod
-    def _open_store(self, logical_type: str, conn_config: Dict[str, Any], bag: Dict[str, Any]) -> DocumentStoreBase:
-        """Instantiate and return the driver's ``DocumentStoreBase`` for this node.
+    def _open_store(
+        self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None
+    ) -> DocumentStoreBase:
+        """Instantiate and return the driver's ``DocumentStoreBase`` for one set of store settings.
 
-        Called once per pipeline start (outside CONFIG mode). Must raise if the
-        store cannot be constructed so the failure surfaces at pipeline start.
+        Called from ``store_for`` on the first call whose store-shaping
+        settings no cached store matches. Must raise if the store cannot be
+        constructed so the failure surfaces on that call.
+
+        Args:
+            logical_type: The service's logical type.
+            config: The CALL's settings (``IInstance.settings``): the
+                control's config with the call's parameters over it, defaults
+                applied, the active branch flattened, keys read by their short
+                name.
+            bag: The endpoint's shared bag.
+            client: The caller's client, built in ``beginGlobal``. The store
+                sends on it and never closes it; the IGlobal does.
         """
 
-    @abstractmethod
-    def _sub_key(self) -> str:
-        """Return the driver-specific transform sub-key (e.g. ``host/port/collection``).
+    def _build_client(self, creds: Any) -> Any:
+        """Build the driver's client from the caller's connection (``creds.fields``), once, in ``beginGlobal``.
 
-        Read from ``self.store`` after it is opened. Folded into the transform
-        key that tracks which objects a given store has already ingested.
+        None for a driver whose stores still open their own connection, which
+        is then what ``_open_store`` receives.
         """
+        return None
 
-    # The config fields holding what the driver sends its server to sign in.
-    # A driver that uses one in some modes only overrides ``_credentials``.
-    credential_fields: Tuple[str, ...] = ()
-
-    def _credentials(self, config: Dict[str, Any]) -> List[Tuple[str, Any]]:
-        """The credentials this config has the driver send, as ``(field, value)``."""
-        return [(field, config.get(field)) for field in self.credential_fields]
-
-    def _check_credentials(self, config: Dict[str, Any], connConfig: Any) -> None:
-        """Raise when a credential is still a ${...} that no saved variable filled.
-
-        Sent as is, the server's "unauthorized" reply would not say which variable is missing.
-        """
-        for field, value in self._credentials(config):
-            check_credential_resolved(self.glb.logicalType, field, value, connConfig)
-
-    @abstractmethod
-    def _probe_connection(self, config: Dict[str, Any]) -> None:
-        """Save-time connectivity/format probe. Report problems with ``warning()``.
-
-        Must not raise: this runs while the user is still editing the node, so a
-        bad host or collection name should produce a readable warning, not a
-        stack trace.
-        """
+    def _close_client(self, client: Any) -> None:
+        """Close a client ``_build_client`` built, after its stores; a client that fails to close is let go."""
+        close = getattr(client, 'close', None)
+        if not callable(close):
+            return
+        try:
+            close()
+        except Exception as e:  # noqa: BLE001 - nothing more can be done with a client that will not close
+            warning(f'A vector store client did not close cleanly: {e}')
 
     # ------------------------------------------------------------------
-    # Lifecycle — identical across vector stores
+    # Lifecycle - identical across vector stores
     # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
-        """Open the store and wire the tool-path embedder, unless in CONFIG mode."""
-        # CONFIG mode only needs configureService; the driver is not loaded.
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Fetch the caller's connection where the node names a type, build its one client, and start the store cache.
 
-        self.store = None
-        bag = self.IEndpoint.endpoint.bag
-        connConfig = self.getConnConfig()
-
-        # Resolve the namespace used for agent-facing tool names from the merged
-        # config so it honors both profile defaults and user overrides.
-        cfg = Config.getNodeConfig(self.glb.logicalType, connConfig)
-        resolved_name = cfg.get('serverName') if hasattr(cfg, 'get') else None
-        if isinstance(resolved_name, str) and resolved_name.strip():
-            self.serverName = resolved_name.strip()
-
-        # Same source for the two tool switches: profile defaults and user
-        # overrides both count, strings such as 'false' / '0' stay off, and an
-        # absent or unrecognised value falls back to the driver's class default.
-        # Imported here: ai.common.utils pulls requests and tenacity at import
-        # time, which every store node would otherwise load.
-        from ai.common.utils import parse_bool
-
-        raw_expose_tools = cfg.get('expose_tools') if hasattr(cfg, 'get') else None
-        self.expose_tools = parse_bool(raw_expose_tools, default=type(self).expose_tools)
-        raw_allow_write = cfg.get('allow_write') if hasattr(cfg, 'get') else None
-        self.allow_write = parse_bool(raw_allow_write, default=type(self).allow_write)
-
-        # A key left as an unfilled ${ROCKETRIDE_...} fails here, before the driver sends it.
-        self._check_credentials(cfg, connConfig)
-
-        # Open the driver's store, then wire an optional embedder for the tool path.
-        # Pass the raw connConfig, not the merged cfg above: each driver's Store
-        # re-resolves it via Config.getNodeConfig, so the profile merge stays in one place.
-        self.store = self._open_store(self.glb.logicalType, connConfig, bag)
-        self._wire_embedding(connConfig, bag)
-
-        # Register the transform key so re-ingest can skip unchanged objects.
-        super().beginGlobal(self._sub_key())
-
-    def _wire_embedding(self, connConfig: Dict[str, Any], bag: Dict[str, Any]) -> None:
-        """Bind ``embed_query``/``embed_model_name`` for the control-plane tool path.
-
-        Tool invocations do not flow through the data-lane embedding filters, so
-        the search/upsert tools need their own embedder. Only instantiate one
-        when an embedding sub-block is present; otherwise leave the hooks unset
-        and the tools fall back to keyword search.
+        Nothing a call decides is read here: the collection and the other
+        store settings are parameters, so a store is opened by ``store_for``
+        on the first call that names its settings. The client is built once
+        and is the caller's: a connection edited afterwards reaches that
+        caller in its next IGlobal.
         """
-        self._tool_embedding = None
-        self.embed_query = None
-        self.embed_model_name = None
+        self._stores_lock = threading.Lock()
+        self._stores = OrderedDict()
 
-        try:
-            embed_provider, embed_config = Config.getMultiProviderConfig('embedding', connConfig)
-        except Exception:
-            embed_provider, embed_config = None, None
+        # The node's config is resolved first: one its node's schema refuses stops the start here
+        _ = self.config
 
-        if embed_provider:
-            try:
-                from ai.common.embedding import getEmbedding as _getEmbedding
+        creds = None
+        if self.CREDENTIAL_TYPE:
+            creds = self.server.credentials(self.CREDENTIAL_TYPE)
+            self.scopes = tuple(creds.fields.get('scopes') or ())
+            # What the node itself names must be covered, before anything is built on the connection
+            self._admit_config_targets()
+        self.client = self._build_client(creds)
 
-                self._tool_embedding = _getEmbedding(embed_provider, embed_config, bag)
-            except Exception as exc:  # noqa: BLE001
-                warning(f'{self.glb.logicalType}: tool path embedder unavailable: {exc}')
-                self._tool_embedding = None
+    def _admit_config_targets(self) -> None:
+        """Refuse at the start what the connection does not list among the node's own settings (a tenant, a database)."""
+        for setting in self.CREDENTIAL_CONFIG_TARGETS:
+            admit(self.scopes, setting, str(self.config[setting] or ''))
 
-        if self._tool_embedding is not None:
-            from ai.common.schema import Question as _Question, QuestionText as _QuestionText
+    def _admit_target(self, settings: Mapping) -> None:
+        """Refuse a call naming what the caller's connection does not list, before anything is sent.
 
-            def _embed_query(text: str, _emb=self._tool_embedding) -> list:
-                qt = _QuestionText(text=text)
-                q = _Question()
-                q.questions = [qt]
-                _emb.encodeQuestion(q)
-                return list(qt.embedding or [])
+        Only for a node whose connection lists what its calls name
+        (``CREDENTIAL_TARGET``): a collection, for a type whose scopes are
+        collections.
 
-            self.embed_query = _embed_query
-            self.embed_model_name = getattr(self._tool_embedding, '_model', None)
+        Args:
+            settings: The call's settings.
+
+        Raises:
+            TargetRefused: The connection does not list what the call names.
+        """
+        if not self.CREDENTIAL_TYPE or not self.CREDENTIAL_TARGET:
+            return
+        admit(self.scopes, self.CREDENTIAL_TARGET, str(settings.get(self.CREDENTIAL_TARGET) or ''))
+
+    def store_for(self, settings: Mapping) -> DocumentStoreBase:
+        """Return the driver store for this call's settings, opening it on the caller's client on first use.
+
+        Two calls whose store-shaping settings are equal share one store; the
+        tool-surface settings are not part of the key. The key is a digest, so
+        no setting value is kept as a key.
+
+        Args:
+            settings: The calling instance's ``self.settings``.
+
+        Returns:
+            DocumentStoreBase: The store for those settings.
+        """
+        # Step 1: the call may only name what the caller's connection lists
+        self._admit_target(settings)
+
+        # Step 2: the store-shaping settings, as one digest
+        shape = {key: settings[key] for key in settings if key not in TOOL_SURFACE_KEYS}
+        key = hashlib.sha256(json.dumps(shape, sort_keys=True, default=str).encode('utf-8')).hexdigest()
+
+        with self._stores_lock:
+            # Step 3: a store already open for these settings is served from the cache
+            store = self._stores.get(key)
+            if store is not None:
+                self._stores.move_to_end(key)
+                return store
+
+            # Step 4: open it from the call's settings on the caller's client and keep it, bounded.
+            # An evicted store is dropped unclosed on purpose: closing one here could pull it out
+            # from under a call still using it. A connection of its own goes when it is collected.
+            store = self._open_store(self.config.node.provider, settings, self.IEndpoint.endpoint.bag, self.client)
+            self._stores[key] = store
+            while len(self._stores) > STORE_CACHE_MAX:
+                self._stores.popitem(last=False)
+            return store
 
     def endGlobal(self) -> None:
-        """Drop the store and the tool-path embedder, then clear the transform key."""
-        self._tool_embedding = None
-        self.embed_query = None
-        self.embed_model_name = None
-        self.store = None
-
-        # Let the transform layer clear TRANFORM_KEY_TAG_NAME on teardown.
-        super().endGlobal()
-
-    def validateConfig(self) -> None:
-        """Save-time validation: probe the server so the user sees errors immediately."""
-        try:
-            config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            # An unfilled credential is reported as such, and the probe does not send it.
-            self._check_credentials(config, self.glb.connConfig)
-            self._probe_connection(config)
-        except Exception as e:
-            warning(str(e))
+        """Close every cached store, then the caller's client."""
+        stores, self._stores = self._stores, None
+        for store in list(stores.values()) if stores else []:
+            _close_store(store)
+        client, self.client = self.client, None
+        if client is not None:
+            self._close_client(client)

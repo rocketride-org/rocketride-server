@@ -27,18 +27,17 @@ from depends import depends
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-from typing import List, Callable, Dict, Any
+from typing import List, Callable, Dict, Any, Mapping
 from uuid import uuid4
 import re
 
-from astrapy import DataAPIClient, Database
+from astrapy import Collection, Database
 from astrapy.data_types import DataAPIVector
 from astrapy.exceptions import TooManyDocumentsToCountException
 from astrapy.info import CollectionDefinition, CollectionVectorOptions, CollectionLexicalOptions
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
-from ai.common.config import Config
 
 from rocketlib import warning
 
@@ -48,6 +47,25 @@ _COUNT_UPPER_BOUND = 10_000
 # The Data API's default exact-count limit, Astra DB's: past it, countDocuments
 # answers with the limit and moreData, and astrapy raises naming the limit.
 _SERVER_COUNT_LIMIT = 1_000
+
+
+def close_handle(handle: Any) -> None:
+    """
+    Close the HTTP client astrapy opened for a database or collection handle.
+
+    astrapy 2.3.2 gives neither handle a ``close()`` (``database.close`` would
+    name a collection called "close"), so the client is closed where the
+    handle keeps it: its ``_api_commander``, an internal of this version. The
+    commander's async client is never used by the node and opened nothing.
+
+    Args:
+        handle: A ``Database`` or ``Collection``, or None.
+    """
+    # vars(), not getattr(): a Database answers an unknown attribute with a collection handle
+    commander = vars(handle).get('_api_commander') if handle is not None else None
+    client = getattr(commander, 'client', None)
+    if client is not None:
+        client.close()
 
 
 def _count_floor(exc: TooManyDocumentsToCountException) -> int:
@@ -62,62 +80,60 @@ def _count_floor(exc: TooManyDocumentsToCountException) -> int:
 
 
 class Store(DocumentStoreBase):
-    application_token: str | None = None
     node: str = 'astra_db'
     collection_name: str = ''
-    api_endpoint: str = ''
     similarity: str = 'cosine'
-    client: DataAPIClient | None = None
     database: Database | None = None
+    collection: Collection | None = None
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
         Initialize the astradb vector store.
+
+        The store holds no endpoint and no token: they belong to the database
+        handle the IGlobal opened on the caller's connection, which every
+        store of that caller shares. The collection's handle is built once
+        here from it (astrapy sends no request for it) and kept, so every
+        operation reuses it.
+
+        Args:
+            provider: The node's logical type.
+            config: The resolved node config (defaults applied, active branch flattened).
+            bag: The endpoint's shared bag.
+            client: The caller's Data API database handle, opened by the
+                IGlobal on the caller's connection.
         """
         # Init the base
-        super().__init__(provider, connConfig, bag)
-
-        # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        super().__init__(provider, config, bag)
 
         # Save our parameters
-        self.collection_name = config.get('collection', '')
+        self.collection_name = config['collection']
 
         if not re.match(r'^[A-Za-z0-9][A-Za-z0-9_]*$', self.collection_name):
             raise Exception(f'Invalid collection name: {self.collection_name}')
 
-        # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
-        self.api_endpoint = config.get('api_endpoint')
+        self.threshold_search = config['score']
 
-        # check if the similarity matches astra configuration options
-        similarity = config.get('similarity', 'cosine')
-        supported = ('cosine', 'euclidean', 'dot_product')
-        if similarity in supported:
-            self.similarity = similarity
-        else:
-            raise Exception(
-                f'Astra DB: unsupported similarity {similarity!r}. Set "similarity" to: {", ".join(supported)}.'
-            )
-
-        # Strip API key also
-        self.application_token = config.get('application_token', None)
-        if self.application_token is not None:
-            self.application_token = self.application_token.strip()
-
-        # Init the store
-        self.client = DataAPIClient()
-        self.database = self.client.get_database(self.api_endpoint, token=self.application_token)
+        # Init the store on the caller's database handle: the collection's
+        # handle, which carries the documents' commands
+        self.database = client
+        self.collection = self.database.get_collection(self.collection_name)
         return
+
+    def close(self) -> None:
+        """
+        Close the HTTP client of this store's collection handle; the IGlobal closes the database handle's.
+        """
+        collection, self.collection = self.collection, None
+        close_handle(collection)
 
     def __del__(self):
         """
-        Deinitializes the AstraDB client.
+        Let go of the caller's handles; the IGlobal holds the database handle.
         """
         # Deinit everything we did
-        self.application_token = None
-        self.api_endpoint = ''
-        self.client = None
         self.database = None
+        self.collection = None
         return
 
     def _doesCollectionExist(self) -> bool:
@@ -155,8 +171,8 @@ class Store(DocumentStoreBase):
                 lexical=CollectionLexicalOptions(enabled=True, analyzer='standard'),
             )
 
-            # Create the collection
-            self.database.create_collection(name=self.collection_name, definition=collection_definition)
+            # Create the collection; the handle it answers with is not used, so its HTTP client is closed
+            close_handle(self.database.create_collection(name=self.collection_name, definition=collection_definition))
 
             return True
 
@@ -262,7 +278,7 @@ class Store(DocumentStoreBase):
             return 0
 
         # Get the collection
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
 
         try:
             return collection.count_documents({}, upper_bound=_COUNT_UPPER_BOUND)
@@ -286,7 +302,7 @@ class Store(DocumentStoreBase):
         filter_dict = self._convertFilter(docFilter)
 
         # Pure lexical search using $lexical sort
-        cursor = self.database.get_collection(self.collection_name).find(
+        cursor = self.collection.find(
             filter_dict,
             sort={'$lexical': query.text},  # Native BM25 lexical search
             limit=docFilter.limit,
@@ -309,7 +325,7 @@ class Store(DocumentStoreBase):
         filter_dict = self._convertFilter(docFilter)
 
         # Combine both lexical and vector search
-        cursor = self.database.get_collection(self.collection_name).find(
+        cursor = self.collection.find(
             filter_dict,
             sort={'$vector': query.embedding},  # Automatic embedding generation + search
             limit=docFilter.limit,
@@ -330,7 +346,7 @@ class Store(DocumentStoreBase):
         if checkCollection and not self._doesCollectionExist():
             return []
 
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
 
         filter_dict = self._convertFilter(docFilter)
 
@@ -358,7 +374,7 @@ class Store(DocumentStoreBase):
         if parent is not None:
             match_filter['meta.parent'] = parent
 
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
         results = collection.find(
             filter=match_filter, projection={'meta.parent': True, 'meta.objectId': True, '_id': False}
         )
@@ -396,7 +412,7 @@ class Store(DocumentStoreBase):
         if checkCollection and not self.createCollection(chunks):
             return
 
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
 
         # Clear the documents list
         documents: List[Dict] = []
@@ -470,7 +486,7 @@ class Store(DocumentStoreBase):
         # Build a filter for an object id
         filter_objectId = {'meta.objectId': {'$in': objectIds}}
 
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
         collection.delete_many(filter_objectId)
         return
 
@@ -489,7 +505,7 @@ class Store(DocumentStoreBase):
         filter_objectId = {'meta.objectId': {'$in': objectIds}}
 
         # Set all the objects with the given objectId to true
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
         collection.update_many(filter_objectId, {'$set': {'meta.isDeleted': True}})
         return
 
@@ -508,7 +524,7 @@ class Store(DocumentStoreBase):
         filter_objectId = {'meta.objectId': {'$in': objectIds}}
 
         # Set all the objects with the given objectId to true
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
         collection.update_many(filter_objectId, {'$set': {'meta.isDeleted': False}})
         return
 
@@ -528,7 +544,7 @@ class Store(DocumentStoreBase):
             return
 
         # Get the collection
-        collection = self.database.get_collection(self.collection_name)
+        collection = self.collection
 
         # Find all chunks for the objectId
         cursor = collection.find(

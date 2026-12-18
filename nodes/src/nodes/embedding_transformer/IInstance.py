@@ -36,8 +36,25 @@ class IInstance(IInstanceBase):
 
     IGlobal: IGlobal  # Reference to a global context providing embedding functionality
 
-    documents: List[Doc] = []
+    documents: List[Doc]
     maxDocuments: int = 64
+
+    # This call's encoding knobs, read from its settings in beginInstance
+    _truncate_dim: int = 0
+    _document_prefix: str = ''
+    _query_prefix: str = ''
+
+    def beginInstance(self):
+        """Start this binding with its own empty accumulator and its encoding knobs.
+
+        The truncation and the prefixes exist on the custom profile only, so a
+        preset's call reads them as unset (no truncation, no prefix).
+        """
+        self.documents = []
+        settings = self.settings
+        self._truncate_dim = settings.get('truncate_dim') or 0
+        self._document_prefix = settings.get('document_prefix') or ''
+        self._query_prefix = settings.get('query_prefix') or ''
 
     def open(self, obj: Entry):
         """
@@ -52,16 +69,16 @@ class IInstance(IInstanceBase):
         """
         Flush the documents to the instance.
 
-        Callers suppress the engine's default forward, not this helper: close()
+        Callers suppress the engine's default forward, not this helper: flush()
         flushes through here too, and preventing the default there would skip
-        Parent::close().
+        the engine's own flush of the nodes after this one.
         """
         # If we have no documents, stop here
         if len(self.documents) == 0:
             return
 
         # Encode the documents
-        self.IGlobal.embedding.encodeChunks(self.documents)
+        self.IGlobal.embedding.encodeChunks(self.documents, self._document_prefix, self._truncate_dim)
 
         # Write the documents to the instance
         self.instance.writeDocuments(self.documents)
@@ -95,8 +112,26 @@ class IInstance(IInstanceBase):
         Args:
             question (Question): The question to encode.
         """
-        self.IGlobal.embedding.encodeQuestion(question)  # Encode the question
+        # Encode the question with the call's prefix and truncation
+        self.IGlobal.embedding.encodeQuestion(question, self._query_prefix, self._truncate_dim)
+
+    def flush(self):
+        """
+        Encode and forward the documents buffered since the previous flush (the stragglers below a full batch).
+
+        May run more than once per object: each run takes what the buffer
+        holds and empties it, so a flush with nothing new writes nothing. It
+        never calls preventDefault(), so the engine's flush of the nodes after
+        this one still runs.
+        """
+        # The buffer's documents, encoded and forwarded once; _flushDocuments empties it
+        self._flushDocuments()
 
     def close(self):
-        # Flush any stragglers
-        self._flushDocuments()
+        """
+        Release the buffer: documents no flush took (a cancelled request skips the flush pass) are dropped.
+
+        Releases only; the output went in flush().
+        """
+        # A cancelled object's unflushed documents go nowhere: the buffer is simply let go
+        self.documents = []

@@ -46,6 +46,7 @@ from functools import cached_property
 from .core import DAPClient, CommandException, RocketRideException, CONST_DEFAULT_WEB_CLOUD
 from .account import AccountApi
 from .billing import BillingApi
+from .credentials import CredentialsApi
 from .database import DatabaseApi
 from .deploy import DeployApi
 from .log import LogApi
@@ -147,7 +148,9 @@ class RocketRideClient(
                 Optional; uses ROCKETRIDE_URI from env or .env if empty.
             auth: Your API key or access token. Optional; uses ROCKETRIDE_APIKEY from env or .env if empty.
             **kwargs: Additional options:
-                - env: Dictionary of environment variables to use instead of os.environ
+                - env: Dictionary of environment variables to use instead of os.environ and
+                    .env, read only for the client's own connection (ROCKETRIDE_URI,
+                    ROCKETRIDE_APIKEY); nothing from it is sent to a run
                 - module: Custom module name for client identification
                 - ws_path: Custom WebSocket path override (default: '/task/service').
                     Use '/models' for the model server.
@@ -189,8 +192,13 @@ class RocketRideClient(
                                     value.startswith("'") and value.endswith("'")
                                 ):
                                     value = value[1:-1]
-                                # Preserve already-defined process env values.
-                                self._env.setdefault(key, value)
+                                # A process variable wins, even when empty; one of the two settings this
+                                # client connects with, set to nothing or to whitespace alone, is unset, so it
+                                # never hides the file's value (the CLIs' loader's rule for its connection names)
+                                current = self._env.get(key)
+                                connection_setting = key in ('ROCKETRIDE_URI', 'ROCKETRIDE_APIKEY')
+                                if current is None or (connection_setting and not current.strip()):
+                                    self._env[key] = value
             except Exception:
                 # File doesn't exist or can't be read - that's okay
                 pass
@@ -241,7 +249,8 @@ class RocketRideClient(
         # Trace callback for observing all call() traffic
         self._on_trace: 'Callable[[int, DAPMessage], None] | None' = kwargs.get('on_trace', None)
 
-        # Public mode — permanently unauthenticated, only rrext_public_* commands
+        # Public mode — permanently unauthenticated, only rrext_public_* commands. Read by
+        # connect(), which attaches without logging in when it is set.
         self._public = kwargs.get('public', False)
 
         # Pop kwargs consumed by this constructor so they don't collide
@@ -322,7 +331,16 @@ class RocketRideClient(
 
         return response.get('body') or {}
 
-    async def tool(self, *, token: str, tool: str, node_id: str = '', input: dict = None, timeout: float = None) -> Any:
+    async def tool(
+        self,
+        *,
+        tool: str,
+        address: str = None,
+        token: str = None,
+        node_id: str = '',
+        input: dict = None,
+        timeout: float = None,
+    ) -> Any:
         """
         Invoke a @tool_function on a pipeline node.
 
@@ -331,10 +349,23 @@ class RocketRideClient(
         call through the control plane, and returns the result directly -- no
         Question, Answer, or SSE overhead.
 
+        A standalone tool call is a binding of its own: it resolves the
+        address the way :meth:`submit` does and STARTS the publication's
+        engine when it is dormant, so a front end may call a node of a pipe
+        nobody has used recently. A node the entry source did not load fails
+        at the engine.
+
         Args:
-            token: Pipeline token for authentication and resource access.
             tool: Name of the @tool_function to invoke (e.g. ``'search'``,
                 ``'list'``, ``'execute'``).
+            address: The pipe's address (``[<root>/]developerId.pipelineId[.source]``),
+                or the ``address`` a :meth:`use`/:meth:`submit` result
+                returned beside its control id. Pass the same address an
+                :meth:`interfaces` call was made with (a rooted
+                ``@<team>/...`` one included), so discovery and execution
+                land on the same publication.
+            token: Deprecated spelling of ``address``; one of the two is
+                required.
             node_id: Target node ID.  When empty the call broadcasts to all
                 tool-lane nodes; the first node that owns the tool handles it.
             input: Arguments forwarded to the tool function.
@@ -344,19 +375,61 @@ class RocketRideClient(
             The tool's return value (typically a dict).
 
         Raises:
+            ValueError: Neither ``address`` nor ``token`` was given.
             RuntimeError: If the server signals failure or no node handles the
                 requested tool.
         """
-        result = await self.call(
-            'rrext_process',
-            token=token,
-            timeout=timeout,
-            subcommand='tool',
-            tool=tool,
-            nodeId=node_id,
-            input=input or {},
-        )
+        target = address or token
+        if not target:
+            raise ValueError('tool() needs the pipe address (address=)')
+        args = {'subcommand': 'tool', 'tool': tool, 'nodeId': node_id, 'input': input or {}}
+        result = await self.call('rrext_process', token=target, timeout=timeout, **args)
         return result.get('result')
+
+    async def interfaces(self, address: str) -> dict:
+        """
+        What the publication that answers ``address`` offers a front end.
+
+        One pure read -- no engine is started, no hold is taken, nothing is
+        billed. The address resolves the way :meth:`submit` resolves a name
+        (your ``@me`` publication, your teams in team order, the publisher's
+        ``@public`` one; a rooted address such as
+        ``@Production/acme.docBrain`` reads only that rung) and the pinned
+        version's spec is projected server-side, so the spec never leaves the
+        server. Sources sit under
+        their own address (``acme.docBrain.chat``), every other node under the
+        pipe address (``acme.docBrain``, the default source). A front end
+        filters with plain equality on the catalog classType word: ``chat``,
+        ``dropper``, ``database``.
+
+        Args:
+            address: ``[<root>/]developerId.pipelineId[.source]``; a source
+                segment resolves as it does for :meth:`submit`, and the map
+                covers the whole pipe whichever source is named.
+
+        Returns:
+            ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'interfaces',
+            'sources', 'parameters'}`` (``name`` is the pipeline's display
+            name, its own ``name``, absent when it has none) where ``interfaces`` is
+            ``{address: {classType: [{'nodeId', 'name'}]}}``; ``sources`` is
+            what each source is, by the source's address,
+            ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}}``
+            (``kind`` is its service's ``sourceKind``: ``request``,
+            ``listener`` or ``scan``, a service that declares none being a
+            scan; ``entry`` is ``tool`` for a source that hosts tools or is
+            one, else ``data``; ``lanes`` are those it declares on
+            ``_source``); and ``parameters`` is the pipeline's per-call
+            parameters as a caller sees them, ``[{'name', 'default', 'type'?,
+            'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?,
+            'items'?}]`` (no node or field is told; ``items`` is
+            ``{'type'}``, the item type of a list parameter whose items are
+            single values).
+
+        Raises:
+            RuntimeError: No published rung serves you (``TASK_NOT_REGISTERED``),
+                or the address is outside a scoped key's endpoints.
+        """
+        return await self.call('rrext_deploy_pipe', subcommand='interfaces', address=address)
 
     # =========================================================================
     # NAMESPACED API ACCESSORS
@@ -371,6 +444,11 @@ class RocketRideClient(
     def billing(self) -> BillingApi:
         """Billing and subscription operations (plans, checkout, credits)."""
         return BillingApi(self)
+
+    @cached_property
+    def credentials(self) -> CredentialsApi:
+        """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, get, update, delete)."""
+        return CredentialsApi(self)
 
     @cached_property
     def database(self) -> DatabaseApi:
@@ -391,16 +469,22 @@ class RocketRideClient(
     # TASK METHODS
     # =========================================================================
 
-    async def get_task_token(self, project_id: str, source: str, *, team_id: str = '') -> 'str | None':
+    async def get_task_token(self, project_id: str, source: str, *, team_id: str = '') -> str:
         """
-        Resolve a running task's token from its project ID and source component.
+        Resolve a running task's control id from its project ID and source component.
 
-        The token is required for operations like terminate, restart, and
-        get_task_pipeline. Returns None if no task is currently running for
-        the given project/source pair.
+        The control id is what terminate, restart, send and the status verbs
+        take. Use it to find a control another session started (the id a
+        ``use()`` or ``submit()`` returned stays valid across a restart).
 
         The scope IS the kind: pass ``team_id`` to resolve the team's
         DEPLOYED run; omit it to resolve your own dev run.
+
+        RAISES when there is no such run, and when there is one the caller may
+        not see: the server resolves the run and checks ``task.monitor``
+        through one path, so a missing run and a refused one both come back as
+        an error rather than as a value. There is no "not found" return to
+        read -- a successful answer always carries the control id.
 
         Args:
             project_id: The project identifier.
@@ -408,27 +492,39 @@ class RocketRideClient(
             team_id: Address the team's deploy run; empty for your own dev run.
 
         Returns:
-            Task token string, or None if no matching task is running.
+            The control id.
+
+        Raises:
+            Exception: No such run, or one this caller may not monitor.
         """
         args = {'projectId': project_id, 'source': source}
         if team_id:
             args['teamId'] = team_id
         body = await self.call('rrext_get_token', **args)
-        return body.get('token')
+        # A successful answer always carries it: the server returns the control id in the token
+        # slot, and a run it cannot resolve raises instead of answering without one.
+        return body['token']
 
     async def get_task_pipeline(self, token: str) -> 'dict | None':
         """
         Retrieve the unresolved pipeline for a running task.
 
-        The pipeline is returned exactly as stored on the task —
-        ``${ROCKETRIDE_*}`` placeholders are NOT substituted, so no secrets
-        are included in the response.
+        The pipeline is returned exactly as stored on the task.
 
         Args:
-            token: Task token returned by :meth:`get_task_token`.
+            token: The control id returned by :meth:`get_task_token`.
+
+        A run of another organization's published pipeline is refused: only
+        the publisher's organization reads a published pipeline's source.
+
+        RAISES when there is no such task, and when there is one the caller may
+        not see: the server resolves the control and checks ``task.monitor``
+        through one path, so a missing task and a refused one both come back as
+        an error.
 
         Returns:
-            The unresolved pipeline dict, or None if the task is not found.
+            The unresolved pipeline dict, or None when the control carries no
+            pipeline -- which is a control's state, not a lookup failure.
         """
         body = await self.call('rrext_get_pipeline', token=token)
         return body.get('pipeline')
@@ -483,6 +579,20 @@ class RocketRideClient(
             # `or {}` (not a default) — a present-but-None body must also
             # normalize, exactly like call() and the TS SDK's `?? {}`.
             body = response.get('body') or {}
+            # `version` is documented as a string, and the server sends an OBJECT there:
+            # rocketlib.getVersion() returns {version, hash, stamp}. So the string is taken out of
+            # it and the object is kept whole under `build`. A server that sends a plain string is
+            # left alone and gets no `build`, which is what an older one does. Nothing invents a
+            # version: a probe without one stays without one rather than reporting an empty string
+            # as though the server had answered. The TypeScript SDK does the same, in getServerInfo.
+            reported = body.get('version')
+            if isinstance(reported, dict):
+                body['build'] = reported
+                inner = reported.get('version')
+                if isinstance(inner, str):
+                    body['version'] = inner
+                else:
+                    body.pop('version', None)
             # Resolve the endpoints HERE, where the probed URI is known, so
             # consumers always receive absolute URLs and never branch on
             # presence — a pre-endpoints server or an 'origin' sentinel both

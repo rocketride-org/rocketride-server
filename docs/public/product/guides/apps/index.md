@@ -1,5 +1,6 @@
 ---
 title: Shell API
+description: "The Shell API guide for developers building micro-frontend apps on the RocketRide Cloud platform, from architecture to getting started."
 ---
 
 # Shell API
@@ -202,14 +203,13 @@ A local build only checks that the app compiles. Nothing serves `./dist/`, and h
 
 ## The App Manifest
 
-Declared in `package.json` under the `appManifest` key. This metadata is available at boot without loading the app bundle, used for the app store, authentication gating, and settings.
+Declared in `package.json` under the `appManifest` key. This metadata is available at boot without loading the app bundle, used for the app store, authentication gating, and settings. It has no status-bar or header switch: the status bar is the `<AppLayout showStatus>` prop, and a `publisher`, `showHeader` or `showStatusBar` key written here is not read.
 
 ```typescript
 interface AppManifest {
-  /** Stable unique identifier (e.g. 'rocketride.myApp'). */
+  /** The app's slug (e.g. 'myApp'). The deploying organization's developer id is attached at deploy
+      ('acme.myApp'); a prefix written here is discarded. The store derives the publisher from it. */
   id: string;
-  /** Publisher name shown in the app store (e.g. 'My Company'). */
-  publisher?: string;
   /** Display name shown in the app switcher. */
   name: string;
   /** Short description for the app store. */
@@ -224,10 +224,6 @@ interface AppManifest {
   shells?: string[];
   /** When false, the app runs without authentication. Default: true. */
   authenticated?: boolean;
-  /** When false, the shell header (app name/icon in the sidebar) is hidden. Default: true. */
-  showHeader?: boolean;
-  /** When false, the status bar is hidden for this app. Default: true. */
-  showStatusBar?: boolean;
   /** Settings contribution (VSCode `contributes.configuration` shape). Shown in the shell's Settings overlay. */
   contributes?: { configuration?: AppConfiguration };
   /** Internal: MF module identifier (derived from id). */
@@ -803,7 +799,7 @@ useEffect(() => {
 | `shell:logout` | `{}` | Shell → Apps | User logged out |
 | `shell:loginRequest` | `{ appId?: string; register?: boolean; auto?: boolean; signupProperties?: SignupProperties }` | Apps → Shell | Request OAuth login (optionally targeting an app); `register` marks a sign-up intent; `auto` is set only by the shell's own auth gate, apps leave it unset |
 | `shell:logoutRequest` | `{}` | Apps → Shell | Request logout |
-| `shell:switchApp` | `{ appId: string }` | Apps → Shell | Switch the active app |
+| `shell:switchApp` | `{ appId: string; params?: Record<string, string> }` | Apps → Shell | Switch the active app; `params` are written into the URL before the app mounts (an agent tile opens its host app as `{ appId: hostAppId, params: { pipe } }`) |
 | `shell:subscribe` | `{ app: AppManifestEntry, plan?: CheckoutPlan }` | Apps → Shell | Open subscription checkout for an app; optional `plan` preselects a tier and skips the picker (straight to payment) |
 | `shell:myApps` | `{}` | Apps → Shell | Navigate to My Apps |
 | `shell:accountUpdate` | `ConnectResult` | Server → Shell | Server-pushed account/subscription change |
@@ -1162,7 +1158,7 @@ Server interactions (version rails, session overrides, desktop remove, unsubscri
 
 | Prop | Purpose |
 |---|---|
-| `onLaunch` | Replace the default launch (`shell:switchApp`) |
+| `onLaunch` | Replace the default launch of an app tile (`shell:switchApp`); an agent tile always opens its host app bound to its pipe |
 | `greetingName` / `greetingOverride` | Personalize or pin the greeting |
 | `showQuote` | Hide the rotating quote column (default shown) |
 | `allowRemove` | Disable the hover X + remove/unsubscribe popover |
@@ -1239,7 +1235,7 @@ const rows = client ? await client.listTasks({}) : [];
 const handle = await createMyOpsClient(channel).acquire(id);
 ```
 
-**Why two readiness hooks exist.** `useShellConnection().isConnected` is *this realm's* connection truth — the mirrored state of the one socket the realm client rides; gate engine calls on it. `useConnectionReady(channel)` reads the `host:connection` system topic — the **controller realm's** reachability, published by the host (never by a tool) and retained on the channel. Today both describe the same single socket; they stay distinct because hosts are growing *multiple connections* (the VS Code dev/deploy slots — see `host.envSlots`), where "my realm's client can reach the engine" and "the controller's connection is up" stop being the same question. Gate frame↔controller coordination on `useConnectionReady`, engine calls on your own realm's state. `useConnectionReady` is tri-state: `undefined` means no `host:connection` snapshot has arrived yet (unknown — render a waiting state, never a "disconnected" claim), `false` means the host said disconnected, `true` means ready; a plain `if (!ready)` guard treats the initial `undefined` like `false`, which is safe for gating but wrong for *displaying* a disconnect.
+**Why two readiness hooks exist.** `useShellConnection().isConnected` is *this realm's* connection truth — the mirrored state of the one socket the realm client rides; gate engine calls on it. `useConnectionReady(channel)` reads the `host:connection` system topic — the **controller realm's** reachability, published by the host (never by a tool) and retained on the channel. Today both describe the same single socket; they stay distinct because hosts are growing *multiple connections* (the VS Code dev/deploy slots), where "my realm's client can reach the engine" and "the controller's connection is up" stop being the same question. Gate frame↔controller coordination on `useConnectionReady`, engine calls on your own realm's state. `useConnectionReady` is tri-state: `undefined` means no `host:connection` snapshot has arrived yet (unknown — render a waiting state, never a "disconnected" claim), `false` means the host said disconnected, `true` means ready; a plain `if (!ready)` guard treats the initial `undefined` like `false`, which is safe for gating but wrong for *displaying* a disconnect.
 
 There is no theme prop: dev-tool components are themed by the ambient `--rr-*` CSS custom properties of the document they mount into (the active shell theme in a browser; the editor-variable mapping in VS Code) — style exclusively with `var(--rr-*)` tokens. The tab icon hosts show comes from the manifest `icon`; the descriptor is loaded only when the tool is opened.
 

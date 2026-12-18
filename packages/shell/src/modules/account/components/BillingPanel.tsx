@@ -6,8 +6,10 @@
 /**
  * BillingPanel — the Billing tab within AccountView.
  *
- * Renders compute credit balance with purchasable packs, followed by the
- * per-app subscriptions grid, then the admin billing dashboard.
+ * Renders compute credit balance with purchasable packs, the token lots
+ * ("Your tokens"), the per-app subscriptions grid, then the admin billing
+ * dashboard. An org admin of a publishing org also gets a Billing | Earnings
+ * strip (stock TabControl); Earnings shows what the org's publications earned.
  *
  * Subscriptions follow the record-panel standard (see ApiKeysPanel, THE
  * exemplar): the grid is PURE DATA — no Actions column — and every operation
@@ -37,14 +39,21 @@ import { ConfirmDialog } from '../../../components/modal/ConfirmDialog';
 import { Section, LabelValue } from '../../../components/section/Section';
 import type { GridColumnDefinition } from '../../../components/data-grid/defaults';
 import type { IDataGridPageRequest } from '../../../components/data-grid/DataGrid';
-import type { BillingDetail, CreditBalance, TransactionsResult, UsageRollup } from '../../billing/types';
+import type { BillingDetail, CreditBalance, PublicationUsage, TransactionsResult, UsageRollup } from '../../billing/types';
 import { CreditsPanel } from '../../billing/components/CreditsPanel';
 import { BillingDashboard } from '../../billing/components/BillingDashboard';
 import { TopUpModal } from '../../billing/components/TopUpModal';
+import { TOKEN_PACKS_LOAD_FAILED } from '../../billing/components/billingLoad';
 import { UpgradeModal } from '../../billing/components/UpgradeModal';
 import type { ActiveTask, TopupPlan } from '../../billing/components/BillingDashboard';
 import type { CheckoutPlan } from '../../checkout/types';
+import { TabControl } from '../../../components/tab-control/TabControl';
+import type { ViewMenu } from '../../../types/viewMenu';
 import { Badge, parseWireDate } from './shared';
+import { formatCount, owedTokens } from './billingReads';
+import type { IBillingReads } from './billingReads';
+import { TokenLotsCard } from './TokenLotsCard';
+import { EarningsPanel } from './EarningsPanel';
 
 // =============================================================================
 // STYLES
@@ -135,11 +144,98 @@ const styles = {
 		marginRight: 'auto',
 	} as CSSProperties,
 
+	/** Row inside the used-past-the-balance Banner: the sentence, then its button. */
+	owedRow: {
+		display: 'flex',
+		alignItems: 'center',
+		gap: 12,
+	} as CSSProperties,
+
+	/** The sentence of the used-past-the-balance Banner. */
+	owedText: {
+		flex: 1,
+	} as CSSProperties,
+
 	/** Highlighted app name inside the cancel confirmation copy. */
 	confirmName: {
 		color: 'var(--rr-text-primary)',
 	} as CSSProperties,
 };
+
+// =============================================================================
+// BUYING TOKENS
+// =============================================================================
+
+/**
+ * Where the Billing page stands on buying tokens:
+ *  - 'available': the "Add more capacity" entry points show;
+ *  - 'failed': the price read failed, so whether packs are sold is unknown
+ *    and a retry is offered instead;
+ *  - 'none': nothing to offer (the caller is not an org admin, the host
+ *    cannot purchase, or a read that answered lists no pack on sale).
+ */
+export type TokenPurchaseState = 'available' | 'failed' | 'none';
+
+/** What {@link tokenPurchaseState} reads. */
+export interface ITokenPurchaseInputs {
+	/** True when the current user has org.admin permissions: buying tokens is an admin's. */
+	isOrgAdmin: boolean;
+	/** True when the host gave the panel a purchase handler. */
+	canPurchase: boolean;
+	/** The plans the price read answered ([] when it failed). */
+	allPlans?: CheckoutPlan[];
+	/** Why the price read failed, or null/absent when it answered. */
+	pricesError?: string | null;
+}
+
+/**
+ * Decides whether the Billing page offers token purchases. One rule for every
+ * entry point (the balance card, the owed-token banner, the admin dashboard):
+ * buying tokens is an org admin's, as the checkout it may open is (the
+ * desktop's plan card gives the Buy tokens button to an admin only too).
+ *
+ * @param inputs - {@link ITokenPurchaseInputs}.
+ * @returns The state; see {@link TokenPurchaseState}.
+ */
+export function tokenPurchaseState({ isOrgAdmin, canPurchase, allPlans, pricesError }: ITokenPurchaseInputs): TokenPurchaseState {
+	if (!isOrgAdmin || !canPurchase) return 'none';
+	if (pricesError) return 'failed';
+	return allPlans?.some((plan) => plan.metadata?.kind === 'topup' && plan.isActive !== false) ? 'available' : 'none';
+}
+
+/** Props for {@link TokenPacksFailedNotice}. */
+export interface ITokenPacksFailedNoticeProps {
+	/** Why the price read failed. */
+	error: string;
+	/** Reads the prices again; absent, no Retry is offered. */
+	onRetry?: () => void;
+}
+
+/**
+ * The notice a failed price read leaves on the Billing page: tokens cannot be
+ * bought until the packs load, and a Retry to load them.
+ *
+ * @param props - {@link ITokenPacksFailedNoticeProps}.
+ * @returns The banner.
+ */
+export function TokenPacksFailedNotice({ error, onRetry }: ITokenPacksFailedNoticeProps): React.ReactElement {
+	return (
+		<Banner variant="warning">
+			<div style={styles.owedRow}>
+				<span style={styles.owedText}>
+					{TOKEN_PACKS_LOAD_FAILED} Tokens cannot be bought until they load.
+					{/* The read's own reason, when it gave one */}
+					{error !== TOKEN_PACKS_LOAD_FAILED && ` ${error}`}
+				</span>
+				{onRetry && (
+					<Button variant="secondary" small onClick={onRetry}>
+						Retry
+					</Button>
+				)}
+			</div>
+		</Banner>
+	);
+}
 
 // =============================================================================
 // HELPERS
@@ -335,6 +431,12 @@ export interface BillingPanelProps {
 	usageByUser?: UsageRollup[];
 	/** Per-team usage rollup. */
 	usageByTeam?: UsageRollup[];
+	/** The org's own usage by the publication that served it (plan 8.3). */
+	usageByPublication?: PublicationUsage[];
+	/** Label of the period the publication breakdown covers (e.g. "November 2026"). */
+	publicationPeriod?: string;
+	/** Why the served-by-publication read failed, or null when it answered (rows or none). */
+	publicationError?: string | null;
 	/** Currently running tasks with live token data. */
 	activeTasks?: ActiveTask[];
 	/** Whether dashboard data is still loading. */
@@ -353,9 +455,41 @@ export interface BillingPanelProps {
 	allPlans?: CheckoutPlan[];
 	/** Called to purchase a top-up pack (charges card on file). */
 	onPurchaseTopup?: (plan: CheckoutPlan) => Promise<{ status: string; clientSecret?: string }>;
+	/** Why the price read (allPlans) failed, or null when it answered, packs or none. */
+	pricesError?: string | null;
+	/** Reads the prices again after a failed read. */
+	onRetryPrices?: () => void;
 	/** Called when the user confirms a plan change. */
 	onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<void>;
+
+	// ── On-demand billing reads ─────────────────────────────────────────────
+	/**
+	 * The lots, usage, history, earnings and payout reads. Present: the pane
+	 * shows "Your tokens", the by-day and by-month Usage card and History.
+	 * Absent (an older host): the pane renders as it did before them.
+	 */
+	reads?: IBillingReads;
+	/**
+	 * True when the org publishes (it has a developer id). An org admin of
+	 * such an org gets the Earnings tab beside Billing.
+	 */
+	isPublisher?: boolean;
 }
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/** The pane's two tabs; the strip shows only to a publisher's org admin. */
+type BillingTab = 'billing' | 'earnings';
+
+/** The Billing | Earnings strip. */
+const BILLING_TABS: ViewMenu = {
+	entries: [
+		{ id: 'billing', label: 'Billing' },
+		{ id: 'earnings', label: 'Earnings' },
+	],
+};
 
 // =============================================================================
 // BILLING PANEL
@@ -368,7 +502,13 @@ export interface BillingPanelProps {
  * panel (view / change plan / cancel), and the admin dashboard. The cancel
  * confirmation and its error handling live HERE, not in AccountView.
  */
-export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscriptions, loading, error, creditBalance, onCancelSubscription, onOpenPortal, isOrgAdmin, onSubscribe, transactions, usageByUser, usageByTeam, activeTasks, dashboardLoading, onTransactionPage, fetchTransactions, fetchTransactionDistinct, topupPlans, onBuyTopup, allPlans, onPurchaseTopup, onUpgradeSubscription }) => {
+export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscriptions, loading, error, creditBalance, onCancelSubscription, onOpenPortal, isOrgAdmin, onSubscribe, transactions, usageByUser, usageByTeam, usageByPublication, publicationPeriod, publicationError, activeTasks, dashboardLoading, onTransactionPage, fetchTransactions, fetchTransactionDistinct, topupPlans, onBuyTopup, allPlans, onPurchaseTopup, pricesError, onRetryPrices, onUpgradeSubscription, reads, isPublisher }) => {
+	// ── Billing | Earnings ──────────────────────────────────────────────────
+	// Earnings is the publisher's side: an org admin of an org with a developer id.
+	const [tab, setTab] = useState<BillingTab>('billing');
+	const showEarnings = !!reads && isOrgAdmin && !!isPublisher && isConnected;
+	// Tokens used past the balance: the next purchase pays for them first.
+	const owed = owedTokens(creditBalance?.balances);
 	// ── Top-up modal state ──────────────────────────────────────────────────
 	const [showTopUpModal, setShowTopUpModal] = useState(false);
 	// ── Upgrade modal state ─────────────────────────────────────────────────
@@ -383,7 +523,9 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 	// Async cancel lifecycle, owned locally like the exemplar record panels.
 	const [cancelling, setCancelling] = useState(false);
 	const [panelError, setPanelError] = useState<string | null>(null);
-	const isSubscribed = subscriptions.length > 0;
+	// Tokens can be bought with or without a plan (an org with none pays on Stripe's Checkout page), by an org admin only
+	const tokenPurchase = tokenPurchaseState({ isOrgAdmin, canPurchase: !!onPurchaseTopup, allPlans, pricesError });
+	const canBuyTokens = tokenPurchase === 'available';
 	const handleAddCapacity = useCallback(() => setShowTopUpModal(true), []);
 
 	// The viewed record resolves LIVE from the subscriptions prop by appId.
@@ -505,13 +647,48 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 	const viewedStatus = viewedSub != null ? statusVariant(viewedSub.status) : null;
 	const grants = viewedSub != null ? grantSummary(viewedSub.credits) : null;
 
+	// The Earnings tab replaces the pane's body; the strip stays above it.
+	if (showEarnings && reads && tab === 'earnings') {
+		return (
+			<section style={styles.stack}>
+				<TabControl menu={BILLING_TABS} activeId={tab} onSelect={(id) => setTab(id as BillingTab)} />
+				<EarningsPanel reads={reads} refreshKey={creditBalance} />
+			</section>
+		);
+	}
+
 	return (
 		<section style={styles.stack}>
+			{/* Billing | Earnings strip (a publisher's org admin only) */}
+			{showEarnings && <TabControl menu={BILLING_TABS} activeId={tab} onSelect={(id) => setTab(id as BillingTab)} />}
+
 			{/* Error banner */}
 			{error && <p style={styles.error}>{error}</p>}
 
 			{/* Credits panel (shown when connected) */}
-			{isConnected && <CreditsPanel balance={creditBalance} packs={[]} onBuy={async () => {}} onAddCapacity={isSubscribed ? handleAddCapacity : undefined} />}
+			{isConnected && <CreditsPanel balance={creditBalance} packs={[]} onBuy={async () => {}} onAddCapacity={canBuyTokens ? handleAddCapacity : undefined} />}
+
+			{/* The token packs did not load: whether any are sold is unknown, so say so and offer a retry */}
+			{isConnected && tokenPurchase === 'failed' && pricesError && <TokenPacksFailedNotice error={pricesError} onRetry={onRetryPrices} />}
+
+			{/* Out of credits: what was used past the balance, and what pays for it */}
+			{isConnected && owed > 0 && (
+				<Banner variant="warning">
+					<div style={styles.owedRow}>
+						<span style={styles.owedText}>
+							You have used {formatCount(owed)} tokens more than you had. They were used by agents that were already running when your balance reached zero. Your next purchase pays for them first, and the rest is yours to use.
+						</span>
+						{canBuyTokens && (
+							<Button variant="primary" small onClick={handleAddCapacity}>
+								Add more capacity...
+							</Button>
+						)}
+					</div>
+				</Banner>
+			)}
+
+			{/* Your tokens: one row per grant, with what was paid and the order used */}
+			{isConnected && reads && <TokenLotsCard reads={reads} refreshKey={creditBalance} />}
 
 			{/* Subscriptions grid — pure data; row click opens the record panel.
 			    The grid IS the card (headerless Card shell); the loading row and
@@ -526,7 +703,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 							action={
 								onSubscribe ? (
 									<Button variant="primary" onClick={onSubscribe}>
-										Subscribe to Pipe Builder
+										Choose a plan
 									</Button>
 								) : undefined
 							}
@@ -668,6 +845,9 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 					transactions={transactions ?? null}
 					usageByUser={usageByUser ?? []}
 					usageByTeam={usageByTeam ?? []}
+					usageByPublication={usageByPublication}
+					publicationPeriod={publicationPeriod}
+					publicationError={publicationError}
 					activeTasks={activeTasks ?? []}
 					topupPlans={topupPlans ?? []}
 					loading={dashboardLoading ?? false}
@@ -675,7 +855,8 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 					fetchTransactions={fetchTransactions}
 					fetchTransactionDistinct={fetchTransactionDistinct}
 					onBuyTopup={onBuyTopup}
-					onAddCapacity={isSubscribed ? handleAddCapacity : undefined}
+					onAddCapacity={canBuyTokens ? handleAddCapacity : undefined}
+					reads={reads}
 				/>
 			)}
 
@@ -684,6 +865,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 				<TopUpModal
 					plans={allPlans}
 					onPurchase={onPurchaseTopup}
+					owedTokens={owed}
 					onClose={() => setShowTopUpModal(false)}
 				/>
 			)}

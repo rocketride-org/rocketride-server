@@ -112,8 +112,8 @@ jobs:
       # engine and every C++ node library are checked (the script says how; in
       # a program the UBSan handlers come with the ASan runtime, so only the
       # libraries prove UBSan). A C++ node is a node directory with a
-      # CMakeLists.txt, and nodes:build stages its one library as
-      # dist/server/nodes/<node>/lib<library>.so.
+      # CMakeLists.txt, and nodes:build stages its one library in the node's
+      # seed, as dist/server/seed/nodes/<node>/lib<library>.so.
       - name: Check that the binaries are instrumented
         run: |
           set -euo pipefail
@@ -123,9 +123,9 @@ jobs:
           for cmakelists in nodes/src/nodes/*/CMakeLists.txt; do
             node=$(basename "$(dirname "$cmakelists")")
             nodes=$((nodes + 1))
-            found=(dist/server/nodes/"$node"/lib*.so)
+            found=(dist/server/seed/nodes/"$node"/lib*.so)
             if [ "${#found[@]}" -ne 1 ]; then
-              echo "::error::the C++ node $node has ${#found[@]} libraries in dist/server/nodes/$node, not 1"
+              echo "::error::the C++ node $node has ${#found[@]} libraries in dist/server/seed/nodes/$node, not 1"
               failed=1
             fi
           done
@@ -133,18 +133,21 @@ jobs:
             echo "::error::no C++ node (nodes/src/nodes/*/CMakeLists.txt) found"
             failed=1
           fi
-          libs=(dist/server/nodes/*/lib*.so)
+          libs=(dist/server/seed/nodes/*/lib*.so)
           if [ "${#libs[@]}" -ne "$nodes" ]; then
-            echo "::error::dist/server/nodes holds ${#libs[@]} node libraries, the C++ nodes build $nodes"
+            echo "::error::dist/server/seed/nodes holds ${#libs[@]} node libraries, the C++ nodes build $nodes"
             failed=1
           fi
           bash scripts/ci/check-sanitizer-symbols.sh dist/server/engine dist/server/libengine.so "${libs[@]}" || failed=1
           exit "$failed"
 
-      # ROCKETRIDE_APIKEY as in the Test step of _build.yaml.
+      # The keys as in the Test step of _build.yaml: the test servers require
+      # RR_APIKEY, the test client sends ROCKETRIDE_APIKEY, and a server holding
+      # only ROCKETRIDE_APIKEY refuses to start.
       # No database, S3 or Azure services: those suites skip without them.
       - name: Test
         env:
+          RR_APIKEY: MYAPIKEY
           ROCKETRIDE_APIKEY: MYAPIKEY
         run: ./builder server:test nodes:test --cmake-config=Sanitize --nodownload --verbose ${{ vars.CI_TEST_SEQUENTIAL == 'true' && '--sequential' || '' }} --autoinstall --system-compiler
 

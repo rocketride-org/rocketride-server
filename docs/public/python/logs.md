@@ -8,35 +8,58 @@ sidebar_position: 8
 
 Every task writes a **run log**: one continuous JSONL event stream per task
 identity (`project_id` + `source`, plus the scope: a `team_id` addresses that
-team's DEPLOY continuum — [deploy runs](/clients/python/deploy) log into the
-team's tree, readable by any teammate with monitor rights — while omitting it
+team's DEPLOY continuum ([deploy runs](/clients/python/deploy) log into the
+team's tree, readable by any teammate with monitor rights) while omitting it
 addresses your own stream, where the optional `run_kind` picks between your dev
 stream (the default) and your personal deploy stream: `'deploy'` without a
-`team_id` is the only way to address that continuum). Individual runs are
-**chapters** (tracks) inside the stream — there are no per-run log files. The log
+`team_id` addresses that continuum, as does `team_id` set to your own `=user/<uid>`;
+`team_id` also takes a deployment row's audience unchanged, so `=org/<oid>`
+addresses the org's deploy stream; `owner` — the run's owner as a task row or a
+`streams()` entry carries it, `=user/<uid>`, `=team/<tid>` or `=org/<oid>` —
+addresses that tree directly and wins over `team_id`; `version` opens a pinned
+run's continuum). Individual runs are
+**chapters** (tracks) inside the stream; there are no per-run log files. The log
 survives disconnects and server restarts, powers replay of past runs through the
-same panels that render live monitoring, and is retained on a ring (last ~1 GB)
-plus a history age (7 days dev / 30 days deploy).
+same panels that render live monitoring, and is retained by size (the last ~1 GB
+of the stream), by a history age (7 days dev / 30 days deploy) and by count (at
+most 4,096 segments; every run end seals at least one, so once 4,096 runs or
+fewer have ended the oldest go even under the size and age limits). The oldest
+data goes first: a run larger than the budget keeps its newest part, and a read
+from its beginning returns `truncatedAtSeq`. `chapters()` lists only the newest
+512 runs, even when older runs' data is still held.
 
-Streams are addressed by the plain identity tuple — never by task token (tokens
+A status event that has grown past the per-event cap (64 KB) is stored cut: it
+carries `__truncated: true`, its `pipeflow` is always replaced by
+`{"__truncated": true}` (even when cutting the lists below would have made it
+fit), it keeps the newest `errors` and `warnings`, and every message cut short
+ends with `…[truncated]`. Every entry a list keeps is a
+real message: the body's `__truncatedCount` says how many of each list's
+oldest entries were left out (`{"errors": 985}`). A status still too large
+after that keeps every count, its state and its other scalar fields, and loses
+its largest lists (emptied, and counted in `__truncatedCount`) and maps
+(`{"__truncated": true}`) until it fits.
+
+Streams are addressed by the plain identity tuple, never by task token (tokens
 are credentials and appear nowhere in the log system).
 
 ## The DVR session — `open_event_stream()`
 
-Opens a **DVR session** over one source continuum — the recommended way to consume
+Opens a **DVR session** over one source continuum. It is the recommended way to consume
 a run log. The session thinks in *positions* on the timeline; storage details
 (segments, keyframes, deltas) are invisible and every event it delivers is fully
 reconstructed.
 
 The protocol is **seed-then-stream**: `seek(pos)` positions the session, the
 `get_*()` calls seed your panels with state *as of* that position, and
-`play(pos, speed, cb)` streams events strictly *after* what the seeds covered — no
+`play(pos, speed, cb)` streams events strictly *after* what the seeds covered, no
 gap, no duplicate. Speed `0` delivers as fast as possible, `1` is real time, `10`
 is 10×. Playing from a past position auto-pins to live on catching the wall clock;
 live is just the position pinned to now (`seek('live')`), not a separate mode.
 
 ```python
-# Own dev stream; pass team_id='team-prod' for a team's deploy continuum.
+# Own dev stream; pass team_id='team-prod' for a team's deploy continuum, or the
+# owner of a streams() entry (an org stream: owner='=org/<oid>'), plus version=12
+# for a pinned run of version 12.
 session = client.log.open_event_stream('proj-1', 'chat_1')
 
 # Canonical startup: position, seed the panels, then roll.
@@ -58,21 +81,24 @@ session.pause()  # freeze the position
 session.close_event_stream()  # dispose
 ```
 
-`get_traces(n)` errors when `n > 50` — the session exposes all in-flight traces
+`get_traces(n)` errors when `n > 50`: the session exposes all in-flight traces
 plus a sliding window of the 50 most recently closed; any older trace is still
 reachable by seeking to a position inside its lifetime. `get_trace(trace_id)`
 resolves a trace by its begin event's continuum seq (pass the trace's own
-`beginSeq` from its `get_traces` summary, not the chapter's) — the permanent identity (slot
+`beginSeq` from its `get_traces` summary, not the chapter's). That seq is the permanent identity (slot
 ids recycle; `beginSeq` never does). Hosts that own a live subscription feed
 arriving events to the session via `ingest_live(event)`; while pinned, arrival
 paces delivery.
 
 ## `streams()`
 
-Every continuum of one source you may read, each with its chapters: a dev run logs
-into your own tree, a team deploy (a scheduled run, for instance) into that team's
-tree, an `@me` deploy into your tree again. `chapters()` reads one of them;
-`streams()` names them all, tagged with the scope to pass on to `read()`.
+The continuum of one source in each scope you may read, each with its chapters: a
+dev run logs into your own tree, a team deploy (a scheduled run, for instance) into
+that team's tree, an `@me` deploy into your tree again, an org run into the org's
+tree (listed for org admins). `chapters()` reads one of them; `streams()` names them
+all, tagged with the scope to pass on to `read()`. A pinned version's run
+(`:<version>`) logs into a continuum of its own, which `streams()` does not list:
+open it with `version`.
 
 ## `chapters()`
 
@@ -106,16 +132,16 @@ while True:
         break
 ```
 
-Every event carries the continuum stamps in its **body** — the only place they
+Every event carries the continuum stamps in its **body**, the only place they
 exist: `body['eventTime']` (epoch seconds, stamped once at engine ingress) and
-`body['logSeq']` (catalog-seeded — a fresh stream starts at 1 and continues from
-the recorded `lastSeq + 1` across runs and restarts; strictly monotonic) —
+`body['logSeq']` (catalog-seeded, a fresh stream starts at 1 and continues from
+the recorded `lastSeq + 1` across runs and restarts; strictly monotonic):
 identical live and on replay. The DAP envelope's own `seq` is per-connection
 protocol bookkeeping and says nothing about the continuum.
 
 ## `segment()`
 
-Fetches one segment's raw JSONL bytes, chunked by byte offset — the bulk replay
+Fetches one segment's raw JSONL bytes, chunked by byte offset. This is the bulk replay
 path. The server hands over the immutable segment content as-is, in
 **whole-line-aligned chunks** (every response ends on a newline, so each chunk
 parses standalone). Repeat with the returned `nextOffset` until `final`. The
@@ -151,10 +177,16 @@ await client.log.delete('proj-1', 'chat_1', all=True)
 
 All methods use the single `rrext_log` DAP command, dispatched by a `subcommand`
 argument (`chapters`, `read`, `segment`, `delete`). Reads require `task.monitor`;
-`delete` requires `task.control`. The scope the request addresses picks whose
-streams those rights are resolved against: without `team_id` you access your OWN
-dev streams; with `team_id` the permission is checked against the TARGET team —
-membership is the read/write right. `open_event_stream()` is client-side
+`delete` requires `task.control`. Those rights are checked against the OWNER the
+request resolves to (`owner` when given, else `team_id`, else your own stream): your
+own streams need them on your account; a team's (a team id or `=team/<tid>`) need
+them among the permissions you hold on that team — a member with `task.monitor`
+there reads its logs, deleting needs `task.control` there, and an org admin holds
+every team permission; an org's (`=org/<oid>`, as `owner` or as `team_id`) are the
+active org's admins'. Another user's personal streams, and another org's, are
+refused, except to `sys.admin` and `internal` identities, which pass the owner
+check. A key with an `endpoints` scope reaches only the streams of the addresses
+inside it, whoever holds it. `open_event_stream()` is client-side
 composition: it issues `chapters` and `segment` calls under the hood and
-registers a live `rrext_monitor` subscription while open — it adds no wire
+registers a live `rrext_monitor` subscription while open; it adds no wire
 surface of its own.

@@ -35,6 +35,7 @@
  *   start / stop / upload      Task lifecycle
  *   store dir/type/write/...   File store operations
  *   app create/deploy/verify   App lifecycle
+ *   pipe new                   Pipeline scaffold (no connection)
  *   deploy add/list/publish/.. Deploy lifecycle (deployment target)
  *   profile run/start/tree/..  Profile the server process or a pipeline
  *
@@ -59,8 +60,10 @@ import { registerStoreCommands } from './commands/store';
 import { registerValidateCommands } from './commands/validate';
 import { registerAppCommands } from './commands/app';
 import { registerDeployCommands } from './commands/deploy';
+import { registerPipeCommands } from './commands/pipe';
 import { registerProfileCommands } from './commands/profile';
 import { disconnectAll, takeInterrupt } from './common';
+import { Output } from './output';
 import { SDK_VERSION } from '../client/constants';
 
 // The workspace .env must be in process.env before the command groups
@@ -87,6 +90,10 @@ function setupSignalHandlers(): void {
 			return;
 		}
 		shuttingDown = true;
+		// The requests the disconnect cuts off are not the command's errors. Ctrl+C
+		// prints one line, as the Python CLI does; SIGTERM ends silently
+		Output.silenced = true;
+		if (signal === 'SIGINT') console.error('\nOperation interrupted by user');
 		const forceExitTimer = setTimeout(() => process.exit(exitCode), FORCE_EXIT_TIMEOUT_MS);
 		try {
 			await disconnectAll();
@@ -120,20 +127,26 @@ Getting started:
   rocketride app create clock                      new app in ./apps/clock-ui
   rocketride app dev clock --open                  live preview; updates on save
   rocketride app deploy clock --publish @me        deploy and put it on your desktop
+  rocketride pipe new ingest                       new pipeline in ./pipelines/ingest/
 
 Connections (.env, written by 'rocketride login' / 'init'):
   ROCKETRIDE_URI / ROCKETRIDE_APIKEY                 development: start, upload, validate,
                                                      store, profile, app create, app dev
+                                                     (pipe new needs no connection)
   ROCKETRIDE_DEPLOY_URI / ROCKETRIDE_DEPLOY_APIKEY   deployment target: deploy *, app deploy,
                                                      publish, versions, and other lifecycle verbs
 
 Run 'rocketride <command> --help' for details, e.g. 'rocketride app --help'.`,
 		);
+	// A wrong command line, a stray argument included, exits 2 (--help and --version exit 0); every command created below copies both settings
+	program.exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2));
+	program.allowExcessArguments(false);
 	registerAuthCommands(program);
 	registerTaskCommands(program);
 	registerValidateCommands(program);
 	registerStoreCommands(program);
 	registerAppCommands(program);
+	registerPipeCommands(program);
 	registerDeployCommands(program);
 	registerProfileCommands(program);
 	return program;

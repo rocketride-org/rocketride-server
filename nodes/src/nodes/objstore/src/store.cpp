@@ -71,9 +71,11 @@ Error IBaseInstance::open(Entry &entry) noexcept {
                      _cast<size_t>(AwsDefaultPartSize));
 
         // Make request to start multipart upload
-        auto rqs =
+        auto rqsOr =
             endpoint.makeRequest<Aws::S3::Model::CreateMultipartUploadRequest>(
                 m_targetObjectUrl);
+        if (!rqsOr) return rqsOr.ccode();
+        auto rqs = _mv(*rqsOr);
 
         // Send request to start multipart upload
         if (auto ccode = ensureClient()) return ccode;
@@ -150,10 +152,11 @@ Error IBaseInstance::close() noexcept {
             LOGT("Complete multipart upload:", m_targetObjectUrl);
 
             // Create request to complete multipart upload
-            auto rqs = endpoint
-                           .makeRequest<
-                               Aws::S3::Model::CompleteMultipartUploadRequest>(
-                               m_targetObjectUrl)
+            auto rqsOr = endpoint.makeRequest<
+                Aws::S3::Model::CompleteMultipartUploadRequest>(
+                m_targetObjectUrl);
+            if (!rqsOr) return rqsOr.ccode();
+            auto rqs = _mv(*rqsOr)
                            .WithUploadId(m_targetObjectUploadId)
                            .WithMultipartUpload(
                                m_targetObjectCompletedMultipartUpload);
@@ -173,11 +176,12 @@ Error IBaseInstance::close() noexcept {
             LOGT("Abort multipart upload:", m_targetObjectUrl);
 
             // Create request to abort multipart upload
-            auto rqs =
+            auto rqsOr =
                 endpoint
                     .makeRequest<Aws::S3::Model::AbortMultipartUploadRequest>(
-                        m_targetObjectUrl)
-                    .WithUploadId(m_targetObjectUploadId);
+                        m_targetObjectUrl);
+            if (!rqsOr) return rqsOr.ccode();
+            auto rqs = _mv(*rqsOr).WithUploadId(m_targetObjectUploadId);
 
             // Send request to abort multipart upload
             if (auto ccode = ensureClient()) return ccode;
@@ -268,10 +272,11 @@ Error IBaseInstance::uploadTargetObjectPart(bool latestPart) noexcept {
         logUploadStatus();
 
         // Make request to upload part of data
+        auto rqsOr = endpoint.makeRequest<Aws::S3::Model::UploadPartRequest>(
+            m_targetObjectUrl);
+        if (!rqsOr) return rqsOr.ccode();
         auto rqs =
-            endpoint
-                .makeRequest<Aws::S3::Model::UploadPartRequest>(
-                    m_targetObjectUrl)
+            _mv(*rqsOr)
                 .WithUploadId(m_targetObjectUploadId)
                 .WithPartNumber(_cast<int>(
                     m_targetObjectCompletedMultipartUpload.GetParts().size() +
@@ -327,10 +332,11 @@ Error IBaseInstance::uploadTargetObjectPart(bool latestPart) noexcept {
              Size(m_targetObjectDataBuffer.size()));
 
         // Make request to upload the object
-        auto rqs = endpoint
-                       .makeRequest<Aws::S3::Model::PutObjectRequest>(
-                           m_targetObjectUrl)
-                       .WithContentLength(m_targetObjectDataBuffer.size());
+        auto rqsOr = endpoint.makeRequest<Aws::S3::Model::PutObjectRequest>(
+            m_targetObjectUrl);
+        if (!rqsOr) return rqsOr.ccode();
+        auto rqs = _mv(*rqsOr).WithContentLength(
+            m_targetObjectDataBuffer.size());
 
         // Set request body with current data
         if (m_targetObjectDataBuffer.size()) {
@@ -376,8 +382,10 @@ Error IBaseInstance::setMetadata() noexcept {
 
     if (auto ccode = ensureClient()) return ccode;
 
-    auto grqs = endpoint.makeRequest<Aws::S3::Model::GetObjectTaggingRequest>(
+    auto grqsOr = endpoint.makeRequest<Aws::S3::Model::GetObjectTaggingRequest>(
         m_targetObjectUrl);
+    if (!grqsOr) return grqsOr.ccode();
+    auto grqs = _mv(*grqsOr);
     auto grqsOutcome = m_streamClient->GetObjectTagging(grqs);
 
     // tagging is not available on S3-compatible, for example on Wasabi
@@ -403,10 +411,11 @@ Error IBaseInstance::setMetadata() noexcept {
         }
 
         auto tagging = Aws::S3::Model::Tagging().WithTagSet(tagSet);
-        auto prqs = endpoint
-                        .makeRequest<Aws::S3::Model::PutObjectTaggingRequest>(
-                            m_targetObjectUrl)
-                        .WithTagging(tagging);
+        auto prqsOr =
+            endpoint.makeRequest<Aws::S3::Model::PutObjectTaggingRequest>(
+                m_targetObjectUrl);
+        if (!prqsOr) return prqsOr.ccode();
+        auto prqs = _mv(*prqsOr).WithTagging(tagging);
 
         auto res = m_streamClient->PutObjectTagging(prqs);
         if (!res.IsSuccess()) {
@@ -439,8 +448,10 @@ Error IBaseInstance::isObjectUpdateNeeded() noexcept {
 
     if (auto ccode = ensureClient()) return ccode;
 
-    auto grqs = endpoint.makeRequest<Aws::S3::Model::GetObjectTaggingRequest>(
+    auto grqsOr = endpoint.makeRequest<Aws::S3::Model::GetObjectTaggingRequest>(
         m_targetObjectUrl);
+    if (!grqsOr) return grqsOr.ccode();
+    auto grqs = _mv(*grqsOr);
     auto grqsOutcome = m_streamClient->GetObjectTagging(grqs);
     if (!grqsOutcome.IsSuccess()) {
         LOGT("Couldn't get tag information for the AWS object",

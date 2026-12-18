@@ -33,7 +33,7 @@ as the App Builder's New App wizard and ``deploy.createApp()`` do:
 - Templates are code-defined trees (path -> rendered content); the generated
   App.tsx is composed from frame options — sidebar, status footer, and
   document tabs each toggle a chrome region of the scaffolded AppLayout.
-- :func:`create_app_workspace` validates the slug/developer-id grammar,
+- :func:`create_app_workspace` validates the slug grammar,
   writes ``./apps/<slug>-ui``, ensures the pnpm workspace file and ignore
   hygiene, vendors the server-matched shell + client packages when a server
   base URL is given, and runs ``pnpm install`` (non-fatal on failure).
@@ -49,6 +49,7 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -66,11 +67,9 @@ class TemplateVars:
     """Variables substituted into every template file."""
 
     app_id: str
-    """App id, e.g. 'acme.brandy'."""
+    """App slug, e.g. 'brandy' — the files never carry a developer namespace."""
     app_name: str
     """Display name, e.g. 'Brand Studio'."""
-    publisher: str
-    """Publisher slug for appManifest.publisher — the organization developer id, or 'local' when none."""
     module_id: str
     """MF container name (dots/hyphens -> underscores)."""
     port: int
@@ -98,10 +97,100 @@ class FrameOptions:
 # Available template names (QuickPick order).
 TEMPLATE_NAMES = ('Blank', 'Dashboard')
 
-# Slug grammar: the name part of the app id.
+# Slug grammar: the whole app id (the deploying organization's developer id
+# is attached at deploy, never written into the files).
 _SLUG_RE = re.compile(r'^[a-z][a-zA-Z0-9_-]*$')
-# Developer-id grammar: the namespace part of the app id.
-_DEVELOPER_RE = re.compile(r'^[a-z][a-z_]*$')
+
+# =============================================================================
+# DISPLAY NAME — checked, then escaped for each place it lands
+# =============================================================================
+
+# The punctuation a display name may hold beside letters, digits and spaces
+# (DISPLAY_NAME_RE in the TypeScript scaffold).
+_DISPLAY_NAME_PUNCTUATION = frozenset(" _.'()&,-")
+
+# Line breaks a block comment must not carry (each would end the comment's line).
+_LINE_BREAKS_RE = re.compile('[\r\n\u2028\u2029]+')
+
+
+def check_display_name(name: str) -> None:
+    """Refuse a display name outside the scaffold's safe set.
+
+    The set is 1 to 80 letters, digits, spaces and ``- _ . ' ( ) & ,``: no
+    braces, angle brackets, quotes other than the apostrophe, slashes or line
+    breaks. The name lands in generated source (a string literal, JSX text, a
+    block comment), so it is also escaped for each. Mirrors ``checkDisplayName``
+    in packages/client-typescript/src/app-scaffold/index.ts.
+
+    Args:
+        name: The display name a caller passed.
+
+    Raises:
+        ValueError: When the name is not valid; the message says what is.
+    """
+
+    def allowed(c: str) -> bool:
+        category = unicodedata.category(c)
+        return c in _DISPLAY_NAME_PUNCTUATION or category[0] in ('L', 'M') or category == 'Nd'
+
+    if not 1 <= len(name) <= 80 or not name.strip() or not all(allowed(c) for c in name):
+        raise ValueError(
+            'The display name '
+            + json.dumps(name, ensure_ascii=False)
+            + " isn't valid: use 1 to 80 letters, digits, spaces and - _ . ' ( ) & , only."
+        )
+
+
+def _js_string_body(text: str) -> str:
+    """Text as the inside of a single-quoted JavaScript string literal: backslashes, quotes and line breaks escaped.
+
+    Mirrors ``jsString`` in the TypeScript scaffold, without the quotes, which the templates carry.
+
+    Args:
+        text: The text to quote.
+
+    Returns:
+        The literal's body, quotes not included.
+    """
+    return (
+        text.replace('\\', '\\\\')
+        .replace("'", "\\'")
+        .replace('\r', '\\r')
+        .replace('\n', '\\n')
+        .replace('\u2028', '\\u2028')
+        .replace('\u2029', '\\u2029')
+    )
+
+
+def _jsx_text(text: str) -> str:
+    """Text as JSX text: ``& < > { }`` as entities, so it renders as written and is never markup or an expression.
+
+    Args:
+        text: The text to place between JSX tags.
+
+    Returns:
+        The escaped text.
+    """
+    return (
+        text.replace('&', '&amp;')
+        .replace('<', '&lt;')
+        .replace('>', '&gt;')
+        .replace('{', '&#123;')
+        .replace('}', '&#125;')
+    )
+
+
+def _comment_text(text: str) -> str:
+    """Text inside a block comment: a ``*`` + ``/`` can't close it, and a line break can't leave its line.
+
+    Args:
+        text: The text to place in the comment.
+
+    Returns:
+        The text, safe inside ``/* ... */``.
+    """
+    return _LINE_BREAKS_RE.sub(' ', text).replace('*/', '* /')
+
 
 # =============================================================================
 # SHARED SNIPPETS
@@ -129,7 +218,7 @@ def _package_json(v: TemplateVars) -> str:
     description = v.app_name + ' — a RocketRide app'
     obj = {
         # npm forbids uppercase in package names; the app id may carry it
-        'name': v.app_id.replace('.', '-').lower(),
+        'name': f'{v.app_id.lower()}-ui',
         'version': '0.1.0',
         'private': True,
         # No "type" field: the rsbuild config is .mts (self-declaring ESM),
@@ -137,8 +226,9 @@ def _package_json(v: TemplateVars) -> str:
         'description': description,
         'license': 'MIT',
         'appManifest': {
+            # The SLUG: the organization that deploys the app attaches its
+            # developer id (the registry name is <developerId>.<slug>)
             'id': v.app_id,
-            'publisher': v.publisher,
             'name': v.app_name,
             'description': description,
             # Every scaffold ships a real icon + README so the PACKAGE tab's
@@ -200,8 +290,8 @@ def _package_json(v: TemplateVars) -> str:
 
 def _rsbuild_config(v: TemplateVars) -> str:
     """rsbuild.config.mts — the standalone MF remote shape from
-    .rocketride/docs/ROCKETRIDE_APPS.md: moduleId derived from appManifest.id
-    in-config, the src/index.ts async boundary as the entry, shell shared.
+    .rocketride/docs/ROCKETRIDE_APPS.md: the container named <developerId>_<slug>
+    from RR_DEVELOPER_ID (local_<slug> without one), the src/index.ts async boundary as the entry, shell shared.
 
     Args:
         v: Substitution variables (only ``port`` lands in the output).
@@ -218,8 +308,15 @@ import { pluginReact } from '@rsbuild/plugin-react';
 import { pluginModuleFederation } from '@module-federation/rsbuild-plugin';
 
 // Module Federation remote: the shell loads ./AppDescriptor at runtime.
+// The container name is the app's REGISTRY name with separators as
+// underscores, <developerId>_<slug>. The host that runs the dev loop passes
+// the organization's developer id as RR_DEVELOPER_ID; without one (an
+// organization that has not claimed its id, or rsbuild run by hand) the
+// reserved local namespace applies: local_<slug>. A deployed build is named
+// by the server from the registry row, never by this file.
 const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'));
-const moduleId = (pkg.appManifest?.id ?? 'unknown').replace(/[^a-zA-Z0-9_$]/g, '_');
+const appSlug = String(pkg.appManifest?.id ?? 'unknown').split('.').pop();
+const moduleId = `${process.env.RR_DEVELOPER_ID || 'local'}.${appSlug}`.replace(/[^a-zA-Z0-9_$]/g, '_');
 
 export default defineConfig(() => ({
 	plugins: [
@@ -394,13 +491,13 @@ const descriptor: AppDescriptor = {
         _TS_HEADER
         + head
         + "	id: '"
-        + v.app_id
+        + _js_string_body(v.app_id)
         + "',\n"
         + "	name: '"
-        + v.app_name
+        + _js_string_body(v.app_name)
         + "',\n"
         + "	branding: { appName: '"
-        + v.app_name
+        + _js_string_body(v.app_name)
         + "' },\n"
         + '	app: App,\n'
         + '};\n'
@@ -549,7 +646,7 @@ def _blank_app(v: TemplateVars, o: FrameOptions) -> str:
     head = (
         _TS_HEADER
         + '\n/**\n * '
-        + v.app_name
+        + _comment_text(v.app_name)
         + ' — root component rendered by the RocketRide shell.\n */\n\n'
         + "import React from 'react';\n"
         + "import type { ShellAppProps } from 'shell';\n"
@@ -580,7 +677,7 @@ const styles: Record<string, React.CSSProperties> = {
         + 'const Content: React.FC<ShellAppProps> = ({ isConnected, identity }) => (\n'
         + '	<div style={styles.wrap}>\n'
         + '		<h1 style={styles.title}>'
-        + v.app_name
+        + _jsx_text(v.app_name)
         + '</h1>\n'
         + '		<p style={styles.sub}>Edit src/App.tsx and save — the preview reloads automatically.</p>\n'
         + "		<p style={styles.sub}>Connected: {isConnected ? 'yes' : 'no'} · User: {identity?.displayName ?? 'not signed in'}</p>\n"
@@ -610,7 +707,7 @@ def _dashboard_app(v: TemplateVars, o: FrameOptions) -> str:
     head = (
         _TS_HEADER
         + '\n/**\n * '
-        + v.app_name
+        + _comment_text(v.app_name)
         + ' — dashboard root rendered by the RocketRide shell.\n */\n\n'
         + "import React from 'react';\n"
         + _shell_imports(o)
@@ -652,7 +749,7 @@ const SERIES = [42, 55, 38, 64, 71, 52, 60, 78, 66, 83, 74, 90];
         + 'const Content: React.FC = () => (\n'
         + '	<div style={styles.wrap}>\n'
         + '		<div style={styles.title}>'
-        + v.app_name
+        + _jsx_text(v.app_name)
         + '</div>\n'
         + '		<div style={styles.sub}>Live overview</div>\n'
         + '		<div style={styles.row}>\n'
@@ -684,23 +781,21 @@ const SERIES = [42, 55, 38, 64, 71, 52, 60, 78, 66, 83, 74, 90];
 # =============================================================================
 
 
-def _placeholder_icon() -> str:
-    """The scaffolded placeholder icon — a neutral rounded tile with an abstract
-    rocket mark. Deliberately generic: it exists so the PACKAGE tab's icon
-    readiness starts green and tiles never render the bare fallback glyph;
-    replacing it is the developer's first branding act.
-
-    Returns:
-        The icon.svg file content.
-    """
-    return (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n'
-        '\t<rect width="64" height="64" rx="14" fill="#4F46E5"/>\n'
-        '\t<path d="M32 12c8 6 12 14 12 24l-6 8H26l-6-8c0-10 4-18 12-24z" fill="#FFFFFF"/>\n'
-        '\t<circle cx="32" cy="30" r="5" fill="#4F46E5"/>\n'
-        '\t<path d="M24 46l-4 8 8-4zM40 46l4 8-8-4z" fill="#C7D2FE"/>\n'
-        '</svg>\n'
-    )
+#: The scaffolded placeholder icon — a neutral rounded tile with an abstract
+#: rocket mark. Deliberately generic: it exists so the PACKAGE tab's icon
+#: readiness starts green and tiles never render the bare fallback glyph;
+#: replacing it is the developer's first branding act. The app scaffold writes
+#: it; the pipeline scaffold writes no icon (``_pipe_bundle.PIPE_ICON_SVG``
+#: names the same bytes). The TypeScript scaffold (app-scaffold/index.ts,
+#: PLACEHOLDER_ICON_SVG) mirrors it.
+PLACEHOLDER_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n'
+    '\t<rect width="64" height="64" rx="14" fill="#4F46E5"/>\n'
+    '\t<path d="M32 12c8 6 12 14 12 24l-6 8H26l-6-8c0-10 4-18 12-24z" fill="#FFFFFF"/>\n'
+    '\t<circle cx="32" cy="30" r="5" fill="#4F46E5"/>\n'
+    '\t<path d="M24 46l-4 8 8-4zM40 46l4 8-8-4z" fill="#C7D2FE"/>\n'
+    '</svg>\n'
+)
 
 
 def _readme_md(v: TemplateVars) -> str:
@@ -733,6 +828,9 @@ def _readme_md(v: TemplateVars) -> str:
 def render_template(name: str, v: TemplateVars, frame: Optional[FrameOptions] = None) -> list[tuple[str, str]]:
     """Render a template into its file tree.
 
+    The display name is checked first (:func:`check_display_name`) and then
+    escaped wherever it lands in generated source, for every caller.
+
     Args:
         name: Template name from :data:`TEMPLATE_NAMES`.
         v: Substitution variables.
@@ -742,13 +840,17 @@ def render_template(name: str, v: TemplateVars, frame: Optional[FrameOptions] = 
     Returns:
         ``(path, content)`` pairs to write into the new app folder
         (project-relative POSIX paths).
+
+    Raises:
+        ValueError: When ``v.app_name`` is not a valid display name.
     """
+    check_display_name(v.app_name)
     o = frame if frame is not None else FrameOptions()
     return [
         ('package.json', _package_json(v)),
         # The app DOCUMENT (.pipe-style): opening this file is opening the
         # app in the App Builder; it carries the binding id as JSON.
-        (v.app_id.split('.')[-1] + '.rrapp', json.dumps({'id': v.app_id}, indent=2, ensure_ascii=False) + '\n'),
+        (v.app_id + '.rrapp', json.dumps({'id': v.app_id}, indent=2, ensure_ascii=False) + '\n'),
         ('rsbuild.config.mts', _rsbuild_config(v)),
         ('tsconfig.json', _tsconfig_json()),
         # App-level ignore: the workspace root carries the full set, but the
@@ -758,7 +860,7 @@ def render_template(name: str, v: TemplateVars, frame: Optional[FrameOptions] = 
         ('.gitignore', 'node_modules/\ndist/\n'),
         # The manifest's icon/readme point at these — scaffolded so every new
         # app starts PACKAGE-ready instead of accumulating warnings.
-        ('icon.svg', _placeholder_icon()),
+        ('icon.svg', PLACEHOLDER_ICON_SVG),
         ('README.md', _readme_md(v)),
         ('src/index.ts', _async_boundary()),
         ('src/global.d.ts', _global_dts()),
@@ -837,13 +939,105 @@ def _vendor_one(
     return True
 
 
+#: The platform packages every app links, by package name, with their vendored
+#: tarballs (workspace-relative); the scaffolded manifest names each by file: spec.
+_PLATFORM_TARBALLS = (
+    ('shell', '.rocketride/shell/shell.tgz'),
+    ('rocketride', '.rocketride/client/rocketride.tgz'),
+)
+
+
+def _workspace_overrides(ws_abs: str) -> dict:
+    """The dependencies the workspace's pnpm-workspace.yaml overrides, each with its target.
+
+    Line-level scan (no YAML dependency), the TypeScript ``readWorkspaceOverrides``
+    rule: the indented ``name: value`` lines of a top-level ``overrides:`` block, read
+    through blank lines and comment lines until the next top-level key, plus the
+    entries of an inline ``overrides: {...}`` value.
+
+    Args:
+        ws_abs: Absolute workspace root.
+
+    Returns:
+        Dependency name -> override value, unquoted (empty when no yaml exists).
+    """
+    yaml_path = os.path.join(ws_abs, 'pnpm-workspace.yaml')
+    if not os.path.isfile(yaml_path):
+        return {}
+    with open(yaml_path, 'r', encoding='utf-8', errors='replace') as f:
+        text = f.read().replace('\r\n', '\n')
+
+    def unquote(value: str) -> str:
+        """A value as written: its trailing comment and its quotes are not part of the target."""
+        value = re.sub(r'[ \t]+#.*$', '', value).strip()
+        return re.sub(r'^([\'"])(.*)\1$', r'\2', value)
+
+    overrides = {}
+    # step: block form — indented entries until the next top-level key. A blank
+    # line or a comment line (at any indent) does not end the block.
+    lines = text.split('\n')
+    head = next((i for i, line in enumerate(lines) if re.match(r'^overrides:[ \t]*(?:#.*)?$', line)), None)
+    for line in lines[head + 1 :] if head is not None else []:
+        if re.match(r'^[^ \t#]', line):
+            break
+        entry = re.match(r'^[ \t]+[\'"]?([@\w./-]+)[\'"]?[ \t]*:(.*)$', line)
+        if entry:
+            overrides[entry.group(1)] = unquote(entry.group(2))
+    # step: inline form — best effort, one ``name: value`` per comma
+    inline = re.search(r'^overrides:[ \t]*\{([^}]*)\}', text, re.MULTILINE)
+    if inline:
+        for part in inline.group(1).split(','):
+            entry = re.match(r'^\s*[\'"]?([@\w./-]+)[\'"]?\s*:(.*)$', part, re.DOTALL)
+            if entry:
+                overrides[entry.group(1)] = unquote(entry.group(2))
+    return overrides
+
+
+def _missing_platform_tarballs(ws_abs: str) -> list:
+    """The vendored tarballs an install needs that are not on disk yet.
+
+    Every app's manifest names them by ``file:`` spec, so pnpm fails with ENOENT on
+    the first one missing; a workspace-yaml override (the platform monorepo's
+    ``workspace:*``) links its package from elsewhere and needs no tarball. An
+    override whose VALUE is the vendored tarball itself (the ``file:`` entry the
+    TypeScript ``ensureWorkspaceOverrides`` writes) links nothing from elsewhere,
+    so its tarball is still needed.
+
+    Args:
+        ws_abs: Absolute workspace root.
+
+    Returns:
+        The missing tarballs as workspace-relative POSIX paths ([] when an
+        install can link every platform package).
+    """
+    overridden = _workspace_overrides(ws_abs)
+
+    def superseded(name: str, tarball: str) -> bool:
+        """True when an override links the package from somewhere other than its vendored tarball."""
+        target = overridden.get(name)
+        if target is None:
+            return False
+        if not target.startswith('file:'):
+            return True
+        # An override's file: spec resolves from the workspace root; compared by path, as the
+        # file system compares it (case-insensitive on Windows)
+        named = os.path.normcase(os.path.abspath(os.path.join(ws_abs, target[len('file:') :])))
+        return named != os.path.normcase(os.path.abspath(tarball))
+
+    missing = []
+    for name, rel in _PLATFORM_TARBALLS:
+        tarball = os.path.join(ws_abs, *rel.split('/'))
+        if not superseded(name, tarball) and not os.path.isfile(tarball):
+            missing.append(rel)
+    return missing
+
+
 def create_app_workspace(
     workspace_root: str,
     slug: str,
     *,
     template: str = 'Blank',
     display_name: Optional[str] = None,
-    developer_id: Optional[str] = None,
     sidebar: bool = False,
     status_footer: bool = True,
     doc_tabs: bool = False,
@@ -863,13 +1057,12 @@ def create_app_workspace(
         slug: The app-name slug (lowercase; digits/-/_ after the first).
         template: Template to render (default 'Blank').
         display_name: Display name (default: the slug, title-cased).
-        developer_id: Developer id for ``<developerId>.<slug>`` (default
-            'local' — publishable beyond the workspace only after a real
-            developer id is registered).
         sidebar: Two-column frame with a navigation sidebar on the left.
         status_footer: Status bar across the bottom of the app.
         doc_tabs: Document tab strip across the content area.
-        install: Run ``pnpm install`` at the workspace root (default True).
+        install: Run ``pnpm install`` at the workspace root (default True);
+            skipped, with the step that fixes it named, while a platform
+            tarball the app depends on is not vendored.
         server_base_url: HTTP(S) base of the development server, used to
             vendor the server-matched shell + client packages.
             Omitted/unreachable = the scaffold still succeeds and the pins
@@ -885,19 +1078,17 @@ def create_app_workspace(
         (``{'shell': bool, 'client': bool}``), and ``installed``.
 
     Raises:
-        ValueError: On an invalid slug/developer id/template or an existing
+        ValueError: On an invalid slug/template or an existing
             folder.
     """
     progress = on_progress if on_progress is not None else _noop_progress
     ws_abs = os.path.abspath(workspace_root)
 
-    # step: identity — validate both id halves before touching disk
+    # step: identity — the files carry the SLUG only; the organization that
+    # deploys the app attaches its developer id, so one source deploys anywhere
     if not _SLUG_RE.match(slug):
         raise ValueError(f'App slug "{slug}" is invalid — lowercase letter first, then letters/digits/-/_.')
-    dev_id = developer_id if developer_id is not None else 'local'
-    if not _DEVELOPER_RE.match(dev_id):
-        raise ValueError(f'Developer id "{dev_id}" is invalid — lowercase letters/underscores only.')
-    app_id = f'{dev_id}.{slug}'
+    app_id = slug
     if template not in TEMPLATE_NAMES:
         raise ValueError(f'Unknown template "{template}" — available: {", ".join(TEMPLATE_NAMES)}.')
 
@@ -926,7 +1117,6 @@ def create_app_workspace(
         TemplateVars(
             app_id=app_id,
             app_name=name,
-            publisher=dev_id,
             module_id=re.sub(r'[.-]', '_', app_id),
             port=port,
             preview_url=f'{base}/?appid={app_id}&rrdev=1',
@@ -962,20 +1152,52 @@ def create_app_workspace(
             f.write("packages:\n  - 'apps/*'\n")
         progress('+ pnpm-workspace.yaml (claims apps/*)')
     else:
-        with open(ws_yaml, 'r', encoding='utf-8', errors='replace') as f:
-            yaml_text = f.read()
+        # A yaml that cannot be read is a warning: the app is already written and valid
+        try:
+            with open(ws_yaml, 'r', encoding='utf-8', errors='replace') as f:
+                yaml_text = f.read()
+        except OSError as err:
+            yaml_text = 'apps/*'
+            progress(f'warning: pnpm-workspace.yaml not read — {err}')
         if not re.search(r'apps/\*', yaml_text):
             progress(
                 "warning: pnpm-workspace.yaml does not claim 'apps/*' — add it so the workspace install links this app"
             )
     gitignore_path = os.path.join(ws_abs, '.gitignore')
-    wanted = ['.rocketride/', '.env', '**/node_modules/', '**/dist/']
+    # The .env family is the names an upload refuses; the three secret-free
+    # templates are re-included LAST (git's last match wins): when any ignore
+    # line is appended, every re-include is appended after it again, even one
+    # the file already holds above (a repeated line is harmless; a re-include
+    # left above a new .env.* would no longer apply). .npmrc is not listed: a
+    # token-free one is registry config. An entry counts as present only as
+    # the exact unanchored line: a root-only /.env.* or !/.env.sample does
+    # not reach apps/<app>/
+    wanted = [
+        '.rocketride/',
+        '.env',
+        '.env.*',
+        '*.env',
+        '.env-*',
+        '.env_*',
+        '.env~*',
+        '.envrc',
+        '.flaskenv',
+        '.dev.vars',
+        '.netrc',
+        '**/node_modules/',
+        '**/dist/',
+        '!.env.example',
+        '!.env.sample',
+        '!.env.template',
+    ]
     existing_ignore = ''
     if os.path.exists(gitignore_path):
         with open(gitignore_path, 'r', encoding='utf-8', errors='replace') as f:
             existing_ignore = f.read()
-    ignore_lines = re.split(r'\r?\n', existing_ignore)
-    missing = [entry for entry in wanted if not any(line.strip() == entry for line in ignore_lines)]
+    ignore_lines = {line.strip() for line in re.split(r'\r?\n', existing_ignore)}
+    ignores = [entry for entry in wanted if not entry.startswith('!') and entry not in ignore_lines]
+    negations = [entry for entry in wanted if entry.startswith('!') and (ignores or entry not in ignore_lines)]
+    missing = ignores + negations
     if missing:
         prefix = (existing_ignore.rstrip('\n') + '\n') if existing_ignore else ''
         with open(gitignore_path, 'w', encoding='utf-8', newline='') as f:
@@ -997,9 +1219,30 @@ def create_app_workspace(
 
     # step: link everything (pnpm is the REQUIRED toolchain — npm is never
     # correct in an app workspace). Failure is non-fatal: the files are
-    # valid and a later install links them.
+    # valid and a later install links them. The app's file: specs name the
+    # vendored tarballs, so with one missing pnpm can only fail on it: the
+    # install waits for them, and the step that vendors them is named.
     installed = False
-    if install is not False:
+    # The preflight reads the user's pnpm-workspace.yaml; one it cannot read is a warning like
+    # every failure after the files were written, never a failed create (a retry would then
+    # find the folder in the way). The install is left for the user to run.
+    missing = []
+    preflight_failed = False
+    try:
+        if install is not False:
+            missing = _missing_platform_tarballs(ws_abs)
+    except OSError as err:
+        preflight_failed = True
+        progress(f'warning: pnpm install skipped — {err} — run pnpm install manually at the workspace root')
+    if preflight_failed:
+        # Nothing more to do: the app is created, not installed
+        pass
+    elif missing:
+        progress(
+            f'pnpm install skipped — the app depends on {" and ".join(missing)}, not vendored yet: run '
+            '`rocketride init` against a reachable server to vendor them, then pnpm install at the workspace root'
+        )
+    elif install is not False:
         progress('pnpm install --prefer-offline')
         env = {**os.environ, 'NO_COLOR': '1'}
         try:

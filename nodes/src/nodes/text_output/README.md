@@ -18,23 +18,23 @@ The node consumes text, writes non-empty output as UTF-8 `.txt` files on the con
 
 ## Configuration
 
-Configure the SMB server and destination path first. Authentication is optional for a guest-accessible share; anonymization settings only matter when sensitive content should be masked before export.
+Configure the SMB server, destination path, user name and password first; anonymization settings only matter when sensitive content should be masked before export.
 
 ### SMB destination
 
 The node validates the server name as a hostname or IP address and requires a store path between 3 and 256 characters. The first store-path segment identifies the share; it may be followed by folders. The path cannot be rooted, contain empty or dot folders, or contain `<>:"|?*`.
 
-At action startup, the node configures SMB credentials only when both username and password are supplied, verifies the share, and checks the full destination path. Use a `DOMAIN\\user` username when credentials are needed; supplying only one credential fails validation. Choose a share that the running task can reach, because configuration validation deliberately does not make the SMB connection.
+On the first text a caller sends, the node refuses to run without both a username and a password, then signs in to the server as that user, verifies the share, and checks the full destination path. Use a `DOMAIN\\user` username. Choose a share that the running task can reach.
 
 ### Anonymization
 
-With anonymization off (the default), the node writes the incoming text unchanged. Turn it on when the pipeline’s classification output must be masked before the file is written: the node requests classification and applies the `anonymize_text` filter. The masking character defaults to `█`; it must be exactly one character when anonymization is enabled.
-
-Enable **anonymize all** when every classified match should become a fixed three-character mask instead of a character-for-character replacement. Changing the classification policies, masking character, or this setting changes the stored settings key and causes all objects to be transformed again, including objects that would otherwise be unchanged.
+The node writes the incoming text unchanged. It is one component of a pipeline and adds no classification of its own, so a configuration with anonymization turned on is refused at validation and at start, in words saying so. To mask sensitive content before export, place the Anonymize node before this one.
 
 ## Authentication
 
-Credentials are optional. For a protected SMB share, set both username and password; the username must contain a domain-like prefix and the password may be at most 127 characters. For a guest-accessible share, leave both blank. Credentials are registered against the configured server only, so two endpoints pointing at different servers never overwrite each other's credentials.
+A username and password are both required; the username must contain a domain-like prefix and the password may be at most 127 characters. An empty username or password, or one of only whitespace, fails validation and stops the node at start, and no write reaches the share without both: the node never signs in with the engine's own account. The password names no environment variable; it is stored with the pipeline beside its username and server. Every SMB call the node makes names the configured user and runs on a session the node opened for that configuration: each configuration keeps its connections and sessions apart from every other in the process, even one naming the same server and user, and closes them when it ends, or at once when its start fails. The validation probe opens its own session the same way and closes it when the probe finishes, so validation leaves no session behind.
+
+Guest shares are not supported: a share that takes no username or password cannot be written to. An existing pipeline whose username or password is blank now fails at start, where it used to connect with the engine's own account; set both and run it again.
 
 Configuration validation probes the target, and treats the two failure kinds differently. A rejected or expired credential, a share the account may not enter, or a share name that does not exist fails validation, because each is a configuration mistake to fix. A target that is merely unreachable — no route, refused connection, timeout, dropped transport — is reported as a warning and does not reject the configuration: validation also runs on the Platform host, which often has no network path to the customer's share, and a transient failure such as the share being locked by another process is treated the same way. The store path itself is exempt, since it is created on first write; only the share it lives under has to be reachable and permitted.
 
@@ -46,7 +46,7 @@ This node is excluded from SaaS and remote deployments. It opens a direct SMB co
 
 ### Incremental writes
 
-For each object, the node derives a target path, hash-truncates over-long path components, and records a transformation key containing object flags, the source change key, and the target file’s modification time and size. An object is skipped when that key still matches and anonymization settings have not changed. Empty text is skipped, while write or SMB errors are stored as the object’s completion error.
+For each object, the node writes `<store path>/<the object's own path>.txt`, the name's own extension kept (`report.pdf` is written as `report.pdf.txt`, so `report.pdf` and `report.docx` in one folder are two files): a scheme (`rocketride.webhook://`), a drive and leading separators are dropped from the object's path, a character the share refuses becomes `_`, and over-long path components are hash-truncated. Two objects whose paths differ only by such a character (`a:b.txt` and `a_b.txt` in one folder) are therefore written to one file, `a_b.txt.txt`, and the later write replaces the earlier one with no error: keep such names apart at the source. For an object that carries instance tags (a scanned file), it records a transformation key containing object flags, the source change key, and the target file’s modification time and size, and skips the object when that key still matches; an object without tags (a webhook's text) is written each time. Empty text is skipped, while write or SMB errors are stored as the object’s completion error.
 
 ## Upstream docs
 
@@ -62,7 +62,7 @@ For each object, the node derives a target path, hash-truncates over-long path c
 | `anonymize` |  |  |  |
 | `text_output.password` | `string` | **Password**<br/>Password for the SMB user name above. |  |
 | `text_output.server` | `string` | **Server Name**<br/>Host name or IP address of the SMB server hosting the share, e.g. files.example.com or 10.0.0.12. |  |
-| `text_output.username` | `string` | **User Name**<br/>User name used to authenticate against the SMB share. Leave the user name and password empty to connect with the engine's own credentials. |  |
+| `text_output.username` | `string` | **User Name**<br/>User name used to authenticate against the SMB share, with its domain prefix. A user name and password are both required; the node never connects with the engine's own account. |  |
 
 ## Dependencies
 

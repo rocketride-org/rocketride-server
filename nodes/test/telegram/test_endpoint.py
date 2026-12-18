@@ -65,6 +65,18 @@ def _shared_server_mock():
     return shared
 
 
+def _scheduled(coro, loop):
+    """Stand-in for ``asyncio.run_coroutine_threadsafe``: the lifespan hook is recorded, not run.
+
+    The endpoint hands over a coroutine object (``_startup()``, ``_shutdown()``).
+    A stub that only returned a future left it to be collected unawaited, which
+    Python reports as "coroutine ... was never awaited". Closing it says the
+    hook was deliberately not run.
+    """
+    coro.close()
+    return MagicMock(result=MagicMock(return_value=None))
+
+
 def _make_awaitable(value):
     """Wrap a plain value in an already-resolved awaitable.
 
@@ -96,7 +108,7 @@ def test_webhook_mode_registers_add_route_on_shared_server():
         patch('telegram.IEndpoint.threading.Event', return_value=pre_set_event),
         patch(
             'telegram.IEndpoint.asyncio.run_coroutine_threadsafe',
-            return_value=MagicMock(result=MagicMock(return_value=None)),
+            side_effect=_scheduled,
         ),
     ):
         ep._run()
@@ -121,7 +133,7 @@ def test_webhook_mode_defaults_path_when_webhook_url_is_empty():
         patch('telegram.IEndpoint.threading.Event', return_value=pre_set_event),
         patch(
             'telegram.IEndpoint.asyncio.run_coroutine_threadsafe',
-            return_value=MagicMock(result=MagicMock(return_value=None)),
+            side_effect=_scheduled,
         ),
     ):
         ep._run()
@@ -141,7 +153,7 @@ def test_webhook_mode_sets_target_on_shared_server():
         patch('telegram.IEndpoint.threading.Event', return_value=pre_set_event),
         patch(
             'telegram.IEndpoint.asyncio.run_coroutine_threadsafe',
-            return_value=MagicMock(result=MagicMock(return_value=None)),
+            side_effect=_scheduled,
         ),
     ):
         ep._run()
@@ -166,7 +178,7 @@ def test_polling_mode_does_not_call_add_route():
         patch('telegram.IEndpoint.threading.Event', return_value=pre_set_event),
         patch(
             'telegram.IEndpoint.asyncio.run_coroutine_threadsafe',
-            return_value=MagicMock(result=MagicMock(return_value=None)),
+            side_effect=_scheduled,
         ),
     ):
         ep._run()
@@ -186,7 +198,7 @@ def test_polling_mode_sets_target_on_shared_server():
         patch('telegram.IEndpoint.threading.Event', return_value=pre_set_event),
         patch(
             'telegram.IEndpoint.asyncio.run_coroutine_threadsafe',
-            return_value=MagicMock(result=MagicMock(return_value=None)),
+            side_effect=_scheduled,
         ),
     ):
         ep._run()
@@ -199,6 +211,7 @@ def test_polling_mode_sets_target_on_shared_server():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.full
 def test_run_blocks_until_shutdown_event_in_polling_mode():
     """_run() must not return until self._shutdown_event is set (polling mode)."""
     ep = _make_endpoint(mode='polling')
@@ -212,7 +225,7 @@ def test_run_blocks_until_shutdown_event_in_polling_mode():
             patch('telegram.IEndpoint.threading.Event', return_value=real_event),
             patch(
                 'telegram.IEndpoint.asyncio.run_coroutine_threadsafe',
-                return_value=MagicMock(result=MagicMock(return_value=None)),
+                side_effect=_scheduled,
             ),
         ):
             ep._run()
@@ -240,7 +253,7 @@ def test_run_drives_startup_and_shutdown_callbacks_in_shared_path():
         patch('telegram.IEndpoint.threading.Event', return_value=pre_set_event),
         patch(
             'telegram.IEndpoint.asyncio.run_coroutine_threadsafe',
-            return_value=MagicMock(result=MagicMock(return_value=None)),
+            side_effect=_scheduled,
         ) as schedule_mock,
     ):
         ep._run()
@@ -279,11 +292,10 @@ def test_startup_raises_when_webhook_setup_fails(monkeypatch):
 
     `_startup` does `import aiohttp` then `aiohttp.ClientSession()` BEFORE
     reaching the webhook check we want to exercise. In production the import
-    resolves because `IGlobal.beginGlobal()` ran `depends(requirements.txt)`
-    first and pip-installed `aiohttp`. Unit tests bypass that lifecycle, and
-    the broader test framework intentionally mocks `depends` to a `MagicMock`
-    in `test_contracts.py::mock_engine_libs` — so even calling `beginGlobal`
-    from a fixture is a no-op. The test doesn't actually need real aiohttp:
+    resolves because `IEndpoint.py` ran `depends(requirements.txt)` as it
+    loaded and installed `aiohttp`. The tests in this directory make
+    `depends()` a no-op (conftest.py), so nothing is installed for them.
+    The test doesn't actually need real aiohttp:
     `_setup_webhook` is stubbed to return False, so the session is never used.
     Stubbing `sys.modules['aiohttp']` for the test's duration lets the
     function reach the webhook-failure branch under test. Same pattern
@@ -342,3 +354,49 @@ def test_run_does_not_start_waiting_when_guard_fails():
             ep._run()
 
     event_ctor.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# The media lanes: what a BEGIN says about the stream
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'mime_type,writer',
+    [('image/png', 'writeImage'), ('audio/ogg', 'writeAudio'), ('video/mp4', 'writeVideo')],
+)
+def test_a_binary_file_describes_its_stream_on_begin(mime_type, writer):
+    """
+    Each lane's BEGIN carries the stream's own metadata, built by this node.
+
+    A Telegram attachment is one whole object as one stream, so its number is 0 and its
+    name is the object's - which a receiver reads off its current object, not from here.
+    What only this node can say is the stream's byte length: the engine fills that in from
+    the object today, and when that injection goes, a stream with no declared size is one
+    whose delivery nothing can check. Before this the BEGIN carried mime and nothing else.
+    """
+    import json
+
+    ep = _make_endpoint()
+    pipe = ep.target.getPipe.return_value
+    data = b'0123456789'
+
+    with patch('telegram.IEndpoint.getObject', MagicMock(name='getObject')):
+        ep._run_binary_pipeline(data, mime_type, 'file-1', 42)
+
+    action, mime, payload = getattr(pipe, writer).call_args_list[0].args
+    assert mime == mime_type
+    assert int(action) == 0  # AVI_ACTION.BEGIN
+    # The payload is the whole descriptor - {type, metadata} - which this node builds;
+    # the lane's own type marker is what makes a receiver read it as one
+    sent = json.loads(bytes(payload).decode('utf-8'))
+    assert sent == {
+        'origin': 'ingested',
+        'size': len(data),
+        # the stream's own mime, which the engine used to fill in from the BEGIN mime
+        'source_mime': mime_type,
+        'stream_index': 0,
+    }
+
+    # The bytes still go out on their own write, untouched by the metadata
+    assert getattr(pipe, writer).call_args_list[1].args[2] == data

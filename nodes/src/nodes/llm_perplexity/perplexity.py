@@ -26,6 +26,9 @@ Perplexity AI node for the RocketRide Data Toolchain.
 
 This node provides access to Perplexity AI's advanced language models
 including sonar models with real-time web search capabilities.
+
+The node's IGlobal fetches its ``perplexity`` connection when the pipeline
+starts and hands the key to this chat, which talks to the Perplexity API.
 """
 
 import os
@@ -38,51 +41,95 @@ depends(requirements)
 
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
-from ai.common.chat import ChatBase
-from ai.common.config import Config
+from ai.common.chat import ChatBase, UNBOUND_MODEL
+from rocketlib import warning
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from ai.common.llm_adapter import report_usage_metadata
 from ai.common.validation import validate_prompt
 from langchain_openai import ChatOpenAI
+from openai import DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
+
+#: The Perplexity API (OpenAI-compatible).
+PERPLEXITY_URL = 'https://api.perplexity.ai'
 
 
 class Chat(ChatBase):
     """
     Perplexity AI chat node with search-enhanced language models.
+
+    One ``ChatOpenAI`` on the Perplexity API, built from the connection's key.
     """
 
-    _model: str = ''
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the Perplexity AI node.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            apikey: The key of the node's Perplexity connection, fetched by the IGlobal.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the node configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            # The chat's own HTTP client, closed by close(): without one LangChain hands every
+            # chat on the same URL one shared client.
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies())
+            # Its own async client as well, for the SDK's async calls, which reads nothing from the
+            # environment either; close() closes both clients
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
 
-        # Get the model and API key
-        self._model = config.get('model')
-        apikey = config.get('apikey')
+            # Initialize the language model with Perplexity API settings: one for
+            # every call, each request binds its model, max_tokens and the timeout
+            # its model needs; a stream asks for its usage, so its tokens are counted
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                api_key=apikey,
+                base_url=PERPLEXITY_URL,
+                temperature=0,
+                max_retries=0,  # We handle retries ourselves
+                stream_usage=True,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
+            )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except Exception:
+            self.close()
+            raise
 
-        # Get model-specific timeout
-        timeout = self._getModelTimeout(self._model)
+    def close(self) -> None:
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
 
-        # Initialize the language model with Perplexity API settings
-        self._llm = ChatOpenAI(
-            model=self._model,
-            api_key=apikey,
-            base_url='https://api.perplexity.ai',
-            temperature=0,
-            timeout=timeout,
-            max_retries=0,  # We handle retries ourselves
-            max_tokens=self._modelOutputTokens,
-        )
-
-        # Store in bag for pipeline access
-        bag['chat'] = self
+    def call_kwargs(self) -> Dict[str, Any]:
+        """Return this call's request values, its model's timeout included (sent per request)."""
+        kwargs = super().call_kwargs()
+        kwargs['timeout'] = self._getModelTimeout(str(kwargs['model']))
+        return kwargs
 
     def _getModelTokens(self, model: str) -> int:
         """
@@ -113,7 +160,7 @@ class Chat(ChatBase):
 
     def getTotalTokens(self) -> int:
         """Get the total token limit for the current model."""
-        return self._getModelTokens(self._model)
+        return self._getModelTokens(self.call.model)
 
     def getTokens(self, value: str) -> int:
         """
@@ -131,7 +178,7 @@ class Chat(ChatBase):
 
         # Authentication errors
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication']):
-            return 'Authentication failed. Please check your Perplexity API key in the node settings.'
+            return "Authentication failed. Please check the API key of the node's Perplexity connection in Agent Connections."
 
         # Rate limiting
         if any(phrase in error_lower for phrase in ['rate limit', 'too many requests', '429']):
@@ -147,9 +194,7 @@ class Chat(ChatBase):
 
         # Model availability
         if any(phrase in error_lower for phrase in ['model not found', 'unavailable', 'not available']):
-            return (
-                f"The model '{self._model}' is currently unavailable. Please try a different model or contact support."
-            )
+            return f"The model '{self.call.model}' is currently unavailable. Please try a different model or contact support."
 
         # Server errors
         if any(phrase in error_lower for phrase in ['internal server error', '500', 'service unavailable', '503']):
@@ -161,7 +206,7 @@ class Chat(ChatBase):
 
         # Timeout errors
         if any(phrase in error_lower for phrase in ['timeout', 'timed out']):
-            return f'Request timed out. The {self._model} model may need more time - please try again or use a faster model.'
+            return f'Request timed out. The {self.call.model} model may need more time - please try again or use a faster model.'
 
         # Network errors
         if any(phrase in error_lower for phrase in ['connection', 'network', 'unreachable']):
@@ -202,18 +247,20 @@ class Chat(ChatBase):
 
     def chat(self, question: Question) -> Answer:
         """Process a question and return an answer with retry logic."""
-        prompt = validate_prompt(question.getPrompt(), self._modelTotalTokens, self.getTokens)
-        max_retries, base_delay = self._getRetryConfig(self._model)
+        prompt = validate_prompt(question.getPrompt(), self.call.total_tokens, self.getTokens)
+        max_retries, base_delay = self._getRetryConfig(self.call.model)
         last_error = None
+        # The call's values, bound once for every attempt
+        llm = self.bound_llm()
 
         for attempt in range(max_retries + 1):  # +1 for initial attempt
             try:
                 # Ask the model
-                results = self._llm.invoke(prompt)
+                results = llm.invoke(prompt)
 
                 # This override bypasses LangChainAdapter.collect(), the capture point that
-                # meters every other provider, so report from here or the call bills zero.
-                report_usage_metadata(getattr(results, 'usage_metadata', None), self._llm)
+                # meters every other provider, so report from here or the call is not counted.
+                report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
 
                 # Create and return the answer
                 answer = Answer(expectJson=question.expectJson)

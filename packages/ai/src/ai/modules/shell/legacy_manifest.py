@@ -49,17 +49,25 @@ _LEGACY_ROUTES = [
         'lock-in.',
     ),
     (
-        '/marketplace',
-        'Marketplace',
+        '/catalog',
+        'Catalog',
         'Ready-to-run AI apps built on RocketRide. Browse the catalog, try apps '
         'instantly, and deploy them on managed infrastructure.',
     ),
     (
-        # Legacy alias for /marketplace (the pre-rename App Store URL): old
+        # Legacy alias for /catalog (the pre-rename Marketplace URL): old
         # links and bookmarks keep working, and the client route manifest
-        # (routes.ts) canonicalizes the address bar to /marketplace.
+        # (routes.ts) canonicalizes the address bar to /catalog.
+        '/marketplace',
+        'Catalog',
+        'Ready-to-run AI apps built on RocketRide. Browse the catalog, try apps '
+        'instantly, and deploy them on managed infrastructure.',
+    ),
+    (
+        # Older alias for /catalog (the pre-pre-rename App Store URL), kept
+        # for the same reason and canonicalized the same way.
         '/store',
-        'Marketplace',
+        'Catalog',
         'Ready-to-run AI apps built on RocketRide. Browse the catalog, try apps '
         'instantly, and deploy them on managed infrastructure.',
     ),
@@ -183,10 +191,11 @@ _LEGACY_ROUTES = [
 
 # Served but not advertised (``listed: false``): absent from /sitemap.xml and
 # /llms.txt, and served with noindex. /oss and /mcp-server are `unlisted` in
-# the client route manifest; /store is the legacy alias the client
-# canonicalizes to /marketplace; /marketplace and /build-publish-earn are
-# `unlisted` in routes.ts until the Marketplace relaunches.
-_LEGACY_UNLISTED = frozenset({'/oss', '/mcp-server', '/store', '/marketplace', '/build-publish-earn'})
+# the client route manifest; /marketplace and /store are the legacy aliases
+# the client canonicalizes to /catalog; /catalog and /build-publish-earn are
+# `unlisted` in routes.ts until the Catalog pair relaunches on the anonymous
+# site (signed-in users reach /catalog from the desktop).
+_LEGACY_UNLISTED = frozenset({'/oss', '/mcp-server', '/store', '/marketplace', '/catalog', '/build-publish-earn'})
 
 # Old URLs answered with a 301 to a legacy page: home-ui's src/redirects.ts
 # (rocketride-saas) entries, in its order, except the agreement URLs

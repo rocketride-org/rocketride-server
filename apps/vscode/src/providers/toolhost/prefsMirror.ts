@@ -19,16 +19,12 @@
 // than with the local VS Code install — and the extension and the cloud shell
 // share one bag per app. That is the point of unifying them.
 //
-// Deep imports on purpose: ext-host-safe `.ts` leaves only (see busHost.ts).
+// The shell's DOM-free entry only (see busHost.ts).
 // =============================================================================
 
-import { registerOpHandlers } from 'shell/src/ops/busOps';
-import type { IOpBus, OpImplTable } from 'shell/src/ops/busOps';
-import { WorkspaceStore, SHELL_PARTITION } from 'shell/src/workspace/workspaceStore';
-import type { Partition } from 'shell/src/workspace/workspaceStore';
-import { prefsTopic, settingsTopic } from 'shell/src/components/workspace/prefsStore';
+import { SHELL_PARTITION, WorkspaceStore, prefsTopic, registerOpHandlers, settingsTopic } from 'shell/core';
+import type { IOpBus, IRetainedRegistry, OpImplTable, Partition } from 'shell/core';
 import type { HostOpMap } from 'shared/ops/hostOps';
-import type { IRetainedRegistry } from 'shell/src/ops/retained';
 import type { ConnectionManager } from '../../connection/connection';
 
 /** What the mirror needs from the host. */

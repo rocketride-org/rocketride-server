@@ -2,13 +2,12 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -21,7 +20,7 @@
     },
     {
       "id": "agent_rocketride_1",
-      "provider": "agent_rocketride",
+      "provider": "rocketride.agent_rocketride",
       "name": "RocketRide Wave",
       "config": {
         "instructions": [
@@ -30,8 +29,7 @@
           "After answering, call xtrace.remember with the relevant turns so you (or other agents sharing this memory) can use them later.",
           "Use your internal memory only for short-term working notes within this run."
         ],
-        "max_waves": 15,
-        "parameters": {}
+        "max_waves": 15
       },
       "ui": {
         "position": {
@@ -50,11 +48,9 @@
     },
     {
       "id": "memory_internal_1",
-      "provider": "memory_internal",
+      "provider": "rocketride.memory_internal",
       "name": "Memory (Internal)",
-      "config": {
-        "type": "memory_internal"
-      },
+      "config": {},
       "ui": {
         "position": {
           "x": 300,
@@ -72,20 +68,13 @@
     },
     {
       "id": "tool_xtrace_memory_1",
-      "provider": "tool_xtrace_memory",
+      "provider": "rocketride.tool_xtrace_memory",
       "name": "xTrace Memory",
       "config": {
-        "api_key": "${ROCKETRIDE_XTRACE_API_KEY}",
-        "group_ids": "",
-        "org_id": "${ROCKETRIDE_XTRACE_ORG_ID}",
-        "show_advanced": false,
-        "type": "tool_xtrace_memory",
-        "user_id": "demo-user",
+        "type": "rocketride.tool_xtrace_memory",
         "agent_id": "assistant",
-        "search_mode": "compose",
-        "parameters": {
-          "google": {}
-        }
+        "group_ids": "",
+        "search_mode": "compose"
       },
       "ui": {
         "position": {
@@ -104,7 +93,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {
         "laneName": "answers"
@@ -126,17 +115,11 @@
     },
     {
       "id": "llm_anthropic_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
       "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-        },
         "name": "Anthropic",
-        "parameters": {
-          "google": {}
-        }
+        "model": "claude-sonnet-4-6"
       },
       "ui": {
         "position": {
@@ -155,6 +138,7 @@
     }
   ],
   "project_id": "5ee7af1b-5b4b-479f-b10a-18ccc83d3136",
+  "schema": 2,
   "version": 1,
   "isLocked": false,
   "snapToGrid": true,

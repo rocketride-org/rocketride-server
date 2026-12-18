@@ -26,11 +26,14 @@
 """
 tool_pipe node instance.
 
-Exposes a configurable tool to agents. When invoked, routes the input to all
-connected output lanes, then flushes (closing) and closes the sub-pipeline in
-dependency order so buffer-and-flush nodes (e.g. a join) emit their accumulated
-output into currentObject.response before it is read. The new response entries
-are snapshotted and then removed so they don't leak into the parent pipeline.
+Exposes a configurable tool to agents. When invoked, opens the sub-pipeline on
+a new object of its own (getObject()), routes the input to all connected output
+lanes, then flushes (closing) and closes the sub-pipeline in dependency order so
+buffer-and-flush nodes (e.g. a join) emit their accumulated output into that
+object's response before it is read. The node reads the whole response of that
+object and returns the value of the configured return type; it removes nothing
+from it. The sub-pipeline's responses stay out of the parent pipeline because
+they are written to that separate object, never to the parent's.
 """
 
 from __future__ import annotations
@@ -42,7 +45,6 @@ from rocketlib import IJson
 
 from ai.common.utils import normalize_tool_input
 
-from .IGlobal import IGlobal
 
 # Result type descriptions keyed by return_type config value.
 _RETURN_TYPE_DESCRIPTIONS = {
@@ -54,8 +56,6 @@ _RETURN_TYPE_DESCRIPTIONS = {
 
 
 class IInstance(IInstanceBase):
-    IGlobal: IGlobal
-
     @tool_function(
         input_schema={
             'type': 'object',
@@ -68,7 +68,7 @@ class IInstance(IInstanceBase):
             },
         },
         description=lambda self: (
-            self.IGlobal.tool_description or 'Accepts a text input and returns the pipeline result.'
+            str(self.settings.tool_description or '').strip() or 'Accepts a text input and returns the pipeline result.'
         ),
         output_schema=lambda self: {
             'type': 'object',
@@ -76,7 +76,7 @@ class IInstance(IInstanceBase):
                 'result': {
                     'type': 'string',
                     'description': _RETURN_TYPE_DESCRIPTIONS.get(
-                        self.IGlobal.return_type,
+                        self.settings.return_type,
                         'Result from the pipeline.',
                     ),
                 },
@@ -115,9 +115,9 @@ class IInstance(IInstanceBase):
                 'tool_pipe: sub-pipeline returned no data — ensure a response node is connected at the end of the sub-pipeline'
             )
 
-        result = _extract_return_value(response, self.IGlobal.return_type)
+        result = _extract_return_value(response, self.settings.return_type)
 
-        debug(f'tool_pipe: returning result return_type={self.IGlobal.return_type!r} result_len={len(result)}')
+        debug(f'tool_pipe: returning result return_type={self.settings.return_type!r} result_len={len(result)}')
         return {'result': result}
 
     # ------------------------------------------------------------------

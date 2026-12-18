@@ -1,10 +1,12 @@
 """
-Pins how the patcher builds the form (field object) of a newly added model.
+Pins how the patcher builds the branch of a newly added model.
 
-A new model's form gets the node's own properties — the ones every existing
-model form shows, such as a vision node's prompt fields — between the API key
-and the hidden model source. A property only some models show is a per-model
-choice and is not copied.
+A new model's branch is wired like its siblings: it pins the token limits the
+node's model branches pin (a vision node's branches carry only the context
+window), and reasoning only on a node some branch of which pins it already: a
+sync never adds a constant kind the node carries nowhere. Everything else the
+node's form shows (a vision node's prompts, the API key) is a property at the
+selector's level, shared by every branch, so a new branch needs nothing of it.
 
 Run: pytest tools/sync_models/test/test_shared_form_properties.py
 """
@@ -15,120 +17,71 @@ import shutil
 from pathlib import Path
 
 import json5
+import pytest
 
-from core.patcher import _shared_properties, _update_fields_for_added, get_profiles, patch
+from core.patcher import get_profiles, patch, read_selector
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_VISION = ['vision.systemPrompt', 'vision.prompt']
+_NODES = _REPO_ROOT / 'nodes' / 'src' / 'nodes'
 
 
-def _form(obj, *props):
-    """
-    Build one model form.
-
-    Args:
-        obj: Profile key the form belongs to
-        *props: Its properties
-
-    Returns:
-        The field object dict
-    """
-    return {'object': obj, 'properties': list(props)}
+def _selector(data):
+    """Return the ``model`` property of a parsed services file."""
+    for entry in data['properties']:
+        if isinstance(entry, dict) and entry.get('name') == 'model':
+            return entry
+        if entry == 'model':
+            return data['propertyDefinitions']['model']
+    raise AssertionError('no model selector')
 
 
-def _selector():
-    """Return an empty profile selector field."""
-    return {'enum': ['*>preconfig.profiles.*.title'], 'conditional': []}
+def _constants(branch):
+    """Return the names of the constants a branch pins, in order."""
+    return [entry['name'] for entry in branch.get('properties') or [] if isinstance(entry, dict)]
 
 
-class TestSharedProperties:
-    """Which properties count as the node's own form."""
+class TestSiblingShape:
+    """Which constants a node's new branch carries."""
 
-    def test_properties_on_every_model_form_are_shared(self):
-        """Every vision form shows the prompts, so they are shared."""
-        fields = {
-            'ns.a': _form('a', 'llm.cloud.apikey', *_VISION),
-            'ns.b': _form('b', 'ns.apikey', *_VISION, 'llm.cloud.modelSource'),
-            'ns.profile': _selector(),
-        }
-        assert _shared_properties(fields, 'ns', set()) == _VISION
+    @pytest.mark.parametrize(
+        'node, constants',
+        [
+            # Both limits, and reasoning, which some of its branches pin
+            ('llm_openai', ('modelTotalTokens', 'modelOutputTokens', 'reasoning')),
+            # An LLM node none of whose branches pins reasoning gets none
+            ('llm_gemini', ('modelTotalTokens', 'modelOutputTokens')),
+            # A vision node pins the context window only
+            ('llm_vision_mistral', ('modelTotalTokens',)),
+            # A host pins the context window only, and no reasoning although it is an LLM node
+            ('llm_gmi_cloud', ('modelTotalTokens',)),
+            # An embedding node's branches pin nothing
+            ('embedding_openai', ()),
+            # The selector in propertyDefinitions, title-only branches
+            ('accessibility_describe', ()),
+        ],
+    )
+    def test_the_constants_are_the_ones_its_branches_pin(self, node, constants):
+        assert read_selector(str(_NODES / node / 'services.json')).constants == constants
 
-    def test_a_property_on_only_some_forms_is_not_shared(self):
-        """OpenAI shows temperature on some models only; it stays per model."""
-        fields = {
-            'ns.a': _form('a', 'llm.cloud.apikey', 'temperature', 'llm.cloud.modelSource'),
-            'ns.b': _form('b', 'llm.cloud.apikey', 'llm.cloud.modelSource'),
-        }
-        assert _shared_properties(fields, 'ns', set()) == []
-
-    def test_placeholder_and_protected_forms_are_ignored(self):
-        """The custom form lists model/token inputs that a real model form never shows."""
-        fields = {
-            'ns.custom': _form('custom', 'model', 'modelTotalTokens', 'llm.cloud.apikey'),
-            'ns.blank': _form('blank', 'serverbase', 'llm.cloud.apikey'),
-            'ns.a': _form('a', 'llm.cloud.apikey', *_VISION),
-        }
-        profiles = {'custom': {'model': ''}, 'blank': {'model': ''}, 'a': {'model': 'm'}}
-        assert _shared_properties(fields, 'ns', {'custom'}, profiles) == _VISION
-
-    def test_a_non_dict_profile_value_is_ignored(self):
-        """The serialiser keeps non-dict profile values, so a form pointing at one is not a model form."""
-        fields = {
-            'ns.odd': _form('odd', 'legacy', 'llm.cloud.apikey'),
-            'ns.a': _form('a', 'llm.cloud.apikey', *_VISION),
-        }
-        profiles = {'odd': 'not-a-dict', 'a': {'model': 'm'}}
-        assert _shared_properties(fields, 'ns', set(), profiles) == _VISION
-
-    def test_forms_of_another_namespace_are_ignored(self):
-        """Shared field definitions outside the namespace are not model forms."""
-        fields = {
-            'other.x': _form('x', 'unrelated'),
-            'ns.a': _form('a', 'llm.cloud.apikey', *_VISION),
-        }
-        assert _shared_properties(fields, 'ns', set()) == _VISION
-
-    def test_no_model_forms_means_nothing_shared(self):
-        """A node with no model forms yet has no shared properties."""
-        assert _shared_properties({'ns.profile': _selector()}, 'ns', set()) == []
-
-
-class TestNewModelForm:
-    """The form written for a newly added model."""
-
-    def test_a_new_vision_model_gets_the_prompt_fields(self):
-        """Shared properties sit between the API key and the model source."""
-        fields = {'ns.a': _form('a', 'llm.cloud.apikey', *_VISION), 'ns.profile': _selector()}
-        _update_fields_for_added(fields, 'ns', 'b', {'title': 'B'}, set(), {'a': {'model': 'm'}, 'b': {'model': 'n'}})
-
-        assert fields['ns.b']['properties'] == ['llm.cloud.apikey', *_VISION, 'llm.cloud.modelSource']
-        assert fields['ns.profile']['conditional'] == [{'value': 'b', 'properties': ['ns.b']}]
-
-    def test_the_thinking_toggle_follows_the_shared_properties(self):
-        """A reasoning model's toggle goes after the node's own properties, before the model source."""
-        fields = {
-            'extendedThinking': {'type': 'boolean'},
-            'ns.a': _form('a', 'llm.cloud.apikey', 'ns.region', 'llm.cloud.modelSource'),
-            'ns.profile': _selector(),
-        }
-        _update_fields_for_added(fields, 'ns', 'r', {'capabilities': {'reasoning': True}}, set())
-
-        assert fields['ns.r']['properties'] == [
-            'llm.cloud.apikey',
-            'ns.region',
-            'extendedThinking',
-            'llm.cloud.modelSource',
-        ]
+    def test_the_custom_branch_is_no_sibling(self, tmp_path):
+        """The custom branch lists references to its own inputs; they say nothing about a model branch."""
+        target = tmp_path / 'services.json'
+        shutil.copyfile(_NODES / 'llm_vision_openai' / 'services.json', target)
+        node = read_selector(str(target))
+        assert 'custom' in node.branches
+        assert node.held_leaves == ()
+        assert 'custom' not in node.profiles()
 
 
 class TestPatchRealVisionNode:
     """End to end on a copy of the real llm_vision_mistral services.json."""
 
     def test_an_added_model_is_wired_like_its_siblings(self, tmp_path):
-        """The new form carries the prompts; existing forms keep theirs and gain the model source."""
-        source = _REPO_ROOT / 'nodes' / 'src' / 'nodes' / 'llm_vision_mistral' / 'services.json'
+        """The new branch pins what its siblings pin; siblings, shared properties and default are untouched."""
+        source = _NODES / 'llm_vision_mistral' / 'services.json'
         target = tmp_path / 'services.json'
         shutil.copyfile(source, target)
+        before = json5.loads(source.read_text(encoding='utf-8'))
 
         profiles = get_profiles(str(target))
         profiles['pixtral-large-2411'] = {
@@ -136,21 +89,25 @@ class TestPatchRealVisionNode:
             'model': 'pixtral-large-2411',
             'modelSource': 'provider',
             'modelTotalTokens': 131072,
+            'modelOutputTokens': 4096,
+            'capabilities': {'reasoning': True},
             'apikey': '',
         }
-        patch(str(target), profiles, added_profile_keys={'pixtral-large-2411'})
+        patch(str(target), profiles)
 
         data = json5.loads(target.read_text(encoding='utf-8'))
-        fields = data['fields']
-        assert fields['image_vision_mistral.pixtral-large-2411']['properties'] == [
-            'llm.cloud.apikey',
-            *_VISION,
-            'llm.cloud.modelSource',
-        ]
-        assert fields['image_vision_mistral.mistral-large-3']['properties'] == [
-            'llm.cloud.apikey',
-            *_VISION,
-            'llm.cloud.modelSource',
-        ]
-        assert 'pixtral-large-2411' in data['preconfig']['profiles']
-        assert data['preconfig']['default'] == 'mistral-large-3'
+        branches = _selector(data)['enum']
+        siblings = [key for key in _selector(before)['enum'] if key != 'custom']
+
+        # Wired like every sibling: the context window, nothing else
+        assert branches['pixtral-large-2411'] == {
+            'title': 'Pixtral Large 2411',
+            'properties': [{'name': 'modelTotalTokens', 'type': 'constant', 'default': 131072}],
+        }
+        assert all(_constants(branches[key]) == ['modelTotalTokens'] for key in siblings)
+        # The siblings, the shared properties and the default are as they were
+        assert {key: branches[key] for key in siblings} == {key: _selector(before)['enum'][key] for key in siblings}
+        assert data['properties'][1:] == before['properties'][1:]
+        assert _selector(data)['default'] == _selector(before)['default']
+        # Appended after the last model, custom stays last
+        assert list(branches)[-2:] == ['pixtral-large-2411', 'custom']

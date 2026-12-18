@@ -20,8 +20,12 @@ the version gaps. This package is that translation, as a **pure transform**
    bound `$parameter` JSON — values bound as params skip the parser and the
    query-length cap; a prepared statement survives ROLLBACK, so the caller
    frees it inside the transaction when EXECUTE fails, see
-   `TranslatedQuery.prepared_name`); semantic
-   read-only rules (no writes, no CALL) on the **safe** path only.
+   `TranslatedQuery.prepared_name`); reach rules on **both** paths (no CALL;
+   only the listed Cypher functions, never a schema-qualified one, and never
+   one that runs SQL text or reaches outside the graph, such as
+   `query_to_xml`, `dblink*`, `lo_*`, `set_config`, `pg_advisory*`: a write
+   is a write of graph data, not a licence to call Postgres); the read-only
+   rule (no write clauses) on the **safe** path only.
 3. **Dialect** ([capabilities.py](capabilities.py)) — capability table keyed
    by AGE version (`1.5.0`, `1.6.0`; any other version gets the strictest,
    `1.5.0`): `SUPPORTED` / `EMULATE` (same-meaning rewrite, re-analyzed

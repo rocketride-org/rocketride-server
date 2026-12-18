@@ -1,6 +1,7 @@
 {
 	"title": "GitHub",
-	"protocol": "tool_github://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_github://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -12,76 +13,49 @@
 	"description": ["Exposes GitHub repository operations as agent tools.", "Covers files, issues, pull requests, reviews, releases, workflows, orgs, users,", "code search, and commit history."],
 	"tile": ["GitHub${parameters.github.defaultRepo ? ': ' + parameters.github.defaultRepo : ''}"],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "GitHub",
-				"authType": "pat",
-				"token": "",
-				"appId": "",
-				"privateKey": "",
-				"installationId": "",
-				"credentialMap": [],
-				"defaultRepo": "",
-				"readOnly": false,
-				"tools": [],
-				"graphqlAllowMutations": false,
-				"graphqlMaxResponseBytes": 4194304,
-				"rateLimitBudgetSeconds": 60,
-				"rateLimitMaxRetries": 3
-			}
-		}
-	},
-	"fields": {
-		"github.authType": {
+	//
+	// Optional:
+	//		Local property definitions. The authentication method is the selector: the
+	//		PAT branch reaches GitHub through the node's GitHub connection (see
+	//		"credentials"), the App branch carries the app id, private key and
+	//		installation id. A credentialMap adds per-repository credentials as rows;
+	//		with one, the PAT branch reaches GitHub with the rows and, for the
+	//		repositories no row names, its own token (optional, the node checks that),
+	//		and no connection.
+	//
+	"propertyDefinitions": {
+		"github.pat": {
 			"type": "string",
-			"title": "Authentication method",
-			"default": "pat",
-			"enum": [
-				["pat", "Personal Access Token"],
-				["app", "GitHub App (installation token)"]
-			],
-			"conditional": [
-				{ "value": "pat", "properties": ["github.token"] },
-				{ "value": "app", "properties": ["github.appId", "github.privateKey", "github.installationId"] }
-			],
-			"description": "Personal Access Token is simplest for individual/dev use. GitHub App auth mints short-lived, auto-rotating installation tokens — recommended for unattended pipelines against an org's repos."
+			"title": "Personal access token",
+			"description": "A GitHub personal access token: fine-grained and scoped to only the repositories the agent needs, or classic. Fine-grained tokens need Contents, Issues, Pull requests, Actions and Metadata access for the tools that use them.",
+			"secret": true,
+			"required": true
 		},
 		"github.token": {
 			"type": "string",
-			"title": "Personal Access Token",
-			"description": "GitHub PAT with repo, issues, pull_requests, and workflows scopes. Use a fine-grained token scoped to only the repos you need.",
-			"default": "",
-			"optional": true,
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"title": "Personal Access Token (with a credential map)",
+			"description": "Read only when the credential map has rows: the token for the repositories no row names (a * row replaces it). Without a credential map the node holds no token: it reaches GitHub through its GitHub connection (Settings > Agent Connections), and this field is not read.",
+			"secret": true
 		},
 		"github.appId": {
 			"type": "string",
 			"title": "App ID",
-			"description": "The numeric App ID from your GitHub App's settings page.",
-			"default": "",
-			"optional": true
+			"description": "The numeric App ID from your GitHub App's settings page."
 		},
 		"github.privateKey": {
-			"type": "string",
-			"format": "data-url",
+			"type": "upload",
 			"title": "App Private Key (.pem)",
 			"description": "Upload the PEM private key generated for your GitHub App. Used to sign short-lived JWTs; never sent to GitHub directly.",
-			"default": "",
-			"optional": true,
-			"secure": true,
-			"ui:options:accept": ".pem"
+			"secret": true,
+			"options": {
+				"accept": ".pem"
+			}
 		},
 		"github.installationId": {
 			"type": "string",
 			"title": "Installation ID",
 			"description": "The installation ID for the org/account where the App is installed (found in the installation's settings URL). Leave empty to find the installation per repository (GET /repos/{owner}/{repo}/installation), so one pipeline can reach repositories in every organization where the App is installed.",
-			"default": "",
-			"optional": true
+			"default": ""
 		},
 		"github.credentialRepository": {
 			"type": "string",
@@ -92,19 +66,16 @@
 		"github.credentialValue": {
 			"type": "string",
 			"title": "Credential",
-			"description": "A personal access token, a ${ROCKETRIDE_...} placeholder for one, or the JSON text of a GitHub App credential: {\"appId\": ..., \"privateKey\": ..., \"installationId\": optional}.",
+			"description": "A personal access token, or the JSON text of a GitHub App credential: {\"appId\": ..., \"privateKey\": ..., \"installationId\": optional}.",
 			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"secret": true
 		},
 		"github.credentialMap": {
 			"title": "Credential map",
-			"description": "Optional. One row per repository or organization that needs its own credential. Repository or owner: owner/repo, owner/* for all of an owner's repositories, or * for the default. Credential: a personal access token, a ${ROCKETRIDE_...} placeholder, or a GitHub App credential as JSON. A call uses the most specific row for its repository; repositories no row matches use the node's own token, and a * row replaces that token (the node may not have both). Rows are checked when the pipeline starts.",
+			"description": "Optional. One row per repository or organization that needs its own credential. Repository or owner: owner/repo, owner/* for all of an owner's repositories, or * for the default. Credential: a personal access token or a GitHub App credential as JSON, written in the row. A call uses the most specific row for its repository; repositories no row matches use the node's own token, and a * row replaces that token (the node may not have both). Rows are checked when the pipeline starts.",
 			"type": "array",
 			"optional": true,
-			"secure": true,
+			"secret": true,
 			"minItems": 0,
 			"default": [],
 			"items": {
@@ -113,6 +84,7 @@
 			}
 		},
 		"github.defaultRepo": {
+			"param": true,
 			"type": "string",
 			"title": "Default Repository",
 			"description": "Default repo in owner/repo format (e.g. acme/myapp). Tool calls that omit the repo parameter will use this value.",
@@ -201,6 +173,8 @@
 			"optional": true
 		},
 		"github.graphqlMaxResponseBytes": {
+			"param": true,
+			"tool": false,
 			"type": "integer",
 			"title": "GraphQL response cap (bytes)",
 			"description": "Largest graphql response body the node reads, in bytes after decompression. A larger response returns an error naming this cap instead of the data. Default 4194304 (4 MiB).",
@@ -228,11 +202,49 @@
 			"optional": true
 		}
 	},
-	"shape": [
+	"properties": [
+		"type",
 		{
-			"section": "Pipe",
-			"title": "GitHub",
-			"properties": ["type", "github.authType", "github.credentialMap", "github.defaultRepo", "github.readOnly", "github.tools", "github.graphqlAllowMutations", "github.graphqlMaxResponseBytes", "github.rateLimitBudgetSeconds", "github.rateLimitMaxRetries"]
-		}
-	]
+			"name": "authType",
+			"type": "string",
+			"title": "Authentication method",
+			"description": "Personal Access Token is simplest for individual/dev use: the token is held by a GitHub connection (Settings > Agent Connections), never by the node, unless a credential map is set. GitHub App auth mints short-lived, auto-rotating installation tokens, recommended for unattended pipelines against an org's repos.",
+			"default": "pat",
+			"enum": {
+				"pat": {
+					"title": "Personal Access Token",
+					"properties": ["github.token"]
+				},
+				"app": {
+					"title": "GitHub App (installation token)",
+					"properties": ["github.appId", "github.privateKey", "github.installationId"]
+				}
+			}
+		},
+		"github.credentialMap",
+		"github.defaultRepo",
+		"github.readOnly",
+		"github.tools",
+		"github.graphqlAllowMutations",
+		"github.graphqlMaxResponseBytes",
+		"github.rateLimitBudgetSeconds",
+		"github.rateLimitMaxRetries"
+	],
+	//
+	// Optional:
+	//		The fields of this node's GitHub connection: its personal access
+	//		token. They are this node's own fields, defined above; beginGlobal
+	//		reads them with self.server.credentials('github'). "when": only a
+	//		Personal Access Token node with no credential map asks for a
+	//		connection; a GitHub App node, and a PAT node with a map (its rows
+	//		hold their own credentials), reach GitHub directly and ask for
+	//		none.
+	//
+	"credentials": {
+		"type": "github",
+		"label": "GitHub",
+		"description": "The GitHub REST and GraphQL API (api.github.com), with a personal access token. The connection reaches every repository and organization the token can: give the token only the repositories and permissions the node needs.",
+		"properties": ["github.pat"],
+		"when": { "authType": ["pat"], "credentialMap": [null] }
+	}
 }

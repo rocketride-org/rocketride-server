@@ -37,6 +37,7 @@ import functools
 import itertools
 import re
 from collections.abc import Iterable
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Callable
 
 from rocketlib import IInstanceBase, tool_function, warning
@@ -51,7 +52,6 @@ from ai.common.utils import (
 
 from .github_client import (
     GitHubAPIError,
-    call,
     clean_commit,
     clean_file_entry,
     clean_issue,
@@ -243,6 +243,42 @@ def _rejected(result, error: Exception | None) -> bool:
 class IInstance(IInstanceBase):
     IGlobal: IGlobal
 
+    # This call's options, gathered on first use (see _options)
+    _call_options: SimpleNamespace | None = None
+
+    def _options(self) -> SimpleNamespace:
+        """
+        This call's options: the default repository, the read-only gate, the tool allowlist,
+        the GraphQL mutation gate and response cap, and the rate-limit retry policy.
+
+        The read-only gate, the allowlist, the mutation gate and the retry policy are
+        the control's, read from its configuration when it started: a call that sends
+        one as a parameter is refused before this runs (the call's settings overlay
+        refuses a key that is not a parameter). The default repository and the response cap are the call's
+        own settings, checked here.
+
+        Returns:
+            The options, gathered once per call.
+
+        Raises:
+            ValueError: ``defaultRepo`` is not ``owner/repo``.
+        """
+        if self._call_options is None:
+            from . import node_config
+
+            options = node_config.read_options(self.settings)
+            control = self.IGlobal
+            self._call_options = SimpleNamespace(
+                default_repo=options['defaultRepo'],
+                graphql_max_bytes=options['graphqlMaxResponseBytes'],
+                # The node's settings, never the call's
+                read_only=control.read_only,
+                tools=control.tools,
+                graphql_allow_mutations=control.graphql_allow_mutations,
+                retry_policy=control.retry_policy,
+            )
+        return self._call_options
+
     # -----------------------------------------------------------------------
     # Tool publication
     # -----------------------------------------------------------------------
@@ -257,7 +293,7 @@ class IInstance(IInstanceBase):
         retried once with a fresh token.
         """
         methods = super()._collect_tool_methods()
-        allowed = self.IGlobal.tools
+        allowed = self._options().tools
         if allowed:
             methods = {name: method for name, method in methods.items() if name in allowed}
         return {name: self._redacting(method) for name, method in methods.items()}
@@ -294,7 +330,7 @@ class IInstance(IInstanceBase):
                 # Raised outside any handler, so an original that holds a secret is not
                 # chained to its redacted copy.
                 raise self._safe_error(error, ctx.tokens)
-            return github_client.redact_result(result, self._secrets(ctx.tokens))
+            return github_client.redact_result(result, self._secrets(ctx.tokens), self.IGlobal.redactor)
 
         return run
 
@@ -320,7 +356,8 @@ class IInstance(IInstanceBase):
 
     def _secrets(self, used: list) -> tuple[str, ...]:
         """What the wrapper redacts: every credential the node holds, and every token this call used."""
-        return (*self.IGlobal.secrets(), *(token for _repo, _owner, token in used))
+        # The connection's route is empty text, no secret: an empty one would be "in" every error
+        return (*self.IGlobal.secrets(), *(token for _repo, _owner, token in used if token))
 
     def _safe_error(self, exc: Exception, used: list = ()) -> Exception:
         """The error to raise through the tool map: never one that carries a credential.
@@ -333,19 +370,32 @@ class IInstance(IInstanceBase):
         """
         secrets = self._secrets(list(used))
         if isinstance(exc, github_client.GitHubAPIError):
-            return github_client.GitHubAPIError(exc.status_code, github_client.redact_result(exc.message, secrets))
+            return github_client.GitHubAPIError(
+                exc.status_code, github_client.redact_result(exc.message, secrets, self.IGlobal.redactor)
+            )
         seen = set()
         link = exc
         while link is not None and id(link) not in seen:
             seen.add(id(link))
             if any(secret in str(link) for secret in secrets):
-                return ValueError(github_client.redact_result(str(exc), secrets))
+                return ValueError(github_client.redact_result(str(exc), secrets, self.IGlobal.redactor))
             link = link.__cause__ or link.__context__
         return exc
 
     # -----------------------------------------------------------------------
     # Helpers
     # -----------------------------------------------------------------------
+
+    def _call(self, token: str, method: str, path: str, **kwargs):
+        """One authenticated call, on the session this control opened at start.
+
+        Every tool in this file goes through here rather than reaching for the client directly, so
+        the control's session is named once. Passing it at each call site would be the same thing
+        said forty times, and the fortieth would be the one that forgot: a tool that forgot would
+        still work -- the client builds a session for the call -- so nothing would fail, and the
+        tool would quietly be reading the environment again.
+        """
+        return github_client.call(token, method, path, session=self.IGlobal.session, **kwargs)
 
     def _token(self, repo: str | None, ctx: _ToolCall | None) -> str:
         """The token for a call on ``repo``, chosen by the credentialMap or the node credential."""
@@ -364,19 +414,19 @@ class IInstance(IInstanceBase):
     def _credential_repo(self, args: dict, tool_name: str) -> str | None:
         """The repository that picks the credential for a tool whose request names none.
 
-        An explicit ``repo`` must be ``owner/repo``. ``defaultRepo`` is checked by IGlobal
+        An explicit ``repo`` must be ``owner/repo``. ``defaultRepo`` is checked by the call options
         only where it chooses a credential, so a malformed one does not break a PAT call.
         """
         repo = (optional_str(args, 'repo', default='', tool_name=tool_name) or '').strip()
         if repo:
             repository_reads.repository_path(repo)
             return repo
-        return (self.IGlobal.default_repo or '').strip() or None
+        return (self._options().default_repo or '').strip() or None
 
     def _repo(self, args: dict, tool_name: str = '') -> str:
         """The call's repository, or the configured default; every error names ``tool_name``."""
         prefix = f'{tool_name}: ' if tool_name else ''
-        repo = args.get('repo') or self.IGlobal.default_repo or ''
+        repo = args.get('repo') or self._options().default_repo or ''
         if not isinstance(repo, str):
             raise ValueError(f'{prefix}repo must be in owner/repo format')
         repo = repo.strip()
@@ -385,7 +435,7 @@ class IInstance(IInstanceBase):
         return repo
 
     def _require_write(self) -> None:
-        if self.IGlobal.read_only:
+        if self._options().read_only:
             raise ValueError('This operation is not permitted: the node is configured in read-only mode')
 
     def _get(
@@ -405,7 +455,7 @@ class IInstance(IInstanceBase):
         budget = _budget_of(ctx)
         return self._with_credentials(
             lambda credential, secrets: github_client.get_result(
-                credential, path, params=params, retry=self.IGlobal.retry_policy, secrets=secrets, budget=budget
+                credential, path, params=params, retry=self._options().retry_policy, secrets=secrets, budget=budget
             ),
             app_identity=app_identity,
             repo=repo,
@@ -420,7 +470,7 @@ class IInstance(IInstanceBase):
                 method,
                 path,
                 body=body,
-                retry=self.IGlobal.retry_policy,
+                retry=self._options().retry_policy,
                 secrets=secrets,
                 budget=_budget_of(ctx),
             ),
@@ -430,7 +480,7 @@ class IInstance(IInstanceBase):
 
     def _write_refusal(self, tool_name: str) -> dict | None:
         """The read-only refusal of an envelope write, as a result; checked before any token is minted."""
-        if not self.IGlobal.read_only:
+        if not self._options().read_only:
             return None
         return github_client.failure_result(
             f'{tool_name} refused by readOnly: read-only mode blocks writes. '
@@ -488,7 +538,12 @@ class IInstance(IInstanceBase):
                 raise github_client.AuthenticationFailed() from None
 
         # The tool wrapper redacts the result, once, with every credential this call used.
-        return send(github_client.Handed(credential), self.IGlobal.secrets())
+        # The provider carries this control's pattern store and its session: every client
+        # function is given it, so neither has to be threaded through a signature of its own
+        return send(
+            github_client.Handed(credential, self.IGlobal.redactor, self.IGlobal.session),
+            self.IGlobal.secrets(),
+        )
 
     @staticmethod
     def _auth_failed(exc: Exception) -> None:
@@ -544,7 +599,7 @@ class IInstance(IInstanceBase):
         # Mint the token outside the try: a 404 from the token endpoint is not a missing file.
         token = self._token(repo, ctx)
         try:
-            data = call(token, 'GET', f'/repos/{repo}/contents/{path.lstrip("/")}', params=params)
+            data = self._call(token, 'GET', f'/repos/{repo}/contents/{path.lstrip("/")}', params=params)
         except GitHubAPIError as e:
             if e.status_code == 404:
                 return {'found': False, 'message': str(e)}
@@ -613,7 +668,7 @@ class IInstance(IInstanceBase):
             )
             return result
         try:
-            blob = call(token, 'GET', f'/repos/{repo}/git/blobs/{result["sha"]}')
+            blob = self._call(token, 'GET', f'/repos/{repo}/git/blobs/{result["sha"]}')
             if not isinstance(blob, dict) or not isinstance(blob.get('content'), str):
                 # A body of another shape (a list, null, a missing or non-text content) is an
                 # invalid body too; a null content must not pass as an empty file.
@@ -667,7 +722,7 @@ class IInstance(IInstanceBase):
         repo = self._repo(args)
         path = (args.get('path') or '').strip().lstrip('/')
         params = {'ref': args['ref']} if args.get('ref') else None
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}/contents/{path}', params=params)
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/contents/{path}', params=params)
         if not isinstance(data, list):
             raise ValueError(f'Path "{path}" is a file — use file_get instead')
         return [clean_file_entry(f) for f in data]
@@ -704,7 +759,7 @@ class IInstance(IInstanceBase):
         }
         if args.get('branch'):
             body['branch'] = args['branch']
-        data = call(self._token(repo, ctx), 'PUT', f'/repos/{repo}/contents/{path.lstrip("/")}', body=body)
+        data = self._call(self._token(repo, ctx), 'PUT', f'/repos/{repo}/contents/{path.lstrip("/")}', body=body)
         return {
             'path': path,
             'sha': (data.get('content') or {}).get('sha'),
@@ -743,7 +798,7 @@ class IInstance(IInstanceBase):
         }
         if args.get('branch'):
             body['branch'] = args['branch']
-        data = call(self._token(repo, ctx), 'PUT', f'/repos/{repo}/contents/{path.lstrip("/")}', body=body)
+        data = self._call(self._token(repo, ctx), 'PUT', f'/repos/{repo}/contents/{path.lstrip("/")}', body=body)
         return {
             'path': path,
             'sha': (data.get('content') or {}).get('sha'),
@@ -774,7 +829,7 @@ class IInstance(IInstanceBase):
         body: dict = {'message': message, 'sha': sha}
         if args.get('branch'):
             body['branch'] = args['branch']
-        call(self._token(repo, ctx), 'DELETE', f'/repos/{repo}/contents/{path.lstrip("/")}', body=body)
+        self._call(self._token(repo, ctx), 'DELETE', f'/repos/{repo}/contents/{path.lstrip("/")}', body=body)
         return {'deleted': True, 'path': path}
 
     # =======================================================================
@@ -796,7 +851,7 @@ class IInstance(IInstanceBase):
         args = normalize_tool_input(args, tool_name='tool_github')
         repo = self._repo(args)
         num = require_int(args, 'issue_number', tool_name='issue_get')
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}/issues/{num}')
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/issues/{num}')
         if data.get('pull_request'):
             raise ValueError(f'#{num} is a pull request — use pr_get instead')
         return clean_issue(data)
@@ -829,7 +884,7 @@ class IInstance(IInstanceBase):
             'per_page': max(1, min(int(args.get('per_page') or 30), 100)),
             'page': max(1, int(args.get('page') or 1)),
         }
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}/issues', params=params)
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/issues', params=params)
         # GitHub issues endpoint includes PRs — filter them out
         return [clean_issue(i) for i in data if not i.get('pull_request')]
 
@@ -858,7 +913,7 @@ class IInstance(IInstanceBase):
             body['labels'] = args['labels']
         if args.get('assignees'):
             body['assignees'] = args['assignees']
-        data = call(self._token(repo, ctx), 'POST', f'/repos/{repo}/issues', body=body)
+        data = self._call(self._token(repo, ctx), 'POST', f'/repos/{repo}/issues', body=body)
         return clean_issue(data)
 
     @tool_function(
@@ -879,7 +934,7 @@ class IInstance(IInstanceBase):
         repo = self._repo(args)
         num = require_int(args, 'issue_number', tool_name='issue_comment')
         body = require_str(args, 'body', tool_name='issue_comment')
-        data = call(self._token(repo, ctx), 'POST', f'/repos/{repo}/issues/{num}/comments', body={'body': body})
+        data = self._call(self._token(repo, ctx), 'POST', f'/repos/{repo}/issues/{num}/comments', body={'body': body})
         return {'id': data.get('id'), 'html_url': data.get('html_url'), 'created_at': data.get('created_at')}
 
     @tool_function(
@@ -914,7 +969,7 @@ class IInstance(IInstanceBase):
         body = {k: args[k] for k in ('title', 'body', 'state', 'labels', 'assignees') if args.get(k) is not None}
         if not body:
             raise ValueError('issue_edit: provide at least one field to update')
-        data = call(self._token(repo, ctx), 'PATCH', f'/repos/{repo}/issues/{num}', body=body)
+        data = self._call(self._token(repo, ctx), 'PATCH', f'/repos/{repo}/issues/{num}', body=body)
         return clean_issue(data)
 
     @tool_function(
@@ -975,7 +1030,7 @@ class IInstance(IInstanceBase):
         body: dict = {}
         if args.get('lock_reason'):
             body['lock_reason'] = args['lock_reason']
-        call(self._token(repo, ctx), 'PUT', f'/repos/{repo}/issues/{num}/lock', body=body or None)
+        self._call(self._token(repo, ctx), 'PUT', f'/repos/{repo}/issues/{num}/lock', body=body or None)
         return {'locked': True, 'issue_number': num}
 
     # =======================================================================
@@ -997,7 +1052,7 @@ class IInstance(IInstanceBase):
         args = normalize_tool_input(args, tool_name='tool_github')
         repo = self._repo(args)
         num = require_int(args, 'pr_number', tool_name='pr_get')
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}/pulls/{num}')
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/pulls/{num}')
         return clean_pr(data)
 
     @tool_function(
@@ -1026,7 +1081,7 @@ class IInstance(IInstanceBase):
             'per_page': max(1, min(int(args.get('per_page') or 30), 100)),
             'page': max(1, int(args.get('page') or 1)),
         }
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}/pulls', params=params)
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/pulls', params=params)
         return [clean_pr(pr) for pr in data]
 
     @tool_function(
@@ -1057,7 +1112,7 @@ class IInstance(IInstanceBase):
             body['body'] = args['body']
         if args.get('draft') is not None:
             body['draft'] = bool(args['draft'])
-        data = call(self._token(repo, ctx), 'POST', f'/repos/{repo}/pulls', body=body)
+        data = self._call(self._token(repo, ctx), 'POST', f'/repos/{repo}/pulls', body=body)
         return clean_pr(data)
 
     @tool_function(
@@ -1182,7 +1237,7 @@ class IInstance(IInstanceBase):
         body: dict = {'event': event}
         if args.get('body'):
             body['body'] = args['body']
-        data = call(self._token(repo, ctx), 'POST', f'/repos/{repo}/pulls/{num}/reviews', body=body)
+        data = self._call(self._token(repo, ctx), 'POST', f'/repos/{repo}/pulls/{num}/reviews', body=body)
         return {
             'id': data.get('id'),
             'state': data.get('state'),
@@ -1211,7 +1266,7 @@ class IInstance(IInstanceBase):
             'per_page': max(1, min(int(args.get('per_page') or 30), 100)),
             'page': max(1, int(args.get('page') or 1)),
         }
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}/pulls/{num}/reviews', params=params)
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/pulls/{num}/reviews', params=params)
         return [
             {
                 'id': r.get('id'),
@@ -1240,7 +1295,7 @@ class IInstance(IInstanceBase):
         repo = self._repo(args)
         num = require_int(args, 'pr_number', tool_name='review_get')
         rid = require_int(args, 'review_id', tool_name='review_get')
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}/pulls/{num}/reviews/{rid}')
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/pulls/{num}/reviews/{rid}')
         return {
             'id': data.get('id'),
             'state': data.get('state'),
@@ -1269,7 +1324,9 @@ class IInstance(IInstanceBase):
         num = require_int(args, 'pr_number', tool_name='review_update')
         rid = require_int(args, 'review_id', tool_name='review_update')
         body = require_str(args, 'body', tool_name='review_update')
-        data = call(self._token(repo, ctx), 'PUT', f'/repos/{repo}/pulls/{num}/reviews/{rid}', body={'body': body})
+        data = self._call(
+            self._token(repo, ctx), 'PUT', f'/repos/{repo}/pulls/{num}/reviews/{rid}', body={'body': body}
+        )
         return {'id': data.get('id'), 'state': data.get('state'), 'body': data.get('body')}
 
     # =======================================================================
@@ -1288,7 +1345,7 @@ class IInstance(IInstanceBase):
     def repo_get(self, args, ctx: _ToolCall | None = None):
         args = normalize_tool_input(args, tool_name='tool_github')
         repo = self._repo(args)
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}')
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}')
         return clean_repo(data)
 
     @tool_function(
@@ -1473,9 +1530,9 @@ class IInstance(IInstanceBase):
         # Checked before a token is minted, so nothing reaches GitHub. The whole
         # document is checked: operationName does not exempt a mutation in it.
         refusal = graphql_guard.mutation_refusal(query)
-        if refusal and self.IGlobal.read_only:
+        if refusal and self._options().read_only:
             return github_client.failure_result(refusal)
-        if refusal and not self.IGlobal.graphql_allow_mutations:
+        if refusal and not self._options().graphql_allow_mutations:
             # Off by default: a mutation can do anything the credential allows, far more
             # than the write tools, so existing settings do not enable GraphQL mutations.
             return github_client.failure_result(graphql_guard.not_allowed(refusal))
@@ -1485,8 +1542,8 @@ class IInstance(IInstanceBase):
                 query,
                 variables,
                 operation_name,
-                retry=self.IGlobal.retry_policy,
-                max_bytes=self.IGlobal.graphql_max_bytes,
+                retry=self._options().retry_policy,
+                max_bytes=self._options().graphql_max_bytes,
                 secrets=secrets,
                 budget=_budget_of(ctx),
             ),
@@ -1516,7 +1573,7 @@ class IInstance(IInstanceBase):
             'per_page': max(1, min(int(args.get('per_page') or 30), 100)),
             'page': max(1, int(args.get('page') or 1)),
         }
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}/releases', params=params)
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/releases', params=params)
         return [clean_release(r) for r in data]
 
     @tool_function(
@@ -1534,7 +1591,7 @@ class IInstance(IInstanceBase):
         args = normalize_tool_input(args, tool_name='tool_github')
         repo = self._repo(args)
         rid = require_int(args, 'release_id', tool_name='release_get')
-        return clean_release(call(self._token(repo, ctx), 'GET', f'/repos/{repo}/releases/{rid}'))
+        return clean_release(self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/releases/{rid}'))
 
     @tool_function(
         input_schema={
@@ -1562,7 +1619,7 @@ class IInstance(IInstanceBase):
         for k in ('body', 'draft', 'prerelease'):
             if args.get(k) is not None:
                 body[k] = args[k]
-        return clean_release(call(self._token(repo, ctx), 'POST', f'/repos/{repo}/releases', body=body))
+        return clean_release(self._call(self._token(repo, ctx), 'POST', f'/repos/{repo}/releases', body=body))
 
     @tool_function(
         input_schema={
@@ -1588,7 +1645,7 @@ class IInstance(IInstanceBase):
         body = {k: args[k] for k in ('tag_name', 'name', 'body', 'draft', 'prerelease') if args.get(k) is not None}
         if not body:
             raise ValueError('release_update: provide at least one field to update')
-        return clean_release(call(self._token(repo, ctx), 'PATCH', f'/repos/{repo}/releases/{rid}', body=body))
+        return clean_release(self._call(self._token(repo, ctx), 'PATCH', f'/repos/{repo}/releases/{rid}', body=body))
 
     @tool_function(
         input_schema={
@@ -1606,7 +1663,7 @@ class IInstance(IInstanceBase):
         self._require_write()
         repo = self._repo(args)
         rid = require_int(args, 'release_id', tool_name='release_delete')
-        call(self._token(repo, ctx), 'DELETE', f'/repos/{repo}/releases/{rid}')
+        self._call(self._token(repo, ctx), 'DELETE', f'/repos/{repo}/releases/{rid}')
         return {'deleted': True, 'release_id': rid}
 
     # =======================================================================
@@ -1631,7 +1688,7 @@ class IInstance(IInstanceBase):
             'per_page': max(1, min(int(args.get('per_page') or 30), 100)),
             'page': max(1, int(args.get('page') or 1)),
         }
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}/actions/workflows', params=params)
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/actions/workflows', params=params)
         return [clean_workflow(w) for w in (data.get('workflows') or [])]
 
     @tool_function(
@@ -1652,7 +1709,7 @@ class IInstance(IInstanceBase):
         args = normalize_tool_input(args, tool_name='tool_github')
         repo = self._repo(args)
         wid = require_str(args, 'workflow_id', tool_name='workflow_get')
-        return clean_workflow(call(self._token(repo, ctx), 'GET', f'/repos/{repo}/actions/workflows/{wid}'))
+        return clean_workflow(self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/actions/workflows/{wid}'))
 
     @tool_function(
         input_schema={
@@ -1683,7 +1740,7 @@ class IInstance(IInstanceBase):
         body: dict = {'ref': ref}
         if args.get('inputs'):
             body['inputs'] = args['inputs']
-        call(self._token(repo, ctx), 'POST', f'/repos/{repo}/actions/workflows/{wid}/dispatches', body=body)
+        self._call(self._token(repo, ctx), 'POST', f'/repos/{repo}/actions/workflows/{wid}/dispatches', body=body)
         return {'dispatched': True, 'workflow_id': wid, 'ref': ref}
 
     @tool_function(
@@ -1702,7 +1759,7 @@ class IInstance(IInstanceBase):
         self._require_write()
         repo = self._repo(args)
         wid = require_str(args, 'workflow_id', tool_name='workflow_enable')
-        call(self._token(repo, ctx), 'PUT', f'/repos/{repo}/actions/workflows/{wid}/enable')
+        self._call(self._token(repo, ctx), 'PUT', f'/repos/{repo}/actions/workflows/{wid}/enable')
         return {'enabled': True, 'workflow_id': wid}
 
     @tool_function(
@@ -1721,7 +1778,7 @@ class IInstance(IInstanceBase):
         self._require_write()
         repo = self._repo(args)
         wid = require_str(args, 'workflow_id', tool_name='workflow_disable')
-        call(self._token(repo, ctx), 'PUT', f'/repos/{repo}/actions/workflows/{wid}/disable')
+        self._call(self._token(repo, ctx), 'PUT', f'/repos/{repo}/actions/workflows/{wid}/disable')
         return {'disabled': True, 'workflow_id': wid}
 
     @tool_function(
@@ -1739,7 +1796,7 @@ class IInstance(IInstanceBase):
         args = normalize_tool_input(args, tool_name='tool_github')
         repo = self._repo(args)
         wid = require_str(args, 'workflow_id', tool_name='workflow_get_usage')
-        return call(self._token(repo, ctx), 'GET', f'/repos/{repo}/actions/workflows/{wid}/timing')
+        return self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/actions/workflows/{wid}/timing')
 
     # =======================================================================
     # ORGANIZATION
@@ -1770,7 +1827,7 @@ class IInstance(IInstanceBase):
             'per_page': max(1, min(int(args.get('per_page') or 30), 100)),
             'page': max(1, int(args.get('page') or 1)),
         }
-        data = call(self._org_token(org, ctx), 'GET', f'/orgs/{org}/repos', params=params)
+        data = self._call(self._org_token(org, ctx), 'GET', f'/orgs/{org}/repos', params=params)
         return [clean_repo(r) for r in data]
 
     # =======================================================================
@@ -1837,7 +1894,7 @@ class IInstance(IInstanceBase):
             'page': max(1, int(args.get('page') or 1)),
         }
         # No repository in this request: the default repository picks the credential.
-        repo = (self.IGlobal.default_repo or '').strip() or None
+        repo = (self._options().default_repo or '').strip() or None
         if not username and self.IGlobal.auth_type_for(repo) == 'app':
             # An installation token has no user, so GET /user/repos is 403; list the
             # installation's repositories instead (no `type` filter on that endpoint).
@@ -1846,7 +1903,7 @@ class IInstance(IInstanceBase):
                     "user_get_repos: under GitHub App auth this lists the installation's repositories, which "
                     'take only page and per_page (installation_repos also returns the installation_id)'
                 )
-            data = call(self._token(repo, ctx), 'GET', '/installation/repositories', params=paging)
+            data = self._call(self._token(repo, ctx), 'GET', '/installation/repositories', params=paging)
             return [clean_repo(r) for r in data.get('repositories', [])]
         params = {
             # The default type stays for existing callers; GitHub refuses any type next to the filters.
@@ -1857,7 +1914,7 @@ class IInstance(IInstanceBase):
             **paging,
         }
         path = f'/users/{username}/repos' if username else '/user/repos'
-        data = call(self._token(repo, ctx), 'GET', path, params=params)
+        data = self._call(self._token(repo, ctx), 'GET', path, params=params)
         return [clean_repo(r) for r in data]
 
     @tool_function(
@@ -1941,7 +1998,7 @@ class IInstance(IInstanceBase):
         org = require_str(args, 'org', tool_name='user_invite')
         email = require_str(args, 'email', tool_name='user_invite')
         body: dict = {'email': email, 'role': args.get('role', 'direct_member')}
-        data = call(self._org_token(org, ctx), 'POST', f'/orgs/{org}/invitations', body=body)
+        data = self._call(self._org_token(org, ctx), 'POST', f'/orgs/{org}/invitations', body=body)
         return {
             'id': data.get('id'),
             'email': data.get('email'),
@@ -1975,7 +2032,7 @@ class IInstance(IInstanceBase):
     def search_code(self, args, ctx: _ToolCall | None = None):
         args = normalize_tool_input(args, tool_name='tool_github')
         q = require_str(args, 'query', tool_name='search_code')
-        repo = (args.get('repo') or self.IGlobal.default_repo or '').strip()
+        repo = (args.get('repo') or self._options().default_repo or '').strip()
         if repo:
             q = f'{q} repo:{repo}'
         params = {
@@ -1983,12 +2040,12 @@ class IInstance(IInstanceBase):
             'per_page': max(1, min(int(args.get('per_page') or 30), 100)),
             'page': max(1, int(args.get('page') or 1)),
         }
-        data = call(self._token(repo, ctx), 'GET', '/search/code', params=params)
+        data = self._call(self._token(repo, ctx), 'GET', '/search/code', params=params)
         if not data.get('items'):
             relaxed = _relax_query(q)
             if relaxed and relaxed != q:
                 params['q'] = relaxed
-                data = call(self._token(repo, ctx), 'GET', '/search/code', params=params)
+                data = self._call(self._token(repo, ctx), 'GET', '/search/code', params=params)
         return [
             {
                 'name': item.get('name'),
@@ -2022,7 +2079,7 @@ class IInstance(IInstanceBase):
     def search_issues(self, args, ctx: _ToolCall | None = None):
         args = normalize_tool_input(args, tool_name='tool_github')
         q = require_str(args, 'query', tool_name='search_issues')
-        repo = (args.get('repo') or self.IGlobal.default_repo or '').strip()
+        repo = (args.get('repo') or self._options().default_repo or '').strip()
         if repo:
             q = f'{q} repo:{repo}'
         if args.get('state'):
@@ -2032,12 +2089,12 @@ class IInstance(IInstanceBase):
             'per_page': max(1, min(int(args.get('per_page') or 30), 100)),
             'page': max(1, int(args.get('page') or 1)),
         }
-        data = call(self._token(repo, ctx), 'GET', '/search/issues', params=params)
+        data = self._call(self._token(repo, ctx), 'GET', '/search/issues', params=params)
         if not data.get('items'):
             relaxed = _relax_query(q)
             if relaxed and relaxed != q:
                 params['q'] = relaxed
-                data = call(self._token(repo, ctx), 'GET', '/search/issues', params=params)
+                data = self._call(self._token(repo, ctx), 'GET', '/search/issues', params=params)
         results = []
         for i in data.get('items') or []:
             cleaned = clean_issue(i)
@@ -2074,7 +2131,7 @@ class IInstance(IInstanceBase):
             'per_page': max(1, min(int(args.get('per_page') or 30), 100)),
             'page': max(1, int(args.get('page') or 1)),
         }
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}/commits', params=params)
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/commits', params=params)
         return [clean_commit(c) for c in data]
 
     @tool_function(
@@ -2092,7 +2149,7 @@ class IInstance(IInstanceBase):
         args = normalize_tool_input(args, tool_name='tool_github')
         repo = self._repo(args)
         sha = require_str(args, 'sha', tool_name='commit_get')
-        data = call(self._token(repo, ctx), 'GET', f'/repos/{repo}/commits/{sha}')
+        data = self._call(self._token(repo, ctx), 'GET', f'/repos/{repo}/commits/{sha}')
         result = clean_commit(data)
         stats = data.get('stats') or {}
         result['stats'] = {
@@ -2149,8 +2206,8 @@ def tool_names() -> frozenset[str]:
 def validate_tool_names(names: Iterable[str]) -> frozenset[str]:
     """``names`` as a set when each is a tool this node implements; unknown names fail, listing the valid ones.
 
-    ``IGlobal`` parses the ``tools`` allowlist and checks it here, next to the tool
-    definitions, at pipeline start (``beginGlobal``) and in the canvas (``validateConfig``).
+    The control (``IGlobal.beginGlobal``) parses the ``tools`` allowlist from its
+    configuration and checks it here, next to the tool definitions, when it starts.
     """
     names = frozenset(names)
     valid = tool_names()

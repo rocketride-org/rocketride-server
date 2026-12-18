@@ -35,15 +35,23 @@ import queue
 import re
 import sys
 import threading
-import time
 import types
 from datetime import datetime, timezone
 from unittest import mock
 
 import pytest
+from rocketlib.process import ProcessApi
 
 _NODE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../src/nodes/discord'))
 _SERVICES_JSON = os.path.join(_NODE_DIR, 'services.json')
+
+
+def _parameters_group(schema):
+    """The "parameters" group of the converted definition: the ordered property references it shows."""
+    for prop in schema['properties']:
+        if isinstance(prop, dict) and prop.get('name') == 'parameters':
+            return prop['properties']
+    raise AssertionError('services.json has no "parameters" group')
 
 
 def _load_capture():
@@ -686,15 +694,16 @@ class _FakePipe:
 class _StuckPipe(_FakePipe):
     """A database whose INSERT hangs until ``release`` is set."""
 
-    def __init__(self, release, **kwargs):
+    def __init__(self, release, wait=5, **kwargs):
         super().__init__(**kwargs)
         self.release = release
+        self.wait = wait
         self.entered = threading.Event()
 
     def invoke(self, param, component_id=''):
         if param.tool_name == 'execute':
             self.entered.set()
-            self.release.wait(5)
+            self.release.wait(self.wait)
         return super().invoke(param, component_id)
 
 
@@ -732,7 +741,9 @@ def invoke_param(monkeypatch):
 
 def _writer(target, warnings, **kwargs):
     """A writer wired to a collecting logger, with the defaults the node uses."""
-    options = dict(source='discord:discord_1', table='discord_events', node_id='', warn=warnings.append)
+    options = dict(
+        source='discord:discord_1', process=ProcessApi(), table='discord_events', node_id='', warn=warnings.append
+    )
     options.update(kwargs)
     return CaptureWriter(target, **options)
 
@@ -1464,6 +1475,7 @@ class TestWriterFailures:
 
         assert len(warnings) == 2 and 'server closed the connection' in warnings[1]
 
+    @pytest.mark.full
     def test_rows_rejected_this_run_are_reported_at_stop(self):
         pipe = _FakePipe(fail=RuntimeError('SQL execution failed: Error 22P02: invalid input syntax for type json'))
         warnings = []
@@ -1764,6 +1776,7 @@ class TestWriterThread:
         finally:
             writer.stop(timeout=5.0)
 
+    @pytest.mark.full
     def test_stopping_during_a_stuck_write_ends_the_worker_once_the_write_returns(self):
         """No pipe is borrowed after stop(), and the rows left behind are counted exactly."""
         release = threading.Event()
@@ -1792,6 +1805,7 @@ class TestWriterThread:
             'Discord capture: stopped with 2 row(s) unwritten (the writer was still busy)'
         ]
 
+    @pytest.mark.full
     def test_a_stop_that_does_not_time_out_still_returns_the_pipe(self):
         release = threading.Event()
         pipe = _StuckPipe(release)
@@ -1806,10 +1820,11 @@ class TestWriterThread:
 
         assert target.borrowed == target.returned == 1
 
+    @pytest.mark.full
     def test_stop_keeps_to_its_budget_even_with_a_full_queue(self):
         """Queueing the stop marker and the drain share one budget, not one each."""
         release = threading.Event()
-        pipe = _StuckPipe(release)
+        pipe = _StuckPipe(release, wait=None)
         writer = _writer(_FakeTarget(pipe), [])
         writer.start()
         thread = writer._thread
@@ -1818,15 +1833,25 @@ class TestWriterThread:
             assert pipe.entered.wait(2)
             for _ in range(QUEUE_MAX_ROWS):
                 writer.submit(_row())
-            started = time.monotonic()
-            writer.stop(timeout=2.0)
-            elapsed = time.monotonic() - started
+            with (
+                mock.patch.object(writer._queue, 'put', wraps=writer._queue.put) as put,
+                mock.patch.object(thread, 'join', wraps=thread.join) as join,
+            ):
+                # On its own thread, so a put with no timeout fails the checks below instead of hanging.
+                stopper = threading.Thread(target=writer.stop, kwargs={'timeout': 0.1}, daemon=True)
+                stopper.start()
+                stopper.join(30)
+                stop_returned = not stopper.is_alive()
         finally:
             release.set()
         thread.join(5)
 
-        assert elapsed < 3.0
+        # The put into the full queue used up the whole budget, so the drain gets none of it.
+        put.assert_called_once_with(mock.ANY, timeout=0.1)
+        join.assert_called_once_with(0.0)
+        assert stop_returned, 'stop() did not return within 30 s'
 
+    @pytest.mark.full
     def test_a_full_queue_still_lets_the_worker_end(self):
         release = threading.Event()
         pipe = _StuckPipe(release)
@@ -2003,8 +2028,9 @@ def _make_discord_stub():
 def _load_endpoint_class():
     """Load the real ``IEndpoint`` with the engine and discord.py stubbed."""
     rocketlib = types.ModuleType('rocketlib')
-    rocketlib.IEndpointBase = type('IEndpointBase', (), {})
-    for name in ('monitorOther', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
+    # A real ProcessApi, as IEndpointBase.process gives: it starts threads normally and charges nothing without a meter
+    rocketlib.IEndpointBase = type('IEndpointBase', (), {'process': ProcessApi()})
+    for name in ('monitorUser', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
         setattr(rocketlib, name, mock.Mock(name=name))
     rocketlib.getObject = mock.Mock(name='getObject')
     rocketlib.isCancelled = mock.Mock(name='isCancelled', return_value=False)
@@ -2053,7 +2079,7 @@ endpoint_module = sys.modules['_discord_capture_node.IEndpoint']
 def _endpoint(pipe, *, capture_events, node_id='', table='discord_events', source=''):
     """An endpoint with just enough state for ``_run_text_pipeline``."""
     endpoint = IEndpoint.__new__(IEndpoint)
-    endpoint.endpoint = types.SimpleNamespace(key='discord_1', logicalType='discord')
+    endpoint.endpoint = types.SimpleNamespace(key='discord_1', logicalType='rocketride.discord')
     endpoint.target = _FakeTarget(pipe)
     endpoint._capture_events = capture_events
     endpoint._capture_node_id = node_id
@@ -2160,8 +2186,8 @@ class TestEndpointCaptureWiring:
         [
             ('has space', "captureSource 'has space' is not a valid label"),
             ('a-secret-token.with.dots and-more', "captureSource 'a-secret-tok…' is not a valid label"),
-            ('${ROCKETRIDE_CAPTURE_LABEL}', 'captureSource uses the variable ROCKETRIDE_CAPTURE_LABEL'),
-            ('<REDACTED>', 'captureSource uses a variable without the ROCKETRIDE_ prefix'),
+            ('${ROCKETRIDE_CAPTURE_LABEL}', "captureSource '${ROCKETRIDE…' is not a valid label"),
+            ('<REDACTED>', "captureSource '<REDACTED>' is not a valid label"),
         ],
     )
     def test_an_invalid_capture_source_is_reported_in_the_task_warnings(self, bad, shown):
@@ -2174,7 +2200,7 @@ class TestEndpointCaptureWiring:
         message = call.args[0]
         assert shown in message
         assert 'discord:discord_1' in message
-        if len(bad) > 12 and not bad.startswith(('${', '<')):
+        if len(bad) > 12:
             assert bad not in message
 
     def test_a_valid_capture_source_warns_nothing(self):
@@ -2306,7 +2332,7 @@ class TestRunStopsAndDrains:
     def _endpoint(writer):
         endpoint = IEndpoint.__new__(IEndpoint)
         endpoint.endpoint = types.SimpleNamespace(
-            serviceConfig={'parameters': {}}, key='discord_1', logicalType='discord'
+            serviceConfig={'parameters': {}}, key='discord_1', logicalType='rocketride.discord'
         )
         endpoint.target = None
         endpoint._capture = None
@@ -2741,7 +2767,7 @@ def test_the_readme_ddl_is_exactly_what_capture_runs():
 class TestServicesJson:
     """The three new fields have to be reachable in the UI and off by default."""
 
-    @pytest.fixture(scope='class')
+    @pytest.fixture
     def schema(self):
         # services.json is JSONC: its whole-line ``//`` comments are dropped first.
         with open(_SERVICES_JSON, 'r', encoding='utf-8') as f:
@@ -2756,11 +2782,11 @@ class TestServicesJson:
             'discord.captureSource': '',
         }
         for field, default in defaults.items():
-            assert field in schema['fields'], field
-            assert schema['fields'][field]['default'] == default, field
+            assert field in schema['propertyDefinitions'], field
+            assert schema['propertyDefinitions'][field]['default'] == default, field
 
     def test_the_capture_fields_are_registered_in_the_ui(self, schema):
-        properties = schema['fields']['Pipe.source.parameters']['properties']
+        properties = _parameters_group(schema)
         for field in (
             'discord.captureEvents',
             'discord.captureNodeId',
@@ -2778,20 +2804,24 @@ class TestServicesJson:
         assert 'invoke' not in schema['capabilities']
 
     def test_the_default_table_matches_the_contract(self, schema):
-        assert schema['fields']['discord.captureTable']['default'] == capture.DEFAULT_TABLE == 'discord_events'
+        assert (
+            schema['propertyDefinitions']['discord.captureTable']['default']
+            == capture.DEFAULT_TABLE
+            == 'discord_events'
+        )
 
     def test_the_table_description_states_the_real_length_limit(self, schema):
-        description = schema['fields']['discord.captureTable']['description']
+        description = schema['propertyDefinitions']['discord.captureTable']['description']
         assert f'at most {capture.MAX_TABLE_NAME_CHARS} characters' in description
 
     def test_the_capture_events_description_names_the_options_each_row_needs(self, schema):
         """A reader must not expect outbound/no_reply/reaction rows for free."""
-        description = schema['fields']['discord.captureEvents']['description']
+        description = schema['propertyDefinitions']['discord.captureEvents']['description']
         for option in ('emitOutbound', 'emitNoReply', 'emitReactions'):
             assert option in description, option
 
     def test_the_capture_events_description_says_postgres_only_and_the_rights(self, schema):
-        description = schema['fields']['discord.captureEvents']['description']
+        description = schema['propertyDefinitions']['discord.captureEvents']['description']
         assert 'PostgreSQL only' in description
         assert 'INSERT' in description
         assert 'CREATE' in description
@@ -2800,14 +2830,14 @@ class TestServicesJson:
     @pytest.mark.parametrize('field', ['discord.captureEvents', 'discord.captureNodeId'])
     def test_the_capture_descriptions_warn_about_allow_execute(self, schema, field):
         """The editor description is all a pipeline builder sees; it must say not to reuse an agent's node."""
-        description = schema['fields'][field]['description']
+        description = schema['propertyDefinitions'][field]['description']
         assert 'Allow direct query execution' in description
         assert 'raw SQL to every caller of that node' in description
         assert 'never one an agent can reach' in description
 
     def test_the_capture_source_description_gives_the_real_default(self, schema):
         """``endpoint.key`` is the node's logical type, so the default is discord:discord."""
-        description = schema['fields']['discord.captureSource']['description']
+        description = schema['propertyDefinitions']['discord.captureSource']['description']
         assert 'discord:<node type>' in description
         assert 'component id' not in description
 
@@ -2838,7 +2868,7 @@ def test_the_queue_and_warning_budget_match_the_contract():
 
 
 def test_the_queue_is_a_bounded_stdlib_queue():
-    writer = CaptureWriter(_FakeTarget(_FakePipe()), source='s', warn=lambda m: None)
+    writer = CaptureWriter(_FakeTarget(_FakePipe()), source='s', process=ProcessApi(), warn=lambda m: None)
     assert isinstance(writer._queue, queue.Queue)
     assert writer._queue.maxsize == QUEUE_MAX_ROWS
     assert isinstance(threading.Thread, type)

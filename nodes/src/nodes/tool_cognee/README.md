@@ -12,61 +12,76 @@ Use this node when agents need durable semantic memory that outlives a single to
 
 ## As a tool
 
-The registered prefix is `cognee`, so the agent sees `cognee.remember`, `cognee.recall`, and `cognee.memory_status`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_cognee_1.remember` for a node with id `tool_cognee_1`).
 
 | Function | Description |
 |---|---|
-| `cognee.remember` | Stores plain text in a dataset and starts semantic-memory processing. |
-| `cognee.recall` | Retrieves memory results for a natural-language query, always requesting references. |
-| `cognee.memory_status` | Reports whether the configured dataset's processing is pending, running, completed, or failed. |
+| `remember` | Stores plain text in a dataset and starts semantic-memory processing. |
+| `recall` | Retrieves memory results for a natural-language query, always requesting references. |
+| `memory_status` | Reports whether the configured dataset's processing is pending, running, completed, or failed. |
 
-### `cognee.remember`
+### `remember`
 
 `text` is required and must be non-empty plain text. Optional `dataset` must be the configured dataset unless dataset override is enabled; optional boolean `run_in_background` returns after queuing processing when true. The server response must contain a non-empty `status` and may include dataset and pipeline-run identifiers. Invalid input raises an error; failed requests raise redacted Cognee errors, and this non-idempotent request is not retried.
 
-### `cognee.recall`
+### `recall`
 
 `query` is required and non-empty. Optional `dataset` follows the same scope rule; optional `search_type` must be one of the configured supported strategies, and optional `top_k` must be an integer. The result is `results` plus `count`; references are always requested from the server. Invalid input or server failures raise errors rather than returning an empty recall result.
 
-### `cognee.memory_status`
+### `memory_status`
 
 `dataset` is optional and defaults to the configured dataset, subject to the same override rule. Before requesting status, the node lists datasets and resolves the name by exact match. It returns the dataset name and ID plus one of `pending`, `running`, `completed`, or `failed`. An unresolved dataset or an invalid server response raises an error.
 
 ## Configuration
 
-Set the server URL and dataset first. The remaining settings control which data an agent may select, how recall is requested, and how much time each request can consume.
-
-### Server URL and API Key
-
-**Server URL** defaults to `http://localhost:8000`; trailing slashes are removed before requests. An absent or empty field uses that default, while a whitespace-only configured URL prevents startup. **API Key** is optional for a self-hosted server that accepts unauthenticated requests; when the field is blank, the node falls back to `COGNEE_API_KEY` and sends it as the `X-Api-Key` header. Set the URL to the reachable server from the engine environment and add a key when that server requires access control.
+Choose a Cognee connection for the node (see Authentication), then set the dataset. The remaining settings control which data an agent may select, how recall is requested, and how much time each request can consume.
 
 ### Dataset and Allow dataset override
 
-**Dataset** defaults to `main` and is the scope used whenever a call omits `dataset`. Keep **Allow dataset override** disabled to stop agents from selecting a different dataset; it is enabled only by the boolean value `true`. Enable it only when the agent is intentionally allowed to work across separate memory scopes.
+**Dataset** defaults to `main` and is the scope used whenever a call omits `dataset`; a blank value prevents startup rather than widening the scope. Keep **Allow dataset override** disabled to stop agents from selecting a different dataset; it is enabled only by the boolean value `true`. Enable it only when the agent is intentionally allowed to work across separate memory scopes. Both are the node's settings, not per-call parameters: a call cannot change the configured dataset or turn the override on. With the override on, a call may name another dataset in its `dataset` argument; with it off, a call that names a different dataset is refused.
 
 ### Default recall strategy and Recall results (top_k)
 
-The default strategy is `GRAPH_COMPLETION_DECOMPOSITION`. Configuration is normalized to uppercase and falls back to that default if it is unsupported; a tool-call override must be a supported strategy or the call fails. **Recall results (top_k)** defaults to 15 and is clamped from 1 through 100 in configuration; a call override must be an integer and is then clamped to the same range. Raise it when broader recall is needed, while keeping it lower when an agent needs a focused result set.
+The default strategy is `GRAPH_COMPLETION_DECOMPOSITION`. The configured strategy must be one of the listed values or the node does not start; a tool-call override must be a supported strategy or the call fails. **Recall results (top_k)** defaults to 15 and must be from 1 through 100 in configuration, or the node does not start; a call override must be an integer and is then clamped to the same range. Raise it when broader recall is needed, while keeping it lower when an agent needs a focused result set.
 
 ### Request timeout (s)
 
-This is the timeout for every Cognee request and defaults to 120 seconds. Configuration is clamped from 5 through 600 seconds; increase it only for a server whose processing or retrieval normally takes longer, because every tool call waits up to this bound.
+This is the timeout for every Cognee request and defaults to 120 seconds. Configuration must be from 5 through 600 seconds, or the node does not start; increase it only for a server whose processing or retrieval normally takes longer, because every tool call waits up to this bound.
 
 ## Authentication
 
-For an access-controlled Cognee server, provide **API Key** or set `COGNEE_API_KEY`. The node does not send an `X-Api-Key` header when neither source supplies a key, which supports self-hosted servers configured for unauthenticated access.
+The node has no server URL or API key field and holds neither. Its service declares a
+`cognee` credential, so both are held by an **Agent Connections** connection of the
+Cognee type: add one in Settings → Agent Connections with the server's URL (a
+self-hosted Cognee such as `http://localhost:8000`, or your Cognee Cloud instance's URL
+from [platform.cognee.ai](https://platform.cognee.ai)) and its API key, if it takes one,
+then choose it for the node (for yourself, your team or the workspace). The node
+fetches its URL and key when the pipeline starts; a connection with no key sends no
+`X-Api-Key` at all, for a self-hosted server with access control off. A server behind a
+private CA or with a self-signed certificate takes that CA's certificate on the
+connection. `ROCKETRIDE_COGNEE_APIKEY` is not read. A pipeline started with no connection chosen
+for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
+chosen").
 
 ## Notes
 
 ### Request behavior
 
-`remember` and `recall` use one POST attempt. Dataset listing and status checks use the shared retrying GET helper. For background storage, call `memory_status` and wait for `completed` before relying on a recall result.
+`remember` and `recall` use one POST attempt. Dataset listing and status checks use the shared retrying GET helper (timeouts, connection errors, 429 and 5xx responses are retried, four attempts in all). Dataset listing and status checks follow a redirect only on the node's own connection (the same scheme, host and port, under the connection's path), up to ten in a row; a redirect anywhere else is not followed and fails the call with its status. `remember` and `recall` follow no redirect: a 3xx answer fails the call. For background storage, call `memory_status` and wait for `completed` before relying on a recall result.
+
+### Errors
+
+Failures raise one sentence that names what is wrong and where to fix it, never the key, a host or Cognee's own text:
+
+- a key Cognee refuses (401): `Cognee: Cognee refused the key: check the connection chosen for this node in Agent Connections`;
+- the server out of reach: `Cognee: could not reach Cognee (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`;
+- an exhausted budget (402) and any other status keep their own messages, naming the status only.
 
 ### Shared memory across agents
 
-A RocketRide component may carry multiple tool/control entries, so one `tool_cognee` node can serve several agents at once. Prefer that to duplicating the node per agent: one component keeps the server, credentials, dataset, and retrieval settings from drifting apart. Shared recall requires every participant to use the same Cognee server, an authenticated identity with permission to the shared memory, and the same dataset — keep **Allow dataset override** disabled so no agent can select a different dataset. Memory never moves implicitly: an agent must call `cognee.remember` to store, and another must call `cognee.recall` to retrieve; each agent still needs its own run-scoped working memory.
+A RocketRide component may carry multiple tool/control entries, so one `tool_cognee` node can serve several agents at once. Prefer that to duplicating the node per agent: one component keeps the server, credentials, dataset, and retrieval settings from drifting apart. Shared recall requires every participant to use the same Cognee server, an authenticated identity with permission to the shared memory, and the same dataset — keep **Allow dataset override** disabled so no agent can select a different dataset. Memory never moves implicitly: an agent must call `remember` to store, and another must call `recall` to retrieve; each agent still needs its own run-scoped working memory.
 
-Simultaneous writes may overlap. The node provides no transaction, serialization, or ordering guarantee across tool calls, and recall is eventually consistent with processing. Prefer a sequential handoff: let the storing agent finish, wait for `cognee.memory_status` to report `completed`, and only then have the receiving agent recall. See the copyable [`cognee-shared-memory-agents.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/cognee-shared-memory-agents.pipe) example.
+Simultaneous writes may overlap. The node provides no transaction, serialization, or ordering guarantee across tool calls, and recall is eventually consistent with processing. Prefer a sequential handoff: let the storing agent finish, wait for `memory_status` to report `completed`, and only then have the receiving agent recall. See the copyable [`cognee-shared-memory-agents.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/cognee-shared-memory-agents.pipe) example.
 
 ## Upstream docs
 
@@ -81,8 +96,6 @@ Simultaneous writes may overlap. The node provides no transaction, serialization
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `cognee.allow_dataset_override` | `boolean` | **Allow dataset override**<br/>Allow agents to select a dataset per call. Leave off when several agents should share one operator-controlled memory scope. | `false` |
-| `cognee.api_key` | `string` | **API Key**<br/>Cognee API key sent as the <code>X-Api-Key</code> header. Falls back to <code>COGNEE_API_KEY</code>. Self-hosted servers with access control disabled can leave this blank. | `""` |
-| `cognee.base_url` | `string` | **Server URL**<br/>Base URL of the Cognee server. Self-hosted Cognee defaults to <b>http://localhost:8000</b>. For Cognee Cloud, use the instance URL from <a href='https://platform.cognee.ai' target='_blank'>platform.cognee.ai</a>. | `"http://localhost:8000"` |
 | `cognee.dataset` | `string` | **Dataset**<br/>Default Cognee dataset used by all agent tools. Tool calls stay in this operator-controlled scope unless per-call overrides are enabled. | `"main"` |
 | `cognee.request_timeout` | `integer` | **Request timeout (s)**<br/>Maximum seconds to wait for one Cognee request. | `120` |
 | `cognee.search_type` | `string` | **Default recall strategy**<br/>How recall retrieves memory. Graph completion decomposition is the semantic default; the agent can override it per call. | `"GRAPH_COMPLETION_DECOMPOSITION"` |
@@ -90,7 +103,7 @@ Simultaneous writes may overlap. The node provides no transaction, serialization
 
 ## Dependencies
 
-- `requests` `>=2.34.2`
+- `httpx`
 - `tenacity`
 
 ## Source

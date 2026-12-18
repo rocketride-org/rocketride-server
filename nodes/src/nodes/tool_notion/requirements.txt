@@ -1,1 +1,2 @@
-requests>=2.34.2
+# Notion tool: HTTPS calls to the Notion API (requests is no longer used).
+httpx

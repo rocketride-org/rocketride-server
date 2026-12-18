@@ -3,7 +3,7 @@ The task's channel to the engine, end to end over a loopback socket (T1a).
 
 The task side is a real ``WebServer`` with the ``data`` module, served on
 its own loop thread the way ``node.py`` does it; the engine side is a real
-``Task.TaskData`` opened with ``Task._dial``. Requests go from the task
+``TaskEngine.TaskData`` opened with ``TaskEngine._dial``. Requests go from the task
 through ``task_channel`` (from another thread, as in production) to a
 handler registered on the engine side, and back.
 """
@@ -37,7 +37,7 @@ from ai.modules.task.task_channel import (
     register_channel_command,
     unregister_channel_command,
 )
-from ai.modules.task.task_engine import Task
+from ai.modules.task.task_engine import TaskEngine
 from ai.node import _channel_authenticator
 
 TOKEN = 'run-token'
@@ -125,15 +125,18 @@ def task_side():
 
 def _engine_task(port):
     """The engine-side ``Task`` with what ``_dial`` and the request path consult."""
-    t = Task.__new__(Task)
+    t = TaskEngine.__new__(TaskEngine)
     t.id = 'task-1'
+    t.shared = False
+    # No control holds it: a caller-less binding is nobody's (binding_control)
+    t._holds = {}
     t._is_terminating = False
     t._data_lock = asyncio.Lock()
     t._data_client = None
     t._data_token = TOKEN
     t._launch = SimpleNamespace(address=f'127.0.0.1:{port}', returncode=None)
     t.debug_message = MagicMock()
-    Task._reset_channel_state(t)
+    TaskEngine._reset_channel_state(t)
     return t
 
 
@@ -141,7 +144,7 @@ async def _connect(task_side, task=None):
     """Dial the task from the engine side and return ``(task, client)`` once the task holds the connection."""
     task = task or _engine_task(task_side.port)
     old = task_channel._conn
-    client = await Task._dial(task)
+    client = await TaskEngine._dial(task)
     task._data_client = client
     task._data_connected.set()
     # The handshake completes before the task's on_connected attaches the connection
@@ -157,8 +160,8 @@ def commands():
     """Register handlers for a test and forget them after."""
     names = []
 
-    def add(name, handler, phase='run'):
-        register_channel_command(name, handler, phase)
+    def add(name, handler, phase='run', **options):
+        register_channel_command(name, handler, phase, **options)
         names.append(name)
 
     yield add
@@ -226,15 +229,26 @@ async def test_request_without_a_server_fails_at_once():
         unbound.request_sync('echo')
 
 
+@pytest.mark.full
 def test_request_sync_gives_up_when_the_server_loop_never_runs_it(monkeypatch):
     monkeypatch.setattr(channel_module, 'CONST_CHANNEL_CONNECT_TIMEOUT', 0.05)
     stalled = TaskChannel()
-    stalled.bind(asyncio.new_event_loop())
+    loop = asyncio.new_event_loop()
+    stalled.bind(loop)
 
-    started = time.monotonic()
-    with pytest.raises(ChannelError, match='timeout'):
-        stalled.request_sync('echo', timeout=0.05)
-    assert time.monotonic() - started < 1
+    try:
+        started = time.monotonic()
+        with pytest.raises(ChannelError, match='timeout'):
+            stalled.request_sync('echo', timeout=0.05)
+        # The call gives up after the patched 0.05 s; 15 s is half the unpatched 30 s a wrong wait would take
+        assert time.monotonic() - started < 15
+    finally:
+        # The loop was handed the request and never ran it. Let it take the
+        # queued call now: it finds the request cancelled and drops it, so the
+        # request's coroutine is closed here instead of being collected
+        # unawaited during a later test.
+        loop.run_until_complete(asyncio.sleep(0.01))
+        loop.close()
 
 
 def test_request_sync_on_the_servers_own_loop_is_refused(task_side):
@@ -276,11 +290,11 @@ async def test_startup_command_is_refused_once_startup_is_over(task_side, comman
     task, client = await _connect(task_side)
 
     assert (await ask('node.resolve', {'names': []})).body['echo'] == {'names': []}
-    Task._on_channel_signal(task, '2', None)
+    TaskEngine._on_channel_signal(task, '2', None)
     with pytest.raises(ChannelError, match='closed'):
         await ask('node.resolve', {'names': []})
     # Only a new run reopens it
-    Task._on_channel_signal(task, '1', None)
+    TaskEngine._on_channel_signal(task, '1', None)
     with pytest.raises(ChannelError, match='closed'):
         await ask('node.resolve', {'names': []})
     await client.disconnect()
@@ -323,6 +337,113 @@ async def test_hung_handler_is_cut_by_the_timeout(task_side, commands, monkeypat
 
     with pytest.raises(ChannelError, match='timeout'):
         await ask('slow')
+    await client.disconnect()
+
+
+def _stalled_store_handler(lock, entered, release):
+    """A handler that, holding ``lock``, waits in an operation that must finish (``run_to_end``) until ``release``; the operation then fails."""
+    from ai.account.store import run_to_end
+
+    async def operation():
+        # A commit the backend stalls on, failing once it moves
+        entered.set()
+        await release.wait()
+        raise OSError('the backend failed after the deadline')
+
+    async def handler(task, arguments, data):
+        async with lock:
+            await run_to_end(operation())
+        return ChannelReply(body={'ok': True})
+
+    return handler
+
+
+@pytest.mark.full
+async def test_by_default_a_handler_past_its_deadline_is_answered_once_it_has_ended(task_side, commands, monkeypatch):
+    """Every command not registered outlives_deadline: the timeout comes only after the handler's cleanup, as always."""
+    monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
+    lock, entered, release = asyncio.Lock(), threading.Event(), asyncio.Event()
+    commands('stall', _stalled_store_handler(lock, entered, release))
+    task, client = await _connect(task_side)
+
+    asking = asyncio.ensure_future(ask('stall', timeout=10))
+    await until(entered.is_set)
+    await asyncio.sleep(0.5)
+    # Past the deadline, but the handler is still in its operation: no answer yet
+    assert not asking.done() and lock.locked()
+    release.set()
+    with pytest.raises(ChannelError, match='timeout'):
+        await asking
+    assert not lock.locked()
+    await client.disconnect()
+
+
+@pytest.mark.full
+async def test_a_handler_past_its_deadline_in_an_operation_that_must_finish_frees_its_request(
+    task_side, commands, monkeypatch
+):
+    """An outlives_deadline command: the task gets its timeout at the deadline and the in-flight slot is free; the operation runs on holding its lock, and its failure is logged."""
+    import rocketlib
+
+    monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
+    monkeypatch.setattr(task_engine, 'CONST_CHANNEL_MAX_INFLIGHT', 1)
+    logged = []
+    monkeypatch.setattr(rocketlib, 'debug', lambda *message: logged.append(message))
+    lock, entered, release = asyncio.Lock(), threading.Event(), asyncio.Event()
+    commands('stall', _stalled_store_handler(lock, entered, release), outlives_deadline=True)
+    commands('echo', echo)
+    task, client = await _connect(task_side)
+
+    # 1. Answered at the deadline, not when the backend returns
+    started = time.monotonic()
+    with pytest.raises(ChannelError, match='timeout'):
+        await ask('stall', timeout=60)
+    # The reply came at the 0.1 s deadline, far below the client's own 60 s timeout
+    assert time.monotonic() - started < 30
+    assert entered.is_set() and lock.locked()
+
+    # 2. The only in-flight slot is free: the next request is answered, while the operation still holds its lock
+    reply = await ask('echo', {'x': 1})
+    assert reply.body['echo'] == {'x': 1}
+    assert lock.locked()
+
+    # 3. The operation ends: its lock goes, and its failure is in the log
+    release.set()
+    await until(lambda: not lock.locked())
+    await until(lambda: any('the backend failed after the deadline' in str(line) for line in logged))
+    await client.disconnect()
+
+
+async def test_a_task_with_as_many_handlers_finishing_as_allowed_is_told_busy(task_side, commands, monkeypatch):
+    """CONST_CHANNEL_MAX_OUTLIVING per task: past it an outlives_deadline command is refused busy, in words; other commands are answered; once one ends, room again."""
+    monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
+    monkeypatch.setattr(registry, 'CONST_CHANNEL_MAX_OUTLIVING', 2)
+    locks = [asyncio.Lock() for _ in range(3)]
+    entered = [threading.Event() for _ in range(3)]
+    release = asyncio.Event()
+    for n in range(3):
+        commands(f'stall{n}', _stalled_store_handler(locks[n], entered[n], release), outlives_deadline=True)
+    commands('echo', echo)
+    task, client = await _connect(task_side)
+
+    # 1. Two answered timeout, both still finishing
+    for n in range(2):
+        with pytest.raises(ChannelError, match='timeout'):
+            await ask(f'stall{n}', timeout=10)
+    assert len(registry._outliving[task]) == 2
+
+    # 2. A third is refused before it starts, in words; a command that cannot outlive its request is still answered
+    with pytest.raises(ChannelError, match=r'busy: 2 earlier file operations of this task are still finishing'):
+        await ask('stall2', timeout=10)
+    assert not entered[2].is_set()
+    assert (await ask('echo', {'x': 1})).body['echo'] == {'x': 1}
+
+    # 3. They end: room again (the third runs now; its operation, released, fails at once)
+    release.set()
+    await until(lambda: not registry._outliving[task])
+    with pytest.raises(ChannelError, match='internal error'):
+        await ask('stall2', timeout=10)
+    assert entered[2].is_set()
     await client.disconnect()
 
 
@@ -474,16 +595,16 @@ async def test_engine_request_completes_while_a_transfer_is_running(task_side, c
 
     transfer = asyncio.ensure_future(ask('big', sink=io.BytesIO()))
     await until(flowing.is_set)
-    started = time.monotonic()
-    response = await client.dap_request('rrext_whoami', {})
+    # The transfer is parked on `gate`, so this answers only if the request is not queued behind it
+    response = await asyncio.wait_for(client.dap_request('rrext_whoami', {}), timeout=60)
     assert response['success'] is True
-    assert time.monotonic() - started < 5.0
     assert not transfer.done()
     gate.set()
     await transfer
     await client.disconnect()
 
 
+@pytest.mark.full
 async def test_a_transfer_longer_than_one_timeout_completes_when_each_chunk_is_on_time(
     task_side, commands, monkeypatch
 ):
@@ -509,6 +630,7 @@ async def test_a_transfer_longer_than_one_timeout_completes_when_each_chunk_is_o
     await client.disconnect()
 
 
+@pytest.mark.full
 async def test_a_reply_that_cannot_be_read_is_refused_at_once(task_side, commands, tmp_path):
     async def handler(task, arguments, data):
         return ChannelReply(data=str(tmp_path / 'gone.bin'))
@@ -518,8 +640,9 @@ async def test_a_reply_that_cannot_be_read_is_refused_at_once(task_side, command
 
     started = time.monotonic()
     with pytest.raises(ChannelError, match='internal error'):
-        await ask('gone', timeout=10)
-    assert time.monotonic() - started < 5
+        await ask('gone', timeout=60)
+    # Refused at once, not by the client's 60 s timeout
+    assert time.monotonic() - started < 30
     await client.disconnect()
 
 
@@ -606,6 +729,7 @@ async def test_long_handler_in_the_task_does_not_delay_the_signal(task_side, com
         await engine_request
 
 
+@pytest.mark.full
 async def test_refused_handshakes_do_not_signal(task_side):
     for headers in ({}, {'Authorization': 'Bearer nope'}):
         with pytest.raises(ConnectionError):
@@ -626,6 +750,7 @@ async def test_a_stopping_server_does_not_signal(task_side):
     assert task_side.closed == []
 
 
+@pytest.mark.full
 async def test_new_connection_during_the_old_ones_drain_serves_requests(task_side, commands):
     commands('echo', echo)
     task, client = await _connect(task_side)
@@ -686,9 +811,9 @@ async def test_the_pipe_gate_asks_eaas_for_the_tasks_own_org(task_side, monkeypa
 
 
 def test_status_accepts_only_the_channel_token(task_side, monkeypatch):
-    monkeypatch.setenv('ROCKETRIDE_APIKEY', 'enginekey')
+    monkeypatch.setenv('RR_APIKEY', 'enginekey')
     assert task_side.http('/status', 'enginekey') == 401
-    monkeypatch.delenv('ROCKETRIDE_APIKEY')
+    monkeypatch.delenv('RR_APIKEY')
     assert task_side.http('/status', 'anything') == 401
     assert task_side.http('/status') == 401
     assert task_side.http('/status', TOKEN) == 200

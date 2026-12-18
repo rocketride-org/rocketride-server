@@ -35,7 +35,7 @@ regression would live: drop the guard in `bindFilters` and every unit test still
 passes while a join starts losing a branch's flush-time output.
 
 The pipeline is a diamond of buffer-and-flush nodes - `prompt` accumulates what
-it is written and emits the merged question only on `closing()`:
+it is written and emits the merged question only on `flush()`:
 
     webhook -> branch_a -\\
     webhook -> branch_b --> join -> response
@@ -62,10 +62,10 @@ import uuid
 # purpose: dispatching in declaration order would flush the join before either
 # branch, so this ordering is what makes the test adversarial.
 COMPONENTS = [
-    {'id': 'webhook_1', 'provider': 'webhook', 'config': {}, 'input': []},
+    {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}, 'input': []},
     {
         'id': 'join_1',
-        'provider': 'prompt',
+        'provider': 'rocketride.prompt',
         'config': {'instructions': ['Merge every branch contribution.']},
         'input': [
             {'lane': 'questions', 'from': 'branch_a'},
@@ -74,19 +74,19 @@ COMPONENTS = [
     },
     {
         'id': 'response_1',
-        'provider': 'response_questions',
+        'provider': 'rocketride.response_questions',
         'config': {},
         'input': [{'lane': 'questions', 'from': 'join_1'}],
     },
     {
         'id': 'branch_a',
-        'provider': 'prompt',
+        'provider': 'rocketride.prompt',
         'config': {'instructions': ['Contribution from branch A.']},
         'input': [{'lane': 'questions', 'from': 'webhook_1'}],
     },
     {
         'id': 'branch_b',
-        'provider': 'prompt',
+        'provider': 'rocketride.prompt',
         'config': {'instructions': ['Contribution from branch B.']},
         'input': [{'lane': 'questions', 'from': 'webhook_1'}],
     },
@@ -105,7 +105,7 @@ def _diamond_pipeline() -> dict:
         A pipeline dict ready for `client.use()`, with a fresh `project_id` so
         repeated runs never collide with a still-registered pipeline.
     """
-    return {'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': COMPONENTS}
+    return {'schema': 2, 'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': COMPONENTS}
 
 
 def _join_merge_size(response: dict) -> int:

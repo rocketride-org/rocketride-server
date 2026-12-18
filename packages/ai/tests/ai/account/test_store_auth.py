@@ -20,17 +20,20 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Authorization matrix for the storage scope grammar (FileStore + RequestContext).
+"""Authorization matrix for the storage roots (FileStore + RequestContext).
 
 The store is the security boundary: these tests drive REAL FileStore
 operations over a real filesystem backend and assert what each identity may
-resolve — scope grammar (@/Team, @/Org, @/User; ids and names), the system-tree rule
-(.logs / .deployments: internal|sys.admin only), the identity kinds
-(session / internal / engine), sys.admin and org.admin expansion, uniform denial (no existence
-leak), the normalization-bypass fuzz family, and cross-user write-lock
-exclusion on shared team paths.
+resolve — the flat roots of plan 2.5 (``@me/``, ``@<team>/``, ``@org/``,
+``=team/<tid>/``, ``=org/<oid>/``, ``=user/<uid>/``; names and ids), the
+retired ``@/User``, ``@/Team`` and ``@/Org`` spellings refused, the
+system-tree rule (.logs / .deployments: internal|sys.admin only), the identity
+kinds (session / internal / engine), sys.admin and org.admin expansion,
+uniform denial (no existence leak), the normalization-bypass fuzz family, and
+cross-user write-lock exclusion on shared team paths.
 """
 
+import os
 import shutil
 import tempfile
 from types import SimpleNamespace
@@ -40,6 +43,7 @@ import pytest
 from ai.account import file_store
 from ai.account.file_store import parse_scope
 from ai.account.models import RequestContext
+from ai.account.roots import Root
 from ai.account.store import Store, StorageError
 from ai.account.store_providers.filesystem import FilesystemStore
 
@@ -48,6 +52,18 @@ from ai.account.store_providers.filesystem import FilesystemStore
 # of the literal could drift, and a mismatched decode key fails as an opaque
 # 401 instead of a clear error.
 _SIGNING_KEY = 'test-signing-key-of-32-bytes-min!'
+
+# The retired store spellings (plan 11.1 B42): refused for every identity.
+_RETIRED = (
+    '@/User',
+    '@/User/x.txt',
+    '@/User/=user-1/x',
+    '@/Team/Development/x',
+    '@/Team/=team-1/x',
+    '@/Org',
+    '@/Org/x',
+    '@/Org/=org-1/x',
+)
 
 
 # ============================================================================
@@ -98,136 +114,150 @@ def _fs(store, account):
 
 
 # ============================================================================
-# Scope grammar parsing
+# Root parsing (the store's view of the one grammar)
 # ============================================================================
 
 
 class TestParseScope:
-    """parse_scope splits normalized paths into (kind, ref, rest) — the
-    joined-filesystem grammar rooted at @/: Team takes a mandatory
-    reference, User and Org are implicitly "me"/"my org" unless followed
-    by an =id reference. Case-exact, alias-free.
+    """parse_scope reads a normalized path through roots.parse_root and
+    refuses the roots that are no storage places.
     """
 
-    def test_plain_path_is_user_scope(self):
-        assert parse_scope('a/b/c.txt') == ('own', None, 'a/b/c.txt')
+    def test_plain_path_is_the_own_tree(self):
+        assert parse_scope('a/b/c.txt') == Root('none', '', False, 'a/b/c.txt')
+        assert parse_scope('') == Root('none', '', False, '')
 
-    def test_root_is_user_scope(self):
-        assert parse_scope('') == ('own', None, '')
+    def test_me_and_org_take_no_reference(self):
+        assert parse_scope('@me') == Root('me', '', False, '')
+        assert parse_scope('@me/My Files/a.txt') == Root('me', '', False, 'My Files/a.txt')
+        assert parse_scope('@org/policies/hr.md') == Root('org', '', False, 'policies/hr.md')
 
-    def test_team_with_rest(self):
-        assert parse_scope('@/Team/t1/reports/q3.md') == ('team', 't1', 'reports/q3.md')
+    def test_a_team_by_name(self):
+        assert parse_scope('@Development/reports/q3.md') == Root('team', 'Development', False, 'reports/q3.md')
 
-    def test_user_is_implicitly_me(self):
-        # No reference: everything after the sigil is already the path.
-        assert parse_scope('@/User') == ('user', None, '')
-        assert parse_scope('@/User/My Files/a.txt') == ('user', None, 'My Files/a.txt')
+    def test_id_roots(self):
+        assert parse_scope('=team/t1/x') == Root('team', 't1', True, 'x')
+        assert parse_scope('=org/o1/x') == Root('org', 'o1', True, 'x')
+        assert parse_scope('=user/u1/.logs/x') == Root('user', 'u1', True, '.logs/x')
 
-    def test_org_is_implicitly_my_org(self):
-        assert parse_scope('@/Org') == ('org', None, '')
-        assert parse_scope('@/Org/policies/hr.md') == ('org', None, 'policies/hr.md')
+    def test_root_words_ignore_case_and_ids_do_not(self):
+        assert parse_scope('@ME/x') == Root('me', '', False, 'x')
+        assert parse_scope('@Org/x') == Root('org', '', False, 'x')
+        assert parse_scope('=TEAM/T1/x') == Root('team', 'T1', True, 'x')
 
-    def test_explicit_id_references(self):
-        # '=' next segment: cross-boundary reference, not a path.
-        assert parse_scope('@/User/=u1/.logs/x') == ('user', '=u1', '.logs/x')
-        assert parse_scope('@/Org/=o1/x') == ('org', '=o1', 'x')
-
-    def test_bare_at_and_reserved_sigils_rejected(self):
-        # '@' itself is a virtual mount listing owned by cmd_store.
-        for spelling in ('@', '@anything/x'):
-            with pytest.raises(ValueError, match='Reserved'):
+    def test_roots_that_are_no_storage_place_are_refused(self):
+        for spelling in ('@spec/x', '@public/x', '=control/' + '1234abcd' * 4):
+            with pytest.raises(ValueError, match='not a storage place'):
                 parse_scope(spelling)
 
-    def test_team_without_reference_rejected(self):
-        with pytest.raises(ValueError, match='reference segment'):
-            parse_scope('@/Team')
-
-    def test_unknown_and_wrong_case_children_rejected(self):
-        # Case-exact, alias-free: '@/team' is an error, not a spelling.
-        for spelling in ('@/Files/x', '@/team/t1/x', '@/user/x', '@/ORG/x'):
-            with pytest.raises(ValueError, match='Unknown scope'):
+    def test_bare_at_and_unknown_id_kinds_are_refused(self):
+        # '@' itself is a virtual listing owned by cmd_store.
+        for spelling in ('@', '=abc', '=foo/x', '=team', '@team/x', '@user/x'):
+            with pytest.raises(ValueError):
                 parse_scope(spelling)
 
-    def test_top_of_scope_equals_names_reserved(self):
-        # A real '=x' entry would shadow id references — uncreatable.
-        for spelling in ('=abc', '@/User/=u1/=x', '@/Team/t1/=x', '@/Org/=o1/=x'):
-            with pytest.raises(ValueError, match='reserved for id references'):
+    @pytest.mark.parametrize('spelling', _RETIRED)
+    def test_retired_spellings_are_refused(self, spelling):
+        with pytest.raises(ValueError):
+            parse_scope(file_store.normalize_path(spelling))
+
+    def test_first_entry_under_a_root_is_reserved(self):
+        for spelling in ('@me/=x', '@me/@x', '=team/t1/=x', '@org/@x'):
+            with pytest.raises(ValueError, match='reserved'):
                 parse_scope(spelling)
 
-    def test_nested_equals_names_allowed(self):
-        # Only the FIRST segment of a scope is reserved.
-        assert parse_scope('docs/=weird.txt') == ('own', None, 'docs/=weird.txt')
+    def test_nested_sigil_names_allowed(self):
+        # Only the FIRST entry under a root is reserved.
+        assert parse_scope('docs/=weird.txt') == Root('none', '', False, 'docs/=weird.txt')
+        assert parse_scope('@me/docs/@x') == Root('me', '', False, 'docs/@x')
 
 
 # ============================================================================
-# Session identity — team scope
+# Session identity — team roots
 # ============================================================================
 
 
 class TestSessionTeamScope:
-    """A real session resolving @/Team paths."""
+    """A real session resolving @<team>/ and =team/<tid>/ paths."""
 
     @pytest.mark.asyncio
     async def test_team_by_id_resolves_and_writes(self, store):
         fs = _fs(store, _account())
-        await fs.write('@/Team/=team-1/docs/readme.md', b'shared')
+        await fs.write('=team/team-1/docs/readme.md', b'shared')
         # Physical location is the TEAM area, ids on disk.
-        assert fs._full_path('@/Team/=team-1/docs/readme.md') == 'teams/team-1/files/docs/readme.md'
+        assert fs._full_path('=team/team-1/docs/readme.md') == 'teams/team-1/files/docs/readme.md'
 
     @pytest.mark.asyncio
     async def test_team_by_display_name_resolves_to_id(self, store):
         fs = _fs(store, _account())
-        await fs.write('@/Team/Development/docs/readme.md', b'shared')
+        await fs.write('@Development/docs/readme.md', b'shared')
         # Names on the wire, ids on disk — both spellings hit ONE location.
-        assert (await fs.read('@/Team/=team-1/docs/readme.md')) == b'shared'
+        assert (await fs.read('=team/team-1/docs/readme.md')) == b'shared'
+
+    def test_team_names_match_ignoring_case(self, store):
+        fs = _fs(store, _account())
+        for spelling in ('@development/x', '@DEVELOPMENT/x', '@DeVeLoPmEnT/x'):
+            assert fs._full_path(spelling) == 'teams/team-1/files/x'
+
+    def test_team_ids_compare_exactly(self, store):
+        fs = _fs(store, _account())
+        with pytest.raises(PermissionError, match='Access denied for scoped path'):
+            fs._full_path('=team/TEAM-1/x')
 
     @pytest.mark.asyncio
     async def test_two_members_share_one_location(self, store):
         member_a = store._file_store(_ctx(_account(user_id='user-a')))
         member_b = store._file_store(_ctx(_account(user_id='user-b')))
-        await member_a.write('@/Team/=team-1/tmp/x.txt', b'from A')
-        assert (await member_b.read('@/Team/=team-1/tmp/x.txt')) == b'from A'
+        await member_a.write('=team/team-1/tmp/x.txt', b'from A')
+        assert (await member_b.read('@Development/tmp/x.txt')) == b'from A'
 
     def test_foreign_team_denied_uniformly(self, store):
         fs = _fs(store, _account())
-        with pytest.raises(PermissionError, match='Access denied for scoped path'):
-            fs._full_path('@/Team/=team-elsewhere/x.txt')
+        for spelling in ('=team/team-elsewhere/x.txt', '@Elsewhere/x.txt'):
+            with pytest.raises(PermissionError, match='Access denied for scoped path'):
+                fs._full_path(spelling)
 
     def test_member_without_task_store_denied_same_message(self, store):
         fs = _fs(store, _account(team_perms=['task.monitor']))
-        with pytest.raises(PermissionError, match='Access denied for scoped path'):
-            fs._full_path('@/Team/=team-1/x.txt')
+        for spelling in ('=team/team-1/x.txt', '@Development/x.txt'):
+            with pytest.raises(PermissionError, match='Access denied for scoped path'):
+                fs._full_path(spelling)
 
     def test_ambiguous_name_denied_same_message(self, store):
-        # Two teams sharing a display name: name addressing fails closed with
-        # the SAME message as unknown/foreign (id addressing always works).
-        account = _account(extra_teams=[{'id': 'team-2', 'name': 'Development', 'permissions': ['task.store']}])
+        # Two teams whose names differ only by case (data from before the
+        # name_key rule): name addressing fails closed with the SAME message
+        # as unknown/foreign (id addressing always works).
+        account = _account(extra_teams=[{'id': 'team-2', 'name': 'development', 'permissions': ['task.store']}])
         fs = store._file_store(_ctx(account))
         with pytest.raises(PermissionError, match='Access denied for scoped path'):
-            fs._full_path('@/Team/Development/x.txt')
-        assert fs._full_path('@/Team/=team-1/x.txt') == 'teams/team-1/files/x.txt'
+            fs._full_path('@Development/x.txt')
+        assert fs._full_path('=team/team-1/x.txt') == 'teams/team-1/files/x.txt'
 
     def test_names_and_ids_cannot_shadow(self, store):
-        # v2: a bare segment is ONLY a name, '=x' is ONLY an id — a team
-        # NAMED like another team's id resolves by name to its own id.
+        # '@x' is ONLY a name, '=team/x' is ONLY an id — a team NAMED like
+        # another team's id resolves by name to its own id.
         account = _account(extra_teams=[{'id': 'team-x', 'name': 'team-1', 'permissions': ['task.store']}])
         fs = store._file_store(_ctx(account))
-        assert fs._full_path('@/Team/team-1/f').startswith('teams/team-x/')
-        assert fs._full_path('@/Team/=team-1/f').startswith('teams/team-1/')
+        assert fs._full_path('@team-1/f').startswith('teams/team-x/')
+        assert fs._full_path('=team/team-1/f').startswith('teams/team-1/')
 
-    def test_id_reference_traversal_guard(self, store):
-        # '=..' / '=.' / '=' must never embed into the physical path.
+    def test_id_root_traversal_guard(self, store):
+        # '..' never embeds into the physical path, and an id root needs its id.
         fs = _fs(store, _account(sys_perms=['sys.admin']))
-        for evil in ('@/Team/=../x', '@/Team/=./x', '@/Team/=/x', '@/User/=../x'):
-            with pytest.raises(ValueError, match='Invalid id reference|reference segment'):
+        for evil in ('=team/../x', '=user/../x', '=org/..'):
+            with pytest.raises(ValueError, match='traversal'):
+                fs._full_path(evil)
+        for evil in ('=team', '=org/', '=user'):
+            with pytest.raises(ValueError, match='requires an id'):
                 fs._full_path(evil)
 
     def test_no_org_session_denied(self, store):
         account = _account()
         account.organization = None
         fs = store._file_store(_ctx(account))
-        with pytest.raises(PermissionError, match='Access denied for scoped path'):
-            fs._full_path('@/Team/=team-1/x')
+        for spelling in ('=team/team-1/x', '@Development/x'):
+            with pytest.raises(PermissionError, match='Access denied for scoped path'):
+                fs._full_path(spelling)
 
     def test_unauthenticated_context_denied(self, store):
         fs = store._file_store(RequestContext(account_info=None), client_id='user-1')
@@ -236,85 +266,88 @@ class TestSessionTeamScope:
 
     def test_sys_admin_bypasses_team_membership(self, store):
         fs = _fs(store, _account(team_perms=[], sys_perms=['sys.admin']))
-        assert fs._full_path('@/Team/=team-1/x') == 'teams/team-1/files/x'
+        assert fs._full_path('=team/team-1/x') == 'teams/team-1/files/x'
+        assert fs._full_path('@Development/x') == 'teams/team-1/files/x'
 
     def test_sys_admin_crosses_boundaries_by_id_only(self, store):
-        # The support capability: foreign teams/orgs/users by =id and ONLY
-        # by =id (names still resolve through the admin's own dictionary).
+        # The support capability: foreign teams/orgs/users by id and ONLY by
+        # id (names still resolve through the admin's own dictionary).
         fs = _fs(store, _account(sys_perms=['sys.admin']))
-        assert fs._full_path('@/Team/=foreign-team/x') == 'teams/foreign-team/files/x'
-        assert fs._full_path('@/Org/=foreign-org/x') == 'orgs/foreign-org/files/x'
-        assert fs._full_path('@/User/=other-user/notes.txt') == 'users/other-user/files/notes.txt'
+        assert fs._full_path('=team/foreign-team/x') == 'teams/foreign-team/files/x'
+        assert fs._full_path('=org/foreign-org/x') == 'orgs/foreign-org/files/x'
+        assert fs._full_path('=user/other-user/notes.txt') == 'users/other-user/files/notes.txt'
         with pytest.raises(PermissionError, match='Access denied for scoped path'):
-            fs._full_path('@/Team/TheirTeamName/x')
+            fs._full_path('@TheirTeamName/x')
 
     def test_sys_admin_full_access_to_foreign_system_trees(self, store):
         # sys.admin may do ANYTHING with system trees, anywhere.
         fs = _fs(store, _account(sys_perms=['sys.admin']))
-        assert fs._full_path('@/User/=other-user/.logs/p1/x.jsonl')
-        assert fs._full_path('@/User/=other-user/.deployments/p1.json')
+        assert fs._full_path('=user/other-user/.logs/p1/x.jsonl')
+        assert fs._full_path('=user/other-user/.deployments/p1.json')
 
-    def test_ordinary_session_cannot_use_user_scope(self, store):
+    def test_ordinary_session_cannot_use_a_user_root(self, store):
         fs = _fs(store, _account())
-        with pytest.raises(PermissionError, match='Access denied for scoped path'):
-            fs._full_path('@/User/=user-1/x')  # not even for yourself
+        for spelling in ('=user/user-1/x', '=user/other/x'):
+            with pytest.raises(PermissionError, match='Access denied for scoped path'):
+                fs._full_path(spelling)  # not even for yourself
 
 
 # ============================================================================
-# Session identity — org scope
+# Session identity — org roots
 # ============================================================================
 
 
 class TestSessionOrgScope:
-    """@/Org is implicitly the caller's ONE org — org.admin-only."""
+    """@org/ is the caller's ONE active org; =org/<oid>/ names it by id — org.admin only."""
 
-    def test_org_admin_resolves_implicitly_and_by_id(self, store):
+    def test_org_admin_resolves_by_word_and_by_id(self, store):
         fs = _fs(store, _account(org_perms=['org.admin']))
-        # Implicit spelling: the segment after @/Org is already the path.
-        assert fs._full_path('@/Org/policies/hr.md') == 'orgs/org-1/files/policies/hr.md'
-        # Explicit own-org id reference still resolves to the same tree.
-        assert fs._full_path('@/Org/=org-1/x') == 'orgs/org-1/files/x'
+        assert fs._full_path('@org/policies/hr.md') == 'orgs/org-1/files/policies/hr.md'
+        assert fs._full_path('@ORG/x') == 'orgs/org-1/files/x'
+        # The own org by id resolves to the same tree.
+        assert fs._full_path('=org/org-1/x') == 'orgs/org-1/files/x'
 
     def test_plain_member_denied(self, store):
         fs = _fs(store, _account())
-        for spelling in ('@/Org/x', '@/Org/=org-1/x'):
+        for spelling in ('@org/x', '=org/org-1/x'):
             with pytest.raises(PermissionError, match='Access denied for scoped path'):
                 fs._full_path(spelling)
 
     def test_foreign_org_denied(self, store):
         fs = _fs(store, _account(org_perms=['org.admin']))
         with pytest.raises(PermissionError, match='Access denied for scoped path'):
-            fs._full_path('@/Org/=other-org/x')
+            fs._full_path('=org/other-org/x')
 
     def test_no_org_session_denied(self, store):
         account = _account(org_perms=['org.admin'])
         account.organization = None
         fs = _fs(store, account)
         with pytest.raises(PermissionError, match='Access denied for scoped path'):
-            fs._full_path('@/Org/x')
+            fs._full_path('@org/x')
 
 
 # ============================================================================
-# Session identity — the @/User joined-mode alias
+# Session identity — @me
 # ============================================================================
 
 
-class TestJoinedUserAlias:
-    """@/User/<rest> is the joined-mode spelling of the caller's OWN tree."""
+class TestMeRoot:
+    """@me/<rest> is the rooted spelling of the caller's OWN tree."""
 
     @pytest.mark.asyncio
     async def test_both_spellings_hit_one_tree(self, store):
         fs = _fs(store, _account())
-        await fs.write('@/User/My Files/a.txt', b'joined')
-        # Simple-mode spelling reads the same physical file.
-        assert (await fs.read('My Files/a.txt')) == b'joined'
-        assert fs._full_path('@/User/My Files/a.txt') == fs._full_path('My Files/a.txt')
+        await fs.write('@me/My Files/a.txt', b'mine')
+        # The plain spelling reads the same physical file.
+        assert (await fs.read('My Files/a.txt')) == b'mine'
+        assert fs._full_path('@me/My Files/a.txt') == fs._full_path('My Files/a.txt')
+        assert fs._full_path('@Me/My Files/a.txt') == fs._full_path('My Files/a.txt')
 
-    def test_alias_is_unconditional_like_plain_paths(self, store):
+    def test_me_is_unconditional_like_plain_paths(self, store):
         # Ownership IS the authorization: the caller's own tree consults no
-        # team- or org-carried permission — alias and plain spelling alike.
+        # team- or org-carried permission — rooted and plain spelling alike.
         fs = _fs(store, _account(team_perms=['task.monitor']))
-        assert fs._full_path('@/User/x.txt') == 'users/user-1/files/x.txt'
+        assert fs._full_path('@me/x.txt') == 'users/user-1/files/x.txt'
 
     def test_own_tree_survives_teamless_org(self, store):
         # The org-switch regression: a user whose ACTIVE org holds none of
@@ -325,12 +358,41 @@ class TestJoinedUserAlias:
         assert store._file_store(_ctx(teamless))._full_path('workspace/f.txt') == 'users/user-1/files/workspace/f.txt'
         orgless = _account()
         orgless.organization = None
-        assert store._file_store(_ctx(orgless))._full_path('workspace/f.txt') == 'users/user-1/files/workspace/f.txt'
+        assert (
+            store._file_store(_ctx(orgless))._full_path('@me/workspace/f.txt') == 'users/user-1/files/workspace/f.txt'
+        )
 
-    def test_alias_system_trees_still_denied(self, store):
+    def test_me_system_trees_still_denied(self, store):
         fs = _fs(store, _account())
         with pytest.raises(PermissionError, match='system-owned'):
-            fs._full_path('@/User/.logs/p1/x.jsonl')
+            fs._full_path('@me/.logs/p1/x.jsonl')
+
+
+# ============================================================================
+# The retired spellings
+# ============================================================================
+
+
+class TestRetiredSpellings:
+    """@/User, @/Team/<ref> and @/Org are gone for every identity (B42)."""
+
+    @pytest.mark.parametrize('spelling', _RETIRED)
+    def test_session_refused(self, store, spelling):
+        fs = _fs(store, _account(org_perms=['org.admin']))
+        with pytest.raises(ValueError):
+            fs._full_path(spelling)
+
+    @pytest.mark.parametrize('spelling', _RETIRED)
+    def test_sys_admin_refused(self, store, spelling):
+        fs = _fs(store, _account(sys_perms=['sys.admin']))
+        with pytest.raises(ValueError):
+            fs._full_path(spelling)
+
+    @pytest.mark.parametrize('spelling', _RETIRED)
+    def test_internal_refused(self, store, spelling):
+        fs = store._file_store(RequestContext.internal('run-log'), client_id='user-1')
+        with pytest.raises(ValueError):
+            fs._full_path(spelling)
 
 
 # ============================================================================
@@ -356,21 +418,25 @@ class TestSystemTrees:
     def test_sessions_fully_denied_team_scope(self, store):
         fs = _fs(store, _account())
         with pytest.raises(PermissionError, match='system-owned'):
-            fs._full_path('@/Team/=team-1/.logs/p1/x.jsonl')
+            fs._full_path('=team/team-1/.logs/p1/x.jsonl')
         with pytest.raises(PermissionError, match='system-owned'):
-            fs._full_path('@/Team/Development/.deployments/p1.json')
+            fs._full_path('@Development/.deployments/p1.json')
 
     def test_sys_admin_may_do_anything(self, store):
         fs = _fs(store, _account(sys_perms=['sys.admin']))
         assert fs._full_path('.logs/p1/x.jsonl') == 'users/user-1/files/.logs/p1/x.jsonl'
-        assert fs._full_path('@/Team/=team-1/.deployments/p1.json') == ('teams/team-1/files/.deployments/p1.json')
+        assert fs._full_path('=team/team-1/.deployments/p1.json') == ('teams/team-1/files/.deployments/p1.json')
 
-    def test_internal_identity_requires_id_references(self, store):
-        # Internal has no name dictionary: bare (name) references deny.
+    def test_internal_identity_requires_id_roots(self, store):
+        # Internal has no name dictionary and no org context: a team name and
+        # @org mean nothing to it and deny; id roots resolve with no checks.
         fs = store._file_store(RequestContext.internal('run-log'), client_id='user-1')
-        with pytest.raises(PermissionError, match='Access denied for scoped path'):
-            fs._full_path('@/Team/Development/x')
-        assert fs._full_path('@/Team/=team-1/x') == 'teams/team-1/files/x'
+        for spelling in ('@Development/x', '@org/x'):
+            with pytest.raises(PermissionError, match='Access denied for scoped path'):
+                fs._full_path(spelling)
+        assert fs._full_path('=team/team-1/x') == 'teams/team-1/files/x'
+        assert fs._full_path('=org/org-9/x') == 'orgs/org-9/files/x'
+        assert fs._full_path('=user/user-9/x') == 'users/user-9/files/x'
 
     @pytest.mark.asyncio
     async def test_internal_identity_writes_logs(self, store):
@@ -379,12 +445,252 @@ class TestSystemTrees:
         # system-tree gate by design — reordering resolve_scope turns this red.
         fs = store._file_store(RequestContext.internal('run-log'), client_id='user-1')
         await fs.write('.logs/p1/seg.jsonl', b'{}')
-        await fs.write('@/Team/=team-1/.logs/p1/seg.jsonl', b'{}')
+        await fs.write('=team/team-1/.logs/p1/seg.jsonl', b'{}')
+
+
+class TestSystemTreeSpellings:
+    """A system tree is refused by every spelling the filesystem store answers as it; an object store keeps them apart."""
+
+    @pytest.mark.parametrize(
+        'spelling',
+        [
+            '.Deployments/p1.json',
+            '.DEPLOYMENTS/p1.json',
+            '@me/.Logs/p1/x.jsonl',
+            '.LOGS/p1/x.jsonl',
+            '=team/team-1/.Deployments/p1.json',
+        ],
+    )
+    def test_a_case_variant_is_system_owned_on_the_filesystem_store(self, store, spelling):
+        fs = _fs(store, _account())
+        with pytest.raises(PermissionError, match='system-owned'):
+            fs._full_path(spelling)
+
+    @pytest.mark.asyncio
+    async def test_a_case_variant_never_reads_or_deletes_the_system_tree(self, store):
+        # The registry file as the deploy commands write it, under the internal identity
+        internal = store._file_store(RequestContext.internal('deploy'), client_id='user-1')
+        await internal.write('.deployments/p1.json', b'{"secret": 1}')
+
+        # Every verb an ordinary session could aim at it through another spelling is refused
+        fs = _fs(store, _account())
+        with pytest.raises(PermissionError, match='system-owned'):
+            await fs.read('.Deployments/p1.json')
+        with pytest.raises(PermissionError, match='system-owned'):
+            await fs.write('.DEPLOYMENTS/p1.json', b'{}')
+        with pytest.raises(PermissionError, match='system-owned'):
+            await fs.delete('.Deployments/p1.json')
+        with pytest.raises(PermissionError, match='system-owned'):
+            await fs.rename('.Deployments/p1.json', 'stolen.json')
+        assert await internal.read('.deployments/p1.json') == b'{"secret": 1}'
+
+    def test_an_object_store_keeps_a_case_variant_apart(self):
+        from ai.account.store_providers.memory import MemoryStore
+
+        # A store that never folds names holds '.Deployments' as a folder of its own
+        fs = _fs(Store(MemoryStore()), _account())
+        assert fs._full_path('.Deployments/p1.json') == 'users/user-1/files/.Deployments/p1.json'
+        with pytest.raises(PermissionError, match='system-owned'):
+            fs._full_path('.deployments/p1.json')
+
+
+# The spellings Windows opens as a system tree that a case fold does not catch: a trailing dot or space
+# (dropped when the name is opened) and an 8.3 short name (``LOGS~1`` for ``.logs``)
+_WINDOWS_ALIASES = ('.logs./a.txt', '.logs /a.txt', 'LOGS~1/a.txt', '.Deployments./x', 'DEPLOY~1/x')
+
+
+async def _every_verb(fs, path):
+    """Aim each file verb at ``path``; return the verbs that were NOT refused as an invalid path."""
+    verbs = {
+        'read': lambda: fs.read(path),
+        'write': lambda: fs.write(path, b'x'),
+        'delete': lambda: fs.delete(path),
+        'list': lambda: fs.list_dir(path.rsplit('/', 1)[0]),
+        'rename-from': lambda: fs.rename(path, 'stolen.txt'),
+        'rename-to': lambda: fs.rename('mine.txt', path),
+    }
+    passed = []
+    for verb, call in verbs.items():
+        try:
+            await call()
+        except ValueError:
+            continue
+        except Exception:  # noqa: BLE001 - any other outcome means the path was accepted as a name
+            pass
+        passed.append(verb)
+    return passed
+
+
+class TestWindowsAliasesOfSystemTrees:
+    """No spelling that Windows reads as a system tree reaches it: refused as an invalid path before any lookup."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('spelling', _WINDOWS_ALIASES)
+    async def test_an_alias_is_refused_for_every_verb_on_a_windows_filesystem_store(self, store, monkeypatch, spelling):
+        # The store as it is on Windows, which drops a trailing dot or space when it opens a name
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', True, raising=False)
+
+        # The tree the alias would open, as the run-log writer keeps it
+        internal = store._file_store(RequestContext.internal('run-log'), client_id='user-1')
+        await internal.write('.logs/a.txt', b'secret')
+        await internal.write('.deployments/x', b'secret')
+        fs = _fs(store, _account())
+        await fs.write('mine.txt', b'mine')
+
+        assert await _every_verb(fs, spelling) == []
+        assert await internal.read('.logs/a.txt') == b'secret'
+        assert await internal.read('.deployments/x') == b'secret'
+
+    @pytest.mark.parametrize('name', ['a.txt.', 'a.txt ', 'dir./a.txt', 'dir /a.txt', '...'])
+    def test_a_name_ending_in_a_dot_or_a_space_is_refused_on_a_windows_filesystem_store(self, store, monkeypatch, name):
+        # Windows drops those characters when it opens the name, so the spelling would reach another name
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', True, raising=False)
+        fs = _fs(store, _account())
+        with pytest.raises(ValueError, match='ends in'):
+            fs._full_path(name)
+
+    @pytest.mark.parametrize('name', ['report.', 'Q1 ', 'dir./a.txt', 'dir /a.txt', '.logs./a.txt'])
+    def test_a_name_ending_in_a_dot_or_a_space_is_its_own_on_a_posix_filesystem_store(self, store, monkeypatch, name):
+        # The store as it is on Linux or macOS: the name is opened as written, so it reaches no other name
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', False, raising=False)
+        fs = _fs(store, _account())
+        assert fs._full_path(name) == f'users/user-1/files/{name}'
+
+    @pytest.mark.parametrize('drops', [True, False])
+    def test_a_short_name_is_refused_on_every_filesystem_store(self, store, monkeypatch, drops):
+        # The volume answers a short name (NTFS, whichever system mounts it), not the path rules of the server
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', drops, raising=False)
+        fs = _fs(store, _account())
+        with pytest.raises(ValueError, match='short name'):
+            fs._full_path('LOGS~1/a.txt')
+
+    @pytest.mark.parametrize('drops', [True, False])
+    @pytest.mark.parametrize('name', ['QA~1', 'Research.', 'Plan '])
+    def test_a_team_name_is_a_lookup_name_not_a_folder(self, store, monkeypatch, drops, name):
+        # A name check_team_name accepts reaches its team: the team id, not the name, is the folder
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', drops, raising=False)
+        account = _account(extra_teams=[{'id': 'team-9', 'name': name, 'permissions': ['task.store']}])
+        fs = _fs(store, account)
+        assert fs._full_path(f'@{name}/notes.txt') == 'teams/team-9/files/notes.txt'
+
+    def test_a_team_name_shaped_as_a_system_tree_alias_reaches_no_system_tree(self, store):
+        # With no team of that name the lookup fails as any unknown name does; no folder is named by it
+        fs = _fs(store, _account())
+        with pytest.raises(PermissionError, match='Access denied'):
+            fs._full_path('@LOGS~1/a.txt')
+
+    @pytest.mark.parametrize(
+        'path',
+        [
+            'LOGS~1/a.txt',
+            '@me/LOGS~1/a.txt',
+            '@Development/LOGS~1/a.txt',
+            '@org/LOGS~1/a.txt',
+            '=team/team-1/LOGS~1/a.txt',
+            '=team/TEAM-1~1/a.txt',
+            '=org/ORG-1~1/a.txt',
+            '=user/USER-1~1/a.txt',
+        ],
+    )
+    @pytest.mark.parametrize('identity', ['sys.admin', 'internal'])
+    def test_a_short_name_in_a_folder_or_an_id_is_refused_under_every_root(self, store, path, identity):
+        # The rest and an id are folders on the volume, whoever resolves them, so the alias rules hold for both
+        if identity == 'internal':
+            fs = store._file_store(RequestContext.internal('run-log'), client_id='user-1')
+        else:
+            fs = _fs(store, _account(org_perms=('org.admin',), sys_perms=(identity,)))
+        with pytest.raises(ValueError, match='short name'):
+            fs._full_path(path)
+
+    @pytest.mark.parametrize(
+        'path', ['@me/dir./a.txt', '@Development/dir /a.txt', '=team/team-1./a.txt', '=user/user-1 /a.txt']
+    )
+    def test_a_trailing_dot_in_a_folder_or_an_id_is_refused_on_a_windows_filesystem_store(
+        self, store, monkeypatch, path
+    ):
+        # The rest and an id are opened by Windows' path rules, which drop the dot or the space
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', True, raising=False)
+        fs = _fs(store, _account(sys_perms=('sys.admin',)))
+        with pytest.raises(ValueError, match='ends in'):
+            fs._full_path(path)
+
+    def test_the_filesystem_store_drops_trailing_dots_only_on_windows(self):
+        # Only Windows' path rules drop them (the store resolves every path through them there)
+        assert getattr(FilesystemStore, 'drops_trailing_dots', True) is (os.name == 'nt')
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(os.name == 'nt', reason='Windows opens report. as report')
+    async def test_a_file_ending_in_a_dot_is_listed_read_and_deleted_on_a_posix_filesystem_store(self, store):
+        # A file whose name ends in a dot, as the volume holds it, reached through every verb
+        fs = _fs(store, _account())
+        await fs.write('report.', b'kept')
+        assert await fs.read('report.') == b'kept'
+        await fs.delete('report.')
+        assert (await fs.stat('report.'))['exists'] is False
+
+    @pytest.mark.parametrize('name', ['a.txt.', 'a.txt ', 'dir./a.txt', 'dir /a.txt', '...'])
+    def test_normalize_path_keeps_a_name_ending_in_a_dot_or_a_space(self, name):
+        # The refusal belongs to the store that drops those characters; normalization knows no store
+        assert file_store.normalize_path(name) == name
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('name', ['notes.', 'Q1 ', 'dir./a.txt', 'dir /a.txt'])
+    async def test_an_object_store_reads_and_deletes_a_name_ending_in_a_dot_or_a_space(self, name):
+        from ai.account.store_providers.memory import MemoryStore
+
+        # An object store keeps such a name as one of its own, so an existing object stays reachable
+        fs = _fs(Store(MemoryStore()), _account())
+        await fs.write(name, b'kept')
+        assert await fs.read(name) == b'kept'
+        await fs.delete(name)
+        assert (await fs.stat(name))['exists'] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'name', ['notes~draft.txt', 'a~b/c.txt', 'v1.2/report.final.txt', 'x~1y.txt', 'LONGNAME~1/a']
+    )
+    async def test_ordinary_names_with_a_tilde_or_an_inner_dot_still_work(self, store, name):
+        fs = _fs(store, _account())
+        await fs.write(name, b'ok')
+        assert await fs.read(name) == b'ok'
+
+    @pytest.mark.parametrize('backend', ['memory', 's3', 'azure'])
+    def test_an_object_store_takes_a_trailing_dot_or_space_and_a_short_name(self, backend):
+        from ai.account.store_providers.azure import AzureBlobStore
+        from ai.account.store_providers.memory import MemoryStore
+        from ai.account.store_providers.s3 import S3Store
+
+        # Resolution reads only the backend's folding; the object stores are built without a connection
+        raw = {
+            'memory': MemoryStore,
+            's3': lambda: object.__new__(S3Store),
+            'azure': lambda: object.__new__(AzureBlobStore),
+        }
+        fs = _fs(Store(raw[backend]()), _account())
+
+        # Nothing drops a trailing dot or space there: each spelling is a folder of its own
+        for spelling in ('.logs./a.txt', '.logs /a.txt', '.Deployments./x'):
+            assert fs._full_path(spelling) == f'users/user-1/files/{spelling}'
+        # No short names there: LOGS~1 is a folder of its own
+        assert fs._full_path('LOGS~1/a.txt') == 'users/user-1/files/LOGS~1/a.txt'
+
+    @pytest.mark.parametrize('spelling', ['@Development/.logs./x', '@Development/.Logs/x', '@Development/LOGS~1/x'])
+    def test_a_declared_root_cannot_name_a_system_tree_by_another_spelling(self, spelling):
+        with pytest.raises((PermissionError, ValueError)):
+            file_store.declared_roots(
+                [spelling], owner_kind='user', owner_id='user-1', org_id='org-1', account_info=_account()
+            )
+
+    def test_a_declared_root_of_an_ordinary_folder_still_resolves(self):
+        [root] = file_store.declared_roots(
+            ['@Development/kb~notes/x'], owner_kind='user', owner_id='user-1', org_id='org-1', account_info=_account()
+        )
+        assert root.rest == 'kb~notes/x'
 
 
 class TestSysAdminCrossingAudit:
-    """sys.admin ``=id`` resolutions are the ONE place resolve_scope crosses
-    the boundary instead of enforcing it — every crossing must leave an audit
+    """sys.admin id resolutions are the ONE place resolve_scope crosses the
+    boundary instead of enforcing it — every crossing must leave an audit
     record, while member resolutions and the wire response stay
     indistinguishable from ordinary resolves.
     """
@@ -401,13 +707,13 @@ class TestSysAdminCrossingAudit:
 
     def test_foreign_team_id_crossing_is_audited(self, store, audited):
         fs = _fs(store, _account(sys_perms=['sys.admin']))
-        assert fs._full_path('@/Team/=team-9/x') == 'teams/team-9/files/x'
+        assert fs._full_path('=team/team-9/x') == 'teams/team-9/files/x'
         assert ('user-1', 'teams/team-9') in audited
 
     def test_foreign_org_and_user_crossings_are_audited(self, store, audited):
         fs = _fs(store, _account(sys_perms=['sys.admin']))
-        fs._full_path('@/Org/=org-9/x')
-        fs._full_path('@/User/=user-9/x')
+        fs._full_path('=org/org-9/x')
+        fs._full_path('=user/user-9/x')
         targets = [t for _, t in audited]
         assert 'orgs/org-9' in targets and 'users/user-9' in targets
 
@@ -415,66 +721,49 @@ class TestSysAdminCrossingAudit:
         # A sys.admin resolving a team they are a MEMBER of crosses nothing —
         # the audit channel records crossings, not routine member access.
         fs = _fs(store, _account(sys_perms=['sys.admin']))
-        assert fs._full_path('@/Team/=team-1/x') == 'teams/team-1/files/x'
+        assert fs._full_path('=team/team-1/x') == 'teams/team-1/files/x'
+        assert fs._full_path('=org/org-1/x') == 'orgs/org-1/files/x'
         assert audited == []
 
 
 # ============================================================================
-# Engine identity — subprocess tool nodes
+# Engine identity — a node's self.files
 # ============================================================================
 
 
 class TestEngineIdentity:
-    """RequestContext.engine: user scope only, reserved subtrees denied."""
+    """RequestContext.engine: plain paths only, inside the .node-storage folder of one scope."""
 
-    def test_scoped_paths_rejected(self, store):
-        # EVERY sigil spelling is rejected — including @/User, which merely
-        # aliases the own tree for sessions: LLM-generated paths inside the
-        # subprocess must never speak the scope grammar at all.
-        fs = store._file_store(RequestContext.engine('user-1'), client_id='user-1')
-        for spelling in ('@/Team/=team-1/x', '@/Org/=org-1/x', '@/Org/x', '@/User/x'):
-            with pytest.raises(PermissionError, match='engine context'):
+    ROOT = 'users/user-1/files/.node-storage'
+
+    def test_rooted_paths_rejected(self, store):
+        # EVERY root is rejected — the node door consumed the one scope word
+        # a path may begin with, so a root here is a second one, or an escape
+        fs = store._file_store(RequestContext.engine('user-1'), client_id='user-1', root=self.ROOT)
+        for spelling in ('=team/team-1/x', '=org/org-1/x', '=user/user-1/x', '@org/x', '@me/x', '@Development/x'):
+            with pytest.raises(PermissionError, match='leaves .node-storage'):
                 fs._full_path(spelling)
+        with pytest.raises(ValueError):
+            fs._full_path('../x')
 
-    def test_reserved_subtrees_rejected(self, store):
-        fs = store._file_store(RequestContext.engine('user-1'), client_id='user-1')
-        for subtree in ('.logs/p/x', '.deployments/p.json'):
-            with pytest.raises(PermissionError, match='engine context'):
-                fs._full_path(subtree)
+    def test_an_engine_context_needs_its_root(self, store):
+        # Without its folder a node's store would fall back to nothing at all: refused
+        with pytest.raises(ValueError, match='needs its .node-storage root'):
+            store._file_store(RequestContext.engine('user-1'), client_id='user-1')
 
     @pytest.mark.asyncio
-    async def test_plain_paths_work_unchecked(self, store):
-        fs = store._file_store(RequestContext.engine('user-1'), client_id='user-1')
+    async def test_paths_resolve_inside_the_folder(self, store):
+        fs = store._file_store(RequestContext.engine('user-1'), client_id='user-1', root=self.ROOT)
         await fs.write('notes/todo.md', b'x')
         assert (await fs.read('notes/todo.md')) == b'x'
-
-    @pytest.mark.asyncio
-    async def test_storage_anchor_chroots_deploy_runs(self, store):
-        # Deploy runs anchor at a task-specific TEAM subtree; the node's
-        # plain relative paths are identical to dev — only the anchor moves.
-        fs = store._file_store(
-            RequestContext.engine('user-1'),
-            client_id='user-1',
-            root='teams/team-1/files/tasks/proj-1',
-        )
-        assert fs._full_path('out/report.csv') == 'teams/team-1/files/tasks/proj-1/out/report.csv'
-        await fs.write('out/report.csv', b'rows')
-        assert (await fs.read('out/report.csv')) == b'rows'
-
-    def test_storage_anchor_still_rejects_scopes_and_system_trees(self, store):
-        # The anchor widens NOTHING: sigils and system trees stay denied.
-        fs = store._file_store(
-            RequestContext.engine('user-1'),
-            client_id='user-1',
-            root='teams/team-1/files/tasks/proj-1',
-        )
-        with pytest.raises(PermissionError, match='engine context'):
-            fs._full_path('@/Team/=team-2/x')
-        with pytest.raises(PermissionError, match='engine context'):
-            fs._full_path('.logs/p/x')
+        assert fs._full_path('notes/todo.md') == f'{self.ROOT}/notes/todo.md'
+        # A system tree's name inside the folder is the nodes' own folder
+        assert fs._full_path('.logs/p/x') == f'{self.ROOT}/.logs/p/x'
+        # A leading separator names a path inside the folder
+        assert fs._full_path('/etc/passwd') == f'{self.ROOT}/etc/passwd'
 
     def test_storage_anchor_validation(self, store):
-        # Malformed anchors (fed back from the task file) fail closed.
+        # Malformed anchors fail closed.
         for bad in ('', 'foo/bar', 'users/u1', 'teams/../files/x', 'teams/t/files/../up', 'users/u1/files/@x'):
             with pytest.raises(ValueError):
                 store._file_store(RequestContext.engine('user-1'), client_id='user-1', root=bad)
@@ -485,29 +774,46 @@ class TestEngineIdentity:
         with pytest.raises(ValueError, match='engine contexts only'):
             store._file_store(_ctx(_account()), root='users/user-1/files')
 
-    def test_engine_file_store_binds_task_identity_and_anchor(self, store, monkeypatch):
-        # The transparent path: identity + anchor come from the engine's
-        # published task (rocketlib.getTask) — zero node-level plumbing.
-        monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
-        monkeypatch.setattr(
-            Store,
-            '_get_current_task',
-            staticmethod(
-                lambda: {
-                    'identity': {'userId': 'user-1', 'teamId': 'team-1', 'orgId': 'org-1'},
-                    'storage': {'root': 'teams/team-1/files/tasks/proj-1'},
-                }
-            ),
-        )
-        fs = Store.engine_file_store()
-        assert fs._client_id == 'user-1'
-        assert fs._full_path('out/x.csv') == 'teams/team-1/files/tasks/proj-1/out/x.csv'
+    @pytest.mark.parametrize(
+        'owner, root',
+        [
+            ('=user/user-1', 'users/user-1/files/.node-storage'),
+            ('=team/team-1', 'teams/team-1/files/.node-storage'),
+            ('=org/org-1', 'orgs/org-1/files/.node-storage'),
+        ],
+    )
+    def test_node_storage_root_of_each_scope(self, owner, root):
+        assert file_store.node_storage_root(owner) == root
 
-    def test_engine_file_store_none_without_task(self, monkeypatch):
-        # Outside a running task (or without identity) there is no store.
-        for task in (None, {}, {'identity': {}}):
-            monkeypatch.setattr(Store, '_get_current_task', staticmethod(lambda t=task: t))
-            assert Store.engine_file_store() is None
+    def test_a_persons_node_storage_is_one_folder_an_org_and_a_teams_and_an_orgs_name_none(self):
+        # Failing first: a person's folder named no org, so a member of two orgs had one folder for both
+        root = file_store.node_storage_root
+        assert root('=user/user-1', 'org-1') == 'users/user-1/files/.node-storage/org-1'
+        assert root('=user/user-1', 'org-2') == 'users/user-1/files/.node-storage/org-2'
+        # A team and an org belong to one org already
+        assert root('=team/team-1', 'org-1') == 'teams/team-1/files/.node-storage'
+        assert root('=org/org-1', 'org-1') == 'orgs/org-1/files/.node-storage'
+        # An org id that is no path segment is refused, never joined
+        for bad in ('../org-2', 'a/b', '..', '@org'):
+            with pytest.raises(ValueError):
+                root('=user/user-1', bad)
+
+    @pytest.mark.parametrize('owner', ['user-1', '', '@me', '=public', '=user/', '=control/' + '0' * 32, '=user/a/b'])
+    def test_node_storage_root_refuses_what_is_no_scope(self, owner):
+        with pytest.raises(ValueError):
+            file_store.node_storage_root(owner)
+
+    def test_node_file_store_roots_a_scope_at_its_folder(self, store, monkeypatch):
+        # A node's self.files (plan 5.7): the server builds it from the scope
+        # the binding resolved, never from the subprocess
+        monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+        fs = Store.node_file_store('=team/team-1', 'engine:7:c1')
+        assert fs._ctx.source == 'engine' and fs._ctx.conn_id == 'engine:7:c1'
+        assert fs._full_path('out/x.csv') == 'teams/team-1/files/.node-storage/out/x.csv'
+        with pytest.raises(PermissionError, match='leaves .node-storage'):
+            fs._full_path('=team/team-2/x')
+        with pytest.raises(ValueError):
+            Store.node_file_store('team-1', 'engine:7:c1')
 
 
 # ============================================================================
@@ -516,17 +822,20 @@ class TestEngineIdentity:
 
 
 class TestNormalizationBypass:
-    """Every path spelling that NORMALIZES into the @ grammar must be
-    authorized as the @ grammar — never resolved around it.
+    """Every path spelling that NORMALIZES into the root grammar must be
+    authorized as that root — never resolved around it.
     """
 
     BYPASS_SPELLINGS = [
-        '\\@\\Team\\=team-else\\x',
-        '/@/Team/=team-else/x',
-        './@/Team/=team-else/x',
-        '@/Team//=team-else/x',
-        '//@/Team/=team-else/x',
-        '@/Team/./=team-else/x',
+        '\\=team\\team-else\\x',
+        '/=team/team-else/x',
+        './=team/team-else/x',
+        '=team//team-else/x',
+        '//=team/team-else/x',
+        '=team/./team-else/x',
+        '\\@Else\\x',
+        '/@else/x',
+        './@ELSE/x',
     ]
 
     @pytest.mark.parametrize('spelling', BYPASS_SPELLINGS)
@@ -544,7 +853,7 @@ class TestNormalizationBypass:
     def test_traversal_still_rejected(self, store):
         fs = _fs(store, _account())
         with pytest.raises(ValueError, match='traversal'):
-            fs._full_path('@/Team/=team-1/../../users/other/files/x')
+            fs._full_path('=team/team-1/../../users/other/files/x')
 
 
 # ============================================================================
@@ -553,34 +862,35 @@ class TestNormalizationBypass:
 
 
 class TestScopeRootGuards:
-    """Scope roots cannot be deleted, rmdir'd, or renamed."""
+    """Roots cannot be deleted, rmdir'd, or renamed."""
 
     @pytest.mark.asyncio
     async def test_rmdir_scope_root_rejected(self, store):
         fs = _fs(store, _account())
-        with pytest.raises(StorageError, match='scope root'):
-            await fs.rmdir('@/Team/=team-1', recursive=True)
+        for root in ('=team/team-1', '@Development'):
+            with pytest.raises(StorageError, match='scope root'):
+                await fs.rmdir(root, recursive=True)
 
     @pytest.mark.asyncio
     async def test_delete_scope_root_rejected(self, store):
         fs = _fs(store, _account())
         with pytest.raises(StorageError, match='scope root'):
-            await fs.delete('@/Team/=team-1')
+            await fs.delete('=team/team-1')
 
     @pytest.mark.asyncio
     async def test_rename_scope_root_rejected(self, store):
         fs = _fs(store, _account())
         with pytest.raises(StorageError, match='scope root'):
-            await fs.rename('@/Team/=team-1', '@/Team/=team-1/backup')
+            await fs.rename('=team/team-1', '=team/team-1/backup')
 
     @pytest.mark.asyncio
-    async def test_joined_mount_roots_rejected(self, store):
-        # The joined-mode mounts are scope roots too.
+    async def test_me_and_org_roots_rejected(self, store):
+        # @me and @org are roots too.
         fs = _fs(store, _account(org_perms=['org.admin']))
         with pytest.raises(StorageError, match='scope root'):
-            await fs.rmdir('@/User', recursive=True)
+            await fs.rmdir('@me', recursive=True)
         with pytest.raises(StorageError, match='scope root'):
-            await fs.delete('@/Org')
+            await fs.delete('@org')
 
     @pytest.mark.asyncio
     async def test_own_root_rejected(self, store):
@@ -605,23 +915,23 @@ class TestSharedWriteLocks:
         member_a = store._file_store(_ctx(_account(user_id='user-a')))
         member_b = store._file_store(_ctx(_account(user_id='user-b')))
 
-        handle = await member_a.open_write('@/Team/=team-1/shared.bin')
+        handle = await member_a.open_write('=team/team-1/shared.bin')
         with pytest.raises(StorageError, match='already open for writing'):
-            await member_b.open_write('@/Team/=team-1/shared.bin')
+            await member_b.open_write('@Development/shared.bin')
         await member_a.close_write(handle)
 
         # Released — B may now write.
-        handle_b = await member_b.open_write('@/Team/=team-1/shared.bin')
+        handle_b = await member_b.open_write('=team/team-1/shared.bin')
         await member_b.close_write(handle_b)
 
     @pytest.mark.asyncio
     async def test_store_close_all_handles_covers_all_instances(self, store):
         fs = store._file_store(_ctx(_account(user_id='user-a')))
-        await fs.open_write('@/Team/=team-1/dangling.bin')
+        await fs.open_write('=team/team-1/dangling.bin')
         # Disconnect-style cleanup through the Store, not the instance.
         await store.close_all_handles(fs._ctx.conn_id)
         # Lock released — reopening succeeds.
-        handle = await fs.open_write('@/Team/=team-1/dangling.bin')
+        handle = await fs.open_write('=team/team-1/dangling.bin')
         await fs.close_write(handle)
 
 
@@ -635,9 +945,9 @@ class TestSignedFetchUrls:
 
     Regression for PR #1686: the claim used to carry the WIRE spelling, which
     the fetch handler re-resolved under an internal identity — an identity
-    with no name dictionary and no org context, so '@/Team/<name>' and
-    '@/Org' URLs died with an unhandled PermissionError (HTTP 500). The
-    claim now IS the physical path; the handler serves it without resolving.
+    with no name dictionary and no org context, so team-name and org URLs
+    died with an unhandled PermissionError (HTTP 500). The claim now IS the
+    physical path; the handler serves it without resolving.
     """
 
     @staticmethod
@@ -661,9 +971,9 @@ class TestSignedFetchUrls:
             # The reviewer's failure matrix: every wire spelling must sign
             # its RESOLVED location — including the two that used to 500.
             ('reports/q1.csv', 'users/user-1/files/reports/q1.csv'),
-            ('@/User/reports/q1.csv', 'users/user-1/files/reports/q1.csv'),
-            ('@/Team/Development/q1.csv', 'teams/team-1/files/q1.csv'),
-            ('@/Team/=team-1/q1.csv', 'teams/team-1/files/q1.csv'),
+            ('@me/reports/q1.csv', 'users/user-1/files/reports/q1.csv'),
+            ('@Development/q1.csv', 'teams/team-1/files/q1.csv'),
+            ('=team/team-1/q1.csv', 'teams/team-1/files/q1.csv'),
         ],
     )
     async def test_claim_carries_resolved_path(self, store, wire_path, physical):
@@ -673,19 +983,19 @@ class TestSignedFetchUrls:
 
     @pytest.mark.asyncio
     async def test_org_claim_carries_resolved_path(self, store):
-        # '@/Org' needs org.admin — the second spelling that used to 500.
+        # '@org' needs org.admin — the second spelling that used to 500.
         fs = _fs(store, _account(org_perms=('org.admin',)))
-        url = await fs.get_url('@/Org/q1.csv')
+        url = await fs.get_url('@org/q1.csv')
         assert self._claim(url)['path'] == 'orgs/org-1/files/q1.csv'
 
     @pytest.mark.asyncio
     async def test_claim_serves_without_scope_resolution(self, store):
         # The fetch handler's whole job now: backend._get_full_path(claim).
-        # Write through the scope grammar, then locate the file the way the
+        # Write through the root grammar, then locate the file the way the
         # handler does — no FileStore, no identity, no resolve_scope.
         fs = _fs(store, _account())
-        await fs.write('@/Team/Development/q1.csv', b'data')
-        url = await fs.get_url('@/Team/Development/q1.csv')
+        await fs.write('@Development/q1.csv', b'data')
+        url = await fs.get_url('@Development/q1.csv')
         abs_path = store._store._get_full_path(self._claim(url)['path'])
         assert abs_path.is_file()
         assert abs_path.read_bytes() == b'data'
@@ -693,10 +1003,18 @@ class TestSignedFetchUrls:
     @pytest.mark.asyncio
     async def test_authorization_still_gates_issuance(self, store):
         # Signing the physical path must not weaken issuance: a session
-        # without org.admin cannot mint an @/Org capability at all.
+        # without org.admin cannot mint an @org capability at all.
         fs = _fs(store, _account())
         with pytest.raises(PermissionError):
-            await fs.get_url('@/Org/q1.csv')
+            await fs.get_url('@org/q1.csv')
+
+    @pytest.mark.asyncio
+    async def test_no_link_is_signed_without_a_key(self, store, monkeypatch):
+        # A key anyone could know would sign a claim for any stored path, so there is no default one
+        monkeypatch.delenv('RR_SIGNING_KEY')
+        fs = _fs(store, _account())
+        with pytest.raises(RuntimeError, match='RR_SIGNING_KEY'):
+            await fs.get_url('reports/q1.csv')
 
     @pytest.mark.asyncio
     async def test_claim_states_its_generation(self, store):

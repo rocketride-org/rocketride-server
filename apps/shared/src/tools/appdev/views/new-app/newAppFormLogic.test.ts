@@ -27,50 +27,44 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { canCreateApp, developerIdRow, isValidDeveloperId } from './NewAppForm';
+import { canCreateApp, developerIdRow } from './NewAppForm';
 import type { ICreateState } from './NewAppForm';
 import type { NewAppIdentity } from '../../types';
 
 /** An identity snapshot with overrides. */
 function identity(over: Partial<NewAppIdentity>): NewAppIdentity {
-	return { developerId: 'local', source: 'default', workspaceOpen: true, existingFolders: [], ...over };
+	return { developerId: '', source: 'default', workspaceOpen: true, existingFolders: [], ...over };
 }
 
 /** A Create state that would allow Create, with overrides. */
 function ready(over: Partial<ICreateState>): ICreateState {
-	return { nameValid: true, collision: false, displayName: 'Hello', workspaceOpen: true, creating: false, registering: false, pendingId: false, ...over };
+	return { nameValid: true, collision: false, displayName: 'Hello', workspaceOpen: true, creating: false, ...over };
 }
 
-test('row: field when the org has no id and the host can register', () => {
-	assert.equal(developerIdRow(identity({ canRegisterDeveloper: true }), true), 'field');
+test('row: missing (the sentence that points at the developer-id gate, no form) when the org is known to have no id', () => {
+	assert.equal(developerIdRow(identity({ developerIdMissing: true })), 'missing');
 });
 
 test('row: chip when the org has an id', () => {
-	assert.equal(developerIdRow(identity({ developerId: 'acme', source: 'organization' }), true), 'chip');
+	assert.equal(developerIdRow(identity({ developerId: 'acme', source: 'organization' })), 'chip');
 });
 
-test('row: chip when the host cannot register', () => {
-	assert.equal(developerIdRow(identity({}), false), 'chip');
+test('row: chip when the host does not know the org has none (disconnected)', () => {
+	assert.equal(developerIdRow(identity({})), 'chip');
 });
 
 test('row: unconfirmed when the lookup failed', () => {
-	assert.equal(developerIdRow(identity({ lookupFailed: true }), true), 'unconfirmed');
-	assert.equal(developerIdRow(identity({ lookupFailed: true }), false), 'unconfirmed');
+	assert.equal(developerIdRow(identity({ lookupFailed: true })), 'unconfirmed');
+	assert.equal(developerIdRow(identity({ lookupFailed: true, developerIdMissing: true })), 'unconfirmed');
 });
 
-test('id shape: lowercase letters and underscores, starting with a letter', () => {
-	for (const ok of ['acme', 'acme_labs', 'a']) assert.equal(isValidDeveloperId(ok), true, ok);
-	for (const bad of ['Acme', '_acme', 'acme-labs', 'acme1', '', 'ac me']) assert.equal(isValidDeveloperId(bad), false, bad);
+test('create: allowed when the name, the folder and the workspace are ready', () => {
+	// The Developer ID field is not part of the state: the files carry the slug only.
+	assert.equal(canCreateApp(ready({})), true);
 });
 
-test('create: blocked while the field holds an unregistered id', () => {
-	assert.equal(canCreateApp(ready({ pendingId: true })), false);
-});
-
-test('create: allowed once the field is cleared', () => {
-	assert.equal(canCreateApp(ready({ pendingId: false })), true);
-});
-
-test('create: blocked while a register request is in flight', () => {
-	assert.equal(canCreateApp(ready({ registering: true })), false);
+test('create: blocked by an invalid name, a folder collision, an empty display name, no workspace or a create in flight', () => {
+	for (const over of [{ nameValid: false }, { collision: true }, { displayName: '  ' }, { workspaceOpen: false }, { creating: true }] as Partial<ICreateState>[]) {
+		assert.equal(canCreateApp(ready(over)), false, JSON.stringify(over));
+	}
 });

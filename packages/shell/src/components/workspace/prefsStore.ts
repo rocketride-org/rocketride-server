@@ -48,8 +48,6 @@
 // merges.
 // =============================================================================
 
-import { useSyncExternalStore } from 'react';
-
 /**
  * The raw, string-keyed preference store a HOST implements. Tool and shell
  * code should not consume this directly — use {@link typedPrefs} for
@@ -79,6 +77,25 @@ export interface ShellPrefsMap {
 	sidebarMode?: string;
 	/** DataGrid layout blobs: tableId -> { persistence type -> blob }. */
 	tableLayouts?: Record<string, Record<string, unknown>>;
+	/** What this workspace remembers about first use (see {@link FirstUseRecord}). */
+	firstUse?: FirstUseRecord;
+}
+
+/**
+ * The first-use record of one workspace: how its owner said they use
+ * RocketRide, plus one flag per app whose first-run introduction is done.
+ *
+ * It lives in the workspace file and not in a database, so it follows the
+ * account to every device and needs no schema. An app id always contains a
+ * dot, so it can never collide with `mode`.
+ *
+ * @example { mode: 'builder', 'rocketride.home': true, 'rocketride.pipeBuilder': true }
+ */
+export interface FirstUseRecord {
+	/** The answer to the desktop's first-use question; absent until it is answered. */
+	mode?: 'builder' | 'user';
+	/** True once the named app's first-run introduction has been finished or skipped. */
+	[appId: string]: boolean | 'builder' | 'user' | undefined;
 }
 
 /** A strict-typed view over a store: keys and value types from one map. */
@@ -293,18 +310,4 @@ export function createPrefsHub(bus: IPrefsBus): IPrefsHub {
 			stores.clear();
 		},
 	};
-}
-
-/**
- * The live value of one preference key (re-renders on store changes).
- *
- * @param store - The owner's typed store view.
- * @param key - The key to follow.
- * @returns The current value, or undefined before hydration / when unset.
- */
-export function usePref<M, K extends keyof M & string>(store: TypedPrefsStore<M>, key: K): M[K] | undefined {
-	return useSyncExternalStore(
-		(cb) => store.subscribe(cb),
-		() => store.get(key),
-	);
 }

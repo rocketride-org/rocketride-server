@@ -40,8 +40,8 @@ const DEMO_ENTRIES: ExplorerEntry[] = [
 	{
 		path: 'chat.pipe',
 		children: [
-			{ id: 'webhook', name: 'Webhook', provider: 'webhook' },
-			{ id: 'chat', name: 'Chat', provider: 'chat' },
+			{ id: 'webhook', name: 'Webhook', provider: 'rocketride.webhook' },
+			{ id: 'chat', name: 'Chat', provider: 'rocketride.chat' },
 		],
 	},
 	{ path: 'ingest/analyze.pipe' },

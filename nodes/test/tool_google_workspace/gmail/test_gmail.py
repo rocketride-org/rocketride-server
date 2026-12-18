@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import email
 import importlib
 import json
 import sys
@@ -154,7 +155,10 @@ class FakeGmail:
 def make_inst(access_tier='modify', results=None, config=None):
     access = ga.resolve_google_access({'access': access_tier, **(config or {})}, ga.GMAIL)
     inst = IInstance.IInstance()
-    inst.IGlobal = types.SimpleNamespace(service=FakeGmail(results or {}), access=access)
+    service = FakeGmail(results or {})
+    # The control serves the service of a tier; the binding resolved its access once
+    inst.IGlobal = types.SimpleNamespace(service=service, service_for=lambda tier: service)
+    inst.__dict__['_google_access'] = access
     return inst
 
 
@@ -204,6 +208,12 @@ def test_message_list_max_results_float_rejected_not_truncated():
 # ---------------------------------------------------------------------------
 
 
+def _set_oauth_broker(monkeypatch, value):
+    """Put ``--oauth-broker=<value>`` (the server's RR_OAUTH_BROKER_URL) on the command line; None takes it off."""
+    argv = [a for a in sys.argv if not a.startswith('--oauth-broker=')]
+    monkeypatch.setattr(sys, 'argv', argv + ([f'--oauth-broker={value}'] if value else []))
+
+
 def test_refresh_url_accepts_trusted_broker():
     url = 'https://oauth2.rocketride.ai/refresh'
     assert gmail_client.resolve_refresh_url(url) == url
@@ -233,8 +243,9 @@ def test_refresh_url_rejects_non_string():
         gmail_client.resolve_refresh_url({'url': 'https://oauth2.rocketride.ai'})
 
 
-def test_refresh_url_env_override_adds_host(monkeypatch):
-    monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'https://broker.internal.example')
+def test_refresh_url_server_broker_adds_host(monkeypatch):
+    # The server hands its RR_OAUTH_BROKER_URL to the task as --oauth-broker
+    _set_oauth_broker(monkeypatch, 'https://broker.internal.example')
     url = 'https://broker.internal.example/refresh'
     assert gmail_client.resolve_refresh_url(url) == url
     # Built-in hosts still allowed alongside the override.
@@ -361,6 +372,46 @@ def test_draft_create_builds_message():
     assert 'raw' in inst.IGlobal.service.call_for('create')['body']['message']
 
 
+@pytest.mark.parametrize(
+    'method,op,extra',
+    [('draft_create', 'create', {}), ('draft_update', 'update', {'id': 'd1'}), ('message_send', 'send', {})],
+)
+def test_plain_body_keeps_attachments(method, op, extra):
+    inst = make_inst(access_tier='send', results={op: {'id': 'x'}})
+    attachment = {
+        'filename': 'report.txt',
+        'mime_type': 'text/plain',
+        'content_base64': base64.b64encode(b'hello').decode(),
+    }
+    getattr(inst, method)({'to': 'a@x.com', 'subject': 's', 'body': 'see file', 'attachments': [attachment], **extra})
+    raw = inst.IGlobal.service.call_for(op)
+    raw = (raw['body'].get('message') or raw['body'])['raw']
+    msg = email.message_from_bytes(base64.urlsafe_b64decode(raw))
+    parts = [p for p in msg.walk() if p.get_filename() == 'report.txt']
+    assert len(parts) == 1 and parts[0].get_payload(decode=True) == b'hello'
+    body = next(p for p in msg.walk() if p.get_content_type() == 'text/plain' and not p.get_filename())
+    assert body.get_payload(decode=True) == b'see file'
+
+
+@pytest.mark.parametrize(
+    'extra',
+    [
+        {'body': 'hi', 'attachments': [{'filename': 'a.txt', 'content_base64': 'aGk='}]},
+        {'html_body': '<b>hi</b>'},
+        {'html_body': '<b>hi</b>', 'attachments': [{'filename': 'a.txt', 'content_base64': 'aGk='}]},
+    ],
+)
+def test_non_ascii_display_name_keeps_every_recipient_address(extra):
+    import email.policy
+
+    inst = make_inst(access_tier='send', results={'send': {'id': 'x'}})
+    inst.message_send({'to': 'José <j@x.com>, Bob <b@y.com>', 'subject': 'Réunion', **extra})
+    raw = base64.urlsafe_b64decode(inst.IGlobal.service.call_for('send')['body']['raw'])
+    msg = email.message_from_bytes(raw, policy=email.policy.default)
+    assert [(a.display_name, a.addr_spec) for a in msg['to'].addresses] == [('José', 'j@x.com'), ('Bob', 'b@y.com')]
+    assert msg['subject'] == 'Réunion'
+
+
 def test_draft_send_requires_send_scope():
     inst = make_inst(access_tier='modify')
     with pytest.raises(ga.GoogleAccessError):
@@ -406,26 +457,26 @@ def test_batch_delete_enforces_cap_and_gate():
 
 
 def test_services_json_declares_access_and_gmail_flags():
-    fields = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))['fields']
-    assert 'gmail.access' in fields
-    # Every GMAIL spec flag must be exposed as a gmail.* config field.
+    definitions = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))['propertyDefinitions']
+    assert 'access' in definitions
+    # Every GMAIL spec flag must be exposed as a config property.
     for flag in ga.GMAIL.flags:
-        assert f'gmail.{flag}' in fields, f'missing config field for GMAIL flag {flag!r}'
+        assert flag in definitions, f'missing config property for GMAIL flag {flag!r}'
 
 
 # ---------------------------------------------------------------------------
-# Mock run: build the Gmail client through the ROCKETRIDE_MOCK Google SDK stubs
+# Mock run: build the Gmail client through the RR_MOCK Google SDK stubs
 # and exercise a call end-to-end (no network, no real google-api-python-client).
 # ---------------------------------------------------------------------------
 
-# Packages the ROCKETRIDE_MOCK stubs replace.
+# Packages the RR_MOCK stubs replace.
 _MOCKED_SDK = ('google.oauth2', 'googleapiclient')
 _MOCKS_DIR = Path(__file__).resolve().parents[2] / 'mocks'
 
 
 @contextlib.contextmanager
 def _stubbed_google_sdk():
-    """Make ``google.oauth2`` / ``googleapiclient`` resolve to the ROCKETRIDE_MOCK stubs.
+    """Make ``google.oauth2`` / ``googleapiclient`` resolve to the RR_MOCK stubs.
 
     The node test tasks install the real SDK, and an earlier test in this process
     may already have imported it. Those cached modules would shadow the stubs, so
@@ -461,7 +512,7 @@ def _stubbed_google_sdk():
 
 @pytest.fixture
 def mock_google_sdk():
-    """Run the test against the ROCKETRIDE_MOCK Google SDK stubs."""
+    """Run the test against the RR_MOCK Google SDK stubs."""
     with _stubbed_google_sdk():
         yield
 
@@ -503,7 +554,7 @@ def test_mock_sdk_user_auth_builds_service(mock_google_sdk):
     pytest.importorskip('google.oauth2.credentials')
     from nodes.tool_google_workspace.gmail import client as gmail_client
 
-    svc = gmail_client.build_service('user', {'userToken': '{"access_token": "mock-tok"}'}, ['scope'])
+    svc = gmail_client.build_service('user', {'userAuth': '{"access_token": "mock-tok"}'}, ['scope'])
     assert gmail_client.execute(svc.users().labels().list(userId='me'))['labels'][0]['id'] == 'INBOX'
 
 
@@ -522,7 +573,7 @@ def test_expired_token_no_refresh_path_raises(mock_google_sdk):
         }
     )
     with pytest.raises(ValueError, match='expired'):
-        gmail_client.build_service('user', {'userToken': expired_token}, ['scope'])
+        gmail_client.build_service('user', {'userAuth': expired_token}, ['scope'])
 
 
 def test_valid_token_sets_expiry_on_credentials(mock_google_sdk):
@@ -534,7 +585,7 @@ def test_valid_token_sets_expiry_on_credentials(mock_google_sdk):
 
     future_expiry_ms = int((time.time() + 3600) * 1000)
     token = json.dumps({'access_token': 'mock-tok', 'expiry_date': future_expiry_ms})
-    svc = gmail_client.build_service('user', {'userToken': token}, ['scope'])
+    svc = gmail_client.build_service('user', {'userAuth': token}, ['scope'])
     assert svc is not None
 
 
@@ -553,7 +604,7 @@ def test_build_service_raises_on_scope_mismatch(mock_google_sdk):
     with pytest.raises(ValueError, match='missing required scopes'):
         gmail_client.build_service(
             'user',
-            {'userToken': token},
+            {'userAuth': token},
             ['https://www.googleapis.com/auth/gmail.settings.basic'],
         )
 
@@ -567,7 +618,7 @@ def test_build_service_full_scope_token_not_blocked(mock_google_sdk):
     token = json.dumps({'access_token': 'tok', 'scope': 'https://mail.google.com/'})
     svc = gmail_client.build_service(
         'user',
-        {'userToken': token},
+        {'userAuth': token},
         ['https://www.googleapis.com/auth/gmail.settings.basic'],
     )
     assert svc is not None
@@ -583,7 +634,7 @@ def test_build_service_no_scope_field_does_not_raise(mock_google_sdk):
     # Should not raise even though settings scope is required — no scope metadata to check against
     svc = gmail_client.build_service(
         'user',
-        {'userToken': token},
+        {'userAuth': token},
         ['https://www.googleapis.com/auth/gmail.settings.basic'],
     )
     assert svc is not None
@@ -595,8 +646,8 @@ def test_build_service_no_scope_field_does_not_raise(mock_google_sdk):
 
 
 def test_services_json_access_enum_matches_gmail_spec():
-    fields = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))['fields']
-    enum_tiers = {v for v, _ in fields['gmail.access']['enum']}
+    definitions = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))['propertyDefinitions']
+    enum_tiers = {v for v, _ in definitions['access']['enum']}
     spec_tiers = set(ga.GMAIL.scopes)
     assert spec_tiers == enum_tiers, f'tier mismatch between GMAIL spec and services.json: {spec_tiers ^ enum_tiers}'
 
@@ -650,22 +701,13 @@ class _HttpErr(Exception):
         self.content = content
 
 
-def _inst_with_token(access_tier: str, token: dict | None) -> 'IInstance.IInstance':
-    """Return an IInstance whose IGlobal.glb simulates a persisted user token."""
+def _inst_with_token(monkeypatch, access_tier: str, token: dict | None) -> 'IInstance.IInstance':
+    """Return an IInstance whose settings simulate a persisted user token."""
     inst = make_inst(access_tier)
     token_json = json.dumps(token) if token is not None else ''
-    inst.IGlobal.glb = types.SimpleNamespace(logicalType='tool_gmail', connConfig={})
-    inst.IGlobal._token_cfg = {'authType': 'user', 'userToken': token_json}
+    settings = {'authType': 'user', 'userAuth': token_json, 'access': access_tier}
+    monkeypatch.setattr(IInstance.IInstance, 'settings', property(lambda self: settings))
     return inst
-
-
-def _patch_config(monkeypatch, inst):
-    """Make Config.getNodeConfig return the inst's _token_cfg."""
-    monkeypatch.setattr(
-        google_workspace_instance.Config,
-        'getNodeConfig',
-        MagicMock(return_value=inst.IGlobal._token_cfg),
-    )
 
 
 def test_check_connection_missing_scope(monkeypatch):
@@ -673,9 +715,8 @@ def test_check_connection_missing_scope(monkeypatch):
     mocks = Path(__file__).resolve().parents[2] / 'mocks'
     monkeypatch.syspath_prepend(str(mocks))
     inst = _inst_with_token(
-        'settings', {'access_token': 'tok', 'scope': 'https://www.googleapis.com/auth/gmail.modify'}
+        monkeypatch, 'settings', {'access_token': 'tok', 'scope': 'https://www.googleapis.com/auth/gmail.modify'}
     )
-    _patch_config(monkeypatch, inst)
     result = inst.check_connection({})
     assert not result['connection_ok']
     assert any('gmail.settings.basic' in s for s in result['missingScopes'])
@@ -686,8 +727,7 @@ def test_check_connection_ok_with_full_scope(monkeypatch):
     """check_connection reports OK when the token carries https://mail.google.com/ (full scope)."""
     mocks = Path(__file__).resolve().parents[2] / 'mocks'
     monkeypatch.syspath_prepend(str(mocks))
-    inst = _inst_with_token('settings', {'access_token': 'tok', 'scope': 'https://mail.google.com/'})
-    _patch_config(monkeypatch, inst)
+    inst = _inst_with_token(monkeypatch, 'settings', {'access_token': 'tok', 'scope': 'https://mail.google.com/'})
     result = inst.check_connection({})
     assert result['connection_ok']
     assert result.get('missingScopes', []) == []
@@ -699,9 +739,8 @@ def test_check_connection_readonly_satisfied_by_modify(monkeypatch):
     mocks = Path(__file__).resolve().parents[2] / 'mocks'
     monkeypatch.syspath_prepend(str(mocks))
     inst = _inst_with_token(
-        'readonly', {'access_token': 'tok', 'scope': 'https://www.googleapis.com/auth/gmail.modify'}
+        monkeypatch, 'readonly', {'access_token': 'tok', 'scope': 'https://www.googleapis.com/auth/gmail.modify'}
     )
-    _patch_config(monkeypatch, inst)
     result = inst.check_connection({})
     assert result['connection_ok']
     # The shared _check_connection_impl omits missingScopes when nothing is missing.

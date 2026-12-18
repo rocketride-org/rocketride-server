@@ -273,3 +273,167 @@ test('a closed view stops accepting events', () => {
 	view.ingestLive(evt('apaevt_flow'));
 	assert.equal(store.size, 0);
 });
+
+// --- show: the one call -------------------------------------------------------
+
+test('show delivers one snapshot of the position, then the later events and arrivals', async () => {
+	const session = createLiveEventSession();
+	const early = evt('apaevt_status_update', { objects: 1 });
+	const middle = evt('apaevt_flow');
+	const later = evt('apaevt_status_update', { objects: 7 });
+	for (const message of [early, middle, later]) session.ingestLive(message);
+
+	const items: Array<{ snapshot?: { position: number; status: Record<string, unknown> | null }; event?: TaskEventMessage }> = [];
+	await session.show(Number(middle.body.eventTime), 0, (item) => items.push(item));
+
+	// The snapshot first: the status in force at the position
+	assert.equal(items[0].snapshot?.status?.objects, 1);
+	assert.equal(items[0].snapshot?.position, Number(middle.body.eventTime));
+	// Then what the view holds from the position on, and whatever arrives after
+	const arrival = evt('apaevt_flow');
+	session.ingestLive(arrival);
+	assert.deepEqual(
+		items.slice(1).map((item) => item.event),
+		[middle, later, arrival],
+	);
+	assert.equal(items.filter((item) => item.snapshot).length, 1);
+});
+
+test('show on a view that has observed nothing gives a null status and then the arrivals', async () => {
+	const session = createLiveEventSession();
+	const items: Array<{ snapshot?: { status: Record<string, unknown> | null }; event?: TaskEventMessage }> = [];
+	await session.show('live', 0, (item) => items.push(item));
+	assert.equal(items.length, 1);
+	assert.equal(items[0].snapshot?.status, null);
+
+	const arrival = evt('apaevt_flow');
+	session.ingestLive(arrival);
+	assert.deepEqual(items[1].event, arrival);
+});
+
+test('a show paused before it reached its position delivers nothing, then or later', async () => {
+	const store = createLiveEventStore();
+	const view = store.open();
+	const feeder = store.open();
+	feeder.ingestLive(evt('apaevt_status_update', { objects: 1 }));
+
+	const items: unknown[] = [];
+	const pending = view.show(0, 0, (item) => items.push(item));
+	view.pause();
+	await pending;
+	feeder.ingestLive(evt('apaevt_flow'));
+	assert.equal(items.length, 0);
+});
+
+test('a show closed before it reached its position delivers nothing', async () => {
+	const store = createLiveEventStore();
+	const view = store.open();
+	const feeder = store.open();
+	feeder.ingestLive(evt('apaevt_status_update', { objects: 1 }));
+
+	const items: unknown[] = [];
+	const pending = view.show(0, 0, (item) => items.push(item));
+	view.closeEventStream();
+	await pending;
+	feeder.ingestLive(evt('apaevt_flow'));
+	assert.equal(items.length, 0);
+});
+
+test('a play takes over from a show still reaching its position', async () => {
+	const session = createLiveEventSession();
+	const first = evt('apaevt_flow');
+	session.ingestLive(first);
+
+	const shown: unknown[] = [];
+	const { seen, sink } = collector();
+	const pending = session.show(0, 0, (item) => shown.push(item));
+	await session.play(0, 0, sink);
+	await pending;
+	const arrival = evt('apaevt_flow');
+	session.ingestLive(arrival);
+
+	assert.equal(shown.length, 0);
+	assert.deepEqual(seen, [first, arrival]);
+});
+
+test('a play that rewinds takes the sink at once: an ingest during its seek never replays to the show before it', async () => {
+	const store = createLiveEventStore();
+	const view = store.open();
+	const feeder = store.open();
+	const first = evt('apaevt_flow');
+	feeder.ingestLive(first);
+
+	// A show is active on the view and has delivered what the store holds
+	const shown: Array<{ event?: TaskEventMessage }> = [];
+	await view.show('live', 0, (item) => shown.push(item));
+	const shownBefore = shown.length;
+
+	// The play rewinds to the start; a sibling view's ingest lands while it is still seeking
+	const { seen, sink } = collector();
+	const pending = view.play(0, 0, sink);
+	const arrival = evt('apaevt_flow');
+	feeder.ingestLive(arrival);
+	await pending;
+
+	// Nothing more reached the show, and the play got everything from its position, once, in order
+	assert.equal(shown.length, shownBefore);
+	assert.deepEqual(seen, [first, arrival]);
+});
+
+test('a seek stops delivery until the next play: an arrival after it is not replayed to the callback before', async () => {
+	const session = createLiveEventSession();
+	const first = evt('apaevt_flow');
+	session.ingestLive(first);
+	const before = collector();
+	await session.play(undefined, 0, before.sink);
+	assert.deepEqual(before.seen, [first]);
+
+	// A seek only positions: delivery stops until play() or show() is called again
+	await session.seek(0);
+	const arrival = evt('apaevt_flow');
+	session.ingestLive(arrival);
+	assert.deepEqual(before.seen, [first]);
+
+	const after = collector();
+	await session.play(undefined, 0, after.sink);
+	assert.deepEqual(after.seen, [first, arrival]);
+});
+
+test('a seek from inside the callback ends the drain under way and keeps its position', async () => {
+	const session = createLiveEventSession();
+	const first = evt('apaevt_flow');
+	const second = evt('apaevt_flow');
+	const third = evt('apaevt_flow');
+	for (const message of [first, second, third]) session.ingestLive(message);
+
+	// The callback seeks back to the second event as soon as it is handed the first
+	const seen: TaskEventMessage[] = [];
+	await session.play(0, 0, (item) => {
+		seen.push(item.event);
+		if (item.event === first) void session.seek(Number(second.body.eventTime));
+	});
+	// The drain ended at the seek: nothing more was delivered, and the cleared sink was never called
+	assert.deepEqual(seen, [first]);
+
+	// The seek's position stands: the next play starts at the second event
+	const after = collector();
+	await session.play(undefined, 0, after.sink);
+	assert.deepEqual(after.seen, [second, third]);
+});
+
+test('a play from inside the callback takes the rest of the drain, once and in order', async () => {
+	const session = createLiveEventSession();
+	const first = evt('apaevt_flow');
+	const second = evt('apaevt_flow');
+	const third = evt('apaevt_flow');
+	for (const message of [first, second, third]) session.ingestLive(message);
+
+	const seen: TaskEventMessage[] = [];
+	const after = collector();
+	await session.play(0, 0, (item) => {
+		seen.push(item.event);
+		if (item.event === first) void session.play(undefined, 0, after.sink);
+	});
+	assert.deepEqual(seen, [first]);
+	assert.deepEqual(after.seen, [second, third]);
+});

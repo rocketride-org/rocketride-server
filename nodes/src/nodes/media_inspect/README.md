@@ -4,7 +4,7 @@ Inspect streamed audio/video, measure silence and RMS levels, or extract request
 
 ## What it does
 
-Receives media as BEGIN/WRITE/END streams and processes it when the input object closes. Temporary files are private to that object and are released after processing, failure or cancellation cleanup. The node never calls account storage, fetches URLs, or keeps a persistent source cache. Connect downstream nodes to persist results.
+Receives media as BEGIN/WRITE/END streams and processes each completed stream in the object's flush, while the object is still open. Temporary files are private to that object; flush leaves them in place, and they are released when the object closes, whether it completed, failed or was cancelled. The node never calls account storage, fetches URLs, or keeps a persistent source cache. Connect downstream nodes to persist results.
 
 ## Lanes
 
@@ -27,7 +27,7 @@ Set overrides in the selected profile block. `chunk_kb` controls output chunk si
 
 - `probe`: duration, display/coded dimensions, pixel aspect, codecs, frame rate, audio channels and sample rate.
 - `levels`: `range` is `start_ms-end_ms`; `ranges` measures selected RMS windows; `scan: "no"` skips whole-range scans; `scan_scenes: "no"` skips transition scanning. `silence_db`, `silence_ms` and `peak_ms` configure measurements; `scene_threshold` overrides the transition score.
-- `stills`: `stills` is an array of `{id, t_ms, crop, width}`; crop is `[x,y,width,height]` in display pixels. `quality` sets JPEG quantization (clamped to 2–31; missing or zero uses the default). JPEGs always stream on `image`; connect an image sink. Invalid entries are returned in `failed`; other entries continue.
+- `stills`: `stills` is an array of `{id, t_ms, crop, width}`; crop is `[x,y,width,height]` in display pixels. `quality` sets JPEG quantization (clamped to 2–31; missing or zero uses the default). JPEGs always stream on `image`; connect an image sink. Invalid entries are returned in `failed`; other entries continue. When no entry yields a still (ffmpeg missing, an unreadable file, every entry invalid), the object fails with each entry's reason.
 
 Example: `{"mode":"stills","stills":[{"id":"poster","t_ms":1000,"width":320}]}`.
 
@@ -35,7 +35,7 @@ Example: `{"mode":"stills","stills":[{"id":"poster","t_ms":1000,"width":320}]}`.
 
 ### Stream lifecycle and limits
 
-`ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT` bounds each FFmpeg encode (default 3600 seconds, configurable from above 0 to 86400). Metadata subprocesses have a maximum 60-second timeout. Invalid timeout values fail explicitly.
+`RR_MEDIA_FFMPEG_TIMEOUT`, set for the RocketRide server, bounds each FFmpeg encode (default 3600 seconds, configurable from above 0 to 86400). Metadata subprocesses have a maximum 60-second timeout. Invalid timeout values fail explicitly. The node runs the bundled `imageio-ffmpeg` executable (then `ffmpeg` on the `PATH`) unless `RR_MEDIA_FFMPEG`, also set for the server, names another. The server hands both to each task it starts; the node never reads its environment. The old names `ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT` and `MEDIA_TOOLKIT_FFMPEG` are no longer read, and the server refuses to start while either is set.
 
 Each descriptor should declare `size` and a unique `name`. `max_input_mb` limits cumulative incoming bytes across all streams in an object (default 16384 MiB / 16 GiB, clamped to 1–1048576 MiB). It is enforced before writing each chunk, including when `size` is absent; declared sizes above the remaining budget fail at BEGIN. This ingress limit does not bound decoded/intermediate output size. Empty, truncated, oversized-relative-to-declaration and duplicate inputs fail. At most 128 streams are accepted per object. This processor accepts exactly one media stream per object. Media ingress uses bounded stream chunks. Decoders, analysis and speech models have additional memory requirements; temporary disk usage scales with input and intermediate outputs. Abrupt process termination may leave scratch files for host cleanup.
 
@@ -44,6 +44,22 @@ No browser download/re-upload relay is required by the node contract. The stock 
 ### Verification
 
 Tests are in `nodes/test/media_inspect`: stream lifecycle, isolation, path validation, real FFmpeg operations and live engine integration. The shipped `example.pipe` uses webhook → parse → this node → response and stock file-store sinks; configure each sink destination before running. Its default `probe` request returns metadata; the image sink is used when the request is changed to `stills`. This node does not load a speech model.
+
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On the `image` lane, for each still it extracts:
+
+- `source_mime` — the emitted stream's own mime type; always `image/jpeg`
+- `size` — the stream's byte length; always known: the still is encoded before it is sent
+- `origin` — how the stream came about; always `extracted`
+- `stream_index` — which stream of this object, on this lane, counting from 0; one request can ask for several stills
+- `width` — pixel width; best-effort
+- `height` — pixel height; best-effort
+- `name` — a name for this output; `<label>.jpg`, the still's label from the request. Always sent: this node names every still it streams
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- Generated by nodes:docs-generate. Do not edit by hand. -->

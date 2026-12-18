@@ -26,41 +26,85 @@ import { describe, it, expect, jest } from '@jest/globals';
 import { Sequelize, DataTypes, Transaction } from 'sequelize';
 import { DatabaseApi } from '../src/client/database';
 
+/** What the fake node answers a statement, standalone or on a pipe. */
+function answer(sql: string): { rows: Record<string, unknown>[]; affected_rows: number } {
+	// Sequelize issues SHOW SERVER_VERSION on first connection to check pg version
+	if (/^\s*SHOW\s+SERVER_VERSION\s*$/i.test(sql)) return { rows: [{ server_version: '14.0.0' }], affected_rows: 0 };
+	if (/^\s*SELECT/i.test(sql)) return { rows: [{ id: 1, v: 'a' }], affected_rows: 0 };
+	return { rows: [], affected_rows: 1 };
+}
+
+/**
+ * A fake client: standalone tool calls on `tool`, and pipes that record the tool calls sent on them.
+ *
+ * @returns The client and every pipe it opened.
+ */
 function fakeClient() {
-	const tool = jest.fn(async (o: any) => {
-		if (o.tool === 'begin') return { session_id: 's1' };
-		if (o.tool === 'commit' || o.tool === 'rollback') return { ok: true };
-		const sql: string = o.input?.sql ?? '';
-		// Sequelize issues SHOW SERVER_VERSION on first connection to check pg version
-		if (/^\s*SHOW\s+SERVER_VERSION\s*$/i.test(sql)) return { rows: [{ server_version: '14.0.0' }], affected_rows: 0 };
-		if (/^\s*SELECT/i.test(sql)) return { rows: [{ id: 1, v: 'a' }], affected_rows: 0 };
-		return { rows: [], affected_rows: 1 };
+	const pipes: Array<{ calls: Array<{ tool: string; input: Record<string, unknown> }>; closes: number }> = [];
+	const tool = jest.fn(async (o: any) => answer(o.input?.sql ?? ''));
+	const pipe = jest.fn(async () => {
+		// Each pipe records its tool calls and its closes
+		const record = { calls: [] as Array<{ tool: string; input: Record<string, unknown> }>, closes: 0 };
+		pipes.push(record);
+		return {
+			open: async () => undefined,
+			tool: async (name: string, _nodeId: string, input: Record<string, unknown>) => {
+				record.calls.push({ tool: name, input });
+				return name === 'execute' ? answer(String(input.sql ?? '')) : { ok: true };
+			},
+			close: async () => {
+				record.closes += 1;
+				return {};
+			},
+		};
 	});
-	return { tool } as any;
+	return { client: { tool, pipe } as any, tool, pipes };
 }
 
 describe('client.database.sequelize()', () => {
-	it('runs findAll through the pipe', async () => {
-		const client = fakeClient();
+	it('runs findAll through standalone statements, without a pipe', async () => {
+		const { client, tool, pipes } = fakeClient();
 		const db = new DatabaseApi(client);
 		const sq = db.sequelize({ Sequelize, token: 'tok', nodeId: 'n1' });
 		const M = sq.define('M', { v: DataTypes.STRING }, { tableName: 't', timestamps: false });
 		const rows = await M.findAll();
-		expect(client.tool).toHaveBeenCalled();
+		expect(tool).toHaveBeenCalled();
+		expect(pipes).toHaveLength(0);
 		expect(rows[0].get('v')).toBe('a');
 	});
 
-	it('runs a transaction through begin/commit', async () => {
-		const client = fakeClient();
+	it('runs a transaction on one pipe: begin, the insert, commit, then the close', async () => {
+		const { client, pipes } = fakeClient();
 		const db = new DatabaseApi(client);
 		const sq = db.sequelize({ Sequelize, token: 'tok', nodeId: 'n1' });
 		const M = sq.define('M', { v: DataTypes.STRING }, { tableName: 't', timestamps: false });
 		await sq.transaction(async (t: Transaction) => {
 			await M.create({ v: 'x' }, { transaction: t });
 		});
-		const beginCalls = client.tool.mock.calls.filter((c: any[]) => c[0].tool === 'begin');
-		const commitCalls = client.tool.mock.calls.filter((c: any[]) => c[0].tool === 'commit');
-		expect(beginCalls.length).toBe(1);
-		expect(commitCalls.length).toBe(1);
+		expect(pipes).toHaveLength(1);
+		const tools = pipes[0].calls.map((c) => c.tool);
+		expect(tools[0]).toBe('begin');
+		expect(tools[tools.length - 1]).toBe('commit');
+		expect(pipes[0].calls.some((c) => c.tool === 'execute' && /INSERT INTO/i.test(String(c.input.sql)))).toBe(true);
+		expect(pipes[0].closes).toBe(1);
+		// No call carries a session id
+		expect(pipes[0].calls.every((c) => !('session_id' in c.input))).toBe(true);
+	});
+
+	it('rolls the pipe back and closes it when the transaction callback throws', async () => {
+		const { client, pipes } = fakeClient();
+		const db = new DatabaseApi(client);
+		const sq = db.sequelize({ Sequelize, token: 'tok', nodeId: 'n1' });
+		await expect(
+			sq.transaction(async () => {
+				throw new Error('boom');
+			})
+		).rejects.toThrow('boom');
+		expect(pipes).toHaveLength(1);
+		const tools = pipes[0].calls.map((c) => c.tool);
+		expect(tools[0]).toBe('begin');
+		expect(tools[tools.length - 1]).toBe('rollback');
+		expect(tools).not.toContain('commit');
+		expect(pipes[0].closes).toBe(1);
 	});
 });

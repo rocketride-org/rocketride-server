@@ -33,16 +33,11 @@ from __future__ import annotations
 import datetime
 import hashlib
 import math
-import os
 import re
 import time
 import urllib.parse
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, List, Optional
-
-# Task subprocesses only inherit ROCKETRIDE_* variables from the engine host
-# (filter_subprocess_env), so the fallback lives in that namespace.
-ENV_API_KEY = 'ROCKETRIDE_MASKY_KEY'
 
 MASKY_BASE_URL = 'https://masky.ai/api'
 
@@ -83,8 +78,8 @@ class MaskyError(RuntimeError):
 
 
 def resolve_api_key(configured: Any) -> str:  # noqa: ANN401
-    """Return the configured key, falling back to ROCKETRIDE_MASKY_KEY."""
-    return (str(configured or '').strip() or os.environ.get(ENV_API_KEY, '')).strip()
+    """Return the configured key, stripped; the key arrives through the node config only (no process-env fallback)."""
+    return str(configured or '').strip()
 
 
 def _body_text(body: Any) -> str:  # noqa: ANN401
@@ -101,7 +96,7 @@ def _body_text(body: Any) -> str:  # noqa: ANN401
 def error_for_status(status: int, body: Any, *, method: str, path: str) -> MaskyError:  # noqa: ANN401
     """Turn a failed Masky response into an actionable MaskyError."""
     if status == 401:
-        return MaskyError(f'Masky rejected the API key. Set it on the node or in {ENV_API_KEY}.', status=401)
+        return MaskyError("Masky rejected the API key: check the node's API Key.", status=401)
     if status == 403:
         text = _body_text(body)
         detail = f' ({text})' if text else ''

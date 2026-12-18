@@ -40,18 +40,20 @@ future in-process implementation replaces one file, not the tool code). A
 request that carries its own credential (API key or verified OAuth JWT) gets a
 fresh per-request client under that identity, closed when the request ends;
 credential-less requests share one lazy singleton built from
-`ROCKETRIDE_AUTH`/`ROCKETRIDE_APIKEY`.
+`RR_MCP_ENGINE_AUTH`, else the engine's own key `RR_APIKEY` (the engine module reads
+the server's `RR_*` settings, never the clients' `ROCKETRIDE_*` ones).
 
 Every client connects to one engine URI, resolved once in `initModule` by
 `_resolve_engine_uri` (which also feeds the widget CSP origin and the
-upload/dropper links): explicit `rocketride_uri` / `ROCKETRIDE_URI` wins;
+upload/dropper links): explicit `rocketride_uri` / `RR_MCP_ENGINE_URI` wins;
 otherwise a loopback bind uses this engine's own `ws://127.0.0.1:<port>`, and
 any other bind uses the `MCP_RESOURCE_IDENTIFIER` origin as `wss://`/`ws://`.
 
 Widget metadata comes from one function, `apps.ui_meta(spec, engine_origin,
-ui_domain)`, used for both the `resources/list` entry and the `resources/read`
-content item: a CSP for every widget (the dropper's `connectDomains` is the
-engine origin, reduced to a bare origin by `apps.origin_of`) and, when
+mcp_origin, ui_domain)`, used for both the `resources/list` entry and the
+`resources/read` content item: a CSP for every widget (the dropper's
+`connectDomains` holds the engine origin and this server's own, where it
+uploads, each reduced to a bare origin by `apps.origin_of`) and, when
 `MCP_UI_DOMAIN` is set, ChatGPT's `openai/widgetDomain`. The server never sends
 `ui.domain`: its format is host-specific, and choosing it per host would need
 the client's identity, which this stateless server sees only on `initialize`.
@@ -73,22 +75,58 @@ or `http://localhost:5565` is kept whatever the bind, because that credential
 never reaches a wire anyone can tap (and the shipped `dist/server/.env` carries
 exactly such a value into the engine image).
 
-## The credentials catalog and its builder gates
+## The credentials catalog
 
-`credentials.json` (sibling to the module code) maps credential-shaped node
-config fields to suggested `ROCKETRIDE_*` variable names; it powers the
-integration-readiness tools. Two builder actions maintain it:
+The catalog behind the integration-readiness tools is derived, at call time,
+from the service definitions the engine already returns — there is no second
+file to keep in sync and no generator to run.
 
-- `nodes:credentials-generate` — scans every node's `services*.json` for
-  credential-shaped fields and reconciles them into the catalog (runs inside
-  `nodes:build`, right after `nodes:docs-generate`). Human-curated entries are
-  never overwritten; newly detected fields get a `review: true` stub.
-- `nodes:credentials-check` — the drift gate. **A node with new credential
-  fields fails this gate until the catalog covers them**; a `review: true` stub
-  still awaiting curation only warns.
+A pipeline reads no account variable (nothing fills a `${...}` placeholder),
+so the catalog reads none and proposes none: no reply carries a `wiring`.
+`credentials.catalog_from_definitions` lists a node in one of two ways.
 
-Variable *names* are all the catalog and the tools ever handle — values never
-transit MCP.
+A node that takes its secret in its own setting has no `credentials` block and
+at least one property flagged `"secret": true` (see
+[services.json](../nodes/services-schema.md#property-notations)); the walk
+covers enum branches, groups and array items. Its status is always
+`set on the node`: the secret is written in the node's config and stored with
+the pipeline, and whether a pipeline sets it is not something the catalog can
+see, so it is never `configured`. Its `setup` is `{settings, how, docs}`,
+naming each secret setting by `title`, `path` and `required` (one inside an
+array's rows is not required), never a value. A node with neither a block nor
+a secret setting is not listed.
+
+A node converted to Agent Connections carries a `credentials` block naming its
+credential type, and its key lives
+in a keyring connection that the person, a team or the workspace chooses for
+the node per pipeline. The catalog lists such a node too, with `connection`
+(the type) and `scopes` (as the block declares them). Its readiness comes from
+the caller's keyring: one `client.credentials.types()`, then, when a needed type
+is served, one unfiltered `client.credentials.list()` grouped by type and one
+`client.credentials.context()` for the home team, three round trips at most:
+
+| Status | When |
+|---|---|
+| `connected` | the caller has at least one usable (active, servable) connection of the type that serves their own runs: own, home team or org |
+| `available` | they have none |
+| `unconfirmed` | a read failed, or `types()` served no type at all; a failure is never read as none |
+| `unavailable here` | `credentials.types()` does not serve the type |
+
+A team the caller administers without it being their home team is listed by
+`list()` too, but the ladder (own, home team, workspace) never resolves their
+runs to it, so its connections are not counted.
+
+It is never `configured`, since which connection a node runs on is chosen per
+pipeline. Its `setup` says to add a connection of
+the type in Settings > Agent Connections and choose it for the node, and lists
+the caller's usable connections by `id`, `name` and `level` only. Both surfaces
+apply it: `list_integrations`, and `list_components` / `describe_component`
+(`list_components` lists such a node only when it is `connected`, and lists
+every `set on the node` node). Should a `set on the node` node gain a
+`credentials` block, it is listed as a connection node with no other change.
+
+Connection ids, names and levels, and secret setting titles and paths, are all
+the catalog and the tools ever handle: no value and no secret transits MCP.
 
 ## The widget workspace
 

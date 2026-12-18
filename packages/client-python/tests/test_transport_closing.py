@@ -8,6 +8,8 @@ binds ``on_closing``, which fires as soon as the receive loop stops.
 
 import asyncio
 
+import pytest
+
 from rocketride.core.transport_websocket import TransportWebSocket
 
 
@@ -33,6 +35,7 @@ class _Socket:
         """Nothing to release."""
 
 
+@pytest.mark.full
 async def test_on_closing_fires_before_a_running_handler_is_waited_for():
     order = []
     released = asyncio.Event()
@@ -57,3 +60,26 @@ async def test_on_closing_fires_before_a_running_handler_is_waited_for():
     await asyncio.wait_for(transport._run_receive_task(), 2)
 
     assert order == ['handler', 'closing', 'disconnected']
+
+
+async def test_disconnect_reports_disconnected_by_request():
+    """After disconnect(), on_disconnected hears 'Disconnected by request', no error: TypeScript's reason."""
+    heard = []
+
+    async def on_disconnected(reason, has_error):
+        heard.append((reason, has_error))
+
+    class _Silent(_Socket):
+        async def recv(self):
+            await asyncio.Event().wait()
+
+    transport = TransportWebSocket('ws://localhost:1')
+    transport.bind(on_disconnected=on_disconnected)
+    transport._websocket = _Silent([])
+    transport._connected = True
+    transport._receive_task = asyncio.create_task(transport._run_receive_task())
+    await asyncio.sleep(0)
+
+    await asyncio.wait_for(transport.disconnect(), 2)
+
+    assert heard == [('Disconnected by request', False)]

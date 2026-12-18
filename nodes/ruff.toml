@@ -1,0 +1,45 @@
+# Node code starts processes, threads and event loops only through self.process,
+# so each request is charged for the CPU its own work uses
+# (docs/development/nodes/index.md, "How a node starts processes, threads and event loops").
+extend = "../pyproject.toml"
+
+[lint]
+extend-select = ["TID251"]
+
+[lint.per-file-ignores]
+# Tests drive nodes from the outside and may start what they need
+"test/**" = ["TID251"]
+
+[lint.flake8-tidy-imports.banned-api]
+"subprocess.run".msg = "Use self.process.run so the child's CPU is charged to the request"
+"subprocess.call".msg = "Use self.process.run so the child's CPU is charged to the request"
+"subprocess.check_call".msg = "Use self.process.run(..., check=True) so the child's CPU is charged to the request"
+"subprocess.check_output".msg = "Use self.process.run(..., stdout=PIPE, check=True).stdout so the child's CPU is charged to the request"
+"subprocess.getoutput".msg = "Use self.process.run so the child's CPU is charged to the request"
+"subprocess.getstatusoutput".msg = "Use self.process.run so the child's CPU is charged to the request"
+"subprocess.Popen".msg = "Use self.process.popen so the child's CPU is charged to the request"
+"os.system".msg = "Use self.process.run"
+"os.popen".msg = "Use self.process.popen"
+"os.fork".msg = "Not allowed in nodes: use self.process.popen"
+"os.forkpty".msg = "Not allowed in nodes: use self.process.popen"
+"os.posix_spawn".msg = "Use self.process.popen"
+"os.posix_spawnp".msg = "Use self.process.popen"
+"os.spawnl".msg = "Use self.process.popen"
+"os.spawnle".msg = "Use self.process.popen"
+"os.spawnlp".msg = "Use self.process.popen"
+"os.spawnlpe".msg = "Use self.process.popen"
+"os.spawnv".msg = "Use self.process.popen"
+"os.spawnve".msg = "Use self.process.popen"
+"os.spawnvp".msg = "Use self.process.popen"
+"os.spawnvpe".msg = "Use self.process.popen"
+"multiprocessing".msg = "Not allowed in nodes: use self.process.popen or self.process.new_executor"
+"threading.Thread".msg = "Use self.process.thread"
+"threading.Timer".msg = "Use self.process.thread"
+"concurrent.futures.ThreadPoolExecutor".msg = "Use self.process.submit / executor, or self.process.new_executor for a pool of your own"
+"concurrent.futures.thread.ThreadPoolExecutor".msg = "Use self.process.submit / executor, or self.process.new_executor for a pool of your own"
+"concurrent.futures.ProcessPoolExecutor".msg = "Not allowed in nodes: use self.process.popen"
+"asyncio.run".msg = "Use self.process.run_async"
+"asyncio.Runner".msg = "Use self.process.run_async"
+"asyncio.new_event_loop".msg = "Use self.process.new_event_loop"
+"asyncio.create_subprocess_exec".msg = "Use self.process.popen (from a thread: self.process.submit)"
+"asyncio.create_subprocess_shell".msg = "Use self.process.popen (from a thread: self.process.submit)"

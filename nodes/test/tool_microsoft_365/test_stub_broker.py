@@ -49,7 +49,7 @@ if str(_NODES_SRC) not in sys.path:
 from unittest.mock import MagicMock
 
 _added = []
-for _name in ('depends', 'rocketlib', 'ai', 'ai.common', 'ai.common.utils', 'ai.common.config'):
+for _name in ('depends', 'rocketlib', 'ai', 'ai.common', 'ai.common.utils'):
     if _name not in sys.modules:
         _stub = MagicMock()
         if _name == 'depends':
@@ -129,8 +129,9 @@ def _stub_broker(mode: str):
 def _auth(broker_url: str) -> gc.BrokerUserAuth:
     # resolve_refresh_url (exercised directly in test_graph_client.py) rejects
     # any non-https URL unconditionally, including one whose host is trusted
-    # via RR_OAUTH_BROKER_URL — the env var only extends the trusted *host*
-    # allowlist, it does not relax the https requirement on the payload URL.
+    # via the server's RR_OAUTH_BROKER_URL (the task's --oauth-broker) — it only
+    # extends the trusted *host* allowlist, it does not relax the https
+    # requirement on the payload URL.
     # So a plain-http stub can never pass through build_auth/resolve_refresh_url,
     # and it shouldn't: that guard is what test_graph_client.py's
     # TestHostValidation already covers. This test's job is the real-HTTP

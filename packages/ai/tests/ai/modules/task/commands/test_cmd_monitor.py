@@ -1,3 +1,25 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
 """
 Unit tests for ai.modules.task.commands.cmd_monitor.MonitorCommands.
 
@@ -10,13 +32,15 @@ token/project/wildcard variants, ``on_rrext_monitor`` argument parsing
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from rocketride import EVENT_TYPE, TASK_STATE
-from ai.modules.task.commands.cmd_monitor import MonitorCommands
+from ai.modules.task.commands.cmd_monitor import MonitorCommands, owner_key
+from ai.modules.task.task_control import RESOLVE_ATTACH
 
 
 # ---------------------------------------------------------------------------
@@ -27,6 +51,7 @@ from ai.modules.task.commands.cmd_monitor import MonitorCommands
 def _make_conn(*, account_info=None, server=None, monitors=None, connection_id=1):
     """Build a MonitorCommands instance with __init__ bypassed."""
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
     conn._account_info = account_info
     conn._server = server or MagicMock()
     conn._connection_id = connection_id
@@ -37,11 +62,17 @@ def _make_conn(*, account_info=None, server=None, monitors=None, connection_id=1
     conn.debug_message = MagicMock()
     conn.verify_permission = MagicMock()
     conn.get_connection_id = MagicMock(return_value=connection_id)
-    conn.get_task_token = MagicMock(return_value='tk_default')
+    conn.get_token_slot = MagicMock(return_value='')
     return conn
 
 
-def _account_info(*, user_id='user-1', team_id='team-1'):
+# The one control every helper describes: its address, and the registry key
+# (its control id) the engine reports events under.
+ADDRESS = 'acme.proj-1.src-1'
+KEY = '=control/1234abcd1234abcd1234abcd1234abcd'
+
+
+def _account_info(*, user_id='user-1', team_id='team-1', sys_permissions=()):
     """
     Build an AccountInfo stub with a single org/team membership.
 
@@ -50,12 +81,16 @@ def _account_info(*, user_id='user-1', team_id='team-1'):
         team_id: the team that the caller has ``task.monitor``/``task.data``/``task.control``
             permissions on. Any control whose ``teamId`` matches this value will be
             visible; controls with a different ``teamId`` are filtered out.
+        sys_permissions: platform permissions (``sys.admin`` makes the caller an
+            operator, who alone receives the DASHBOARD and OPS streams, B31).
     """
     return SimpleNamespace(
         userId=user_id,
         userToken='token-' + user_id,
+        sysPermissions=list(sys_permissions),
         organization={
             'id': 'org-1',
+            'developerId': 'acme',
             'permissions': [],
             'teams': [
                 {
@@ -90,19 +125,28 @@ async def test_send_server_event_skipped_when_bit_not_subscribed():
 
 @pytest.mark.asyncio
 async def test_send_server_event_dispatches_when_subscribed():
-    """Matching '*' subscription + bit causes the event to be dispatched."""
+    """Matching '*' subscription + bit causes the event to be dispatched (to an operator, for DASHBOARD)."""
     conn = _make_conn(
         monitors={'*': EVENT_TYPE.DASHBOARD},
-        account_info=_account_info(),
+        account_info=_account_info(sys_permissions=['sys.admin']),
     )
     await MonitorCommands.send_server_event(conn, EVENT_TYPE.DASHBOARD, {'event': 'evt', 'body': {'x': 1}})
     conn.send_event.assert_awaited_once_with('evt', body={'x': 1})
 
 
 @pytest.mark.asyncio
+async def test_a_retained_dashboard_subscription_is_masked_once_the_operator_permission_lapses():
+    """DASHBOARD, like OPS, is checked at DELIVERY: the subscription outlives the permission, the stream does not (B31)."""
+    conn = _make_conn(monitors={'*': EVENT_TYPE.DASHBOARD | EVENT_TYPE.OPS}, account_info=_account_info())
+    await MonitorCommands.send_server_event(conn, EVENT_TYPE.DASHBOARD, {'event': 'evt', 'body': {}})
+    await MonitorCommands.send_server_event(conn, EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': {}})
+    conn.send_event.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_send_server_event_filters_by_user_id_tenant_scoping():
     """A tenant-scoped event (user_id set) is filtered against the caller's userId."""
-    account = SimpleNamespace(userId='user-1', userToken='ak_mine')
+    account = SimpleNamespace(userId='user-1', userToken='ak_mine', sysPermissions=['sys.admin'])
     conn = _make_conn(monitors={'*': EVENT_TYPE.DASHBOARD}, account_info=account)
     # Mismatched user_id: should be filtered out.
     await MonitorCommands.send_server_event(
@@ -128,10 +172,11 @@ def _control(
     team_id='team-1',
     run_kind='dev',
     owner_kind='',
+    pinned_version=None,
 ):
-    """Build a TASK_CONTROL stub for send_task_event tests.
+    """Build a TaskControl stub for send_task_event tests.
 
-    Mirrors TASK_CONTROL's owner model: the owner of a dev run (and of a
+    Mirrors TaskControl's owner model: the owner of a dev run (and of a
     user-owned @me deploy) is its user, the owner of a team deploy is its
     team — monitor keys scope by owner.
     """
@@ -142,21 +187,42 @@ def _control(
         project_id=project_id,
         source=source,
         id=task_id,
-        token='tk_1',
+        address=ADDRESS,
+        key=KEY,
+        control_id=KEY,
+        index_key=f'spec.{user_id}.{ADDRESS}',
         run_kind=run_kind,
         owner_kind=kind,
         owner_id=team_id if kind == 'team' else user_id,
+        owner=f'={kind}/{team_id if kind == "team" else user_id}',
+        caller_id=user_id,
+        pinned_version=pinned_version,
+        # Where the run lives, as TaskControl.run_identity tells it (a pinned
+        # run carries its version and pinned: True)
+        run_identity=lambda: {
+            'address': ADDRESS,
+            'rung': 'spec' if run_kind == 'dev' else ('team' if kind == 'team' else 'me'),
+            **({'version': pinned_version, 'pinned': True} if pinned_version is not None else {}),
+        },
+        # No end told yet: a running snapshot lists it (TaskControl.run_ended)
+        run_ended=False,
+        # Its own share of a shared engine's tokens (R107): none on these private runs
+        own_tokens=lambda: None,
+        # Its own measured counts (R520): none on these runs
+        own_advisory=lambda: None,
     )
 
 
 @pytest.mark.asyncio
 async def test_send_task_event_skipped_when_caller_lacks_team_access():
-    """Deploy events for a team the caller is not a member of are silently dropped."""
+    """Another caller's deploy events for a team the person is not a member of are silently dropped."""
     server = MagicMock()
-    # Team-owned deploy run of team-other; caller's account only grants team-1.
-    server.get_task_control = MagicMock(return_value=_control(team_id='team-other', run_kind='deploy'))
+    # Team-owned deploy run of team-other, run for user-2; the person's account only grants team-1.
+    foreign = _control(team_id='team-other', run_kind='deploy')
+    foreign.caller_id = 'user-2'
+    server.control_by_key = MagicMock(return_value=foreign)
     conn = _make_conn(account_info=_account_info(), server=server, monitors={'*': EVENT_TYPE.SUMMARY})
-    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, 'tk_1', {'event': 'evt', 'body': {}})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, KEY, {'event': 'evt', 'body': {}})
     conn.send_event.assert_not_called()
 
 
@@ -167,11 +233,11 @@ async def test_send_task_event_skipped_for_a_teammates_private_run():
     """
     server = MagicMock()
     # user-2's @me deploy, billed to the CALLER's own team — still private.
-    server.get_task_control = MagicMock(
+    server.control_by_key = MagicMock(
         return_value=_control(user_id='user-2', team_id='team-1', run_kind='deploy', owner_kind='user')
     )
     conn = _make_conn(account_info=_account_info(user_id='user-1'), server=server, monitors={'*': EVENT_TYPE.SUMMARY})
-    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, 'tk_1', {'event': 'evt', 'body': {}})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, KEY, {'event': 'evt', 'body': {}})
     conn.send_event.assert_not_called()
 
 
@@ -179,24 +245,49 @@ async def test_send_task_event_skipped_for_a_teammates_private_run():
 async def test_send_task_event_uses_project_key_subscription():
     """A p.<proj>.<src> subscription receives matching task events."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control())
+    server.control_by_key = MagicMock(return_value=_control())
     conn = _make_conn(
         account_info=_account_info(),
         server=server,
         monitors={'p.dev.user-1.proj-1.src-1': EVENT_TYPE.SUMMARY},
     )
-    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, 'tk_1', {'event': 'status', 'body': {'x': 1}})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, KEY, {'event': 'status', 'body': {'x': 1}})
     conn.send_event.assert_awaited_once()
     args, kwargs = conn.send_event.await_args
     assert args[0] == 'status'
     assert kwargs['id'] == 'task-1'
 
 
+def test_a_pinned_runs_monitor_key_carries_its_version():
+    """C.36: ``p.<runKind>.<ownerId>.<projectId>.<source>:<version>``; the published-version run's has none."""
+    assert owner_key('deploy', 'team-1', 'docBrain', 'webhook_1', 12) == 'p.deploy.team-1.docBrain.webhook_1:12'
+    assert owner_key('deploy', 'team-1', 'docBrain', 'webhook_1') == 'p.deploy.team-1.docBrain.webhook_1'
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_run_reaches_its_own_key_and_the_project_wildcard_never_the_published_runs_key():
+    """C.36: the project wildcard matches a pinned run; the published-version run's subscribers never see it."""
+    server = MagicMock()
+    pinned = _control(run_kind='deploy', owner_kind='team', pinned_version=3)
+    server.control_by_key = MagicMock(return_value=pinned)
+    for monitors, delivered in (
+        ({'p.deploy.team-1.proj-1.src-1': EVENT_TYPE.SUMMARY}, False),
+        ({'p.deploy.team-1.proj-1.src-1:3': EVENT_TYPE.SUMMARY}, True),
+        ({'p.deploy.team-1.proj-1.*': EVENT_TYPE.SUMMARY}, True),
+        ({'p.deploy.team-1.proj-1.src-1:3.7': EVENT_TYPE.SSE}, True),
+    ):
+        conn = _make_conn(account_info=_account_info(), server=server, monitors=monitors)
+        event_type = EVENT_TYPE.SSE if any(key.endswith('.7') for key in monitors) else EVENT_TYPE.SUMMARY
+        body = {'pipeId': 7} if event_type == EVENT_TYPE.SSE else {}
+        await MonitorCommands.send_task_event(conn, event_type, KEY, {'event': 'status', 'body': body})
+        assert conn.send_event.await_count == (1 if delivered else 0), monitors
+
+
 @pytest.mark.asyncio
 async def test_send_task_event_merges_global_wildcard_and_project_subscriptions():
     """When both '*' and a project key match, their bitmasks are OR-ed."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control())
+    server.control_by_key = MagicMock(return_value=_control())
     conn = _make_conn(
         account_info=_account_info(),
         server=server,
@@ -206,38 +297,241 @@ async def test_send_task_event_merges_global_wildcard_and_project_subscriptions(
         },
     )
     # SUMMARY only matches the project key — but the merge ensures it fires.
-    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, 'tk_1', {'event': 'status', 'body': {}})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, KEY, {'event': 'status', 'body': {}})
     conn.send_event.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_send_task_event_checks_data_permission_for_sse():
-    """SSE events require task.data permission, not task.monitor."""
+    """SSE of a run seen through the team view requires task.data permission, not task.monitor."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control())
+    teammate_run = _control(run_kind='deploy', owner_kind='team')
+    teammate_run.caller_id = 'user-2'
+    server.control_by_key = MagicMock(return_value=teammate_run)
     conn = _make_conn(
         account_info=_account_info(),
         server=server,
         monitors={'*': EVENT_TYPE.SSE},
     )
-    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SSE, 'tk_1', {'event': 'x', 'body': {}})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SSE, KEY, {'event': 'x', 'body': {}})
     conn.verify_permission.assert_called_with('task.data')
+
+
+def _org_control(*, caller_id='user-1'):
+    """An @org run of org-1 that runs for ``caller_id`` (plan 8.3: org-owned, one control per caller)."""
+    control = _control(run_kind='deploy', owner_kind='org', team_id='')
+    control.owner_id = 'org-1'
+    control.owner = '=org/org-1'
+    control.caller_id = caller_id
+    return control
+
+
+def _org_admin():
+    """An org admin of org-1 (full permissions on every org-owned run)."""
+    account = _account_info()
+    account.organization['permissions'] = ['org.admin']
+    return account
+
+
+@pytest.mark.asyncio
+async def test_an_org_runs_caller_receives_its_own_events_and_another_member_none():
+    """The caller of an @org run sees their own run in full (run_view 'own'); another member of the org nothing."""
+    server = MagicMock()
+    server.control_by_key = MagicMock(return_value=_org_control())
+    conn = _make_conn(account_info=_account_info(), server=server, monitors={'*': EVENT_TYPE.SUMMARY | EVENT_TYPE.SSE})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, KEY, {'event': 'status', 'body': {}})
+    conn.send_event.assert_awaited_once()
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SSE, KEY, {'event': 'sse', 'body': {}})
+    assert conn.send_event.await_count == 2
+
+    # Another member of the org, even one holding task.monitor and task.data on a team, receives nothing of it
+    other = _make_conn(
+        account_info=_account_info(user_id='user-2'), server=server, monitors={'*': EVENT_TYPE.SUMMARY | EVENT_TYPE.SSE}
+    )
+    for event_type in (EVENT_TYPE.SUMMARY, EVENT_TYPE.SSE):
+        await MonitorCommands.send_task_event(other, event_type, KEY, {'event': 'x', 'body': {}})
+    other.send_event.assert_not_called()
+
+    # An org admin watches it (plan 8.3)
+    admin = _make_conn(account_info=_org_admin(), server=server, monitors={'*': EVENT_TYPE.SUMMARY})
+    await MonitorCommands.send_task_event(admin, EVENT_TYPE.SUMMARY, KEY, {'event': 'status', 'body': {}})
+    admin.send_event.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_catch_up_holds_an_org_run_to_the_live_rule():
+    """The TASK list and the SUMMARY snapshot follow run_view: another member gets nothing, the caller and an admin get it."""
+    status_dict = {'state': TASK_STATE.RUNNING.value, 'name': 'Org run'}
+    status = SimpleNamespace(**status_dict, model_dump=lambda: dict(status_dict))
+    control = _org_control()
+    control.task = MagicMock()
+    control.task.get_status = MagicMock(return_value=status)
+    control.task.shared = False
+    control.status_view = lambda: dict(status_dict)
+    control.project_status = lambda body, shared, tokens=None, advisory=None: body
+    server = MagicMock()
+    server._task_control = {'org.org-1.user-1.acme.proj-1.src-1': control}
+
+    member = _make_conn(account_info=_account_info(user_id='user-2'), server=server)
+    await MonitorCommands._send_updates(member, control, EVENT_TYPE.NONE, EVENT_TYPE.TASK)
+    _, kwargs = member.send_event.await_args
+    assert kwargs['body']['tasks'] == []
+    member.send_event.reset_mock()
+    await MonitorCommands._send_updates(member, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
+    member.send_event.assert_not_called()
+
+    # The caller it runs for sees their own run (it was left out before)
+    caller = _make_conn(account_info=_account_info(), server=server)
+    await MonitorCommands._send_updates(caller, control, EVENT_TYPE.NONE, EVENT_TYPE.TASK)
+    _, kwargs = caller.send_event.await_args
+    assert [task['id'] for task in kwargs['body']['tasks']] == ['task-1']
+
+    admin = _make_conn(account_info=_org_admin(), server=server)
+    await MonitorCommands._send_updates(admin, control, EVENT_TYPE.NONE, EVENT_TYPE.TASK)
+    _, kwargs = admin.send_event.await_args
+    assert [task['id'] for task in kwargs['body']['tasks']] == ['task-1']
+    # The same fixture serves the SUMMARY snapshot, so the member's empty answer above is the gate's
+    admin.send_event.reset_mock()
+    await MonitorCommands._send_updates(admin, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
+    _, kwargs = admin.send_event.await_args
+    assert kwargs['event'] == 'apaevt_status_update' and kwargs['body'] == status_dict
 
 
 @pytest.mark.asyncio
 async def test_send_task_event_pipe_scoped_subscription():
     """A p.<proj>.<src>.<pipe> subscription matches when the event body carries that pipe_id."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control())
+    server.control_by_key = MagicMock(return_value=_control())
     conn = _make_conn(
         account_info=_account_info(),
         server=server,
         monitors={'p.dev.user-1.proj-1.src-1.42': EVENT_TYPE.SSE},
     )
     await MonitorCommands.send_task_event(
-        conn, EVENT_TYPE.SSE, 'tk_1', {'event': 'sse', 'body': {'pipe_id': 42, 'message': 'hi'}}
+        conn, EVENT_TYPE.SSE, KEY, {'event': 'sse', 'body': {'pipeId': 42, 'message': 'hi'}}
     )
     conn.send_event.assert_awaited_once()
+
+
+def _team_run(*, caller_id, team_id='team-1', task_id='task-1'):
+    """A run of ``team_id``'s publication that runs for ``caller_id`` (one control per caller)."""
+    control = _control(run_kind='deploy', owner_kind='team', team_id=team_id, task_id=task_id)
+    control.caller_id = caller_id
+    return control
+
+
+def _member_of(*teams, user_id='user-1'):
+    """A person holding the given permissions on each team: ``(team_id, [permissions])`` pairs."""
+    account = _account_info(user_id=user_id)
+    account.organization['teams'] = [{'id': team, 'permissions': list(perms)} for team, perms in teams]
+    return account
+
+
+async def _delivered(account, control, event_type=EVENT_TYPE.FLOW, *, monitors=None, direct=False, verify=None):
+    """Deliver one event of ``control`` to a connection of ``account``; True when it was sent."""
+    server = MagicMock()
+    server.control_by_key = MagicMock(return_value=control)
+    conn = _make_conn(account_info=account, server=server, monitors={'*': event_type} if monitors is None else monitors)
+    if verify is not None:
+        conn.verify_permission = MagicMock(side_effect=verify)
+    await MonitorCommands.send_task_event(conn, event_type, KEY, {'event': 'apaevt_flow', 'body': {}}, direct=direct)
+    return conn.send_event.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_plain_org_caller_holding_only_task_data_receives_their_own_flow():
+    """Break (b): the opener of an org run whose credential holds task.data alone receives its own flow."""
+    caller = _member_of(('team-1', ['task.data']))
+    assert await _delivered(caller, _org_control(), direct=True, verify=_deny_monitor)
+    assert await _delivered(caller, _org_control(), verify=_deny_monitor)
+    # A credential holding neither still receives nothing
+    assert not await _delivered(caller, _org_control(), direct=True, verify=_deny_monitor_and_data)
+
+
+@pytest.mark.asyncio
+async def test_an_org_admin_receives_a_members_me_run_and_nothing_of_their_dev_run():
+    """A member's personal dev run is theirs alone; their @me run is the org's to watch. Both carry the org."""
+    # Failing first: every run stamped with the org reached its admins, a member's dev run included
+    dev = _control(user_id='user-2', run_kind='dev')
+    me = _control(user_id='user-2', run_kind='deploy', owner_kind='user')
+    for run in (dev, me):
+        run.orgId = 'org-1'
+    assert not await _delivered(_org_admin(), dev)
+    assert await _delivered(_org_admin(), me)
+
+
+@pytest.mark.asyncio
+async def test_a_task_monitor_holder_on_team_t_receives_ts_runs_and_not_team_us():
+    """task.monitor on T is the team view of T: another caller's run of T is delivered, of U never."""
+    watcher = _member_of(('team-1', ['task.monitor']), ('team-2', ['task.data']))
+    assert await _delivered(watcher, _team_run(caller_id='user-2', team_id='team-1'))
+    assert not await _delivered(watcher, _team_run(caller_id='user-2', team_id='team-2'))
+
+
+@pytest.mark.asyncio
+async def test_a_team_admin_receives_the_teams_runs_but_no_members_personal_run():
+    """team.admin is the team view too; a member's personal run on that team stays the member's."""
+    admin = _member_of(('team-1', ['team.admin']))
+    assert await _delivered(admin, _team_run(caller_id='user-2'))
+    # Failing first: the credential was asked for task.monitor alone, so an admin's key holding team.admin and
+    # neither task.monitor nor task.data was refused the team's runs its own view grants
+    assert await _delivered(admin, _team_run(caller_id='user-2'), verify=_deny_monitor_and_data)
+    personal = _control(user_id='user-2', run_kind='deploy', owner_kind='user')
+    assert not await _delivered(admin, personal)
+
+
+@pytest.mark.asyncio
+async def test_a_member_without_the_view_receives_nothing_of_another_caller():
+    """A plain member gets their own run of the team and nothing of a teammate's, even as the direct opener."""
+    member = _member_of(('team-1', ['task.data', 'task.control']))
+    assert await _delivered(member, _team_run(caller_id='user-1'), verify=_deny_monitor)
+    assert not await _delivered(member, _team_run(caller_id='user-2'))
+    assert not await _delivered(member, _team_run(caller_id='user-2'), direct=True)
+
+
+@pytest.mark.asyncio
+async def test_a_wildcard_subscription_receives_exactly_the_runs_its_person_sees():
+    """'*' carries the union of own, team view and org view, and nothing else."""
+    person = _member_of(('team-1', ['task.monitor']), ('team-2', ['task.data']))
+    runs = {
+        'own team-2 run': (_team_run(caller_id='user-1', team_id='team-2'), True),
+        'team-1 teammate': (_team_run(caller_id='user-2', team_id='team-1'), True),
+        'team-2 teammate': (_team_run(caller_id='user-2', team_id='team-2'), False),
+        'own org run': (_org_control(caller_id='user-1'), True),
+        'org run of another': (_org_control(caller_id='user-2'), False),
+        'teammate personal': (_control(user_id='user-2', team_id='team-1'), False),
+    }
+    for name, (control, seen) in runs.items():
+        assert await _delivered(person, control, EVENT_TYPE.SUMMARY) is seen, name
+
+
+@pytest.mark.asyncio
+async def test_a_task_data_member_hears_no_other_callers_run_of_the_team_sse_included():
+    """A member whose role is task.data alone receives neither the flow nor the SSE of a teammate's run."""
+    member = _member_of(('team-1', ['task.data']))
+    for event_type in (EVENT_TYPE.FLOW, EVENT_TYPE.SSE):
+        assert not await _delivered(member, _team_run(caller_id='user-2'), event_type, verify=_deny_monitor)
+    # The team view (task.monitor) receives the same run's SSE
+    watcher = _member_of(('team-1', ['task.monitor', 'task.data']), user_id='user-3')
+    assert await _delivered(watcher, _team_run(caller_id='user-2'), EVENT_TYPE.SSE)
+
+
+@pytest.mark.asyncio
+async def test_a_task_data_member_receives_the_flow_and_sse_of_their_own_team_run():
+    """The same member, whose credential holds no task.monitor, receives every event of the run that runs for them."""
+    member = _member_of(('team-1', ['task.data']))
+    for event_type in (EVENT_TYPE.FLOW, EVENT_TYPE.SSE):
+        assert await _delivered(member, _team_run(caller_id='user-1'), event_type, verify=_deny_monitor)
+
+
+@pytest.mark.asyncio
+async def test_a_team_run_with_no_caller_reaches_the_team_view_only():
+    """A schedule's or run-now's run runs for nobody: a task.data member hears none of it, the team view all of it."""
+    member = _member_of(('team-1', ['task.data']))
+    for event_type in (EVENT_TYPE.FLOW, EVENT_TYPE.SSE):
+        assert not await _delivered(member, _team_run(caller_id=''), event_type, verify=_deny_monitor)
+    watcher = _member_of(('team-1', ['task.monitor']), user_id='user-3')
+    assert await _delivered(watcher, _team_run(caller_id=''))
 
 
 # ---------------------------------------------------------------------------
@@ -253,9 +547,14 @@ async def test_send_updates_summary_with_running_control():
     status.model_dump = MagicMock(return_value=status_dict)
     task = MagicMock()
     task.get_status = MagicMock(return_value=status)
-    control = SimpleNamespace(id='task-1', task=task)
+    task.shared = False
+    # The caller's own run, on a private engine whose status passes through
+    # the projection unchanged
+    control = _control()
+    control.task = task
+    control.project_status = lambda body, shared, tokens=None, advisory=None: body
 
-    conn = _make_conn()
+    conn = _make_conn(account_info=_account_info())
     await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
 
     conn.send_event.assert_awaited_once()
@@ -263,6 +562,33 @@ async def test_send_updates_summary_with_running_control():
     assert kwargs['event'] == 'apaevt_status_update'
     assert kwargs['id'] == 'task-1'
     assert kwargs['body'] == status_dict
+
+
+@pytest.mark.asyncio
+async def test_the_current_status_carries_the_controls_own_measured_counts():
+    """R520: the status a newly enabled SUMMARY sends is projected with the control's own_advisory(), as the live one is."""
+    counts = {'llm.input:deepseek:deepseek-chat': 120}
+    status = MagicMock()
+    status.model_dump = MagicMock(return_value={'name': 'task-1', 'state': 3})
+    task = MagicMock()
+    task.get_status = MagicMock(return_value=status)
+    task.shared = False
+    control = _control()
+    control.task = task
+    control.own_advisory = lambda: counts
+    projected = []
+
+    def project(body, shared, tokens=None, advisory=None):
+        projected.append(advisory)
+        return {**body, 'advisoryUsage': dict(advisory or {})}
+
+    control.project_status = project
+
+    conn = _make_conn(account_info=_account_info())
+    await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
+
+    assert projected == [counts]
+    assert conn.send_event.await_args.kwargs['body']['advisoryUsage'] == counts
 
 
 @pytest.mark.asyncio
@@ -291,8 +617,14 @@ async def test_send_updates_no_new_bits_is_noop():
 
 
 def _deny_monitor(perm):
-    """Stand in for verify_permission on a credential that lacks task.monitor."""
-    if perm == 'task.monitor':
+    """Stand in for verify_permission on a data key: it holds task.data and nothing else (no task.monitor, team.admin)."""
+    if perm != 'task.data':
+        raise PermissionError(f'Permission {perm!r} denied')
+
+
+def _deny_monitor_and_data(perm):
+    """Stand in for verify_permission on a credential that holds neither task.monitor nor task.data."""
+    if perm in ('task.monitor', 'task.data'):
         raise PermissionError(f'Permission {perm!r} denied')
 
 
@@ -301,17 +633,19 @@ def _running_control():
     control = _control()
     control.task = MagicMock()
     control.task.get_status = MagicMock(return_value=SimpleNamespace(state=TASK_STATE.RUNNING.value, name='My run'))
+    # The caller's view of it (TaskControl.status_view, the projection every list reads)
+    control.status_view = lambda: vars(control.task.get_status())
     server = MagicMock()
-    server._task_control = {'tk_1': control}
+    server._task_control = {'dev.user-1.acme.proj-1.src-1': control}
     return control, server
 
 
 @pytest.mark.asyncio
 async def test_send_updates_summary_withheld_without_monitor_permission():
-    """Without task.monitor, a newly-enabled SUMMARY bit sends no snapshot of the running task."""
+    """Without task.monitor or task.data, a newly-enabled SUMMARY bit sends no snapshot of the running task."""
     control, server = _running_control()
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.verify_permission = MagicMock(side_effect=_deny_monitor)
+    conn.verify_permission = MagicMock(side_effect=_deny_monitor_and_data)
 
     # project_id/source are given too: a running task must not fall through
     # to the "not running" state either.
@@ -319,22 +653,40 @@ async def test_send_updates_summary_withheld_without_monitor_permission():
         conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY, project_id='proj-1', source='src-1'
     )
 
-    conn.verify_permission.assert_called_with('task.monitor')
+    conn.verify_permission.assert_any_call('task.monitor')
     control.task.get_status.assert_not_called()
     conn.send_event.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_send_updates_task_list_withheld_without_monitor_permission():
-    """Without task.monitor, a newly-enabled TASK bit sends no active-task list."""
+    """Without task.monitor or task.data, a newly-enabled TASK bit sends no active-task list."""
     control, server = _running_control()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.verify_permission = MagicMock(side_effect=_deny_monitor_and_data)
+
+    await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.TASK)
+
+    conn.verify_permission.assert_any_call('task.monitor')
+    conn.send_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_data_key_catches_up_on_its_own_run_and_no_one_elses():
+    """A credential holding task.data alone lists its own running run, never a teammate's team run."""
+    control, server = _running_control()
+    teammate = _control(run_kind='deploy', owner_kind='team', task_id='task-2')
+    teammate.caller_id = 'user-2'
+    teammate.task = control.task
+    teammate.status_view = control.status_view
+    server._task_control['team.team-1.user-2.acme.proj-1.src-1'] = teammate
     conn = _make_conn(account_info=_account_info(), server=server)
     conn.verify_permission = MagicMock(side_effect=_deny_monitor)
 
     await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.TASK)
 
-    conn.verify_permission.assert_called_with('task.monitor')
-    conn.send_event.assert_not_called()
+    _, kwargs = conn.send_event.await_args
+    assert [task['id'] for task in kwargs['body']['tasks']] == ['task-1']
 
 
 @pytest.mark.asyncio
@@ -350,6 +702,8 @@ async def test_send_updates_task_list_sent_with_monitor_permission():
     assert kwargs['event'] == 'apaevt_task'
     assert kwargs['body']['action'] == 'running'
     assert [task['id'] for task in kwargs['body']['tasks']] == ['task-1']
+    # Each row names its control as the begin and end events do, so a client can match them (R60)
+    assert [task['controlId'] for task in kwargs['body']['tasks']] == [control.control_id]
 
 
 # ---------------------------------------------------------------------------
@@ -370,12 +724,12 @@ async def test_set_monitor_wildcard_token():
 
 @pytest.mark.asyncio
 async def test_set_monitor_with_token_resolves_to_project_key():
-    """When a token is supplied, the registry key is built from the resolved control."""
+    """When an address is supplied, the registry key is built from the resolved control."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control())
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    event_id = await MonitorCommands.set_monitor(conn, token='tk_1', type=EVENT_TYPE.SUMMARY)
+    event_id = await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.SUMMARY)
     assert event_id == 'task-1'
     assert 'p.dev.user-1.proj-1.src-1' in conn._monitors
 
@@ -384,14 +738,14 @@ async def test_set_monitor_with_token_resolves_to_project_key():
 async def test_set_monitor_unsubscribe_removes_key():
     """Setting EVENT_TYPE.NONE deletes the key from the registry."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control())
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(
         account_info=_account_info(),
         server=server,
         monitors={'p.dev.user-1.proj-1.src-1': EVENT_TYPE.SUMMARY},
     )
-    await MonitorCommands.set_monitor(conn, token='tk_1', type=EVENT_TYPE.NONE)
+    await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.NONE)
     assert 'p.dev.user-1.proj-1.src-1' not in conn._monitors
 
 
@@ -400,7 +754,7 @@ async def test_set_monitor_rejects_token_and_project_id_together():
     """Specifying BOTH token and project_id raises ValueError."""
     conn = _make_conn(account_info=_account_info())
     with pytest.raises(ValueError, match='either token or project_id/source'):
-        await MonitorCommands.set_monitor(conn, token='tk_1', project_id='proj-1', source='src-1')
+        await MonitorCommands.set_monitor(conn, token=ADDRESS, project_id='proj-1', source='src-1')
 
 
 @pytest.mark.asyncio
@@ -415,35 +769,149 @@ async def test_set_monitor_rejects_no_target():
 async def test_set_monitor_with_pipe_id_narrows_key():
     """A pipe_id appends '.<pipe_id>' to the registry key."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control())
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    await MonitorCommands.set_monitor(conn, token='tk_1', type=EVENT_TYPE.SUMMARY, pipe_id=42)
+    await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.SUMMARY, pipe_id=42)
     assert 'p.dev.user-1.proj-1.src-1.42' in conn._monitors
 
 
 @pytest.mark.asyncio
 async def test_set_monitor_cross_tenant_token_raises():
-    """A token for a run the caller may not see raises PermissionError."""
+    """An address the resolver refuses for this caller raises PermissionError
+    and registers nothing — the resolver's verdict is final here.
+    """
     server = MagicMock()
-    # Team-owned deploy run of team-other; caller only has team-1.
-    server.get_task_control = MagicMock(return_value=_control(team_id='team-other', run_kind='deploy'))
+    server.resolve_target = AsyncMock(side_effect=PermissionError('Access denied: no permissions for this task'))
     conn = _make_conn(account_info=_account_info(user_id='user-1'), server=server)
     with pytest.raises(PermissionError, match='Access denied'):
-        await MonitorCommands.set_monitor(conn, token='tk_1', type=EVENT_TYPE.SUMMARY)
+        await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.SUMMARY)
+    server.resolve_target.assert_awaited_once_with(conn._account_info, ADDRESS, 'task.monitor', mode=RESOLVE_ATTACH)
+    assert conn._monitors == {}
+
+
+def _replaced_while_resolving(conn, asked):
+    """A resolver that answers for the session it was asked for while a second auth replaces the connection's."""
+
+    async def resolve_target(account_info, target, perm, mode=None):
+        asked.append(account_info)
+        # What TaskConn._end_session and on_auth do to the connection
+        conn._session_epoch += 1
+        conn._monitors.clear()
+        conn._account_info = _account_info(user_id='user-2', team_id='team-9')
+        return SimpleNamespace(control=_control())
+
+    return resolve_target
 
 
 @pytest.mark.asyncio
-async def test_set_monitor_teammates_private_run_token_raises():
-    """A teammate cannot subscribe to a user-owned run by token — user-owned
-    runs (dev and @me deploys) are subscribable only by their owner, even
-    within the same billing team.
+@pytest.mark.parametrize(
+    'scope',
+    [{'token': ADDRESS}, {'project_id': 'proj-1', 'source': 'src-1'}],
+    ids=['by token', 'by project and source'],
+)
+async def test_set_monitor_registers_nothing_when_the_session_is_replaced_while_it_resolves(scope):
+    """R314: the key and the control are the asking session's; a second auth during the resolver's await
+    leaves no subscription (its events) on the next session's connection, and sends it nothing.
     """
+    from ai.modules.task.types import SessionChanged
+
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control(user_id='user-2', team_id='team-1', run_kind='dev'))
+    server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(user_id='user-1'), server=server)
-    with pytest.raises(PermissionError, match='Access denied'):
-        await MonitorCommands.set_monitor(conn, token='tk_1', type=EVENT_TYPE.SUMMARY)
+    conn._session_epoch = 0
+    info, asked = conn._account_info, []
+    server.resolve_target = _replaced_while_resolving(conn, asked)
+
+    with pytest.raises(SessionChanged, match='session changed.*set it again'):
+        await MonitorCommands.set_monitor(conn, type=EVENT_TYPE.SUMMARY, **scope)
+    assert asked == [info]
+    assert conn._monitors == {}
+    conn.send_event.assert_not_called()
+    server.broadcast_server_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_monitor_sends_no_catch_up_when_the_session_is_replaced_after_it_registered():
+    """A second auth during the dashboard broadcast clears the subscription; the catch-up of the previous
+    session's run is not sent to the next one.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
+    conn = _make_conn(account_info=_account_info(user_id='user-1'), server=server)
+    conn._session_epoch = 0
+    conn._send_updates = AsyncMock()
+
+    async def broadcast_then_replaced(*args, **kwargs):
+        conn._session_epoch += 1
+        conn._monitors.clear()
+        conn._account_info = _account_info(user_id='user-2', team_id='team-9')
+
+    server.broadcast_server_event = broadcast_then_replaced
+    with pytest.raises(SessionChanged, match='session changed'):
+        await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.SUMMARY)
+    assert conn._monitors == {}
+    conn._send_updates.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_set_monitor_reports_no_unsubscribe_to_a_session_that_replaced_it_during_the_broadcast():
+    """The removal is done and stays done; its completion (the control's id, the success reply) is the asking
+    session's alone. An unchanged session still gets it.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    key = 'p.dev.user-1.proj-1.src-1'
+    server = MagicMock()
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
+    conn = _make_conn(account_info=_account_info(user_id='user-1'), server=server, monitors={key: EVENT_TYPE.SUMMARY})
+    conn._session_epoch = 0
+
+    async def broadcast_then_replaced(*args, **kwargs):
+        conn._session_epoch += 1
+        conn._account_info = _account_info(user_id='user-2', team_id='team-9')
+
+    server.broadcast_server_event = broadcast_then_replaced
+    with pytest.raises(SessionChanged, match='session changed'):
+        await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.NONE)
+    assert key not in conn._monitors
+
+    # The same unsubscribe in a session nothing replaced answers as before
+    server.broadcast_server_event = AsyncMock()
+    conn._monitors[key] = EVENT_TYPE.SUMMARY
+    assert await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.NONE) == 'task-1'
+
+
+@pytest.mark.asyncio
+async def test_set_monitor_sends_no_running_snapshot_to_a_session_that_replaced_it_during_the_lock_wait():
+    """A TASK catch-up waits for the lifecycle order: a second auth during that wait is refused after the lock is
+    taken, so the replacing session (which may monitor too) is sent no snapshot and gets no success.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
+    server.broadcast_server_event = AsyncMock()
+    conn = _make_conn(account_info=_account_info(user_id='user-1'), server=server)
+    conn._session_epoch = 0
+    conn._send_running_snapshot = AsyncMock()
+
+    await conn._task_order.acquire()
+    pending = asyncio.ensure_future(MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.TASK))
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert not pending.done()
+    # A second auth while the catch-up waits; the replacing session may monitor as well
+    conn._session_epoch += 1
+    conn._monitors.clear()
+    conn._account_info = _account_info(user_id='user-2', team_id='team-9')
+    conn._task_order.release()
+
+    with pytest.raises(SessionChanged, match='session changed'):
+        await pending
+    conn._send_running_snapshot.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -455,10 +923,10 @@ async def test_set_monitor_teammates_private_run_token_raises():
 async def test_on_rrext_monitor_with_string_list_types():
     """A list of EVENT_TYPE name strings is converted to a bitmask."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control())
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.get_task_token = MagicMock(return_value='tk_1')
+    conn.get_token_slot = MagicMock(return_value=ADDRESS)
 
     request = {'arguments': {'types': ['SUMMARY', 'TASK']}}
     await MonitorCommands.on_rrext_monitor(conn, request)
@@ -473,10 +941,10 @@ async def test_on_rrext_monitor_with_string_list_types():
 async def test_on_rrext_monitor_with_int_types():
     """An int `types` value is used directly as the bitmask."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control())
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.get_task_token = MagicMock(return_value='tk_1')
+    conn.get_token_slot = MagicMock(return_value=ADDRESS)
 
     request = {'arguments': {'types': EVENT_TYPE.SUMMARY.value}}
     await MonitorCommands.on_rrext_monitor(conn, request)
@@ -487,15 +955,66 @@ async def test_on_rrext_monitor_with_int_types():
 async def test_on_rrext_monitor_with_unknown_string_in_list_is_ignored():
     """An unknown name in the string list is silently skipped (warning printed)."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control())
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.get_task_token = MagicMock(return_value='tk_1')
+    conn.get_token_slot = MagicMock(return_value=ADDRESS)
 
     request = {'arguments': {'types': ['SUMMARY', 'NOPE_NOT_AN_EVENT']}}
     await MonitorCommands.on_rrext_monitor(conn, request)
     monitor_value = conn._monitors.get('p.dev.user-1.proj-1.src-1')
     assert monitor_value & EVENT_TYPE.SUMMARY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('team', 'scope'),
+    [
+        # A deployment row's teamId (its audience, plan 2.5) passed back unchanged
+        ('=team/team-1', ('team-1', 'deploy')),
+        ('=user/user-1', ('', 'deploy')),
+        # A team id, as before
+        ('team-1', ('team-1', '')),
+    ],
+)
+async def test_on_rrext_monitor_reads_a_rows_audience_as_its_deploy_scope(team, scope):
+    conn = _make_conn(account_info=_account_info())
+    conn.set_monitor = AsyncMock()
+    request = {'arguments': {'projectId': 'proj-1', 'source': '*', 'teamId': team, 'types': ['TASK']}}
+    await MonitorCommands.on_rrext_monitor(conn, request)
+    kwargs = conn.set_monitor.await_args.kwargs
+    assert (kwargs['team_id'], kwargs['run_kind']) == scope
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('team', ['=user/other', '@public'])
+async def test_on_rrext_monitor_refuses_an_audience_with_no_deploy_scope(team):
+    conn = _make_conn(account_info=_account_info())
+    conn.set_monitor = AsyncMock()
+    request = {'arguments': {'projectId': 'proj-1', 'source': '*', 'teamId': team, 'types': ['TASK']}}
+    with pytest.raises(ValueError):
+        await MonitorCommands.on_rrext_monitor(conn, request)
+    conn.set_monitor.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_orgs_admins_watch_its_runs_by_project_and_nobody_else_does():
+    """Plan 8.3: an org-owned run's watchers are the org's admins; the subscription keys on the org."""
+    request = {'arguments': {'projectId': 'proj-1', 'source': '*', 'teamId': '=org/org-1', 'types': ['TASK']}}
+    member = _make_conn(account_info=_account_info())
+    with pytest.raises(PermissionError, match='admins'):
+        await MonitorCommands.on_rrext_monitor(member, request)
+    assert member._monitors == {}
+
+    admin_info = _account_info()
+    admin_info.organization['permissions'] = ['org.admin']
+    admin = _make_conn(account_info=admin_info)
+    admin._server.resolve_target = AsyncMock(side_effect=RuntimeError('not running'))
+    admin._server.broadcast_server_event = AsyncMock()
+    await MonitorCommands.on_rrext_monitor(admin, request)
+    assert list(admin._monitors) == ['p.deploy.org-1.proj-1.*']
+    with pytest.raises(PermissionError, match='admins'):
+        await MonitorCommands.on_rrext_monitor(admin, {'arguments': {**request['arguments'], 'teamId': '=org/org-2'}})
 
 
 # ---------------------------------------------------------------------------
@@ -507,13 +1026,13 @@ async def test_on_rrext_monitor_with_unknown_string_in_list_is_ignored():
 async def test_send_task_event_deploy_run_delivers_to_team_key():
     """A deploy run's events land on the TEAM-scoped key, not a user key."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control(run_kind='deploy'))
+    server.control_by_key = MagicMock(return_value=_control(run_kind='deploy'))
     conn = _make_conn(
         account_info=_account_info(),
         server=server,
         monitors={'p.deploy.team-1.proj-1.src-1': EVENT_TYPE.SUMMARY},
     )
-    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, 'tk_1', {'event': 'status', 'body': {}})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, KEY, {'event': 'status', 'body': {}})
     conn.send_event.assert_awaited_once()
 
 
@@ -521,14 +1040,14 @@ async def test_send_task_event_deploy_run_delivers_to_team_key():
 async def test_send_task_event_dev_run_not_delivered_to_other_owner_key():
     """A dev run's events never match another owner's subscription key."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control(user_id='user-1'))
+    server.control_by_key = MagicMock(return_value=_control(user_id='user-1'))
     # Subscriber holds a key for user-2's dev run of the SAME project/source.
     conn = _make_conn(
         account_info=_account_info(),
         server=server,
         monitors={'p.dev.user-2.proj-1.src-1': EVENT_TYPE.SUMMARY},
     )
-    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, 'tk_1', {'event': 'status', 'body': {}})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, KEY, {'event': 'status', 'body': {}})
     conn.send_event.assert_not_called()
 
 
@@ -536,14 +1055,14 @@ async def test_send_task_event_dev_run_not_delivered_to_other_owner_key():
 async def test_send_task_event_dev_vs_deploy_keys_never_alias():
     """A dev subscription of a pipeline does NOT receive its deploy run's events."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control(run_kind='deploy'))
+    server.control_by_key = MagicMock(return_value=_control(run_kind='deploy'))
     conn = _make_conn(
         account_info=_account_info(),
         server=server,
         # The caller's own dev subscription for the same project/source.
         monitors={'p.dev.user-1.proj-1.src-1': EVENT_TYPE.SUMMARY},
     )
-    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, 'tk_1', {'event': 'status', 'body': {}})
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.SUMMARY, KEY, {'event': 'status', 'body': {}})
     conn.send_event.assert_not_called()
 
 
@@ -551,7 +1070,7 @@ async def test_send_task_event_dev_vs_deploy_keys_never_alias():
 async def test_set_monitor_project_scope_binds_caller_as_owner():
     """A project/source subscription without team_id binds the CALLER's userId."""
     server = MagicMock()
-    server.get_task_control_by_project = MagicMock(return_value=_control())
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(user_id='user-1'), server=server)
     await MonitorCommands.set_monitor(conn, project_id='proj-1', source='src-1', type=EVENT_TYPE.SUMMARY)
@@ -562,26 +1081,26 @@ async def test_set_monitor_project_scope_binds_caller_as_owner():
 async def test_set_monitor_team_scope_binds_team_as_owner():
     """A project/source subscription WITH team_id builds the team-scoped key."""
     server = MagicMock()
-    server.get_task_control_by_project = MagicMock(return_value=_control(run_kind='deploy'))
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control(run_kind='deploy')))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
     await MonitorCommands.set_monitor(
         conn, project_id='proj-1', source='src-1', type=EVENT_TYPE.SUMMARY, team_id='team-1'
     )
     assert 'p.deploy.team-1.proj-1.src-1' in conn._monitors
-    # The lookup was scoped to the team as well.
-    _, kwargs = server.get_task_control_by_project.call_args
-    assert kwargs.get('team_id') == 'team-1'
+    # The lookup went through the ONE resolver, rooted at the team: registered controls only.
+    args, kwargs = server.resolve_target.call_args
+    assert args[1] == '=team/team-1/acme.proj-1.src-1' and kwargs == {'mode': RESOLVE_ATTACH}
 
 
 @pytest.mark.asyncio
 async def test_set_monitor_token_for_deploy_run_builds_team_key():
-    """A token subscription to a deploy run lands on the team-scoped key."""
+    """An address subscription to a deploy run lands on the team-scoped key."""
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=_control(run_kind='deploy'))
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control(run_kind='deploy')))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    await MonitorCommands.set_monitor(conn, token='tk_1', type=EVENT_TYPE.SUMMARY)
+    await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.SUMMARY)
     assert 'p.deploy.team-1.proj-1.src-1' in conn._monitors
 
 
@@ -589,10 +1108,10 @@ async def test_set_monitor_token_for_deploy_run_builds_team_key():
 async def test_on_rrext_monitor_passes_team_id_through():
     """The wire teamId argument reaches set_monitor's team scope."""
     server = MagicMock()
-    server.get_task_control_by_project = MagicMock(return_value=_control(run_kind='deploy'))
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control(run_kind='deploy')))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.get_task_token = MagicMock(return_value=None)
+    conn.get_token_slot = MagicMock(return_value='')
 
     request = {'arguments': {'projectId': 'proj-1', 'source': 'src-1', 'teamId': 'team-1', 'types': ['SUMMARY']}}
     await MonitorCommands.on_rrext_monitor(conn, request)
@@ -608,14 +1127,14 @@ async def test_on_rrext_monitor_passes_team_id_through():
 @pytest.mark.asyncio
 async def test_set_monitor_foreign_team_scope_denied_even_when_not_running():
     """Subscribing to another team's deploy scope is rejected up front -- even
-    when no run exists yet. Regression: get_task_control_by_project raises a
-    RuntimeError (not a PermissionError) on the not-running path, which the
+    when no run exists yet. Regression: the resolver raises a not-registered
+    error (not a PermissionError) on the not-running path, which the
     except-Exception branch swallows; without the membership check the foreign
     subscription would still be registered under p.<foreignTeam>.<proj>.<src>.
     """
     server = MagicMock()
     # Subscribe-before-launch: no live run -> RuntimeError, NOT PermissionError.
-    server.get_task_control_by_project = MagicMock(side_effect=RuntimeError('Your pipeline is not running'))
+    server.resolve_target = AsyncMock(side_effect=RuntimeError('Your pipeline is not running'))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(team_id='team-1'), server=server)
 
@@ -628,7 +1147,7 @@ async def test_set_monitor_foreign_team_scope_denied_even_when_not_running():
     # reached (the membership check fires first).
     assert 'p.deploy.team-other.proj-1.src-1' not in conn._monitors
     assert conn._monitors == {}
-    server.get_task_control_by_project.assert_not_called()
+    server.resolve_target.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -637,7 +1156,7 @@ async def test_set_monitor_own_team_scope_allowed_before_a_run_exists():
     not-running RuntimeError is tolerated once membership is established.
     """
     server = MagicMock()
-    server.get_task_control_by_project = MagicMock(side_effect=RuntimeError('not running'))
+    server.resolve_target = AsyncMock(side_effect=RuntimeError('not running'))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(team_id='team-1'), server=server)
 
@@ -655,5 +1174,99 @@ async def test_set_monitor_own_team_scope_allowed_before_a_run_exists():
 def test_monitor_commands_init_creates_empty_monitor_registry():
     """The constructor seeds _monitors as an empty dict."""
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
     MonitorCommands.__init__(conn, connection_id=1, server=None, transport=None)
     assert conn._monitors == {}
+
+
+@pytest.mark.asyncio
+async def test_set_monitor_with_a_control_id_in_the_token_slot_finds_the_control_by_id():
+    """The monitor key builders send the control id they were handed or an address (plan 7.5): both resolve."""
+    server = MagicMock()
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
+    server.broadcast_server_event = AsyncMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    event_id = await MonitorCommands.set_monitor(conn, token=KEY, type=EVENT_TYPE.SUMMARY)
+
+    assert event_id == 'task-1'
+    server.resolve_target.assert_awaited_once_with(conn._account_info, KEY, 'task.monitor', mode=RESOLVE_ATTACH)
+    assert 'p.dev.user-1.proj-1.src-1' in conn._monitors
+
+
+# ---------------------------------------------------------------------------
+# on_rrext_monitor — a refusal for want of permission carries its code (F67)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_resolver_permission_refusal_of_rrext_monitor_carries_the_permission_code():
+    """The resolver's refusal (no such control, not the caller's) keeps its message and gains TASK_PERMISSION_DENIED."""
+    from ai.modules.task.types import TaskError, TaskPermissionDenied
+
+    server = MagicMock()
+    server.resolve_target = AsyncMock(
+        side_effect=PermissionError('Access denied: not your control, or it no longer exists')
+    )
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_token_slot = MagicMock(return_value=KEY)
+
+    with pytest.raises(TaskPermissionDenied) as raised:
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['SUMMARY']}})
+    assert raised.value.code == TaskError.PERMISSION_DENIED == 'TASK_PERMISSION_DENIED'
+    assert str(raised.value) == 'Access denied: not your control, or it no longer exists'
+    # Still a PermissionError, so every except PermissionError handles it as before
+    assert isinstance(raised.value, PermissionError)
+
+
+@pytest.mark.asyncio
+async def test_a_team_the_caller_may_not_watch_is_refused_with_the_permission_code():
+    from ai.modules.task.types import TaskPermissionDenied
+
+    conn = _make_conn(account_info=_account_info(team_id='team-1'))
+    request = {'arguments': {'projectId': 'proj-1', 'source': 'src-1', 'teamId': 'team-9', 'types': ['SUMMARY']}}
+
+    with pytest.raises(TaskPermissionDenied, match='no permissions for this team') as raised:
+        await MonitorCommands.on_rrext_monitor(conn, request)
+    assert raised.value.code == 'TASK_PERMISSION_DENIED'
+
+
+@pytest.mark.asyncio
+async def test_ops_on_a_control_is_refused_with_the_permission_code():
+    from ai.modules.task.types import TaskPermissionDenied
+
+    conn = _make_conn(account_info=_account_info())
+    conn.get_token_slot = MagicMock(return_value=KEY)
+
+    with pytest.raises(TaskPermissionDenied, match='OPS is subscribed on the wildcard'):
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['OPS']}})
+
+
+@pytest.mark.asyncio
+async def test_a_changed_session_keeps_its_own_refusal_without_the_permission_code():
+    from ai.modules.task.types import SessionChanged, TaskPermissionDenied
+
+    conn = _make_conn(account_info=_account_info())
+    conn.get_token_slot = MagicMock(return_value=KEY)
+    conn.set_monitor = AsyncMock(side_effect=SessionChanged('the session changed'))
+
+    with pytest.raises(SessionChanged) as raised:
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['SUMMARY']}})
+    assert not isinstance(raised.value, TaskPermissionDenied)
+
+
+def test_the_permission_refusal_rides_the_error_packet_as_code():
+    """build_exception puts TASK_PERMISSION_DENIED beside the message, as the SDKs read it."""
+    from ai.modules.task.task_conn import TaskConn
+    from ai.modules.task.types import TaskPermissionDenied
+
+    conn = TaskConn.__new__(TaskConn)
+    conn._next_seq = lambda: 7
+    packet = TaskConn.build_exception(
+        conn,
+        {'seq': 3, 'command': 'rrext_monitor'},
+        TaskPermissionDenied('Access denied: no permissions for this team'),
+    )
+    assert packet['success'] is False
+    assert packet['code'] == 'TASK_PERMISSION_DENIED'
+    assert packet['message'] == 'Access denied: no permissions for this team'

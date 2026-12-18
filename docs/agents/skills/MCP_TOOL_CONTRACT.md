@@ -21,9 +21,9 @@ the MCP `is_error` flag mirrors it, and `structured_content` mirrors the text JS
 
 | Tool | Input | Result (key fields) |
 |---|---|---|
-| `list_components` | — | `{ok, components: [{name, category, summary, wiring?}], note?}`. **No `lanes`/`invoke`** — wire from the bundled L1 index. Components whose integration isn't configured are **hidden**, with `note` pointing at `list_integrations`. |
-| `describe_component` | `{name}` | Full service definition (the L2 schema). |
-| `resolve_config` | `{provider, config?}` | `{ok, ...engine resolution, hint?}` — what a component config actually becomes at load, after profile and default merging; omit `config` for defaults. Discarded keys come back as `dropped` plus a `hint` naming the profile they belong inside. |
+| `list_components` | — | `{ok, components: [{name, category, summary, connection?}], note?}`. **No `lanes`/`invoke`** — wire from the bundled L1 index. `connection` (a credential type) marks a node that runs on an Agent Connections connection; such a node is **hidden** until the caller has a connection of that type, with `note` pointing at `list_integrations`. A node that takes its secret in its own setting is listed: the secret is written in its config. |
+| `describe_component` | `{name}` | Full service definition (the L2 schema), plus `credentials: {status, connection, scopes, setup}` for a node that runs on a connection, or `credentials: {status: "set on the node", setup}` for a node that takes its secret in its own setting (`setup.settings` names each secret setting by `title` and `path`, never a value). |
+| `resolve_config` | `{provider, config?}` | `{ok, provider, resolved, paths, params, paramKeys, hint?}` — what a component config actually becomes at load: schema defaults applied, the selected branch flattened; omit `config` for defaults. `paths` maps each key to where it is stored; `paramKeys` (with a `hint`) names the per-call parameters. A config that does not fit the schema is an error naming the key. |
 | `validate_pipeline` | `{pipeline}` (inline object) | `{ok, errors, warnings}` — the compiler. Zero errors before any run. |
 | `describe_pipeline` | `{pipeline}` | Static per-node summary (preflight aid, not a gate). |
 
@@ -31,17 +31,17 @@ the MCP `is_error` flag mirrors it, and `structured_content` mirrors the text JS
 
 | Tool | Input | Result / semantics |
 |---|---|---|
-| `run_pipeline` | `{pipeline, inputs?, ttl?, use_existing?, source?, threads?, pipelineTraceLevel?}` | `{ok, task_token, projectId, source, result?}`. Inline pipeline **only** (no filepath). With `inputs` it is a **one-shot**: the string is sent, `result` comes back inline, and the token is finished — don't poll it. **Keep `projectId` + `source`**: they key the log tools. `pipelineTraceLevel?`: `none\|metadata\|summary\|full`, server default `summary`. |
-| `run_dropper_pipe` | like `run_pipeline` (incl. `pipelineTraceLevel?`), minus `inputs` | `{ok, task_token, upload_url, dropper_url, projectId, source}`. Out-of-band file ingress: multipart-POST files to `upload_url`, or hand the user `dropper_url` (browser drag-drop). URLs carry only the public `pk_` key — never the control token. |
-| `send_data` | `{task_token, input}` | Sends to a running task; result inline. `input` is a **string** — serialize JSON; there is no chat operation (chat pipelines → SDK fallback). |
-| `send_files` | `{task_token, files: [path]}` | **Local (loopback-bound) engines only** — paths on the engine host's filesystem. Deployed engines don't list it and refuse it (`Unavailable`); use `run_dropper_pipe`. |
-| `terminate` | `{task_token}` | Stops the task. |
+| `run_pipeline` | `{pipeline, inputs?, ttl?, use_existing?, source?, threads?, pipelineTraceLevel?}` | `{ok, address, reused, projectId, source, result?}`. Inline pipeline **only** (no filepath). With `inputs` it is a **one-shot**: the string is sent, `result` comes back inline, and the token is finished — don't poll it. `reused: true` means the engine answered with a run you already had (same configuration; with `use_existing`, same `project_id`). `use_existing` onto a live run of a **different** pipeline is refused (`BadRequest`, nothing sent): call without it, or `terminate` that run. **Keep `projectId` + `source`**: they key the log tools. `pipelineTraceLevel?`: `none\|metadata\|summary\|full`, server default `summary`. |
+| `run_dropper_pipe` | like `run_pipeline` (incl. `pipelineTraceLevel?`), minus `inputs` | `{ok, address, reused, upload_url, dropper_url, projectId, source}`. The pipeline's source must take data (dropper, webhook, chat); a self-running source (scan, listener) or a Tools endpoint is refused (`BadRequest`) and the run it started is terminated. Out-of-band file ingress: multipart-POST files to `upload_url` with **no credential** (it is the MCP server's one-time `/mcp/upload/<nonce>` link, bound to the task and billed to the caller; the response carries the next link and a used, terminated or foreign nonce answers `404`), or hand the user `dropper_url` (browser drag-drop; the address, no credential). |
+| `send_data` | `{address, input}` | Sends to a running task; result inline. `input` is a **string** — serialize JSON; there is no chat operation (chat pipelines → SDK fallback). |
+| `send_files` | `{address, files: [path]}` | **Local (loopback-bound) engines only** — paths on the engine host's filesystem. Deployed engines don't list it and refuse it (`Unavailable`); use `run_dropper_pipe`. A file the task refused makes the call `ok: false`, `UploadFailed`, the server's reason per file in `message`. |
+| `terminate` | `{address}` | Stops the task. |
 
 ## Visibility
 
 | Tool | Input | Result |
 |---|---|---|
-| `monitor` | `{task_token, timeout? ≤300, interval?}` | Bounded poll, returns a snapshot: `{ok, state, state_label, completed, terminal, status, counts: {completedCount, failedCount, totalCount}, errors, warnings, polls, poll_timed_out?}`. `terminal: true` means done; `poll_timed_out: true` means the *poll* hung, not the task. |
+| `monitor` | `{address, timeout? ≤300, interval?}` | Bounded poll, returns a snapshot: `{ok, state, state_label, completed, terminal, status, counts: {completedCount, failedCount, totalCount}, errors, warnings, polls, poll_timed_out?}`. `terminal: true` means done; `poll_timed_out: true` means the *poll* hung, not the task. |
 | `list_running_pipelines` | — | `{ok, tasks, count}`. |
 
 ## Run logs (DVR — the debugging evidence)
@@ -55,7 +55,7 @@ chapters/console but **empty traces**.
 |---|---|
 | `log_chapters` | Run/chapter listing — find the run. |
 | `log_read` | Paged events (≤200 events / 1 MiB per page, cursor to continue). |
-| `log_traces` | Per-object trace summaries (1–100, default 20). |
+| `log_traces` | Per-object trace summaries (1–50, default 20). |
 | `log_trace` | One object's full node/lane trace — the per-node enter/leave evidence. |
 
 ## Capability
@@ -88,7 +88,7 @@ chapters/console but **empty traces**.
 
 | Tool | Purpose |
 |---|---|
-| `list_integrations` | Bare: per-integration readiness rows. With `{name}`: field detail + `setup` instructions to relay to the user. Secret **values never transit MCP** — there is no `set_env`; credentials are configured out-of-band (env/account), and pipelines still reference `${ROCKETRIDE_*}`. |
+| `list_integrations` | Bare: per-integration readiness rows. With `{name}`: `{ok, name, title, fields, status, setup}`, plus `connection` and `scopes` for a node that runs on a connection; `fields` lists each secret setting by `path`, `title` and `required`. A row with `connection` runs on an Agent Connections connection of that type (status `connected`/`available`/`unconfirmed`/`unavailable here`, never `configured`): relay its `setup` (add one in Settings > Agent Connections, choose it for the node). A node with no `credentials` block and a secret setting is `set on the node`: its `setup` is `{settings: [{title, path, required}], how, docs}`, and the secret is written in the node's config. Only connection ids, names and levels and secret setting titles and paths are reported. Values never transit MCP, and no reply proposes a placeholder: nothing fills a `${...}` in a pipeline. |
 
 ## Gaps the skills must compensate for (server-verified, current)
 

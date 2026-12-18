@@ -36,7 +36,7 @@
  *
  * Usage:
  *   const { copyScripts } = require('./lib/copy-scripts');
- *   await copyScripts('C:/Projects/rocketride-apps');
+ *   await copyScripts('/path/to/rocketride-apps');
  */
 const fs = require('fs');
 const path = require('path');

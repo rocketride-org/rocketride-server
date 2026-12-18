@@ -8,8 +8,8 @@ import pytest
 def test_make_engine_client_requires_uri(monkeypatch):
     from ai.modules.mcp.engine import make_engine_client
 
-    monkeypatch.delenv('ROCKETRIDE_URI', raising=False)
-    monkeypatch.setenv('ROCKETRIDE_APIKEY', 'k')
+    monkeypatch.delenv('RR_MCP_ENGINE_URI', raising=False)
+    monkeypatch.setenv('RR_APIKEY', 'k')
     with pytest.raises(ValueError):
         make_engine_client({})
 
@@ -17,11 +17,64 @@ def test_make_engine_client_requires_uri(monkeypatch):
 def test_make_engine_client_requires_auth(monkeypatch):
     from ai.modules.mcp.engine import make_engine_client
 
-    monkeypatch.setenv('ROCKETRIDE_URI', 'ws://localhost:5565')
-    monkeypatch.delenv('ROCKETRIDE_AUTH', raising=False)
-    monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
+    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'ws://localhost:5565')
+    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
+    monkeypatch.delenv('RR_APIKEY', raising=False)
     with pytest.raises(ValueError):
         make_engine_client({})
+
+
+def test_make_engine_client_never_reads_the_clients_names(monkeypatch):
+    """ROCKETRIDE_URI / ROCKETRIDE_AUTH / ROCKETRIDE_APIKEY are what a CLIENT reads, not this server module."""
+    from ai.modules.mcp.engine import make_engine_client
+
+    for name in ('RR_MCP_ENGINE_URI', 'RR_MCP_ENGINE_AUTH', 'RR_APIKEY'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('ROCKETRIDE_URI', 'ws://localhost:5565')
+    monkeypatch.setenv('ROCKETRIDE_AUTH', 'client-auth')
+    monkeypatch.setenv('ROCKETRIDE_APIKEY', 'client-key')
+    with pytest.raises(ValueError, match='RR_MCP_ENGINE_URI'):
+        make_engine_client({})
+    with pytest.raises(ValueError, match='RR_MCP_ENGINE_AUTH/RR_APIKEY'):
+        make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
+
+
+def test_make_engine_client_falls_back_to_the_servers_own_key(monkeypatch):
+    from ai.modules.mcp import engine
+
+    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
+    monkeypatch.setenv('RR_APIKEY', 'server-key')
+    built = {}
+    monkeypatch.setattr(engine, 'WsEngineClient', lambda **kwargs: built.update(kwargs) or kwargs)
+    engine.make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
+    assert built['auth'] == 'server-key'
+
+    monkeypatch.setenv('RR_MCP_ENGINE_AUTH', 'mcp-key')
+    engine.make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
+    assert built['auth'] == 'mcp-key'
+
+
+@pytest.mark.parametrize('configured', ['server-key\n', 'server-key\r\n', '  server-key\t'])
+def test_make_engine_client_sends_the_servers_key_as_the_server_reads_it(monkeypatch, configured):
+    """The key comes without the whitespace around it, as the server compares it (``server_api_key``)."""
+    from ai.modules.mcp import engine
+
+    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
+    monkeypatch.setenv('RR_APIKEY', configured)
+    built = {}
+    monkeypatch.setattr(engine, 'WsEngineClient', lambda **kwargs: built.update(kwargs) or kwargs)
+    engine.make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
+    assert built['auth'] == 'server-key'
+
+
+def test_make_engine_client_treats_a_blank_server_key_as_none(monkeypatch):
+    """An ``RR_APIKEY`` of whitespace alone is no key, so the missing-auth error names where to set one."""
+    from ai.modules.mcp.engine import make_engine_client
+
+    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
+    monkeypatch.setenv('RR_APIKEY', ' \n')
+    with pytest.raises(ValueError, match='RR_MCP_ENGINE_AUTH/RR_APIKEY'):
+        make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
 
 
 class _FakeDeployApi:
@@ -126,15 +179,25 @@ class _FakeLogApi:
         return self._session
 
 
-class _FakeAccountApi:
-    """Stand-in for RocketRideClient.account (cached_property sub-API)."""
+class _FakeCredentialsApi:
+    """Stand-in for RocketRideClient.credentials (the rrext_credentials sub-API)."""
 
     def __init__(self) -> None:
-        self.get_environment_keys_calls = 0
+        self.types_calls = 0
+        self.list_calls = []
+        self.context_calls = 0
 
-    async def get_environment_keys(self) -> list:
-        self.get_environment_keys_calls += 1
-        return ['ROCKETRIDE_FOO', 'ROCKETRIDE_BAR']
+    async def types(self) -> list:
+        self.types_calls += 1
+        return [{'type': 'openai', 'label': 'OpenAI', 'description': '', 'fields': []}]
+
+    async def list(self, *, type=None, scope=None, status=None) -> list:
+        self.list_calls.append({'type': type, 'scope': scope, 'status': status})
+        return [{'id': 'c1', 'name': 'Mine', 'scope': 'user', 'type': 'openai', 'status': 'active'}]
+
+    async def context(self) -> dict:
+        self.context_calls += 1
+        return {'user': {'id': 'u1', 'name': 'User'}, 'homeTeam': {'id': 't1', 'name': 'Home'}}
 
 
 class _FakeUnderlyingClient:
@@ -161,7 +224,7 @@ class _FakeUnderlyingClient:
         self.fs_get_url_calls = []
         self.deploy = _FakeDeployApi()
         self.log = _FakeLogApi()
-        self.account = _FakeAccountApi()
+        self.credentials = _FakeCredentialsApi()
 
     async def connect(self) -> None:
         self.connect_calls += 1
@@ -325,13 +388,47 @@ async def test_get_services_calls_sdk():
     assert result == {'services': {'ocr': {}}, 'version': 'x'}
 
 
-async def test_get_environment_keys_calls_sdk():
+def test_get_services_takes_no_argument_on_the_seam_the_fake_and_the_sdk():
+    """The services list is the only form ``get_services`` asks for: the bulk
+    ``definitions`` form is gone from the seam, its protocol, the tool tests'
+    fake and the SDK, so no caller can ask for it.
+    """
+    from ai.modules.mcp.engine import EngineClient, WsEngineClient
+    from rocketride import RocketRideClient
+
+    from .conftest import FakeEngineClient
+
+    for owner in (EngineClient, WsEngineClient, FakeEngineClient, RocketRideClient):
+        assert _param_shape(owner.get_services) == [], owner.__name__
+
+
+async def test_credential_types_calls_sdk():
     client, fake = _make_client_with_fake()
 
-    result = await client.get_environment_keys()
+    result = await client.credential_types()
 
-    assert fake.account.get_environment_keys_calls == 1
-    assert result == ['ROCKETRIDE_FOO', 'ROCKETRIDE_BAR']
+    assert fake.credentials.types_calls == 1
+    assert [entry['type'] for entry in result] == ['openai']
+
+
+async def test_credential_list_calls_sdk_once_with_no_filter():
+    # One unfiltered credentials.list serves every type a call needs; the
+    # catalog groups by type and decides what is usable and whose
+    client, fake = _make_client_with_fake()
+
+    result = await client.credential_list()
+
+    assert fake.credentials.list_calls == [{'type': None, 'scope': None, 'status': None}]
+    assert [record['id'] for record in result] == ['c1']
+
+
+async def test_credential_context_calls_sdk():
+    client, fake = _make_client_with_fake()
+
+    result = await client.credential_context()
+
+    assert fake.credentials.context_calls == 1
+    assert result['homeTeam'] == {'id': 't1', 'name': 'Home'}
 
 
 async def test_get_service_calls_sdk_with_name():
@@ -345,7 +442,7 @@ async def test_get_service_calls_sdk_with_name():
 
 async def test_validate_calls_sdk_with_pipeline_and_source():
     client, fake = _make_client_with_fake()
-    pipeline = {'components': []}
+    pipeline = {'schema': 2, 'components': []}
 
     result = await client.validate(pipeline, source='file.pipe')
 
@@ -356,14 +453,14 @@ async def test_validate_calls_sdk_with_pipeline_and_source():
 async def test_validate_defaults_source_to_none():
     client, fake = _make_client_with_fake()
 
-    await client.validate({'components': []})
+    await client.validate({'schema': 2, 'components': []})
 
-    assert fake.validate_calls == [{'pipeline': {'components': []}, 'source': None}]
+    assert fake.validate_calls == [{'pipeline': {'schema': 2, 'components': []}, 'source': None}]
 
 
 async def test_use_passes_full_kwargs_and_returns_dict():
     client, fake = _make_client_with_fake()
-    pipeline = {'source': 'a', 'components': []}
+    pipeline = {'schema': 2, 'source': 'a', 'components': []}
 
     result = await client.use(pipeline=pipeline, ttl=30, env={'X': '1'}, name='n')
 
@@ -437,7 +534,7 @@ async def test_fs_list_dir_defaults_path_to_empty_string():
 
 async def test_save_template_calls_sdk_with_id_and_pipeline():
     client, fake = _make_client_with_fake()
-    pipeline = {'components': []}
+    pipeline = {'schema': 2, 'components': []}
 
     result = await client.save_template('tpl-1', pipeline)
 
@@ -491,7 +588,7 @@ async def test_fs_get_url_defaults_expires_in_and_download_name():
 
 # --- deployments: seam -> SDK ---------------------------------------------------
 
-_PIPE = {'name': 'demo', 'project_id': 'proj-1', 'components': []}
+_PIPE = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
 
 
 @pytest.mark.parametrize(
@@ -682,6 +779,26 @@ def test_base_url_normalizes_scheme_and_strips_trailing_slash():
     assert WsEngineClient(uri='http://localhost:5565', auth='k').base_url == 'http://localhost:5565'
 
 
+@pytest.mark.parametrize(
+    ('uri', 'base_url'),
+    [
+        ('WSS://host/', 'https://host'),
+        ('Ws://localhost:5565', 'http://localhost:5565'),
+        ('HTTPS://host:8443', 'https://host:8443'),
+        ('localhost:5565', 'http://localhost:5565'),  # no scheme: the client prepends http://
+        ('tcp://localhost:5565', 'http://localhost:5565'),  # unknown scheme: the client connects plain
+        ('5590', 'http://localhost:5590'),  # a bare port names this host
+        ('wss://operator:s3cret@host:8443/', 'https://host:8443'),  # userinfo never leaves in a link
+        ('operator:s3cret@localhost:5565', 'http://localhost:5565'),  # nor without a scheme
+    ],
+)
+def test_base_url_reads_the_scheme_as_the_client_does(uri, base_url):
+    """The REST base is https only for wss/https in any case; a missing scheme or a bare port reads as in the client."""
+    from ai.modules.mcp.engine import WsEngineClient
+
+    assert WsEngineClient(uri=uri, auth='k').base_url == base_url
+
+
 async def test_log_chapters_calls_sdk_with_args():
     """log_chapters forwards project_id, source, team_id and returns the SDK dict."""
     client, fake = _make_client_with_fake()
@@ -841,7 +958,7 @@ async def test_transport_drop_unlatches_connected_so_next_call_reconnects():
     await client.get_services()
     assert client._connected is True
 
-    async def _raise_dropped():
+    async def _raise_dropped(**_kwargs):
         raise RuntimeError('Server is not connected')
 
     fake.get_services = _raise_dropped
@@ -850,11 +967,11 @@ async def test_transport_drop_unlatches_connected_so_next_call_reconnects():
     assert client._connected is False  # unlatched -> next call reconnects
 
     # restore, reconnect, then an unrelated RuntimeError keeps the flag set
-    fake.get_services = lambda: _async_value({'services': {}})
+    fake.get_services = lambda **_kwargs: _async_value({'services': {}})
     await client.get_services()
     assert client._connected is True and fake.connect_calls == 2
 
-    async def _raise_unrelated():
+    async def _raise_unrelated(**_kwargs):
         raise RuntimeError('bad argument')
 
     fake.get_services = _raise_unrelated
@@ -868,3 +985,55 @@ def _async_value(value):
         return value
 
     return _coro()
+
+
+class _UnauthedGuard:
+    """The engine's per-address guard on connections that have not authenticated yet.
+
+    Modelled on ``TaskServer.listen`` and ``TaskConn``'s login: a socket from
+    an address that already holds ``CONST_MAX_UNAUTHED_CONNS_PER_IP``
+    unauthenticated connections is closed (1008) before it counts; one that is
+    let in holds its slot until its login is answered.
+    """
+
+    def __init__(self) -> None:
+        self.unauthed = 0
+        self.peak = 0
+
+    async def connect(self) -> None:
+        """Open a socket and log in, holding the address's slot across a few loop turns."""
+        from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
+
+        # The engine closes a socket past the address's allowance before it counts
+        if self.unauthed >= CONST_MAX_UNAUTHED_CONNS_PER_IP:
+            raise ConnectionError('closed by the engine: 1008 policy violation (too many unauthenticated)')
+        self.unauthed += 1
+        self.peak = max(self.peak, self.unauthed)
+        try:
+            # The login is answered a few loop turns later; the slot is held until then
+            for _ in range(5):
+                await asyncio.sleep(0)
+        finally:
+            self.unauthed -= 1
+
+
+async def test_a_burst_of_per_caller_clients_never_trips_the_engines_unauthenticated_guard():
+    """One more concurrent tool call than the engine admits unauthenticated sockets from one address.
+
+    Every per-caller client connects from this server's address and is
+    unauthenticated until its login is answered; a burst of calls must queue
+    their handshakes rather than have the engine close the surplus sockets.
+    """
+    from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
+
+    guard = _UnauthedGuard()
+    clients = []
+    for _ in range(CONST_MAX_UNAUTHED_CONNS_PER_IP + 1):
+        client, fake = _make_client_with_fake()
+        fake.connect = guard.connect
+        clients.append(client)
+
+    results = await asyncio.gather(*(client.list_tasks() for client in clients), return_exceptions=True)
+
+    assert [r for r in results if isinstance(r, BaseException)] == []
+    assert guard.peak < CONST_MAX_UNAUTHED_CONNS_PER_IP

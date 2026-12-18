@@ -14,14 +14,20 @@ person ──> app (React, shell UI) ──> pipeline (.pipe, runs on the server
                                           └──> pipeline components (catalog)
 ```
 
-- The **app ↔ pipeline seam** is the SDK: the app imports a `.pipe` file as
-  JSON, starts it with `client.use({ pipeline })`, holds the returned task
+- The **app ↔ pipeline seam** is the SDK: the app bundles the pipeline's
+  `.pipe` JSON, starts it with `client.use({ pipeline })`, holds the returned task
   token, and talks to the running task with `send` / `chat` / file uploads
   while streaming results back through events.
 - The **pipeline ↔ component seam** is the catalog: each component in a
-  `.pipe` names a `provider` from `.rocketride/services-catalog.json`, its
-  config obeys `.rocketride/schema/<provider>.json`, and connections are typed
-  lane matches.
+  `.pipe` names a `provider` from the server's catalog (`getServices()`), its
+  config obeys that provider's schema (`getService(provider)`), and
+  connections are typed lane matches. A local checkout also keeps copies in
+  `.rocketride/services-catalog.json` and `.rocketride/schema/<provider>.json`:
+  a cache of what the server serves the workspace's connection, each schema
+  file the node's full definition. `rocketride init` and the editor (on
+  connect) fetch only the nodes that are missing or whose digest changed,
+  and leave the folder holding exactly the nodes the server serves;
+  `getService(provider)` is the live source.
 - The **app ↔ platform seam** is the shell: apps import UI components, hooks,
   and the connection from the `'shell'` package and render inside an
   `AppLayout`.
@@ -31,9 +37,10 @@ person ──> app (React, shell UI) ──> pipeline (.pipe, runs on the server
 A RocketRide workspace has three project directories by convention — `./apps`
 (app projects), `./pipelines` (standalone `.pipe` files), and `./nodes`
 (reserved for future custom pipeline components) — plus the `.rocketride/`
-directory the platform maintains for you: this documentation, the component
-catalog and schemas, and the vendored `shell` package that apps build against.
-Treat `.rocketride/` as read-only; it is refreshed by the platform.
+directory the platform maintains for you: this documentation and, in a local
+checkout, copies of the component catalog and schemas and the vendored `shell`
+package that apps build against. Treat `.rocketride/` as read-only; it is
+refreshed by the platform.
 
 ## The connection
 
@@ -49,16 +56,21 @@ file-download URLs handed out by the platform are plain HTTP redirects.)
 - **Who**: `ROCKETRIDE_APIKEY` for scripts and headless services; interactive
   cloud login (OAuth/PKCE) for people. Both end in the same authenticated
   session.
-- **Secrets are layered server-side**: an org admin can set environment
-  secrets (API keys for LLM providers, database credentials) at the org,
-  team, or user level; they merge server-side, most-specific wins, and
-  pipelines resolve `${ROCKETRIDE_*}` substitutions against the merged set.
+- **Secrets are connections, held server-side**: API keys for LLM
+  providers, database credentials and other secrets are connections
+  (Settings > Agent Connections), chosen for each node that uses one. Every
+  other value is written in the node's settings, or passed per call as a
+  pipeline parameter where the node marks the field as one. Nothing fills
+  a `${ROCKETRIDE_...}` placeholder: it is text like any other in its
+  setting (a setting that takes a number refuses it).
   A pipeline can therefore run with no local secrets at all.
 
-### Credentials come from `.env` — the two-pair contract
+### Credentials and the two-pair contract
 
-You never construct an auth flow. The platform maintains the workspace
-`.env` on every connection, and it can hold **two variable pairs**, one per
+You never construct an auth flow. A client your host hands you already
+signed in needs no credentials. In a local checkout,
+credentials come from `.env`. The platform maintains the workspace `.env` on
+every connection, and it can hold **two variable pairs**, one per
 connection the editor manages:
 
 | Pair | Connection | Use it for |
@@ -68,16 +80,26 @@ connection the editor manages:
 
 The rules:
 
+- **A key you pass in code wins over `ROCKETRIDE_APIKEY`.** Both SDKs send
+  the `login()`/`connect()` credential, else a key given later with
+  `set_env()`/`setEnv()`, else the credential the client holds
+  (seeded by the constructor `auth`, updated after each successful login),
+  else `ROCKETRIDE_APIKEY` from the environment; an empty value counts as not
+  given. So a client built with the deploy key sends the deploy key even
+  when `.env` also holds the development key.
 - **Build clients from the pair that matches the verb family** — the two
   servers can be different machines (local dev engine, cloud deploy target).
-- **The deploy pair's presence is the signal.** If `ROCKETRIDE_DEPLOY_*` is
-  absent, no deployment target is configured: stop and ask the user to pick
-  one — never deploy or publish to the development pair as a guess.
+- **Deploy only to a configured target.** A client your host hands you
+  already signed in deploys to the server it is connected to. With `.env`,
+  the deploy pair is the target. If `ROCKETRIDE_DEPLOY_*` is absent, `.env`
+  configures no deployment target, so never deploy or publish to the
+  development pair as a guess. Ask the user to pick a target only when none
+  is configured.
 - **Both credentials are ordinary keys to you.** A cloud connection's value
   is the same persistent key the editor itself connects with; usage is
   identical to a self-hosted key. On an authentication error, do not retry
-  or invent a flow — tell the user to reconnect (or sign in) in the editor,
-  which rewrites `.env`.
+  or invent a flow — tell the user to sign in again (in a local checkout,
+  reconnecting in the editor rewrites `.env`).
 - **Never copy `.env` credentials into CI or anything long-lived.** Headless
   automation (CI smoke tests, external schedulers, monitoring daemons) uses
   a key minted in Account → Keys, stored in that system's own secret store.
@@ -85,9 +107,9 @@ The rules:
 Mixed topology (local dev, cloud deploy) changes semantics, not just
 addresses: a deployed artifact is self-contained payload and may not assume
 local resources exist on the deploy server; schedules run on the **deploy
-server's** clock and resolve secrets from **its** layered environment (not
-your local `.env`); and task tokens returned by lifecycle verbs belong to
-the deploy server — monitor those runs with a client on the deploy pair.
+server's** clock and take secrets from the connections chosen for their
+nodes on **that** server (never your local `.env`); and task tokens returned
+by lifecycle verbs belong to the deploy server — monitor those runs with a client on the deploy pair.
 
 ## Artifact lifecycle — deploy, publish, version
 
@@ -100,13 +122,31 @@ future). Learn it once:
   changes nothing a user sees. For apps the server also *builds* the deployed
   source; a failed build leaves the version unservable, with a build log to
   read. The registry version is not your semver — your package's display
-  version rides along as metadata.
+  version rides along as metadata. A **pipeline deploys per `.pipe`**: the
+  file itself (what runs) plus what its root `store` block names — the store
+  listing (`tagline`, `categories`, `tags`, `icon`, `readme`, `links`,
+  `mode`, `billing`; `project_id`, `name` and `description` stay at the
+  pipe's root). `icon` and `readme` are paths relative to the pipe file, and
+  the pack carries them with every file the README references, laid out as
+  they sit beside the pipe; two pipes in one folder are two pipes and may
+  share files. Every pipeline carries the block when it is deployed (a version
+  stored by an earlier release can lack it): `rocketride pipe
+  new` writes it, and a pipe deployed without one (`rocketride deploy add
+  <pipe>`, the DEPLOY card, a pipeline dict sent to `deploy.add`) gets the
+  default block. `icon` is optional: a pipeline without one leaves it
+  unset. A short id is one thing per
+  developer id across apps, pipes and nodes: the first deploy fixes the
+  kind, and version numbers are never reused.
 - **Publish** — bind one deployed version to one **audience rung**. The same
   verb covers first release, update, promotion, and rollback: publishing is
   *repointing*, never rebuilding.
-- **Rungs** — `@me` (only you), `@team/<name>` (a team in your org),
-  `@public` (the store). There is no org-wide rung. Internal rungs serve
-  immediately; the public rung adds a **review ladder**.
+- **Rungs** — `@me` (only you), `@<team>` (a team in your org, by name in
+  any case; `=team/<tid>` by id), `@public` (the store). `@org` parses but
+  nothing publishes there yet. Internal rungs serve immediately; the public
+  rung adds a **review ladder**. The retired `@team/<name>` and `@user` are
+  refused, naming their replacement. A row's `audience` (`=user/<uid>`,
+  `=team/<tid>`, `@public`) is a valid target too: pass it back unchanged and
+  show its `handle`.
 - **Review state vs build status — two independent axes.** Review state is
   the human ladder: `private` → `submit` → `ready` (approved) or `rejected`, with a
   two-way message thread between developer and reviewer. Build status is the
@@ -144,7 +184,7 @@ an app package can never be scheduled) can run on a schedule:
 | registry version | server-assigned integer (v1, v2 …) | your package semver |
 | review state | private / submit / ready / rejected | build status |
 | build status | queued / building / ok / failed | review state |
-| rung | `@me`, `@team/<name>`, `@public` | orgs (no org rung exists) |
+| rung | `@me`, `@<team>` / `=team/<tid>`, `@public` | orgs (the `@org` rung is not served yet) |
 | pipeline component | a node in a `.pipe` (`provider`) | UI component |
 | UI component | a shell React component in an app | pipeline component |
 | `.pipe` | the pipeline file format (JSON) | `client.use()` — the verb that runs one |
@@ -161,6 +201,19 @@ or requesting signed entry URLs, it predates the current platform.
 - **Pipelines run on the server** — always. Your script or app is a remote
   control holding a task token, not the executor. Closing your laptop does
   not stop a server task (unless its ttl ends it).
+- **Engines are shared by shape.** An engine process is keyed by the
+  pipeline's SHAPE (its nodes, wiring and source), never by configuration.
+  Your own runs (`@spec`: Play, `use(spec)`) get an engine per shape that is
+  yours alone. A published pipe (`@me`, `@<team>`, `@public`) runs on
+  ONE engine per shape for every caller: each caller has their own control,
+  configuration, environment and billing, and each control its own set of
+  node globals inside that process. One exception: a source that drives
+  itself (a listener or poller such as Discord, Telegram, a mailbox or a
+  scan; any source that is not a webhook, chat, dropper or tools door) gets
+  an engine per running pipe. Nothing else decides sharing: there is no certification. On a shared
+  engine, engine-level output (bare `print`, counts, exit codes) goes to the
+  operators' ops stream, never to a caller: debug your node in your own
+  `@spec` run and report to callers through `self.debug/warning/error`.
 - **Apps run in the browser** (or a VS Code webview) against the shell.
   During development the App Builder serves your app live with hot reload;
   deployed versions are served from the store's immutable version

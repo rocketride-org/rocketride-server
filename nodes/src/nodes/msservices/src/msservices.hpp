@@ -34,10 +34,6 @@
 // cpprest comes in through the engLib PCH, which has to include it before
 // anything instantiates std::char_traits<unsigned char>
 
-#include "outlook/constants.hpp"
 #include "msConnector/MsConnector.hpp"
 #include "msConnector/MsSharepointConnector/MsSharepointConnector.hpp"
-#include "msConnector/MsEmailConnector/MsEmailConnector.hpp"
-#include "msConnector/MsEmailConnector/MsEmailContainer.hpp"
 #include "sharepoint/base.hpp"
-#include "outlook/base.hpp"

@@ -1,6 +1,8 @@
 # Plugin Anthropic core
-langchain-anthropic
-anthropic
+# langchain-anthropic 1.7.13 is the first to take http_client / http_async_client (the proxy's hooks ride
+# there; older ones pass them to the API as model kwargs); anthropic 2 is built on httpx2, the client the node builds
+langchain-anthropic>=1.7.13
+anthropic>=2
 
 # LangChain deps
 langchain-core

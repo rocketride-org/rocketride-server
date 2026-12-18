@@ -1,1 +1,2 @@
-requests
+# Tavily search tool: HTTPS calls to the Tavily API.
+httpx

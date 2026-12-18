@@ -33,28 +33,58 @@ const users = pgTable('users', {
 	name: text('name'),
 });
 
+/**
+ * A fake `DrizzleDatabaseLike`: standalone statements on `query`, and transactions that each stand for a pipe.
+ *
+ * @returns The fake; `calls` records every call, a transaction's tagged with its pipe.
+ */
 function makeFakeDatabaseLike() {
 	const calls: any[] = [];
-	let sessions = 0;
+	let pipes = 0;
+	const rowsOf = (options: any) => (options.rowMode === 'array' ? { rows: [[1, 'ada']], affected_rows: 0 } : { rows: [], affected_rows: 1 });
 	const api = {
 		calls,
 		async query(options: any) {
 			calls.push({ kind: 'query', ...options });
-			return options.rowMode === 'array'
-				? { rows: [[1, 'ada']], affected_rows: 0 }
-				: { rows: [], affected_rows: 1 };
+			return rowsOf(options);
 		},
-		async beginTransaction(options: any) {
-			calls.push({ kind: 'begin', ...options });
-			return { session_id: `sid-${++sessions}` };
+		async transaction(options: any) {
+			// One pipe per transaction: its calls are recorded under its name
+			const pipe = `pipe-${++pipes}`;
+			calls.push({ kind: 'begin', pipe, ...options });
+			let open = true;
+			return {
+				get isOpen() {
+					return open;
+				},
+				async query(statement: any) {
+					calls.push({ kind: 'query', pipe, ...statement });
+					return rowsOf(statement);
+				},
+				async commit() {
+					open = false;
+					calls.push({ kind: 'commit', pipe });
+					return { ok: true };
+				},
+				async rollback() {
+					open = false;
+					calls.push({ kind: 'rollback', pipe });
+					return { ok: true };
+				},
+				async close() {
+					open = false;
+					calls.push({ kind: 'close', pipe });
+				},
+			};
 		},
-		async commit(options: any) {
-			calls.push({ kind: 'commit', ...options });
-			return { ok: true };
+		async beginTransaction() {
+			throw new Error('the session-id members are never called');
 		},
-		async rollback(options: any) {
-			calls.push({ kind: 'rollback', ...options });
-			return { ok: true };
+		async commit() {
+			throw new Error('the session-id members are never called');
+		},
+		async rollback() {
+			throw new Error('the session-id members are never called');
 		},
 	};
 	return api;
@@ -67,20 +97,43 @@ describe('drizzle() over pipes', () => {
 		const rows = await db.select().from(users).where(eq(users.id, 1));
 		const q = fake.calls[0];
 		expect(q).toMatchObject({ kind: 'query', token: 'tok', nodeId: 'pg-node', rowMode: 'array' });
+		expect(q.pipe).toBeUndefined();
 		expect(q.params).toEqual([1]);
 		expect(rows).toEqual([{ id: 1, name: 'ada' }]);
 	});
 
-	it('transaction threads one sessionId through begin/query/commit', async () => {
+	it('a transaction runs begin, its statement and commit on one pipe', async () => {
 		const fake = makeFakeDatabaseLike();
 		const db = drizzle({ client: fake as any, token: 'tok', nodeId: 'pg-node' });
 		await db.transaction(async (tx) => {
 			await tx.insert(users).values({ id: 2, name: 'bob' });
 		});
-		const kinds = fake.calls.map((c: any) => c.kind);
-		expect(kinds).toEqual(['begin', 'query', 'commit']);
-		expect(fake.calls[1].sessionId).toBe('sid-1');
-		expect(fake.calls[2].sessionId).toBe('sid-1');
+		expect(fake.calls.map((c: any) => c.kind)).toEqual(['begin', 'query', 'commit']);
+		expect(fake.calls[0]).toMatchObject({ token: 'tok', nodeId: 'pg-node' });
+		expect(fake.calls.every((c: any) => c.pipe === 'pipe-1')).toBe(true);
+		expect(fake.calls.some((c: any) => 'sessionId' in c)).toBe(false);
+	});
+
+	it('a nested transaction is a savepoint on the same pipe', async () => {
+		const fake = makeFakeDatabaseLike();
+		const db = drizzle({ client: fake as any, token: 'tok' });
+		await db.transaction(async (tx) => {
+			await tx.transaction(async (tx2) => {
+				await tx2.insert(users).values({ id: 3, name: 'cy' });
+			});
+		});
+		const sqls = fake.calls.filter((c: any) => c.kind === 'query').map((c: any) => String(c.sql).toLowerCase());
+		expect(sqls[0]).toBe('savepoint sp1');
+		expect(sqls[sqls.length - 1]).toBe('release savepoint sp1');
+		expect(fake.calls.every((c: any) => c.pipe === 'pipe-1')).toBe(true);
+	});
+
+	it('a transport without transaction() refuses db.transaction(), naming client.database', async () => {
+		const fake: any = makeFakeDatabaseLike();
+		delete fake.transaction;
+		const db = drizzle({ client: fake, token: 'tok' });
+		await expect(db.transaction(async () => undefined)).rejects.toThrow('client.database.transaction()');
+		expect(fake.calls).toEqual([]);
 	});
 
 	function makeMockDb(result: { rows: unknown[]; affected_rows: number }) {

@@ -45,8 +45,18 @@ Error Task::exec() noexcept {
             store::pipeline::validatePipelineOrComponent(config);
         if (!validatedConfig) return validatedConfig.ccode();
 
-        // Notify the monitor and exit
-        MONITOR(info, *validatedConfig);
+        // Notify the monitor and exit, with every config leaf MASKED.
+        //
+        // The monitor's info is printed on the engine's own stdout (App::info
+        // writes it as a >INF line), so whatever is here lives in a task log,
+        // a test log and a CI job's output. While the engine sealed a
+        // declared secret, that line carried a token; now that nothing seals
+        // one, it would carry the credential itself. egress::redacted keeps
+        // every KEY and replaces every component config leaf's value, which
+        // is the same treatment the job config's own log line has had all
+        // along (execute.cpp) - one answer rather than a second one that
+        // could drift from it
+        MONITOR(info, egress::redacted(*validatedConfig));
         return {};
     }
 
@@ -77,39 +87,6 @@ Error Task::exec() noexcept {
         auto service = IServices::getServiceDefinition(*type);
         if (!service) return service.ccode();
 
-        // Get a reference to the schema
-        auto &serviceSchema = (*service)->serviceSchema;
-
-        // Get the mode
-        const auto mode = serviceConfig.lookup<Text>("mode").lowerCase();
-
-        // Check that this mode is supported
-        // @@HACK: Get service schema name.
-        //         All the target services Target/Export/Transform have the same
-        //         mode Target.
-        // @@TODO: Resolve ambiguity between Source/Target mode and
-        // Source/Target/Export/Transform services
-        Text serviceType;
-        if (serviceSchema.isMember(mode))
-            serviceType = mode;
-        else if (mode == "target" && serviceSchema.isMember("export"))
-            serviceType = "export";
-        else if (mode == "target" && serviceSchema.isMember("transform"))
-            serviceType = "transform";
-        else
-            return APERR(Ec::InvalidCommand, type, "is not supported in", mode,
-                         "mode");
-
-        // Get the validaton schema
-        const auto &validator = serviceSchema[serviceType];
-        validator;
-
-        // Now, once we get rid of jsoncpp, which doesn't have a good json
-        // validator, and put in a real one like (nlohmann/json: JSON for Modern
-        // C++ - GitHub, https://github.com/nlohmann/json), we can actually do
-        // most of the basic validation here (at least that all the fields are
-        // there...)
-
         // Get a source endpoint
         auto endpoint = IServiceEndpoint::getSourceEndpoint(
             {.jobConfig = jobConfig(),
@@ -129,8 +106,19 @@ Error Task::exec() noexcept {
         json::Value resultConfig;
         if (auto ccode = endpoint->getConfig(resultConfig)) return ccode;
 
-        // Return the validated config of the service
-        monitor["service"] = resultConfig;
+        // Return the validated config of the service, MASKED: this block
+        // rides the same >INF line as the branch above, and getConfig now
+        // hands back a plain secret where it used to hand back a sealed one.
+        // Nothing on the engine side reads the monitor's info back (the
+        // stored copy has no reader; App::info prints the argument), and the
+        // server's own copy of it has no consumer either, so masking costs a
+        // display and protects a credential.
+        //
+        // redactedConfig, not redacted: this is the SERVICE'S OWN config
+        // object, with the node's settings at its root and no `pipeline` or
+        // `component` name above them, so the search redacted() makes would
+        // find nothing to mask here
+        monitor["service"] = egress::redactedConfig(resultConfig);
 
         // End the end point, validate will open it again
         // in the modes it needs to
