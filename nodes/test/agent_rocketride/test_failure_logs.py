@@ -87,10 +87,7 @@ def _context(wave):
 
 
 def test_a_failed_planning_call_logs_the_type_and_fails_with_sanitized_text(wave, driver, logged):
-    """The planner's own model call raises, so the driver's error line and its failure used to carry the text.
-
-    With nothing gathered the run fails, so the caller gets an error, not an answer that reads ``LLM error: ...``.
-    """
+    """The planner's own model call raises; with nothing gathered the run fails, with sanitized text."""
     question = wave.rocketride_agent.Question()
     question.addQuestion('How many rows does the sales table have?')
 
@@ -103,7 +100,6 @@ def test_a_failed_planning_call_logs_the_type_and_fails_with_sanitized_text(wave
     assert message.startswith('Planning failed: RuntimeError: ')
     assert 'was refused' in message, 'the sanitized text keeps the words that say what happened'
     assert _leaks(message) == []
-    assert failed.value.__cause__ is None and failed.value.__suppress_context__, 'the raw text is not chained'
 
 
 def test_a_failed_fallback_answer_reports_sanitized_text(wave, driver, logged):

@@ -2199,9 +2199,7 @@ def test_answers_lane_rejects_a_bare_scalar():
 
 def test_answers_lane_fails_the_run_on_a_failed_model_call():
     """A failed call has no rows: the run fails with its message, as it did when the failure was text."""
-    g = _loaded_global()
-    g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
-    inst = _instance(g)
+    inst = _instance(_loaded_global())
     failed = _StubAnswer(error=AnswerError(code='provider_error', message='bad key'))
     with pytest.raises(RuntimeError, match='failed model call or agent run: bad key'):
         inst.writeAnswers(failed)

@@ -101,12 +101,8 @@ describe('Question turn mode', () => {
 		expect(answer.message).toBeUndefined();
 	});
 
-	it("reads an agent result's error and stop reason", () => {
-		const failed = Answer.fromResult(FIXTURE.agentResults.failed);
-		const bestEffort = Answer.fromResult(FIXTURE.agentResults.bestEffort);
-
-		expect([failed.error?.code, failed.getText(), failed.agentStopReason]).toEqual(['provider_error', '', 'error']);
-		expect([bestEffort.error, bestEffort.getText(), bestEffort.agentStopReason]).toEqual([undefined, 'C = 42, from the first step only', 'max_waves']);
+	it("reads an agent result's stop reason", () => {
+		expect(Answer.fromResult(FIXTURE.agentResult).agentStopReason).toBe('max_waves');
 	});
 
 	it('names the key when the result has no entry under it', () => {

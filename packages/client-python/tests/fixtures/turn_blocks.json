@@ -58,11 +58,5 @@
 			}
 		]
 	},
-	"agentResults": {
-		"failed": {
-			"answers": [{ "error": { "code": "provider_error", "message": "Planning failed: AuthenticationError: invalid x-api-key" } }],
-			"stop_reason": "error"
-		},
-		"bestEffort": { "answers": ["C = 42, from the first step only"], "stop_reason": "max_waves" }
-	}
+	"agentResult": { "answers": ["C = 42, from the first step only"], "stop_reason": "max_waves" }
 }

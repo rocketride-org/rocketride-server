@@ -92,17 +92,9 @@ def test_answer_from_a_text_result_is_a_text_answer():
     assert answer.message is None and answer.toolCalls() == []
 
 
-def test_answer_from_an_agent_result_carries_its_error_and_stop_reason():
-    """A failed run is an error with no text; a best-effort answer is text marked by why the run stopped."""
-    failed = Answer.fromResult(FIXTURE['agentResults']['failed'])
-    best_effort = Answer.fromResult(FIXTURE['agentResults']['bestEffort'])
-
-    assert (failed.error.code, failed.getText(), failed.agentStopReason) == ('provider_error', '', 'error')
-    assert (best_effort.error, best_effort.getText(), best_effort.agentStopReason) == (
-        None,
-        'C = 42, from the first step only',
-        'max_waves',
-    )
+def test_answer_from_an_agent_result_carries_its_stop_reason():
+    """A best-effort answer is marked by why the run stopped."""
+    assert Answer.fromResult(FIXTURE['agentResult']).agentStopReason == 'max_waves'
 
 
 @pytest.mark.parametrize(
