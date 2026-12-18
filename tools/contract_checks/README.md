@@ -50,7 +50,7 @@ Plus the standard global builder flags (`--verbose`, `--force`, `--log=FILE`, et
 
 ### Direct CLI flags (`engine tools/contract_checks/cli.py`)
 
-Use these when the engine + trees are already built and you want a faster inner loop without the builder pipeline. Same `check-externals:run-checks` action runs internally, just without the build-step preamble.
+Use these when the engine + trees are already built and you want a faster inner loop without the builder pipeline. Same `check-externals:run-checks` action runs internally, just without the build-step preamble. That preamble also runs `client-python:setup-test-deps`: client-python's `otelbridge` imports the OTLP/HTTP exporter of its `[otel]` extra, which no scanned requirements file names, and `packages/client-python/tests/requirements.txt` carries it into the engine. On a fresh engine, run that step once before the direct CLI.
 
 **Flags marked "repeatable" below can be specified multiple times**, repeated values combine with **OR semantics within the flag** (any match accepts the row), **AND across flags** (e.g., `--tree=nodes --tree=ai --package=requests` = "rows where tree ∈ {nodes, ai} AND package == requests").
 
