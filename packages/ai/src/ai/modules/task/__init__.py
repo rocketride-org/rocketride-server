@@ -67,8 +67,10 @@ def initModule(server: WebServer, config: Dict[str, Any]):
         task_server.stop_listener_restarts()
         try:
             await end_live_runs(deadline=deadline)
-        except Exception:
-            pass
+        except Exception as e:
+            from rocketlib import warning
+
+            warning(f'Run-log close at shutdown failed: {e}')
         await build_worker.shutdown()
         await scheduler.shutdown()
         await task_server.shutdown(seal_deadline=deadline)
