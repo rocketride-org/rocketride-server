@@ -45,6 +45,7 @@ from ai.account.models import AccountInfo
 from ai.modules.task.address import (
     build_address,
     check_endpoint_scope,
+    control_in_endpoint_scope,
     parse_address,
     validate_component_ids,
     validate_identity,
@@ -817,6 +818,112 @@ async def test_s10_scoped_key_receives_no_events_from_runs_outside_its_scope():
 
     await MonitorCommands.send_task_event(conn, EVENT_TYPE.TASK, inside.key, event)
     conn.send_event.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_s10_scoped_key_never_reaches_spec_run_by_control_id_or_listings():
+    """An endpoints-scoped key cannot reach an @spec run even via control id, listings, or events."""
+    ts = _server()
+    spec_run = _control(ts, run_kind='dev', owner_kind='user', source='chat')
+    me_run = _control(ts, run_kind='deploy', owner_kind='user', source='chat')
+    scoped_info = _account(endpoints=['acme.docBrain.chat'])
+    unscoped_info = _account()
+
+    assert not control_in_endpoint_scope(scoped_info.endpoints, spec_run)
+    assert control_in_endpoint_scope(scoped_info.endpoints, me_run)
+    assert control_in_endpoint_scope(None, spec_run)
+
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(spec_run.control_id, scoped_info)
+    assert ts.control_by_id(me_run.control_id, scoped_info) is me_run
+    assert ts.control_by_id(spec_run.control_id, unscoped_info) is spec_run
+
+    scoped = SimpleNamespace(_server=ts, _account_info=scoped_info)
+    assert MiscCommands._scoped_state(scoped)[0] == [me_run]
+
+    conn = SimpleNamespace(
+        _server=ts,
+        _account_info=scoped_info,
+        _monitors={'*': EVENT_TYPE.TASK},
+        _task_order=asyncio.Lock(),
+        verify_permission=MagicMock(),
+        send_event=AsyncMock(),
+    )
+    conn._deliver_task_event = MethodType(MonitorCommands._deliver_task_event, conn)
+    conn._credential_admits = MethodType(MonitorCommands._credential_admits, conn)
+    conn._may_monitor = MethodType(MonitorCommands._may_monitor, conn)
+    spec_run.status_view = lambda: {'state': 3}
+    me_run.status_view = lambda: {'state': 3}
+
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.TASK, spec_run.key, {'event': 'apaevt_task', 'body': {}})
+    conn.send_event.assert_not_awaited()
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.TASK, me_run.key, {'event': 'apaevt_task', 'body': {}})
+    conn.send_event.assert_awaited_once()
+
+    conn.send_event.reset_mock()
+    await MonitorCommands._send_running_snapshot(conn)
+    snapshot_ids = [t['controlId'] for t in conn.send_event.await_args.kwargs['body']['tasks']]
+    assert snapshot_ids == [me_run.control_id]
+
+
+def test_s10_scoped_key_permissions_cap_owner_access_on_me_run():
+    """An endpoints-scoped key cannot exceed its own team grants on the owner's user-owned @me run."""
+    ts = _server()
+    me_run = _control(ts, run_kind='deploy', owner_kind='user', source='chat')
+
+    def _scoped(perms):
+        info = _account(endpoints=['acme.docBrain.chat'])
+        info.organization['teams'][0]['permissions'] = list(perms)
+        return info
+
+    data_only = _scoped(['task.data'])
+    assert ts.control_by_id(me_run.control_id, data_only, 'task.data') is me_run
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, data_only, 'task.control')
+
+    monitor_only = _scoped(['task.monitor'])
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, monitor_only, 'task.data')
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, monitor_only, 'task.control')
+
+    empty_perms = _scoped([])
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, empty_perms, 'task.data')
+
+    empty_teams = _account(endpoints=['acme.docBrain.chat'])
+    empty_teams.organization['teams'] = []
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, empty_teams, 'task.data')
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, empty_teams, 'task.control')
+
+    org_admin_no_teams = _account(endpoints=['acme.docBrain.chat'])
+    org_admin_no_teams.organization['permissions'] = ['org.admin']
+    org_admin_no_teams.organization['teams'] = []
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, org_admin_no_teams, 'task.data')
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, org_admin_no_teams, 'task.control')
+
+    org_admin_with_teams = _scoped(['task.data'])
+    org_admin_with_teams.organization['permissions'] = ['org.admin']
+    assert ts.control_by_id(me_run.control_id, org_admin_with_teams, 'task.data') is me_run
+    assert ts.control_by_id(me_run.control_id, org_admin_with_teams, 'task.control') is me_run
+
+    multi_team = _account(endpoints=['acme.docBrain.chat'])
+    multi_team.organization['teams'] = [
+        {'id': 'team-1', 'name': 'Dev', 'permissions': ['task.data']},
+        {'id': 'team-2', 'name': 'Ops', 'permissions': ['task.monitor']},
+    ]
+    assert ts.control_by_id(me_run.control_id, multi_team, 'task.data') is me_run
+    assert ts.control_by_id(me_run.control_id, multi_team, 'task.monitor') is me_run
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, multi_team, 'task.control')
+
+    # A control-capable scoped key and the unscoped owner still hold task.control.
+    assert ts.control_by_id(me_run.control_id, _scoped(['task.control']), 'task.control') is me_run
+    assert ts.control_by_id(me_run.control_id, _account(), 'task.control') is me_run
 
 
 @pytest.mark.asyncio

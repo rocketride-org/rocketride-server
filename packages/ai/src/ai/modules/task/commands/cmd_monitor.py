@@ -65,7 +65,7 @@ from ai.account.models import (
     run_view,
 )
 from rocketride import EVENT_TYPE, TASK_STATE, TASK_STATUS
-from ..address import in_endpoint_scope
+from ..address import control_in_endpoint_scope
 from ai.account.app_deploy import _developer_id_of
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_SPEC, KIND_TEAM, format_root
 from ai.modules.task.address import ENDPOINT_ANY_SOURCE, build_address
@@ -365,7 +365,7 @@ class MonitorCommands(DAPConn):
                 raise PermissionError("Permission 'task.monitor' denied")
             if event_type == EVENT_TYPE.SSE and 'task.data' not in resolve_run_permissions(self._account_info, control):
                 return
-        if not in_endpoint_scope(getattr(self._account_info, 'endpoints', None), control.address):
+        if not control_in_endpoint_scope(getattr(self._account_info, 'endpoints', None), control):
             return
 
         # The opener needs no subscription: the binding is its own request
@@ -613,7 +613,7 @@ class MonitorCommands(DAPConn):
             # inside its endpoints)
             if not self._may_monitor(target):
                 continue
-            if not in_endpoint_scope(endpoints, target.address):
+            if not control_in_endpoint_scope(endpoints, target):
                 continue
 
             # A run whose end already went out is over for every listener

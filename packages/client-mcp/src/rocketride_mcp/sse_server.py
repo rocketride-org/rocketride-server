@@ -13,6 +13,8 @@ Requires ROCKETRIDE_URI and optionally ROCKETRIDE_AUTH env vars
 to connect to a running RocketRide engine.
 
 Set MCP_API_KEY env var to require Bearer token authentication.
+Set MCP_ALLOWED_DIR env var to confine run_pipeline file reads to a directory;
+when unset, run_pipeline is disabled.
 
 Usage:
     ROCKETRIDE_URI=ws://engine:5565 python -m rocketride_mcp.sse_server
@@ -23,6 +25,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -60,6 +63,20 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+def _get_allowed_dir() -> Path | None:
+    """Return the resolved MCP_ALLOWED_DIR directory, or None when unset."""
+    raw = os.environ.get('MCP_ALLOWED_DIR', '').strip()
+    if not raw:
+        return None
+    try:
+        resolved = Path(raw).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f'MCP_ALLOWED_DIR does not exist: {raw}') from exc
+    if not resolved.is_dir():
+        raise ValueError(f'MCP_ALLOWED_DIR is not a directory: {raw}')
+    return resolved
+
+
 def _get_client() -> RocketRideClient:
     """Create a RocketRideClient from environment/settings."""
     settings = load_settings()
@@ -81,11 +98,17 @@ async def _list_pipelines() -> str:
 
 
 async def _run_pipeline(name: str, filepath: str) -> str:
-    """Run a RocketRide pipeline on a file."""
+    """Run a RocketRide pipeline on a file inside MCP_ALLOWED_DIR."""
+    try:
+        allowed_dir = _get_allowed_dir()
+    except ValueError as exc:
+        raise RuntimeError('run_pipeline is disabled: MCP_ALLOWED_DIR is not available') from exc
+    if allowed_dir is None:
+        raise RuntimeError('run_pipeline is disabled: set MCP_ALLOWED_DIR to a directory clients may read from')
     client = _get_client()
     try:
         await client.connect()
-        result = await execute_tool(client=client, name=name, filepath=filepath)
+        result = await execute_tool(client=client, name=name, filepath=filepath, allowed_root=allowed_dir)
         if isinstance(result, dict) and result.get('error'):
             raise RuntimeError(f'{result["error"]} (status {result.get("status", "unknown")})')
         return str(result)
@@ -106,7 +129,10 @@ _TOOLS: list[types.Tool] = [
             'type': 'object',
             'properties': {
                 'name': {'type': 'string', 'description': 'Pipeline name to execute'},
-                'filepath': {'type': 'string', 'description': 'Path to the input file'},
+                'filepath': {
+                    'type': 'string',
+                    'description': 'Path to the input file (must stay inside MCP_ALLOWED_DIR)',
+                },
             },
             'required': ['name', 'filepath'],
         },
@@ -118,7 +144,12 @@ def create_mcp_server() -> Server:
     """Create and configure the MCP server with RocketRide tools."""
 
     async def on_list_tools(ctx, params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
-        return types.ListToolsResult(tools=_TOOLS)
+        try:
+            allow_run = _get_allowed_dir() is not None
+        except ValueError:
+            allow_run = False
+        tools = _TOOLS if allow_run else [t for t in _TOOLS if t.name != 'run_pipeline']
+        return types.ListToolsResult(tools=tools)
 
     async def on_call_tool(ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
         arguments = dict(params.arguments or {})
@@ -187,11 +218,21 @@ def main():
     parser.add_argument('--port', type=int, default=8080, help='Bind port')
     args = parser.parse_args()
 
+    try:
+        allowed_dir = _get_allowed_dir()
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    if allowed_dir is None:
+        logger.warning('MCP_ALLOWED_DIR is not set — run_pipeline is disabled')
+    else:
+        logger.info('MCP SSE server confining run_pipeline file reads to %s', allowed_dir)
+
     if _API_KEY:
         logger.info('MCP SSE server starting with API key authentication')
     else:
-        # run_pipeline uploads any file the server process can read, so an
-        # unauthenticated non-loopback bind is remote file access. Refuse to
+        # run_pipeline uploads files from MCP_ALLOWED_DIR, so an
+        # unauthenticated non-loopback bind exposes them remotely. Refuse to
         # start rather than warn-and-serve.
         if args.host not in ('localhost', '127.0.0.1', '::1'):
             parser.error(f'refusing to bind {args.host} without authentication — set MCP_API_KEY (or bind localhost)')

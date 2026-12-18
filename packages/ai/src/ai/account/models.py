@@ -494,7 +494,11 @@ def resolve_run_permissions(account_info: AccountInfo, control: Any) -> list[str
     - USER-owned runs (interactive dev runs, personal @me deploys, a caller's
       own @public control) are PRIVATE: the owner holds full permissions,
       everyone else none — the run's billing ``teamId`` NEVER grants
-      visibility into a personal run.
+      visibility into a personal run. When the caller authenticates with an
+      ``endpoints``-scoped key, its permissions on a user-owned run are capped
+      to the key's own grants (``org.admin`` when ``teams`` is non-empty, or
+      the union of its team permissions), so a ``task.data``-only endpoint key
+      cannot act beyond ``task.data``.
     - TEAM-owned runs resolve through team membership: members with
       ``task.monitor`` on the team watch every caller's control of it.
     - ORG-owned runs (@org, an unattended @public run) are watched by the
@@ -531,11 +535,19 @@ def resolve_run_permissions(account_info: AccountInfo, control: Any) -> list[str
     if 'sys.admin' in sys_perms or 'internal' in sys_perms:
         return list(_FULL_TEAM_PERMISSIONS)
     user_id = getattr(account_info, 'userId', None)
+    org = getattr(account_info, 'organization', None) or {}
     if owner_kind == 'user':
-        return list(_FULL_TEAM_PERMISSIONS) if owner_id == user_id else []
+        if owner_id != user_id:
+            return []
+        if getattr(account_info, 'endpoints', None) is not None:
+            teams = org.get('teams') or []
+            if teams and 'org.admin' in (org.get('permissions') or []):
+                return list(_FULL_TEAM_PERMISSIONS)
+            held = {perm for team in teams for perm in (team.get('permissions') or ())}
+            return [perm for perm in _FULL_TEAM_PERMISSIONS if perm in held]
+        return list(_FULL_TEAM_PERMISSIONS)
 
     # An org-owned run: the active org's admins watch it, its caller uses it
-    org = getattr(account_info, 'organization', None) or {}
     if not owner_id or str(org.get('id') or '') != owner_id:
         return []
     if 'org.admin' in (org.get('permissions') or []):
