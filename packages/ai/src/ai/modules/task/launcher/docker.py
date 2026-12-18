@@ -60,7 +60,7 @@ from ai.common.utils.outbound import CA_FILE_VARIABLE
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
 from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
-from .base import Launch, Launcher, LaunchSpec, check_launch_line, task_argv
+from .base import Launch, Launcher, LaunchSpec, check_launch_line, task_argv, wait_through_cancels
 from .subprocess import write_launch_line
 
 if TYPE_CHECKING:
@@ -344,8 +344,10 @@ def container_name(task_id: str) -> str:
 
     Chosen before ``docker create`` runs: a create cut short gives no id back
     while the daemon may make the container all the same, and the rollback
-    finds it by this name. The id is cut to what a name allows; the suffix
-    tells two runs of one task, and two engines on one daemon, apart.
+    removes it by this name. One the daemon makes only after that removal is
+    never started, and stays until the engine's next start sweeps it. The id
+    is cut to what a name allows; the suffix tells two runs of one task, and
+    two engines on one daemon, apart.
 
     Args:
         task_id: The task's id.
@@ -363,11 +365,11 @@ async def answer_through_cancels(command: Awaitable[CliResult]) -> CliResult:
 
     The runtime makes what a create asks for once the request has reached it,
     its CLI killed or not: the docker daemon a container (measured on Linux),
-    the API server a Job. A removal right after the kill can find nothing yet,
-    and the thing is made after it. So a cancel waits for the answer, through
-    further cancels, and then goes on: the caller's rollback then knows
-    whether there is something to remove. The CLI's own timeout still bounds
-    the wait.
+    the API server a Job (measured on k3s). A removal right after the kill can
+    find nothing yet, and the thing is made after it. So a cancel waits for the
+    answer, through further cancels, and then goes on: the caller's rollback
+    then comes after the create, and finds what it made. The CLI's own timeout
+    still bounds the wait.
 
     Args:
         command: The CLI command, not started yet.
@@ -382,11 +384,7 @@ async def answer_through_cancels(command: Awaitable[CliResult]) -> CliResult:
     try:
         return await asyncio.shield(running)
     except asyncio.CancelledError:
-        while not running.done():
-            try:
-                await asyncio.wait([running])
-            except asyncio.CancelledError:
-                pass
+        await wait_through_cancels(running)
         # Its own error (a refusal, a timeout) is taken here, or asyncio reports it as never retrieved
         if not running.cancelled():
             running.exception()

@@ -71,7 +71,7 @@ from ai.modules.task.task_home import CONST_MODEL_CACHE_NAMES, CONST_TASK_HOME_N
 from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in, _Stdin
-from .test_task_engine import _stop_while_starting
+from .test_task_engine import _MadeLate, _stop_while_starting
 
 LINUX_ENGINE = {'OSType': 'linux', 'OperatingSystem': 'Ubuntu 22.04.4 LTS'}
 DOCKER_DESKTOP = {'OSType': 'linux', 'OperatingSystem': 'Docker Desktop (containerized)'}
@@ -1501,35 +1501,14 @@ async def test_a_stop_during_create_removes_the_container_the_daemon_makes_after
     then removes the container by its name.
     """
     cli = FakeCli()
-    reached = asyncio.Event()
-    # The daemon's containers, by name, and the creates it is still making
-    made, making = set(), []
-    original = cli.run
-
-    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI over a fake daemon that makes the container 0.2 s after the create came, CLI killed or not."""
-        result = await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
-        if args[0] == 'create':
-            name = args[args.index('--name') + 1]
-
-            async def make():
-                """The daemon's own create: a cancel of the CLI does not reach it."""
-                await asyncio.sleep(0.2)
-                made.add(name)
-
-            making.append(asyncio.ensure_future(make()))
-            reached.set()
-            # The CLI answers once the daemon has made the container
-            await asyncio.shield(making[-1])
-        if args[0] == 'rm':
-            made.difference_update(args[2:])
-        return result
-
-    cli.run = run
+    daemon = _MadeLate(
+        cli,
+        created=lambda args, stdin: args[args.index('--name') + 1] if args[0] == 'create' else None,
+        removed=lambda args: args[2:] if args[0] == 'rm' else [],
+    )
     server = _server()
-    await _stop_while_starting(_launcher(cli, server=server, publish='true'), reached, monkeypatch)
-    await asyncio.gather(*making)
-    assert not made, 'the container the daemon made after the stop is left'
+    await _stop_while_starting(_launcher(cli, server=server, publish='true'), daemon.reached, monkeypatch)
+    assert not await daemon.left(), 'the container the daemon made after the stop is left'
     create = cli.call('create').args
     assert cli.calls[-1].args == ['rm', '-f', create[create.index('--name') + 1]]
     server.release_port.assert_called_once_with(20009)

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -3294,6 +3295,53 @@ async def test_a_start_cancelled_as_the_runtime_brings_the_task_ends_that_task()
     t._terminated.assert_awaited_once()
 
 
+def _start_that_ends_when_let(reached, let_end, ended, brings=None):
+    """
+    A runtime's start of the task: it runs until cancelled, then removes what it made, which ends once ``let_end`` is
+    set (#3503).
+
+    Args:
+        reached: Set once the start runs.
+        let_end: Lets the removal end.
+        ended: Gets 'done' when the removal ended, 'cut short' when a second cancel came first.
+        brings: The task the start brings once the removal ended, as a start that had started it just then; None
+            ends the start by the cancel.
+
+    Returns:
+        The start, for the launcher's ``start``.
+    """
+
+    async def start(spec):
+        try:
+            reached.set()
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            try:
+                await let_end.wait()
+            except asyncio.CancelledError:
+                ended.append('cut short')
+                raise
+            ended.append('done')
+            if brings is not None:
+                return brings
+            raise
+
+    return start
+
+
+@contextlib.asynccontextmanager
+async def _running_start(t, let_end=None):
+    """start_task of ``t`` in a task of its own; on the way out the runtime's removal is let end, and the start joined."""
+    start = asyncio.ensure_future(TaskEngine.start_task(t))
+    try:
+        yield start
+    finally:
+        if let_end is not None:
+            let_end.set()
+        start.cancel()
+        await asyncio.gather(start, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 async def test_a_start_cancelled_while_a_stop_has_the_runtime_remove_what_it_made_lets_that_finish(monkeypatch):
     """A stop cancelled the runtime's start, and the server then cancels the start itself (#3503).
@@ -3303,25 +3351,11 @@ async def test_a_start_cancelled_while_a_stop_has_the_runtime_remove_what_it_mad
     """
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
     monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
-    reached, let_remove = asyncio.Event(), asyncio.Event()
-    removal = []
-
-    async def start_that_removes_when_let(spec):
-        """The runtime starting the task; once cancelled, it removes what it made when the test lets it."""
-        try:
-            reached.set()
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            try:
-                await let_remove.wait()
-                removal.append('done')
-            except asyncio.CancelledError:
-                removal.append('cut short')
-            raise
-
-    t = _starting_task(MagicMock(task_data_path='/opt/data', start=start_that_removes_when_let))
-    start = asyncio.ensure_future(TaskEngine.start_task(t))
-    try:
+    reached, let_remove, removal = asyncio.Event(), asyncio.Event(), []
+    t = _starting_task(
+        MagicMock(task_data_path='/opt/data', start=_start_that_ends_when_let(reached, let_remove, removal))
+    )
+    async with _running_start(t, let_remove) as start:
         await _reach_or_join(reached, start)
         await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=5)
         start.cancel()
@@ -3332,10 +3366,6 @@ async def test_a_start_cancelled_while_a_stop_has_the_runtime_remove_what_it_mad
         let_remove.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(start, timeout=5)
-    finally:
-        let_remove.set()
-        start.cancel()
-        await asyncio.gather(start, return_exceptions=True)
     assert removal == ['done']
     t._terminated.assert_awaited_once()
 
@@ -3349,23 +3379,11 @@ async def test_a_start_cancelled_twice_waits_for_the_runtime_start_it_cancelled(
     The second cancel does not cut short the wait for the runtime's start, which still removes what it made: the run
     ends only once that start has ended, and a launch it brings then is killed instead of dropped.
     """
-    reached, let_end = asyncio.Event(), asyncio.Event()
+    reached, let_end, ended = asyncio.Event(), asyncio.Event(), []
     launch = MagicMock(returncode=None)
-
-    async def start_that_ends_when_let(spec):
-        """The runtime starting the task; once cancelled, it ends when the test lets it, with the task or without."""
-        try:
-            reached.set()
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            await let_end.wait()
-            if brings_the_task:
-                return launch
-            raise
-
-    t = _starting_task(MagicMock(task_data_path='/opt/data', start=start_that_ends_when_let))
-    start = asyncio.ensure_future(TaskEngine.start_task(t))
-    try:
+    runtime_start = _start_that_ends_when_let(reached, let_end, ended, brings=launch if brings_the_task else None)
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=runtime_start))
+    async with _running_start(t, let_end) as start:
         await _reach_or_join(reached, start)
         for _ in range(2):
             start.cancel()
@@ -3377,10 +3395,7 @@ async def test_a_start_cancelled_twice_waits_for_the_runtime_start_it_cancelled(
         let_end.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(start, timeout=5)
-    finally:
-        let_end.set()
-        start.cancel()
-        await asyncio.gather(start, return_exceptions=True)
+    assert ended == ['done']
     t._terminated.assert_awaited_once()
     if brings_the_task:
         assert t._launch is launch and t._process_killed
@@ -3400,18 +3415,56 @@ async def _stop_while_starting(launcher, reached, monkeypatch):
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 5.0)
     monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
     t = _starting_task(launcher)
-    start = asyncio.ensure_future(TaskEngine.start_task(t))
-    try:
+    async with _running_start(t) as start:
         await _reach_or_join(reached, start)
         await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
         assert not t.left_running
         with pytest.raises(RuntimeError, match='stopped before it started'):
             await asyncio.wait_for(start, timeout=5)
-    finally:
-        start.cancel()
-        await asyncio.gather(start, return_exceptions=True)
     t._terminated.assert_awaited_once()
     return t
+
+
+class _MadeLate:
+    """
+    A fake runtime under a fake CLI: what a create asks for is made 0.2 s after the create came, its CLI killed or not
+    (#3503), as the docker daemon (measured on Linux) and the API server (measured on k3s) do.
+
+    The CLI answers once the thing is made; a removal by name forgets it. ``reached`` is set once a create came.
+    """
+
+    def __init__(self, cli, created, removed):
+        """
+        Args:
+            cli: The fake CLI, whose ``run`` this wraps.
+            created: The name a command's args and stdin create, or None.
+            removed: The names a command's args remove.
+        """
+        self.reached = asyncio.Event()
+        self._made, self._making = set(), []
+        run = cli.run
+
+        async def made_late(args, **kwargs):
+            result = await run(args, **kwargs)
+            name = created(args, kwargs.get('stdin'))
+            if name is not None:
+                self._making.append(asyncio.ensure_future(self._make(name)))
+                self.reached.set()
+                await asyncio.shield(self._making[-1])
+            self._made.difference_update(removed(args))
+            return result
+
+        cli.run = made_late
+
+    async def _make(self, name):
+        """The runtime's own create: a kill of the CLI does not reach it."""
+        await asyncio.sleep(0.2)
+        self._made.add(name)
+
+    async def left(self):
+        """What is left made, once every create the runtime was making has ended."""
+        await asyncio.gather(*self._making)
+        return self._made
 
 
 @pytest.mark.asyncio
@@ -3421,31 +3474,18 @@ async def test_a_later_stop_leaves_a_cancelled_start_to_remove_what_it_made(monk
     """
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
     monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
-    reached, removing, removed = asyncio.Event(), asyncio.Event(), asyncio.Event()
-
-    async def start_that_removes_slowly(spec):
-        """The runtime starting the task; once cancelled, it removes what it made when the test lets it."""
-        try:
-            reached.set()
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            await removing.wait()
-            removed.set()
-            raise
-
-    t = _starting_task(MagicMock(task_data_path='/opt/data', start=start_that_removes_slowly))
-    start = asyncio.ensure_future(TaskEngine.start_task(t))
-    try:
+    reached, removing, removal = asyncio.Event(), asyncio.Event(), []
+    t = _starting_task(
+        MagicMock(task_data_path='/opt/data', start=_start_that_ends_when_let(reached, removing, removal))
+    )
+    async with _running_start(t, removing) as start:
         await _reach_or_join(reached, start)
         for reason in ('user', 'ttl'):
             await asyncio.wait_for(TaskEngine.stop_task(t, reason=reason), timeout=5)
         removing.set()
         with pytest.raises(RuntimeError, match='stopped before it started'):
             await asyncio.wait_for(start, timeout=5)
-    finally:
-        start.cancel()
-        await asyncio.gather(start, return_exceptions=True)
-    assert removed.is_set()
+    assert removal == ['done']
 
 
 def test_an_engine_has_no_values_for_placeholders():

@@ -148,7 +148,7 @@ from .task_home import (
     task_home_env,
 )
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
-from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR
+from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, wait_through_cancels
 from .engine_key import (
     IndexMap,
     index_map_of,
@@ -6636,11 +6636,7 @@ class TaskEngine(DAPBase):
                 self._cancel_launching()
                 # Waited for through further cancels (a server stop cancels a listener restart twice): the run ends,
                 # and a launch it brings is killed, only once the runtime's start has ended
-                while not self._launching.done():
-                    try:
-                        await asyncio.wait([self._launching])
-                    except asyncio.CancelledError:
-                        pass
+                await wait_through_cancels(self._launching)
                 if not self._launching.cancelled() and self._launching.exception() is None:
                     self._launch = self._launching.result()
                     self._process_killed = True

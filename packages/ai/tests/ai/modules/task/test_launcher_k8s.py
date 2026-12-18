@@ -82,7 +82,7 @@ from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in
 from .test_launcher_docker import _LAUNCH_HOME_NAMES, _running_engine
-from .test_task_engine import _console, _ending_task, _stop_while_starting
+from .test_task_engine import _console, _ending_task, _MadeLate, _stop_while_starting
 
 TOKEN_SHA = 'a' * 64
 SELECTOR = 'rocketride.eas=host-a_5565-7fbe1a96'
@@ -2503,34 +2503,13 @@ async def test_a_stop_during_create_deletes_the_job_the_api_server_makes_after_i
     """
     cli = FakeKubectl()
     cli.pod_events = [('Pending', '', '', '')]
-    reached = asyncio.Event()
-    # The cluster's Jobs, by name, and the creates the API server is still making
-    made, making = set(), []
-    original = cli.run
-
-    async def run(args, *, stdin=None, check=True, timeout=None):
-        """The fake kubectl over a fake API server that makes the Job 0.2 s after the create came, kubectl killed or not."""
-        result = await original(args, stdin=stdin, check=check, timeout=timeout)
-        if args[0] == 'create':
-            name = json.loads(stdin)['metadata']['name']
-
-            async def make():
-                """The API server's own create: a kill of kubectl does not reach it."""
-                await asyncio.sleep(0.2)
-                made.add(name)
-
-            making.append(asyncio.ensure_future(make()))
-            reached.set()
-            # kubectl answers once the API server has made the Job
-            await asyncio.shield(making[-1])
-        if args[:2] == ['delete', 'job']:
-            made.discard(args[2])
-        return result
-
-    cli.run = run
-    await _stop_while_starting(_launcher(cli), reached, monkeypatch)
-    await asyncio.gather(*making)
-    assert not made, 'the Job the API server made after the stop is left'
+    api_server = _MadeLate(
+        cli,
+        created=lambda args, stdin: json.loads(stdin)['metadata']['name'] if args[0] == 'create' else None,
+        removed=lambda args: args[2:3] if args[:2] == ['delete', 'job'] else [],
+    )
+    await _stop_while_starting(_launcher(cli), api_server.reached, monkeypatch)
+    assert not await api_server.left(), 'the Job the API server made after the stop is left'
     assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
 
 

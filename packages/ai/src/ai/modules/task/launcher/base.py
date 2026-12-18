@@ -302,6 +302,24 @@ def task_argv(
     return args
 
 
+async def wait_through_cancels(future: asyncio.Future[Any]) -> None:
+    """
+    Wait for ``future`` to end, through every cancel of the caller meanwhile.
+
+    For a caller that must not end before what it started has ended: a
+    runtime's start that removes what it made, a create the runtime answers.
+    The caller's cancels are taken here, not raised: it raises its own.
+
+    Args:
+        future: What to wait for.
+    """
+    while not future.done():
+        try:
+            await asyncio.wait([future])
+        except asyncio.CancelledError:
+            pass
+
+
 class Launch(abc.ABC):
     """One started task, shaped like ``asyncio.subprocess.Process``.
 
