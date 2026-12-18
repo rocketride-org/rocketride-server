@@ -1799,6 +1799,24 @@ async def test_submit_and_withdraw_take_a_pipe_whose_json_carries_no_kind(regist
 
 
 @pytest.mark.asyncio
+async def test_submit_refuses_inflight_upload_and_ladderless_private(registry, quiet_push, monkeypatch):
+    from ai.account.app_deploy import _UPLOADING_VERSIONS
+
+    registry.add_version(1, '1.0.0', publisher_id='u1', kind='node', state='private', build=None)
+    dev = _FakeConn(teams=_TEAMS, developer_id='acme')
+    key = ('org1', 'proj-1', 1)
+    _UPLOADING_VERSIONS.add(key)
+    try:
+        refused = await handle_deploy_app(dev, _request('submit', version=1, appId='proj-1'))
+        assert refused['success'] is False and 'still uploading' in refused['message']
+    finally:
+        _UPLOADING_VERSIONS.discard(key)
+    monkeypatch.setattr(account_singleton, 'review_ladder', False, raising=False)
+    refused = await handle_deploy_app(dev, _request('submit', version=1, appId='proj-1'))
+    assert refused['success'] is False and 'not ready to submit' in refused['message']
+
+
+@pytest.mark.asyncio
 async def test_withdraw_cancels_a_pending_review(registry, quiet_push):
     """The developer's own cancel: withdraw flips submit -> private (back to
     draft, out of the admin queue). Only 'submit' withdraws — every other

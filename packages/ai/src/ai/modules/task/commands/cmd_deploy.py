@@ -63,7 +63,13 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
 from rocketlib import debug
 
 from ai.account import account
-from ai.account.app_deploy import _assert_owns_namespace, _developer_id_of, developer_id_required, publish_block_of
+from ai.account.app_deploy import (
+    _UPLOADING_VERSIONS,
+    _assert_owns_namespace,
+    _developer_id_of,
+    developer_id_required,
+    publish_block_of,
+)
 from ai.account.audience import (
     PUBLIC_AUDIENCE,
     Audience,
@@ -1012,22 +1018,31 @@ class DeployCommands(_DeployBase):
         # declared file the zip lacks, or a failed write, flips the row
         # 'failed' (the rail refuses to serve that state) and surfaces the
         # cause by name, as the app door does.
+        upload_key = (org_id, project_id, int(entry['version']))
+        _UPLOADING_VERSIONS.add(upload_key)
         try:
-            await write_content(org_id, user_id, entry)
-        except Exception as exc:
             try:
-                await account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
-                marked = 'marked failed'
-            except Exception as flip_exc:
-                debug(f'[DEPLOY] could not flip {project_id} v{entry["version"]} to failed: {flip_exc}')
-                marked = f'could not be marked failed: {flip_exc}'
-            raise ValueError(
-                f'deploy failed while storing the bundle content (version {entry["version"]} {marked}): {exc}'
-            ) from exc
-        if not account.review_ladder:
-            # No reviewer exists: the deployer's version is approved as it is
-            # stored, the same posture the app door takes on OSS
-            entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
+                await write_content(org_id, user_id, entry)
+            except BaseException as exc:
+                try:
+                    await asyncio.shield(
+                        account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
+                    )
+                    marked = 'marked failed'
+                except Exception as flip_exc:
+                    debug(f'[DEPLOY] could not flip {project_id} v{entry["version"]} to failed: {flip_exc}')
+                    marked = f'could not be marked failed: {flip_exc}'
+                if not isinstance(exc, Exception):
+                    raise
+                raise ValueError(
+                    f'deploy failed while storing the bundle content (version {entry["version"]} {marked}): {exc}'
+                ) from exc
+            if not account.review_ladder:
+                # No reviewer exists: the deployer's version is approved as it is
+                # stored, the same posture the app door takes on OSS
+                entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
+        finally:
+            _UPLOADING_VERSIONS.discard(upload_key)
         await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']), actor)
         await account.audit(
             user_id,

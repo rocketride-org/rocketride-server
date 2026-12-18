@@ -27,6 +27,7 @@ pipe door refuses to point ``@me``, a team or ``@org`` at it, as it refuses
 the store, and the run-now of a deployment that names it starts nothing.
 """
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -120,3 +121,80 @@ class TestRunningAFailedVersionNow:
         result = await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 's1', 'teamId': '=team/team-1'})
         assert result['body']['version'] == 1
         dispatch.assert_awaited_once()
+
+
+class TestPointingAtAnInFlightUpload:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('target', ['@me', '=team/team-1', '@org'])
+    async def test_ladderless_server_refuses_explicit_private_version(self, rail, target):
+        rail.review_ladder = False
+        rail.deployments_versions.return_value = [{'version': 1, 'state': 'private'}]
+        conn = _make_conn(_admin())
+        with pytest.raises(ValueError, match='not ready to deploy'):
+            await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': target})
+        rail.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_ladderless_server_accepts_ready_and_legacy_stateless_versions(self, rail):
+        rail.review_ladder = False
+        conn = _make_conn(_admin())
+        for row in ({'version': 1, 'state': 'ready'}, {'version': 1}):
+            rail.deployments_versions.return_value = [row]
+            await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': '@me'})
+        assert rail.deployments_deploy.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_ladder_server_refuses_while_uploading_then_accepts_private(self, rail, monkeypatch):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        rail.deployments_publish = AsyncMock(return_value={'version': 1, 'state': 'private', 'sha256': 'abc'})
+        rail.deployments_versions.return_value = [{'version': 1, 'state': 'private'}]
+        monkeypatch.setattr(cmd_mod, 'broadcast_deploy_changed', AsyncMock())
+
+        async def slow_write(org_id, user_id, entry):
+            started.set()
+            await release.wait()
+
+        conn = _make_conn(_admin())
+        upload = asyncio.create_task(
+            conn._add_version({}, {}, 'acme.proj-1', {'kind': 'node'}, {'node': {}}, slow_write)
+        )
+        await started.wait()
+        with pytest.raises(ValueError, match='still uploading'):
+            await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': '@me'})
+        rail.deployments_deploy.assert_not_awaited()
+
+        release.set()
+        await upload
+        assert ('org-1', 'acme.proj-1', 1) not in cmd_mod._UPLOADING_VERSIONS
+        await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': '@me'})
+        rail.deployments_deploy.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_missing_version_is_refused_before_deploy(self, rail):
+        rail.deployments_versions.return_value = []
+        with pytest.raises(ValueError, match='version 1 is not published for acme.proj-1'):
+            await _make_conn(_admin())._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': '@me'})
+        rail.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_cancelled_upload_marks_failed_and_clears_inflight(self, rail):
+        started = asyncio.Event()
+        rail.deployments_publish = AsyncMock(return_value={'version': 1, 'state': 'private', 'sha256': 'abc'})
+        rail.set_artifact_state = AsyncMock(return_value={'version': 1, 'state': 'failed'})
+
+        async def blocked_write(org_id, user_id, entry):
+            started.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(
+            _make_conn(_admin())._add_version({}, {}, 'acme.proj-1', {'kind': 'node'}, {'node': {}}, blocked_write)
+        )
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        rail.set_artifact_state.assert_awaited_once_with(
+            'org-1', 'acme.proj-1', 1, 'failed', rail.set_artifact_state.await_args.args[4]
+        )
+        assert ('org-1', 'acme.proj-1', 1) not in cmd_mod._UPLOADING_VERSIONS
