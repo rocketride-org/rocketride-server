@@ -103,8 +103,9 @@ install_each_offline "$warmed"
 # A node that needs another version of one of the engine's packages resolves the
 # engine's own files again. Without a model server that resolve asks for torch,
 # whose CUDA packages the cache does not hold: the warm step lists such files in
-# needs-network.txt. With one, the run leaves torch out and resolves from the
-# cache: a task of a server started with --modelserver installs them offline.
+# needs-network.txt, with those of a node that resolves only with torch left
+# out. With one, the run leaves torch out and resolves from the cache: a task of
+# a server started with --modelserver installs them offline.
 # shellcheck disable=SC2016 # expands inside the container, where the image sets it
 needs_network=$(run "$image" sh -c 'cat "$UV_CACHE_DIR/needs-network.txt"')
 prelude="import sys; sys.argv.append('--modelserver=ws://model-server.invalid:5590'); "

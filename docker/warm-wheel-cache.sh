@@ -29,10 +29,13 @@
 #   pins, and on Linux uv does not resolve torch's CUDA packages from this
 #   cache (with torch 2.10.0+cu128: cuda-bindings): such a run resolves with the
 #   network. With one, torch is left out of it, and the run resolves
-#   from the cache: such a node is resolved that way here too, and its files
-#   installed against that result, so the cache holds what that resolve picks.
-#   Their files are listed in $UV_CACHE_DIR/needs-network.txt instead of
-#   warmed.txt, so the offline test installs them with a model server.
+#   from the cache: such a node is resolved that way here too, what that
+#   resolve moves of the engine's packages installed, and its files installed
+#   against that result, so the cache holds what such a run installs. Their
+#   files are listed in $UV_CACHE_DIR/needs-network.txt instead of warmed.txt,
+#   so the offline test installs them with a model server. So are the files of
+#   a node that resolves only with torch left out (it conflicts with torch
+#   alone): they are warmed against that resolve alone.
 #
 # - The engine is the interpreter: cp312 / manylinux wheels for this glibc.
 # - No local inference runtime: torch and onnxruntime. The run never installs
@@ -130,7 +133,8 @@ warmed=''
 needs_inference=''
 needs_network=''
 forbidden=''
-# Set while the files of a node whose resolve moved one of the engine's packages are warmed
+# Set while the files of a node a run resolves with the engine's own files again are warmed: its
+# resolve moved one of the engine's packages, or it resolves only under a model server
 online=''
 
 # Installs requirement file $2 into folder $1 the way a run does, with the
@@ -188,16 +192,23 @@ done
 
 # Resolves node $2 of nodes/ in run folder $1 as a run that uses that node
 # alone resolves it, under a model server when $3 is one's address, and prints
-# MOVED=<how many of the engine's packages the resolve moved>.
+# MOVED=<how many of the engine's packages the resolve moved>. Under a model
+# server it also installs, as such a run does before anything else, what the
+# resolve moved of the engine's packages, into the run folder: the cache holds
+# those wheels too.
+model_server=ws://model-server.invalid:5590
 resolve_node() {
     ./engine -c "
 import sys
 if sys.argv[3]:
     sys.argv.append('--modelserver=' + sys.argv[3])
-from depends import _base_constraints_path, _read_pins, ensure_constraints, use_environment, use_node_folders
+from depends import _base_constraints_path, _read_pins, ensure_constraints, install_nodes, use_environment, use_node_folders
 use_environment(sys.argv[1])
 use_node_folders([sys.argv[2]])
-ensure_constraints()
+if sys.argv[3]:
+    install_nodes()
+else:
+    ensure_constraints()
 base = {name: version for name, version, _ in _read_pins(_base_constraints_path())[1]}
 run = _read_pins(sys.argv[1] + '/cache/constraints.txt')[1]
 print('MOVED=%d' % sum(1 for name, version, _ in run if version and name in base and base[name] != version))
@@ -211,7 +222,7 @@ print('MOVED=%d' % sum(1 for name, version, _ in run if version and name in base
 # offline test, which says why.
 warm_with_model_server() {
     hosted_env=$(mktemp -d)
-    if resolve_node "$hosted_env" "$1" ws://model-server.invalid:5590 >/dev/null; then
+    if resolve_node "$hosted_env" "$1" "$model_server" >/dev/null; then
         set -- "$1" "$2" -c "$hosted_env/cache/constraints.txt"
         if [ -s "$hosted_env/cache/overrides-combined.txt" ]; then
             set -- "$@" --override "$hosted_env/cache/overrides-combined.txt"
@@ -226,7 +237,7 @@ warm_with_model_server() {
             rm -rf "$target"
         done
     else
-        echo "nodes/$1 did not resolve under a model server."
+        echo "nodes/$1 did not resolve under a model server, or what it moved did not install."
     fi
     rm -rf "$hosted_env"
 }
@@ -253,26 +264,48 @@ for dir in "$seed_nodes"/*/; do
     # constraints of that run folder. The MOVED= line is how many of the engine's packages the resolve
     # moved: with any, a run of this node resolves the engine's own set again, torch's pin among it
     # unless a model server is used (see needs-network.txt above). No such line: the resolve failed
-    run_env=$(mktemp -d)
-    moved=$(resolve_node "$run_env" "$name" | sed -n 's/^MOVED=//p' | tail -n 1) || true
+    # Three tries, as in plan_with_inference: a resolve uv could not make (PyPI out of reach, say)
+    # would read as a node that conflicts with the engine's packages or with torch
+    for attempt in 1 2 3; do
+        run_env=$(mktemp -d)
+        moved=$(resolve_node "$run_env" "$name" | sed -n 's/^MOVED=//p' | tail -n 1) || true
+        if [ -n "$moved" ] || [ "$attempt" -eq 3 ]; then
+            break
+        fi
+        rm -rf "$run_env"
+        sleep 10
+    done
+    hosted_only=''
+    if [ -z "$moved" ]; then
+        # That resolve holds torch at the engine's pin. Under a model server torch is left out, and a
+        # node that conflicts with torch alone resolves there: its files are warmed against that resolve
+        # and listed in needs-network.txt, which the offline test installs under a model server
+        rm -rf "$run_env"
+        run_env=$(mktemp -d)
+        moved=$(resolve_node "$run_env" "$name" "$model_server" | sed -n 's/^MOVED=//p' | tail -n 1) || true
+        if [ -n "$moved" ]; then
+            echo "The requirements of $name resolve only under a model server (torch left out)."
+            hosted_only=1
+        fi
+    fi
     if [ -n "$moved" ]; then
         constraints=$run_env/cache/constraints.txt
         overrides=$run_env/cache/overrides-combined.txt
-        case "$moved" in
-            0) online='' ;;
-            *) online=1 ;;
-        esac
+        online=''
+        if [ "$moved" != 0 ] || [ -n "$hosted_only" ]; then
+            online=1
+        fi
         for file in $files; do
             warm "nodes/$name/$file"
         done
-        if [ -n "$online" ]; then
+        if [ -n "$online" ] && [ -z "$hosted_only" ]; then
             warm_with_model_server "$name" "$files"
         fi
         online=''
         constraints=cache/constraints.txt
         overrides=cache/overrides-combined.txt
     else
-        echo "The requirements of $name cannot be compiled with the engine's."
+        echo "The requirements of $name do not resolve with the engine's, with a model server or without."
         for file in $files; do
             total=$((total + 1))
             failed="$failed nodes/$name/$file"
@@ -304,7 +337,7 @@ if [ -n "$needs_inference" ]; then
     for req in $needs_inference; do echo "  $req"; done
 fi
 if [ -n "$needs_network" ]; then
-    echo "Need another version of one of the engine's packages (their wheels are warmed; a run without a model server resolves them with the network):"
+    echo "Need another version of one of the engine's packages, or resolve only with torch left out (their wheels are warmed for a run under a model server; a run without one resolves them with the network, or not at all):"
     for req in $needs_network; do echo "  $req"; done
 fi
 if [ -n "$forbidden" ]; then

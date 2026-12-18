@@ -172,9 +172,10 @@ needs to reach it. `./builder container:test` builds them and checks the node im
 engine is non-dumpable, every requirement file the cache was warmed from
 installs from it with no network (a node's file with that node's folder mounted
 where a run puts it; with a model server, which leaves torch out, the files of
-a node that needs another version of one of the engine's packages), tiktoken's
-encodings load with no network, and a uid other than 1000 in the image's group
-can write what a run writes and install (`docker/test-node-image.sh`).
+a node that needs another version of one of the engine's packages or resolves
+only with torch left out), tiktoken's encodings load with no network, and a uid
+other than 1000 in the image's group can write what a run writes and install
+(`docker/test-node-image.sh`).
 That last one matters because a task runs as the engine's own uid and gid with
 `--group-add 1000`, so the image keeps everything a run writes — site-packages,
 `cache/`, the uv cache, `/opt/data`, `HOME` — writable by its group. Files whose
