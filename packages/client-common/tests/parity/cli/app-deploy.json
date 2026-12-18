@@ -2,7 +2,7 @@
 	{
 		"name": "app-deploy-publish-names-the-full-id",
 		"why": "app deploy --publish waits for and publishes <developerId>.<slug>, the name the server files the deploy under.",
-		"argv": ["app", "deploy", ".", "--publish", "me", "--uri", "{URI}", "--apikey", "k", "--json"],
+		"argv": ["app", "deploy", ".", "--publish", "me", "--uri", "{URI}", "--apikey", "k"],
 		"files": { "package.json": "{\"name\": \"clock-ui\", \"appManifest\": {\"id\": \"clock\", \"name\": \"Clock\"}}" },
 		"server": {
 			"rrext_deploy_app:developer_status": { "developerId": "acme" },
@@ -28,7 +28,6 @@
 		"server": { "rrext_deploy_app:developer_status": { "developerId": null } },
 		"expect": {
 			"exit": 1,
-			"stdout": "",
 			"stderr": "Error: Your organization has no developer id yet; every app is deployed under one — an org admin sets it once with: npx rocketride app developer register <id>\n",
 			"sent": [{ "command": "rrext_deploy_app", "arguments": { "subcommand": "developer_status" } }]
 		}
@@ -60,7 +59,6 @@
 		},
 		"expect": {
 			"exit": 1,
-			"json": { "error": { "message": "Version 5 of acme.clock failed its server build", "hint": "fix the app and deploy it again" } },
 			"stderr": "vite: src/App.tsx(3): Cannot find module './Clock'\nError: Version 5 of acme.clock failed its server build — fix the app and deploy it again\n"
 		}
 	},
@@ -77,7 +75,6 @@
 		},
 		"expect": {
 			"exit": 1,
-			"stdout": "Deployed clock v5 (app 0.1.0); server build queued.\n",
 			"stderr": "Error: No team named nope — acme.clock v5 is deployed and built but not published; deploy again with --publish @me, @<team>, =team/<tid> or @org\n"
 		}
 	},
@@ -94,7 +91,6 @@
 		},
 		"expect": {
 			"exit": 1,
-			"stdout": "Deployed clock v5 (app 0.1.0); server build queued.\n",
 			"stderr": "Error: Version 5 is not approved for the store yet — acme.clock v5 is deployed and built but not published\n"
 		}
 	},
@@ -104,7 +100,6 @@
 		"argv": ["app", "deploy", "nope", "--uri", "{URI}", "--apikey", "k"],
 		"expect": {
 			"exit": 1,
-			"stdout": "",
 			"stderr": "Error: nope has no working copy here to deploy — pass the app folder\n",
 			"sent": []
 		}

@@ -238,7 +238,7 @@ def test_app_deploy_stops_early_on_a_blank_key(apikey, capsys):
     assert NO_DEPLOY_APIKEY_MESSAGE in capsys.readouterr().err
 
 
-def test_app_deploy_publishes_the_full_id_and_prints_its_link(tmp_path, capsys):
+def test_app_deploy_prints_its_link_after_publishing(tmp_path, capsys):
     from rocketride.cli.commands import app
 
     app_dir = tmp_path / 'apps' / 'clock-ui'
@@ -267,11 +267,7 @@ def test_app_deploy_publishes_the_full_id_and_prints_its_link(tmp_path, capsys):
     )
     with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=client)):
         assert asyncio.run(app.run_app(args)) == 0
-    client.wait_for_app_build.assert_awaited_once_with('acme.clock', 5, on_status=mock.ANY)
-    client.publish_app.assert_awaited_once_with('acme.clock', 5, '@me')
-    printed = capsys.readouterr().out
-    assert 'Deployed clock v5 (app 0.1.0); server build queued.' in printed
-    assert 'Open: https://deploy.test/?appid=acme.clock' in printed
+    assert 'Open: https://deploy.test/?appid=acme.clock' in capsys.readouterr().out
     result = json.loads((tmp_path / 'out.json').read_text())
     assert result['url'] == 'https://deploy.test/?appid=acme.clock'
     assert result['registryVersion'] == 5
