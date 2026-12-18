@@ -253,19 +253,20 @@ void IServiceFilterInstance::cb_open(py::object entry) noexcept(false) {
     pyCurrentEntry = entry;
 
     // Unlock python and send it along
+    Error ccode;
     _block() {
         engine::python::UnlockPython unlock;
-
-        // Open it
-        Error ccode;
 
         // If we are the pipe filter, call it, otherwise the binder
         if (!this->filterLevel)
             ccode = this->open(object);
         else
             ccode = binder.open(object);
+    }
 
-        if (ccode) throw ccode;
+    if (ccode) {
+        pyCurrentEntry = {};
+        throw ccode;
     }
 }
 
@@ -739,7 +740,7 @@ void IServiceFilterInstance::cb_close() noexcept(false) {
         // Once object closed, release a python reference
         _block() {
             engine::python::LockPython lock;
-            pyCurrentEntry = py::none();
+            pyCurrentEntry = {};
         }
 
         if (ccode) throw ccode;
