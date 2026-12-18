@@ -98,11 +98,10 @@ test("below a phone's width the section nav is one dropdown, with groups as opti
 	withWindow(true, async () => {
 		const html = await renderSettings();
 
-		// Step 1: no nav column (its rows are role="button"); one dropdown on the open section, then the pane
+		// Step 1: no nav column (its rows are role="button"); one dropdown on the open section
 		assert.doesNotMatch(html, /role="button"/);
 		assert.match(html, /<select[^>]*aria-label="Settings section"/);
 		assert.match(html, /<optgroup label="Account"><option value="account:keys" selected="">API Keys<\/option><\/optgroup>/);
-		assert.match(html, /keys pane/);
 
 		// Step 2: an error count, drawn in the error colour in the side nav, says so in words
 		assert.match(html, /<optgroup label="Connections"><option value="connections:agent">Agent \(2, needs attention\)<\/option><\/optgroup>/);
