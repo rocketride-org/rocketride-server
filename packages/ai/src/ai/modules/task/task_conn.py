@@ -857,6 +857,13 @@ class TaskConn(
         self._transport.disconnect()
         return True
 
+    async def on_closing(self) -> None:
+        """Close data pipes this connection opened as soon as the socket stops, before handlers drain."""
+        try:
+            self._close_session_pipes()
+        except Exception as e:
+            self.debug_message(f'Error closing data pipes on connection close: {e}')
+
     async def _end_session(self, replacing: bool = False, successor: Optional[AccountInfo] = None) -> bool:
         """
         End the connection's current session: on deauth, and on an auth that
