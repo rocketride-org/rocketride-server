@@ -141,6 +141,13 @@ def test_the_stand_in_has_the_shape_of_the_engines_depends_module():
     assert issubclass(real.InputsUnsettled, RuntimeError)
 
 
+def test_the_engine_refuses_a_file_in_the_words_the_classification_reads():
+    """The classification keys on the engine's sentence: a rewording of depends.py fails here, not in a red run."""
+    source = (REPO_ROOT / 'packages' / 'rocketlib' / 'lib' / 'depends.py').read_text(encoding='utf-8')
+
+    assert engine_env._REFUSED in source
+
+
 def test_depends_refuses_a_file_that_does_not_resolve_and_gets_no_folder(monkeypatch, tmp_path, requirements_file):
     """The engine refuses the file instead of giving this process a folder of its own; the reason is the resolver's."""
     fake = _engine(monkeypatch, _FakeEngineDepends(tmp_path, unresolved=[requirements_file]))
@@ -878,6 +885,30 @@ def test_a_component_that_appears_while_the_run_installs_is_a_failure(
     assert 't/new_node/ccownfolderpkg' not in out
     assert summary in out
     assert code == exit_code
+
+
+def test_a_component_that_appears_while_the_run_scans_is_a_failure(two_components, monkeypatch, capsys):
+    """The run lists before it scans: a component it lists has its files scanned, one it does not list is reported."""
+    new = two_components['ok_node'].parent.parent / 'new_node'
+    scanned = cli._scanned_requirements
+
+    def scan_then_appear(trees):
+        found = scanned(trees)
+        new.mkdir()
+        (new / 'node.py').write_text('import ccownfolderpkg\n', encoding='utf-8')
+        (new / 'requirements.txt').write_text('ccownfolderpkg\n', encoding='utf-8')
+        return found
+
+    monkeypatch.setattr(cli, '_scanned_requirements', scan_then_appear)
+    fake, installed = _refuse(set())
+    monkeypatch.setattr(cli, 'depends', fake)
+
+    code = cli.main([])
+
+    out = capsys.readouterr().out
+    assert installed == [two_components['ok_node'], two_components['own_node']]
+    assert '[FAIL] t/new_node: appeared while the run installed; none of its checks ran' in out
+    assert code == 1
 
 
 def test_own_folder_process_checks_what_its_run_handed_on_though_a_component_appears(

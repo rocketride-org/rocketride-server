@@ -644,11 +644,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     # The one file this process checks, in a folder of its own; else the files
     # that do not resolve under the engine's versions, each for a process of its own
     only: Optional[Path] = Path(args.own_folder).resolve() if args.own_folder else None
+    # The components, listed once before any install: the ones admitted are the ones checked. Listed
+    # before the scan, so each one's files are in it: one that comes after is one that appeared
+    listed = [(tree, component_dir) for tree in trees for component_dir in iter_components(tree)]
     # The files the run installs, and the folders each applies to: one scan for the install,
     # for the file a process of its own takes, and for the components that hold a file
     scan = _scanned_requirements(trees)
-    # The components, listed once before any install: the ones admitted are the ones checked
-    listed = [(tree, component_dir) for tree in trees for component_dir in iter_components(tree)]
     unresolved: list[Path] = []
     # The files the run let through to an install: the guard below reads this record, not the markers again
     admitted: set[Path] = set()
