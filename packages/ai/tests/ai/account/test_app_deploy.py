@@ -250,6 +250,15 @@ class _FakeRegistry:
                     return dict(v)
             raise KeyError(version)
 
+        async def deployments_set_build(org_id, project_id, version, build):
+            for v in self.versions:
+                if int(v.get('version', 0)) == int(version):
+                    meta = dict(v.get('metadata') or {})
+                    meta['build'] = dict(build)
+                    v['metadata'] = meta
+                    return dict(v)
+            raise KeyError(version)
+
         async def publish_set(org_id, kind, app_id, audience, version, snapshot, actor):
             row = {
                 'orgId': org_id,
@@ -335,6 +344,7 @@ class _FakeRegistry:
             ('deployments_artifact', deployments_artifact),
             ('deployments_publish', deployments_publish),
             ('set_artifact_state', set_artifact_state),
+            ('deployments_set_build', deployments_set_build),
             ('publish_set', publish_set),
             ('publish_get', publish_get),
             ('publish_of_app', publish_of_app),
@@ -1351,6 +1361,8 @@ async def test_add_content_write_failure_without_review_ladder_lands_on_failed(r
     assert result['success'] is False
     assert 'marked failed' in result['message']
     assert registry.versions[0]['state'] == 'failed'
+    assert registry.versions[0]['metadata']['build']['status'] == 'failed'
+    assert registry.versions[0]['metadata']['build']['endedAt']
     assert _written(content_store) == {}
 
 
@@ -1408,10 +1420,41 @@ async def test_add_content_write_failure_flips_row_to_failed(registry, content_s
 
     assert result['success'] is False
     assert 'marked failed' in result['message']
-    # The allocated row was compensated to 'failed' — never publishable
+    # The allocated row was compensated to 'failed' — never publishable or left queued
     assert registry.versions[0]['state'] == 'failed'
+    assert registry.versions[0]['metadata']['build']['status'] == 'failed'
     # The partial bundle write was cleaned up
     assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+async def test_add_content_write_failure_reports_unmarked_when_state_flip_fails(registry, content_store, monkeypatch):
+    """If set_artifact_state fails during compensation, the reply must not falsely claim 'marked failed';
+    if only deployments_set_build fails, the row still flips to 'failed'.
+    """
+    from ai.account.file_store import FileStore
+
+    async def failing_write(self, path, data):
+        raise OSError('disk full')
+
+    async def failing_set_build(*args, **kwargs):
+        raise OSError('meta lock failed')
+
+    monkeypatch.setattr(FileStore, 'write', failing_write)
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', failing_set_build)
+    res_build = await handle_app_add(_FakeConn(), _add_request(data=_app_zip()))
+    assert res_build['success'] is False
+    assert '(version 1 marked failed)' in res_build['message']
+    assert registry.versions[0]['state'] == 'failed'
+
+    async def failing_set_state(*args, **kwargs):
+        raise RuntimeError('transition refused')
+
+    monkeypatch.setattr(account_singleton, 'set_artifact_state', failing_set_state)
+    res_state = await handle_app_add(_FakeConn(), _add_request(data=_app_zip()))
+    assert res_state['success'] is False
+    assert 'could not be marked failed: transition refused' in res_state['message']
+    assert '(version 2 marked failed)' not in res_state['message']
 
 
 # =============================================================================

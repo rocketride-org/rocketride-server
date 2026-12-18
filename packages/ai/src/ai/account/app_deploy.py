@@ -863,19 +863,29 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
             except Exception:
                 pass  # best-effort: the 'failed' state alone gates serving
         try:
+            await account.deployments_set_build(
+                org_id, app_id, version, {**metadata['build'], 'status': 'failed', 'endedAt': time.time()}
+            )
+        except Exception as build_exc:
+            debug(f'[app_deploy] could not fail build for {app_id} v{version}: {build_exc}')
+        try:
             await account.set_artifact_state(org_id, app_id, version, 'failed', actor)
+            marked = 'marked failed'
+        except Exception as flip_exc:
+            debug(f'[app_deploy] could not flip {app_id} v{version} to failed: {flip_exc}')
+            marked = f'could not be marked failed: {flip_exc}'
+        if marked == 'marked failed':
             # Teammates' rails show the dead version without a manual refresh.
             fail_server = getattr(conn, '_server', None)
             if fail_server is not None:
-                from ai.modules.task.deploy_events import broadcast_review_state
+                try:
+                    from ai.modules.task.deploy_events import broadcast_review_state
 
-                await broadcast_review_state(fail_server, org_id, app_id, version, 'failed')
-        except Exception as flip_exc:
-            debug(f'[app_deploy] could not flip {app_id} v{version} to failed: {flip_exc}')
+                    await broadcast_review_state(fail_server, org_id, app_id, version, 'failed')
+                except Exception as bcast_exc:
+                    debug(f'[app_deploy] could not broadcast failed state for {app_id} v{version}: {bcast_exc}')
         debug(f'[app_deploy] content write failed for {app_id} v{version}: {exc}')
-        return conn.build_error(
-            request, f'deploy failed while storing content (version {version} marked failed): {exc}'
-        )
+        return conn.build_error(request, f'deploy failed while storing content (version {version} {marked}): {exc}')
 
     if not account.review_ladder:
         # No reviewer exists: promote to 'ready' once all content bytes landed.
