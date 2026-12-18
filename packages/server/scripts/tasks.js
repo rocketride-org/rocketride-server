@@ -1915,8 +1915,12 @@ function makeEngineBuildCoreAction() {
 						'Setup build tools'
 					),
 					'engine:configure',
+					// The Python is staged before the compile marks the engine built, as in
+					// server:compile: a run stopped between the two would leave the old Python
+					// beside an engine taken as ready, which server:check-embedded-python refuses
+					'engine:setup-python',
 					'engine:compile',
-					parallel(['engine:setup-python', 'engine:setup-jre'], 'Setup dependencies'),
+					'engine:setup-jre',
 					parallel(['engine:setup-runtime-libs', 'engine:setup-samba'], 'Setup runtime'),
 					'java:submodule-build',
 				],
