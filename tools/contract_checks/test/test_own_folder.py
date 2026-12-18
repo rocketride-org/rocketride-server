@@ -433,8 +433,8 @@ def test_own_folder_process_that_cannot_install_its_file_reports_its_packages_as
         ('no_install', 'error: --own-folder installs its file; it cannot be combined with --no-install'),
         ('disable', 'is marked not to be installed'),
         ('skip_install', 'is marked not to be installed'),
-        ('outside_tree', 'is not a requirement*.txt file of a scanned tree (see --tree)'),
-        ('other_name', 'is not a requirement*.txt file of a scanned tree (see --tree)'),
+        ('outside_tree', 'is not a requirements file the run installs (see --tree)'),
+        ('other_name', 'is not a requirements file the run installs (see --tree)'),
     ],
 )
 def test_own_folder_refuses_a_file_it_cannot_install_before_installing_anything(
@@ -548,6 +548,124 @@ def test_own_folder_process_checks_the_selection_it_was_handed(two_components, m
 
     assert json.loads(counts.read_text(encoding='utf-8')) == {'passed': 1, 'skipped': 0, 'failed': 0}
     assert code == 0
+
+
+def _counted_run(runs):
+    """A cli.subprocess.run that records the file each process of its own gets and returns one check passed."""
+
+    def fake_run(command, check):
+        runs.append(command[command.index('--own-folder') + 1])
+        Path(command[command.index('--counts-file') + 1]).write_text(
+            json.dumps({'passed': 1, 'skipped': 0, 'failed': 0}), encoding='utf-8'
+        )
+        return subprocess.CompletedProcess(command, 0)
+
+    return fake_run
+
+
+def test_a_component_holds_the_target_of_its_requirements_link_outside_its_folder(
+    two_components, monkeypatch, tmp_path, capsys
+):
+    """The link's folder decides who holds the file: the run hands it on, and its process checks that component."""
+    link = two_components['own_node']
+    target = link.parent.parent / 'deps.txt'
+    target.write_text('ccownfolderpkg\n', encoding='utf-8')
+    link.unlink()
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        pytest.skip('this system cannot make a symbolic link')
+    target = target.resolve()
+    fake, _ = _refuse({target})
+    monkeypatch.setattr(cli, 'depends', fake)
+    runs = []
+    monkeypatch.setattr(cli.subprocess, 'run', _counted_run(runs))
+
+    assert cli.main([]) == 0
+    assert runs == [str(target)]
+    assert 'no component holds it' not in capsys.readouterr().out
+
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: None)
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+    counts = tmp_path / 'counts.json'
+    assert cli.main(['--verbose', '--own-folder', str(target), '--counts-file', str(counts)]) == 0
+    assert '[OK  ] t/own_node/ccownfolderpkg' in capsys.readouterr().out
+    assert json.loads(counts.read_text(encoding='utf-8')) == {'passed': 1, 'skipped': 0, 'failed': 0}
+
+
+def test_a_component_holds_a_refused_file_in_a_folder_below_it(two_components, monkeypatch, capsys):
+    """A model bundle's file in a subfolder is the component's file: refused, it goes to a process of its own."""
+    bundle = two_components['ok_node'].parent / 'models' / 'requirements_bundle.txt'
+    bundle.parent.mkdir()
+    bundle.write_text('ccownfolderpkg\n', encoding='utf-8')
+    bundle = bundle.resolve()
+    fake, _ = _refuse({bundle})
+    monkeypatch.setattr(cli, 'depends', fake)
+    runs = []
+    monkeypatch.setattr(cli.subprocess, 'run', _counted_run(runs))
+
+    assert cli.main([]) == 1
+    out = capsys.readouterr().out
+    assert '[FAIL] t/ok_node: holds more than one requirements file' in out
+    assert 'no component holds it' not in out
+    assert runs == [str(bundle)]
+
+
+def test_a_refused_file_no_component_holds_is_a_failure_of_a_run_that_filters_nothing(
+    two_components, monkeypatch, capsys
+):
+    """No process of its own would check it, so a full run says so; a filtered run selects no such file."""
+    orphan = two_components['ok_node'].parent.parent / 'tools' / 'requirements_tools.txt'
+    orphan.parent.mkdir()
+    orphan.write_text('ccownfolderpkg\n', encoding='utf-8')
+    orphan = orphan.resolve()
+    fake, _ = _refuse({orphan})
+    monkeypatch.setattr(cli, 'depends', fake)
+    runs = []
+    monkeypatch.setattr(cli.subprocess, 'run', _counted_run(runs))
+
+    assert cli.main([]) == 1
+    out = capsys.readouterr().out
+    assert f"[FAIL] {orphan}: does not resolve under the engine's versions, and no component holds it" in out
+    assert '2 passed, 0 skipped, 1 failed' in out
+    assert runs == []
+    assert cli.main(['--pattern=t/ok_node']) == 0
+
+
+def test_a_file_a_tree_names_is_installed_and_held_by_every_component_of_the_tree(
+    two_components, monkeypatch, tmp_path, capsys
+):
+    """``Tree.requirements``: a file outside the root that the tree's code needs; refused, it is handed on once."""
+    extra = tmp_path / 'outside' / 'requirements.txt'
+    extra.parent.mkdir()
+    extra.write_text('ccownfolderpkg\n', encoding='utf-8')
+    extra = extra.resolve()
+    (tree,) = cli.SCANNED_TREES
+    monkeypatch.setattr(
+        cli,
+        'SCANNED_TREES',
+        [Tree(name=tree.name, root=tree.root, internal_packages=tree.internal_packages, requirements=(extra,))],
+    )
+    fake, installed = _refuse(set())
+    monkeypatch.setattr(cli, 'depends', fake)
+
+    assert cli.main([]) == 0
+    assert installed == [two_components['ok_node'], two_components['own_node'], extra]
+    capsys.readouterr()
+
+    fake, _ = _refuse({extra})
+    monkeypatch.setattr(cli, 'depends', fake)
+    runs = []
+    monkeypatch.setattr(cli.subprocess, 'run', _counted_run(runs))
+
+    # Each component holds it beside its own file: each is a failure, and the file goes to one process
+    assert cli.main([]) == 1
+    out = capsys.readouterr().out
+    assert '[FAIL] t/ok_node: holds more than one requirements file' in out
+    assert '[FAIL] t/own_node: holds more than one requirements file' in out
+    # the one process started, the two components' rows
+    assert '1 passed, 0 skipped, 2 failed' in out
+    assert runs == [str(extra)]
 
 
 @pytest.mark.parametrize('second_refused', [False, True], ids=['second-installed', 'second-refused'])

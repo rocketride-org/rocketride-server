@@ -362,7 +362,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "FILE does not resolve under the engine's versions. A run starts one such "
         'process for each such file whose component holds a selected check; the '
         'other filters apply too. FILE must be a file the run would install: a '
-        'requirement*.txt under a tree --tree selects, or the file such a link points to.',
+        'requirement*.txt under a tree --tree selects, the file such a link points '
+        'to, or a file such a tree names.',
     )
     # With --own-folder: the counts go to this JSON file, for the run that started the process
     parser.add_argument('--counts-file', metavar='FILE', help=argparse.SUPPRESS)
@@ -375,9 +376,17 @@ def _build_parser() -> argparse.ArgumentParser:
 _ENTRY_SCRIPT = Path(__file__).resolve().parents[2] / 'cli.py'
 
 
-def _belongs_to(component_dir: Path, requirements_file: Path) -> bool:
-    """Whether a requirements file lies in a component's directory (a flat tree's root holds them all)."""
-    return requirements_file.is_relative_to(component_dir.resolve())
+def _owns(component_dir: Path, places: list[Path]) -> bool:
+    """
+    Whether a component holds a requirements file, by the folders the file applies to.
+
+    A file applies to the folder it was found in (where a link to another name
+    stands, not where its target lies) and to every folder below it. A file a
+    tree names applies to the tree's root. So a component holds the files in
+    its folder, and those of a folder above it; a flat tree's root holds them all.
+    """
+    folder = component_dir.resolve()
+    return any(place.is_relative_to(folder) or folder.is_relative_to(place) for place in places)
 
 
 def _check_in_own_process(
@@ -431,24 +440,30 @@ def _check_in_own_process(
     return 0, 0, 1
 
 
-def _scanned_requirements(trees) -> list[Path]:
-    """Every ``requirement*.txt`` file under the trees, resolved, each once, in the order the run installs them."""
-    found: list[Path] = []
-    seen: set[Path] = set()
+def _scanned_requirements(trees) -> dict[Path, list[Path]]:
+    """
+    Every requirements file the run installs, resolved, each once, in the order the run installs them.
+
+    Each maps to the folders it applies to (see :func:`_owns`): each
+    ``requirement*.txt`` under a tree's root, by the folder it was found in,
+    and each file a tree names (``Tree.requirements``), by the tree's root.
+    """
+    found: dict[Path, list[Path]] = {}
     for tree in trees:
         if not tree.root.exists():
             continue
         for req in sorted(tree.root.rglob('requirement*.txt')):
-            if not req.is_file():
-                continue
-            req = req.resolve()
-            if req not in seen:
-                seen.add(req)
-                found.append(req)
+            if req.is_file():
+                found.setdefault(req.resolve(), []).append(req.parent.resolve())
+        for req in tree.requirements:
+            if req.is_file():
+                found.setdefault(req.resolve(), []).append(tree.root.resolve())
     return found
 
 
-def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> list[Path]:
+def _install_all_requirements(
+    trees, *, install_all: bool, verbose: bool, scan: Optional[dict[Path, list[Path]]] = None
+) -> list[Path]:
     """
     Walk every ``requirement*.txt`` under each scanned tree and install via
     ``depends()``, honouring ``# contract-check: skip-install`` markers
@@ -477,12 +492,14 @@ def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> lis
                      line naming the file + reason.
         verbose:     When True, also emit one stderr line per file
                      ``depends()`` is called on (for trace visibility).
+        scan:        The trees' files, as :func:`_scanned_requirements` gives them;
+                     scanned here when not given.
 
     Returns:
         The files that do not resolve under the engine's versions, in the order found.
     """
     unresolved: list[Path] = []
-    for req in _scanned_requirements(trees):
+    for req in _scanned_requirements(trees) if scan is None else scan:
         # `disable` is checked FIRST and is strictly stronger than
         # `skip-install` — disabled files are never installed by the
         # framework, even under --install-all. Use it for fundamental
@@ -588,6 +605,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     # The one file this process checks, in a folder of its own; else the files
     # that do not resolve under the engine's versions, each for a process of its own
     only: Optional[Path] = Path(args.own_folder).resolve() if args.own_folder else None
+    # The files the run installs, and the folders each applies to: one scan for the install,
+    # for the file a process of its own takes, and for the components that hold a file
+    scan = _scanned_requirements(trees)
     unresolved: list[Path] = []
     # Its file was not installed: its packages are reported as not installed, never checked
     not_installed = False
@@ -599,8 +619,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f'error: requirements file not found: {only}', file=sys.stderr)
             return 2
         # Only a file the run would install, as the run finds and installs it: it never hands another on
-        if only not in _scanned_requirements(trees):
-            print(f'error: {only} is not a requirement*.txt file of a scanned tree (see --tree)', file=sys.stderr)
+        if only not in scan:
+            print(f'error: {only} is not a requirements file the run installs (see --tree)', file=sys.stderr)
             return 2
         if requirements_file_disabled(only)[0] or (requirements_file_skipped(only)[0] and not args.install_all):
             print(
@@ -623,7 +643,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         # --install-all is set. This subsumes the old per-component
         # requirements_finder mechanism (which only saw the exact filename
         # `requirements.txt` and only at the tree-root immediate subdir).
-        unresolved = _install_all_requirements(trees, install_all=args.install_all, verbose=args.verbose)
+        unresolved = _install_all_requirements(trees, install_all=args.install_all, verbose=args.verbose, scan=scan)
 
     def selected(triple_id: str, package: str) -> bool:
         """Whether --package, --requirements and --pattern let this check through."""
@@ -636,12 +656,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     passed = skipped = failed = 0
     # The refused files whose component holds a selected check, each for a process of its own
     hand_on: list[Path] = []
+    # The refused files some component holds, selected or not
+    held: set[Path] = set()
 
     for tree in trees:
         for component_dir in iter_components(tree):
-            if only is not None and not _belongs_to(component_dir, only):
+            if only is not None and not _owns(component_dir, scan[only]):
                 continue
-            delegated = [req for req in unresolved if _belongs_to(component_dir, req)]
+            delegated = [req for req in unresolved if _owns(component_dir, scan[req])]
+            held.update(delegated)
             if delegated:
                 # Checked by the process of that file, with the versions the engine gives it. That
                 # process holds that file's resolve alone: any other file of the component goes unchecked
@@ -652,11 +675,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                 ):
                     continue
                 hand_on.extend(req for req in delegated if req not in hand_on)
-                # The files a run installs: a refused one, and any other the markers let through
+                # The files it holds that a run installs: a refused one, and any other the markers let through
                 files = set(delegated) | {
-                    other.resolve()
-                    for other in component_dir.rglob('requirement*.txt')
-                    if other.is_file()
+                    other
+                    for other, places in scan.items()
+                    if _owns(component_dir, places)
                     and not requirements_file_disabled(other)[0]
                     and not (requirements_file_skipped(other)[0] and not args.install_all)
                 }
@@ -706,6 +729,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             json.dumps({'passed': passed, 'skipped': skipped, 'failed': failed}), encoding='utf-8'
         )
         return 0 if failed == 0 else 1
+
+    # A refused file no component holds is checked by no process; a filtered run selects no file
+    if package_filter is None and allowed_modules is None and pattern_filter is None:
+        for req in unresolved:
+            if req not in held:
+                _emit(
+                    str(req),
+                    '',
+                    'fail',
+                    "does not resolve under the engine's versions, and no component holds it: "
+                    'no process of its own checks it',
+                    False,
+                )
+                failed += 1
 
     run_argv = list(sys.argv[1:] if argv is None else argv)
     for req in hand_on:

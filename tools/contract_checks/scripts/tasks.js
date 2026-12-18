@@ -184,18 +184,7 @@ module.exports = {
 				// Build the engine + the four scanned trees so depends() can install
 				// every component's requirements.txt at session start. The leaf
 				// step at the end actually invokes the CLI.
-				// client-python's otelbridge imports the OTLP/HTTP exporter, an [otel]
-				// extra that no scanned requirements file names: its test requirements
-				// carry it into the engine, as for its own tests (agent_crewai's install
-				// used to bring it into the checking process)
-				steps: [
-					'server:build',
-					'nodes:build',
-					'ai:build',
-					'client-python:build',
-					'client-python:setup-test-deps',
-					'check-externals:run-checks',
-				],
+				steps: ['server:build', 'nodes:build', 'ai:build', 'client-python:build', 'check-externals:run-checks'],
 			}),
 		},
 		{
