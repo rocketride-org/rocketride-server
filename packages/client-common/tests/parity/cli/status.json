@@ -32,13 +32,12 @@
 	},
 	{
 		"name": "status-key-refused",
-		"why": "A key the server refuses exits 1 after the server line, with the same refused-key error and hint as every other command.",
+		"why": "A key the server refuses exits 1 after the server line; the refused-key message itself is key-rejected.json's case.",
 		"argv": ["status", "--uri", "{URI}", "--apikey", "bad"],
 		"server": { "auth": { "$error": "Invalid authorization provided" } },
 		"expect": {
 			"exit": 1,
-			"stdout": "Server: {URI} (self-hosted)\n",
-			"stderr": "Error: API key rejected (expired, revoked or for another host). Server said: Invalid authorization provided — Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey \"\"` for a new one (add `--deploy --uri <uri>` for the deployment key).\n"
+			"stdout": "Server: {URI} (self-hosted)\n"
 		}
 	},
 	{
