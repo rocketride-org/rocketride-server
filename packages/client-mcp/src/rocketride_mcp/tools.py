@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -79,6 +80,14 @@ def format_tools(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return formatted
 
 
+def _file_uri_to_path(uri: str) -> Optional[str]:
+    parsed = urllib.parse.urlparse(uri)
+    if parsed.netloc and parsed.netloc.lower() != 'localhost':
+        return None
+    path = urllib.request.url2pathname(parsed.path or '')
+    return path if path else None
+
+
 async def execute_tool(
     *,
     client: RocketRideClient,
@@ -99,9 +108,13 @@ async def execute_tool(
     # Resolve and validate path
     try:
         decoded = urllib.parse.unquote(filepath)
-        if decoded.startswith('file://'):
-            parsed = urllib.parse.urlparse(decoded)
-            decoded = parsed.path or ''
+        if decoded.lower().startswith('file://'):
+            uri_path = _file_uri_to_path(decoded)
+            if uri_path is None:
+                if allowed_root is not None:
+                    return {'error': 'Filepath is outside the allowed directory', 'status': 403}
+                return {'error': 'Invalid filepath', 'status': 400}
+            decoded = uri_path
         if allowed_root is not None:
             try:
                 root = Path(allowed_root).expanduser().resolve(strict=True)

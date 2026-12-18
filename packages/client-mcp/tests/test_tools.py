@@ -242,7 +242,7 @@ async def test_execute_tool_allowed_root_accepts_files_inside(
     internal_link = root / 'link.txt'
     internal_link.symlink_to(doc)
 
-    for candidate in ('sub/doc.txt', str(doc), 'link.txt'):
+    for candidate in ('sub/doc.txt', str(doc), 'link.txt', doc.as_uri()):
         client = _one_shot_client(mock_rocketride_client)
         result = await tools_mod.execute_tool(
             client=client,
@@ -284,6 +284,11 @@ async def test_execute_tool_allowed_root_rejects_escapes_without_oracle(
         '../outside.txt',
         urllib.parse.quote(str(outside), safe=''),
         f'file://{outside}',
+        outside.as_uri(),
+        'file://C:\\outside.txt',
+        'file://C:/outside.txt',
+        'FILE://server/share/outside.txt',
+        'file://',
         '~/dotrc',
         '~no_such_user_xyz/x',
         'escape.txt',
