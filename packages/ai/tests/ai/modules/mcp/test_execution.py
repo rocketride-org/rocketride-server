@@ -192,6 +192,388 @@ async def test_run_pipeline_with_inputs_leaves_a_reused_run_running(fake_engine)
     assert 'terminated' not in result
 
 
+def _shared_use(token, project_id, on_use=None):
+    uses = 0
+
+    async def _use(**kwargs):
+        nonlocal uses
+        uses += 1
+        if on_use is not None:
+            await on_use(uses, kwargs)
+        return {
+            'token': token,
+            'address': FAKE_ADDRESS,
+            'projectId': project_id,
+            'source': 'src-fake',
+            'provider': FAKE_SOURCE_PROVIDER,
+            'reused': uses > 1,
+        }
+
+    return _use
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_with_inputs_waits_for_overlapping_caller_before_terminating(fake_engine):
+    """When two one-shot calls share a control, the first to finish leaves it alive until the last finishes."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    pipe = {**PIPE, 'project_id': 'shared-proj'}
+    b_entered_send = asyncio.Event()
+    release_b_send = asyncio.Event()
+
+    async def staged_send(token, data, objinfo=None, mimetype=None):
+        if data == 'a':
+            await b_entered_send.wait()
+        else:
+            b_entered_send.set()
+            await release_b_send.wait()
+        return {'echo': data}
+
+    fake_engine.use = _shared_use(fake_engine._token, 'shared-proj')
+    fake_engine.send = staged_send
+
+    task_a = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a'}))
+    task_b = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'b'}))
+
+    res_a = await task_a
+    assert res_a['ok'] is True
+    assert res_a['result'] == {'echo': 'a'}
+    assert 'terminated' not in res_a
+    assert fake_engine.terminated == []
+    assert tasks.get(fake_engine._token) is not None
+
+    release_b_send.set()
+    res_b = await task_b
+    assert res_b['ok'] is True
+    assert res_b['result'] == {'echo': 'b'}
+    assert res_b['terminated'] is True
+    assert fake_engine.terminated == [fake_engine._token]
+    assert tasks.get(fake_engine._token) is None
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_with_inputs_serializes_terminate_against_inflight_use(fake_engine):
+    """A finishing one-shot call waits for an in-flight use() on the same project_id before terminating."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    pipe = {**PIPE, 'project_id': 'race-proj'}
+    a_in_send = asyncio.Event()
+    a_send_done = asyncio.Event()
+    b_in_use = asyncio.Event()
+    release_b_use = asyncio.Event()
+    release_a_send = asyncio.Event()
+
+    async def gate_second_use(uses, _kwargs):
+        if uses == 2:
+            b_in_use.set()
+            await release_b_use.wait()
+
+    async def gated_send(token, data, objinfo=None, mimetype=None):
+        if data == 'a':
+            a_in_send.set()
+            await release_a_send.wait()
+            a_send_done.set()
+        return {'echo': data}
+
+    fake_engine.use = _shared_use(fake_engine._token, 'race-proj', on_use=gate_second_use)
+    fake_engine.send = gated_send
+
+    task_a = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a'}))
+    await a_in_send.wait()
+    task_b = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'b'}))
+    await b_in_use.wait()
+
+    # A finishes send() while B is still inside use(); A must not terminate yet.
+    release_a_send.set()
+    await a_send_done.wait()
+    assert not task_a.done()
+    assert fake_engine.terminated == []
+
+    release_b_use.set()
+    res_a, res_b = await asyncio.gather(task_a, task_b)
+    assert res_a['ok'] is True and 'terminated' not in res_a
+    assert res_b['ok'] is True and res_b['terminated'] is True
+    assert fake_engine.terminated == [fake_engine._token]
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_with_inputs_keeps_control_when_long_lived_caller_attaches(fake_engine):
+    """A long-lived run_pipeline (no inputs) attaching to a one-shot control prevents termination."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    pipe = {**PIPE, 'project_id': 'keep-proj'}
+    a_in_send = asyncio.Event()
+    release_send = asyncio.Event()
+
+    async def slow_send(token, data, objinfo=None, mimetype=None):
+        a_in_send.set()
+        await release_send.wait()
+        return {'echo': data}
+
+    fake_engine.use = _shared_use(fake_engine._token, 'keep-proj')
+    fake_engine.send = slow_send
+
+    task_a = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a'}))
+    await a_in_send.wait()
+    res_b = await handler(fake_engine, tasks, {'pipeline': pipe})
+    assert res_b['ok'] is True and res_b['reused'] is True
+
+    release_send.set()
+    res_a = await task_a
+    assert res_a['ok'] is True and 'terminated' not in res_a
+    assert fake_engine.terminated == []
+    assert tasks.get(fake_engine._token) is not None
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_with_inputs_releases_hold_on_starter_send_error(fake_engine):
+    """When the starter's send raises while a peer is active, the peer still terminates once done."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    pipe = {**PIPE, 'project_id': 'err-proj'}
+    b_in_send = asyncio.Event()
+    release_b = asyncio.Event()
+
+    async def err_send(token, data, objinfo=None, mimetype=None):
+        if data == 'a':
+            await b_in_send.wait()
+            raise RuntimeError('boom')
+        b_in_send.set()
+        await release_b.wait()
+        return {'echo': data}
+
+    fake_engine.use = _shared_use('ctrl-err', 'err-proj')
+    fake_engine.send = err_send
+
+    task_a = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a'}))
+    task_b = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'b'}))
+    with pytest.raises(RuntimeError, match='boom'):
+        await task_a
+    assert fake_engine.terminated == []
+
+    release_b.set()
+    res_b = await task_b
+    assert res_b['terminated'] is True
+    assert fake_engine.terminated == ['ctrl-err']
+    assert tasks.get('ctrl-err') is None
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_with_inputs_terminates_when_last_peer_send_raises(fake_engine):
+    """When the starter succeeds first and the last active peer raises in send, the control is terminated."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    pipe = {**PIPE, 'project_id': 'last-err-proj'}
+    b_in_send = asyncio.Event()
+    release_b = asyncio.Event()
+
+    async def err_send(token, data, objinfo=None, mimetype=None):
+        if data == 'a':
+            await b_in_send.wait()
+            return {'echo': data}
+        b_in_send.set()
+        await release_b.wait()
+        raise RuntimeError('boom')
+
+    fake_engine.use = _shared_use('ctrl-last-err', 'last-err-proj')
+    fake_engine.send = err_send
+
+    task_a = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a'}))
+    task_b = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'b'}))
+    res_a = await task_a
+    assert res_a['ok'] is True and 'terminated' not in res_a
+    assert fake_engine.terminated == []
+
+    release_b.set()
+    with pytest.raises(RuntimeError, match='boom'):
+        await task_b
+    assert fake_engine.terminated == ['ctrl-last-err']
+    assert tasks.get('ctrl-last-err') is None
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_with_inputs_keeps_control_on_send_timeout(fake_engine):
+    """A timed-out send leaves the control alive for the peer and for subsequent one-shot callers."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    pipe = {**PIPE, 'project_id': 'to-proj'}
+    b_in_send = asyncio.Event()
+    release_b = asyncio.Event()
+
+    async def to_send(token, data, objinfo=None, mimetype=None):
+        if data == 'a':
+            await b_in_send.wait()
+            raise asyncio.TimeoutError
+        if data == 'b':
+            b_in_send.set()
+            await release_b.wait()
+        return {'echo': data}
+
+    fake_engine.use = _shared_use('ctrl-to', 'to-proj')
+    fake_engine.send = to_send
+
+    task_a = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a'}))
+    task_b = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'b'}))
+    res_a = await task_a
+    assert res_a['ok'] is False and res_a['error_type'] == 'Timeout'
+
+    release_b.set()
+    res_b = await task_b
+    assert res_b['ok'] is True and 'terminated' not in res_b
+
+    res_c = await handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'c'})
+    assert res_c['ok'] is True and 'terminated' not in res_c
+    assert fake_engine.terminated == []
+    assert tasks.get('ctrl-to') is not None
+
+
+@pytest.mark.asyncio
+async def test_run_dropper_pipe_attaching_to_one_shot_keeps_control_and_nonce(fake_engine):
+    """A run_dropper_pipe attaching while a one-shot call is sending keeps the control and upload nonce alive."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    pipe = {**PIPE, 'project_id': 'drop-proj'}
+    a_in_send = asyncio.Event()
+    release_a = asyncio.Event()
+
+    async def slow_send(token, data, objinfo=None, mimetype=None):
+        a_in_send.set()
+        await release_a.wait()
+        return {'echo': data}
+
+    fake_engine.use = _shared_use('ctrl-drop', 'drop-proj')
+    fake_engine.send = slow_send
+
+    task_a = asyncio.create_task(
+        registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a'})
+    )
+    await a_in_send.wait()
+
+    drop_res = await registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': pipe})
+    assert drop_res['ok'] is True and drop_res['reused'] is True
+    nonce = drop_res['upload_url'].rsplit('/', 1)[1]
+
+    release_a.set()
+    res_a = await task_a
+    assert res_a['ok'] is True and 'terminated' not in res_a
+    assert fake_engine.terminated == []
+    assert tasks.get('ctrl-drop') is not None
+    assert tasks.consume_upload_nonce(nonce) is not None
+
+
+@pytest.mark.asyncio
+async def test_run_dropper_pipe_refusal_keeps_control_when_one_shot_attached(fake_engine):
+    """Refusing run_dropper_pipe does not terminate a control an overlapping one-shot caller attached to."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    pipe = {**PIPE, 'project_id': 'drop-refuse-proj'}
+    in_get_service = asyncio.Event()
+    release_get_service = asyncio.Event()
+    b_in_send = asyncio.Event()
+    release_b = asyncio.Event()
+    base_use = _shared_use('ctrl-drop-ref', 'drop-refuse-proj')
+
+    async def non_data_use(**kwargs):
+        return {**(await base_use(**kwargs)), 'provider': 'rocketride.ocr'}
+
+    orig_get_service = fake_engine.get_service
+
+    async def gated_get_service(provider):
+        in_get_service.set()
+        await release_get_service.wait()
+        return await orig_get_service(provider)
+
+    async def slow_send(token, data, objinfo=None, mimetype=None):
+        b_in_send.set()
+        await release_b.wait()
+        return {'echo': data}
+
+    fake_engine.use = non_data_use
+    fake_engine.get_service = gated_get_service
+    fake_engine.send = slow_send
+
+    drop_task = asyncio.create_task(registry.handler('run_dropper_pipe')(fake_engine, tasks, {'pipeline': pipe}))
+    await in_get_service.wait()
+
+    one_shot = asyncio.create_task(
+        registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'b'})
+    )
+    await b_in_send.wait()
+
+    release_get_service.set()
+    drop_res = await drop_task
+    assert drop_res['ok'] is False and drop_res['error_type'] == 'BadRequest'
+    assert fake_engine.terminated == []
+
+    release_b.set()
+    res_b = await one_shot
+    assert res_b['terminated'] is True
+    assert fake_engine.terminated == ['ctrl-drop-ref']
+    assert tasks.get('ctrl-drop-ref') is None
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_isolates_locks_by_caller_and_rejects_missing_pipeline_early(fake_engine):
+    """Distinct callers do not serialize on the same project_id, and missing pipeline returns without locking."""
+    from ai.modules.mcp import identity
+
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    a_in_use = asyncio.Event()
+    release_a = asyncio.Event()
+
+    async def per_caller_use(**kwargs):
+        caller = identity.CALLER_AUTH.get()
+        if caller == 'caller-a':
+            a_in_use.set()
+            await release_a.wait()
+        return {
+            'token': f'ctrl-{caller}',
+            'address': f'addr-{caller}',
+            'projectId': 'proj-fake',
+            'source': 'src-fake',
+            'reused': False,
+        }
+
+    async def _call_as(caller, args):
+        tok = identity.CALLER_AUTH.set(caller)
+        try:
+            return await handler(fake_engine, tasks, args)
+        finally:
+            identity.CALLER_AUTH.reset(tok)
+
+    fake_engine.use = per_caller_use
+
+    task_a = asyncio.create_task(_call_as('caller-a', {'pipeline': PIPE}))
+    await a_in_use.wait()
+
+    res_b = await _call_as('caller-b', {'pipeline': PIPE})
+    assert res_b['ok'] is True and res_b['address'] == 'ctrl-caller-b'
+
+    res_bad = await _call_as('caller-a', {})
+    assert res_bad['ok'] is False and res_bad['error_type'] == 'BadRequest'
+
+    release_a.set()
+    res_a = await task_a
+    assert res_a['ok'] is True and res_a['address'] == 'ctrl-caller-a'
+
+
 @pytest.mark.asyncio
 async def test_run_pipeline_without_inputs_does_not_call_send(fake_engine):
     registry = ToolRegistry()
