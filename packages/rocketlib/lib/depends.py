@@ -307,6 +307,10 @@ def _read_progress(path: str) -> str:
         return ''
 
 
+#: How long, on Windows, a lock file that cannot be opened is tried again (a scanner holds a file a moment)
+_OPEN_RETRY_SECONDS = 30.0
+
+
 class FileLock:
     """
     Simple cross-platform file lock using exclusive file access.
@@ -325,10 +329,13 @@ class FileLock:
 
     def __enter__(self):
         """
-        Acquire the file lock, blocking until it is available.
+        Acquire the file lock, waiting while another process holds it.
 
         Raises:
             RuntimeError: This thread holds the lock already.
+            OSError: The lock file cannot be opened (a folder this process cannot write; on Windows after
+                ``_OPEN_RETRY_SECONDS``), or, on Linux and macOS, it cannot be locked for another reason than
+                another process's lock (a file system without locks).
         """
         global _progress_path, _sidecar_start_time, _last_sidecar_message
         held = _held_locks.paths
@@ -336,6 +343,7 @@ class FileLock:
             raise RuntimeError(f'{self.lock_path} is held by this thread already: it would wait for itself')
         os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
 
+        open_failing_since = None
         while True:
             try:
                 self._file = open(self.lock_path, 'wb')
@@ -349,10 +357,25 @@ class FileLock:
                 _sidecar_start_time = time.time()
                 _last_sidecar_message = None
                 return self
-            except (OSError, BlockingIOError):
-                if self._file:
+            except OSError as e:
+                if self._file is None:
+                    # The open itself failed. Another process's lock never fails it, only the lock call: the
+                    # file cannot be opened (a folder this process cannot write, no handle or space left), and
+                    # waiting would never end. On Windows a scanner holding the file a moment fails it with the
+                    # same error, so it is tried again there, for a while
+                    if os.name != 'nt':
+                        raise
+                    if open_failing_since is None:
+                        open_failing_since = time.monotonic()
+                    if time.monotonic() - open_failing_since >= _OPEN_RETRY_SECONDS:
+                        raise
+                else:
                     self._file.close()
                     self._file = None
+                    # flock refuses another process's lock with EWOULDBLOCK alone; any other error stays
+                    if os.name != 'nt' and not isinstance(e, BlockingIOError):
+                        raise
+                    open_failing_since = None
                 # Read what the lock holder is doing and include it in our status
                 detail = _read_progress(self._sidecar_path)
                 if detail:
@@ -1523,6 +1546,7 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
             it was read (another run replacing that node). Either way, and for a conflict
             too, the cached combined, overrides and constraints files are left
             as they were.
+        OSError: The engine's install.lock cannot be opened or locked (``FileLock``).
     """
     if _env_dir is not None:
         return _ensure_constraints(requirements)
@@ -1534,7 +1558,8 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     """
     ``ensure_constraints`` for a caller that holds install.lock already, or that has a folder of its own.
 
-    With a folder of its own the lock is taken here for the base set's compile, which writes the shared cache.
+    One with a folder of its own that holds no lock takes it here for the base set's compile, which writes the
+    shared cache.
 
     Args:
         requirements: Absolute path of the file being installed, or None.
@@ -1626,11 +1651,12 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     try:
         try:
             # The base set first, by itself: compiled only when its own files changed. Its files are the shared
-            # cache's, so a run with a folder of its own, which holds no install.lock here, takes it for them
-            if _env_dir is None:
+            # cache's, written under install.lock: a run with a folder of its own that holds none takes it here
+            lock_path = os.path.join(cache_dir, 'install.lock')
+            if lock_path in _held_locks.paths:
                 base_path = _ensure_base_constraints(base_files, base_overrides)
             else:
-                with FileLock(os.path.join(cache_dir, 'install.lock')):
+                with FileLock(lock_path):
                     base_path = _ensure_base_constraints(base_files, base_overrides)
 
             _combine_requirements(req_files, combined_next)
@@ -2783,6 +2809,7 @@ def depends(requirements: Optional[str] = None, shared: bool = False):
     Raises:
         RuntimeError: ``shared`` and the file does not resolve under the
             engine's versions; the message carries the resolver's.
+        OSError: The engine's install.lock cannot be opened or locked (``FileLock``).
     """
     debug(f'depends({requirements})')
 
@@ -2909,6 +2936,7 @@ def install_nodes() -> None:
         RequirementsConflict: The nodes resolve neither under the base nor with it, and a node was named.
         RuntimeError: No environment is set, a compile failed and no node could be named, an exclude
             hook refused, or the install failed.
+        OSError: The engine's install.lock cannot be opened or locked (``FileLock``).
     """
     target = target_dir()
     if target is None:

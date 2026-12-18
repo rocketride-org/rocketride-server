@@ -6,6 +6,7 @@ without uv, pip, or a network. Every test redirects the "engine executable
 directory" into ``tmp_path`` so nothing touches a real engine cache.
 """
 
+import errno
 import os
 import sys
 import threading
@@ -3102,6 +3103,110 @@ class TestRunEnvironment:
         depends.ensure_constraints()
         assert self._kinds(run) == ['base']
         assert run.held == []
+
+    def test_depends_with_no_file_in_a_folder_of_its_own_compiles_under_the_lock_it_holds(self, run):
+        """depends() with no file holds install.lock while the run's constraints are brought up to date: the base is
+        compiled under that lock, not refused as one this thread asks for again.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+
+        depends.depends()
+
+        assert self._kinds(run) == ['base', 'nodes']
+        assert [call.held for call in run.calls] == [[str(run.cache / 'install.lock')]] * 2
+        assert run.held == []
+
+    @pytest.mark.skipif(
+        os.name == 'nt',
+        reason='on Windows it is tried again for a while: a scanner holding the file fails the open too',
+    )
+    def test_a_lock_file_that_cannot_be_opened_is_raised_not_waited_for(self, tmp_path, monkeypatch):
+        """On Linux and macOS another process's lock never fails the open: one that fails (a folder this process
+        cannot write) is raised at once, where it was waited for forever.
+        """
+
+        def refused(*args, **kwargs):
+            raise PermissionError(13, 'Permission denied')
+
+        monkeypatch.setattr(depends, 'open', refused, raising=False)
+        monkeypatch.setattr(depends, 'monitorStatus', lambda message: pytest.fail(f'waited: {message}'))
+
+        with pytest.raises(PermissionError):
+            with depends.FileLock(str(tmp_path / 'install.lock')):
+                pass
+
+        assert depends._held_locks.paths == set()
+
+    @pytest.mark.skipif(os.name == 'nt', reason='flock: Linux and macOS')
+    def test_a_lock_call_that_fails_but_for_another_processs_lock_is_raised_not_waited_for(self, tmp_path, monkeypatch):
+        """The lock call refuses another process's lock with EWOULDBLOCK alone: another error (a file system
+        without locks) is raised at once, where it was waited for forever.
+        """
+
+        def no_locks(*args, **kwargs):
+            raise OSError(errno.ENOLCK, 'No locks available')
+
+        monkeypatch.setattr(depends.fcntl, 'flock', no_locks)
+        monkeypatch.setattr(depends, 'monitorStatus', lambda message: pytest.fail(f'waited: {message}'))
+
+        with pytest.raises(OSError, match='No locks available'):
+            with depends.FileLock(str(tmp_path / 'install.lock')):
+                pass
+
+        assert depends._held_locks.paths == set()
+
+    @pytest.mark.skipif(os.name != 'nt', reason='Windows: a scanner holding the file fails its open')
+    def test_on_windows_a_lock_file_that_cannot_be_opened_is_tried_again_for_a_while_then_raised(
+        self, tmp_path, monkeypatch
+    ):
+        """A file a scanner holds fails the open like one that cannot be written (the same PermissionError):
+        an open that fails a moment is tried again and the lock taken; one that keeps failing is raised once
+        ``_OPEN_RETRY_SECONDS`` have passed.
+        """
+        clock = [0.0]
+        monkeypatch.setattr(
+            depends,
+            'time',
+            SimpleNamespace(
+                monotonic=lambda: clock[0],
+                time=lambda: clock[0],
+                sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+            ),
+        )
+        waits = []
+
+        def wait(message):
+            # Fails fast where an open that keeps failing is never raised
+            if len(waits) > 100:
+                pytest.fail('never raised')
+            waits.append(message)
+
+        monkeypatch.setattr(depends, 'monitorStatus', wait)
+        lock_path = str(tmp_path / 'install.lock')
+        real_open = open
+        failures = [2]
+
+        def held_by_a_scanner(path, *args, **kwargs):
+            if path == lock_path and failures[0]:
+                failures[0] -= 1
+                raise PermissionError(13, 'Permission denied')
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(depends, 'open', held_by_a_scanner, raising=False)
+        with depends.FileLock(lock_path):
+            assert len(waits) == 2
+
+        failures[0] = -1
+        waits.clear()
+        started = clock[0]
+        with pytest.raises(PermissionError):
+            with depends.FileLock(lock_path):
+                pass
+
+        # Tried once a second for 30 seconds
+        assert (len(waits), clock[0] - started) == (30, 30.0)
+        assert depends._held_locks.paths == set()
 
     def test_a_files_own_install_runs_under_one_heartbeat_started_once_the_lock_is_released(self, run, monkeypatch):
         """depends(<own file>) in an environment: one heartbeat over the resolve, the moved base packages and
