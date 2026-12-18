@@ -206,6 +206,8 @@ def _stopped_client(*, code=1, stdin=None):
     stdio = _module('mcp_stdio_client')
     client = stdio.McpStdioClient(process=SimpleNamespace(), command='server', args=[])
     client._proc = SimpleNamespace(stdin=stdin, stdout=io.StringIO(''), poll=lambda: code)
+    # What the stdout reader does: stdout's end queued
+    client._read_stdout(client._proc.stdout)
     return client
 
 
@@ -325,8 +327,7 @@ def _real_client(script, *args):
         return started
 
     stdio = _module('mcp_stdio_client')
-    # thread: this client does not use it; a client from before, which read stderr on a thread, is measured by these
-    # cases rather than refused for a missing method
+    # thread: the client reads the server's stdout on one
     return stdio.McpStdioClient(
         process=SimpleNamespace(popen=subprocess.Popen, thread=thread),
         command=sys.executable,
