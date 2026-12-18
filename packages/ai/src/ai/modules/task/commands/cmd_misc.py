@@ -53,7 +53,7 @@ from ai.common.node_config import resolve_node_config
 from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
 from ai.account.models import RUN_VIEW_OWN, home_team, run_view
-from ..address import SEGMENT_PATTERN, in_endpoint_scope
+from ..address import SEGMENT_PATTERN, control_in_endpoint_scope
 from ..component_checks import (
     NO_SOURCE_NODE_RULES,
     no_source_problem,
@@ -1023,7 +1023,7 @@ class MiscCommands(DAPConn):
             for c in server._task_control.values()
             if (view := run_view(self._account_info, c)) is not None
             and (not own_only or view == RUN_VIEW_OWN)
-            and in_endpoint_scope(endpoints, c.address)
+            and control_in_endpoint_scope(endpoints, c)
         ]
         # Connections are user-scoped, so filter by userId
         conn_items = [

@@ -1820,7 +1820,10 @@ class TaskServer(DAPBase):
             self._verify_control(control, account_info, require)
         except PermissionError as exc:
             raise TaskPermissionDenied('Access denied: not your control, or it no longer exists') from exc
-        check_endpoint_scope(getattr(account_info, 'endpoints', None), control.address)
+        endpoints = getattr(account_info, 'endpoints', None)
+        if endpoints is not None and control.rung == 'spec':
+            raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
+        check_endpoint_scope(endpoints, control.address)
         return self._check_engine_available(control)
 
     # ==== Resolution: the one entry of every address-taking verb (plan 3.2) =====

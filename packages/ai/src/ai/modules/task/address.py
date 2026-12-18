@@ -522,6 +522,19 @@ def in_endpoint_scope(endpoints: Optional[Iterable[str]], address: str) -> bool:
     return True
 
 
+def control_in_endpoint_scope(endpoints: Optional[Iterable[str]], control: Any) -> bool:
+    """
+    Whether an API key's ``endpoints`` scope admits a live run.
+
+    Combines :func:`in_endpoint_scope` with the ``@spec`` exclusion: a scoped
+    key (``endpoints is not None``) never sees or receives events from an
+    interactive ``@spec`` run, even when its address matches.
+    """
+    if endpoints is not None and control.rung == 'spec':
+        return False
+    return in_endpoint_scope(endpoints, control.address)
+
+
 def narrow_endpoint_scope(parent: Optional[Iterable[str]], child: Optional[Iterable[str]]) -> Optional[list[str]]:
     """
     The ``endpoints`` scope of a key minted BY another key (plan 2.4, P14).

@@ -45,6 +45,7 @@ from ai.account.models import AccountInfo
 from ai.modules.task.address import (
     build_address,
     check_endpoint_scope,
+    control_in_endpoint_scope,
     parse_address,
     validate_component_ids,
     validate_identity,
@@ -817,6 +818,52 @@ async def test_s10_scoped_key_receives_no_events_from_runs_outside_its_scope():
 
     await MonitorCommands.send_task_event(conn, EVENT_TYPE.TASK, inside.key, event)
     conn.send_event.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_s10_scoped_key_never_reaches_spec_run_by_control_id_or_listings():
+    """An endpoints-scoped key cannot reach an @spec run even via control id, listings, or events."""
+    ts = _server()
+    spec_run = _control(ts, run_kind='dev', owner_kind='user', source='chat')
+    me_run = _control(ts, run_kind='deploy', owner_kind='user', source='chat')
+    scoped_info = _account(endpoints=['acme.docBrain.chat'])
+    unscoped_info = _account()
+
+    assert not control_in_endpoint_scope(scoped_info.endpoints, spec_run)
+    assert control_in_endpoint_scope(scoped_info.endpoints, me_run)
+    assert control_in_endpoint_scope(None, spec_run)
+
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(spec_run.control_id, scoped_info)
+    assert ts.control_by_id(me_run.control_id, scoped_info) is me_run
+    assert ts.control_by_id(spec_run.control_id, unscoped_info) is spec_run
+
+    scoped = SimpleNamespace(_server=ts, _account_info=scoped_info)
+    assert MiscCommands._scoped_state(scoped)[0] == [me_run]
+
+    conn = SimpleNamespace(
+        _server=ts,
+        _account_info=scoped_info,
+        _monitors={'*': EVENT_TYPE.TASK},
+        _task_order=asyncio.Lock(),
+        verify_permission=MagicMock(),
+        send_event=AsyncMock(),
+    )
+    conn._deliver_task_event = MethodType(MonitorCommands._deliver_task_event, conn)
+    conn._credential_admits = MethodType(MonitorCommands._credential_admits, conn)
+    conn._may_monitor = MethodType(MonitorCommands._may_monitor, conn)
+    spec_run.status_view = lambda: {'state': 3}
+    me_run.status_view = lambda: {'state': 3}
+
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.TASK, spec_run.key, {'event': 'apaevt_task', 'body': {}})
+    conn.send_event.assert_not_awaited()
+    await MonitorCommands.send_task_event(conn, EVENT_TYPE.TASK, me_run.key, {'event': 'apaevt_task', 'body': {}})
+    conn.send_event.assert_awaited_once()
+
+    conn.send_event.reset_mock()
+    await MonitorCommands._send_running_snapshot(conn)
+    snapshot_ids = [t['controlId'] for t in conn.send_event.await_args.kwargs['body']['tasks']]
+    assert snapshot_ids == [me_run.control_id]
 
 
 @pytest.mark.asyncio
