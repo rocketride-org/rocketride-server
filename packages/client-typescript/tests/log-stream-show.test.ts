@@ -297,9 +297,9 @@ describe('flowCalls', () => {
 		const ask = { lane: 'invoke', data: { param: { type: 'IInvokeLLM.Ask', op: 'ask' } } };
 		const tokens = { input: 100, output: 20, model: 'm1' };
 		const answered = { lane: 'invoke', result: 'continue', data: { result: { answer: 'hi', tokens } } };
-		const capped = { truncated: true, originalBytes: 2000000, preview: '{"lane": "questions"' };
-		const cut = { __truncated: true, __originalBytes: 70000 };
-		const events = [flow('begin', 'doc', 9.0), flow('enter', 'agent_1', 10.0, capped), flow('enter', 'llm_1', 10.5, ask), flow('enter', 'tool_1', 10.75, { lane: 'invoke' }), flow('enter', 'tool_1', 10.75, { lane: 'invoke' }), flow('leave', 'tool_1', 11.0, { lane: 'invoke', result: 'continue' }), flow('leave', 'llm_1', 12.0, answered), { type: 'event', event: 'apaevt_sse', body: { id: 3, op: 'leave', component: 'tool_1' } }, flow('leave', 'tool_1', 12.5, { lane: 'invoke', result: 'error', error: 'boom', data: cut }), flow('enter', 'llm_1', 13.0, ask), flow('leave', 'llm_1', 13.5, { lane: 'invoke', result: 'continue' }, 'n.e.2'), flow('leave', 'agent_1', 14.0, { lane: 'questions', result: 'continue' })];
+		const capped = { truncated: true };
+		const cut = { __truncated: true };
+		const events = [flow('enter', 'agent_1', 10.0, capped), flow('enter', 'llm_1', 10.5, ask), flow('enter', 'tool_1', 10.75, { lane: 'invoke' }), flow('enter', 'tool_1', 10.75, { lane: 'invoke' }), flow('leave', 'tool_1', 11.0, { lane: 'invoke', result: 'continue' }), flow('leave', 'llm_1', 12.0, answered), flow('leave', 'tool_1', 12.5, { lane: 'invoke', result: 'error', error: 'boom', data: cut }), flow('enter', 'llm_1', 13.0, ask), flow('leave', 'llm_1', 13.5, { lane: 'invoke', result: 'continue' }, 'n.e.2'), flow('leave', 'agent_1', 14.0, { lane: 'questions', result: 'continue' })];
 		const row = (component: string, lane: string, start: number, end: number | null = null, result: string | null = null, rest: Record<string, unknown> = {}) => ({
 			pipe: 3,
 			component,
