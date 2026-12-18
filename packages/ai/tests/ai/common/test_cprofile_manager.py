@@ -49,7 +49,8 @@ from pathlib import Path
 import pytest
 import yappi
 
-from ai.common.cprofile_manager import _COLUMNS, CProfileManager, _components, profiler
+import ai.common.cprofile_manager as cprofile_manager_mod
+from ai.common.cprofile_manager import MAX_TREE_NODES, _COLUMNS, CProfileManager, _components, profiler
 
 # Rows are fixed-width, so the numeric columns start right after the name one.
 # Taken from the module rather than hardcoded: the width is a tuning knob.
@@ -1313,5 +1314,90 @@ def test_report_tree_lists_the_exact_function_totals():
 
 
 def test_report_tree_without_data_has_no_functions():
-    """The error result keeps the key, so a client can read it unconditionally."""
-    assert profiler.report_tree()['functions'] == []
+    """The error result keeps the success keys, so a client can read them unconditionally."""
+    result = profiler.report_tree()
+    assert result['functions'] == []
+    assert result['truncated'] is False
+
+
+def _count_non_root_nodes(root: dict) -> int:
+    """Count all nodes strictly below the synthetic '<root>' wrapper."""
+    return len(_paths(root)) - 1
+
+
+def _diamond_dag(layers: int = 5, width: int = 3) -> list[dict]:
+    """A layered DAG whose expanded tree has sum_{k=1..layers} width^k nodes."""
+    calls: dict[str, dict[str, float]] = {}
+    ttot: dict[str, float] = {}
+    for layer in range(layers):
+        for i in range(width):
+            name = f'l{layer}_{i}'
+            ttot[name] = 1e-4
+            if layer + 1 < layers:
+                calls[name] = {f'l{layer + 1}_{j}': 1e-5 for j in range(width)}
+    return _stats(calls, ttot=ttot)
+
+
+def test_tree_caps_nodes_and_sets_truncated():
+    """Expanding a dense DAG with min_pct=0 stops at max_nodes and flags truncated."""
+    data = _diamond_dag(layers=4, width=3)  # 3 + 9 + 27 + 81 = 120 nodes
+    exact = CProfileManager._build_tree(data, max_depth=500, min_pct=0, total_time=1.0, max_nodes=120)
+    assert exact['truncated'] is False
+    assert _count_non_root_nodes(exact['tree']) == 120
+
+    just_under = CProfileManager._build_tree(data, max_depth=500, min_pct=0, total_time=1.0, max_nodes=119)
+    assert just_under['truncated'] is True
+    assert _count_non_root_nodes(just_under['tree']) == 119
+
+    capped = CProfileManager._build_tree(data, max_depth=500, min_pct=0, total_time=1.0, max_nodes=25)
+    assert capped['truncated'] is True
+    assert _count_non_root_nodes(capped['tree']) == 25
+
+
+def test_tree_truncation_keeps_heaviest_paths_across_roots():
+    """Best-first expansion preserves a hot root even when an earlier cold root is wide."""
+    calls = {'a_cold': {f'a_cold_{i}': 0.001 for i in range(20)}, 'z_hot': {'z_hot_child': 8.5}}
+    ttot = {'a_cold': 0.05, **{f'a_cold_{i}': 0.001 for i in range(20)}, 'z_hot': 9.0, 'z_hot_child': 8.5}
+    result = CProfileManager._build_tree(
+        _stats(calls, ttot=ttot), max_depth=500, min_pct=0, total_time=10.0, max_nodes=4
+    )
+
+    assert result['truncated'] is True
+    assert _count_non_root_nodes(result['tree']) == 4
+    paths = set(_paths(result['tree']))
+    assert ('<root>', 'z_hot') in paths
+    assert ('<root>', 'z_hot', 'z_hot_child') in paths
+
+
+def test_report_tree_uses_max_tree_nodes_default(monkeypatch):
+    """report_tree() enforces the module-level MAX_TREE_NODES cap without a caller flag."""
+    assert MAX_TREE_NODES == 10_000
+    data = _diamond_dag(layers=4, width=3)
+    profiler._last_stats_data = data
+    profiler._last_thread_data = [{'id': 0, 'name': 'main', 'tid': 1, 'ttot': 1.0, 'sched_count': 1, 'stats': data}]
+    monkeypatch.setattr(cprofile_manager_mod, 'MAX_TREE_NODES', 15)
+
+    result = profiler.report_tree(max_depth=500, min_pct=0)
+
+    assert result['truncated'] is True
+    assert _count_non_root_nodes(result['tree']) == 15
+
+
+def test_tree_truncation_boundary_and_high_fanout_trim():
+    """Hitting max_nodes with an empty heap checks for an unpruned child, and fan-out keeps the hottest nodes."""
+    chain = _stats({'root': {'mid': 5.0}, 'mid': {'leaf': 0.001}}, ttot={'root': 10.0, 'mid': 5.0, 'leaf': 0.001})
+    unpruned = CProfileManager._build_tree(chain, max_depth=500, min_pct=0, total_time=10.0, max_nodes=2)
+    assert unpruned['truncated'] is True
+    assert _count_non_root_nodes(unpruned['tree']) == 2
+
+    pruned = CProfileManager._build_tree(chain, max_depth=500, min_pct=1.0, total_time=10.0, max_nodes=2)
+    assert pruned['truncated'] is False
+    assert _count_non_root_nodes(pruned['tree']) == 2
+
+    fanout_children = {f'c_{i}': (i + 1) * 0.01 for i in range(50)}
+    fanout = _stats({'root': fanout_children}, ttot={'root': 20.0, **fanout_children})
+    trimmed = CProfileManager._build_tree(fanout, max_depth=500, min_pct=0, total_time=20.0, max_nodes=5)
+    assert trimmed['truncated'] is True
+    assert _count_non_root_nodes(trimmed['tree']) == 5
+    kept = [child['name'] for child in trimmed['tree']['children'][0]['children']]
+    assert kept == ['c_49', 'c_48', 'c_47', 'c_46']
