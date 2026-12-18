@@ -412,6 +412,24 @@ async def test_on_terminate_denied_does_not_stop_the_task():
 
 
 @pytest.mark.asyncio
+async def test_on_terminate_refuses_credential_without_task_control_even_when_owner():
+    """on_terminate enforces the credential's own task.control grant on the owner's own run."""
+    server = MagicMock()
+    server.stop_task = AsyncMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = MagicMock(return_value=SimpleNamespace(key=CONTROL_ID))
+    conn.verify_permission = MagicMock(side_effect=PermissionError("Permission 'task.control' denied"))
+
+    request = {'arguments': {'token': CONTROL_ID}}
+    with pytest.raises(PermissionError, match="'task.control' denied"):
+        await TaskCommands.on_terminate(conn, request)
+
+    conn.verify_permission.assert_called_once_with('task.control')
+    conn.get_control.assert_not_called()
+    server.stop_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_on_terminate_whose_engine_did_not_finish_stopping_is_not_a_success():
     """A stop that timed out waiting for its engine's teardown fails the request instead of acknowledging it."""
     server = MagicMock()

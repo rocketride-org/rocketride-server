@@ -361,7 +361,10 @@ class TaskCommands(DAPConn):
         try:
             control_id = self.get_token_slot(request)
 
-            # The control by its id, re-checked against the caller with task.control
+            # Check the caller's own grant before looking up the control so a
+            # reduced-permission key cannot probe control ids, then resolve
+            # the control and re-check it against the caller with task.control
+            self.verify_permission('task.control')
             control = self.get_control(request, 'task.control')
 
             # Log the termination request
