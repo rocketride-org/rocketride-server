@@ -205,6 +205,41 @@ def test_a_failed_async_client_closes_the_client_built_before_it(monkeypatch):
     assert _ChatOpenAI.built == [], 'a chat was built without its async client'
 
 
+def test_the_client_sets_an_explicit_request_timeout(monkeypatch):
+    """ChatOpenAI gets an explicit timeout so LangChain does not forward timeout=None to the OpenAI SDK."""
+    real_chat_cls = node_chat.ChatOpenAI
+    server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}})
+    node = _node(monkeypatch, server)
+
+    node.beginGlobal()
+    try:
+        (llm,) = _ChatOpenAI.built
+        assert llm.kwargs['timeout'] == node_chat.REQUEST_TIMEOUT
+        assert (llm.kwargs['timeout'].connect, llm.kwargs['timeout'].read) == (5.0, 60.0)
+        real_llm = real_chat_cls(**llm.kwargs)
+        assert real_llm.root_client.timeout == node_chat.REQUEST_TIMEOUT
+        assert real_llm.root_async_client.timeout == node_chat.REQUEST_TIMEOUT
+    finally:
+        node.endGlobal()
+
+
+def test_timeout_error_maps_to_timed_out_message(monkeypatch):
+    """APITimeoutError is mapped before APIError so callers see a timeout message instead of a generic error."""
+    import httpx
+
+    server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}})
+    node = _node(monkeypatch, server)
+
+    node.beginGlobal()
+    try:
+        err = node_chat.APITimeoutError(request=httpx.Request('POST', 'http://localhost:11434/v1/chat/completions'))
+        mapped = node._chat.map_exception(err)
+        assert isinstance(mapped, ValueError)
+        assert 'timed out' in str(mapped).lower()
+    finally:
+        node.endGlobal()
+
+
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in (NODES_SRC / 'llm_openai_api').glob('*.py'):
         source = path.read_text(encoding='utf-8')
