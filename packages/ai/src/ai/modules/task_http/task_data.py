@@ -8,6 +8,7 @@ from typing import Any, AsyncIterator, Dict, List, Mapping, Union, Optional, Cor
 from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from rocketlib.config import coerce
+from ai.common.handshake_gate import handshake_gate
 from ai.constants import CONST_HTTP_CHUNK_SIZE
 from ai.web import WebServer, exception, response, Request, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
@@ -16,6 +17,36 @@ from fastapi.responses import Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
+
+
+@contextlib.asynccontextmanager
+async def _connected_client(client: RocketRideClient) -> AsyncIterator[RocketRideClient]:
+    """Connect and disconnect ``client`` under the shared loopback handshake gate."""
+    gate = handshake_gate()
+    async with gate:
+        try:
+            await client.connect()
+        except BaseException:
+            # Release the unauthenticated socket before freeing the gate slot.
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            raise
+    try:
+        yield client
+    finally:
+        acquired = False
+        try:
+            await gate.acquire()
+            acquired = True
+            await client.disconnect()
+        except asyncio.CancelledError:
+            if not acquired:
+                with contextlib.suppress(Exception):
+                    await client.disconnect()
+            raise
+        finally:
+            if acquired:
+                gate.release()
 
 
 class DataResult(BaseModel):
@@ -879,8 +910,6 @@ async def task_Data(
         # A key scoped to exactly one endpoint may omit the address
         curl -X POST "http://localhost:8000/webhook"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: text/plain"              -d "Some text content"
     """
-    client = None
-
     try:
         # Step 1: the target (path, or the scoped key's one endpoint) and
         # the query string — both refused before any connection opens
@@ -907,23 +936,16 @@ async def task_Data(
         )
 
         # Establish connection to the RocketRide service
-        await client.connect()
+        async with _connected_client(client):
+            # The query string's values as the target's parameters declare them
+            params = await _params_of(client, address, pairs)
 
-        # The query string's values as the target's parameters declare them
-        params = await _params_of(client, address, pairs)
+            # Create request processor
+            process = RequestProcessing(client, address, params)
 
-        # Create request processor
-        process = RequestProcessing(client, address, params)
-
-        # Process it
-        result = await process.process(request)
-        return result
+            # Process it
+            return await process.process(request)
 
     except Exception as e:
         # Handle any unexpected errors during processing
         return exception(e)
-
-    finally:
-        # Always disconnect the client to clean up resources
-        if client:
-            await client.disconnect()
