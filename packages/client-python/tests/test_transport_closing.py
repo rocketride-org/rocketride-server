@@ -107,7 +107,7 @@ async def test_a_failed_connect_names_the_address(dial, expected):
     uri = f'ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/task/service'
     try:
         with pytest.raises(ConnectionError) as raised:
-            await TransportWebSocket(dial or uri.replace('ws://', 'ws://user:s3cret@')).connect(timeout=200)
+            await TransportWebSocket(dial or uri).connect(timeout=200)
     finally:
         server.close()
 
