@@ -47,6 +47,7 @@
 #   * No tokens in paths or log content — identity is projectId.source.runKind.
 # =============================================================================
 
+import copy
 import os
 import re
 import json
@@ -521,16 +522,18 @@ async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS, *, d
             # engine whose teardown never reaches its end_run is sealed after
             # that, as a run still active is
             stored: Optional[bool] = None
-            if writer.is_ending:
+            if writer.is_ending and not writer.has_pending_flush:
                 try:
                     stored = await asyncio.wait_for(asyncio.shield(writer.wait_ended()), timeout / 2)
                 except asyncio.TimeoutError:
                     pass
             # end_run takes the writer's lock, so an end already in flight is
-            # waited for here, and finds the writer closed
-            if stored is None:
+            # waited for here, and finds the writer closed (or retries a pending flush)
+            if stored is None or writer.has_pending_flush:
                 stored = await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
             if not stored:
+                if writer.has_pending_flush:
+                    await writer._tear_down()
                 detail = getattr(writer, '_last_store_error', None) or 'store write failed'
                 _warn(f'Run-log seal at shutdown failed for {writer._stream} (spool kept on disk): {detail}')
             return stored
@@ -1305,6 +1308,10 @@ class RunLogWriter:
         self._ended = asyncio.Event()
         # Whether the run that ended is durable: its tail and final catalog in the store
         self._durable = False
+        # Closed, but its final upload or catalog write failed: kept registered with
+        # its worker alive so reads see its spool and the worker retries once the store recovers.
+        self._pending_flush = False
+        self._pending_since: Optional[float] = None
         self._last_store_error: Optional[str] = None
 
         # Identity-derived names/paths. STORAGE scope is the OWNER's tree,
@@ -1388,6 +1395,11 @@ class RunLogWriter:
     def is_live(self) -> bool:
         """Whether this writer is open (between ``open`` and ``end_run``)."""
         return self._open
+
+    @property
+    def has_pending_flush(self) -> bool:
+        """Whether this writer closed with an undrained upload or unpersisted control."""
+        return self._pending_flush
 
     @property
     def is_opening(self) -> bool:
@@ -1499,19 +1511,20 @@ class RunLogWriter:
         # Announce the open BEFORE anything awaits: from here a joining engine
         # finds this writer in the registry and waits for it
         key = self.key
+        prev = WRITERS.get(key)
         self._opening = True
         self._opened.clear()
         WRITERS[key] = self
         try:
-            await self._open_stream(trigger, user, pipeline_hash, trace_level)
+            await self._open_stream(trigger, user, pipeline_hash, trace_level, prev)
         except BaseException:
-            self._abandon_open(key)
+            self._abandon_open(key, prev)
             raise
         finally:
             self._opening = False
             self._opened.set()
 
-    def _abandon_open(self, key: str) -> None:
+    def _abandon_open(self, key: str, prev: Optional['RunLogWriter'] = None) -> None:
         """
         Undo a failed or cancelled ``open``: nothing it set up survives, and the writer reports not open.
 
@@ -1522,10 +1535,14 @@ class RunLogWriter:
 
         Args:
             key: This writer's registry key.
+            prev: Previous registered writer to restore if it still holds a pending flush or is still ending.
         """
         self._open = False
         if WRITERS.get(key) is self:
-            WRITERS.pop(key, None)
+            if prev is not None and prev is not self and (prev.has_pending_flush or not prev._ended.is_set()):
+                WRITERS[key] = prev
+            else:
+                WRITERS.pop(key, None)
         worker = self._worker
         if worker is not None:
             worker.cancel()
@@ -1538,7 +1555,14 @@ class RunLogWriter:
                 pass
             self._active_file = None
 
-    async def _open_stream(self, trigger: str, user: str, pipeline_hash: str, trace_level: str) -> None:
+    async def _open_stream(
+        self,
+        trigger: str,
+        user: str,
+        pipeline_hash: str,
+        trace_level: str,
+        prev: Optional['RunLogWriter'] = None,
+    ) -> None:
         """The body of ``open``: storage recovery, the floor, the run-begin marker, the worker."""
         async with self._lock:
             # Ensure the spool root exists (a custom RR_LOG_SPOOL_ROOT may
@@ -1546,7 +1570,18 @@ class RunLogWriter:
             os.makedirs(self._spool_root, exist_ok=True)
 
             # ---- Load or initialize the control file -----------------------
-            self._control = await self._load_control()
+            # Adopt an unpersisted predecessor in the same spool root instead of
+            # reading a stale stored catalog that would reuse segment ids and logSeqs.
+            adopting = (
+                prev is not None
+                and prev is not self
+                and prev.has_pending_flush
+                and prev._spool_root == self._spool_root
+            )
+            if adopting:
+                self._control = self._reconcile_control(copy.deepcopy(prev._control), prev._upload_queue)
+            else:
+                self._control = await self._load_control()
 
             # Retention counts stored bytes: a segment listed without its
             # size is measured now, before this run's first seal needs it
@@ -1623,6 +1658,11 @@ class RunLogWriter:
             # The stream's live writer (delete coordination + L5 live-tail
             # composition): registered at the start of open, confirmed here
             WRITERS[writer_key(self._scope_id, self._stream)] = self
+            if adopting:
+                prev._pending_flush = False
+                if prev._worker is not None:
+                    prev._worker.cancel()
+                    prev._worker = None
 
             # Background worker: backstop seal + upload drain + retention.
             self._worker = asyncio.create_task(self._worker_loop())
@@ -1680,6 +1720,10 @@ class RunLogWriter:
                 'completed': True,
             }
 
+        return self._reconcile_control(control)
+
+    def _reconcile_control(self, control: Dict[str, Any], extra_queued: Optional[List[int]] = None) -> Dict[str, Any]:
+        """Keep uploaded entries and spooled entries whose local file still exists; queue them for upload."""
         # One rule for same-process reopen AND cross-container recovery:
         # trust the filesystem. 'uploaded' entries are always kept (the
         # ordering invariant guarantees the object landed). 'spooled'
@@ -1702,6 +1746,10 @@ class RunLogWriter:
         control['segments'] = kept
         if lost:
             self._debug(f'run-log {self._stream}: dropped {lost} spooled segment(s) lost with a previous process')
+        if extra_queued:
+            for seg_id in extra_queued:
+                if seg_id not in self._upload_queue and os.path.exists(self._spool_path(seg_id)):
+                    self._upload_queue.append(seg_id)
 
         active = control.get('active')
         if active is not None:
@@ -2311,20 +2359,50 @@ class RunLogWriter:
             return True
         return False
 
+    async def _flush_pending(self) -> bool:
+        """Drain queued uploads and persist the control file; return True when both succeed."""
+        drained = await self._drain_uploads()
+        published = await self._write_control()
+        # A drain stopped by a catalog write that failed: the catalog, stored now,
+        # lists what it uploaded; finishing the drain lets the spool copies go.
+        if published and not drained:
+            drained = await self._drain_uploads()
+        return drained and published
+
     async def _worker_loop(self) -> None:
         """Background worker: backstop seal, upload drain, control flush."""
         try:
-            while self._open:
+            while self._open or self._pending_flush:
                 await asyncio.sleep(_WORKER_INTERVAL_SECONDS)
                 async with self._lock:
+                    if not self._open and not self._pending_flush:
+                        return
+                    if self._pending_flush:
+                        current = WRITERS.get(self.key)
+                        if current is not self and not (current is not None and current.is_opening):
+                            return
+                        if (
+                            self._pending_since is not None
+                            and time.monotonic() - self._pending_since >= history_seconds(self._run_kind)
+                        ):
+                            return
                     if not self._maybe_backstop_seal() and self._active_file is not None:
                         self._active_file.flush()
-                    await self._drain_uploads()
-                    await self._write_control()
+                    flushed = await self._flush_pending()
+                    if self._pending_flush and flushed:
+                        self._durable = True
+                        return
         except asyncio.CancelledError:
             return
         except Exception as e:
             self._debug(f'run-log {self._stream}: worker error: {e}')
+        finally:
+            if self._worker is asyncio.current_task():
+                self._worker = None
+            if not self._open and self._pending_flush:
+                self._pending_flush = False
+                if WRITERS.get(self.key) is self:
+                    WRITERS.pop(self.key, None)
 
     # =========================================================================
     # RUN END / CLOSE
@@ -2361,12 +2439,40 @@ class RunLogWriter:
         # cancel, the writer is closed and deregistered without its last
         # upload, and its stream's next open closes the chapter as interrupted
         closed = False
+        finished = False
         try:
             async with self._lock:
                 if not self._open:
+                    if self._pending_flush:
+                        closed = True
+                        self._last_store_error = None
+                        if await self._flush_pending():
+                            self._durable = True
+                            self._pending_flush = False
+                        finished = True
                     return self._durable
                 closed = True
                 self._durable = await self._close_run(outcome, exit_message, reason)
+                finished = True
+                current = WRITERS.get(self.key)
+                if (
+                    not self._durable
+                    and self._worker is not None
+                    and not self._worker.done()
+                    and (current is self or (current is not None and current.is_opening))
+                ):
+                    self._pending_flush = True
+                    self._pending_since = time.monotonic()
+                    self._stamp = None
+                    self._raise_seq_floor = None
+                    self._debug = lambda _msg: None
+                    self._kf_prev_status = None
+                    self._kf_open.clear()
+                    self._kf_docs.clear()
+                    self._kf_closed.clear()
+                    self._kf_console.clear()
+                    self._kf_by_pipe.clear()
+                    self._kf_chapter = None
         finally:
             if closed:
                 # A close that failed before it closed the writer (writing the
@@ -2376,7 +2482,12 @@ class RunLogWriter:
                 if self._open:
                     self._open = False
                     self._close_spool_handle()
-                await self._tear_down()
+                if finished and self._pending_flush:
+                    # Keep the writer registered and its worker alive to retry;
+                    # signal _ended so wait_ended() callers do not block on recovery.
+                    self._ended.set()
+                else:
+                    await self._tear_down()
         return self._durable
 
     async def _close_run(self, outcome: str, exit_message: str, reason: 'str | None') -> bool:
@@ -2416,15 +2527,7 @@ class RunLogWriter:
         # serves the finished run from durable segments, no active tail.
         self._last_store_error = None
         self._seal_active()
-        drained = await self._drain_uploads()
-        published = await self._write_control()
-        # A drain stopped by a catalog write that failed: the final catalog,
-        # stored now, lists what it uploaded; finishing the drain lets the
-        # spool copies go. A transient catalog failure never leaves a stored
-        # segment listed as only spooled
-        if published and not drained:
-            drained = await self._drain_uploads()
-        return drained and published
+        return await self._flush_pending()
 
     def _close_spool_handle(self) -> None:
         """Close the active spool file's handle, leaving the file on disk."""
@@ -2438,6 +2541,7 @@ class RunLogWriter:
 
     async def _tear_down(self) -> None:
         """Stop the closed writer's worker and drop its registration (``end_run``, after the lock)."""
+        self._pending_flush = False
         if self._worker:
             self._worker.cancel()
             try:
@@ -2580,7 +2684,7 @@ class RunLogReader:
             FileNotFoundError: If the stream has no control (never logged).
         """
         writer = WRITERS.get(writer_key(self._scope_id, self._stream))
-        if writer is not None and writer.is_live:
+        if writer is not None and (writer.is_live or writer.has_pending_flush):
             return writer._control
         # No live writer (or one still opening, whose catalog is not loaded
         # yet): the persisted copy is the stream's history
@@ -3064,7 +3168,7 @@ class RunLogReader:
             # catalog (its open waits for this lock), and one closed has stored
             # its last, so only a live writer's catalog is newer than the store's
             writer = WRITERS.get(key)
-            if writer is not None and writer.is_live:
+            if writer is not None and (writer.is_live or writer.has_pending_flush):
                 return await self._delete_locked(writer._control, before_time, delete_all, writer)
             control = await self._load_control()
             return await self._delete_locked(control, before_time, delete_all, None)
@@ -3110,6 +3214,9 @@ class RunLogReader:
                 await self._store.delete(self._control_path())
             except Exception:
                 pass
+            if writer is not None and writer.has_pending_flush:
+                writer._upload_queue.clear()
+                await writer._tear_down()
             # A live writer keeps running: its next control write recreates a
             # fresh-but-empty ledger for the ongoing run.
         else:

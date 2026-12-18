@@ -1318,6 +1318,147 @@ async def test_a_catalog_refused_once_still_ends_with_the_segment_listed_uploade
 
 
 @pytest.mark.asyncio
+async def test_failed_end_run_stays_readable_and_retries_after_store_recovery(istore, spool_root, monkeypatch):
+    """A run that ends during a store outage stays readable from spool and uploads once the store recovers."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 0.02)
+    real_write = istore.write_object
+
+    async def refused(*args, **kwargs):
+        raise StorageError('store read-only')
+
+    monkeypatch.setattr(istore, 'write_object', refused)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('during outage')))
+    assert await writer.end_run('ok', '') is False
+    assert writer.is_live is False and writer.has_pending_flush is True
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+
+    # Readable from spool during the outage
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    assert len((await reader.chapters())['chapters']) == 1
+    outage_events = (await reader.read(from_seq=0))['events']
+    assert [e['body']['output'] for e in outage_events if e.get('event') == 'output'] == ['during outage']
+
+    # Once the store accepts writes again, the worker flushes and deregisters the writer
+    monkeypatch.setattr(istore, 'write_object', real_write)
+    for _ in range(100):
+        if not run_log.WRITERS:
+            break
+        await asyncio.sleep(0.02)
+    assert run_log.WRITERS == {} and writer.has_pending_flush is False and writer._worker is None
+    assert read_spool_lines(spool_root) == []
+    control = stored_control(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert len(control['chapters']) == 1 and control['chapters'][0]['outcome'] == 'ok'
+    assert [(s['id'], s['state']) for s in control['segments']] == [(0, 'uploaded')]
+
+
+@pytest.mark.asyncio
+async def test_reopen_while_previous_run_pending_flush_preserves_segment_and_seqs(istore, spool_root, monkeypatch):
+    """Opening a second run before a pending-flush predecessor drains adopts its catalog and avoids logSeq reuse."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp1, raise_floor1, _ = make_stamp()
+    first = await open_writer(istore, spool_root, stamp1, raise_floor1)
+    first.append(stamp1(output_event('run-one')))
+    real_write = istore.write_object
+
+    async def refused(*args, **kwargs):
+        raise StorageError('store read-only')
+
+    monkeypatch.setattr(istore, 'write_object', refused)
+    assert await first.end_run('ok', '') is False
+    assert first.has_pending_flush is True
+
+    # Store recovers, second run opens before first's 60 s worker wakes
+    monkeypatch.setattr(istore, 'write_object', real_write)
+    stamp2, raise_floor2, _ = make_stamp()
+    second = await open_writer(istore, spool_root, stamp2, raise_floor2)
+    assert first.has_pending_flush is False and first._worker is None
+    second.append(stamp2(output_event('run-two')))
+    assert await second.end_run('ok', '') is True
+
+    assert run_log.WRITERS == {} and read_spool_lines(spool_root) == []
+    control = stored_control(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert [c['outcome'] for c in control['chapters']] == ['ok', 'ok']
+    assert [(s['id'], s['state']) for s in control['segments']] == [(0, 'uploaded'), (1, 'uploaded')]
+    lines = await read_stream_lines(istore, spool_root)
+    seqs = [line['body']['logSeq'] for line in lines if 'logSeq' in line.get('body', {})]
+    assert seqs == sorted(seqs) and len(seqs) == len(set(seqs))
+
+
+@pytest.mark.asyncio
+async def test_pending_flush_worker_crash_and_dead_worker_do_not_pin_writer(istore, spool_root, monkeypatch):
+    """A worker crash drops a pending-flush writer, and an already-done worker cannot enter pending flush."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 0.01)
+
+    async def refused(*args, **kwargs):
+        raise StorageError('store read-only')
+
+    monkeypatch.setattr(istore, 'write_object', refused)
+    writer = await open_writer(istore, spool_root)
+    assert await writer.end_run('ok', '') is False
+    assert writer.has_pending_flush is True and writer._worker is not None
+
+    async def boom():
+        raise RuntimeError('unexpected')
+
+    monkeypatch.setattr(writer, '_flush_pending', boom)
+    await asyncio.wait_for(writer._worker, timeout=1.0)
+    assert run_log.WRITERS == {} and writer.has_pending_flush is False and writer._worker is None
+
+    second = await open_writer(istore, spool_root)
+    worker = second._worker
+    worker.cancel()
+    try:
+        await worker
+    except asyncio.CancelledError:
+        pass
+    assert second._worker is worker and worker.done()
+    assert await second.end_run('ok', '') is False
+    assert run_log.WRITERS == {} and second.has_pending_flush is False
+
+
+@pytest.mark.asyncio
+async def test_pending_flush_releases_write_refs_and_expires_after_history_ttl(istore, spool_root, monkeypatch):
+    """Pending-flush writers detach engine callbacks/keyframe state and exit once history_seconds elapses."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 0.01)
+
+    async def refused(*args, **kwargs):
+        raise StorageError('store read-only')
+
+    debug_calls = []
+    stamp, raise_floor, _ = make_stamp()
+    monkeypatch.setattr(istore, 'write_object', refused)
+    writer = RunLogWriter(
+        make_file_store(istore),
+        OWNER,
+        PROJECT,
+        SOURCE,
+        KIND,
+        stamp,
+        raise_floor,
+        spool_root=spool_root,
+        debug=debug_calls.append,
+    )
+    await writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc123', trace_level='summary')
+    writer.append(stamp(output_event('hi')))
+    assert await writer.end_run('ok', '') is False
+    assert writer._stamp is None and writer._raise_seq_floor is None
+    assert writer._kf_prev_status is None and writer._kf_chapter is None
+    assert not (writer._kf_open or writer._kf_docs or writer._kf_closed or writer._kf_console or writer._kf_by_pipe)
+    before = len(debug_calls)
+    writer._debug('after-close')
+    assert len(debug_calls) == before
+
+    writer._pending_since -= run_log.history_seconds(KIND) + 1
+    await asyncio.wait_for(writer._worker, timeout=1.0)
+    assert run_log.WRITERS == {} and writer.has_pending_flush is False and writer._worker is None
+
+
+@pytest.mark.asyncio
 async def test_the_run_end_is_numbered_above_what_was_offered(istore, spool_root):
     """A second engine's status the writer sampled away was still sent under its seq: the run-end goes above it."""
     stamp, raise_floor, state = make_stamp()
