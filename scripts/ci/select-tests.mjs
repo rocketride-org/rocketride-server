@@ -27,6 +27,13 @@
  * (or name) it, and a node the test framework puts into every node's pipeline
  * runs every node's tests.
  *
+ * container:test (the node image) runs when a file the image is made of
+ * changed (the map's `container`), and in a full run that was asked for: the
+ * label, the base branch or the event. A full run caused by a changed file
+ * (a build or CI file, a file in no area) runs it only when a file of the
+ * image changed too, as ci.yml's `container` filter, which lists the same
+ * files, does.
+ *
  * Usage:
  *     node scripts/ci/select-tests.mjs --base origin/develop
  *     node scripts/ci/select-tests.mjs --files changed.txt --labels '["ci:test"]' --base-branch develop
@@ -43,6 +50,8 @@
  *     --event <name>        the GitHub event (default pull_request)
  *     --json                print the selection as JSON
  *     --check-map           list the tracked files no area matches; exit 1 when there is one
+ *     --root <dir>          the checkout to read (default the one this script sits in)
+ *     --map <path>          the map (default test-scope.json beside this script)
  *
  * In GitHub Actions the selection also goes to $GITHUB_OUTPUT (full, test,
  * targets, nodes, container) and a Markdown table of what was picked and why
@@ -486,6 +495,8 @@ export function select({ files, labels = [], baseBranch = '', event = 'pull_requ
 	const fullLabel = labels.find((label) => map.full.labels.includes(label));
 	if (fullLabel) goFull(`label ${fullLabel}`);
 	if (baseBranch && map.baseBranchRes.some((re) => re.test(baseBranch))) goFull(`pull request into ${baseBranch}`);
+	// A full run asked for also runs container:test; one a changed file causes, only for the image's own files
+	const askedFull = result.full;
 
 	const suites = new Set();
 	const nodes = new Set();
@@ -632,7 +643,7 @@ export function select({ files, labels = [], baseBranch = '', event = 'pull_requ
 		result.test = true;
 		result.targets = [...map.suites];
 		result.nodes = 'all';
-		result.container = true;
+		if (askedFull) result.container = true;
 		return result;
 	}
 	result.targets = map.suites.filter((suite) => suites.has(suite));
@@ -687,8 +698,8 @@ export function renderSummary(selection) {
 	}
 	const container = selection.containerFiles.length
 		? `yes (${selection.containerFiles.slice(0, REASONS_SHOWN).map(code).join(', ')})`
-		: selection.full
-			? 'yes (every suite runs)'
+		: selection.container
+			? `yes (${selection.fullReason})`
 			: 'no';
 	lines.push(`container:test: ${container}.`, '');
 	lines.push(`<details><summary>Changed files (${selection.files.length})</summary>`, '');

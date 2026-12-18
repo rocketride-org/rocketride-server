@@ -71,6 +71,24 @@ jobs:
   # Skip build entirely for docs-only PRs (no code changed).
   # For all code changes, builder handles engine download-vs-compile
   # internally via hash comparison with nightly builds.
+  #
+  # The test suites of a pull request. scripts/ci/select-tests.mjs picks them
+  # from the files the pull request changes (scripts/ci/test-scope.json gives
+  # every path the suites that read it). The repository variable CI_TEST_SCOPE
+  # says what is done with the pick:
+  #   - unset, or anything but `on` (shadow): the run is as before the pick:
+  #     every suite, or the TypeScript suites when only TypeScript areas
+  #     changed. The pick only goes to the job summary, to compare;
+  #   - `on`: the build runs the picked suites, nodes:test the picked nodes,
+  #     and container:test runs as the pick says. A pick that fails, or that
+  #     the base branch has no script for, runs every suite.
+  # The script and its map come from the base branch (HEAD^1 of the merge
+  # commit), so a pull request that changes them cannot narrow its own run.
+  # The labels are read when the job runs, not from the event: add ci:full,
+  # then "Re-run all jobs" (a re-run keeps the event as it was). There is no
+  # `labeled` trigger: its runs for any other label (bug, docs) would have to
+  # skip their jobs, and a skipped CI OK counts as a success, over the red CI
+  # OK of the push before.
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
@@ -80,11 +98,16 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
-      container: ${{ steps.filter.outputs.container }}
+      container: ${{ steps.scope.outputs.container }}
       cpp: ${{ steps.filter.outputs.cpp }}
       tests: ${{ steps.scope.outputs.tests }}
+      nodes: ${{ steps.scope.outputs.nodes }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # HEAD^1, the base branch, holds the pick that is trusted
+          fetch-depth: 2
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
         with:
@@ -148,18 +171,96 @@ jobs:
               - '!packages/shell/**'
               - '!packages/client-typescript/**'
               - '!apps/**'
-      - name: Pick the test suites
+      # The base branch's script and map over the pull request's files (the
+      # pull request's own while the base has none), with the labels the pull
+      # request has now. It writes its outputs (full, test, targets, nodes,
+      # container) and the summary of what it picked and why. Its failure
+      # never fails the job: the next step runs every suite for it.
+      - name: Pick the test suites from the changed files
+        id: pick
+        continue-on-error: true
+        env:
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/select-tests"
+          mkdir -p "$dir"
+          if git cat-file -e HEAD^1:scripts/ci/select-tests.mjs 2>/dev/null; then
+            git archive HEAD^1 scripts/ci | tar -x -C "$dir"
+            from=base
+            ci="$dir/scripts/ci"
+          else
+            from=head
+            ci=scripts/ci
+          fi
+          echo "from=$from" >> "$GITHUB_OUTPUT"
+          git diff --name-only --no-renames -z HEAD^1 HEAD > "$dir/changed"
+          labels=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '[.labels[].name]')
+          echo "The pick of the $from branch; labels: $labels"
+          # It prints the changed files' paths: no line of them is a workflow
+          # command, and the script gets no token
+          stop="stop-$(date +%s%N)-$$"
+          echo "::stop-commands::$stop"
+          status=0
+          env -u GH_TOKEN node "$ci/select-tests.mjs" --root . --map "$ci/test-scope.json" \
+            --files "$dir/changed" --labels "$labels" --base-branch "$BASE_REF" || status=$?
+          echo "::$stop::"
+          exit "$status"
+      - name: Choose the test suites
         id: scope
         env:
+          MODE: ${{ vars.CI_TEST_SCOPE }}
           CODE: ${{ steps.filter.outputs.code }}
           OUTSIDE: ${{ steps.typescript.outputs.outside }}
+          CONTAINER: ${{ steps.filter.outputs.container }}
+          PICK: ${{ steps.pick.outcome }}
+          PICK_FROM: ${{ steps.pick.outputs.from }}
+          PICK_TEST: ${{ steps.pick.outputs.test }}
+          PICK_TARGETS: ${{ steps.pick.outputs.targets }}
+          PICK_NODES: ${{ steps.pick.outputs.nodes }}
+          PICK_CONTAINER: ${{ steps.pick.outputs.container }}
         run: |
-          if [ "$CODE" = "true" ] && [ "$OUTSIDE" = "false" ]; then
-            echo "tests=shell:test shared:test rocket-ui:test client-typescript:test" >> "$GITHUB_OUTPUT"
-            echo "Only TypeScript areas changed: running the shell, shared, rocket-ui and client-typescript suites. Pushes to develop still run every suite." >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          # As before the pick: every suite, or the TypeScript suites when only TypeScript areas changed
+          if [ "$CODE" = true ] && [ "$OUTSIDE" = false ]; then
+            before="shell:test shared:test rocket-ui:test client-typescript:test"
           else
-            echo "tests=test" >> "$GITHUB_OUTPUT"
+            before=test
           fi
+          tests=$before
+          nodes=
+          container=$CONTAINER
+          if [ "$MODE" != on ]; then
+            note="Shadow mode (the repository variable CI_TEST_SCOPE is not \`on\`): this run runs \`$before\`, as before the pick; the pick above is what it would run."
+            [ "$PICK" = success ] || note="$note The pick failed: see its step."
+          elif [ "$PICK" != success ]; then
+            tests=test
+            note="The pick failed: every suite runs."
+          elif [ "$PICK_FROM" != base ]; then
+            tests=test
+            note="The base branch has no pick, and the pull request's own may not narrow its run: every suite runs."
+          elif ! [[ "$PICK_TEST" =~ ^(true|false)$ ]] \
+            || ! [[ "$PICK_TARGETS" =~ ^(test|[a-z0-9-]+:[a-z0-9-]+( [a-z0-9-]+:[a-z0-9-]+)*)?$ ]] \
+            || ! [[ "$PICK_NODES" =~ ^[a-z0-9_,]*$ ]] \
+            || ! [[ "$PICK_CONTAINER" =~ ^(true|false)$ ]]; then
+            tests=test
+            note="The pick wrote outputs this step does not read: every suite runs."
+          else
+            tests=$PICK_TARGETS
+            [ "$PICK_TEST" = true ] || tests=none
+            nodes=$PICK_NODES
+            container=$PICK_CONTAINER
+            note="This run runs the pick above."
+          fi
+          [ "$CODE" = true ] || note="No code changed: no build, no test suite."
+          {
+            echo "tests=$tests"
+            echo "nodes=$nodes"
+            echo "container=$container"
+          } >> "$GITHUB_OUTPUT"
+          echo "$note" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
   #  Helm lint + schema validation (only on PRs touching deploy/helm/**)
@@ -232,8 +333,10 @@ jobs:
                 || startsWith(github.event.pull_request.base.ref, 'release/')
                 || contains(github.event.pull_request.labels.*.name, 'ci:test') }}
       container_test: ${{ github.event_name != 'pull_request' || needs.changes.outputs.container == 'true' }}
-      # `changes` only runs on pull requests; everything else gets every suite.
+      # `changes` only runs on pull requests; everything else gets every suite
+      # (`none` runs no suite: an empty value would read as `test` here)
       test_targets: ${{ needs.changes.outputs.tests || 'test' }}
+      test_nodes: ${{ needs.changes.outputs.nodes }}
     secrets: inherit
 
   # ---------------------------------------------------------------------------

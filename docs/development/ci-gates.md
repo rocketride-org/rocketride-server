@@ -54,6 +54,48 @@ run `sanitize`.
 
 `helm-changes` is a separate filter on `deploy/helm/**` gating `helm-lint`.
 
+### Which test suites a pull request runs
+
+Every event but a pull request runs every suite (`./builder test`). For a pull
+request, the `changes` job chooses them, as the repository variable
+`CI_TEST_SCOPE` says:
+
+- **unset, or anything but `on` (shadow)**: every suite, or only
+  `shell:test shared:test rocket-ui:test client-typescript:test` when every
+  changed file is under `packages/shell/`, `packages/client-typescript/` or
+  `apps/`. The job also runs the pick below, and its summary shows what the pick
+  would run, to compare.
+- **`on`**: the pick below. A pick that fails, a base branch that has no pick,
+  or outputs the job cannot read run every suite.
+
+The pick, `scripts/ci/select-tests.mjs`, reads the changed files through
+`scripts/ci/test-scope.json`. The map gives every tracked path an area; an area
+names the suites that read it and the areas above it (`usedBy`), and a changed
+file runs its area's suites and those of every area above. A change to the
+engine runs every suite, one to `packages/ai` the ai, node and client suites,
+and one to a node that node's tests (`nodes:test --nodes=<node>`), the tests of
+the nodes that import it or whose tests use it, and the suites whose tests run
+it. Every suite runs for a build or CI file, a file in no area, the label
+`ci:full`, and a pull request into `main`, `stage` or `release/*`.
+`container:test` runs when a file of the node image changed (the map's
+`container` list, the same files as the `container` filter above; a test of the
+script keeps the two equal), or with `ci:full`.
+
+The script and its map are taken from the base branch (`HEAD^1` of the merge
+commit), so a pull request that changes them cannot narrow its own run. The
+labels are read when the job runs: to run every suite, add `ci:full`, then
+**Re-run all jobs** (a re-run keeps the event it started from, with the labels
+it had then). `ci:full` widens a run that has tests; a pull request into a
+feature branch still needs `ci:test` to run tests at all.
+
+```bash
+node scripts/ci/select-tests.mjs --base origin/develop   # what your branch would run, and why
+node scripts/ci/select-tests.mjs --check-map             # tracked files in no area (they run every suite)
+```
+
+`eslint-scripts` runs the script's tests and `--check-map`: a new top-level file
+or folder needs an area in the map.
+
 ---
 
 ## The gates, and how to run each locally
@@ -114,7 +156,7 @@ macOS ARM64), each doing `./builder build`, then `./builder engine:test` when
 it compiled the engine (the three C++ test programs compile in one build, and `aptest`,
 `engtest`, `nodetest` and the Java suites of the engine's jars and the parse node's jar
 run before the engine's bundle is uploaded for the engine cache),
-then `./builder test --verbose` (plus `--sequential` when the repo variable `CI_TEST_SEQUENTIAL` is `true`), with a 90-minute timeout (150 on Ubuntu, which also runs `container:test`). The test step boots a local engine on `:5565` and
+then `./builder test --verbose`, or on a pull request the suites the `changes` job chose ([Which test suites a pull request runs](#which-test-suites-a-pull-request-runs)) (plus `--sequential` when the repo variable `CI_TEST_SEQUENTIAL` is `true`), with a 90-minute timeout (150 on Ubuntu, which also runs `container:test`). The test step boots a local engine on `:5565` and
 connects a test client, so both sides need a matching `ROCKETRIDE_APIKEY` — CI
 uses the literal `MYAPIKEY`, the same placeholder as `.env.template`. Ubuntu also
 starts moto (S3), Azurite, and Postgres (pgvector on `:55432`, Apache AGE 1.5.0 on
@@ -125,7 +167,8 @@ AGE 1.6.0.
 Ubuntu also runs `./builder container:test` — the node image probes, then the
 node tests with every task in a container (`--runtime=docker`) — on a PR only
 when the image's inputs or the task launchers changed (the `container` path
-filter in `ci.yml`), and on every other trigger. CI has no Kubernetes cluster,
+filter in `ci.yml`), or with the `ci:full` label once `CI_TEST_SCOPE` is `on`,
+and on every other trigger. CI has no Kubernetes cluster,
 so `nodes:test --runtime=k8s` runs only on your machine: see
 [Testing the task runtimes](engine/task-runtimes.md).
 

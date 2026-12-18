@@ -369,19 +369,21 @@ describe('select: nodes', () => {
 });
 
 describe('select: everything', () => {
-	const fullFor = (files, options) => {
+	// A full run that was asked for runs container:test too; one a changed file causes, only for the image's files
+	const fullFor = (files, options = {}, container = false) => {
 		const s = pick(files, options);
 		assert.equal(s.full, true);
 		assert.deepEqual(s.targets, map.suites);
 		assert.equal(s.nodes, 'all');
-		assert.equal(s.container, true);
+		assert.equal(s.container, container);
 		return s.fullReason;
 	};
 
-	it('for a build or CI file', () => {
+	it('for a build or CI file, with container:test only for a file of the image', () => {
 		assert.match(fullFor(['nodes/src/nodes/plain/IGlobal.py', 'scripts/build.js']), /scripts\/build\.js/);
 		assert.match(fullFor('.github/workflows/ci.yml'), /build-and-ci/);
 		assert.match(fullFor('pnpm-lock.yaml'), /pnpm-lock/);
+		assert.match(fullFor('.github/workflows/_build.yaml', {}, true), /build-and-ci/);
 	});
 
 	it('for a file in no area', () => {
@@ -389,19 +391,21 @@ describe('select: everything', () => {
 	});
 
 	it('for the label ci:full, whatever changed', () => {
-		assert.match(fullFor('docs/public/index.md', { labels: ['ci:test', 'ci:full'] }), /label ci:full/);
+		assert.match(fullFor('docs/public/index.md', { labels: ['ci:test', 'ci:full'] }, true), /label ci:full/);
+		// The label also runs container:test after a file caused the full run
+		assert.match(fullFor('scripts/build.js', { labels: ['ci:full'] }, true), /label ci:full/);
 	});
 
 	it('for a pull request into main, stage or release/*', () => {
 		for (const baseBranch of ['main', 'stage', 'release/2.1']) {
-			assert.match(fullFor('docs/x.md', { baseBranch }), new RegExp(baseBranch.replace('/', '\\/')));
+			assert.match(fullFor('docs/x.md', { baseBranch }, true), new RegExp(baseBranch.replace('/', '\\/')));
 		}
 		assert.equal(pick('docs/x.md', { baseBranch: 'develop' }).full, false);
 	});
 
 	it('for any event but a pull request', () => {
-		assert.match(fullFor('docs/x.md', { event: 'push' }), /event push/);
-		assert.match(fullFor('docs/x.md', { event: 'workflow_dispatch' }), /event workflow_dispatch/);
+		assert.match(fullFor('docs/x.md', { event: 'push' }, true), /event push/);
+		assert.match(fullFor('docs/x.md', { event: 'workflow_dispatch' }, true), /event workflow_dispatch/);
 	});
 });
 
@@ -413,6 +417,10 @@ describe('output', () => {
 		);
 		assert.equal(
 			outputs(pick('scripts/build.js')),
+			'full=true\ntest=true\ntargets=test\nnodes=all\ncontainer=false'
+		);
+		assert.equal(
+			outputs(pick('docs/x.md', { labels: ['ci:full'] })),
 			'full=true\ntest=true\ntargets=test\nnodes=all\ncontainer=true'
 		);
 		assert.equal(outputs(pick('LICENSE')), 'full=false\ntest=false\ntargets=\nnodes=\ncontainer=false');
@@ -426,6 +434,11 @@ describe('output', () => {
 		assert.match(md, /Node tests: `webhook`\./);
 		assert.match(md, /ci:full/);
 		assert.match(renderSummary(pick('brand-new/x')), /\*\*Every suite runs\*\*: brand-new\/x is in no area/);
+		assert.match(renderSummary(pick('brand-new/x')), /container:test: no\./);
+		assert.match(
+			renderSummary(pick('docs/x.md', { labels: ['ci:full'] })),
+			/container:test: yes \(label ci:full\)\./
+		);
 		const many = renderSummary(pick(Array.from({ length: 502 }, (_, i) => `docs/page${i}.md`)));
 		assert.match(many, /`docs\/page499\.md` → docs\n- and 2 more\n/);
 	});
@@ -478,6 +491,21 @@ describe('the real checkout', () => {
 			return;
 		}
 		assert.deepEqual(unmapped(files, map, new Tree(DEFAULT_ROOT, map)), []);
+	});
+
+	// ci.yml decides container:test with its `container` filter until the pick does: both must list the same files
+	it("lists the node image's files as ci.yml's container filter does", () => {
+		const lines = readFileSync(path.join(DEFAULT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').split(/\r?\n/);
+		const starts = lines.flatMap((line, i) => (/^\s+container:\s*$/.test(line) ? [i] : []));
+		assert.equal(starts.length, 1, 'ci.yml has one `container:` filter');
+		const globs = [];
+		for (const line of lines.slice(starts[0] + 1)) {
+			const glob = /^\s+- '([^']+)'\s*$/.exec(line)?.[1];
+			if (!glob) break;
+			globs.push(glob);
+		}
+		assert.ok(globs.length > 0, 'the filter lists files');
+		assert.deepEqual([...map.container].sort(), globs.sort());
 	});
 
 	// A new way to write a node's name must not make the pick read no node at all: it would narrow the tests
