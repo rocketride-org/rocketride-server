@@ -37,6 +37,7 @@ const SPINE = [
 			{ id: 'quickstart/ide-walkthrough', label: 'Build in your IDE' },
 			{ id: 'quickstart/sdk-integration', label: 'Integrate with an SDK' },
 			{ id: 'quickstart/cli', label: 'Run from the CLI' },
+			{ id: 'quickstart/cloud-or-self-hosted', label: 'Cloud or Self-Hosted' },
 		],
 	},
 	{
@@ -70,8 +71,12 @@ const SPINE = [
 			{ id: 'guides/performance', label: 'Performance' },
 			{ id: 'guides/advanced-agents', label: 'Advanced Agents' },
 			{ id: 'guides/best-practices', label: 'Best Practices' },
+			{ id: 'guides/when-to-use-rocketride', label: 'When to Use RocketRide' },
 			{ id: 'guides/human-in-the-loop', label: 'Human Approval and Review Loops' },
 			{ id: 'guides/framework-agents', label: 'Framework Agent Nodes' },
+			{ id: 'guides/agent-to-production', label: 'Agent to Production' },
+			{ id: 'guides/claude-code', label: 'Claude Code' },
+			{ id: 'guides/local-models', label: 'Local Models' },
 			// Placeholder until the content pass (plan phase 2).
 			{ id: 'guides/observability', label: 'Observability' },
 			{
@@ -118,6 +123,7 @@ const SPINE = [
 			{ id: 'operate/cloud', label: 'Cloud' },
 			{ id: 'operate/cloud-databases', label: 'Cloud Databases' },
 			{ id: 'operate/portability', label: 'Portability and Licensing' },
+			{ id: 'operate/upgrading', label: 'Upgrade' },
 			{
 				label: 'Self-hosting',
 				items: [
@@ -130,6 +136,7 @@ const SPINE = [
 					{ id: 'operate/self-hosting/kubernetes', label: 'Kubernetes' },
 					{ id: 'operate/self-hosting/production', label: 'Production' },
 					{ id: 'operate/self-hosting/upgrade-from-3-6', label: 'Upgrade from 3.6' },
+					{ id: 'operate/self-hosting/agents', label: 'Production Agents' },
 				],
 			},
 			{ id: 'operate/security', label: 'Security' },
