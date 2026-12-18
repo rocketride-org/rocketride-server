@@ -293,6 +293,13 @@ private:
 
     //-----------------------------------------------------------------
     /// @details
+    ///		Did this object receive any tag via writeTag()? Reset in
+    ///		open(); gates the empty-file warning in closing().
+    //-----------------------------------------------------------------
+    bool m_sawTag = false;
+
+    //-----------------------------------------------------------------
+    /// @details
     ///		Did the end cut this object's data short? Set where that
     ///		fails a write, reset in open(). closing() then drops what
     ///		tika parsed from the part it got.
