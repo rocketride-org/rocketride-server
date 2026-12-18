@@ -2036,9 +2036,9 @@ def test_flow_calls_pairs_an_agent_runs_calls_with_their_time_and_tokens():
         body = {'id': 3, 'traceId': trace_id, 'op': op, 'component': component, 'eventTime': t, 'trace': trace or {}}
         return {'type': 'event', 'event': 'apaevt_flow', 'body': body}
 
-    ask = {'lane': 'invoke', 'data': {'param': {'type': 'IInvokeLLM.Ask', 'op': 'ask'}}}
-    tokens = {'input': 100, 'output': 20, 'model': 'm1'}
-    answered = {'lane': 'invoke', 'result': 'continue', 'data': {'result': {'answer': 'hi', 'tokens': tokens}}}
+    ask = {'lane': 'invoke', 'data': {'param': {'type': 'IInvokeLLM.Ask'}}}
+    tokens = {'input': 100, 'output': 20}
+    answered = {'result': 'continue', 'data': {'result': {'tokens': tokens}}}
     capped = {'truncated': True}
     cut = {'__truncated': True}
     events = [
@@ -2046,11 +2046,11 @@ def test_flow_calls_pairs_an_agent_runs_calls_with_their_time_and_tokens():
         flow('enter', 'llm_1', 10.5, ask),
         flow('enter', 'tool_1', 10.75, {'lane': 'invoke'}),
         flow('enter', 'tool_1', 10.75, {'lane': 'invoke'}),
-        flow('leave', 'tool_1', 11.0, {'lane': 'invoke', 'result': 'continue'}),
+        flow('leave', 'tool_1', 11.0, {'result': 'continue'}),
         flow('leave', 'llm_1', 12.0, answered),
-        flow('leave', 'tool_1', 12.5, {'lane': 'invoke', 'result': 'error', 'error': 'boom', 'data': cut}),
+        flow('leave', 'tool_1', 12.5, {'result': 'error', 'error': 'boom', 'data': cut}),
         flow('enter', 'llm_1', 13.0, ask),
-        flow('leave', 'llm_1', 13.5, {'lane': 'invoke', 'result': 'continue'}, 'n.e.2'),
+        flow('leave', 'llm_1', 13.5, {'result': 'continue'}, 'n.e.2'),
         flow('leave', 'agent_1', 14.0, {'lane': 'questions', 'result': 'continue'}),
     ]
 
