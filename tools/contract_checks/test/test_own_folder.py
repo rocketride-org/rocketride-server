@@ -309,7 +309,7 @@ def test_run_checks_a_refused_file_in_a_process_of_its_own_and_adds_its_counts(t
         assert check is False
         started.append(command)
         components = Path(command[command.index('--components-file') + 1])
-        assert json.loads(components.read_text(encoding='utf-8')) == ['t/own_node']
+        assert json.loads(components.read_text(encoding='utf-8')) == {'t/own_node': ['ccownfolderpkg']}
         counts = Path(command[command.index('--counts-file') + 1])
         counts.write_text(json.dumps({'passed': 3, 'skipped': 1, 'failed': 1}), encoding='utf-8')
         return subprocess.CompletedProcess(command, 1)
@@ -782,7 +782,10 @@ def test_run_hands_on_the_components_it_selected_with_a_file_they_hold(two_compo
 
     cli.main([])
     cli.main(['--pattern=t/own_node'])
-    assert handed == [['t/ok_node', 't/own_node'], ['t/own_node']]
+    assert handed == [
+        {'t/ok_node': ['ccownfolderpkg'], 't/own_node': ['ccownfolderpkg']},
+        {'t/own_node': ['ccownfolderpkg']},
+    ]
 
 
 def test_own_folder_process_checks_the_components_its_run_handed_on_and_no_others(
@@ -794,7 +797,7 @@ def test_own_folder_process_checks_the_components_its_run_handed_on_and_no_other
     monkeypatch.setattr(cli, 'depends', lambda path, shared=True: None)
     monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
     components, counts = tmp_path / 'components.json', tmp_path / 'counts.json'
-    components.write_text(json.dumps(['t/own_node']), encoding='utf-8')
+    components.write_text(json.dumps({'t/own_node': ['ccownfolderpkg']}), encoding='utf-8')
 
     code = cli.main(
         ['--verbose', '--own-folder', str(shared), '--counts-file', str(counts), '--components-file', str(components)]
@@ -807,7 +810,11 @@ def test_own_folder_process_checks_the_components_its_run_handed_on_and_no_other
     assert code == 0
 
 
-@pytest.mark.parametrize('handed', [['t/ok_node'], ['t/own_node', 't/ok_node']], ids=['other', 'one-of-two'])
+@pytest.mark.parametrize(
+    'handed',
+    [{'t/ok_node': ['ccownfolderpkg']}, {'t/own_node': ['ccownfolderpkg'], 't/ok_node': ['ccownfolderpkg']}],
+    ids=['other', 'one-of-two'],
+)
 def test_own_folder_process_refuses_a_component_handed_on_that_no_longer_holds_its_file(
     two_components, monkeypatch, tmp_path, capsys, handed
 ):
@@ -832,6 +839,77 @@ def test_own_folder_process_refuses_a_component_handed_on_that_no_longer_holds_i
     assert installed == []
     assert not counts.exists()
     assert code == 2
+
+
+def _with_second_package(two_components, tmp_path):
+    """own_node imports a second installed package beside ``ccownfolderpkg``."""
+    (tmp_path / 'site' / 'ccotherpkg').mkdir()
+    (tmp_path / 'site' / 'ccotherpkg' / '__init__.py').write_text('', encoding='utf-8')
+    source = two_components['own_node'].parent / 'node.py'
+    source.write_text('import ccownfolderpkg\nimport ccotherpkg\n', encoding='utf-8')
+
+
+def test_own_folder_process_checks_the_packages_its_run_selected_in_a_component(
+    two_components, monkeypatch, tmp_path, capsys
+):
+    """The run selected one of the component's packages: the process checks that one, not what it would select."""
+    _with_second_package(two_components, tmp_path)
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: None)
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+    components, counts = tmp_path / 'components.json', tmp_path / 'counts.json'
+    components.write_text(json.dumps({'t/own_node': ['ccotherpkg']}), encoding='utf-8')
+    own = str(two_components['own_node'])
+
+    code = cli.main(
+        ['--verbose', '--own-folder', own, '--counts-file', str(counts), '--components-file', str(components)]
+    )
+
+    out = capsys.readouterr().out
+    assert '[OK  ] t/own_node/ccotherpkg' in out
+    assert 't/own_node/ccownfolderpkg' not in out
+    assert json.loads(counts.read_text(encoding='utf-8')) == {'passed': 1, 'skipped': 0, 'failed': 0}
+    assert code == 0
+
+
+def test_own_folder_process_refuses_a_package_handed_on_that_its_component_no_longer_imports(
+    two_components, monkeypatch, tmp_path, capsys
+):
+    """The sources changed after the run selected: the process does not check other work, or none, in its place."""
+    installed = []
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: installed.append(path))
+    components, counts = tmp_path / 'components.json', tmp_path / 'counts.json'
+    components.write_text(json.dumps({'t/own_node': ['ccownfolderpkg', 'ccotherpkg']}), encoding='utf-8')
+    own = str(two_components['own_node'])
+
+    code = cli.main(['--own-folder', own, '--counts-file', str(counts), '--components-file', str(components)])
+
+    assert f'error: t/own_node/ccotherpkg no longer imported, which the run handed on with {own}' in (
+        capsys.readouterr().err
+    )
+    assert installed == []
+    assert not counts.exists()
+    assert code == 2
+
+
+def test_run_hands_on_the_packages_it_selected_in_each_component(two_components, monkeypatch, tmp_path):
+    """``--package`` selects one of own_node's two packages: the process is handed that one."""
+    _with_second_package(two_components, tmp_path)
+    fake, _ = _refuse({two_components['own_node']})
+    monkeypatch.setattr(cli, 'depends', fake)
+    handed = []
+
+    def fake_run(command, check):
+        handed.append(json.loads(Path(command[command.index('--components-file') + 1]).read_text(encoding='utf-8')))
+        Path(command[command.index('--counts-file') + 1]).write_text(
+            json.dumps({'passed': 1, 'skipped': 0, 'failed': 0}), encoding='utf-8'
+        )
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, 'run', fake_run)
+
+    cli.main([])
+    cli.main(['--package=ccotherpkg'])
+    assert handed == [{'t/own_node': ['ccownfolderpkg', 'ccotherpkg']}, {'t/own_node': ['ccotherpkg']}]
 
 
 @pytest.mark.parametrize('marker', ['disable', 'skip-install'])

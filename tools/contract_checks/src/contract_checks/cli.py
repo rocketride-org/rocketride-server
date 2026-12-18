@@ -369,7 +369,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--counts-file', metavar='FILE', help=argparse.SUPPRESS)
     # With --own-folder: the modules --requirements selected in that run, as a JSON list
     parser.add_argument('--modules-file', metavar='FILE', help=argparse.SUPPRESS)
-    # With --own-folder: the components that run handed on with FILE, as a JSON list of tree/component
+    # With --own-folder: the components that run handed on with FILE, each with the packages
+    # selected there, as a JSON object of tree/component to a list of packages
     parser.add_argument('--components-file', metavar='FILE', help=argparse.SUPPRESS)
     return parser
 
@@ -395,7 +396,7 @@ def _check_in_own_process(
     requirements_file: Path,
     argv: list[str],
     allowed_modules: Optional[set[str]] = None,
-    components: Optional[list[str]] = None,
+    components: Optional[dict[str, list[str]]] = None,
 ) -> tuple[int, int, int]:
     """
     Check the components of one requirements file in an engine process of its own, with its own folder.
@@ -410,8 +411,9 @@ def _check_in_own_process(
                          process takes them as they are: after this run's installs, the
                          same files could map to other modules.
         components:      The components (``tree/component``) this run handed on with the
-                         file. The process checks those and no others, and refuses to
-                         start when one of them no longer holds the file.
+                         file, each with the packages selected there. The process checks
+                         those and no others, and refuses to start when one of them no
+                         longer holds the file or imports one of its packages.
 
     Returns:
         ``(passed, skipped, failed)``. A process that ends with a code other
@@ -634,6 +636,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     admitted: set[Path] = set()
     # The components (tree/component) the process of its own checks
     owners: set[str] = set()
+    # In a process its run started: each component its run handed on, with the packages selected
+    # there, and the contracts read once to admit them, which it then checks
+    handed: Optional[dict[str, list[str]]] = None
+    contracts: dict[str, ComponentContract] = {}
     # Its file was not installed: its packages are reported as not installed, never checked
     not_installed = False
     if only is not None:
@@ -659,17 +665,33 @@ def main(argv: Optional[list[str]] = None) -> int:
             for component_dir in iter_components(tree)
             if _owns(component_dir, scan[only])
         }
-        # Those its run handed on, and no others: each must still hold the file
+        # Those its run handed on, and no others: each must still hold the file and import what was selected
         if args.components_file:
-            handed = set(json.loads(Path(args.components_file).read_text(encoding='utf-8')))
-            if not handed <= owners:
+            handed = json.loads(Path(args.components_file).read_text(encoding='utf-8'))
+            gone = sorted(set(handed) - owners)
+            if gone:
                 print(
-                    f'error: {only} is no longer held by {", ".join(sorted(handed - owners))}, '
-                    'which the run handed on with it',
+                    f'error: {only} is no longer held by {", ".join(gone)}, which the run handed on with it',
                     file=sys.stderr,
                 )
                 return 2
-            owners = handed
+            for tree in trees:
+                for component_dir in iter_components(tree):
+                    if f'{tree.name}/{component_dir.name}' in handed:
+                        contracts[f'{tree.name}/{component_dir.name}'] = extract_component(tree, component_dir)
+            dropped = sorted(
+                f'{component}/{package}'
+                for component, packages in handed.items()
+                for package in packages
+                if package not in contracts[component].packages
+            )
+            if dropped:
+                print(
+                    f'error: {", ".join(dropped)} no longer imported, which the run handed on with {only}',
+                    file=sys.stderr,
+                )
+                return 2
+            owners = set(handed)
         try:
             depends(str(only), shared=False)
             # Its versions are that resolve's: the engine's own pins hold only for what it did not move
@@ -699,8 +721,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     passed = skipped = failed = 0
     # The refused files whose component holds a selected check, each for a process of its own,
-    # with the components it checks
-    hand_on: dict[Path, list[str]] = {}
+    # with the components it checks and the packages selected in each
+    hand_on: dict[Path, dict[str, list[str]]] = {}
     # The refused files some component holds, selected or not
     held: set[Path] = set()
 
@@ -714,13 +736,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             if delegated:
                 # Checked by the process of that file, with the versions the engine gives it. That
                 # process holds that file's resolve alone: any other file of the component goes unchecked
-                if not any(
-                    selected(f'{component}/{package}', package)
+                chosen = [
+                    package
                     for package in extract_component(tree, component_dir).packages
-                ):
+                    if selected(f'{component}/{package}', package)
+                ]
+                if not chosen:
                     continue
                 for req in delegated:
-                    hand_on.setdefault(req, []).append(component)
+                    hand_on.setdefault(req, {})[component] = chosen
                 # The files it holds that the run installed: a refused one, and any other it let through
                 files = set(delegated) | {
                     other for other, places in scan.items() if _owns(component_dir, places) and other in admitted
@@ -736,10 +760,12 @@ def main(argv: Optional[list[str]] = None) -> int:
                     )
                     failed += 1
                 continue
-            contract = extract_component(tree, component_dir)
+            contract = contracts[component] if component in contracts else extract_component(tree, component_dir)
 
             for package in contract.packages:
                 triple_id = f'{tree.name}/{component_dir.name}/{package}'
+                if handed is not None and package not in handed[component]:
+                    continue
                 if not selected(triple_id, package):
                     continue
 
