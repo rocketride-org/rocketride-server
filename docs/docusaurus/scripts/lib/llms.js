@@ -21,6 +21,22 @@ const SITE_ABOUT =
 	'MIT licensed. Run the engine free on your own machine with Docker, the VS Code extension or a native ' +
 	'download, or use RocketRide Cloud. Use it from MCP, the CLI, the Python or TypeScript SDK, ' +
 	'or the VS Code extension.';
+// How to connect, near the top of llms.txt: the hosted MCP command, the key
+// format, the client variable and the address, so an agent can connect without
+// opening another page. Keep in step with the coding-agents page.
+const SITE_CONNECT = [
+	'Connect:',
+	'',
+	'- Hosted MCP server: https://api.rocketride.ai/mcp. Send a RocketRide API key (it starts with `rr_`) as ' +
+		'`Authorization: Bearer rr_...`. Create the key on the API Keys page of the RocketRide web app.',
+	'- Claude Code: `claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp`, then run ' +
+		'`/mcp` to sign in.',
+	'- `ROCKETRIDE_APIKEY` is the client variable: the CLI, the Python and TypeScript SDKs and MCP clients send it ' +
+		'as the API key. `ROCKETRIDE_URI` is the engine address: `https://api.rocketride.ai` for RocketRide Cloud ' +
+		'or `ws://localhost:5565` for a local engine.',
+	'- A self-hosted engine reads its own key from `RR_APIKEY`, not from `ROCKETRIDE_APIKEY`. Setup for Cursor, ' +
+		'Codex and a local engine is on the page "RocketRide for coding agents".',
+];
 const SITE_WHEN = [
 	'Use RocketRide when:',
 	'',
@@ -274,6 +290,8 @@ function llmsIndex(manifest) {
 		'',
 		SITE_ABOUT,
 		'',
+		...SITE_CONNECT,
+		'',
 		...SITE_WHEN,
 		'',
 		...SITE_IDENTITY,
@@ -305,7 +323,18 @@ function llmsIndex(manifest) {
 }
 
 async function llmsFull(manifest, generated, onlyIds) {
-	const parts = [`# ${SITE_TITLE}`, '', `> ${SITE_DESC}`, '', SITE_ABOUT, '', ...SITE_WHEN, ''];
+	const parts = [
+		`# ${SITE_TITLE}`,
+		'',
+		`> ${SITE_DESC}`,
+		'',
+		SITE_ABOUT,
+		'',
+		...SITE_CONNECT,
+		'',
+		...SITE_WHEN,
+		'',
+	];
 	// A curated variant keeps the order of onlyIds, so the start page comes first.
 	let list = ordered(manifest);
 	if (onlyIds) {
