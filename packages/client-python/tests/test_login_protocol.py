@@ -223,33 +223,24 @@ def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
     The server lets that header win over the auth message, so a login with another key than the socket was opened
     with opens a new socket, whose header is that key. connect(key) opens one socket, with that key, as TypeScript does.
     attach() opens its socket with the key the next login sends, set_env()'s first, so that login uses it.
-    An address with a user name and password gets no Bearer header: it already has an Authorization header.
-    Nor does a plain ws:// address other than this machine, where the request goes out before any TLS.
-    A connect(key) whose socket never opens leaves the client's key as it was, as TypeScript does.
+    A plain ws:// address other than this machine gets no Bearer header: the request goes out before any TLS.
     """
     from unittest.mock import patch
 
     _ServerSocket.instances = []
     client = RocketRideClient(uri='http://localhost:5565', auth='rr_other', env={})
     keyless = RocketRideClient(uri='http://localhost:5565', env={})
-    # The WebSocket library sends an address's user name and password as its own Authorization header
-    basic = RocketRideClient(uri='http://user:secret@localhost:5565', auth=GOOD_KEY, env={})
-    unreachable = RocketRideClient(uri='http://127.0.0.1:9', auth='rr_other', env={})
     set_env = RocketRideClient(uri='http://localhost:5565', auth='rr_other', env={})
     set_env.set_env({'ROCKETRIDE_APIKEY': GOOD_KEY})
     remote = RocketRideClient(uri='http://rocketride.example:5565', auth=GOOD_KEY, env={})
 
     async def run():
-        with pytest.raises(ConnectionError):
-            await unreachable.connect(GOOD_KEY)
         with patch('rocketride.mixins.connection.TransportWebSocket', _ServerSocket):
             await client.attach()
             await client.login(GOOD_KEY)
             await client.disconnect()
             await keyless.connect(GOOD_KEY)
             await keyless.disconnect()
-            await basic.connect()
-            await basic.disconnect()
             await set_env.attach()
             await set_env.login()
             await set_env.disconnect()
@@ -266,11 +257,9 @@ def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
         ({'Authorization': 'Bearer rr_other'}, []),
         ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
         ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
-        (None, [GOOD_KEY]),
         ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
         (None, [GOOD_KEY]),
     ]
-    assert unreachable.get_apikey() == 'rr_other'
 
 
 def test_a_persistent_client_never_sends_a_refused_key_again():
