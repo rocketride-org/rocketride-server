@@ -133,11 +133,23 @@ def client_text(text: str) -> str:
 def _walk(value: Any, change: Callable[[str], str]) -> Any:
     if isinstance(value, str):
         return change(value)
-    if isinstance(value, Mapping):
-        return {name: _walk(item, change) for name, item in value.items()}
-    if isinstance(value, list):
-        return [_walk(item, change) for item in value]
-    return value
+    if not isinstance(value, (Mapping, list)):
+        return value
+    root: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    stack: List[Tuple[Any, Any]] = [(value, root)]
+    while stack:
+        src, dst = stack.pop()
+        entries = src.items() if isinstance(src, Mapping) else enumerate(src)
+        for key, item in entries:
+            if isinstance(item, str):
+                dst[key] = change(item)
+            elif isinstance(item, (Mapping, list)):
+                child: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+                dst[key] = child
+                stack.append((item, child))
+            else:
+                dst[key] = item
+    return root
 
 
 def is_sealed_record(record: Any) -> bool:
@@ -217,18 +229,39 @@ def backstop(value: Any) -> Any:
     """
     if isinstance(value, str):
         return TOKEN.sub(MASK, value) if TOKEN_START in value else value
-    if isinstance(value, Mapping):
-        changed = None
-        for name, item in value.items():
-            new = backstop(item)
-            if new is not item:
-                changed = dict(value) if changed is None else changed
-                changed[name] = new
-        return value if changed is None else changed
-    if isinstance(value, list):
-        items = [backstop(item) for item in value]
-        return value if all(new is old for new, old in zip(items, value)) else items
-    return value
+    if not isinstance(value, (Mapping, list)):
+        return value
+    # Iterative post-order so deep records (near Python's recursion limit) never raise; keeps identity when unchanged
+    first_entries = iter(value.items() if isinstance(value, Mapping) else enumerate(value))
+    stack: List[List[Any]] = [[value, None, first_entries, None, None]]
+    result: Any = value
+    while stack:
+        frame = stack[-1]
+        src, changed, entries = frame[0], frame[1], frame[2]
+        try:
+            key, item = next(entries)
+        except StopIteration:
+            stack.pop()
+            result = src if changed is None else changed
+            if stack and result is not stack[-1][4]:
+                parent = stack[-1]
+                if parent[1] is None:
+                    parent[1] = dict(parent[0]) if isinstance(parent[0], Mapping) else list(parent[0])
+                parent[1][parent[3]] = result
+            continue
+        if isinstance(item, str):
+            if TOKEN_START in item:
+                new = TOKEN.sub(MASK, item)
+                if new is not item:
+                    if changed is None:
+                        changed = dict(src) if isinstance(src, Mapping) else list(src)
+                        frame[1] = changed
+                    changed[key] = new
+        elif isinstance(item, (Mapping, list)):
+            frame[3], frame[4] = key, item
+            child_entries = iter(item.items() if isinstance(item, Mapping) else enumerate(item))
+            stack.append([item, None, child_entries, None, None])
+    return result
 
 
 # ==== Sealing and opening =====================================================
