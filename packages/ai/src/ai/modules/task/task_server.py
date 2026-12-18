@@ -98,6 +98,7 @@ from typing import (
     Callable,
     Dict,
     Any,
+    FrozenSet,
     NamedTuple,
     Optional,
     Set,
@@ -1013,7 +1014,7 @@ class TaskServer(DAPBase):
         _engine_unavailable: Controls whose engine an operator stopped, told once
         _engine_ids: The engine ids this server hands out, one per engine launch (the middle
             segment of every wire traceId, plan 7.4)
-        _engine_restarts: Automatic listener-engine restarts per engine key (rolling hour)
+        _engine_restarts: Automatic listener-engine restarts per listener control (rolling hour)
         _restart_tasks: Pending automatic listener-engine restarts
         _release_tasks: Background work cancelled at shutdown: IGlobal releases
             (``TaskEngine.release_globals``) still on their way to an engine,
@@ -1105,7 +1106,9 @@ class TaskServer(DAPBase):
         self._deployment_revoked: Dict[DeploymentRef, float] = {}
         self._engine_ids = itertools.count(1)  # Engine ids handed to engine launches
         self._node_id = node_id()  # Taken once at startup: the first segment of every wire traceId (plan 7.4, P31)
-        self._engine_restarts: Dict[str, Deque[float]] = {}  # Engine key -> automatic restart times, last hour
+        self._engine_restarts: Dict[
+            str, Deque[float]
+        ] = {}  # Listener control key -> automatic restart times, last hour
         self._restart_tasks: Set[asyncio.Task] = set()  # Pending automatic listener restarts
         self._release_tasks: Set[asyncio.Task] = set()  # Background work: IGlobal releases, hold bookkeeping
         self._ttl_stops: Set[asyncio.Task] = set()  # TTL stops still running (_ttl_stop)
@@ -4061,6 +4064,7 @@ class TaskServer(DAPBase):
         if self._task_control.get(control.key) is control:
             self._task_control.pop(control.key, None)
             self._engine_unavailable.pop(control.key, None)
+            self._engine_restarts.pop(control.key, None)
             # Its request trees go with it (their records did)
             self.trace_owners.forget_control(control.key)
             # So do the credentials its fetches handed out: their masking ends now, or once no engine it held
@@ -4590,16 +4594,16 @@ class TaskServer(DAPBase):
 
     def _listener_restart_delay(self, key: str, now: Optional[float] = None) -> Optional[float]:
         """
-        Claim the next automatic restart of engine ``key``: its backoff, or None at the cap.
+        Claim the next automatic restart for listener control ``key``: its backoff, or None at the cap.
 
         Exponential backoff (plan 7.2): ``CONST_ENGINE_RESTART_BACKOFF``
         seconds before the first restart in a rolling hour, doubling with each
         further one, and at most ``CONST_ENGINE_RESTART_MAX_PER_HOUR``
-        restarts per engine key per rolling hour. A claimed attempt counts
+        restarts per listener control per rolling hour. A claimed attempt counts
         whether or not the restart succeeds.
 
         Args:
-            key: The engine key.
+            key: The listener control key.
             now: Monotonic time of the claim (default: now).
 
         Returns:
@@ -4631,8 +4635,20 @@ class TaskServer(DAPBase):
         # The server is stopping: nothing restarts behind the seal (stop_listener_restarts)
         if getattr(self, '_restarts_stopped', False):
             return
-        delay = self._listener_restart_delay(engine.engine_key)
-        if delay is None:
+        # Budget per non-aging listener control so same-shape listeners never share one hourly cap
+        listeners = [
+            key
+            for key in sorted(engine.holds)
+            if (control := self._task_control.get(key)) is not None
+            and control.task is engine
+            and not control.moved
+            and (not control.ttl or not control.ages_engine)
+        ]
+        if not listeners:
+            return
+        now = time.monotonic()
+        claimed = {key: d for key in listeners if (d := self._listener_restart_delay(key, now)) is not None}
+        if not claimed:
             # TODO(C.9): route this to the OPS stream and the owner's run log
             message = (
                 f'Engine "{engine.engine_key}" crashed again: {CONST_ENGINE_RESTART_MAX_PER_HOUR} automatic '
@@ -4641,25 +4657,29 @@ class TaskServer(DAPBase):
             warning(message)
             self.debug_message(message)
             return
+        delay = min(claimed.values())
         self.debug_message(f'Engine "{engine.engine_key}" is a listener; restarting it in {delay:g}s')
-        task = asyncio.ensure_future(self._restart_listener(engine, delay))
+        task = asyncio.ensure_future(self._restart_listener(engine, delay, frozenset(claimed)))
         self._restart_tasks.add(task)
         task.add_done_callback(self._restart_tasks.discard)
 
-    async def _restart_listener(self, engine: TaskEngine, delay: float) -> None:
+    async def _restart_listener(self, engine: TaskEngine, delay: float, claimed: FrozenSet[str]) -> None:
         """
         After ``delay``, start a crashed listener engine again for its dormant holders.
 
-        Every holder still dormant on ``engine`` goes through ``ensure_engine``:
+        Every aging holder and every listener that claimed a restart slot in
+        ``claimed`` still dormant on ``engine`` goes through ``ensure_engine``:
         the first starts the engine under the same key through the start gate,
-        the rest attach to it. Nothing happens when the holders went (a
-        scheduled run's window closed meanwhile releases its hold) or a
-        request already restarted it, or when no hold that does not age is
-        left. A restart that fails claims the next backoff (within the cap).
+        the rest attach to it. Non-aging listeners not in ``claimed`` (such as
+        capped ones) stay dormant. Nothing happens when the holders went (a
+        scheduled run's window closed meanwhile releases its hold), a request
+        already restarted it, or no non-aging listener in ``claimed`` is left.
+        A restart that fails claims the next backoff (within the cap).
 
         Args:
             engine: The crashed engine.
             delay: Seconds to wait first.
+            claimed: Listener control keys that claimed a restart slot.
         """
         # Step 1: the backoff
         await asyncio.sleep(delay)
@@ -4674,8 +4694,9 @@ class TaskServer(DAPBase):
             and control.task is engine
             and control.dormant
             and not control.moved
+            and (key in claimed or (bool(control.ttl) and control.ages_engine))
         ]
-        if not holders or engine.ages:
+        if engine.ages or not any(c.key in claimed and (not c.ttl or not c.ages_engine) for c in holders):
             return
 
         # Step 3: one start, every holder moved onto it
