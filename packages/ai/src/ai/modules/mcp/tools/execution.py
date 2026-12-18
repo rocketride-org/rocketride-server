@@ -27,12 +27,13 @@ normalizer's hard-failure set.
 """
 
 import asyncio
-from typing import Any, Dict
+import weakref
+from typing import Any, Dict, Set, Tuple
 
 from .. import identity
 from ..apps import DROPPER_URI, upload_url
 from ..errors import _bad, _timeout
-from ..registry import UploadLinksFull
+from ..registry import UploadLinksFull, _caller_key
 from ..tooling import ToolHints, ToolRegistry
 
 # Default wall-clock budget for a single blocking `use`/`send`/`terminate`/
@@ -41,6 +42,67 @@ from ..tooling import ToolHints, ToolRegistry
 DEFAULT_TIMEOUT_SECONDS = 120
 
 _OPTIONAL_USE_KWARGS = ('ttl', 'use_existing', 'source', 'threads', 'pipelineTraceLevel')
+
+
+class _OneShotRuns:
+    """Per-`TaskRegistry` refcount and lifecycle lock for overlapping `run_pipeline` calls.
+
+    The engine reuses one live `@spec` control for identical concurrent specs, so
+    `use()` returns `reused=False` to the first caller and `reused=True` to each
+    overlapping caller. Tracking active one-shot sends per control id and
+    serializing `use()`/`terminate()` per caller and `project_id` keeps the first caller from
+    terminating the shared control while another caller is still sending or
+    attaching via `use()`.
+    """
+
+    def __init__(self) -> None:
+        self.active: Dict[str, int] = {}
+        self.owned: Set[str] = set()
+        self._locks: weakref.WeakValueDictionary[Tuple[str, str], asyncio.Lock] = weakref.WeakValueDictionary()
+
+    def lock_for(self, key: Tuple[str, str]) -> asyncio.Lock:
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+        return lock
+
+    def acquire(self, token: str, *, reused: bool) -> None:
+        self.active[token] = self.active.get(token, 0) + 1
+        if not reused:
+            self.owned.add(token)
+
+    def release(self, token: str, *, keep_alive: bool = False) -> bool:
+        """Drop one active one-shot caller; return True if this caller should terminate ``token``."""
+        if keep_alive:
+            self.owned.discard(token)
+        remaining = self.active.get(token, 0) - 1
+        if remaining > 0:
+            self.active[token] = remaining
+            return False
+        self.active.pop(token, None)
+        if token in self.owned:
+            self.owned.remove(token)
+            return True
+        return False
+
+
+_ONE_SHOT_RUNS: weakref.WeakKeyDictionary[Any, _OneShotRuns] = weakref.WeakKeyDictionary()
+
+
+def _one_shot_runs(tasks: Any) -> _OneShotRuns:
+    runs = _ONE_SHOT_RUNS.get(tasks)
+    if runs is None:
+        runs = _OneShotRuns()
+        _ONE_SHOT_RUNS[tasks] = runs
+    return runs
+
+
+def _pipeline_lock_key(args: Dict[str, Any]) -> Tuple[str, str]:
+    pipeline = args.get('pipeline')
+    project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
+    return (_caller_key(identity.CALLER_AUTH.get()), project_id if isinstance(project_id, str) else '')
+
 
 _RUN_PIPELINE_SCHEMA = {
     'type': 'object',
@@ -243,59 +305,93 @@ async def _no_data_ingress(client, started: Dict[str, Any]) -> Any:
 
 
 async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
-    started, err = await _start_task(client, args, 'run_pipeline')
-    if err:
-        return err
+    if not args.get('pipeline'):
+        return _bad('pipeline is required', 'pass an inline pipeline object')
 
-    # The token slot carries the control id of THIS run (plan section 1); the
-    # address beside it is stable across runs. The registry keys on the
-    # address and tracks the run by its control id, so a use_existing attach
-    # (same control id) refreshes the entry and a fresh launch replaces it
-    token = started.get('token')
-    address = started.get('address')
-    if not token or not address:
-        return _bad(
-            'engine did not return a task address and control id',
-            'the pipeline may have failed to start, or the engine response was malformed',
-        )
-    tasks.add(address, instance=token, pipeline_ref='<inline>', **_tracked_ttl(args, started))
+    inputs = args.get('inputs')
+    runs = _one_shot_runs(tasks)
+    lock = runs.lock_for(_pipeline_lock_key(args))
+
+    async with lock:
+        started, err = await _start_task(client, args, 'run_pipeline')
+        if err:
+            return err
+
+        # The token slot carries the control id of THIS run (plan section 1); the
+        # address beside it is stable across runs. The registry keys on the
+        # address and tracks the run by its control id, so a use_existing attach
+        # (same control id) refreshes the entry and a fresh launch replaces it
+        token = started.get('token')
+        address = started.get('address')
+        if not token or not address:
+            return _bad(
+                'engine did not return a task address and control id',
+                'the pipeline may have failed to start, or the engine response was malformed',
+            )
+        tasks.add(address, instance=token, pipeline_ref='<inline>', **_tracked_ttl(args, started))
+
+        reused = bool(started.get('reused'))
+        if inputs is not None:
+            runs.acquire(token, reused=reused)
+        else:
+            # A long-lived caller attached to (or started) this control: keep an
+            # overlapping one-shot call from terminating it underneath.
+            runs.owned.discard(token)
 
     # ``reused`` says whether this call started the run or the server answered
     # with the caller's live run of the same pipeline (or, with use_existing,
     # of the same project_id)
-    result_payload: Dict[str, Any] = {'ok': True, 'address': token, 'reused': bool(started.get('reused'))}
+    result_payload: Dict[str, Any] = {'ok': True, 'address': token, 'reused': reused}
     result_payload['projectId'] = started.get('projectId')
     result_payload['source'] = started.get('source')
 
-    inputs = args.get('inputs')
     if inputs is not None:
+        released = False
         try:
-            result = await asyncio.wait_for(
-                client.send(token, inputs),
-                timeout=DEFAULT_TIMEOUT_SECONDS,
-            )
-        except asyncio.TimeoutError:
-            return _timeout(
-                'run_pipeline started the task but timed out waiting for the initial send() result',
-                f'the address is {token}; call monitor or send_data to check on it',
-            )
-        result_payload['result'] = result
-        # One-shot run: inputs were sent and a result came back synchronously,
-        # so this task is done -- drop it rather than leak it in the
-        # registry for the life of the process (see registry.py).
-        tasks.remove(token)
-
-        # A run this call started is terminated here: its address stays
-        # occupied until it ends, so leaving it to its idle ttl would make the
-        # next run_pipeline of the same pipe fail as already running. A run
-        # attached with use_existing (reused) belongs to whoever started it.
-        if not started.get('reused'):
             try:
-                await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
-                result_payload['terminated'] = True
-            except Exception as e:
-                result_payload['terminated'] = False
-                result_payload['terminate_error'] = f'the task {token} is still running and ends on its ttl: {e}'
+                result = await asyncio.wait_for(
+                    client.send(token, inputs),
+                    timeout=DEFAULT_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                runs.release(token, keep_alive=True)
+                released = True
+                return _timeout(
+                    'run_pipeline started the task but timed out waiting for the initial send() result',
+                    f'the address is {token}; call monitor or send_data to check on it',
+                )
+            except Exception:
+                async with lock:
+                    should_terminate = runs.release(token)
+                    released = True
+                    if should_terminate:
+                        tasks.remove(token)
+                        try:
+                            await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
+                        except Exception:  # noqa: BLE001 - best-effort cleanup before re-raising send error
+                            pass
+                raise
+            result_payload['result'] = result
+
+            # Wait until the last overlapping one-shot call on this control
+            # finishes before removing and terminating it, holding `lock` across
+            # `terminate` so a concurrent `use()` cannot attach mid-shutdown.
+            async with lock:
+                should_terminate = runs.release(token)
+                released = True
+                if should_terminate:
+                    tasks.remove(token)
+                    try:
+                        await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
+                        result_payload['terminated'] = True
+                    except Exception as e:
+                        result_payload['terminated'] = False
+                        result_payload['terminate_error'] = (
+                            f'the task {token} is still running and ends on its ttl: {e}'
+                        )
+        finally:
+            if not released:
+                runs.release(token)
 
     return result_payload
 
@@ -315,54 +411,76 @@ async def _run_dropper_pipe(client, tasks, args: Dict[str, Any]) -> dict:
     already started. ``dropper_url`` is the Playground's deep link (plan 3.6),
     credential-free. Unlike ``run_pipeline`` there is no inline-send path.
     """
-    started, err = await _start_task(client, args, 'run_dropper_pipe')
-    if err:
-        return err
+    if not args.get('pipeline'):
+        return _bad('pipeline is required', 'pass an inline pipeline object')
 
-    token = started.get('token')
-    address = started.get('address')
-    if not token or not address:
-        return _bad(
-            'engine did not return a task address and control id for the dropper URL',
-            'the pipeline may have failed to start, or the engine response was malformed',
-        )
+    runs = _one_shot_runs(tasks)
+    lock = runs.lock_for(_pipeline_lock_key(args))
 
-    # A run whose source takes no uploaded data could never use the links
-    # below: refused, and the run this call started is ended rather than left
-    # running to its ttl. A run attached to (reused) belongs to whoever started it
-    refusal = await _no_data_ingress(client, started)
-    if refusal:
-        if not started.get('reused'):
-            try:
-                await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
-            except Exception:  # noqa: BLE001 - best-effort cleanup on an already-refused call
-                refusal['hint'] += f'; the run {token} could not be terminated and ends on its ttl'
-        return refusal
+    async with lock:
+        started, err = await _start_task(client, args, 'run_dropper_pipe')
+        if err:
+            return err
 
-    # The run is tracked at its address by its control id: a fresh launch is
-    # a new instance and the earlier run's nonces die with it; a use_existing
-    # attach (same control id) keeps them. Its ttl bounds its link's hold on a slot
-    tasks.add(address, instance=token, pipeline_ref='<inline>', **_tracked_ttl(args, started))
+        token = started.get('token')
+        address = started.get('address')
+        if not token or not address:
+            return _bad(
+                'engine did not return a task address and control id for the dropper URL',
+                'the pipeline may have failed to start, or the engine response was malformed',
+            )
 
-    # The nonce binds this run (its control id) to the caller identity the
-    # route will forward as (None on the shared-client path, where the route
-    # uses that client too). With every link slot taken, or the caller's own
-    # share of them, the call is refused (the error reaches the caller), and the run this call started is ended
-    # and untracked rather than left running to its ttl with no link to feed
-    # it. A run attached to (reused) belongs to whoever started it
+        reused = bool(started.get('reused'))
+        runs.acquire(token, reused=reused)
+
+    released = False
     try:
-        nonce = tasks.issue_upload_nonce(address, identity.CALLER_AUTH.get())
-    except UploadLinksFull as refused:
-        if started.get('reused'):
-            raise
-        tasks.remove(token)
-        try:
-            await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
-        except Exception:  # noqa: BLE001 - best-effort cleanup on an already-refused call
-            raise UploadLinksFull(
-                f'{refused}; the run {token} could not be terminated and ends on its ttl'
-            ) from refused
-        raise
+        # A run whose source takes no uploaded data could never use the links
+        # below: refused, and the run this call started is ended rather than left
+        # running to its ttl. A run attached to (reused) or still held by an
+        # overlapping caller stays running.
+        refusal = await _no_data_ingress(client, started)
+        if refusal:
+            async with lock:
+                should_terminate = runs.release(token)
+                released = True
+                if should_terminate:
+                    tasks.remove(token)
+                    try:
+                        await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
+                    except Exception:  # noqa: BLE001 - best-effort cleanup on an already-refused call
+                        refusal['hint'] += f'; the run {token} could not be terminated and ends on its ttl'
+            return refusal
+
+        # The run is tracked at its address by its control id: a fresh launch is
+        # a new instance and the earlier run's nonces die with it; a use_existing
+        # attach (same control id) keeps them. Its ttl bounds its link's hold on a slot.
+        # The nonce binds this run (its control id) to the caller identity the
+        # route will forward as (None on the shared-client path, where the route
+        # uses that client too). With every link slot taken, or the caller's own
+        # share of them, the call is refused (the error reaches the caller), and
+        # the run is ended and untracked only if no other caller holds it.
+        async with lock:
+            tasks.add(address, instance=token, pipeline_ref='<inline>', **_tracked_ttl(args, started))
+            try:
+                nonce = tasks.issue_upload_nonce(address, identity.CALLER_AUTH.get())
+            except UploadLinksFull as refused:
+                should_terminate = runs.release(token)
+                released = True
+                if should_terminate:
+                    tasks.remove(token)
+                    try:
+                        await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
+                    except Exception:  # noqa: BLE001 - best-effort cleanup on an already-refused call
+                        raise UploadLinksFull(
+                            f'{refused}; the run {token} could not be terminated and ends on its ttl'
+                        ) from refused
+                raise
+            runs.release(token, keep_alive=True)
+            released = True
+    finally:
+        if not released:
+            runs.release(token)
 
     # upload_url points at THIS MCP server -- the only place that holds the
     # nonce -- never at the engine the tools talk to, which may be another
