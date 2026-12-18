@@ -2292,6 +2292,141 @@ async def test_a_delete_before_a_time_moves_the_horizon_to_the_first_seq_still_h
     assert (await reader.chapters())['horizonSeq'] == int(kept_first['seq'])
 
 
+@pytest.mark.asyncio
+async def test_delete_raises_and_warns_when_store_refuses(istore, spool_root, monkeypatch):
+    """A store refusal during segment delete or control write raises, warns, and keeps the un-deleted catalog intact."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    warnings: list[str] = []
+    monkeypatch.setattr(run_log, '_warn', warnings.append)
+    stamp, raise_floor, _ = make_stamp()
+    for index in range(2):
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        writer.append(stamp(output_event(f'run-{index}')))
+        assert await writer.end_run('ok') is True
+
+    real_delete = istore.delete_file
+    real_write = istore.write_object
+    control_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+
+    async def refused(*args, **kwargs):
+        raise StorageError('store read-only')
+
+    monkeypatch.setattr(istore, 'delete_file', refused)
+    with pytest.raises(StorageError, match='read-only'):
+        await reader.delete(before_time=time.time() + 60)
+    with pytest.raises(StorageError, match='read-only'):
+        await reader.delete(delete_all=True)
+    assert len(warnings) == 2
+    assert [s['id'] for s in stored_control(await istore.read_file(control_path))['segments']] == [0, 1]
+
+    # Partial failure: segment 0 deletes, segment 1 refuses -> raises and updates catalog to keep segment 1
+    seg1_path = STORE_PREFIX + segment_store_path(PROJECT, SOURCE, KIND, 1)
+
+    async def refuse_seg1(filename, *args, **kwargs):
+        if filename == seg1_path:
+            raise StorageError('seg1 refused')
+        return await real_delete(filename, *args, **kwargs)
+
+    monkeypatch.setattr(istore, 'delete_file', refuse_seg1)
+    with pytest.raises(StorageError, match='seg1 refused'):
+        await reader.delete(delete_all=True)
+    assert [s['id'] for s in stored_control(await istore.read_file(control_path))['segments']] == [1]
+
+    # Control-file write refusal on before_time raises and warns instead of reporting deletedSegments
+    monkeypatch.setattr(istore, 'delete_file', real_delete)
+    monkeypatch.setattr(istore, 'write_object', refused)
+    with pytest.raises(StorageError, match='read-only'):
+        await reader.delete(before_time=time.time() + 60)
+    assert len(warnings) == 4
+    monkeypatch.setattr(istore, 'write_object', real_write)
+
+
+@pytest.mark.asyncio
+async def test_delete_treats_already_missing_store_files_as_idempotent(istore, spool_root, monkeypatch):
+    """StorageNotFoundError on an already-removed segment does not fail delete_all."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    for index in range(2):
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        writer.append(stamp(output_event(f'run-{index}')))
+        assert await writer.end_run('ok') is True
+
+    await istore.delete_file(STORE_PREFIX + segment_store_path(PROJECT, SOURCE, KIND, 0))
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    assert await reader.delete(delete_all=True) == {'deletedSegments': 2}
+    with pytest.raises(StorageNotFoundError):
+        await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND))
+
+
+@pytest.mark.asyncio
+async def test_delete_all_refused_keeps_pending_flush_writer_and_spool(istore, spool_root, monkeypatch):
+    """When the store refuses delete_all, a pending-flush writer and its unuploaded spool are left intact."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 10.0)
+    monkeypatch.setattr(run_log, '_warn', lambda _msg: None)
+
+    async def refused(*args, **kwargs):
+        raise StorageError('store read-only')
+
+    monkeypatch.setattr(istore, 'write_object', refused)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    try:
+        writer.append(stamp(output_event('pending')))
+        assert await writer.end_run('ok', '') is False
+        assert writer.has_pending_flush is True
+        spooled_file = writer._spool_path(0)
+        assert os.path.exists(spooled_file)
+
+        monkeypatch.setattr(istore, 'delete_file', refused)
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        with pytest.raises(StorageError, match='read-only'):
+            await reader.delete(delete_all=True)
+
+        assert writer.has_pending_flush is True
+        assert list(writer._upload_queue) == [0]
+        assert os.path.exists(spooled_file)
+        assert run_log.WRITERS
+    finally:
+        await writer._tear_down()
+
+
+@pytest.mark.asyncio
+async def test_delete_before_time_refused_keeps_spooled_and_concurrent_seal(istore, spool_root, monkeypatch):
+    """Control-write refusal on before_time raises, warns, and keeps spooled and mid-await sealed segments."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 10.0)
+    warnings: list[str] = []
+    monkeypatch.setattr(run_log, '_warn', warnings.append)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    try:
+        writer.append(stamp(output_event('first')))
+        writer._seal_active()
+        writer.append(stamp(output_event('second')))
+        sealed = False
+
+        async def refuse_and_seal(*args, **kwargs):
+            nonlocal sealed
+            if not sealed:
+                sealed = True
+                writer._seal_active()
+            raise StorageError('store read-only')
+
+        monkeypatch.setattr(istore, 'write_object', refuse_and_seal)
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        with pytest.raises(StorageError, match='read-only'):
+            await reader.delete(before_time=time.time() + 60)
+
+        assert warnings
+        assert [s['id'] for s in writer._control['segments']] == [0, 1]
+        assert list(writer._upload_queue) == [0, 1]
+        assert os.path.exists(writer._spool_path(0)) and os.path.exists(writer._spool_path(1))
+    finally:
+        await writer._tear_down()
+
+
 # =============================================================================
 # EVERY STORED LINE IS BOUNDED, WHATEVER CARRIES ITS SIZE
 # =============================================================================
