@@ -17,13 +17,14 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from contract_checks import cli, engine_env
 from contract_checks.engine_env import DoesNotResolve
-from contract_checks.trees import Tree
+from contract_checks.trees import REPO_ROOT, SCANNED_TREES, Tree
 
 _NO_SOLUTION = (
     'Failed to compile constraints: crewai==1.15.52 ... we can conclude that your requirements are unsatisfiable.'
@@ -307,6 +308,8 @@ def test_run_checks_a_refused_file_in_a_process_of_its_own_and_adds_its_counts(t
     def fake_run(command, check):
         assert check is False
         started.append(command)
+        components = Path(command[command.index('--components-file') + 1])
+        assert json.loads(components.read_text(encoding='utf-8')) == ['t/own_node']
         counts = Path(command[command.index('--counts-file') + 1])
         counts.write_text(json.dumps({'passed': 3, 'skipped': 1, 'failed': 1}), encoding='utf-8')
         return subprocess.CompletedProcess(command, 1)
@@ -668,6 +671,50 @@ def test_a_file_a_tree_names_is_installed_and_held_by_every_component_of_the_tre
     assert runs == [str(extra)]
 
 
+def test_a_file_a_tree_names_that_fails_to_install_leaves_the_others_installed(
+    two_components, monkeypatch, tmp_path, capsys
+):
+    """One named file that cannot be installed is one ``[install-failed]`` row: the next file still installs."""
+    broken, needed = tmp_path / 'broken.txt', tmp_path / 'needed.txt'
+    broken.write_text('cmarkgfm\n', encoding='utf-8')
+    needed.write_text('ccownfolderpkg\n', encoding='utf-8')
+    broken, needed = broken.resolve(), needed.resolve()
+    (tree,) = cli.SCANNED_TREES
+    monkeypatch.setattr(
+        cli,
+        'SCANNED_TREES',
+        [Tree(name=tree.name, root=tree.root, internal_packages=tree.internal_packages, requirements=(broken, needed))],
+    )
+    fake, installed = _refuse(set())
+
+    def depends(path: str, shared: bool = True) -> None:
+        if Path(path) == broken:
+            raise RuntimeError('no wheel for this platform')
+        fake(path, shared)
+
+    monkeypatch.setattr(cli, 'depends', depends)
+
+    assert cli.main([]) == 0
+    assert installed == [two_components['ok_node'], two_components['own_node'], needed]
+    out, err = capsys.readouterr()
+    assert f'[install-failed] {broken}: RuntimeError: no wheel for this platform' in err
+    assert '2 passed, 0 skipped, 0 failed' in out
+
+
+def test_the_client_python_tree_names_what_its_pyproject_declares_for_run_time():
+    """The client's packages come from a file with pyproject's dependencies and [otel] extra alone: no test-only one."""
+    (tree,) = [tree for tree in SCANNED_TREES if tree.name == 'client-python']
+    (named,) = tree.requirements
+    lines = [line.strip() for line in named.read_text(encoding='utf-8').splitlines()]
+    pyproject = tomllib.loads((REPO_ROOT / 'packages' / 'client-python' / 'pyproject.toml').read_text(encoding='utf-8'))
+    project = pyproject['project']
+
+    assert [line for line in lines if line and not line.startswith('#')] == [
+        *project['dependencies'],
+        *project['optional-dependencies']['otel'],
+    ]
+
+
 @pytest.mark.parametrize('second_refused', [False, True], ids=['second-installed', 'second-refused'])
 def test_a_component_with_another_file_beside_a_refused_one_is_a_failure(
     two_components, monkeypatch, capsys, second_refused
@@ -694,6 +741,97 @@ def test_a_component_with_another_file_beside_a_refused_one_is_a_failure(
     # ok_node's check, one per process started, the component's row
     assert f'{3 if second_refused else 2} passed, 0 skipped, 1 failed' in out
     assert code == 1
+
+
+def test_the_guard_counts_a_file_the_run_installed_though_its_marker_changes_after(two_components, monkeypatch, capsys):
+    """The run reads its own record of what it installed, not the markers again: an edit during the run changes nothing."""
+    extra = (two_components['own_node'].parent / 'requirements_extra.txt').resolve()
+    extra.write_text('ccownfolderpkg\n', encoding='utf-8')
+    fake, installed = _refuse({two_components['own_node']})
+
+    def depends(path: str, shared: bool = True) -> None:
+        fake(path, shared)
+        if Path(path) == extra:
+            extra.write_text('ccownfolderpkg  # contract-check: disable\n', encoding='utf-8')
+
+    monkeypatch.setattr(cli, 'depends', depends)
+    runs = []
+    monkeypatch.setattr(cli.subprocess, 'run', _counted_run(runs))
+
+    assert cli.main([]) == 1
+    assert extra in installed
+    assert '[FAIL] t/own_node: holds more than one requirements file' in capsys.readouterr().out
+
+
+def test_run_hands_on_the_components_it_selected_with_a_file_they_hold(two_components, monkeypatch):
+    """A file both components hold: the run hands on both, or the one its filter selects."""
+    shared = (two_components['ok_node'].parent.parent / 'requirements_shared.txt').resolve()
+    shared.write_text('ccownfolderpkg\n', encoding='utf-8')
+    fake, _ = _refuse({shared})
+    monkeypatch.setattr(cli, 'depends', fake)
+    handed = []
+
+    def fake_run(command, check):
+        handed.append(json.loads(Path(command[command.index('--components-file') + 1]).read_text(encoding='utf-8')))
+        Path(command[command.index('--counts-file') + 1]).write_text(
+            json.dumps({'passed': 0, 'skipped': 0, 'failed': 0}), encoding='utf-8'
+        )
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, 'run', fake_run)
+
+    cli.main([])
+    cli.main(['--pattern=t/own_node'])
+    assert handed == [['t/ok_node', 't/own_node'], ['t/own_node']]
+
+
+def test_own_folder_process_checks_the_components_its_run_handed_on_and_no_others(
+    two_components, monkeypatch, tmp_path, capsys
+):
+    """A file both components hold, handed on with one: the process checks that one, as its run decided."""
+    shared = (two_components['ok_node'].parent.parent / 'requirements_shared.txt').resolve()
+    shared.write_text('ccownfolderpkg\n', encoding='utf-8')
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: None)
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+    components, counts = tmp_path / 'components.json', tmp_path / 'counts.json'
+    components.write_text(json.dumps(['t/own_node']), encoding='utf-8')
+
+    code = cli.main(
+        ['--verbose', '--own-folder', str(shared), '--counts-file', str(counts), '--components-file', str(components)]
+    )
+
+    out = capsys.readouterr().out
+    assert '[OK  ] t/own_node/ccownfolderpkg' in out
+    assert 't/ok_node/' not in out
+    assert json.loads(counts.read_text(encoding='utf-8')) == {'passed': 1, 'skipped': 0, 'failed': 0}
+    assert code == 0
+
+
+@pytest.mark.parametrize('handed', [['t/ok_node'], ['t/own_node', 't/ok_node']], ids=['other', 'one-of-two'])
+def test_own_folder_process_refuses_a_component_handed_on_that_no_longer_holds_its_file(
+    two_components, monkeypatch, tmp_path, capsys, handed
+):
+    """The layout changed after the run decided: the process does not check other work in its place."""
+    installed = []
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: installed.append(path))
+    components, counts = tmp_path / 'components.json', tmp_path / 'counts.json'
+    components.write_text(json.dumps(handed), encoding='utf-8')
+
+    code = cli.main(
+        [
+            '--own-folder',
+            str(two_components['own_node']),
+            '--counts-file',
+            str(counts),
+            '--components-file',
+            str(components),
+        ]
+    )
+
+    assert f'error: {two_components["own_node"]} is no longer held by t/ok_node' in capsys.readouterr().err
+    assert installed == []
+    assert not counts.exists()
+    assert code == 2
 
 
 @pytest.mark.parametrize('marker', ['disable', 'skip-install'])

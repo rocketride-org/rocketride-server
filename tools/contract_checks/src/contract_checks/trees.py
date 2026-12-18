@@ -61,10 +61,11 @@ SCANNED_TREES: list[Tree] = [
         name='client-python',
         root=REPO_ROOT / 'packages' / 'client-python' / 'src' / 'rocketride',
         internal_packages=frozenset({'rocketride'}),
-        # otelbridge imports the OTLP/HTTP exporter of the [otel] extra, which no file
-        # under root names; this file carries it into the engine for client-python's
-        # own tests. agent_crewai's install used to bring it into the checking process.
-        requirements=(REPO_ROOT / 'packages' / 'client-python' / 'tests' / 'requirements.txt',),
+        # No file under root names what the client needs at run time: pathspec, and the
+        # OTLP/HTTP exporter of the [otel] extra that otelbridge imports (agent_crewai's
+        # install used to bring it into the checking process). The file holds pyproject's
+        # dependencies and that extra alone, so no test-only package can block them.
+        requirements=(REPO_ROOT / 'tools' / 'contract_checks' / 'requirements-client-python.txt',),
     ),
     Tree(
         name='rocketlib',
