@@ -18,10 +18,11 @@ against the engine from your own application.
 ## Install
 
 ```bash
-npm install rocketride    # or: yarn add rocketride / pnpm add rocketride
+npm install rocketride@2.0.0    # or: yarn add rocketride@2.0.0 / pnpm add rocketride@2.0.0
 ```
 
-The [`rocketride` CLI](/connect/cli) is installed with the package.
+This page is for `rocketride` 2.0.0, against engine 4.0 or RocketRide Cloud. The
+[`rocketride` CLI](/connect/cli) is installed with the package.
 
 ## Quickstart
 
@@ -44,6 +45,35 @@ await client.disconnect();
 `dropper`; if your pipeline source is `chat`, use
 [`client.chat()`](/clients/typescript/chat). No pipeline yet? The
 [IDE walkthrough](/quickstart/ide-walkthrough) builds one in minutes.
+
+## Chat: one options object
+
+`chat()` takes a single object, `{ token, question }`: `token` is the control id
+from `use()` (or the pipeline's address) and `question` is a `Question`, not a
+string. The result's `answers` is a list with one entry per answer (a string for a plain
+question):
+
+```typescript
+import { RocketRideClient, Question } from 'rocketride';
+
+const client = new RocketRideClient(); // reads ROCKETRIDE_URI and ROCKETRIDE_APIKEY
+await client.connect();
+const { token } = await client.use({ filepath: './chat.pipe' });
+try {
+	const question = new Question();
+	question.addQuestion('What is the capital of France?');
+	const result = await client.chat({ token, question });
+	console.log(result.answers?.[0]);
+} finally {
+	await client.terminate(token);
+	await client.disconnect();
+}
+```
+
+See [Chat](/clients/typescript/chat) for structured answers and multi-turn
+questions, and the
+[support agent recipe](/examples/sdk-agent-recipes#recipe-a-support-agent-with-two-read-only-specialists)
+for a complete multi-agent program.
 
 ## Explore the SDK
 

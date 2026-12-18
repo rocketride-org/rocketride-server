@@ -1,6 +1,7 @@
 ---
 title: Chat
 sidebar_position: 7
+description: "Ask a pipeline questions from TypeScript: build a Question, send it with chat({ token, question }), and read the answers list."
 ---
 
 # Chat
@@ -42,7 +43,8 @@ multi-turn), `addDocuments`, `addGoal`, and `addQuestion`.
 const response = await client.chat({ token, question });
 ```
 
-`chat({ token, question, onSSE? })` — the optional `onSSE` callback streams
+`chat({ token, question, onSSE? })` takes one options object. `token` is the
+control id from `use()` or `submit()`, or the pipeline's address. The optional `onSSE` callback streams
 server-sent events (token-by-token output) as they arrive. The final answer is in
 the result body.
 

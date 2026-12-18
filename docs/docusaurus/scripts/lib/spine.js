@@ -73,6 +73,7 @@ const SPINE = [
 			{ id: 'guides/when-to-use-rocketride', label: 'When to Use RocketRide' },
 			{ id: 'guides/human-in-the-loop', label: 'Human Approval and Review Loops' },
 			{ id: 'guides/framework-agents', label: 'Framework Agent Nodes' },
+			{ id: 'guides/pipelines-in-code', label: 'Pipelines in Code' },
 			{ id: 'guides/agent-to-production', label: 'Agent to Production' },
 			{ id: 'guides/local-models', label: 'Local Models' },
 			// Placeholder until the content pass (plan phase 2).
@@ -91,6 +92,7 @@ const SPINE = [
 		items: [
 			{ id: 'examples/hello-engine', label: 'Hello Engine' },
 			{ id: 'examples/agent-templates', label: 'Agent Templates' },
+			{ id: 'examples/sdk-agent-recipes', label: 'SDK Agent Recipes' },
 			{ id: 'examples/rag-pipeline', label: 'RAG Pipeline' },
 			{ id: 'examples/webhook-pipeline', label: 'Webhook Pipeline' },
 			{ id: 'examples/document-extraction', label: 'Document Extraction' },

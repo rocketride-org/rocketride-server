@@ -1,0 +1,415 @@
+---
+title: SDK agent recipes
+description: "Two complete SDK recipes in Python and TypeScript: a support agent that delegates to two read-only specialist agents, and a research crew."
+---
+
+# SDK agent recipes
+
+These recipes build on [Integrate a pipeline with an SDK](/quickstart/sdk-integration), which covers the pinned
+versions, the engine check and chat. Each one defines the pipeline in code, so the script is the whole recipe.
+
+## Recipe: a support agent with two read-only specialists
+
+One orchestrator agent answers support questions by delegating to two specialist
+agents. Each specialist has one HTTP tool that can only send GET requests to one
+site, so no agent in the pipeline can change anything. The pipeline is defined in
+code, so the script is the whole recipe.
+
+- `lead_1` is the orchestrator. It reads the question and calls a specialist as a
+  tool, by `<node id>.run_agent`.
+- `status_1` reads your public status page; `docs_1` reads your help center.
+  Replace the two example URLs and their URL patterns with your own.
+- One Anthropic model node (`llm_1`, `claude-haiku-4-5`) and one memory node
+  serve all three agents.
+- The agent node, RocketRide Wave (`agent_rocketride`), is marked experimental.
+
+Before the first run, choose an Anthropic connection for `llm_1` in Settings >
+Agent Connections. The script validates the pipeline first; `validate()` records
+what the pipeline needs, so after the first run it is listed there.
+
+### Python
+
+```python
+import asyncio
+import sys
+
+from rocketride import Question, RocketRideClient
+
+
+def read_only_http(node_id: str, agent_id: str, url_pattern: str) -> dict:
+    """An HTTP tool that can only GET from one site."""
+    return {
+        'id': node_id,
+        'provider': 'rocketride.tool_http_request',
+        'config': {
+            'type': 'rocketride.tool_http_request',
+            'allowPOST': False,
+            'allowPUT': False,
+            'allowPATCH': False,
+            'allowDELETE': False,
+            'urlWhitelist': [{'whitelistPattern': url_pattern}],
+        },
+        'control': [{'classType': 'tool', 'from': agent_id}],
+    }
+
+
+SUPPORT_AGENT = {
+    'schema': 2,
+    'project_id': 'support-agent',
+    'source': 'chat_1',
+    'components': [
+        {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}},
+        {
+            'id': 'lead_1',
+            'provider': 'rocketride.agent_rocketride',
+            'config': {
+                'instructions': [
+                    'You are the support lead. For questions about outages or incidents, call status_1.run_agent. '
+                    'For how-to questions, call docs_1.run_agent. Answer from what they report and say which one you asked.',
+                    'Never promise refunds or account changes: you can only read.',
+                ],
+                'max_waves': 6,
+            },
+            'input': [{'lane': 'questions', 'from': 'chat_1'}],
+        },
+        {
+            'id': 'status_1',
+            'provider': 'rocketride.agent_rocketride',
+            'config': {
+                'agent_description': 'Status specialist. Reads the public status page and reports current incidents.',
+                'instructions': ['Read https://status.example.com/api/v2/summary.json and report only what it says.'],
+                'max_waves': 4,
+            },
+            'control': [{'classType': 'tool', 'from': 'lead_1'}],
+        },
+        {
+            'id': 'docs_1',
+            'provider': 'rocketride.agent_rocketride',
+            'config': {
+                'agent_description': 'Docs specialist. Reads help-center pages and answers how-to questions with the page URL.',
+                'instructions': ['Read pages under https://help.example.com/ and quote the steps with the URL.'],
+                'max_waves': 4,
+            },
+            'control': [{'classType': 'tool', 'from': 'lead_1'}],
+        },
+        read_only_http('status_http', 'status_1', r'^https://status\.example\.com/'),
+        read_only_http('docs_http', 'docs_1', r'^https://help\.example\.com/'),
+        {
+            'id': 'llm_1',
+            'provider': 'rocketride.llm_anthropic',
+            'config': {'model': 'claude-haiku-4-5'},
+            'control': [
+                {'classType': 'llm', 'from': 'lead_1'},
+                {'classType': 'llm', 'from': 'status_1'},
+                {'classType': 'llm', 'from': 'docs_1'},
+            ],
+        },
+        {
+            'id': 'memory_1',
+            'provider': 'rocketride.memory_internal',
+            'config': {},
+            'control': [
+                {'classType': 'memory', 'from': 'lead_1'},
+                {'classType': 'memory', 'from': 'status_1'},
+                {'classType': 'memory', 'from': 'docs_1'},
+            ],
+        },
+        {
+            'id': 'response_1',
+            'provider': 'rocketride.response_answers',
+            'config': {'laneName': 'answers'},
+            'input': [{'lane': 'answers', 'from': 'lead_1'}],
+        },
+    ],
+}
+
+
+async def main(message: str) -> int:
+    # RocketRideClient() reads ROCKETRIDE_URI and ROCKETRIDE_APIKEY
+    async with RocketRideClient() as client:
+        await client.ping()  # raises if the engine does not answer
+
+        check = await client.validate(pipeline=SUPPORT_AGENT)
+        unbound = [c['id'] for c in check.get('credentials', []) if c.get('status') != 'bound']
+        if unbound:
+            print(f'Choose a connection for {", ".join(unbound)} in Settings > Agent Connections, then run again.')
+            return 1
+        if check['errors']:
+            print('Pipeline errors:', check['errors'])
+            return 1
+
+        started = await client.use(pipeline=SUPPORT_AGENT)
+        token = started['token']  # the control id; never store it
+        try:
+            question = Question()
+            question.addQuestion(message)
+            result = await client.chat(token=token, question=question)
+            if result.get('error'):
+                print('A node failed:', result['error'])
+                return 1
+            answer = (result.get('answers') or [''])[0]
+            if isinstance(answer, str) and answer.startswith('**LLM error**'):
+                print('The model call failed:', answer)
+                return 1
+            print(answer)
+            return 0
+        finally:
+            await client.terminate(token)
+
+
+if __name__ == '__main__':
+    sys.exit(asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else 'Is anything down right now?')))
+```
+
+### TypeScript
+
+Run it with `npx tsx support-agent.ts "<question>"`.
+
+```typescript
+import { RocketRideClient, Question, type PipelineConfig } from 'rocketride';
+
+function readOnlyHttp(id: string, agentId: string, urlPattern: string) {
+	return {
+		id,
+		provider: 'rocketride.tool_http_request',
+		config: {
+			type: 'rocketride.tool_http_request',
+			allowPOST: false,
+			allowPUT: false,
+			allowPATCH: false,
+			allowDELETE: false,
+			urlWhitelist: [{ whitelistPattern: urlPattern }],
+		},
+		control: [{ classType: 'tool', from: agentId }],
+	};
+}
+
+const supportAgent: PipelineConfig = {
+	schema: 2,
+	project_id: 'support-agent',
+	source: 'chat_1',
+	components: [
+		{ id: 'chat_1', provider: 'rocketride.chat', config: {} },
+		{
+			id: 'lead_1',
+			provider: 'rocketride.agent_rocketride',
+			config: {
+				instructions: [
+					'You are the support lead. For questions about outages or incidents, call status_1.run_agent. ' +
+						'For how-to questions, call docs_1.run_agent. Answer from what they report and say which one you asked.',
+					'Never promise refunds or account changes: you can only read.',
+				],
+				max_waves: 6,
+			},
+			input: [{ lane: 'questions', from: 'chat_1' }],
+		},
+		{
+			id: 'status_1',
+			provider: 'rocketride.agent_rocketride',
+			config: {
+				agent_description: 'Status specialist. Reads the public status page and reports current incidents.',
+				instructions: ['Read https://status.example.com/api/v2/summary.json and report only what it says.'],
+				max_waves: 4,
+			},
+			control: [{ classType: 'tool', from: 'lead_1' }],
+		},
+		{
+			id: 'docs_1',
+			provider: 'rocketride.agent_rocketride',
+			config: {
+				agent_description: 'Docs specialist. Reads help-center pages and answers how-to questions with the page URL.',
+				instructions: ['Read pages under https://help.example.com/ and quote the steps with the URL.'],
+				max_waves: 4,
+			},
+			control: [{ classType: 'tool', from: 'lead_1' }],
+		},
+		readOnlyHttp('status_http', 'status_1', '^https://status\\.example\\.com/'),
+		readOnlyHttp('docs_http', 'docs_1', '^https://help\\.example\\.com/'),
+		{
+			id: 'llm_1',
+			provider: 'rocketride.llm_anthropic',
+			config: { model: 'claude-haiku-4-5' },
+			control: [
+				{ classType: 'llm', from: 'lead_1' },
+				{ classType: 'llm', from: 'status_1' },
+				{ classType: 'llm', from: 'docs_1' },
+			],
+		},
+		{
+			id: 'memory_1',
+			provider: 'rocketride.memory_internal',
+			config: {},
+			control: [
+				{ classType: 'memory', from: 'lead_1' },
+				{ classType: 'memory', from: 'status_1' },
+				{ classType: 'memory', from: 'docs_1' },
+			],
+		},
+		{
+			id: 'response_1',
+			provider: 'rocketride.response_answers',
+			config: { laneName: 'answers' },
+			input: [{ lane: 'answers', from: 'lead_1' }],
+		},
+	],
+};
+
+async function main(message: string): Promise<number> {
+	// new RocketRideClient() reads ROCKETRIDE_URI and ROCKETRIDE_APIKEY from process.env
+	const client = new RocketRideClient();
+	await client.connect();
+	try {
+		await client.ping(); // throws if the engine does not answer
+
+		const check = await client.validate({ pipeline: supportAgent });
+		const unbound = (check.credentials ?? []).filter((c) => c.status !== 'bound').map((c) => c.id);
+		if (unbound.length > 0) {
+			console.log(`Choose a connection for ${unbound.join(', ')} in Settings > Agent Connections, then run again.`);
+			return 1;
+		}
+		if (check.errors.length > 0) {
+			console.log('Pipeline errors:', check.errors);
+			return 1;
+		}
+
+		const { token } = await client.use({ pipeline: supportAgent }); // the control id; never store it
+		try {
+			const question = new Question();
+			question.addQuestion(message);
+			const result = await client.chat({ token, question });
+			if (result.error) {
+				console.log('A node failed:', result.error);
+				return 1;
+			}
+			const answer = result.answers?.[0];
+			if (typeof answer === 'string' && answer.startsWith('**LLM error**')) {
+				console.log('The model call failed:', answer);
+				return 1;
+			}
+			console.log(answer);
+			return 0;
+		} finally {
+			await client.terminate(token);
+		}
+	} finally {
+		await client.disconnect();
+	}
+}
+
+main(process.argv[2] ?? 'Is anything down right now?')
+	.then((code) => process.exit(code))
+	.catch((err) => {
+		console.error(err);
+		process.exit(1);
+	});
+```
+
+### What happens when something fails
+
+| Failure | What the script sees | What to do |
+| --- | --- | --- |
+| The engine is not running or the key is wrong | `ping()` or `connect()` raises | Start the engine, check `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` |
+| No connection chosen for `llm_1` | `validate()` reports it under `credentials` with a status other than `bound`; `use()` would be refused with `TASK_AUTH_REQUIRED` | Choose an Anthropic connection in Settings > Agent Connections |
+| A node fails on the question | The result has an `error` key | Read the message; the run is still up until `terminate()` |
+| The model call fails | The answer is a string that starts with `**LLM error**` | Check the connection and the model name |
+| A specialist's HTTP call is refused (a URL outside its pattern, a method that is off, a private address) | The tool call fails; the agent gets the error in its next planning step and the run goes on | Check the URL pattern and that the site is public |
+
+Teardown: `terminate()` in the `finally` block stops the pipeline whether or not
+the question succeeded. A pipeline you do not stop ends on its own after its idle
+time-to-live (`ttl`).
+
+## Recipe: a research crew
+
+A researcher agent reads a page and hands its findings to an analyst agent, which
+writes the answer. It is the same pattern as the support agent with one specialist
+and no validation step. Choose an Anthropic connection for `llm_1` before the
+first run.
+
+```python
+import asyncio
+import sys
+
+from rocketride import Question, RocketRideClient
+
+RESEARCH_CREW = {
+    'schema': 2,
+    'project_id': 'research-crew',
+    'source': 'chat_1',
+    'components': [
+        {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}},
+        {
+            'id': 'analyst_1',
+            'provider': 'rocketride.agent_rocketride',
+            'config': {
+                'instructions': [
+                    'You are the analyst. Call researcher_1.run_agent with the question and any URL it names.',
+                    'Turn the findings into three bullet points and a Sources line with the URLs actually read.',
+                ],
+                'max_waves': 6,
+            },
+            'input': [{'lane': 'questions', 'from': 'chat_1'}],
+        },
+        {
+            'id': 'researcher_1',
+            'provider': 'rocketride.agent_rocketride',
+            'config': {
+                'agent_description': 'Researcher. Give it a question and a URL; it reads the page and reports what it says.',
+                'instructions': ['Read the page with the HTTP tool and report only what it says, with the URL.'],
+                'max_waves': 6,
+            },
+            'control': [{'classType': 'tool', 'from': 'analyst_1'}],
+        },
+        {
+            'id': 'http_1',
+            'provider': 'rocketride.tool_http_request',
+            'config': {
+                'type': 'rocketride.tool_http_request',
+                'allowPOST': False,
+                'allowPUT': False,
+                'allowPATCH': False,
+                'allowDELETE': False,
+            },
+            'control': [{'classType': 'tool', 'from': 'researcher_1'}],
+        },
+        {
+            'id': 'llm_1',
+            'provider': 'rocketride.llm_anthropic',
+            'config': {'model': 'claude-haiku-4-5'},
+            'control': [{'classType': 'llm', 'from': 'analyst_1'}, {'classType': 'llm', 'from': 'researcher_1'}],
+        },
+        {
+            'id': 'memory_1',
+            'provider': 'rocketride.memory_internal',
+            'config': {},
+            'control': [{'classType': 'memory', 'from': 'analyst_1'}, {'classType': 'memory', 'from': 'researcher_1'}],
+        },
+        {
+            'id': 'response_1',
+            'provider': 'rocketride.response_answers',
+            'config': {'laneName': 'answers'},
+            'input': [{'lane': 'answers', 'from': 'analyst_1'}],
+        },
+    ],
+}
+
+
+async def main(message: str) -> None:
+    async with RocketRideClient() as client:
+        started = await client.use(pipeline=RESEARCH_CREW)
+        token = started['token']
+        try:
+            question = Question()
+            question.addQuestion(message)
+            result = await client.chat(token=token, question=question)
+            print((result.get('answers') or ['(no answer)'])[0])
+        finally:
+            await client.terminate(token)
+
+
+if __name__ == '__main__':
+    asyncio.run(main(' '.join(sys.argv[1:]) or 'Summarize https://www.python.org/downloads/'))
+```
+
+The [agent templates](/examples/agent-templates) have more pipelines of this shape
+as `.pipe` files, and [How agents run](/concepts/how-agents-run) explains the
+agent loop, memory and stopping rules.

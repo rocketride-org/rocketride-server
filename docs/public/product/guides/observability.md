@@ -107,6 +107,10 @@ rather than returning partial silence.
   LLM tokens, and the block is a status total, not the amount debited from the owner. On a shared
   engine the block holds your control's own charges, not the engine total, and
   a run log read by anyone other than that control's user leaves it out.
+- **LLM token counts:** a `send()` or `chat()` result carries `tokens`, the
+  model's token counts, when the model reports them (see
+  [What send() returns](/quickstart/sdk-integration#what-send-returns)). These
+  are the provider's tokens, separate from the compute credits above.
 - **OpenTelemetry export:** `rocketride otel` ships with the Python client
   (`pip install 'rocketride[otel]'`) and exports live traces and metrics from a
   running engine over OTLP to any collector, including Jaeger, Grafana Tempo,

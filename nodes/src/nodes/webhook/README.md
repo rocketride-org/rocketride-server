@@ -41,13 +41,36 @@ Use **Webhook** when another system can send an HTTP request, **Chat** when peop
 
 ## Authentication
 
-On startup, Webhook, Chat, and Dropper publish an interface URL plus a public authorization key and private token in the monitor information. The Chat and Dropper button URLs include the public authorization key as the `auth` query parameter; Tools does not publish a user-facing URL. Treat the private token as a secret and restrict access to monitor information that contains it.
+No URL carries a credential, and the published endpoint information holds none. A caller of the Webhook endpoint sends a RocketRide API key (`rr_...`) in the `Authorization` header: `Authorization: Bearer rr_...`. The key is an account key, or a key scoped to this pipeline's endpoint, minted from its Endpoint Info panel. On a self-hosted engine the key is the value the engine was started with (`RR_APIKEY`). A request without a valid key is refused with 401.
+
+The query string never carries a credential or an address: a request that names `auth`, `token`, `teamId` or `runKind` in its query string is refused with HTTP 400 and a message such as `'auth' is not a parameter on this door: the address rides the path and the credential the Authorization header`. Other query-string names are per-call parameters; a name the pipeline does not declare comes back as an item error with `code` `TASK_PARAM_REJECTED`, under HTTP 200.
+
+Chat and Dropper publish no URL of their own: their button opens the Playground on the source, which signs in like any other app. Tools publishes no user-facing URL.
 
 ## Notes
 
 ### Calling it from code
 
 To send data to a running pipeline from Python or TypeScript instead of over HTTP, use the SDK's `send()`; see [What send() returns](/quickstart/sdk-integration#what-send-returns) for the result shape and how a node failure is reported. To call the endpoint over HTTP, see the [Webhook Pipeline](/examples/webhook-pipeline) example.
+
+### Call it over HTTP
+
+A running Webhook pipeline takes `POST /webhook/{developerId.pipelineId.source}` on the engine's port (`/task/data/{address}` is the same endpoint). The address is one path segment: your developer id, the pipeline's `project_id` and its source id. The bare `POST /webhook` works only with a key scoped to exactly one endpoint.
+
+```bash
+curl -X POST "http://localhost:5565/webhook/rocketride.webhook-example.source_1" \
+  -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
+  -H "Content-Type: application/rocketride-question" \
+  -d '{"type":"question","questions":[{"text":"What is the capital of France?"}]}'
+```
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The request was processed. A node that failed, or a query-string parameter the pipeline does not declare, puts an `error` in that item of the body; the status stays 200. |
+| 400 | The request was refused or failed; the body has `"status": "Error"` and the reason. A reserved query-string name is one cause. |
+| 401 | The key is missing or not valid. The body is the plain text `Access denied`. |
+
+One request gets one answer. RocketRide does not retry a webhook call or remove duplicates: a caller that retries sends the body again. The [Webhook Pipeline](/examples/webhook-pipeline) example walks through a full call.
 
 ### Shared server lifecycle
 
