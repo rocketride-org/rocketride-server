@@ -165,6 +165,42 @@ const knownFree = ({
 		...after
 	);
 
+const LIBCXX = '/usr/lib/llvm-18/bin/../include/c++/v1';
+const AWS_SDK = 'Aws::S3::Model::GetObjectRequest::GetResponseChecksumAlgorithmNames() const';
+const STR = 'std::__1::basic_string<char>';
+const VEC = `std::__1::vector<${STR}>`;
+/** The container-overflow of the AWS SDK's checksum names, as symbolized: libc++ frames, the SDK, the caller. */
+const awsVector = ({
+	header = 'container-overflow on address 0x50800129e868 at pc 0x55e8553185a2',
+	accessBy = AWS_SDK,
+	allocatedBy = AWS_SDK,
+	lib = 'libobjstore.so',
+	between = [],
+} = {}) => {
+	const module = binary(`seed/nodes/objstore/${lib}`);
+	return text(
+		SEPARATOR,
+		`==39285==ERROR: AddressSanitizer: ${header}`,
+		'READ of size 24 at 0x50800129e868 thread T0',
+		`    #0 0x55e8553185a1 in __asan_memcpy (${binary('nodetest')}+0x2a45a1) (BuildId: 2ce2)`,
+		`    #1 0x55e855d9d26b in ${STR}::basic_string[abi:ne180100](${STR}&&) ${LIBCXX}/string:925:9`,
+		`    #2 0x55e855d9c5cb in ${VEC}::__swap_out_circular_buffer(int) ${LIBCXX}/vector:990:20`,
+		`    #3 0x55e855d9c5cb in ${VEC}::push_back(${STR}&&) ${LIBCXX}/vector:1455:3`,
+		...between,
+		`    #8 0x7efc918d54fe in ${accessBy} (${module}+0x6d54fe) (BuildId: 6401)`,
+		`    #9 0x7efc91440004 in engine::store::stat(engine::Entry&) ${ROOT}/nodes/src/nodes/objstore/stat.cpp:113:3`,
+		'',
+		'0x50800129e868 is located 72 bytes inside of 96-byte region [0x50800129e820,0x50800129e880)',
+		'allocated by thread T0 here:',
+		`    #0 0x55e855357a0d in operator new(unsigned long) (${binary('nodetest')}+0x2e3a0d) (BuildId: 2ce2)`,
+		`    #1 0x55e855d9c000 in std::__1::allocator<${STR}>::allocate(unsigned long) ${LIBCXX}/allocator.h:117:38`,
+		`    #2 0x55e855d9c100 in ${VEC}::push_back(${STR}&&) ${LIBCXX}/vector:1455:3`,
+		`    #3 0x7efc918d5445 in ${allocatedBy} (${module}+0x6d5445) (BuildId: 6401)`,
+		'',
+		`SUMMARY: AddressSanitizer: container-overflow (${binary('nodetest')}+0x2a45a1) in __asan_memcpy`
+	);
+};
+
 /** Run main() on a directory and capture its exit code, summary and output. */
 async function run(dir, summaryPath, env = { GITHUB_STEP_SUMMARY: summaryPath, GITHUB_WORKSPACE: ROOT }) {
 	const out = [];
@@ -584,7 +620,9 @@ describe('sanitizer report summary', () => {
 			assert.match(result.summary, /`libcxxabi-exception-free` \| 2 \| `report\.1` \|\n/);
 			assert.match(result.summary, /### Known third-party\n\n- `libcxxabi-exception-free`: 2 report\(s\)\. .*issues\/3338/);
 			const row = ['2', 'AddressSanitizer', 'alloc-dealloc-mismatch', 'libcxxabi-exception-free'];
-			assert.equal(result.stdout, `${row.join('\t')}\n`);
+			// The other entry matched nothing in this run: a notice, after the group's line
+			assert.equal(result.stdout.split('\n')[0], row.join('\t'));
+			assert.match(result.stdout, /^::notice::known third-party entry aws-sdk-checksum-names-vector matched no report/m);
 		});
 
 		it('reads the allocating stack under a heading with the thread name', () => {
@@ -693,6 +731,39 @@ describe('sanitizer report summary', () => {
 			assert.equal(reports[0].kind, 'alloc-dealloc-mismatch');
 			const next = parseLog(`${knownFree()}AddressSanitizer:DEADLYSIGNAL\n${ASAN_MISMATCH}`, 'report.1', ROOT);
 			assert.equal(next.length, 2);
+		});
+
+		it('passes the AWS SDK checksum names container-overflow, with libc++ frames above the SDK', async () => {
+			await write('report.1', awsVector());
+			const [report] = parseLog(awsVector(), 'report.1', ROOT);
+			assert.equal(report.known, 'aws-sdk-checksum-names-vector');
+			const result = await run(dir, summaryPath);
+			assert.equal(result.code, 0);
+			assert.match(result.summary, /`aws-sdk-checksum-names-vector` \| 1 \| `report\.1` \|\n/);
+			assert.match(result.summary, /### Known third-party\n\n- `aws-sdk-checksum-names-vector`: 1 report\(s\)\./);
+		});
+
+		it('fails on a container-overflow in another SDK function, another library or our own code', () => {
+			const variants = {
+				'another SDK function': awsVector({ accessBy: 'Aws::S3::Model::PutObjectRequest::GetNames() const' }),
+				'allocated in another function': awsVector({ allocatedBy: 'ap::Names::build()' }),
+				'the same name in another library': awsVector({ lib: 'libother.so' }),
+				'a frame of ours between libc++ and the SDK': awsVector({
+					between: [`    #4 0x7efc918d5000 in ap::Names::add() ${ROOT}/packages/server/Names.cpp:20:5`],
+				}),
+				'another kind': awsVector({ header: 'heap-buffer-overflow on address 0x50800129e868' }),
+			};
+			for (const [name, log] of Object.entries(variants)) {
+				assert.equal(parseLog(log, 'report.1', ROOT)[0].known, null, name);
+			}
+		});
+
+		it('does not skip libc++ frames for the libc++abi entry', () => {
+			const log = knownFree().replace(
+				`    #2 0x7fdb16e46f63 in __cxa_end_catch (${binary('libc++abi.so.1')}+0x29f63)`,
+				`    #2 0x7fdb16e46f63 in std::__1::vector<int>::push_back(int&&) ${LIBCXX}/vector:1455:3`
+			);
+			assert.equal(parseLog(log, 'report.1', ROOT)[0].known, KNOWN_THIRD_PARTY[0].id);
 		});
 
 		it('names a known entry that matched nothing, and still passes', async () => {

@@ -70,6 +70,8 @@ const KNOWN_ISSUE = 'https://github.com/rocketride-org/rocketride-server/issues/
  * `freedBy`, and the same frame of the `allocated by` stack matches `allocatedBy`.
  * A frame is matched as one normalized line, `in <function> (<module path>)`,
  * without offsets or build ids, so a pattern tests the function and the library.
+ * An entry with `outsideLibcxx` tests, in both stacks, the first frame that is
+ * outside the sanitizer runtime and outside libc++'s headers.
  */
 export const KNOWN_THIRD_PARTY = [
 	{
@@ -84,6 +86,23 @@ export const KNOWN_THIRD_PARTY = [
 		reason:
 			'libc++abi frees the message of a caught exception with its own free, ' +
 			'but the message came from the ASan operator new; ASan of clang 18 cannot suppress it by stack.',
+		link: KNOWN_ISSUE,
+	},
+	{
+		id: 'aws-sdk-checksum-names-vector',
+		sanitizer: 'AddressSanitizer',
+		header: 'container-overflow',
+		// The frames of libc++'s own vector code are skipped: the first frame outside it names the vector's owner
+		outsideLibcxx: true,
+		// Both stacks end in the same SDK function, which builds a vector of strings with push_back
+		freedBy:
+			/^in Aws::S3::Model::GetObjectRequest::GetResponseChecksumAlgorithmNames\(\) const \((?:[^()]*\/)?libobjstore\.so\)$/,
+		allocatedBy:
+			/^in Aws::S3::Model::GetObjectRequest::GetResponseChecksumAlgorithmNames\(\) const \((?:[^()]*\/)?libobjstore\.so\)$/,
+		reason:
+			'the AWS SDK linked into the objstore node moves the strings of its own vector while it grows, ' +
+			'and ASan reports a container-overflow on one of them; both stacks lie in that SDK function ' +
+			'and libc++ headers, with no frame of ours above the SDK call.',
 		link: KNOWN_ISSUE,
 	},
 ];
@@ -157,22 +176,31 @@ function isRuntime(text) {
 	return RUNTIME_PATH_RE.test(text) || RUNTIME_NAME_RE.test(text);
 }
 
-/** The first frame outside the sanitizer runtime as a line `in <function> (<module path>)`; '' when none. */
-function leadFrame(stack) {
-	const frame = stack.find((line) => !isRuntime(line));
+// A frame in libc++'s headers, as the symbolizer prints it:
+// `in std::__1::vector<...>::push_back(...) /usr/lib/llvm-18/include/c++/v1/vector:1455:3`
+const LIBCXX_HEADER_RE = /\/include\/c\+\+\/v1\//;
+
+/**
+ * The first frame outside the sanitizer runtime (and, with `skipLibcxx`, outside
+ * libc++'s headers) as a line `in <function> (<module path>)`; '' when none.
+ */
+function leadFrame(stack, skipLibcxx = false) {
+	const frame = stack.find((line) => !isRuntime(line) && !(skipLibcxx && LIBCXX_HEADER_RE.test(line)));
 	return frame ? normalize(frame) : '';
 }
 
 /** The KNOWN_THIRD_PARTY entry a complete report matches, or null. */
-function matchKnown(sanitizer, header, freed, allocated) {
+function matchKnown(sanitizer, header, stacks) {
 	return (
-		KNOWN_THIRD_PARTY.find(
-			(entry) =>
+		KNOWN_THIRD_PARTY.find((entry) => {
+			const { freed, allocated } = entry.outsideLibcxx ? stacks.outsideLibcxx : stacks.plain;
+			return (
 				entry.sanitizer === sanitizer &&
 				header.includes(entry.header) &&
 				entry.freedBy.test(freed) &&
 				entry.allocatedBy.test(allocated)
-		)?.id ?? null
+			);
+		})?.id ?? null
 	);
 }
 
@@ -220,10 +248,13 @@ function toReport({ error, lines }, file, root) {
 	const summary = lines.map((line) => line.match(SUMMARY_RE)).find(Boolean);
 	const stack = framesFrom(lines, 0);
 	const finish = (sanitizer, kind, named, header) => {
-		const freed = leadFrame(stack);
-		const allocated = leadFrame(framesFrom(lines, lines.findIndex((line) => ALLOCATED_RE.test(line))));
+		const allocatedStack = framesFrom(lines, lines.findIndex((line) => ALLOCATED_RE.test(line)));
+		const stacks = {
+			plain: { freed: leadFrame(stack), allocated: leadFrame(allocatedStack) },
+			outsideLibcxx: { freed: leadFrame(stack, true), allocated: leadFrame(allocatedStack, true) },
+		};
 		// Only a block that reached its SUMMARY line is complete enough to match
-		const known = summary ? matchKnown(sanitizer, header, freed, allocated) : null;
+		const known = summary ? matchKnown(sanitizer, header, stacks) : null;
 		return {
 			file,
 			lines: excerpt(lines),
