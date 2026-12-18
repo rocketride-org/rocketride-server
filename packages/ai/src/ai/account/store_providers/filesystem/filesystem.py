@@ -27,6 +27,7 @@ from ...store import (
     fold_path,
     run_to_end,
     store_display_name,
+    store_display_url,
 )
 
 # Import platform-specific locking
@@ -828,7 +829,7 @@ class FilesystemStore(IStore):
         if url.startswith('filesystem://'):
             self._root_path = Path(url[len('filesystem://') :])
         else:
-            raise ValueError(f'Invalid filesystem URL: {url}')
+            raise ValueError(f'Invalid filesystem URL: {store_display_url(url)}')
 
         # The canonical (Windows: \\?\-prefixed) root — every path in this
         # class derives from it by joining, so the whole store operates in
