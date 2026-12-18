@@ -1670,6 +1670,14 @@ class TaskServer(DAPBase):
         if hasattr(conn, 'release_profiler'):
             conn.release_profiler()
 
+        # Close any data pipes still open for this connection before awaiting
+        # (idempotent if on_closing or _end_session already retired them)
+        if hasattr(conn, '_close_session_pipes'):
+            try:
+                conn._close_session_pipes()
+            except Exception as e:
+                self.debug_message(f'Error closing data pipes for connection {connection_id}: {e}')
+
         # Remove connection from active connections registry
         if connection_id in self._connections:
             del self._connections[connection_id]
