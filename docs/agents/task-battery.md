@@ -1,3 +1,7 @@
+---
+description: "The acceptance test for the agent docs: questions a real user would ask a coding agent about RocketRide, with the scoring passes and results."
+---
+
 # RocketRide User Task Battery — 506 Acceptance Questions
 
 Purpose: the acceptance test for the agent-doc rewrite. Every item is something a
@@ -623,7 +627,7 @@ fourth pass. Per-item scores in the tables below are the 10/21 measurement.
 
 ---
 
-# Addendum — 2026-10-21: 250 questions on the current surface
+## Addendum — 2026-10-21: 250 questions on the current surface
 
 Added for the capabilities that landed after the third pass: the dev-tool
 contract, the realm-owned client, node authoring, and the two hosts as
@@ -637,7 +641,7 @@ scored high only where the docs explicitly state the correct non-obvious
 answer; a silent doc scores a trap 0–3 because the agent would guess the
 plausible-but-wrong answer.
 
-## X. Dev tools — the two mounts — avg 9.5
+### X. Dev tools — the two mounts — avg 9.5
 
 | Score | Question |
 | --- | --- |
@@ -674,7 +678,7 @@ plausible-but-wrong answer.
 | 10 | Why does my tool receive no `client` prop, and what do I use instead? |
 | 7 | Port a tool written against the old `peer` prop to the channel-only contract. |
 
-## Y. Node development — avg 2.7
+### Y. Node development — avg 2.7
 
 | Score | Question |
 | --- | --- |
@@ -719,7 +723,7 @@ plausible-but-wrong answer.
 | 1 | Handle a malformed input document without taking the run down. |
 | 3 | Document my node so an agent can configure it without reading its source. |
 
-## Z. Advanced pipeline development — avg 7.1
+### Z. Advanced pipeline development — avg 7.1
 
 | Score | Question |
 | --- | --- |
@@ -758,7 +762,7 @@ plausible-but-wrong answer.
 | 10 | Set trace level and debug output for one deployed source only. |
 | 9 | Explain the difference between deploying a pipeline and publishing an app containing it. |
 
-## AA. VS Code extension development — avg 4.1
+### AA. VS Code extension development — avg 4.1
 
 | Score | Question |
 | --- | --- |
@@ -799,7 +803,7 @@ plausible-but-wrong answer.
 | 7 | Profile the engine from inside VS Code and read the result. |
 | 3 | Add a setting to the extension and read it from both the host and a webview. |
 
-## AB. Browser-based development — avg 7.3
+### AB. Browser-based development — avg 7.3
 
 | Score | Question |
 | --- | --- |
@@ -836,7 +840,7 @@ plausible-but-wrong answer.
 | 8 | Make my app's status bar reflect engine liveness without polling. |
 | 2 | Profile a browser app whose first paint is slow. |
 
-## AC. Shell bus, realms & the client — avg 6.6
+### AC. Shell bus, realms & the client — avg 6.6
 
 | Score | Question |
 | --- | --- |
@@ -881,7 +885,7 @@ plausible-but-wrong answer.
 | 1 | Add a new shell-served host op without adding a registration line at the bootstrap. |
 | 10 | Why should I never add a `client.*` passthrough op for an SDK method? **(trap)** |
 
-## AD. Advanced app development — avg 6.9
+### AD. Advanced app development — avg 6.9
 
 | Score | Question |
 | --- | --- |

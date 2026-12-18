@@ -1,3 +1,7 @@
+---
+description: "Agent reference for the RocketRide TypeScript SDK: connect, run pipelines, send data, monitor events, deploy and schedule, and the database sub-client."
+---
+
 # RocketRide Client SDK (TypeScript/JavaScript)
 
 A TypeScript/JavaScript SDK for executing RocketRide pipelines using the Debug Adapter Protocol (DAP). This client provides a simplified interface for connecting to RocketRide DAP servers, executing pipelines, managing data transfer operations, and interacting with AI services.
@@ -183,7 +187,7 @@ new RocketRideClient(config?: RocketRideClientConfig)
 
 ### High-Level: connect() / disconnect()
 
-##### `connect(credential?, options?): Promise<ConnectResult>`
+#### `connect(credential?, options?): Promise<ConnectResult>`
 
 Connect and authenticate in a single call — a wrapper around `attach()` + `login()`. `credential` is an API key string, an `rr_` user token, a Zitadel access token, **or** an OAuth PKCE object `{ code, verifier, redirectUri }`; `options` is `{ uri?, timeout? }` per-call overrides. Returns a `ConnectResult` with the full identity payload (user, organization, teams, apps, capabilities); throws `AuthenticationException` when the server rejects the credential. Credential resolution checks the argument, then a key `setEnv()` gave, then stored client state (seeded by `config.auth`, updated after each successful auth), then the configured environment (`ROCKETRIDE_APIKEY`); an empty value counts as not given.
 
@@ -263,7 +267,7 @@ With `persist: true`, a dropped connection reconnects automatically and replays 
 
 ### Static Methods
 
-##### `RocketRideClient.getServerInfo(uri: string, timeout?: number): Promise<ServerInfoResult>`
+#### `RocketRideClient.getServerInfo(uri: string, timeout?: number): Promise<ServerInfoResult>`
 
 Probe a server for its capabilities **without authenticating**. Opens a temporary public connection and returns `{ version, capabilities, platform?, apps?, stripePublishableKey?, posthogPublishableKey?, posthogHost?, endpoints }`. The PostHog pair is the environment's product-telemetry config (absent = telemetry off); the `endpoints` block is always resolved to absolute URLs (`api` = where clients open the WebSocket, `ui` = the environment's public web address) — never branch on presence.
 
@@ -272,15 +276,15 @@ const info = await RocketRideClient.getServerInfo('localhost:5565');
 if (info.capabilities.includes('saas')) { /* cloud server — show cloud sign-in options */ }
 ```
 
-##### `RocketRideClient.normalizeUri(uri: string): string`
+#### `RocketRideClient.normalizeUri(uri: string): string`
 
 Normalize free-form user input into a fully-formed HTTP/HTTPS URL. Bare hostnames get `http://` prepended; non-cloud URIs without an explicit port default to `5565`.
 
-##### `RocketRideClient.resolveEndpoints(endpoints, probedUri): { api: string; ui: string }`
+#### `RocketRideClient.resolveEndpoints(endpoints, probedUri): { api: string; ui: string }`
 
 Resolve a raw probe `endpoints` block against the probed URI: the `'origin'` sentinel (and any absent key) resolves to the probed address. `getServerInfo` already applies this — call it directly only when handling raw probe bodies yourself.
 
-##### `RocketRideClient.withConnection(config, callback): Promise<T>`
+#### `RocketRideClient.withConnection(config, callback): Promise<T>`
 
 Static factory for automatic connection management (equivalent to Python's `async with`):
 
@@ -293,7 +297,7 @@ const result = await RocketRideClient.withConnection({}, async (client) => {
 // Client automatically disconnects after the callback completes
 ```
 
-##### `await using` (Symbol.asyncDispose)
+#### `await using` (Symbol.asyncDispose)
 
 ```typescript
 // Requires TypeScript 5.2+ and Node.js 20+
@@ -940,7 +944,7 @@ type MonitorKey =
 
 **Event-type vocabulary:** the `types` array takes `EVENT_TYPE` names, matched **case-insensitively** — `'task'`, `'summary'`, `'flow'`, `'output'`, `'sse'`, `'detail'`, `'debugger'`, `'dashboard'`, `'billing'`, `'deploy'`, `'all'` (and `'none'` to clear). These are event *categories*, not raw event names — `'summary'` delivers `apaevt_status_*` summaries, `'flow'` delivers `apaevt_flow`, etc.
 
-##### `addMonitor(key: MonitorKey, types: string[]): Promise<void>`
+#### `addMonitor(key: MonitorKey, types: string[]): Promise<void>`
 
 Add a subscription. If the key already exists, the new types are merged via reference counting and the merged set is sent to the server. On server failure the local counts roll back and the error propagates.
 
@@ -950,19 +954,19 @@ await client.addMonitor({ projectId: 'proj-123', source: 'webhook_1' }, ['summar
 await client.addMonitor({ teamId: 'team-prod', projectId: 'proj-123', source: 'webhook_1' }, ['all']); // team deploy run
 ```
 
-##### `removeMonitor(key: MonitorKey, types: string[]): Promise<void>`
+#### `removeMonitor(key: MonitorKey, types: string[]): Promise<void>`
 
 Decrement the reference counts for the given types; a type is only unsubscribed on the server once its count reaches zero. The `key` must match the one passed to `addMonitor()`.
 
-##### `clearAllMonitors(): Promise<void>`
+#### `clearAllMonitors(): Promise<void>`
 
 Remove every monitor subscription this client holds (best-effort per key) and clear the local ref-count map. Useful when a UI module unmounts.
 
-##### `identify(clientName: string): Promise<void>`
+#### `identify(clientName: string): Promise<void>`
 
 Update this connection's display name on the server so dashboards show a descriptive name instead of the generic one sent at auth time.
 
-##### `setEvents(token, eventTypes, pipeId?)` — deprecated
+#### `setEvents(token, eventTypes, pipeId?)` — deprecated
 
 > **Deprecated.** `setEvents` sets an absolute (non-refcounted) subscription for one task and is superseded by `addMonitor`/`removeMonitor`, which merge correctly across multiple consumers and replay on reconnect. Do not use it in new code.
 
@@ -989,7 +993,7 @@ For simple completion waits, polling `getTaskStatus(token)` until `status.comple
 
 Teams-as-environments deployments. **Deploy** copies an immutable, sha256-locked version onto the org registry (the one rail door, every kind); **pointing/publishing** binds a team or audience to a version — promotion and rollback are the same pointer move.
 
-##### `client.deploy.add(options): Promise<PublishResult>`
+### `client.deploy.add(options): Promise<PublishResult>`
 
 Deploy an object as the next immutable registry version. Returns `{ artifact, deployment? }` — `deployment` only when `deployTo` was given.
 
@@ -1000,7 +1004,7 @@ Deploy an object as the next immutable registry version. Returns `{ artifact, de
 - `options.comment?: string` — "what changed" note kept in the registry
 - `options.deployTo?: string` — the target to deploy the new version to immediately (`'@me'`, `'@<team>'`, `'=team/<tid>'` or `'@public'`; a bare team id is refused) (one-step add+deploy; pipes only)
 
-##### `client.deploy.addPipe(pipePath: string, { comment?, deployTo? }): Promise<PublishResult>`
+### `client.deploy.addPipe(pipePath: string, { comment?, deployTo? }): Promise<PublishResult>`
 
 Pack one pipeline and deploy it as the next registry version (Node.js only; the call behind the DEPLOY card and `rocketride deploy add <pipe>`). The pipe rides as the artifact; the zip beside it carries the pipe at its root plus what the pipe's root `store` block names — the declared `readme` and `icon` (paths relative to the pipe file) and every file the README references (markdown images and links, HTML `<img src>`), laid out as they sit relative to the pipe. Every pipeline carries the block when it is deployed (a version stored by an earlier release can lack it): a pipe without one is packed with the default block added (its `readme` kept only when `README.md` sits beside the pipe; the file on disk is not rewritten). `icon` is optional. A declared or referenced file that is missing, or that resolves outside the pipe's directory, throws naming it before any call; a folder is not accepted. `deploy.add({ kind: 'pipe', pipeline })` stays the raw door for a pipeline dict. The block's keys and the pack rules: ROCKETRIDE_PIPELINES.md, "The `store` block"; the pure rules (`STORE_KEYS`, `validateStoreBlock`, `scanReadmeReferences`, `pipeStoreFiles`, `defaultStoreBlock`) are exported from `rocketride` for browser hosts, the packer (`packPipe`, `scaffoldPipe`) from `rocketride/app-pack`.
 
@@ -1008,7 +1012,7 @@ Pack one pipeline and deploy it as the next registry version (Node.js only; the 
 await client.deploy.addPipe('./pipelines/docBrain/docBrain.pipe', { comment: 'v2: faster OCR' });
 ```
 
-##### `client.deploy.createPipe(pipeId: string, { workspaceRoot?, name?, dir? }): Promise<CreatedPipe>`
+### `client.deploy.createPipe(pipeId: string, { workspaceRoot?, name?, dir? }): Promise<CreatedPipe>`
 
 Scaffold a new pipeline — the programmatic twin of `rocketride pipe new` (Node.js only). Writes `<dir>/<pipeId>/<pipeId>.pipe` (`dir` defaults to `pipelines`) carrying `components: []`, `project_id`, `name`, `description: ''` and the default `store` block, plus a `README.md` stub and an empty `assets/` directory; the block names no icon and no icon file is written. `pipeId` is one dot-free segment of letters, digits, `_` or `-`; the deploying organization attaches its developer id. Scaffolding only — `addPipe` deploys it. Returns `{ folder, pipePath, files }` (workspace-relative POSIX paths); throws on an invalid id, a `dir` outside the workspace, or an existing output file (the pipe and the README are never replaced).
 
@@ -1017,7 +1021,7 @@ const created = await client.deploy.createPipe('ingest', { name: 'Document inges
 await client.deploy.addPipe(created.pipePath);
 ```
 
-##### `client.deploy.deploy(projectId: string, version: number, teamId: string): Promise<Deployment>`
+### `client.deploy.deploy(projectId: string, version: number, teamId: string): Promise<Deployment>`
 
 Point an audience at a published version. Promotion (Staging → Production) and rollback (v3 → v2) are both this call. The audience is always explicit: `'@<team>'` (a team by name) or `'=team/<tid>'` (a row's `teamId` passed back; either requires `task.control` on it; a bare team id is refused), `'@me'` (your own space), or `'@public'` (the store: your organization needs a developer id, and on a server that reviews only an approved `'ready'` version is accepted; a server without a reviewer takes any version that did not fail). A pointer on `'@me'` or `'@public'` is stamped with your development team, which its schedules and run-now bill; every caller of a public pipe pays for their own calls.
 
@@ -1324,7 +1328,7 @@ A `query` is a standalone tool call: one statement, committed when it succeeds. 
 - `dialect(options: { token: string; nodeId?: string }): Promise<DatabaseDialect>` — discover the underlying engine (`DatabaseDialect.POSTGRES | MYSQL | NEO4J`); branch on SQL syntax differences or detect a graph DB. A database the enum does not list (ArangoDB) is refused with a message that names `dialectName()`
 - `dialectName(options: { token: string; nodeId?: string }): Promise<string>` — the same `dialect` call, returning the node's identifier as a plain string (`'postgres'`, `'mysql'`, `'neo4j'`, `'arango'`, or any identifier a later database node reports); rejects when the node reports no identifier
 
-##### `drizzle(options): PgDatabase` (from `rocketride/drizzle`)
+### `drizzle(options): PgDatabase` (from `rocketride/drizzle`)
 
 **The ORM to use.** Build a [Drizzle ORM](https://orm.drizzle.team/) instance whose Postgres driver transports SQL over the RocketRide pipe instead of a TCP socket — every query rides the node's `execute` tool function, and each `db.transaction()` (with isolation config and nested savepoints, which the node maps onto nested transactions) runs on a pipe of its own through `client.database.transaction()`, subject to the 60-second idle reap above. It lives in its own package export so apps that never use it pay nothing, and `drizzle-orm` (`0.45.x`) is an optional peer dependency with no Node built-ins, so it is browser-bundle safe. Options: `client` (pass `client.database`), `token`, `nodeId?` (pin to one database node), plus Drizzle's own `schema?`, `logger?`, `casing?`, `cache?`.
 
@@ -1346,7 +1350,7 @@ await db.transaction(async (tx) => {
 
 Rules: the target node needs `allow_execute: true` (the same flag gates transactions); tables must already exist (drizzle-kit `push`/`studio` are not part of this integration — run migrations via `client.database.query()` from a trusted context); binary (`Buffer`/`bytea`) parameters are rejected because queries transport as JSON; failed statements throw `DrizzleQueryError` whose `cause` holds the pipeline's error; an engine too old to honor `rowMode: 'array'` makes the driver throw rather than return empty records. Full guide: https://docs.rocketride.ai/clients/typescript/database-drizzle
 
-##### `sequelize(options): Sequelize` — deprecated
+### `sequelize(options): Sequelize` — deprecated
 
 **Deprecated — prefer `rocketride/drizzle` above.** Kept because it is part of the frozen SDK contract; it will only be removed in a coordinated major release. Builds a Sequelize v6 instance that transports its SQL over the RocketRide pipe instead of a TCP socket. `sequelize` is an optional **peer dependency** that pulls in Node built-ins (`util` directly, `tty`/`util` via its `debug` dependency), so browser bundles need polyfills — import the class yourself and pass it in:
 

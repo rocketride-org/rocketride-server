@@ -1,5 +1,7 @@
 ---
-title: Connection
+title: "Connection (Python SDK)"
+sidebar_label: Connection
+description: "How the Python client connects, authenticates, stays connected and shuts down, and when to drive each connection layer yourself."
 sidebar_position: 2
 ---
 

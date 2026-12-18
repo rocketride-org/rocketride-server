@@ -1,5 +1,6 @@
 ---
-title: Chat
+title: "Chat (TypeScript SDK)"
+sidebar_label: Chat
 sidebar_position: 7
 description: "Ask a pipeline questions from TypeScript: build a Question, send it with chat({ token, question }), and read the answers list."
 ---

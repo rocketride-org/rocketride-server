@@ -1,3 +1,7 @@
+---
+description: "The services*.json schema that registers a RocketRide node with the engine, declares its UI and defines its lanes and settings."
+---
+
 # Node Service Definitions (`services.json`)
 
 A node lives in `nodes/src/nodes/<node>/` and is defined by one or more

@@ -1,5 +1,7 @@
 ---
-title: Configuration
+title: "Configuration (Python SDK)"
+sidebar_label: Configuration
+description: "Everything the Python RocketRideClient constructor accepts, the environment variables it reads, and its timeout and reconnect behavior."
 sidebar_position: 1
 ---
 

@@ -1,3 +1,7 @@
+---
+description: "The README schema every node directory follows, how a node's services*.json decides its required shape, and how to validate it."
+---
+
 # Node README schema
 
 Every node directory (`nodes/src/nodes/<node>/`) contains a `README.md` that

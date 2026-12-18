@@ -1,5 +1,7 @@
 ---
-title: API Reference
+title: "API Reference (Python SDK)"
+sidebar_label: API Reference
+description: "API reference for the RocketRide Python SDK: the client's public methods, sub-clients and result types, in one page."
 sidebar_position: 10
 ---
 
@@ -156,7 +158,7 @@ See [Deployments](/clients/python/deploy) for the model.
 | `deploy.pause_schedule` | `async def pause_schedule(self, project_id, source_id, team_id) -> Deployment` | `Deployment` |
 | `deploy.resume_schedule` | `async def resume_schedule(self, project_id, source_id, team_id) -> Deployment` | `Deployment` |
 | `deploy.set_source_config` | `async def set_source_config(self, project_id, source_id, team_id, ...) -> Deployment` | `Deployment` |
-| `deploy.run` | `async def run(self, project_id, source_id, team_id) -> dict` | `{token, version}` |
+| `deploy.run` | `async def run(self, project_id, source_id, team_id) -> dict` | `{token, address, version}` |
 | `deploy.artifact` | `async def artifact(self, project_id, version) -> PipelineConfig` | `PipelineConfig` |
 | `deploy.preview` | `async def preview(self, schedule, count=None) -> SchedulePreview` | `SchedulePreview` |
 

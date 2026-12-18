@@ -1,5 +1,7 @@
 ---
-title: API Reference
+title: "API Reference (TypeScript SDK)"
+sidebar_label: API Reference
+description: "API reference for the RocketRide TypeScript SDK: the client's public methods, sub-clients and result types, in one page."
 sidebar_position: 10
 ---
 
@@ -171,7 +173,7 @@ See [Deployments](/clients/typescript/deploy) for the model.
 | `deploy.pauseSchedule(projectId, sourceId, teamId)` | Pause ONE schedule — cron/ttl kept, it just stops firing. |
 | `deploy.resumeSchedule(projectId, sourceId, teamId)` | Resume a paused schedule. |
 | `deploy.setSourceConfig(projectId, sourceId, teamId, options?)` | Per-source execution settings for deploy runs (`traceLevel`, `debugOut`). |
-| `deploy.run(projectId, sourceId, teamId)` | Start one deployed source NOW (manual trigger); returns `{ token, version }`. |
+| `deploy.run(projectId, sourceId, teamId)` | Start one deployed source NOW (manual trigger); returns `{ token, address, version }`. |
 | `deploy.artifact(projectId, version)` | One immutable version's pipeline JSON, sha256-verified server-side. |
 | `deploy.preview(schedule, count?)` | THE single cron evaluator: validity + next occurrences. |
 
@@ -186,7 +188,7 @@ Returns mirror the Python table: `add`/`addApp` → `PublishResult`; `createApp`
 `CreatedApp`; `verifyApp` → `AppVerifyReport`; `deploy`, `get`,
 `disable`, `enable`, `remove`, `setSchedule`, `pauseSchedule`, `resumeSchedule`,
 `setSourceConfig` → `Deployment`; `list`/`versions`/`history`/`failures` →
-`DeployListEnvelope<T>`; `run` → `{ token, version }`; `artifact` →
+`DeployListEnvelope<T>`; `run` → `{ token, address, version }`; `artifact` →
 `PipelineConfig`; `preview` → `SchedulePreview`; `delete` → `DeployDeleteResult`.
 
 ### Credentials (`client.credentials`)

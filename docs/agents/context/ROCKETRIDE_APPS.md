@@ -1,3 +1,7 @@
+---
+description: "Agent guide to building RocketRide apps: React micro-frontends built in the App Builder, previewed live, then deployed and published from your workspace."
+---
+
 # Building RocketRide Apps
 
 The complete guide to building apps for the RocketRide platform in your own
