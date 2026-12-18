@@ -199,7 +199,11 @@ done
 # server it also installs, as such a run does before anything else, what the
 # resolve moved of the engine's packages, into the run folder: the cache holds
 # those wheels too. A resolve that fails because the node cannot be installed
-# with the engine's packages (the installer names it) prints CONFLICT=1 first.
+# with the engine's packages prints CONFLICT=1 first: the installer names the
+# node, and the resolver's own words say why. The installer also names a node
+# whose probe alone failed for want of the network (a probe takes any failure
+# for a reason), so a refusal without the resolver's conclusion, or with a
+# request that failed, is no conflict.
 model_server=ws://model-server.invalid:5590
 resolve_node() {
     ./engine -c "
@@ -214,8 +218,12 @@ try:
         install_nodes()
     else:
         ensure_constraints()
-except RequirementsConflict:
-    print('CONFLICT=1', flush=True)
+except RequirementsConflict as refused:
+    why = str(refused)
+    if ('we can conclude' in why or 'unsatisfiable' in why) and not any(
+        word in why for word in ('error sending request', 'Failed to fetch', 'Request failed', 'needs to be downloaded')
+    ):
+        print('CONFLICT=1', flush=True)
     raise
 base = {name: version for name, version, _ in _read_pins(_base_constraints_path())[1]}
 run = _read_pins(sys.argv[1] + '/cache/constraints.txt')[1]
