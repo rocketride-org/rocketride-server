@@ -37,6 +37,7 @@ Transport is line-delimited JSON-RPC over stdin/stdout of a child process.
 from __future__ import annotations
 
 import json
+import queue
 import subprocess
 import threading
 import time
@@ -121,6 +122,8 @@ class McpStdioClient:
         self._client_info = {'name': client_name, 'version': client_version}
 
         self._proc: subprocess.Popen[str] | None = None  # noqa: TID251 - annotation only; started by self._process.popen
+        self._lines: queue.Queue[Optional[str]] | None = None
+        self._reader_thread: threading.Thread | None = None  # noqa: TID251 - annotation only; started by self._process.thread
         self._next_id = 1
         # One request in flight at a time: responses are matched by id but read
         # line-by-line by whichever thread is receiving, and a foreign id is
@@ -161,23 +164,37 @@ class McpStdioClient:
             env=env,
         )
 
-        # MCP lifecycle: initialize then notifications/initialized
-        init_result = self._request(
-            'initialize',
-            {
-                'protocolVersion': self._protocol_version,
-                'capabilities': {'roots': {'listChanged': False}, 'sampling': {}},
-                'clientInfo': self._client_info,
-            },
-        )
-        if not isinstance(init_result, dict):
-            raise McpProtocolError(f'initialize result expected object, got {type(init_result)}')
+        try:
+            lines: queue.Queue[Optional[str]] = queue.Queue()
+            self._lines = lines
+            self._reader_thread = self._process.thread(
+                self._read_stdout, self._proc.stdout, lines, name='mcp-stdio-stdout', daemon=True
+            )
 
-        self._notify('notifications/initialized', None)
+            # MCP lifecycle: initialize then notifications/initialized
+            init_result = self._request(
+                'initialize',
+                {
+                    'protocolVersion': self._protocol_version,
+                    'capabilities': {'roots': {'listChanged': False}, 'sampling': {}},
+                    'clientInfo': self._client_info,
+                },
+            )
+            if not isinstance(init_result, dict):
+                raise McpProtocolError(f'initialize result expected object, got {type(init_result)}')
+
+            self._notify('notifications/initialized', None)
+        except BaseException:
+            self.stop()
+            raise
 
     def stop(self) -> None:
         proc = self._proc
+        reader = self._reader_thread
+        lines = self._lines
         self._proc = None
+        self._reader_thread = None
+        self._lines = None
         if proc is None:
             return
 
@@ -209,9 +226,20 @@ class McpStdioClient:
                 proc.kill()
             except Exception:
                 pass
-        finally:
             try:
-                if proc.stdout:
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+        finally:
+            if lines is not None:
+                lines.put(None)
+            if reader is not None and reader is not threading.current_thread():
+                try:
+                    reader.join(timeout=0.5)
+                except Exception:
+                    pass
+            try:
+                if proc.stdout and (reader is None or not reader.is_alive()):
                     proc.stdout.close()
             except Exception:
                 pass
@@ -284,18 +312,40 @@ class McpStdioClient:
         poll = getattr(proc, 'poll', None)
         return poll() if poll is not None else None
 
+    @staticmethod
+    def _read_stdout(stdout: Any, lines: queue.Queue[Optional[str]]) -> None:  # noqa: ANN401
+        """Read stdout lines onto ``lines`` so ``_recv_response`` can enforce a deadline across platforms."""
+        try:
+            while True:
+                line = stdout.readline()
+                if not line:
+                    break
+                lines.put(line)
+        except Exception:
+            pass
+        finally:
+            lines.put(None)
+            try:
+                stdout.close()
+            except Exception:
+                pass
+
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
-        proc = self._proc
-        if proc is None or proc.stdout is None:
+        proc, lines = self._proc, self._lines
+        if proc is None or proc.stdout is None or lines is None:
             raise RuntimeError('MCP stdio client not started')
 
-        deadline = time.time() + self._timeout_s
+        deadline = time.monotonic() + self._timeout_s
 
         while True:
-            if time.time() > deadline:
-                raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
-
-            line = proc.stdout.readline()
+            remaining = deadline - time.monotonic()
+            try:
+                if remaining <= 0:
+                    raise queue.Empty
+                line = lines.get(timeout=remaining)
+            except queue.Empty:
+                self.stop()
+                raise TimeoutError(f'MCP request {req_id} timed out waiting for response') from None
             if not line:
                 # Process ended or stdout closed. The commonest cause is a variable the server needs and does not
                 # have (rocketride_mcp stops on a missing ROCKETRIDE_URI), so the error names where it goes
