@@ -50,7 +50,7 @@ from google.genai.types import Part, Content
 _HARD_TIMEOUT = 30
 
 #: Each request's own limit, in milliseconds (HttpOptions.timeout): a little past
-#: _HARD_TIMEOUT, so a request its call gave up on still ends and frees its connection.
+#: _HARD_TIMEOUT, so a request whose close on timeout could not wake it still ends.
 _REQUEST_TIMEOUT_MS = 35_000
 
 #: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere.
@@ -120,9 +120,9 @@ class Chat(ChatBase):
 
         Each request is bounded at _REQUEST_TIMEOUT_MS. google-genai sends
         HttpOptions.timeout with every request (none by default, which httpx
-        takes as no limit). A call gives up on its worker thread after
-        _HARD_TIMEOUT, but the thread's request goes on: a request bound a
-        little past that ends on its own and frees its connection.
+        takes as no limit). A call that gives up on its worker thread after
+        _HARD_TIMEOUT closes the attempt's client; a request that close
+        cannot wake still ends a little past that and frees its connection.
 
         Returns:
             The client.
@@ -245,12 +245,13 @@ class Chat(ChatBase):
                 result = [None]
                 exc = [None]
 
-                def _invoke():
+                def _invoke(client, result, exc):
+                    # The attempt's client and slots come in as arguments: a closure would read
+                    # the loop's names, which the retry rebinds before a request given up on ends
                     try:
-                        # Fresh SDK client per call, so concurrent calls from multiple
-                        # threads share no SDK state; both its HTTP clients, the sync one
-                        # (by the with) and the async one, are closed here when the request ends
-                        with self._genai_client() as client:
+                        # Both its HTTP clients, the sync one (by the with) and the async one,
+                        # are closed here when the request ends
+                        with client:
                             try:
                                 result[0] = client.models.generate_content(
                                     model=model,
@@ -262,11 +263,22 @@ class Chat(ChatBase):
                     except Exception as e:
                         exc[0] = e
 
-                t = self._process.thread(_invoke, daemon=True)
+                # Fresh SDK client per attempt, so concurrent calls from multiple threads share no SDK state
+                client = self._genai_client()
+                try:
+                    t = self._process.thread(_invoke, client, result, exc, daemon=True)
+                except BaseException:
+                    # No thread owns the client, so nothing else would close it
+                    client.close()
+                    close_async_client(client.aio)
+                    raise
                 t.join(timeout=hard_timeout)
                 if t.is_alive():
+                    # Closing the attempt's client ends its request, so a retry never overlaps it
+                    client.close()
+                    close_async_client(client.aio)
                     warning(
-                        f'Gemini Vision: inference timed out after {hard_timeout}s (attempt {attempt + 1}/{max_retries + 1}) — daemon thread still running'
+                        f'Gemini Vision: inference timed out after {hard_timeout}s (attempt {attempt + 1}/{max_retries + 1}); its request was closed'
                     )
                     raise TimeoutError(f'Vision inference timed out after {hard_timeout}s (attempt {attempt + 1})')
                 if exc[0]:
