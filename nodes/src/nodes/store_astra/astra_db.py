@@ -200,7 +200,7 @@ class Store(DocumentStoreBase):
 
         # If a parent was specified
         if docFilter.parent is not None:
-            filter_dict['meta.parent'] = {'$regex': docFilter.parent}
+            filter_dict['meta.parent'] = docFilter.parent
 
         # If a permissionId list was specified
         if docFilter.permissions is not None:

@@ -51,3 +51,10 @@ def test_convert_filter_isdeleted_none_with_nodeid_still_excludes_deleted():
     result = store._convertFilter(f)
     assert result['meta.nodeId'] == 'n1'
     assert result.get('meta.isDeleted') is False
+
+
+def test_convert_filter_parent_matches_the_folder_exactly():
+    """A parent is an exact match, like getPaths: never a regex that reads '/a(1)' as a pattern."""
+    store = _store()
+    result = store._convertFilter(DocFilter(parent='/a(1)'))
+    assert result['meta.parent'] == '/a(1)'

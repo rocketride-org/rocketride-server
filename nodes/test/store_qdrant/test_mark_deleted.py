@@ -292,6 +292,24 @@ def test_paths_list_records_without_a_deleted_flag_and_hide_trashed_ones():
         client.close()
 
 
+def test_a_parent_filter_matches_only_that_folder():
+    """A parent is an exact match in get and getPaths: '/a' never matches '/ab' or '/x/a/b'."""
+    from ai.common.schema import DocFilter
+
+    store, client = _in_process_store(
+        {
+            _point_id(oid): _chunk(oid, parent=parent, isDeleted=False)
+            for oid, parent in [('a', '/a'), ('ab', '/ab'), ('xab', '/x/a/b')]
+        }
+    )
+    try:
+        assert store.getPaths(parent='/a') == {'/a': 'a'}
+        chunks = store.get(DocFilter(parent='/a', offset=0, limit=10, isDeleted=False))
+        assert [chunk.metadata.objectId for chunk in chunks] == ['a']
+    finally:
+        client.close()
+
+
 def test_paths_read_offset_pages_in_bounded_scroll_requests(monkeypatch):
     """A page past the first scroll request is read in requests no larger than the page size, never in one."""
     payloads = {}
