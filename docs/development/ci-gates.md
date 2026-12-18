@@ -73,16 +73,21 @@ The pick, `scripts/ci/select-tests.mjs`, reads the changed files through
 `scripts/ci/test-scope.json`. The map gives every tracked path an area; an area
 names the suites that read it and the areas above it (`usedBy`), and a changed
 file runs its area's suites and those of every area above. A change to the
-engine or to the `ai` module runs the engine, ai, node and client suites (the
-engine's tests import `ai`), and one to a node that node's tests
-(`nodes:test --nodes=<node>`), the tests of the nodes that import it or whose
-tests use it, and the suites whose tests run it. Whatever its area, a file a
+engine or to the `ai` module runs the engine, ai, node and client suites and
+`rocket-ui:test` (the engine's tests import `ai`; rocket-ui's staging test runs
+the ai store handler in the engine), and one to a node that node's tests
+(`nodes:test --nodes=<node>`), the tests of the nodes that import it, whose
+tests use it or whose test groups (`chain`, `controls`) put it in their
+pipeline, and the suites whose tests run it. Whatever its area, a file a
 suite's tests read runs that suite too: a test that names a file or folder by
-its path (a glob included) or imports a module the map's `reads.modules` lists.
-The ai tests check every node's services files and Python, so every node change
-runs `ai:test` as well. Every suite runs for a build or CI file, a file in no
-area, the label `ci:full`, and a pull request into `main`, `stage` or
-`release/*`.
+its path (from the checkout's top or from the test's own folder, a glob
+included) or imports a module the map's `reads.modules` lists. A node test that
+reads it runs with its node; a helper of the node tests that is no test itself
+(`conftest.py`, a module they import) runs every node. The ai tests check every
+node's services files and Python, so every node change runs `ai:test` as well.
+Every suite runs for a build or CI file, a test requirement file (the suites
+share one engine environment), a file in no area, the label `ci:full`, and a
+pull request into `main`, `stage` or `release/*`.
 `container:test` runs when a file of the node image changed (the map's
 `container` list, the same files as the `container` filter above; a test of the
 script keeps the two equal), or with `ci:full`.

@@ -58,7 +58,14 @@
 			"server:test": ["packages/rocketlib/tests"],
 			"check-externals:test": ["tools/contract_checks/test"],
 			"nodes:test": ["nodes/test", "tests"],
-			"mcp-widgets:test": ["packages/ai/src/ai/modules/mcp/apps/src", "packages/ai/src/ai/modules/mcp/apps/scripts"]
+			"mcp-widgets:test": ["packages/ai/src/ai/modules/mcp/apps/src", "packages/ai/src/ai/modules/mcp/apps/scripts"],
+			"shell:test": ["packages/shell/src/**/*.test.{ts,tsx}", "packages/shell/scripts/*.test.js"],
+			"shared:test": ["apps/shared/src/**/*.test.{ts,tsx}", "apps/shared/scripts/*.test.mjs"],
+			"rocket-ui:test": ["apps/rocket-ui/src/**/*.test.{ts,tsx}"],
+			"vscode:test": ["apps/vscode/src/test"],
+			"explorer-ui:test": ["apps/explorer-ui/tests"],
+			"playground-ui:test": ["apps/playground-ui/tests"],
+			"sql-ui:test": ["apps/sql-ui/tests"]
 		},
 		"modules": {
 			"ai": "packages/ai/src/ai",
@@ -74,8 +81,9 @@
 	"areas": [
 		{
 			"name": "build-and-ci",
+			"$comment": "Build and CI files, and the test requirement files every suite's engine environment shares (packages/ai/tests/requirements.txt says why).",
 			"full": true,
-			"paths": [".github/workflows/**", "scripts/**", "builder", "builder.cmd", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "pyproject.toml", "patches/**", "docker/**", "nodes/scripts/**", "packages/server/scripts/**", "testdata/**", "tsconfig.json", "tsconfig.scripts.json", "eslint.config.mjs", ".gitattributes", ".gitignore", ".env.template"]
+			"paths": [".github/workflows/**", "scripts/**", "builder", "builder.cmd", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "pyproject.toml", "patches/**", "docker/**", "nodes/scripts/**", "packages/server/scripts/**", "testdata/**", "nodes/test/requirements.txt", "packages/ai/tests/requirements.txt", "packages/client-python/tests/requirements.txt", "tsconfig.json", "tsconfig.scripts.json", "eslint.config.mjs", ".gitattributes", ".gitignore", ".env.template"]
 		},
 		{
 			"name": "no-suite",
@@ -117,7 +125,8 @@
 		},
 		{
 			"name": "ai",
-			"suites": ["ai:test"],
+			"$comment": "rocket-ui's staging test runs the ai store handler in the engine (packages/ai/tests/ai/modules/task/commands/rrext_store_bridge.py).",
+			"suites": ["ai:test", "rocket-ui:test"],
 			"usedBy": ["nodes-all"],
 			"paths": ["packages/ai/**"]
 		},
@@ -171,7 +180,7 @@
 		{
 			"name": "shared",
 			"suites": ["shared:test"],
-			"usedBy": ["rocket-ui", "vscode"],
+			"usedBy": ["explorer-ui", "playground-ui", "rocket-ui", "sql-ui", "vscode"],
 			"paths": ["apps/shared/**"]
 		},
 		{ "name": "explorer-ui", "suites": ["explorer-ui:test"], "paths": ["apps/explorer-ui/**"] },

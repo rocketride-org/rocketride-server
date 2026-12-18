@@ -24,12 +24,16 @@
  * file of the node (services*.json, requirements, README) also reaches the
  * suites that name it. Within nodes:test, each node's own tests are read the
  * same way: a changed node also runs the tests of the nodes whose tests run
- * (or name) it, and a node the test framework puts into every node's pipeline
- * runs every node's tests.
+ * (or name) it or whose test groups in services*.json chain it, and a node the
+ * test framework puts into every node's pipeline runs every node's tests.
  *
  * Whatever its area, a file a suite's tests read runs that suite: a test that
- * names a file or folder of the checkout by its path (a glob included), or
- * imports a module the map's `reads.modules` names. The ai tests check every
+ * names a file or folder of the checkout by its path (from the top or from its
+ * own folder, a glob included), or imports a module the map's `reads.modules`
+ * names (its Python). In nodes:test such a file runs the node of each test that
+ * reads it, and every node when a helper of the node tests (conftest.py, a
+ * module they import) reads it; a node test that puts the whole node folder on
+ * sys.path reads only the nodes it imports. The ai tests check every
  * node's services files and Python that way, so every node change runs
  * ai:test. With --base, a changed node's protocols there count too: a test may
  * still use the one the pull request renamed.
@@ -132,6 +136,8 @@ const MENTION_PATTERNS = [
 // a change to one reaches every node's tests. Only a dictionary entry: the framework's docstrings name
 // other nodes as examples (`provider='rocketride.llm_openai'`)
 const FRAMEWORK_PROVIDER_RE = /['"]provider['"]\s*:\s*['"](?:rocketride\.)?([a-z][a-z0-9_]*)['"]/g;
+// The nodes a node's own test groups put into its pipeline (services.json `test`: `chain`, `controls`)
+const TEST_CHAIN_RE = /"(?:chain|controls)"\s*:\s*\[([^\]]*)\]/g;
 const PROTOCOL_RE = /"protocol"\s*:\s*"(?:rocketride\.)?([a-z0-9_]+):\/\//g;
 /**
  * What a node folder's name may be. A path in the pull request gives it, and it
@@ -145,10 +151,11 @@ const isNodeName = (name) => NODE_NAME_RE.test(name) && !NOT_NODE_NAMES.has(name
 const FROM_IMPORT_RE = /^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+([^\n#]+)/gm;
 const IMPORT_RE = /^[ \t]*import[ \t]+([\w., \t]+)/gm;
 // How a test names a file of the checkout it reads: a quoted path whose first part is an entry of the
-// checkout's top folder ('nodes/src/nodes/*/services*.json', "docs/README.md", '.config'), or a path
-// joined from quoted parts (REPO / 'nodes' / 'src' / 'nodes', os.path.join(ROOT, 'packages', 'ai')).
-// A lone top-level folder ('docs', or ROOT / 'packages' / name) says nothing of which of its files
-// it reads, and counts for nothing.
+// checkout's top folder ('nodes/src/nodes/*/services*.json', "docs/README.md", '.config'), a path
+// joined from quoted parts (REPO / 'nodes' / 'src' / 'nodes', os.path.join(ROOT, 'packages', 'ai')),
+// or either one relative to the test's own folder (new URL('../../x.json', import.meta.url),
+// path.join(__dirname, '..', 'shell')). A lone top-level folder ('docs', or ROOT / 'packages' / name)
+// says nothing of which of its files it reads, and counts for nothing.
 const QUOTED_RE = /['"`]([^'"`\s]{1,300})['"`]/g;
 const JOINED_RE = /['"]([\w.-]+)['"]((?:\s*[/,]\s*['"][^'"\n]+['"])+)/g;
 const JOINED_PART_RE = /['"]([^'"\n]+)['"]/g;
@@ -332,9 +339,11 @@ export class Tree {
 
 	/**
 	 * suite -> [{ re, test }]: the files of the checkout each suite's tests read, whatever area they
-	 * are in. A test names a file or a folder by its path, quoted or joined from quoted parts (a folder
-	 * counts for every file in it, a glob for the files it matches), or imports a module `reads.modules`
-	 * names; `reads.scans` lists what tests read without naming it (a walk over the whole checkout).
+	 * are in, one entry per test that reads them. A test names a file or a folder by its path, quoted or
+	 * joined from quoted parts, from the checkout's top or from its own folder (a folder counts for every
+	 * file in it, a glob for the files it matches), or imports a module `reads.modules` names;
+	 * `reads.scans` lists what tests read without naming it (a walk over the whole checkout).
+	 * `reads.suites` gives each suite's test folders, or globs of its test files.
 	 */
 	reads() {
 		return this.once('reads', () => {
@@ -347,46 +356,81 @@ export class Tree {
 			}
 			const top = new Set(entries.map((entry) => entry.name));
 			const topFiles = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name));
-			const pathOf = (ref) => {
-				const clean = ref.replace(/^\.\//, '').replace(/\/+$/, '');
+			const pathOf = (ref, test) => {
+				let clean = ref.replace(/\/+$/, '');
+				if (/^\.\.?\//.test(clean)) {
+					clean = path.posix.normalize(path.posix.join(path.posix.dirname(test), clean));
+					if (clean.startsWith('../')) return null;
+				}
 				const first = clean.split('/')[0];
 				if (!top.has(first)) return null;
 				return clean.includes('/') || topFiles.has(clean) ? clean : null;
 			};
+			// A folder: the code in it; a glob: the files it matches below its folder part
+			const testsIn = (dir) => {
+				if (!/[*?{]/.test(dir)) return walk(this.root, dir, isTestSource);
+				const parts = dir.split('/');
+				const fixed = parts
+					.slice(
+						0,
+						parts.findIndex((part) => /[*?{]/.test(part))
+					)
+					.join('/');
+				const re = globToRegExp(dir);
+				return walk(this.root, fixed, (file) => re.test(file));
+			};
 			const result = new Map();
 			for (const [suite, dirs] of Object.entries(suites)) {
-				const patterns = new Map((scans[suite] ?? []).map((glob) => [glob, 'reads.scans']));
-				const add = (ref, test) => {
-					const found = pathOf(ref);
-					if (found && !patterns.has(found)) patterns.set(found, test);
+				// path, glob or module -> the tests that read it
+				const patterns = new Map(
+					(scans[suite] ?? []).map((glob) => [glob, { tests: new Set(['reads.scans']) }])
+				);
+				const add = (ref, test, module = false) => {
+					const found = pathOf(ref, test);
+					if (!found) return;
+					const key = module ? `module:${found}` : found;
+					if (!patterns.has(key)) patterns.set(key, { ref: found, module, tests: new Set() });
+					patterns.get(key).tests.add(test);
 				};
-				for (const test of dirs.flatMap((dir) => walk(this.root, dir, isTestSource))) {
+				for (const test of dirs.flatMap(testsIn)) {
 					const text = readText(this.root, test);
 					for (const [, ref] of text.matchAll(QUOTED_RE)) add(ref, test);
 					for (const [, first, rest] of text.matchAll(JOINED_RE)) {
 						add([first, ...[...rest.matchAll(JOINED_PART_RE)].map((part) => part[1])].join('/'), test);
 					}
 					for (const [, module] of text.matchAll(MODULE_IMPORT_RE)) {
-						if (Object.hasOwn(modules, module)) add(modules[module], test);
+						if (Object.hasOwn(modules, module)) add(modules[module], test, true);
 					}
 				}
 				const reads = [];
-				for (const [ref, test] of patterns) {
-					if (!/[*?{]/.test(ref)) {
-						reads.push({ re: new RegExp(`^${escapeRe(ref)}(?:/|$)`), test });
-						continue;
+				for (const [key, { ref = key, module = false, tests }] of patterns) {
+					let re;
+					if (module) {
+						// An import reads the module's Python, not the other files of its folder
+						re = new RegExp(`^${escapeRe(ref)}(?:$|/.*\\.pyi?$)`);
+					} else if (!/[*?{]/.test(ref)) {
+						re = new RegExp(`^${escapeRe(ref)}(?:/|$)`);
+					} else {
+						// Text that only looks like a glob (a template's `${...}`) is no path
+						try {
+							re = globToRegExp(ref);
+						} catch {
+							continue;
+						}
 					}
-					// Text that only looks like a glob (a template's `${...}`) is no path
-					try {
-						reads.push({ re: globToRegExp(ref), test });
-					} catch {
-						// skipped
-					}
+					for (const test of tests) reads.push({ re, test, ref });
 				}
 				result.set(suite, reads);
 			}
 			return result;
 		});
+	}
+
+	/** Whether `file` imports `name` as a top-level package (`import chunker`, `from chunker.x import y`). */
+	importsByName(file, name) {
+		const texts = this.once('texts', () => new Map());
+		if (!texts.has(file)) texts.set(file, readText(this.root, file));
+		return new RegExp(`^[ \\t]*(?:from|import)[ \\t]+${escapeRe(name)}(?![\\w])`, 'm').test(texts.get(file));
 	}
 
 	/** node -> the nodes whose Python imports it (`nodes.<node>`, `from nodes import <node>`, `from ...<node>`). */
@@ -505,6 +549,29 @@ export class Tree {
 				const text = readText(this.root, file);
 				for (const [owner] of owners) collect(text, file, owner);
 			}
+			// A node's own test groups put the nodes their chain and controls name into its pipeline
+			const { sources } = this.map.nodes;
+			for (const node of this.nodes()) {
+				let names;
+				try {
+					names = readdirSync(path.join(this.root, sources, node)).filter((name) =>
+						/^services.*\.json$/.test(name)
+					);
+				} catch {
+					continue;
+				}
+				for (const name of names) {
+					const file = `${sources}/${node}/${name}`;
+					for (const [, list] of readText(this.root, file).matchAll(TEST_CHAIN_RE)) {
+						for (const [, used] of list.matchAll(/"([^"]+)"/g)) {
+							const bare = used.replace(/^rocketride\./, '').replace(/:\/\/$/, '');
+							if (bare === '*' || bare === node) continue;
+							if (!found.runs.has(bare)) found.runs.set(bare, new Map());
+							if (!found.runs.get(bare).has(node)) found.runs.get(bare).set(node, file);
+						}
+					}
+				}
+			}
 			for (const file of walk(this.root, framework, (rel) => rel.endsWith('.py'))) {
 				for (const [, name] of readText(this.root, file).matchAll(FRAMEWORK_PROVIDER_RE)) {
 					if (!found.everyTest.has(name)) found.everyTest.set(name, file);
@@ -531,6 +598,22 @@ export function areaOf(file, map, tree) {
 		if (node) return { area, node };
 	}
 	return null;
+}
+
+/** The folders that hold every node's sources or tests, and the folders above them. */
+function wholeNodeFolders(map) {
+	const { sources, tests } = map.nodes;
+	const folders = new Set();
+	for (const dir of [sources, tests]) {
+		const parts = dir.split('/');
+		for (let i = 1; i <= parts.length; i++) folders.add(parts.slice(0, i).join('/'));
+	}
+	return folders;
+}
+
+/** A file under nodes/test that is no test file: conftest.py, the framework, a module the tests import. */
+function isNodeTestHelper(file, map) {
+	return file.startsWith(`${map.nodes.tests}/`) && !/^test_.*\.py$/.test(path.posix.basename(file));
 }
 
 /** The node a path under nodes/src/nodes or nodes/test belongs to, or null. */
@@ -624,17 +707,30 @@ export function select({ files, labels = [], baseBranch = '', event = 'pull_requ
 		}
 		// Whatever its area, a file that a suite's tests read by name or import runs that suite
 		for (const [suite, list] of tree.reads()) {
-			const read = list.find(({ re }) => re.test(file));
-			if (!read) continue;
-			const text = `${file}, read by ${read.test}`;
+			const readers = list.filter(({ re }) => re.test(file));
+			if (!readers.length) continue;
 			if (suite !== 'nodes:test') {
-				why(suite, text);
+				why(suite, `${file}, read by ${readers[0].test}`);
 				continue;
 			}
-			// A node test that reads it runs with its node; a test of no node runs on every list
-			const owner = nodeOf(read.test, 'tests', map, tree);
-			if (owner) nodes.add(owner);
-			nodesWhy(text);
+			// A node test that reads it runs with its node, and a test of no node on every list. A helper
+			// of the node tests that is no test itself (conftest.py, a module they import) may serve any
+			// node: every node, unless the file is a node's own, which that node's tests cover. A test
+			// that puts a whole node folder on sys.path (REPO / 'nodes' / 'src' / 'nodes') reads only the
+			// nodes it then imports by name
+			for (const { test, ref } of readers) {
+				if (hit.node && wholeNodeFolders(map).has(ref) && !tree.importsByName(test, hit.node)) continue;
+				const text = `${file}, read by ${test}`;
+				const owner = nodeOf(test, 'tests', map, tree);
+				if (owner) {
+					nodes.add(owner);
+				} else if (!hit.node && isNodeTestHelper(test, map)) {
+					allNodes = true;
+					nodesWhy(`${text}, a helper of the node tests (every node)`);
+					continue;
+				}
+				nodesWhy(text);
+			}
 		}
 		if (hit.node && hit.area.node === 'tests') {
 			if (!testedNodes.has(hit.node)) testedNodes.set(hit.node, file);

@@ -170,11 +170,13 @@ describe('loadMap', () => {
 });
 
 describe('select: up the tree', () => {
-	it('runs the engine, ai, every node and the clients for an engine change, not the UI', () => {
+	// rocket-ui's staging test runs ai code in the engine; no other UI suite does
+	it('runs the engine, ai, every node, the clients and rocket-ui for an engine change, not the other UI', () => {
 		const s = pick('packages/server/engine-lib/engLib/core/init.cpp');
 		assert.equal(s.full, false);
 		assert.deepEqual(s.targets, [
 			'nodes:test',
+			'rocket-ui:test',
 			'ai:test',
 			'client-mcp:test',
 			'client-python:test',
@@ -194,10 +196,11 @@ describe('select: up the tree', () => {
 		assert.deepEqual(pick('packages/server/engine-core/test/main.cpp').targets, ['server:test']);
 	});
 
-	it('runs ai, every node and the clients for an ai change', () => {
+	it('runs ai, every node, the clients and rocket-ui for an ai change', () => {
 		const s = pick('packages/ai/src/ai/modules/task/task_engine.py');
 		assert.deepEqual(s.targets, [
 			'nodes:test',
+			'rocket-ui:test',
 			'ai:test',
 			'client-mcp:test',
 			'client-python:test',
@@ -221,6 +224,7 @@ describe('select: up the tree', () => {
 		const s = pick('packages/client-python/src/rocketride/core/dap_base.py');
 		assert.deepEqual(s.targets, [
 			'nodes:test',
+			'rocket-ui:test',
 			'docs:test',
 			'ai:test',
 			'client-mcp:test',
@@ -245,7 +249,14 @@ describe('select: up the tree', () => {
 	});
 
 	it('runs shared and the apps that import it for an apps/shared change', () => {
-		assert.deepEqual(pick('apps/shared/src/index.ts').targets, ['rocket-ui:test', 'shared:test', 'vscode:test']);
+		assert.deepEqual(pick('apps/shared/src/index.ts').targets, [
+			'explorer-ui:test',
+			'playground-ui:test',
+			'rocket-ui:test',
+			'shared:test',
+			'sql-ui:test',
+			'vscode:test',
+		]);
 	});
 
 	it('runs no suite for an app with no tests or a file no suite reads', () => {
@@ -490,6 +501,56 @@ describe('select: what the tests read', () => {
 			assert.deepEqual(s.nodes, ['lonely']);
 		});
 	});
+
+	it('runs every node whose tests read the file, and every node for a helper of the node tests', () => {
+		const files = {
+			'nodes/test/lonely/test_tls.py': "TLS = REPO / 'packages' / 'ai' / 'tests' / 'tls.py'\n",
+			'nodes/test/test_plain_tls.py': "TLS = REPO / 'packages' / 'ai' / 'tests' / 'tls.py'\n",
+			// No test itself: it may serve any node's tests
+			'nodes/test/_guard_loader.py':
+				"GUARD = REPO / 'packages' / 'ai' / 'tests' / 'guard.py'\nSPECS = 'nodes/src/nodes/*/services*.json'\n",
+		};
+		withFiles(files, () => {
+			assert.deepEqual(pick('packages/ai/tests/tls.py').nodes, ['lonely', 'plain']);
+			assert.equal(pick('packages/ai/tests/guard.py').nodes, 'all');
+			assert.match(
+				pick('packages/ai/tests/guard.py').reasons.get('nodes:test').join('\n'),
+				/a helper of the node tests/
+			);
+			// A node's own file that the helper reads for every node: that node's tests cover it
+			assert.notEqual(pick('nodes/src/nodes/quiet/services.json').nodes, 'all');
+		});
+	});
+
+	it('reads a path relative to the test file, and only in the files the map names as tests', () => {
+		const files = {
+			'packages/shell/src/modules/x/panels.test.tsx':
+				"const SNAP = new URL('../../../../ai/tests/creds.json', import.meta.url);\n",
+			'packages/shell/src/modules/x/panels.tsx':
+				"const OTHER = new URL('../../../../ai/tests/other.json', import.meta.url);\n",
+		};
+		withFiles(files, () => {
+			assert.ok(pick('packages/ai/tests/creds.json').targets.includes('shell:test'));
+			assert.equal(pick('packages/ai/tests/other.json').targets.includes('shell:test'), false);
+		});
+	});
+
+	it('runs the nodes whose own test groups put the changed node into their pipeline', () => {
+		const folder = path.join(root, 'nodes/src/nodes/chained');
+		try {
+			const files = {
+				'nodes/src/nodes/chained/services.json':
+					'{"protocol": "rocketride.chained://", "test": {"chain": ["quiet", "*"], "controls": ["rocketride.plain"]}}\n',
+			};
+			withFiles(files, () => {
+				assert.ok(pick('nodes/src/nodes/quiet/IGlobal.py').nodes.includes('chained'));
+				assert.ok(pick('nodes/src/nodes/plain/IGlobal.py').nodes.includes('chained'));
+			});
+		} finally {
+			rmSync(folder, { recursive: true, force: true });
+		}
+		assert.equal(pick('nodes/src/nodes/quiet/IGlobal.py').nodes.includes('chained'), false);
+	});
 });
 
 describe('select: everything', () => {
@@ -624,7 +685,8 @@ describe('the real checkout', () => {
 
 	// ci.yml's `code` filter decides whether the build runs at all: a file a suite reads must be in it, or a
 	// pull request that changes only that file runs no test. The docs (docs-schemas.yml checks a docs-only
-	// pull request) and deploy/ (helm-lint) are left out on purpose.
+	// pull request) and deploy/ (helm-lint) are left out on purpose, and so are file names that a test only
+	// uses as data (shared's languages.test.ts maps 'LICENSE' and '.editorconfig' to a language).
 	it("has every file a suite of `builder test` reads in ci.yml's code filter, but the docs and deploy/", (t) => {
 		let files;
 		try {
@@ -636,7 +698,7 @@ describe('the real checkout', () => {
 			return;
 		}
 		const code = ciFilter('code').map(globToRegExp);
-		const exempt = ['docs/**', '*.md', 'deploy/**'].map(globToRegExp);
+		const exempt = ['docs/**', '*.md', 'deploy/**', 'LICENSE', '.editorconfig'].map(globToRegExp);
 		const tree = new Tree(DEFAULT_ROOT, map);
 		const missing = files.filter((file) => {
 			if (code.some((re) => re.test(file)) || exempt.some((re) => re.test(file))) return false;
