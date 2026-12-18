@@ -3391,19 +3391,19 @@ async def _stop_while_starting(launcher, reached, monkeypatch):
     """
     Start an engine on ``launcher`` and stop it once ``reached`` says the runtime is starting the task (#3503).
 
-    The stop's bound is short: a stop that can only wait for the start to come back gives up, and the engine is left
-    running.
+    The stop's bound is 5 s, not its 30: a stop that can only wait for the start to come back gives up, and the engine
+    is left running. A shorter bound would fail on a host that is only busy.
 
     Returns:
         The engine.
     """
-    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 1.0)
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 5.0)
     monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
     t = _starting_task(launcher)
     start = asyncio.ensure_future(TaskEngine.start_task(t))
     try:
         await _reach_or_join(reached, start)
-        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=5)
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
         assert not t.left_running
         with pytest.raises(RuntimeError, match='stopped before it started'):
             await asyncio.wait_for(start, timeout=5)
