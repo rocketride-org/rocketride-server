@@ -206,9 +206,9 @@ function fakeStoreClient(stored: SavedSqlConnection[]): { client: RocketRideClie
 			writes.push(JSON.stringify(value));
 		},
 		credentials: {
-			choose: async (agentKey: string, nodeId: string, changes: unknown) => {
-				forgets.push(['choose', { agentKey, nodeId, changes }]);
-				return { teams: {} };
+			use: async (agentKey: string, nodeId: string, credentialId: string | null) => {
+				forgets.push(['credentials.use', { agentKey, nodeId, credentialId }]);
+				return { agentKey, nodeId, choice: credentialId };
 			},
 		},
 		validate: async (options: unknown) => {
@@ -643,7 +643,7 @@ describe('needs a connection', () => {
 
 describe('the temp pipeline\'s connection choice', () => {
 	/**
-	 * A client that records `choose`, `use` and `terminate` in the order they
+	 * A client that records `credentials.use`, `use` and `terminate` in the order they
 	 * are made; each start answers a new control id, and the n-th start's
 	 * `ignored` is `ignored[n]` (none past the list).
 	 */
@@ -652,9 +652,9 @@ describe('the temp pipeline\'s connection choice', () => {
 		let started = 0;
 		const client = {
 			credentials: {
-				choose: async (agentKey: string, nodeId: string, changes: unknown) => {
-					calls.push(['choose', { agentKey, nodeId, changes }]);
-					return { teams: {} };
+				use: async (agentKey: string, nodeId: string, credentialId: string | null) => {
+					calls.push(['credentials.use', { agentKey, nodeId, credentialId }]);
+					return { agentKey, nodeId, choice: credentialId };
 				},
 			},
 			use: async (spec: unknown) => {
@@ -683,7 +683,7 @@ describe('the temp pipeline\'s connection choice', () => {
 		// The id now names a pipeline-bound record: refused too
 		await upsertSavedConnection({ ...PIPELINE, id: conn.id });
 		await assert.rejects(revive(), /no longer a direct connection/);
-		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use']);
+		assert.deepEqual(calls.map(([name]) => name), ['credentials.use', 'use']);
 		await releaseDirectEndpoint(client, endpoint.key);
 	});
 
@@ -695,14 +695,14 @@ describe('the temp pipeline\'s connection choice', () => {
 		// Opened twice with the same connection: the live control is attached to, never stopped
 		const endpoint = await resolveEndpoint(client, conn);
 		await resolveEndpoint(client, conn);
-		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use', 'choose', 'use']);
+		assert.deepEqual(calls.map(([name]) => name), ['credentials.use', 'use', 'credentials.use', 'use']);
 
 		// The record now names another connection: the live control is stopped before the new choice and start
 		await upsertSavedConnection({ ...conn, connectionId: 'conn-k2' });
 		const moved = await resolveEndpoint(client, getSavedConnection(conn.id)!);
-		assert.deepEqual(calls.slice(4).map(([name]) => name), ['terminate', 'choose', 'use']);
+		assert.deepEqual(calls.slice(4).map(([name]) => name), ['terminate', 'credentials.use', 'use']);
 		assert.equal(calls[4]![1], 'ctl-2');
-		assert.deepEqual((calls[5]![1] as { changes: unknown }).changes, [{ level: { kind: 'user' }, connectionId: 'conn-k2' }]);
+		assert.equal((calls[5]![1] as { credentialId: unknown }).credentialId, 'conn-k2');
 
 		// Under a project id of its own, which no control of the old connection
 		// answers on; the documents and history stay keyed by the record
@@ -712,7 +712,7 @@ describe('the temp pipeline\'s connection choice', () => {
 
 		// A revival with the connection unchanged stops nothing
 		await revivalFor(endpoint.key)!();
-		assert.deepEqual(calls.slice(7).map(([name]) => name), ['choose', 'use']);
+		assert.deepEqual(calls.slice(7).map(([name]) => name), ['credentials.use', 'use']);
 		for (let held = 0; held < 3; held++) await releaseDirectEndpoint(client, endpoint.key);
 	});
 
@@ -731,7 +731,7 @@ describe('the temp pipeline\'s connection choice', () => {
 			await upsertSavedConnection({ ...conn, connectionId: 'conn-k3' });
 		};
 		await assert.rejects(resolveEndpoint(client, getSavedConnection(conn.id)!), /Racing was deleted or moved to another connection while it was starting/);
-		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use', 'terminate']);
+		assert.deepEqual(calls.map(([name]) => name), ['credentials.use', 'use', 'terminate']);
 
 		// Deleted during the stop: refused the same way
 		(client as unknown as { terminate: (a: string) => Promise<void> }).terminate = async (address: string) => {
@@ -756,7 +756,7 @@ describe('the temp pipeline\'s connection choice', () => {
 
 		const second = recordingClient();
 		await resolveEndpoint(second.client, { ...conn, connectionId: 'conn-k2' });
-		assert.deepEqual(second.calls.map(([name]) => name), ['choose', 'use']);
+		assert.deepEqual(second.calls.map(([name]) => name), ['credentials.use', 'use']);
 		assert.notEqual(projectOf(second.calls[1]), projectOf(first.calls[1]));
 		assert.equal((second.calls[0]![1] as { agentKey: string }).agentKey, `dev:${projectOf(second.calls[1])}`);
 		await releaseDirectEndpoint(second.client, endpoint.key);
@@ -770,7 +770,7 @@ describe('the temp pipeline\'s connection choice', () => {
 		// Every start attaches to the one control, ctl-1: first with the record's settings, then (the
 		// record edited meanwhile) with the previous ones, which no restart cures
 		const client = {
-			credentials: { choose: async () => ({ teams: {} }) },
+			credentials: { use: async (agentKey: string, nodeId: string, credentialId: string | null) => ({ agentKey, nodeId, choice: credentialId }) },
 			use: async (spec: unknown) => {
 				calls.push(['use', spec]);
 				return { token: 'ctl-1', ignored: uses++ === 0 ? [] : ['pipeline'] };
@@ -795,7 +795,7 @@ describe('the temp pipeline\'s connection choice', () => {
 		const endpoint = await resolveEndpoint(client, conn);
 
 		// The attached control is stopped, and the second start answers with the record's own settings
-		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use', 'terminate', 'use']);
+		assert.deepEqual(calls.map(([name]) => name), ['credentials.use', 'use', 'terminate', 'use']);
 		assert.equal(calls[2]![1], 'ctl-1');
 		assert.equal(endpoint.address, 'ctl-2');
 		await releaseDirectEndpoint(client, endpoint.key);
@@ -807,7 +807,7 @@ describe('the temp pipeline\'s connection choice', () => {
 		await assert.rejects(resolveEndpoint(client, conn), /Stuck is still running with its previous settings and could not be restarted with the new ones: close every query tab using it and open it again/);
 
 		// One restart, never a second; the second control is stopped too, and no endpoint holds either
-		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use', 'terminate', 'use', 'terminate']);
+		assert.deepEqual(calls.map(([name]) => name), ['credentials.use', 'use', 'terminate', 'use', 'terminate']);
 		assert.equal(calls[2]![1], 'ctl-1');
 		assert.equal(calls[4]![1], 'ctl-2');
 		assert.equal(endpointForConnection(conn).address, '');
@@ -819,8 +819,8 @@ describe('the temp pipeline\'s connection choice', () => {
 		const conn: DirectConnection = { id: 'c9', name: 'Shop', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'shop', host: 'stale', password: 'stale-secret' }, connectionId: 'conn-k1' };
 		await resolveEndpoint(client, conn);
 
-		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use']);
-		const choose = calls[0]![1] as { agentKey: string; nodeId: string; changes: unknown };
+		assert.deepEqual(calls.map(([name]) => name), ['credentials.use', 'use']);
+		const choose = calls[0]![1] as { agentKey: string; nodeId: string; credentialId: unknown };
 		const spec = calls[1]![1] as { pipeline: { project_id: string; components: Array<{ id: string; provider: string; config: Record<string, unknown> }> } };
 
 		// The key is the dev key of the very project id the pipeline starts
@@ -829,7 +829,8 @@ describe('the temp pipeline\'s connection choice', () => {
 		assert.equal(choose.agentKey, `dev:${spec.pipeline.project_id}`);
 		assert.equal(choose.nodeId, 'db_postgres_1');
 		assert.equal(choose.nodeId, spec.pipeline.components.find((c) => c.provider === 'rocketride.db_postgres')!.id);
-		assert.deepEqual(choose.changes, [{ level: { kind: 'user' }, connectionId: 'conn-k1' }]);
+		// The person's own choice for this use: their default for the type may be another connection
+		assert.equal(choose.credentialId, 'conn-k1');
 
 		// The node config the pipeline starts with carries no login field
 		assert.deepEqual(spec.pipeline.components[1]!.config, { database: 'shop' });
@@ -878,9 +879,9 @@ describe('a retired record and connection pair', () => {
 		await upsertSavedConnection({ ...conn, connectionId: 'conn-k2' });
 		await settle();
 
-		// The old pair's choice is cleared at the person's own level, for the node it was made for
-		assert.deepEqual(forgets.map(([name]) => name), ['choose', 'validate']);
-		assert.deepEqual(forgets[0]![1], { agentKey: 'dev:sqlconn-c20-conn-k1', nodeId: 'db_postgres_1', changes: [{ level: { kind: 'user' }, connectionId: null }] });
+		// The person's own choice for the old pair's node is cleared, for the node it was made for
+		assert.deepEqual(forgets.map(([name]) => name), ['credentials.use', 'validate']);
+		assert.deepEqual(forgets[0]![1], { agentKey: 'dev:sqlconn-c20-conn-k1', nodeId: 'db_postgres_1', credentialId: null });
 
 		// Its pipeline is validated with no credentialed node, under the same
 		// key, so the requirements the Agent Connections listing shows go
@@ -902,7 +903,7 @@ describe('a retired record and connection pair', () => {
 
 		deleteSavedConnection(conn.id);
 		await settle();
-		assert.deepEqual(forgets.map(([name]) => name), ['choose', 'validate']);
+		assert.deepEqual(forgets.map(([name]) => name), ['credentials.use', 'validate']);
 		assert.equal((forgets[0]![1] as { agentKey: string }).agentKey, 'dev:sqlconn-c21-conn-k3');
 		assert.equal((forgets[1]![1] as Validated).pipeline.project_id, 'sqlconn-c21-conn-k3');
 	});
@@ -919,7 +920,7 @@ describe('a retired record and connection pair', () => {
 		const back = upsertSavedConnection(conn);
 		await Promise.all([away, back]);
 		await settle();
-		assert.deepEqual(forgets.map(([name]) => name), ['choose', 'validate']);
+		assert.deepEqual(forgets.map(([name]) => name), ['credentials.use', 'validate']);
 		assert.equal((forgets[0]![1] as { agentKey: string }).agentKey, 'dev:sqlconn-c24-conn-k8');
 		assert.equal((forgets[1]![1] as Validated).pipeline.project_id, 'sqlconn-c24-conn-k8');
 	});
@@ -938,7 +939,7 @@ describe('a retired record and connection pair', () => {
 
 		// A refused clear is logged, and the listing is still removed
 		store.failing = false;
-		(client as unknown as { credentials: { choose: () => Promise<never> } }).credentials.choose = async () => { throw new Error('keyring down'); };
+		(client as unknown as { credentials: { use: () => Promise<never> } }).credentials.use = async () => { throw new Error('keyring down'); };
 		deleteSavedConnection(other.id);
 		await settle();
 		assert.deepEqual(forgets.map(([name]) => name), ['validate']);

@@ -116,7 +116,7 @@ node on the connected engine are listed.
   at least one usable connection of the type that serves your own runs: your
   own, your home team's or the workspace's), `available` (none), `unconfirmed` (your connections could not
   be read) or `unavailable here` (this server does not serve the type). It is
-  never `configured`: the connection is chosen per pipeline. With `name`, it
+  never `configured`: the connection resolves per pipeline. With `name`, it
   returns `{ok, name, title, fields, status, connection, scopes, setup}`;
   `setup` says to add a connection of the
   type in Settings > Agent Connections and choose it for the node, and lists

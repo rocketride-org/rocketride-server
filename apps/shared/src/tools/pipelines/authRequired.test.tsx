@@ -25,7 +25,7 @@ import { AuthRequiredMessage } from './components/AuthRequiredMessage';
 
 /** The nodes a refusal lists, as the server sends them. */
 const MISSING = [
-	{ node: 'qdrant_1', type: 'qdrant', reason: 'no connection chosen' },
+	{ node: 'qdrant_1', type: 'qdrant', reason: 'no credential of this type' },
 	{ node: 'qdrant_2', type: 'qdrant', reason: 'needs additional access', scopes: ['docs'], credentialId: 'row-1' },
 ];
 
@@ -73,11 +73,11 @@ describe('isAuthRequiredRefusal', () => {
 describe('missingNodesOf and pipelineKeyOf', () => {
 	it('reads the SDK fields, else the packet the SDK keeps', () => {
 		assert.deepEqual(missingNodesOf(refusal(TASK_AUTH_REQUIRED, 'm', { missing: MISSING })), [
-			{ node: 'qdrant_1', type: 'qdrant', reason: 'no connection chosen' },
+			{ node: 'qdrant_1', type: 'qdrant', reason: 'no credential of this type' },
 			{ node: 'qdrant_2', type: 'qdrant', reason: 'needs additional access', scopes: ['docs'], credentialId: 'row-1' },
 		]);
 		const older = refusal(TASK_AUTH_REQUIRED, 'm', { dapResult: { missing: MISSING.slice(0, 1), pipelineKey: 'dev:p' } });
-		assert.deepEqual(missingNodesOf(older), [{ node: 'qdrant_1', type: 'qdrant', reason: 'no connection chosen' }]);
+		assert.deepEqual(missingNodesOf(older), [{ node: 'qdrant_1', type: 'qdrant', reason: 'no credential of this type' }]);
 		assert.equal(pipelineKeyOf(older), 'dev:p');
 	});
 
@@ -138,7 +138,7 @@ describe('authOfferText', () => {
 		const offer = authOfferOf(refusal(TASK_AUTH_REQUIRED, 'm', { missing: MISSING }), 'Doc Brain');
 
 		assert.ok(offer);
-		assert.equal(authOfferText(offer), `${offer.message} ${NODES_WITHOUT_CONNECTION}: qdrant_1 (qdrant): no connection chosen; qdrant_2 (qdrant): needs additional access: docs.`);
+		assert.equal(authOfferText(offer), `${offer.message} ${NODES_WITHOUT_CONNECTION}: qdrant_1 (qdrant): no credential of this type; qdrant_2 (qdrant): needs additional access: docs.`);
 	});
 
 	it('adds what a connection lacks only when the server named the connection (an older server, no text)', () => {
@@ -212,7 +212,7 @@ describe('AuthRequiredMessage', () => {
 		const markup = renderToStaticMarkup(<AuthRequiredMessage offer={offer} />);
 
 		assert.ok(markup.includes(NODES_WITHOUT_CONNECTION));
-		assert.ok(markup.includes('qdrant_1') && markup.includes(' (qdrant): no connection chosen'));
+		assert.ok(markup.includes('qdrant_1') && markup.includes(' (qdrant): no credential of this type'));
 		assert.ok(markup.includes('qdrant_2') && markup.includes(' (qdrant): needs additional access'));
 		assert.equal(markup.match(/<li>/g)?.length, 2);
 	});

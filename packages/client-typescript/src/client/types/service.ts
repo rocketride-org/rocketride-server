@@ -62,8 +62,8 @@ export interface ServiceInputLane {
 
 /**
  * The credential a node runs on: its resolved `credentials` block. A node
- * with one takes its key from a connection of that credential type, chosen
- * for the node per pipeline, never from its own config.
+ * with one takes its key from a connection of that credential type, the one
+ * that resolves for the node per pipeline, never from its own config.
  */
 export interface ServiceCredentials {
 	/** The credential type a connection must be of (e.g. "postgres"). */
@@ -277,25 +277,22 @@ export interface ValidationError {
 /**
  * Why a node's credential is not bound, or was not looked up.
  *
- * Not bound: `none_chosen` (a connection of the type is open to the caller,
- * none is chosen for the node), `no_connection_of_type` (none of the type is
- * open to them), `disabled` (the chosen connection is disabled or was
- * deleted), `chosen_unusable` (the chosen one moved level, changed type, or
- * names an address its type no longer takes), `no_keyring` (the server keeps
- * no connections), `connection_mismatch` (the chosen connection is for another
- * account than the node's config names: it comes with `level` and `connection`),
- * `lists_no_target` (a per-call node's chosen connection lists no target of
- * its own to choose from per call: it comes with `level` and `connection`).
+ * Not bound: `no_connection_of_type` (no rung of the ladder has a connection
+ * of the type a run can use: the caller's own choice, their own default, their
+ * home team's, the workspace's; one disabled, needing a new sign-in or with a
+ * problem is skipped), `no_keyring` (the server keeps no connections),
+ * `connection_mismatch` (the connection the ladder gives is for another
+ * account than the node's config names: it comes with `level` and
+ * `connection`), `lists_no_target` (a per-call node's connection lists no
+ * target of its own to choose from per call: it comes with `level` and
+ * `connection`).
  * Not looked up: `no_project_id`, `single_component`,
  * `signed_out`, `keyring_silent`, `session_changed`,
  * `pipeline_key_too_long`, `node_error` (the node's own credential settings
  * are refused in `errors`).
  */
 export type CredentialBindingReason =
-	| 'none_chosen'
 	| 'no_connection_of_type'
-	| 'disabled'
-	| 'chosen_unusable'
 	| 'no_keyring'
 	| 'connection_mismatch'
 	| 'lists_no_target'
@@ -320,15 +317,15 @@ export interface CredentialBinding {
 	/** The credential type it needs. */
 	type: string;
 	/**
-	 * `bound`: a connection is chosen and allows what the node asks for.
-	 * `insufficient`: one is chosen but does not allow all the node needs
+	 * `bound`: a connection resolves for the caller and allows what the node asks for.
+	 * `insufficient`: one resolves but does not allow all the node needs
 	 * (`missing`); a connection the caller cannot view that lists no target
 	 * for a per-call node is reported so too. `unbound`: none is usable
 	 * (`reason`; `lists_no_target` only for a connection the caller can
 	 * view). `unchecked`: not looked up (`reason`).
 	 */
 	status: 'bound' | 'unbound' | 'insufficient' | 'unchecked';
-	/** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+	/** Whose connection it is, the level that owns the one the ladder gave: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
 	level?: 'user' | 'team' | 'org';
 	/** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`), except at a team the caller's own `list` does not reach (a dev team read for a key with no home team): then `level` alone. */
 	connection?: { id: string; name: string };

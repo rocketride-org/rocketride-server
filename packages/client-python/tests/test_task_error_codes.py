@@ -201,7 +201,12 @@ def test_a_refusal_crosses_a_process_boundary():
 
 AUTH_URL = 'https://app.example.com/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagent%3Adev%253AdocBrain'
 MISSING = [
-    {'node': 'qdrant_1', 'type': 'qdrant', 'reason': 'no connection chosen'},
+    {
+        'node': 'qdrant_1',
+        'type': 'qdrant',
+        'reason': 'no credential of this type',
+        'text': '"qdrant_1" (qdrant: no Qdrant connection yet: create one)',
+    },
     {
         'node': 'qdrant_2',
         'type': 'qdrant',
@@ -209,8 +214,8 @@ MISSING = [
         'scopes': ['docs'],
         'credentialId': 'row-1',
         # The node's own sentence, carried through as the server sent it
-        'text': '"qdrant_2" (qdrant: your Qdrant connection chosen for it does not list collection docs; add it to it, '
-        'or choose another connection)',
+        'text': '"qdrant_2" (qdrant: your Qdrant connection used for it does not list collection docs; add it to that '
+        'connection, or choose another connection)',
     },
 ]
 

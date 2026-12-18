@@ -96,8 +96,8 @@ export const MOVE_ONE_LABEL = 'Move these settings into a connection';
 
 /**
  * The keyring calls this app makes, over the person's own level only: a
- * direct record's connection is always one the person owns, since a level
- * can choose only its own connections for a node.
+ * direct record's connection is always one the person owns, since a person
+ * can choose only their own connections for a node (`credentials.use`).
  */
 export interface SqlKeyring {
 	/**

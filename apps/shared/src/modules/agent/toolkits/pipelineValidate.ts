@@ -62,14 +62,14 @@ function entryText(entry: { message: string; id?: string }): string {
 }
 
 /**
- * A node validate found with no connection it may use, as an error line: unbound (none chosen or none
- * usable) or insufficient (the chosen one does not allow what the node needs). Null for a node that is
+ * A node validate found with no connection it may use, as an error line: unbound (no rung of the ladder has
+ * a usable connection of its type) or insufficient (the one it resolves to does not allow what the node needs). Null for a node that is
  * bound or was not looked up. The binding's `missing` is what the connection lacks only when it names the
  * connection; without `connection` it is everything the node needs, so the line says "needs", never "lacks".
  */
 function credentialText(binding: CredentialBinding): string | null {
 	const node = `${binding.id} (${binding.provider})`;
-	if (binding.status === 'unbound') return `${node}: no connection it may use${binding.message ? ` (${binding.message})` : ''}; choose a connection in Agent Connections`;
+	if (binding.status === 'unbound') return `${node}: no connection it may use${binding.message ? ` (${binding.message})` : ''}; add a connection of its type in Agent Connections`;
 	if (binding.status === 'insufficient') {
 		// The per-call mark is no name to show (any target its connection lists), as nodeLine leaves it out
 		const scopes = (binding.missing ?? []).filter((scope) => scope !== PER_CALL_SCOPE).join(', ');

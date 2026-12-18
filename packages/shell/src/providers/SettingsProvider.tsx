@@ -748,6 +748,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	const effectiveNav = useMemo(() => {
 		const known = (id: string): boolean => sections.some((s) => s.id === id) || richSections.some((r) => r.id === id);
 		if (selectedNav && known(selectedNav)) return selectedNav;
+		// A link into a family that lists no such section (`agent-connections:agent:<key>`, an agent's own page
+		// once): the family's section (the id up to its first `:`) opens instead of the first section of all
+		const family = selectedNav?.includes(':') ? selectedNav.slice(0, selectedNav.indexOf(':')) : undefined;
+		const kin = family ? richSections.find((r) => r.id === family || r.id.startsWith(`${family}:`)) : undefined;
+		if (kin) return kin.id;
 		return sections[0]?.id ?? richSections[0]?.id ?? null;
 	}, [selectedNav, sections, richSections]);
 

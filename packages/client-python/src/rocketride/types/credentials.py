@@ -23,10 +23,11 @@
 """
 Keyring credential type definitions for the RocketRide Python SDK.
 
-A node that reaches an outside service declares a credential type. A
-connection is a keyring credential owned by one level (a person, a team or
-the org); each level chooses one of its own connections per node of an agent
-(a pipeline), and the ``.pipe`` names none. These are the shapes the
+A node that reaches an outside service declares a credential type; each such
+node of an app or agent is a use. A connection is a keyring credential owned
+by one level (a person, a team or the org), and each level has one default
+connection per type. A person may choose, for one use, one of their own
+connections; the ``.pipe`` names none. These are the shapes the
 ``rrext_credentials`` command's subcommands answer with, and they mirror the
 TypeScript SDK's ``types/credentials.ts``. No shape here ever carries a secret.
 
@@ -40,11 +41,12 @@ Types Defined:
     ConnectionsTeam: A team, by id and name.
     ConnectionsContext: Who the person is to the Agent Connections screens.
     CredentialTypeInfo: A credential type: its label and fields.
-    ConnectionLevel: One level, addressed.
-    NodeChoices: The choices made for one node, by level.
-    NodeChoiceChange: One level's change to one node's choice.
-    AgentNode: One node of an agent that needs a connection.
-    AgentConnections: An agent with the nodes that need a connection.
+    CredentialUseKind: Whose a use is: an app's or an agent's.
+    CredentialUsing: A connection a use resolves to, or may.
+    CredentialUseOption: One line a use offers, and whether the person may choose it.
+    CredentialUse: One use, as it resolves for the person now.
+    CredentialsOverview: Everything the Agent Connections screens show.
+    CredentialUseChoice: What the person's own runs now use for one use.
 """
 
 from typing import Any, Literal, Optional
@@ -73,6 +75,12 @@ class CredentialSummary(TypedDict):
         name: The name its owner gave it.
         origin: The upstream origin it names, or '' when the provider's fixed origin applies.
         status: Whether it can be used now.
+        isDefault: Whether it is its level's default for its type: the one
+            the level set (``set_default``), else, with none set or the one
+            set not usable, the level's oldest connection of the type that
+            a run can use. Every answer that carries a connection
+            (``create``, ``list``, ``get``, ``update``, ``allow``,
+            ``set_default``, ``overview``) sets it.
         warnings: On a ``create`` or ``update`` answer, what the saved
             fields ask for that its node will not do, one sentence each (a
             region a custom endpoint replaces); absent when there is none.
@@ -87,6 +95,7 @@ class CredentialSummary(TypedDict):
     name: str
     origin: str
     status: CredentialStatus
+    isDefault: NotRequired[bool]
     warnings: NotRequired[list[str]]
 
 
@@ -103,8 +112,9 @@ class CredentialRecord(CredentialSummary):
         updatedAt: When it last changed, ISO 8601 in UTC, or None when the keyring does not know.
         canEdit: Whether the person may change or delete it: their own
             always, a team's as its team admin, the org's as an org admin.
-        usedBy: How many node choices (any level's, in any agent) name it;
-            ``list`` answers it.
+        usedBy: How many uses name it: from ``list``, the node choices (in
+            any agent) that name it; from ``overview``, how many of the
+            person's uses resolve to it.
         problem: Why the proxy will not serve it as it was saved, in words a
             person reads; absent when it serves it. A credential saved with
             an address of its own before its type had a fixed one has it. It
@@ -209,7 +219,7 @@ class ConnectionsContext(TypedDict):
 
     Attributes:
         user: The person: ``{id, name}``.
-        homeTeam: Their home team, whose choices their runs fall back to; None without one.
+        homeTeam: Their home team, whose default connections their runs fall back to; None without one.
         teamsAdministered: The teams they administer, in their team order.
         workspace: The workspace (the org): ``{id, name}``.
         workspaceAdmin: Whether they administer the workspace.
@@ -249,80 +259,120 @@ class CredentialTypeInfo(TypedDict):
     sendingFields: NotRequired[list[str]]
 
 
-class ConnectionLevel(TypedDict):
+#: Whose a use is: an app's (its key starts with ``app:``) or an agent's.
+CredentialUseKind = Literal['app', 'agent']
+
+
+class CredentialUsing(TypedDict):
     """
-    One level, addressed: the person, a team or the workspace.
+    A connection a use resolves to, or may: who owns it and what it is called.
 
     Attributes:
-        kind: ``user``, ``team`` or ``org``.
-        teamId: The team, for ``team``.
+        credentialId: The connection's id.
+        name: The name its owner gave it.
+        scope: Whose it is: the person's own, their home team's or the workspace's.
+        scopeId: The owner's id: the person's, the team's or the org's.
+        scopeName: The owner's display name, or its id when the server has no name for it.
     """
 
-    kind: CredentialScope
-    teamId: NotRequired[str]
+    credentialId: str
+    name: str
+    scope: CredentialScope
+    scopeId: str
+    scopeName: str
 
 
-class NodeChoices(TypedDict):
+class CredentialUseOption(CredentialUsing):
     """
-    The choices made for one node, by level: connection ids. A level absent here chose none.
+    One line a use offers: a connection the ladder may reach for it, and whether the person may choose it.
 
     Attributes:
-        user: The person's own choice.
-        teams: Each team's choice, by team id: their home team's and those of the teams they administer.
-        org: The workspace's choice.
+        selectable: Whether the person may choose it for the use: True only
+            for their own connections.
+        isDefault: Whether it is its level's default for the use's type.
+        note: Why it is not used while it is listed, in words a person reads
+            (``team connection is used``, ``your connection is used``);
+            absent when nothing needs saying.
+        canEdit: Whether the person may change or delete the connection.
     """
 
-    user: NotRequired[str]
-    teams: dict[str, str]
-    org: NotRequired[str]
+    selectable: bool
+    isDefault: bool
+    note: NotRequired[str]
+    canEdit: bool
 
 
-class NodeChoiceChange(TypedDict):
+class CredentialUse(TypedDict):
     """
-    One level's change to one node's choice (``choose``).
+    One use: a node of an app or agent that reaches a service, as it resolves for the person now.
+
+    The server walks the ladder (their own choice for the use, else their own
+    default for the type, else their home team's default, else the
+    workspace's) and answers the rung that won in ``using``.
 
     Attributes:
-        level: The level whose choice changes.
-        connectionId: One of that level's own connections, or None to clear its choice.
-    """
-
-    level: ConnectionLevel
-    connectionId: Optional[str]
-
-
-class AgentNode(TypedDict):
-    """
-    One node of an agent that needs a connection.
-
-    Attributes:
+        agentKey: The app's or agent's key: ``dev:<project>``,
+            ``<developerId>.<pipeId>`` or ``app:<appId>/<pipe>``.
+        agentName: Its display name, or its key when none is recorded.
+        kind: Whether it is an app's or an agent's.
         nodeId: The node's component id in the ``.pipe``.
-        title: Its display title, or its id when none is recorded.
-        type: The credential type it declares.
-        scopes: What it needs, resolved from its config: scope names and
-            targets (a collection's name); a connection must allow each.
-        choices: The choices made for it.
-        provider: The node's component (``rocketride.postgres``), when the
-            server records it: what a Test for the node checks it needs.
+        nodeTitle: The node's display title, or its id when none is recorded.
+        type: The credential type the node declares.
+        scopes: What the node needs: scope names and targets (a
+            collection's name); a connection must allow each.
+        using: The connection the use resolves to for the person now; None
+            when none does, and the use needs their attention.
+        missing: The scopes the use needs that ``using`` does not allow;
+            empty when none, or when nothing resolves.
+        choice: The person's own choice for this use, as stored: a
+            connection id, or None when they chose none.
+        options: What the use may reach: the workspace's default for the
+            type, the home team's, then each of the person's own that a run
+            can use, oldest first.
     """
 
+    agentKey: str
+    agentName: str
+    kind: CredentialUseKind
     nodeId: str
-    title: str
+    nodeTitle: str
     type: str
     scopes: list[str]
-    choices: NodeChoices
-    provider: NotRequired[str]
+    using: Optional[CredentialUsing]
+    missing: list[str]
+    choice: Optional[str]
+    options: list[CredentialUseOption]
 
 
-class AgentConnections(TypedDict):
+class CredentialsOverview(TypedDict):
     """
-    An agent (a pipeline) with the nodes that need a connection (``agents``).
+    Everything the Agent Connections screens show, resolved for the person (``overview``).
 
     Attributes:
-        key: The agent's key, as its run reads its choices.
-        name: Its display name, or its key when none is recorded.
-        nodes: Its credentialed nodes, in pipeline order.
+        ctx: Who the person is, as ``context`` answers it.
+        connections: The person's own connections, their home team's and
+            the workspace's, each with ``isDefault`` and ``usedBy`` (how
+            many of the person's uses resolve to it).
+        uses: Every use the person sees, one per node, sorted by agent key
+            then position.
     """
 
-    key: str
-    name: str
-    nodes: list[AgentNode]
+    ctx: ConnectionsContext
+    connections: list[CredentialRecord]
+    uses: list[CredentialUse]
+
+
+class CredentialUseChoice(TypedDict):
+    """
+    What the person's own runs now use for one use (``use``).
+
+    Attributes:
+        agentKey: The app's or agent's key.
+        nodeId: The node's component id.
+        choice: The person's stored choice for the use, or None when none is
+            stored (the ladder answers from their default and up).
+    """
+
+    agentKey: str
+    nodeId: str
+    choice: Optional[str]

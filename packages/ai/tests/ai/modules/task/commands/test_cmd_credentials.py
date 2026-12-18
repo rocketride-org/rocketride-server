@@ -25,9 +25,9 @@
 
 One command, a subcommand per operation. Every subcommand acts for the caller
 of the connection, read from the session: the arguments name no org, person
-or team it trusts, so nothing crosses an org. Each level (a person, a team,
-the org) chooses only its own connections, and only whoever may change a
-level chooses for it. A credential is listed only to the people who can see
+or team it trusts, so nothing crosses an org. A person chooses, per use, only
+their own connections; a level's default is set only by whoever may change
+that level. A credential is listed only to the people who can see
 it, and changed or deleted only by those whose role create asks for; every
 other case gets one refusal. Secret
 fields reach the keyring as one JSON object, and no secret comes back in any
@@ -63,12 +63,12 @@ from ai.credentials.origins import KeyNotCarried
 from ai.common.scopes import target_refusal
 from ai.modules.task.commands import cmd_credentials
 from ai.modules.task.commands.cmd_credentials import (
-    NOT_YOUR_LEVEL,
     NOT_YOURS,
     NOT_YOURS_TO_CHANGE,
     SESSION_CHANGED,
     CredentialsCommands,
 )
+from ai.modules.task.task_credentials import DEFAULT_KEY
 from ai.modules.task.types import SessionChanged, TaskError
 
 ORG = 'org-1'
@@ -77,7 +77,20 @@ HOME = 'team-1'
 OTHER_TEAM = 'team-2'
 
 #: Every subcommand, in the order the refusal of an unknown one names them.
-SUBCOMMANDS = ('context', 'types', 'agents', 'choose', 'allow', 'create', 'test', 'list', 'get', 'update', 'delete')
+SUBCOMMANDS = (
+    'context',
+    'types',
+    'overview',
+    'use',
+    'setDefault',
+    'allow',
+    'create',
+    'test',
+    'list',
+    'get',
+    'update',
+    'delete',
+)
 
 #: The agent (a dev pipeline) the tests choose for, as its run keys it.
 AGENT = 'dev:docBrain'
@@ -233,7 +246,7 @@ class _Keyring:
                     and row.provider == provider
                     and row.status == 'active'
                 ]
-        return found + [AccountRef('row-x', 'org', 'openai', 'llm', '', {}, ())]
+        return found + [AccountRef('row-x', 'org', 'elsewhere', 'stray', '', {}, ())]
 
     def secret(self, row_id):
         raise AssertionError('no command reads a secret: only the proxy does')
@@ -546,7 +559,7 @@ async def test_a_session_with_no_org_has_no_credentials(keyring, subcommand):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('subcommand', ['agents', 'list'])
+@pytest.mark.parametrize('subcommand', ['overview', 'list'])
 async def test_a_server_with_no_keyring_says_so(keyring, subcommand):
     set_keyring_backend(None)
 
@@ -652,63 +665,193 @@ async def test_types_lists_each_type_with_its_label_and_fields_and_never_where_i
 
 
 # =============================================================================
-# AGENTS
+# OVERVIEW
 # =============================================================================
 
 
-def _choose(conn, node_id: str = 'qdrant_1', agent: str = AGENT, **levels: Any):
-    """Send ``choose`` for one node: ``user=``, ``org=`` a connection id (or None), ``teams={team id: id}``."""
-    changes = [{'level': {'kind': kind}, 'connectionId': levels[kind]} for kind in ('user', 'org') if kind in levels]
-    changes += [
-        {'level': {'kind': 'team', 'teamId': team}, 'connectionId': chosen}
-        for team, chosen in (levels.get('teams') or {}).items()
-    ]
-    return _call(conn, 'choose', agentKey=agent, nodeId=node_id, changes=changes)
+def _use(conn, credential_id: Any, node_id: str = 'qdrant_1', agent: str = AGENT):
+    """Send ``use`` for one use: the caller's own connection, or None to clear."""
+    return _call(conn, 'use', agentKey=agent, nodeId=node_id, credentialId=credential_id)
+
+
+def _uses(body: Dict[str, Any]) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """An overview's uses by ``(agentKey, nodeId)``."""
+    return {(use['agentKey'], use['nodeId']): use for use in body['uses']}
+
+
+def _option(row_id: str, scope: str, scope_id: str, scope_name: str, **rest: Any) -> Dict[str, Any]:
+    """One option as ``overview`` answers it."""
+    return {
+        'credentialId': row_id,
+        'name': row_id,
+        'scope': scope,
+        'scopeId': scope_id,
+        'scopeName': scope_name,
+        **rest,
+    }
 
 
 @pytest.mark.asyncio
-async def test_agents_lists_each_pipelines_credentialed_nodes_with_what_they_need(keyring):
-    keyring.need('qdrant_1', scopes=['read', 'invoices'], title='Knowledge base', pipeline='Doc brain')
+async def test_overview_answers_the_context_the_connections_and_each_use_resolved_for_the_caller(keyring):
+    keyring.need('qdrant_1', scopes=['docs'], title='Knowledge base', pipeline='Doc brain')
     keyring.need('llm_1', 'openai', pipeline='Doc brain')
     keyring.need('store_1', key='acme.search')
+    keyring.need('mail_1', key='app:mail/digest', pipeline='Mail Digest', title='Summarize')
     # Another org's agent, and a row that names no node: neither is listed
     keyring.need('qdrant_9', org_id='org-2')
     keyring.needs.append({'org_id': ORG, 'pipeline_key': AGENT, 'node_id': '', 'type': 'qdrant'})
 
-    body = await _call(_conn(), 'agents', orgId='org-2')
+    body = await _call(_conn(), 'overview', orgId='org-2')
 
-    assert body == {
-        'agents': [
+    # The context, exactly as context answers it
+    assert set(body) == {'ctx', 'connections', 'uses'}
+    assert body['ctx'] == await _call(_conn(), 'context')
+
+    # Each use, by key then in the order recorded; "app" for an app's own pipe, "agent" for any other
+    assert [(use['agentKey'], use['nodeId'], use['kind']) for use in body['uses']] == [
+        ('acme.search', 'store_1', 'agent'),
+        ('app:mail/digest', 'mail_1', 'app'),
+        (AGENT, 'qdrant_1', 'agent'),
+        (AGENT, 'llm_1', 'agent'),
+    ]
+    own = _option('own', 'user', USER, 'Ada Lovelace')
+    assert _uses(body)[(AGENT, 'qdrant_1')] == {
+        'agentKey': AGENT,
+        'agentName': 'Doc brain',
+        'kind': 'agent',
+        'nodeId': 'qdrant_1',
+        'nodeTitle': 'Knowledge base',
+        'type': 'qdrant',
+        'scopes': ['docs'],
+        # The person's own default: their oldest usable qdrant connection
+        'using': own,
+        # The run's rule: the connection lists no collection "docs"
+        'missing': ['docs'],
+        'choice': None,
+        'options': [
             {
-                'key': 'acme.search',
-                # No name and no title recorded: the key and the node's id
-                'name': 'acme.search',
-                'nodes': [
-                    {'nodeId': 'store_1', 'title': 'store_1', 'type': 'qdrant', 'scopes': [], 'choices': {'teams': {}}}
-                ],
+                **_option('org-wide', 'org', ORG, 'Acme'),
+                'selectable': False,
+                'isDefault': True,
+                'note': 'your connection is used',
+                'canEdit': False,
             },
             {
-                'key': AGENT,
-                'name': 'Doc brain',
-                'nodes': [
-                    {
-                        'nodeId': 'qdrant_1',
-                        'title': 'Knowledge base',
-                        'type': 'qdrant',
-                        'scopes': ['read', 'invoices'],
-                        'choices': {'teams': {}},
-                    },
-                    {'nodeId': 'llm_1', 'title': 'llm_1', 'type': 'openai', 'scopes': [], 'choices': {'teams': {}}},
-                ],
+                **_option('home-team', 'team', HOME, 'Builders'),
+                'selectable': False,
+                'isDefault': True,
+                'note': 'your connection is used',
+                'canEdit': False,
             },
-        ]
+            {**own, 'selectable': True, 'isDefault': True, 'canEdit': True},
+        ],
     }
-    assert ('requirements', (ORG, None)) in keyring.calls
+    # Nothing of the type anywhere: nothing used, nothing missing, nothing to offer
+    llm = _uses(body)[(AGENT, 'llm_1')]
+    assert (llm['using'], llm['missing'], llm['options'], llm['choice']) == (None, [], [], None)
+    # No name and no title recorded: the key and the node's id
+    store = _uses(body)[('acme.search', 'store_1')]
+    assert (store['agentName'], store['nodeTitle']) == ('acme.search', 'store_1')
+    assert _uses(body)[('app:mail/digest', 'mail_1')]['agentName'] == 'Mail Digest'
+
+    # The connections: their own, their home team's and the workspace's, each with isDefault and usedBy
+    by_id = {row['id']: row for row in body['connections']}
+    assert list(by_id) == ['own-google', 'own', 'own-disabled', 'home-team', 'org-wide']
+    assert {row_id: row['isDefault'] for row_id, row in by_id.items()} == {
+        'own-google': True,
+        'own': True,
+        'own-disabled': False,
+        'home-team': True,
+        'org-wide': True,
+    }
+    # How many of the caller's uses resolve to each now: the three qdrant uses run on their own
+    assert {row_id: row['usedBy'] for row_id, row in by_id.items()} == {
+        'own-google': 0,
+        'own': 3,
+        'own-disabled': 0,
+        'home-team': 0,
+        'org-wide': 0,
+    }
+    _no_secret(body)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('role', [OTHER_TEAM_ADMIN, ORG_ADMIN], ids=['admin of another team', 'org admin'])
+async def test_overview_connections_are_never_another_teams_even_one_the_caller_administers(keyring, role):
+    body = await _call(_conn(_info(**role)), 'overview')
+
+    assert 'other-team' not in [row['id'] for row in body['connections']]
+    # list, which manages connections, still shows it
+    assert 'other-team' in _ids(await _call(_conn(_info(**role)), 'list'))
+
+
+@pytest.mark.asyncio
+async def test_overview_options_follow_the_ladder_notes_and_who_may_change_each(keyring):
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
+
+    # An org admin with two own connections: both selectable, the oldest the default; the workspace's editable
+    body = await _call(_conn(_info(**ORG_ADMIN)), 'overview')
+    options = _uses(body)[(AGENT, 'qdrant_1')]['options']
+    assert [(o['credentialId'], o['selectable'], o['isDefault'], o.get('note'), o['canEdit']) for o in options] == [
+        ('org-wide', False, True, 'your connection is used', True),
+        ('home-team', False, True, 'your connection is used', True),
+        ('own', True, True, None, True),
+        ('own-2', True, False, None, True),
+    ]
+
+    # With no connection of their own: the team's is used, so the workspace's line says so and the team's says nothing
+    for row_id in ('own', 'own-2'):
+        del keyring.rows[row_id]
+    use = _uses(await _call(_conn(), 'overview'))[(AGENT, 'qdrant_1')]
+    assert use['using']['credentialId'] == 'home-team'
+    assert [(o['credentialId'], o.get('note'), o['canEdit']) for o in use['options']] == [
+        ('org-wide', 'team connection is used', False),
+        ('home-team', None, False),
+    ]
+
+    # With no home team either: the workspace's is used and says nothing
+    use = _uses(await _call(_conn(_info(teams=[])), 'overview'))[(AGENT, 'qdrant_1')]
+    assert use['using']['credentialId'] == 'org-wide'
+    assert [(o['credentialId'], 'note' in o) for o in use['options']] == [('org-wide', False)]
+
+
+@pytest.mark.asyncio
+async def test_overview_using_is_the_callers_choice_and_missing_what_it_does_not_allow(keyring):
+    keyring.need('qdrant_1', scopes=['docs', 'invoices'])
+    keyring.add('own-2', ORG, 'user', USER)
+    keyring.rows['own-2'] = dataclasses.replace(keyring.rows['own-2'], scopes=('docs',))
+    keyring.choices[(ORG, 'user', USER, AGENT, 'qdrant_1')] = 'own-2'
+
+    use = _uses(await _call(_conn(), 'overview'))[(AGENT, 'qdrant_1')]
+
+    assert use['choice'] == 'own-2' and use['using']['credentialId'] == 'own-2'
+    assert use['missing'] == ['invoices']
+
+    # A choice a run cannot use is still the choice as stored, and the ladder goes on to the default
+    keyring.rows['own-2'] = dataclasses.replace(keyring.rows['own-2'], status='disabled')
+    use = _uses(await _call(_conn(), 'overview'))[(AGENT, 'qdrant_1')]
+    assert use['choice'] == 'own-2' and use['using']['credentialId'] == 'own'
+
+
+@pytest.mark.asyncio
+async def test_overview_missing_reads_a_login_types_tiers_and_a_per_call_nodes_mark_as_the_run_does(keyring):
+    keyring.add('db', ORG, 'user', USER, provider='postgres')
+    keyring.rows['db'] = dataclasses.replace(keyring.rows['db'], scopes=('read', '*'))
+    keyring.need('db_1', 'postgres', scopes=['read', 'write', 'hr'])
+    keyring.need('bucket_1', scopes=['/per-call'])
+
+    uses = _uses(await _call(_conn(), 'overview'))
+
+    # A tier is a name: the pattern "*" lists every database, never the tier "write"
+    assert uses[(AGENT, 'db_1')]['missing'] == ['write']
+    # A per-call node whose connection lists no target: its own mark
+    assert uses[(AGENT, 'bucket_1')]['missing'] == ['/per-call']
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('role', [MEMBER, TEAM_ADMIN, ORG_ADMIN], ids=['member', 'team admin', 'org admin'])
-async def test_agents_shows_a_dev_pipeline_to_the_person_who_recorded_it_alone(keyring, role):
+async def test_overview_shows_a_dev_pipeline_to_the_person_who_recorded_it_alone(keyring, role):
     keyring.need('qdrant_1', pipeline='Mine')
     # The same dev key recorded by a colleague too, their own dev pipeline, and one recorded for nobody
     keyring.need('qdrant_1', recorded_by='user-2', scopes=['theirs'], pipeline='Theirs')
@@ -717,181 +860,142 @@ async def test_agents_shows_a_dev_pipeline_to_the_person_who_recorded_it_alone(k
     # A published agent is everyone's in the org
     keyring.need('store_1', key='acme.search')
 
-    mine = await _call(_conn(_info(**role)), 'agents')
-    theirs = await _call(_conn(_info(user='user-2', **role)), 'agents')
-    third = await _call(_conn(_info(user='user-3', **role)), 'agents')
+    mine = await _call(_conn(_info(**role)), 'overview')
+    theirs = await _call(_conn(_info(user='user-2', **role)), 'overview')
+    third = await _call(_conn(_info(user='user-3', **role)), 'overview')
 
     # Whatever the role: an admin is shown no more of another person's dev work than a member
-    assert [(agent['key'], agent['name']) for agent in mine['agents']] == [
-        ('acme.search', 'acme.search'),
-        (AGENT, 'Mine'),
+    assert [(use['agentKey'], use['agentName'], use['scopes']) for use in mine['uses']] == [
+        ('acme.search', 'acme.search', []),
+        (AGENT, 'Mine', []),
     ]
-    assert [node['scopes'] for node in mine['agents'][1]['nodes']] == [[]]
-    assert [(agent['key'], agent['name']) for agent in theirs['agents']] == [
-        ('acme.search', 'acme.search'),
-        (AGENT, 'Theirs'),
-        ('dev:theirWork', 'dev:theirWork'),
+    assert [(use['agentKey'], use['agentName'], use['scopes']) for use in theirs['uses']] == [
+        ('acme.search', 'acme.search', []),
+        (AGENT, 'Theirs', ['theirs']),
+        ('dev:theirWork', 'dev:theirWork', []),
     ]
-    assert [node['scopes'] for node in theirs['agents'][1]['nodes']] == [['theirs']]
-    assert [agent['key'] for agent in third['agents']] == ['acme.search']
+    assert [use['agentKey'] for use in third['uses']] == ['acme.search']
 
 
 @pytest.mark.asyncio
-async def test_choose_checks_a_connections_type_against_the_requirement_the_caller_is_shown(keyring):
-    # A colleague recorded the same dev node as an openai one: not this person's requirement
-    keyring.need('qdrant_1', 'openai', recorded_by='user-2')
+async def test_the_reserved_default_key_is_never_an_agent_or_a_use(keyring):
+    # Rows under the reserved key, however they came to be: never listed
+    keyring.need('qdrant', key=DEFAULT_KEY, recorded_by=None)
     keyring.need('qdrant_1')
 
-    assert (await _choose(_conn(), user='own'))['choices'] == {'user': 'own', 'teams': {}}
+    body = await _call(_conn(), 'overview')
 
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'role, seen',
-    [
-        # A member: their own, their home team's and the org's
-        (MEMBER, {'user': 'own', 'teams': {HOME: 'home-team'}, 'org': 'org-wide'}),
-        # An admin of another team sees that team's too
-        (OTHER_TEAM_ADMIN, {'user': 'own', 'teams': {HOME: 'home-team', OTHER_TEAM: 'other-team'}, 'org': 'org-wide'}),
-        (ORG_ADMIN, {'user': 'own', 'teams': {HOME: 'home-team', OTHER_TEAM: 'other-team'}, 'org': 'org-wide'}),
-    ],
-    ids=['member', 'admin of another team', 'org admin'],
-)
-async def test_agents_shows_the_choices_of_the_levels_the_caller_sees_and_no_others(keyring, role, seen):
-    keyring.need('qdrant_1')
-    for kind, owner, row in (
-        ('user', USER, 'own'),
-        ('team', HOME, 'home-team'),
-        ('team', OTHER_TEAM, 'other-team'),
-        ('org', ORG, 'org-wide'),
-        # Another person's choice is nobody else's to see
-        ('user', 'user-2', 'someone-else'),
-    ):
-        keyring.choices[(ORG, kind, owner, AGENT, 'qdrant_1')] = row
-
-    body = await _call(_conn(_info(**role)), 'agents')
-
-    assert body['agents'][0]['nodes'][0]['choices'] == seen
-
-
-# =============================================================================
-# CHOOSE
-# =============================================================================
-
-
-@pytest.mark.asyncio
-async def test_a_person_chooses_their_own_connection_for_a_node_and_clears_it(keyring):
-    keyring.need('qdrant_1')
-    conn = _conn()
-
-    chosen = await _choose(conn, user='own')
-
-    assert chosen == {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'choices': {'user': 'own', 'teams': {}}}
-    # Kept for the session's person and org, under the key the agent's run reads
-    assert keyring.choices == {(ORG, 'user', USER, AGENT, 'qdrant_1'): 'own'}
-    assert (await _call(conn, 'agents'))['agents'][0]['nodes'][0]['choices'] == {'user': 'own', 'teams': {}}
-
-    cleared = await _choose(conn, user=None)
-    assert cleared['choices'] == {'teams': {}} and keyring.choices == {}
-
-
-@pytest.mark.asyncio
-async def test_each_level_is_chosen_by_whoever_may_change_it_in_one_request(keyring):
-    conn = _conn(_info(**ORG_ADMIN))
-
-    body = await _choose(conn, user='own', org='org-wide', teams={HOME: 'home-team', OTHER_TEAM: 'other-team'})
-
-    assert body['choices'] == {'user': 'own', 'teams': {HOME: 'home-team', OTHER_TEAM: 'other-team'}, 'org': 'org-wide'}
-    assert keyring.chosen() == {
-        ('user', USER, 'qdrant_1'): 'own',
-        ('team', HOME, 'qdrant_1'): 'home-team',
-        ('team', OTHER_TEAM, 'qdrant_1'): 'other-team',
-        ('org', ORG, 'qdrant_1'): 'org-wide',
-    }
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'role, levels',
-    [
-        (MEMBER, {'teams': {HOME: 'home-team'}}),
-        (MEMBER, {'org': 'org-wide'}),
-        (TEAM_ADMIN, {'org': 'org-wide'}),
-        # Admin of the home team, not of the other one
-        (TEAM_ADMIN, {'teams': {OTHER_TEAM: 'other-team'}}),
-        # A team of another org, or none at all
-        (ORG_ADMIN, {'teams': {'team-of-org-2': 'other-org'}}),
-        # Clearing takes the same right as choosing
-        (MEMBER, {'teams': {HOME: None}}),
-        # One level the caller may not change refuses the whole request
-        (MEMBER, {'user': 'own', 'org': 'org-wide'}),
-    ],
-    ids=[
-        'a member for their team',
-        'a member for the org',
-        'a team admin for the org',
-        'a team admin for another team',
-        'an org admin for a team not theirs',
-        'a member clearing their team',
-        'their own with one not theirs',
-    ],
-)
-async def test_a_level_the_caller_may_not_change_is_refused_and_nothing_is_kept(keyring, role, levels):
-    keyring.choices[(ORG, 'team', HOME, AGENT, 'qdrant_1')] = 'home-team'
-
-    with pytest.raises(PermissionError) as refused:
-        await _choose(_conn(_info(**role)), **levels)
-
-    # One message, whatever the level: nothing tells a team of another org from one not administered
-    assert str(refused.value) == NOT_YOUR_LEVEL
-    assert keyring.chosen() == {('team', HOME, 'qdrant_1'): 'home-team'}
+    assert [use['agentKey'] for use in body['uses']] == [AGENT]
+    # Nor can a person choose under it
+    with pytest.raises(TaskError) as refused:
+        await _use(_conn(), 'own', node_id='qdrant', agent=DEFAULT_KEY)
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'agentKey')
     assert not [call for call in keyring.calls if call[0] == 'set_choice']
 
 
 @pytest.mark.asyncio
+async def test_overview_serves_a_keyring_no_one_can_manage_with_no_connections(keyring):
+    ring = _Keyring()
+    ring.add('own', ORG, 'user', USER)
+    ring.need('qdrant_1')
+    set_keyring_backend(ring)
+
+    body = await _call(_conn(), 'overview')
+
+    assert body['connections'] == []
+    assert _uses(body)[(AGENT, 'qdrant_1')]['using']['credentialId'] == 'own'
+
+
+# =============================================================================
+# USE
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_person_chooses_their_own_connection_for_a_use_and_clears_it(keyring):
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
+    conn = _conn()
+
+    chosen = await _use(conn, 'own-2')
+
+    assert chosen == {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'choice': 'own-2'}
+    # Kept for the session's person and org, under the key the agent's run reads
+    assert keyring.choices == {(ORG, 'user', USER, AGENT, 'qdrant_1'): 'own-2'}
+    assert _uses(await _call(conn, 'overview'))[(AGENT, 'qdrant_1')]['using']['credentialId'] == 'own-2'
+
+    cleared = await _use(conn, None)
+    assert cleared['choice'] is None and keyring.choices == {}
+
+
+@pytest.mark.asyncio
+async def test_choosing_the_current_default_stores_nothing_and_clears_a_stored_choice(keyring):
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
+    conn = _conn()
+    await _use(conn, 'own-2')
+
+    # "own" is the caller's default (their oldest): choosing it clears the stored choice
+    answer = await _use(conn, 'own')
+
+    assert answer['choice'] is None
+    assert keyring.choices == {}
+    assert _uses(await _call(conn, 'overview'))[(AGENT, 'qdrant_1')]['using']['credentialId'] == 'own'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'levels',
-    [
-        # A person's own level takes their own connections only: not their team's, their org's or another's
-        {'user': 'home-team'},
-        {'user': 'org-wide'},
-        {'user': 'someone-else'},
-        {'user': 'own-other-org'},
-        {'user': 'own-disabled'},
-        {'user': 'gone'},
-        # A team's level takes that team's own, the org's its own
-        {'teams': {HOME: 'own'}},
-        {'teams': {HOME: 'other-team'}},
-        {'teams': {HOME: 'org-wide'}},
-        {'org': 'own'},
-        {'org': 'other-org'},
-    ],
-    ids=str,
+    'row_id',
+    # Their team's, their org's, another person's, their own of another org, their own disabled, none at all
+    ['home-team', 'org-wide', 'someone-else', 'own-other-org', 'own-disabled', 'gone'],
 )
-async def test_a_level_chooses_only_its_own_active_connections(keyring, levels):
+async def test_use_takes_only_the_callers_own_active_connection(keyring, row_id):
+    keyring.need('qdrant_1')
+
     with pytest.raises(PermissionError) as refused:
-        await _choose(_conn(_info(**ORG_ADMIN)), **levels)
+        await _use(_conn(_info(**ORG_ADMIN)), row_id)
 
     # One message for all of them: nothing tells another org's row from a missing one
     assert str(refused.value) == NOT_YOURS
     assert keyring.choices == {}
+    assert not [call for call in keyring.calls if call[0] == 'set_choice']
 
 
 @pytest.mark.asyncio
-async def test_a_connection_of_another_type_than_the_node_needs_is_refused(keyring):
+async def test_use_checks_the_type_of_a_recorded_use_and_takes_one_not_recorded_yet(keyring):
     keyring.need('qdrant_1')
 
+    # Recorded as a qdrant use: their own google connection is refused
     with pytest.raises(PermissionError, match=NOT_YOURS):
-        await _choose(_conn(), user='own-google')
+        await _use(_conn(), 'own-google')
     assert keyring.choices == {}
 
-    # A node whose requirement is not recorded yet takes any type: its run checks it
-    await _choose(_conn(), node_id='unrecorded_1', user='own-google')
-    assert keyring.chosen() == {('user', USER, 'unrecorded_1'): 'own-google'}
+    # A use not recorded yet (a fresh key, before its first run): their own of any type, kept; its run checks it.
+    # A second google connection, so the one chosen is not the person's default (which would store nothing)
+    keyring.add('own-google-2', ORG, 'user', USER, provider='google')
+    answer = await _use(_conn(), 'own-google-2', node_id='unrecorded_1', agent='dev:fresh')
+    assert answer == {'agentKey': 'dev:fresh', 'nodeId': 'unrecorded_1', 'choice': 'own-google-2'}
+    assert keyring.choices == {(ORG, 'user', USER, 'dev:fresh', 'unrecorded_1'): 'own-google-2'}
+    # Still only their own, active: another person's or a team's is refused there too
+    for row_id in ('someone-else', 'home-team', 'own-disabled'):
+        with pytest.raises(PermissionError, match=NOT_YOURS):
+            await _use(_conn(), row_id, node_id='unrecorded_1', agent='dev:fresh')
 
 
 @pytest.mark.asyncio
-async def test_a_connection_that_stops_being_the_levels_between_the_check_and_the_write_is_refused(keyring):
+async def test_use_checks_a_type_against_the_requirement_the_caller_is_shown(keyring):
+    # A colleague recorded the same dev node as an openai one: not this person's requirement
+    keyring.need('qdrant_1', 'openai', recorded_by='user-2')
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
+
+    assert (await _use(_conn(), 'own-2'))['choice'] == 'own-2'
+
+
+@pytest.mark.asyncio
+async def test_a_connection_that_goes_between_the_check_and_the_write_is_refused(keyring):
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
     original = keyring.set_choice
 
     def deleted_meanwhile(**arguments):
@@ -901,48 +1005,15 @@ async def test_a_connection_that_stops_being_the_levels_between_the_check_and_th
     keyring.set_choice = deleted_meanwhile
 
     with pytest.raises(PermissionError, match=NOT_YOURS):
-        await _choose(_conn(), user='own')
+        await _use(_conn(), 'own-2')
     assert keyring.choices == {}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'changes',
-    [
-        # Their own, then their home team's level given another team's connection of the right type
-        [
-            {'level': {'kind': 'user'}, 'connectionId': 'own'},
-            {'level': {'kind': 'team', 'teamId': HOME}, 'connectionId': 'other-team'},
-        ],
-        # The org's, then their own level given another person's
-        [
-            {'level': {'kind': 'org'}, 'connectionId': 'org-wide'},
-            {'level': {'kind': 'user'}, 'connectionId': 'someone-else'},
-        ],
-        # Their own, then the org's level given another org's
-        [
-            {'level': {'kind': 'user'}, 'connectionId': 'own'},
-            {'level': {'kind': 'org'}, 'connectionId': 'other-org'},
-        ],
-    ],
-    ids=['another teams', 'another persons', 'another orgs'],
-)
-async def test_a_request_whose_later_change_names_another_owners_connection_keeps_nothing(keyring, changes):
-    """Each connection is checked against its level's exact owner before any choice is kept, not at the write."""
+async def test_a_use_is_refused_when_the_session_changes_while_the_keyring_is_read(keyring):
     keyring.need('qdrant_1')
-
-    with pytest.raises(PermissionError) as refused:
-        await _call(_conn(_info(**ORG_ADMIN)), 'choose', agentKey=AGENT, nodeId='qdrant_1', changes=changes)
-
-    assert str(refused.value) == NOT_YOURS
-    assert keyring.choices == {}
-    assert not [call for call in keyring.calls if call[0] == 'set_choice']
-
-
-@pytest.mark.asyncio
-async def test_a_choice_is_refused_when_the_session_changes_while_the_keyring_is_read(keyring):
-    # A team admin chooses for their team; while the connection is checked, the session becomes another person's
-    conn = _conn(_info(**TEAM_ADMIN))
+    keyring.add('own-2', ORG, 'user', USER)
+    conn = _conn()
     original = keyring.get
 
     def signed_in_again(row_id):
@@ -951,10 +1022,8 @@ async def test_a_choice_is_refused_when_the_session_changes_while_the_keyring_is
 
     keyring.get = signed_in_again
 
-    with pytest.raises(PermissionError) as refused:
-        await _choose(conn, teams={HOME: 'home-team'})
-
-    assert str(refused.value) == NOT_YOUR_LEVEL
+    with pytest.raises(SessionChanged):
+        await _use(conn, 'own-2')
     assert keyring.choices == {}
 
 
@@ -962,49 +1031,23 @@ async def test_a_choice_is_refused_when_the_session_changes_while_the_keyring_is
 @pytest.mark.parametrize(
     'arguments, field',
     [
-        ({'agentKey': '', 'nodeId': 'qdrant_1'}, 'agentKey'),
-        ({'agentKey': 'x' * 513, 'nodeId': 'qdrant_1'}, 'agentKey'),
-        ({'agentKey': 'dev:doc\nBrain', 'nodeId': 'qdrant_1'}, 'agentKey'),
-        ({'nodeId': 'qdrant_1'}, 'agentKey'),
-        ({'agentKey': AGENT, 'nodeId': 'qdrant 1'}, 'nodeId'),
-        ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': []}, 'changes'),
-        ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': 'own'}, 'changes'),
-        ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': None}, 'changes'),
-        ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': ['own']}, 'changes'),
-        # A change names its connection, null to clear: left out is no change
-        ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': [{'level': {'kind': 'user'}}]}, 'changes'),
-        ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': [{'level': 'user', 'connectionId': 'own'}]}, 'level'),
-        (
-            {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': [{'level': {'kind': 'all'}, 'connectionId': 'own'}]},
-            'level',
-        ),
-        (
-            {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': [{'level': {'kind': 'team'}, 'connectionId': 'own'}]},
-            'teamId',
-        ),
-        (
-            {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': [{'level': {'kind': 'user'}, 'connectionId': ''}]},
-            'credentialId',
-        ),
-        (
-            {
-                'agentKey': AGENT,
-                'nodeId': 'qdrant_1',
-                'changes': [
-                    {'level': {'kind': 'user'}, 'connectionId': 'own'},
-                    {'level': {'kind': 'user'}, 'connectionId': None},
-                ],
-            },
-            'changes',
-        ),
+        ({'agentKey': '', 'nodeId': 'qdrant_1', 'credentialId': 'own'}, 'agentKey'),
+        ({'agentKey': 'dev:doc\nBrain', 'nodeId': 'qdrant_1', 'credentialId': 'own'}, 'agentKey'),
+        ({'nodeId': 'qdrant_1', 'credentialId': 'own'}, 'agentKey'),
+        ({'agentKey': DEFAULT_KEY, 'nodeId': 'qdrant', 'credentialId': 'own'}, 'agentKey'),
+        ({'agentKey': AGENT, 'nodeId': 'qdrant 1', 'credentialId': 'own'}, 'nodeId'),
+        # A use names its connection, null to clear: left out is no change
+        ({'agentKey': AGENT, 'nodeId': 'qdrant_1'}, 'credentialId'),
+        ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'credentialId': ''}, 'credentialId'),
+        ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'credentialId': 7}, 'credentialId'),
         # Longer than the tightest keyring keeps (the SaaS store's columns)
-        ({'agentKey': 'a' * 256, 'nodeId': 'qdrant_1'}, 'agentKey'),
-        ({'agentKey': AGENT, 'nodeId': 'n' * 129}, 'nodeId'),
+        ({'agentKey': 'a' * 256, 'nodeId': 'qdrant_1', 'credentialId': 'own'}, 'agentKey'),
+        ({'agentKey': AGENT, 'nodeId': 'n' * 129, 'credentialId': 'own'}, 'nodeId'),
     ],
 )
-async def test_choose_names_an_agent_a_node_and_one_change_per_level(keyring, arguments, field):
+async def test_use_names_an_agent_a_node_and_a_connection_or_null(keyring, arguments, field):
     with pytest.raises(TaskError) as refused:
-        await _call(_conn(), 'choose', **{'changes': [{'level': {'kind': 'user'}, 'connectionId': 'own'}], **arguments})
+        await _call(_conn(), 'use', **arguments)
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
     assert keyring.calls == [] and keyring.choices == {}
@@ -1013,12 +1056,96 @@ async def test_choose_names_an_agent_a_node_and_one_change_per_level(keyring, ar
 @pytest.mark.asyncio
 async def test_choices_are_each_persons_own(keyring):
     keyring.need('qdrant_1')
-    await _choose(_conn(), user='own')
+    keyring.add('own-2', ORG, 'user', USER)
+    await _use(_conn(), 'own-2')
 
     # Another person of the same org, same agent and node (which they recorded too): nothing chosen for them
     keyring.need('qdrant_1', recorded_by='user-2')
-    other = _conn(_info(user='user-2'))
-    assert (await _call(other, 'agents'))['agents'][0]['nodes'][0]['choices'] == {'teams': {}}
+    use = _uses(await _call(_conn(_info(user='user-2')), 'overview'))[(AGENT, 'qdrant_1')]
+    # Their own default, never the first person's choice
+    assert use['choice'] is None and use['using']['credentialId'] == 'someone-else'
+
+
+# =============================================================================
+# SET DEFAULT
+# =============================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'row_id, role, allowed',
+    [
+        ('own', MEMBER, True),
+        ('home-team', MEMBER, False),
+        ('home-team', TEAM_ADMIN, True),
+        ('other-team', OTHER_TEAM_ADMIN, True),
+        ('other-team', TEAM_ADMIN, False),
+        ('org-wide', TEAM_ADMIN, False),
+        ('org-wide', ORG_ADMIN, True),
+        ('someone-else', ORG_ADMIN, False),
+        ('other-org', ORG_ADMIN, False),
+    ],
+)
+async def test_who_may_set_a_levels_default(keyring, row_id, role, allowed):
+    keyring.add(f'{row_id}-2', *dataclasses.astuple(keyring.rows[row_id])[1:4])
+    second = f'{row_id}-2'
+    if not allowed:
+        with pytest.raises(PermissionError) as refused:
+            await _call(_conn(_info(**role)), 'setDefault', credentialId=second)
+        assert str(refused.value) == NOT_YOURS_TO_CHANGE
+        assert not [call for call in keyring.calls if call[0] == 'set_choice']
+        return
+
+    body = await _call(_conn(_info(**role)), 'setDefault', credentialId=second)
+
+    row = keyring.rows[second]
+    # Kept as the level's choice under the reserved key, the type as its node id
+    assert keyring.choices == {(ORG, row.scope_kind, row.scope_id, DEFAULT_KEY, 'qdrant'): second}
+    assert body['id'] == second and body['isDefault'] is True and body['canEdit'] is True
+    # The level's older one is no longer its default
+    listed = {row['id']: row['isDefault'] for row in (await _call(_conn(_info(**role)), 'list'))['credentials']}
+    assert (listed[row_id], listed[second]) == (False, True)
+
+
+@pytest.mark.asyncio
+async def test_a_connection_that_is_not_active_is_no_default(keyring):
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'setDefault', credentialId='own-disabled')
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'credentialId')
+    assert keyring.choices == {}
+
+
+@pytest.mark.asyncio
+async def test_a_default_is_no_use_and_is_never_counted_as_one(keyring):
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
+    await _call(_conn(), 'setDefault', credentialId='own-2')
+
+    listed = {row['id']: row for row in (await _call(_conn(), 'list'))['credentials']}
+    assert (listed['own-2']['usedBy'], listed['own-2']['isDefault']) == (0, True)
+    single = await _call(_conn(), 'get', credentialId='own-2')
+    assert (single['usedBy'], single['isDefault']) == (0, True)
+
+    # Its uses run on it now: the overview counts those, never the default row
+    by_id = {row['id']: row['usedBy'] for row in (await _call(_conn(), 'overview'))['connections']}
+    assert (by_id['own-2'], by_id['own']) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_set_default_leaves_one_receipt(keyring, monkeypatch):
+    entries: List[Tuple[str, Any]] = []
+
+    async def audit(user_id, source, reason, request_data=None, response_data=None, org_id=None):
+        entries.append((reason, request_data))
+
+    monkeypatch.setattr(account, 'audit', audit)
+
+    await _call(_conn(), 'setDefault', credentialId='own')
+
+    assert entries == [
+        ('credentials_set_default', {'credentialId': 'own', 'type': 'qdrant', 'scope': 'user', 'scopeId': USER})
+    ]
 
 
 # =============================================================================
@@ -1142,7 +1269,7 @@ async def test_allow_keeps_a_connection_within_the_scopes_update_takes(keyring):
 
 @pytest.mark.asyncio
 async def test_each_change_leaves_one_receipt_of_ids_and_names_never_a_value(keyring, monkeypatch):
-    """R76: create, update, allow, choose and delete each write one audit entry; a refused one writes none."""
+    """R76: create, update, allow, use and delete each write one audit entry; a refused one writes none."""
     entries: List[Dict[str, Any]] = []
 
     async def audit(user_id, source, reason, request_data=None, response_data=None, org_id=None):
@@ -1163,7 +1290,7 @@ async def test_each_change_leaves_one_receipt_of_ids_and_names_never_a_value(key
         destination={'url': 'https://q2.example.com'},
     )
     await _call(_conn(), 'allow', credentialId='own', scopes=['invoices'])
-    await _choose(_conn(), user='own')
+    await _use(_conn(), created['id'])
     await _call(_conn(), 'delete', credentialId=created['id'])
 
     # Step 2: one entry each, in order, as the person in their org
@@ -1171,11 +1298,11 @@ async def test_each_change_leaves_one_receipt_of_ids_and_names_never_a_value(key
         'credentials_create',
         'credentials_update',
         'credentials_allow',
-        'credentials_choose',
+        'credentials_use',
         'credentials_delete',
     ]
     assert {(entry['user'], entry['source'], entry['org']) for entry in entries} == {(USER, 'credentials', ORG)}
-    create, update, allow, choose, delete = (entry['data'] for entry in entries)
+    create, update, allow, use, delete = (entry['data'] for entry in entries)
     assert create == {
         'credentialId': created['id'],
         'type': 'qdrant',
@@ -1195,11 +1322,7 @@ async def test_each_change_leaves_one_receipt_of_ids_and_names_never_a_value(key
         'scopes': ['docs'],
     }
     assert allow == {'credentialId': 'own', 'type': 'qdrant', 'scopes': ['invoices']}
-    assert choose == {
-        'agentKey': AGENT,
-        'nodeId': 'qdrant_1',
-        'changes': [{'level': 'user', 'ownerId': USER, 'connectionId': 'own'}],
-    }
+    assert use == {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'credentialId': created['id'], 'choice': created['id']}
     assert delete == {'credentialId': created['id'], 'type': 'qdrant', 'scope': 'user'}
 
     # Step 3: no secret, no name a person gave and no field's value
@@ -1218,7 +1341,7 @@ async def test_each_change_leaves_one_receipt_of_ids_and_names_never_a_value(key
 
 @pytest.mark.asyncio
 async def test_a_write_that_stood_leaves_its_receipt_when_a_later_step_fails(keyring, monkeypatch):
-    """The entry follows the keyring's write, before a read-back or a later level can fail."""
+    """The entry follows the keyring's write, before a read-back can fail."""
     entries: List[str] = []
 
     async def audit(user_id, source, reason, request_data=None, response_data=None, org_id=None):
@@ -1234,30 +1357,18 @@ async def test_a_write_that_stood_leaves_its_receipt_when_a_later_step_fails(key
     assert [(reason, data['credentialId']) for reason, data in entries] == [('credentials_create', 'new-1')]
     monkeypatch.setattr(keyring, 'get', held)
 
-    # Step 3: choose: the person's level is kept, then the org's write is refused; the kept one is recorded
+    # A use whose write the keyring refuses records nothing
     entries.clear()
     keyring.need('qdrant_1')
     keyring.add('mine', ORG, 'user', USER)
-    kept = keyring.set_choice
 
-    def refuse_the_org(**arguments):
-        if arguments['owner_kind'] == 'org':
-            raise KeyError(arguments['row_id'])
-        return kept(**arguments)
+    def refuse(**arguments):
+        raise KeyError(arguments['row_id'])
 
-    monkeypatch.setattr(keyring, 'set_choice', refuse_the_org)
+    monkeypatch.setattr(keyring, 'set_choice', refuse)
     with pytest.raises(PermissionError):
-        await _choose(_conn(_info(**ORG_ADMIN)), user='mine', org='org-wide')
-    assert entries == [
-        (
-            'credentials_choose',
-            {
-                'agentKey': AGENT,
-                'nodeId': 'qdrant_1',
-                'changes': [{'level': 'user', 'ownerId': USER, 'connectionId': 'mine'}],
-            },
-        )
-    ]
+        await _use(_conn(), 'mine')
+    assert entries == []
 
 
 # =============================================================================
@@ -1293,6 +1404,8 @@ async def test_create_seals_the_secret_fields_as_one_json_object_apart_from_the_
         'name': 'prod-vectors',
         'origin': '',
         'status': 'active',
+        # The person already has an older qdrant connection, their default
+        'isDefault': False,
     }
     _no_secret(body)
 
@@ -1380,10 +1493,26 @@ async def test_a_created_credential_is_listed_and_chosen_at_once(keyring):
     body = await _call(conn, 'create', **_create_args())
 
     listed = await _call(conn, 'list', scope='user', type='qdrant')
-    await _choose(conn, user=body['id'])
+    await _use(conn, body['id'])
 
     assert body['id'] in _ids(listed)
     assert keyring.chosen() == {('user', USER, 'qdrant_1'): body['id']}
+    # The caller already had a qdrant connection: the new one is not their default
+    assert body['isDefault'] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scope, role', [('user', MEMBER), ('team', TEAM_ADMIN), ('org', ORG_ADMIN)])
+async def test_the_first_connection_a_level_adds_of_a_type_is_its_default_with_nothing_stored(keyring, scope, role):
+    body = await _call(_conn(_info(**role)), 'create', **_create_args(type='openai', scope=scope, fields={}))
+
+    assert body['isDefault'] is True
+    assert keyring.choices == {}
+    # A second of the type is not: the first stays the oldest
+    second = await _call(
+        _conn(_info(**role)), 'create', **_create_args(type='openai', scope=scope, name='second', fields={})
+    )
+    assert second['isDefault'] is False
 
 
 @pytest.mark.asyncio
@@ -2417,12 +2546,15 @@ async def test_a_keyring_no_one_can_manage_refuses_management_and_serves_choosin
         await _call(_conn(), 'delete', credentialId='own')
     with pytest.raises(RuntimeError, match='cannot change credentials'):
         await _call(_conn(), 'allow', credentialId='own', scopes=['docs'])
+    with pytest.raises(RuntimeError, match='cannot change credentials'):
+        await _call(_conn(), 'setDefault', credentialId='own')
     read_only.need('qdrant_1')
-    chosen = await _choose(_conn(), user='own')
-    agents = await _call(_conn(), 'agents')
+    read_only.add('own-2', ORG, 'user', USER)
+    chosen = await _use(_conn(), 'own-2')
+    overview = await _call(_conn(), 'overview')
 
-    assert chosen['choices'] == {'user': 'own', 'teams': {}}
-    assert agents['agents'][0]['nodes'][0]['choices'] == {'user': 'own', 'teams': {}}
+    assert chosen['choice'] == 'own-2'
+    assert _uses(overview)[(AGENT, 'qdrant_1')]['using']['credentialId'] == 'own-2'
     assert (await _call(_conn(), 'test', credentialId='own'))['available'] is False
 
 
@@ -2580,9 +2712,13 @@ async def test_list_shows_every_credential_the_caller_can_see_whatever_its_statu
         'createdAt': '2026-11-30T18:04:05Z',
         'updatedAt': '2026-11-30T18:04:05Z',
         'canEdit': True,
+        # The person's oldest usable qdrant connection: their default with none set
+        'isDefault': True,
         'usedBy': 0,
     }
     assert body['credentials'][2]['status'] == 'disabled'
+    # A connection a run cannot use is no default
+    assert body['credentials'][2]['isDefault'] is False
     # A type with none keeps its fields as they are
     assert body['credentials'][0]['fields'] == {'url': 'https://own-google.example.com'}
 
@@ -2602,19 +2738,24 @@ async def test_list_shows_the_teams_the_caller_administers_beside_their_home_tea
 
 
 @pytest.mark.asyncio
-async def test_list_counts_the_choices_that_name_each_credential_whoever_made_them(keyring):
+async def test_list_counts_the_stored_choices_that_name_each_credential_but_its_default(keyring):
     for kind, owner, node, row in (
         ('user', USER, 'qdrant_1', 'own'),
         ('user', USER, 'qdrant_2', 'own'),
+        # A row the old model kept: still a stored choice naming it
         ('org', ORG, 'qdrant_1', 'org-wide'),
         # Another person's choice of a row of another org counts nothing here
         ('user', USER, 'qdrant_1', 'own-other-org'),
     ):
         keyring.choices[('org-2' if row == 'own-other-org' else ORG, kind, owner, AGENT, node)] = row
+    # Each level's default, set: a choice row under the reserved key, never a use
+    keyring.choices[(ORG, 'user', USER, DEFAULT_KEY, 'qdrant')] = 'own'
+    keyring.choices[(ORG, 'team', HOME, DEFAULT_KEY, 'qdrant')] = 'home-team'
 
     body = await _call(_conn(), 'list', type='qdrant', status='active')
 
     assert {row['id']: row['usedBy'] for row in body['credentials']} == {'own': 2, 'home-team': 0, 'org-wide': 1}
+    assert all(row['isDefault'] for row in body['credentials'])
 
 
 @pytest.mark.asyncio
@@ -2794,6 +2935,8 @@ async def test_update_renames_reseals_moves_and_disables_in_the_callers_org(keyr
         'createdAt': '2026-11-30T18:04:05Z',
         'updatedAt': '2026-11-30T19:04:05Z',
         'canEdit': True,
+        # Disabled: no default, though it was the person's only usable qdrant connection
+        'isDefault': False,
         # A new key: where it goes
         'sendingTo': {'url': 'https://q2.example.com'},
     }
@@ -2829,20 +2972,21 @@ async def test_update_hands_the_keyring_only_what_it_changes(keyring):
 
 @pytest.mark.asyncio
 async def test_a_disabled_credential_keeps_its_choices_and_takes_no_new_one_until_enabled(keyring):
+    keyring.add('own-2', ORG, 'user', USER)
     conn = _conn()
-    await _choose(conn, user='own')
+    await _use(conn, 'own-2')
 
-    await _call(conn, 'update', credentialId='own', status='disabled')
+    await _call(conn, 'update', credentialId='own-2', status='disabled')
     with pytest.raises(PermissionError, match=NOT_YOURS):
-        await _choose(conn, node_id='qdrant_2', user='own')
+        await _use(conn, 'own-2', node_id='qdrant_2')
     with pytest.raises(PermissionError, match=NOT_YOURS):
-        await _call(conn, 'test', credentialId='own')
+        await _call(conn, 'test', credentialId='own-2')
 
-    await _call(conn, 'update', credentialId='own', status='active')
-    await _choose(conn, node_id='qdrant_2', user='own')
+    await _call(conn, 'update', credentialId='own-2', status='active')
+    await _use(conn, 'own-2', node_id='qdrant_2')
 
-    # The first choice is kept through it (its run is refused while the credential is disabled)
-    assert keyring.chosen() == {('user', USER, 'qdrant_1'): 'own', ('user', USER, 'qdrant_2'): 'own'}
+    # The first choice is kept through it (its run skips the disabled one, to the person's default)
+    assert keyring.chosen() == {('user', USER, 'qdrant_1'): 'own-2', ('user', USER, 'qdrant_2'): 'own-2'}
 
 
 @pytest.mark.asyncio
@@ -2899,11 +3043,8 @@ async def test_an_update_that_changes_nothing_is_refused(keyring, over):
 
 #: One call of each subcommand that writes, and the keyring call it makes.
 _WRITES = [
-    (
-        'choose',
-        {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': [{'level': {'kind': 'user'}, 'connectionId': 'own'}]},
-        'set_choice',
-    ),
+    ('use', {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'credentialId': 'own'}, 'set_choice'),
+    ('setDefault', {'credentialId': 'own'}, 'set_choice'),
     ('allow', {'credentialId': 'own', 'scopes': ['docs']}, 'add_scopes'),
     ('create', _create_args(), 'create'),
     ('update', {'credentialId': 'own', 'name': 'renamed'}, 'update'),
@@ -2982,11 +3123,13 @@ async def test_with_the_file_keyring_a_name_or_key_it_does_not_keep_is_the_argum
             assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'name')
             assert name not in str(refused.value)
 
-        # The file keyring keeps keys of 512 and node ids of 256; the command holds it to 255 and 128, as every keyring
-        await _choose(conn, node_id='n' * 128, agent='a' * 255, user=row_id)
+        # The file keyring keeps keys of 512 and node ids of 256; the command holds it to 255 and 128, as every
+        # keyring. A second connection is chosen: the first is the person's default, which a use never stores
+        row_id = (await _call(conn, 'create', **_create_args(name='second')))['id']
+        await _use(conn, row_id, node_id='n' * 128, agent='a' * 255)
         for node_id, agent, field in (('n' * 129, AGENT, 'nodeId'), ('qdrant_1', 'a' * 256, 'agentKey')):
             with pytest.raises(TaskError) as refused:
-                await _choose(conn, node_id=node_id, agent=agent, user=row_id)
+                await _use(conn, row_id, node_id=node_id, agent=agent)
             assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
         chosen = {'org_id': ORG, 'owner_kind': 'user', 'owner_id': USER}
         assert ring.choice(**chosen, pipeline_key='a' * 255, node_id='n' * 128) == row_id
@@ -4139,16 +4282,18 @@ async def test_delete_names_a_credential(keyring, arguments, field):
 @pytest.mark.asyncio
 async def test_delete_removes_the_credential_and_its_choices_in_the_callers_org(keyring):
     keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
     conn = _conn()
-    await _choose(conn, user='own')
+    await _use(conn, 'own-2')
 
-    body = await _call(conn, 'delete', credentialId='own', orgId='org-2')
+    body = await _call(conn, 'delete', credentialId='own-2', orgId='org-2')
 
-    assert body == {'id': 'own'}
-    assert keyring.deleted == [('own', ORG)]
-    assert 'own' not in keyring.rows
-    assert 'own' not in _ids(await _call(conn, 'list'))
-    assert (await _call(conn, 'agents'))['agents'][0]['nodes'][0]['choices'] == {'teams': {}}
+    assert body == {'id': 'own-2'}
+    assert keyring.deleted == [('own-2', ORG)]
+    assert 'own-2' not in keyring.rows
+    assert 'own-2' not in _ids(await _call(conn, 'list'))
+    use = _uses(await _call(conn, 'overview'))[(AGENT, 'qdrant_1')]
+    assert use['choice'] is None and use['using']['credentialId'] == 'own'
 
 
 # =============================================================================
@@ -4165,8 +4310,9 @@ async def test_no_answer_holds_a_secret_and_no_subcommand_reads_one(keyring):
         created = await _call(conn, 'create', **_create_args(scope=scope, name=f'{scope}-store'))
         answers.append(created)
         keyring.need(f'{scope}_1')
-        level = {'teams': {HOME: created['id']}} if scope == 'team' else {scope: created['id']}
-        answers.append(await _choose(conn, node_id=f'{scope}_1', **level))
+        if scope == 'user':
+            answers.append(await _use(conn, created['id'], node_id=f'{scope}_1'))
+        answers.append(await _call(conn, 'setDefault', credentialId=created['id']))
         answers.append(await _call(conn, 'test', credentialId=created['id']))
         answers.append(await _call(conn, 'allow', credentialId=created['id'], scopes=['docs']))
         answers.append(
@@ -4180,7 +4326,7 @@ async def test_no_answer_holds_a_secret_and_no_subcommand_reads_one(keyring):
         )
     answers.append(await _call(conn, 'context'))
     answers.append(await _call(conn, 'types'))
-    answers.append(await _call(conn, 'agents'))
+    answers.append(await _call(conn, 'overview'))
     answers.append(await _call(conn, 'list'))
     answers.append(await _call(conn, 'delete', credentialId='new-1'))
 
@@ -4218,34 +4364,53 @@ async def test_the_file_keyring_adds_lists_chooses_and_seals_through_the_command
     )
 
     fields = {'url': 'https://q.example.com', 'scopes': ['My Collection']}
+    first = await _call(conn, 'create', **_create_args(name='first', secretFields={'apikey': APIKEY}))
     created = await _call(conn, 'create', **_create_args(fields=fields, secretFields={'apikey': APIKEY}))
-    chosen = await _choose(conn, user=created['id'])
-    agents = await _call(conn, 'agents')
+    # The first of the type is the person's default; the second is not
+    assert (first['isDefault'], created['isDefault']) == (True, False)
+    chosen = await _use(conn, created['id'])
+    overview = await _call(conn, 'overview')
 
-    assert chosen['choices'] == {'user': created['id'], 'teams': {}}
-    assert agents == {
-        'agents': [
-            {
-                'key': AGENT,
-                'name': AGENT,
-                'nodes': [
-                    {
-                        'nodeId': 'qdrant_1',
-                        'title': 'Knowledge base',
-                        'type': 'qdrant',
-                        'scopes': ['My Collection'],
-                        'choices': {'user': created['id'], 'teams': {}},
-                    }
-                ],
-            }
-        ]
+    assert chosen == {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'choice': created['id']}
+    [use] = overview['uses']
+    assert {key: use[key] for key in ('agentKey', 'agentName', 'kind', 'nodeId', 'nodeTitle', 'type', 'scopes')} == {
+        'agentKey': AGENT,
+        'agentName': AGENT,
+        'kind': 'agent',
+        'nodeId': 'qdrant_1',
+        'nodeTitle': 'Knowledge base',
+        'type': 'qdrant',
+        'scopes': ['My Collection'],
     }
+    assert (use['choice'], use['using']['credentialId'], use['missing']) == (created['id'], created['id'], [])
+    # Both their own, oldest first, the first the default
+    assert [(o['credentialId'], o['isDefault']) for o in use['options']] == [
+        (first['id'], True),
+        (created['id'], False),
+    ]
     # The collection is among what the connection allows, and one more is added
     assert file_keyring.get(created['id']).scopes == ('My Collection',)
     allowed = await _call(conn, 'allow', credentialId=created['id'], scopes=['invoices'])
     assert sorted(allowed['scopes']) == ['My Collection', 'invoices']
-    [listed] = (await _call(conn, 'list'))['credentials']
-    assert listed['usedBy'] == 1 and listed['scopeId'] == USER
+    listed = {row['id']: row for row in (await _call(conn, 'list'))['credentials']}
+    assert listed[created['id']]['usedBy'] == 1 and listed[created['id']]['scopeId'] == USER
+
+    # The second made the default: kept by the file keyring under the reserved key, never counted as a use
+    made = await _call(conn, 'setDefault', credentialId=created['id'])
+    assert made['isDefault'] is True
+    assert (
+        file_keyring.choice(org_id=ORG, owner_kind='user', owner_id=USER, pipeline_key=DEFAULT_KEY, node_id='qdrant')
+        == created['id']
+    )
+    listed = {row['id']: row for row in (await _call(conn, 'list'))['credentials']}
+    assert (listed[first['id']]['isDefault'], listed[created['id']]['isDefault']) == (False, True)
+    assert listed[created['id']]['usedBy'] == 1
+    # Deleted: its choices go with it, the default's included, and the next oldest is the default again
+    await _call(conn, 'delete', credentialId=created['id'])
+    assert file_keyring.choices_of(org_id=ORG, row_id=created['id']) == 0
+    listed = {row['id']: row for row in (await _call(conn, 'list'))['credentials']}
+    assert listed[first['id']]['isDefault'] is True
+    created = await _call(conn, 'create', **_create_args(fields=fields, secretFields={'apikey': APIKEY}))
     # Sealed as one JSON object: the form the proxy reads back
     assert secret_fields(file_keyring.secret(created['id'])) == {'apikey': APIKEY}
     # Nothing in the clear on disk
@@ -4254,13 +4419,13 @@ async def test_the_file_keyring_adds_lists_chooses_and_seals_through_the_command
 
     # A person of another org sees none of it and chooses none of it
     stranger = _conn(_info(org='org-2'))
-    assert await _call(stranger, 'agents') == {'agents': []}
+    assert (await _call(stranger, 'overview'))['uses'] == []
     assert await _call(stranger, 'list') == {'credentials': []}
     with pytest.raises(PermissionError, match=NOT_YOURS):
-        await _choose(stranger, user=created['id'])
-    # Nor does another person of the same org, for their own level
+        await _use(stranger, created['id'])
+    # Nor does another person of the same org
     with pytest.raises(PermissionError, match=NOT_YOURS):
-        await _choose(_conn(_info(user='user-2')), user=created['id'])
+        await _use(_conn(_info(user='user-2')), created['id'])
 
 
 @pytest.mark.asyncio
@@ -4268,7 +4433,8 @@ async def test_the_file_keyring_lists_changes_and_deletes_through_the_command(fi
     conn = _conn(_info(**ORG_ADMIN))
     own = await _call(conn, 'create', **_create_args())
     org = await _call(conn, 'create', **_create_args(scope='org', name='shared'))
-    await _choose(conn, user=own['id'], org=org['id'])
+    await _call(conn, 'setDefault', credentialId=own['id'])
+    await _call(conn, 'setDefault', credentialId=org['id'])
 
     # Listed with the file keyring's times and fields, never a secret
     listed = await _call(conn, 'list')
@@ -4307,10 +4473,10 @@ async def test_the_file_keyring_lists_changes_and_deletes_through_the_command(fi
     with pytest.raises(PermissionError, match=NOT_YOURS_TO_CHANGE):
         await _delete(member, org['id'])
 
-    # Deleting takes its choices with it, and leaves the org's own
+    # Deleting takes its choices with it (its default's too), and leaves the org's own
     assert await _call(conn, 'delete', credentialId=own['id']) == {'id': own['id']}
     assert _ids(await _call(conn, 'list')) == [org['id']]
-    where = {'org_id': ORG, 'pipeline_key': AGENT, 'node_id': 'qdrant_1'}
+    where = {'org_id': ORG, 'pipeline_key': DEFAULT_KEY, 'node_id': 'qdrant'}
     assert file_keyring.choice(owner_kind='user', owner_id=USER, **where) is None
     assert file_keyring.choice(owner_kind='org', owner_id=ORG, **where) == org['id']
 

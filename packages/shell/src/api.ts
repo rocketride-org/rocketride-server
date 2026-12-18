@@ -404,6 +404,8 @@ import { StatusBadge, StatusDot } from './components/status-badge/StatusBadge';
 import { EmptyState } from './components/empty-state/EmptyState';
 import { Banner } from './components/banner/Banner';
 import { ConnectionTestView } from './modules/agent-connections/ConnectionTestView';
+import { AgentConnections } from './modules/agent-connections/AgentConnections';
+import { NeedsAttention } from './modules/agent-connections/NeedsAttention';
 import { InputField } from './components/input-field/InputField';
 import { ToggleGroup } from './components/toggle-group/ToggleGroup';
 import { Chip, ChipAdd } from './components/chip/Chip';
@@ -535,6 +537,8 @@ export {
 	PUBLIC_NAME_PATTERN, publicNameProblem,
 	// A Test's result: a connection's Test (Agent Connections) and a door's probe (the canvas)
 	ConnectionTestView,
+	// Agent Connections: the whole content, and the uses that need the person on their own
+	AgentConnections, NeedsAttention,
 };
 
 // Prop/config types for the kept components, plus platform data types —
@@ -553,6 +557,12 @@ export type { IEmptyStateProps } from './components/empty-state/EmptyState';
 export type { IBannerProps, BannerVariant } from './components/banner/Banner';
 export type { IConnectionTestViewProps } from './modules/agent-connections/ConnectionTestView';
 export type { IConnectionTestResult, IConnectionTestRow } from './modules/agent-connections/api';
+export type { IAgentConnectionsProps, IAgentConnectionsActions } from './modules/agent-connections/AgentConnections';
+export type { INeedsAttentionProps } from './modules/agent-connections/NeedsAttention';
+export type { IUseRowHandlers } from './modules/agent-connections/UseRow';
+export type { IConnectionActions } from './modules/agent-connections/ConnectionPanel';
+export type { ViewMode as AgentConnectionsViewMode } from './modules/agent-connections/view';
+export type { AgentConnectionsApi, IOverview, IUse, IUseOption, IUsing, UseKind, IConnection, IConnectionType, IAgentConnectionsContext, ICreateConnectionInput, IUpdateConnectionInput, ConnectionTestTarget, LevelRef, LevelKind, ITeamRef } from './modules/agent-connections/api';
 export type { IInputFieldProps } from './components/input-field/InputField';
 export type { IToggleGroupProps, IToggleGroupOption } from './components/toggle-group/ToggleGroup';
 export type { IChipProps, IChipAddProps } from './components/chip/Chip';
@@ -909,6 +919,9 @@ export const shellApi = {
 	get readmeImageAllowed() { return readmeImageAllowed; },
 	// A Test's result: a connection's Test (Agent Connections) and a door's probe (the canvas)
 	get ConnectionTestView() { return ConnectionTestView; },
+	// Agent Connections: the whole content, and the uses that need the person on their own
+	get AgentConnections() { return AgentConnections; },
+	get NeedsAttention() { return NeedsAttention; },
 	// The app whose checkout serves a withheld entry (the platform plan's for a dev tool)
 	get checkoutAppOf() { return checkoutAppOf; },
 } as const;

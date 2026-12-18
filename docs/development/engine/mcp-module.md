@@ -98,8 +98,9 @@ a secret setting is not listed.
 
 A node converted to Agent Connections carries a `credentials` block naming its
 credential type, and its key lives
-in a keyring connection that the person, a team or the workspace chooses for
-the node per pipeline. The catalog lists such a node too, with `connection`
+in a keyring connection that resolves for the person per pipeline (their own
+choice for the node, else their own default for the type, else their home
+team's, else the workspace's). The catalog lists such a node too, with `connection`
 (the type) and `scopes` (as the block declares them). Its readiness comes from
 the caller's keyring: one `client.credentials.types()`, then, when a needed type
 is served, one unfiltered `client.credentials.list()` grouped by type and one
@@ -116,7 +117,7 @@ A team the caller administers without it being their home team is listed by
 `list()` too, but the ladder (own, home team, workspace) never resolves their
 runs to it, so its connections are not counted.
 
-It is never `configured`, since which connection a node runs on is chosen per
+It is never `configured`, since which connection a node runs on resolves per
 pipeline. Its `setup` says to add a connection of
 the type in Settings > Agent Connections and choose it for the node, and lists
 the caller's usable connections by `id`, `name` and `level` only. Both surfaces

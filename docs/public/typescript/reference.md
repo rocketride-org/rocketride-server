@@ -190,12 +190,13 @@ See [Connections](/clients/typescript/credentials) for the model. No method retu
 | --- | --- |
 | `credentials.context(): Promise<ConnectionsContext>` | Who you are to the connection screens: `{ user, homeTeam, teamsAdministered, workspace, workspaceAdmin }`. |
 | `credentials.types(): Promise<CredentialTypeInfo[]>` | The credential types, by label, each with its fields and `sendingFields`. |
-| `credentials.agents(): Promise<AgentConnections[]>` | The agents with a node that needs a connection, each node with what it needs and the choices of the levels you see. |
-| `credentials.choose(agentKey, nodeId, changes: NodeChoiceChange[]): Promise<NodeChoices>` | Set or clear one node's choice, one change per level; `connectionId: null` clears. |
+| `credentials.overview(): Promise<CredentialsOverview>` | Everything the connection screens show, resolved by the server for you: `{ ctx, connections, uses }`; each use answers what it uses now (`using`), what it still needs (`missing`), your own `choice` and its `options`. |
+| `credentials.use(agentKey, nodeId, credentialId: string \| null): Promise<CredentialUseChoice>` | Set what your own runs use for one use, one of your own connections; `null` clears your choice. |
+| `credentials.setDefault(credentialId): Promise<CredentialRecord>` | Make a connection its level's default for its type; `isDefault: true`. |
 | `credentials.allow(credentialId, scopes: string[]): Promise<CredentialRecord>` | Add scopes or targets to what a connection allows. |
 | `credentials.test(credentialId, scopes?, node?): Promise<CredentialTestResult>` | The current server answers `available: false` for every type; `scopes` and `node` are for compatibility only. |
 | `credentials.create(params: CreateCredentialParams): Promise<CredentialSummary>` | Add a connection for you, a team you administer, or the workspace. |
-| `credentials.list(filter?: CredentialListFilter): Promise<CredentialRecord[]>` | Every connection you can see, with `canEdit` and `usedBy`. |
+| `credentials.list(filter?: CredentialListFilter): Promise<CredentialRecord[]>` | Every connection you can see, with `canEdit`, `usedBy` and `isDefault`. |
 | `credentials.update(credentialId, changes: UpdateCredentialParams): Promise<CredentialRecord>` | Rename, change fields, send a new key (with `destination`), or enable or disable; `sendingTo` when it carried a key. |
 | `credentials.delete(credentialId): Promise<void>` | Delete a connection and every choice of it. |
 
@@ -385,7 +386,7 @@ constructor(expectJson?: boolean)  // default false
 - **PROTOCOL_CAPS**: Bit flags for `ServiceSummary.capabilities` (`GPU`, `INVOKE`, `NETWORK`, ...); `PROTOCOL_CAPS.MULTITENANT` (`1 << 17`) is retired: no node carries it and the server reads it nowhere. Engines on published rungs are shared by the pipeline's shape; `@spec` runs and pipelines whose entry source drives itself (a listener or poller) get an engine per owner. A pipeline with a RocketRide cloud database node takes the shared engine of its rung like any other.
 - **QuestionHistory**: `{ role: string, content: string }` · **QuestionExample**: `{ given: string, result: string }` · **QuestionType**/**QuestionText**.
 - **Deploy types**: `DeployArtifact`, `Deployment`, `DeploymentSchedule`, `DeployActor`, `DeployHistoryEntry`, `DeployFailure`, `DeployFailureData`, `PublishResult`, `DeployListEnvelope<T>` (the generic list/versions/history/failures envelope), `DeployListParams`, `SchedulePreview`, `AppVerifyReport`, `AppVerifyCheck` (from `rocketride`).
-- **Credential types**: `ConnectionsContext`, `ConnectionsTeam`, `CredentialTypeInfo`, `AgentConnections`, `AgentNode`, `NodeChoices`, `NodeChoiceChange`, `ConnectionLevel`, `CredentialSummary`, `CredentialRecord`, `CredentialScope`, `CredentialStatus`, `CredentialTestResult`, `CredentialTargetResult` (from `rocketride`); see [Connections](/clients/typescript/credentials).
+- **Credential types**: `ConnectionsContext`, `ConnectionsTeam`, `CredentialTypeInfo`, `CredentialsOverview`, `CredentialUse`, `CredentialUsing`, `CredentialUseOption`, `CredentialUseChoice`, `CredentialUseKind`, `CredentialSummary`, `CredentialRecord`, `CredentialScope`, `CredentialStatus`, `CredentialTestResult`, `CredentialTargetResult` (from `rocketride`); see [Connections](/clients/typescript/credentials).
 - **Credential parameter types**: `CreateCredentialParams`, `UpdateCredentialParams`, `CredentialListFilter`: the argument objects of `credentials.create`, `credentials.update` and `credentials.list` (from `rocketride`; Python takes the same values as keyword arguments). <!-- language-specific -->
 - **CreatedApp**: `deploy.createApp`'s result — `{ appId, folder, files, vendored, installed }` (from `rocketride`; Python's `create_app` returns the same keys as a plain dict). <!-- language-specific -->
 - **CreatedPipe**: `deploy.createPipe`'s result — `{ folder, pipePath, files }` (from `rocketride`; Python's `create_pipe` returns the same keys as a plain dict). <!-- language-specific -->

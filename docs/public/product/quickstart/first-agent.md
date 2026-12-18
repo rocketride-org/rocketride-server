@@ -110,15 +110,14 @@ each node needs, so the pipeline then appears in Settings > Agent Connections:
 rocketride validate agent.pipe
 ```
 
-The first `validate` reports `agent.pipe: invalid` with
-`"llm" (anthropic: no connection chosen ...)` and exits with status 1. That is
-expected: it still records what the pipeline needs.
-
-Refresh Settings > Agent Connections and choose your connection for the
-pipeline's `llm` node. A run whose model node has no connection chosen is
-refused (`TASK_AUTH_REQUIRED`). If you switch `agent.pipe` to the other
-provider, validate it again before you choose the new connection. Once the
-connection is chosen, `validate` reports `valid`; then run the script.
+With a connection of the model's type (yours, your home team's or the
+workspace's), `validate` reports `valid`: a run uses your default connection of
+the type, and Settings > Agent Connections lets you choose another of your own
+for the pipeline's `llm` node. With none, the first `validate` reports
+`agent.pipe: invalid` with `"llm" (anthropic: no Anthropic connection yet:
+create one)` and exits with status 1; it still records what the pipeline needs.
+A run whose model node has no connection of its type is refused
+(`TASK_AUTH_REQUIRED`). Once a connection is there, run the script.
 
 ## The script
 

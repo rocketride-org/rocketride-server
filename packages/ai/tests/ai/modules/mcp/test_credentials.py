@@ -623,8 +623,9 @@ async def test_a_connection_node_is_never_configured_and_never_has_a_wiring():
     assert 'wiring' not in described
     assert described['connection'] == 'openai'
     assert described['scopes'] == []
-    # Even connected, the connection still has to be chosen for the node
-    assert 'choose it for this node' in described['setup']['how']
+    # Connected: a run uses the caller's default, and the setup says so and how to choose another of their own
+    assert 'A run uses your own default connection of the type' in described['setup']['how']
+    assert 'choose it for the node' in described['setup']['how']
 
 
 async def test_the_setup_block_lists_connections_by_id_name_and_level_only():

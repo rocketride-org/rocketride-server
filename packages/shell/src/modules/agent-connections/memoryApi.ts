@@ -21,18 +21,26 @@
 // SOFTWARE.
 
 // =============================================================================
-// AGENT CONNECTIONS — the in-memory stand-in for the server (tests only)
+// AGENT CONNECTIONS — the seam held in memory
 // =============================================================================
 //
-// An AgentConnectionsApi held in memory, following the server's rules as the
-// seam states them (api.ts), so the screens and their tests exercise the real
-// behaviour:
+// An AgentConnectionsApi held in memory, following the rules the seam states
+// (api.ts), so the screens and their tests exercise the real behaviour:
 //   - a level is written only by whoever may write it: the person their own,
 //     a team its admins, the workspace its admins;
-//   - the caller lists their own connections, their home team's and
-//     administered teams', and the workspace's, never another team's;
-//   - a level chooses only among its OWN connections of the node's type, and
-//     an id that names no connection is refused;
+//   - the caller sees their own connections, their home team's and the
+//     workspace's, never another team's;
+//   - each level has one default connection per type: the one it set when a
+//     run can use it, else its oldest connection of the type a run can use
+//     (so the first it adds is its default with nothing stored, and a
+//     deleted or disabled default passes on by itself);
+//   - a use resolves by the ladder: the connection of their own the person
+//     chose for it, else their default for the type, else their home team's,
+//     else the workspace's, else none. A connection that cannot be used (disabled, needing a
+//     sign-in, with a `problem`) is skipped at every rung;
+//   - a use's picker lists the workspace's, the team's, then the person's
+//     own; only the person's own can be chosen, and a team's or workspace's
+//     line that is not the one used says why;
 //   - a `scopes` field and what a connection allows (`grants`) stay one list:
 //     a create or update that lists scopes sets both (an empty list allows
 //     none), an update that lists none keeps both, and allow widens both; a
@@ -51,8 +59,8 @@
 //     whose address the type no longer takes): listed with it, and kept as
 //     seeded until it is deleted, since only the server decides when one
 //     is cleared;
-//   - deleting a connection sends every choice of it back to its default;
-//   - `usedBy` counts the choices, at every level, that name a connection;
+//   - deleting a connection sends every use that chose it back to the ladder;
+//   - `usedBy` counts the caller's uses that resolve to a connection;
 //   - names follow the keyring's rule; secrets are kept apart and never
 //     returned (a connection carries only their paths and a short hint).
 //
@@ -63,17 +71,23 @@
 import { flattenLeaves, isFlagged } from '../../components/node-config/model';
 
 import { credentialNameProblem } from './connectionForm';
-import type { AgentConnectionsApi, ConnectionTestTarget, IAgent, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, IUpdateConnectionInput, LevelRef } from './api';
-import { canWriteLevel, levelHeading, sameLevel } from './model';
+import type { AgentConnectionsApi, ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IOverview, IUpdateConnectionInput, IUse, IUseOption, IUsing, LevelRef } from './api';
+import { canWriteLevel, levelHeading, levelKey, missingScopes } from './model';
 
 // =============================================================================
 // TYPES
 // =============================================================================
 
 /** A seeded connection, optionally with the secrets it holds. */
-export type IMemoryConnectionSeed = Omit<IConnection, 'usedBy' | 'canEdit'> & {
+export type IMemoryConnectionSeed = Omit<IConnection, 'usedBy' | 'canEdit' | 'isDefault'> & {
 	/** Its secret fields (kept apart; only their paths and a hint are ever returned). */
 	secrets?: Record<string, string>;
+};
+
+/** A seeded use: the node, and what the person chose for it (absent: the ladder decides). */
+export type IMemoryUseSeed = Omit<IUse, 'using' | 'missing' | 'options' | 'choice'> & {
+	/** A connection of the person's own. */
+	choice?: string;
 };
 
 /** Options for {@link createMemoryAgentConnectionsApi}. */
@@ -82,8 +96,10 @@ export interface IMemoryAgentConnectionsOptions {
 	context?: Partial<IAgentConnectionsContext>;
 	/** The credential types. */
 	types?: IConnectionType[];
-	/** The agents, each node with its choices. */
-	agents?: IAgent[];
+	/** The uses: every node of an app or agent that reaches a service. */
+	uses?: IMemoryUseSeed[];
+	/** The connections set as their level's default for their type; a level and type none names takes its oldest usable connection. */
+	defaults?: string[];
 	/** The connections. */
 	connections?: IMemoryConnectionSeed[];
 	/** The test a connection, or one not added yet, runs; by default a saved one passes and an unsaved one has no test. */
@@ -103,7 +119,7 @@ export interface MemoryAgentConnectionsApi extends AgentConnectionsApi {
 
 /** One stored connection: the row and its secrets. */
 interface IRow {
-	connection: Omit<IConnection, 'usedBy' | 'canEdit'>;
+	connection: Omit<IConnection, 'usedBy' | 'canEdit' | 'isDefault'>;
 	secrets: Record<string, string>;
 }
 
@@ -119,6 +135,16 @@ const DEFAULT_CONTEXT: IAgentConnectionsContext = {
 	workspace: { id: 'workspace', name: 'Workspace' },
 	workspaceAdmin: false,
 };
+
+/** The person's own level, and the workspace's. */
+const USER: LevelRef = { kind: 'user' };
+const ORG: LevelRef = { kind: 'org' };
+
+/** The picker's note on the workspace's connection while the team provides one. */
+export const TEAM_USED_NOTE = 'team connection is used';
+
+/** The picker's note on a team's or the workspace's connection while the person has their own. */
+export const OWN_USED_NOTE = 'your connection is used';
 
 /** How many trailing characters of a secret the hint keeps. */
 const HINT_LENGTH = 4;
@@ -308,10 +334,10 @@ function copy<T>(value: T): T {
  * @returns The stand-in.
  */
 export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnectionsOptions = {}): MemoryAgentConnectionsApi {
-	// The caller, the types, and deep copies of the seeded agents and connections
+	// The caller, the types, and deep copies of the seeded uses and connections
 	const ctx: IAgentConnectionsContext = { ...DEFAULT_CONTEXT, ...options.context };
 	const types: IConnectionType[] = [...(options.types ?? [])];
-	const agents: IAgent[] = copy(options.agents ?? []);
+	const uses: IMemoryUseSeed[] = copy(options.uses ?? []);
 	const rows = new Map<string, IRow>();
 	for (const seed of options.connections ?? []) {
 		const { secrets = {}, ...connection } = copy(seed);
@@ -319,15 +345,75 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 	}
 	let nextId = 1;
 
-	/** Every choice map of every node, for counting and clearing. */
-	const allChoices = (): Array<{ user?: string; teams: Record<string, string>; org?: string }> => agents.flatMap((agent) => agent.nodes.map((node) => node.choices));
+	// Each level's EXPLICIT default per type, keyed `<level>|<type>`: only what was set. With none set, or
+	// when the one set cannot be used, the default is the level's oldest connection of the type a run can use
+	const defaults = new Map<string, string>();
+	const slot = (level: LevelRef, type: string): string => `${levelKey(level)}|${type}`;
+	for (const id of options.defaults ?? []) {
+		const row = rows.get(id);
+		if (row) defaults.set(slot(row.connection.level, row.connection.type), id);
+	}
 
-	/** How many choices name a connection. */
-	const usedBy = (connectionId: string): number =>
-		allChoices().reduce((count, choices) => count + (choices.user === connectionId ? 1 : 0) + Object.values(choices.teams).filter((id) => id === connectionId).length + (choices.org === connectionId ? 1 : 0), 0);
+	/** The type of a name, as the server serves it; undefined when it serves none of that name. */
+	const typeOf = (kind: string): IConnectionType | undefined => types.find((candidate) => candidate.type === kind);
 
-	/** A row as the caller sees it: with its use count and whether they may change it. */
-	const view = (row: IRow): IConnection => ({ ...copy(row.connection), usedBy: usedBy(row.connection.id), canEdit: canWriteLevel(row.connection.level, ctx) });
+	/** The caller's home team as a level, or null without one. */
+	const homeLevel = (): LevelRef | null => (ctx.homeTeam ? { kind: 'team', teamId: ctx.homeTeam.id } : null);
+
+	/** Whether a run can use a connection now. */
+	const usable = (row: IRow): boolean => row.connection.status === 'active' && !row.connection.problem;
+
+	/** A level's default connection of a type: the one it set when a run can use it, else its oldest a run can use. */
+	const defaultAt = (level: LevelRef | null, type: string): IRow | undefined => {
+		if (!level) return undefined;
+		const key = slot(level, type);
+		const named = rows.get(defaults.get(key) ?? '');
+		if (named && usable(named)) return named;
+		// Rows are kept in the order they were added, so the first is the oldest
+		return [...rows.values()].find((row) => slot(row.connection.level, row.connection.type) === key && usable(row));
+	};
+
+	/** Whether a connection is its level's default for its type. */
+	const isDefault = (row: IRow): boolean => defaultAt(row.connection.level, row.connection.type) === row;
+
+	/** The connection a use resolves to for the caller, by the ladder. */
+	const resolve = (use: IMemoryUseSeed): IRow | undefined => {
+		// The connection of their own they chose for the use, else their default, else their team's, else the workspace's
+		const chosen = use.choice ? rows.get(use.choice) : undefined;
+		if (chosen && chosen.connection.level.kind === 'user' && chosen.connection.type === use.type && usable(chosen)) return chosen;
+		return defaultAt(USER, use.type) ?? defaultAt(homeLevel(), use.type) ?? defaultAt(ORG, use.type);
+	};
+
+	/** How many of the caller's uses resolve to a connection. */
+	const usedBy = (connectionId: string): number => uses.filter((use) => resolve(use)?.connection.id === connectionId).length;
+
+	/** A row as the caller sees it: with its use count, whether it is a default, and whether they may change it. */
+	const view = (row: IRow): IConnection => ({ ...copy(row.connection), usedBy: usedBy(row.connection.id), isDefault: isDefault(row), canEdit: canWriteLevel(row.connection.level, ctx) });
+
+	/** A connection as a use names it. */
+	const usingOf = (row: IRow): IUsing => ({ connectionId: row.connection.id, name: row.connection.name, level: copy(row.connection.level), ownerName: row.connection.ownerName });
+
+	/** A use's picker: the workspace's, the team's, then the person's own. */
+	const optionsOf = (use: IMemoryUseSeed): IUseOption[] => {
+		const line = (row: IRow, selectable: boolean, note?: string): IUseOption => ({ ...usingOf(row), selectable, isDefault: isDefault(row), canEdit: canWriteLevel(row.connection.level, ctx), ...(note ? { note } : {}) });
+		const team = defaultAt(homeLevel(), use.type);
+		const org = defaultAt(ORG, use.type);
+		const own = [...rows.values()].filter((row) => row.connection.level.kind === 'user' && row.connection.type === use.type && usable(row));
+		const lines: IUseOption[] = [];
+		// A team's or the workspace's is listed, never chosen: it is used when nothing comes before it
+		const ownNote = own.length > 0 ? OWN_USED_NOTE : undefined;
+		if (org) lines.push(line(org, false, ownNote ?? (team ? TEAM_USED_NOTE : undefined)));
+		if (team) lines.push(line(team, false, ownNote));
+		for (const row of own) lines.push(line(row, true));
+		return lines;
+	};
+
+	/** A use as the caller sees it: resolved, with what is missing and its picker. */
+	const seen = (use: IMemoryUseSeed): IUse => {
+		const { choice, ...node } = copy(use);
+		const row = resolve(use);
+		return { ...node, using: row ? usingOf(row) : null, missing: row ? missingScopes(view(row), use, typeOf(use.type)) : [], choice: choice ?? null, options: optionsOf(use) };
+	};
 
 	/** The row of an id the caller may change, or a refusal. */
 	const writable = (connectionId: string): IRow => {
@@ -341,61 +427,42 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 	/** The owner's display name for a level. */
 	const ownerName = (level: LevelRef): string => (level.kind === 'user' ? ctx.user.name : levelHeading(level, ctx).replace(/^(Team|Workspace) /, ''));
 
-	/** The type of a name, as the server serves it; undefined when it serves none of that name. */
-	const typeOf = (kind: string): IConnectionType | undefined => types.find((candidate) => candidate.type === kind);
-
-	/** Whether the caller sees a level's connections: a team's only as its member (home team) or its admin. */
-	const visible = (level: LevelRef): boolean => level.kind !== 'team' || ctx.homeTeam?.id === level.teamId || ctx.teamsAdministered.some((team) => team.id === level.teamId);
+	/** Whether the caller sees a level's connections: their own, their home team's and the workspace's. */
+	const visible = (level: LevelRef): boolean => level.kind !== 'team' || ctx.homeTeam?.id === level.teamId;
 
 	return {
-		async context() {
-			return copy(ctx);
+		async overview(): Promise<IOverview> {
+			return { ctx: copy(ctx), connections: [...rows.values()].filter((row) => visible(row.connection.level)).map(view), uses: uses.map(seen) };
 		},
 
 		async connectionTypes() {
 			return copy(types);
 		},
 
-		async listAgents() {
-			return copy(agents);
-		},
+		async setUse(agentKey: string, nodeId: string, choice: string | null) {
+			// Step 1: the use must exist
+			const use = uses.find((candidate) => candidate.agentKey === agentKey && candidate.nodeId === nodeId);
+			if (!use) throw new Error(`No node ${nodeId} in ${agentKey}`);
 
-		async setNodeChoices(agentKey: string, nodeId: string, changes: INodeChoiceChange[]) {
-			// Step 1: the node must exist
-			const node = agents.find((agent) => agent.key === agentKey)?.nodes.find((candidate) => candidate.nodeId === nodeId);
-			if (!node) throw new Error(`No node ${nodeId} in ${agentKey}`);
-
-			// Step 2: every change is checked before any applies, so a refusal changes nothing
-			for (const change of changes) {
-				if (!canWriteLevel(change.level, ctx)) throw new Error(levelRefusal(change.level));
-				// No connection goes back to the default; an id must name one that exists
-				if (!change.connectionId) continue;
-				const row = rows.get(change.connectionId);
-				if (!row) throw new Error(`No connection ${change.connectionId}`);
-				// A level chooses only its own connections of the node's type
-				if (!sameLevel(row.connection.level, change.level) || row.connection.type !== node.type) throw new Error(`${row.connection.name} cannot be chosen at that level for this node`);
+			// Step 2: no choice lets the ladder decide
+			if (choice === null) {
+				delete use.choice;
+				return;
 			}
 
-			// Step 3: apply: a connection, or (null) back to the level's default
-			for (const change of changes) {
-				const id = change.connectionId;
-				if (change.level.kind === 'user') {
-					if (id) node.choices.user = id;
-					else delete node.choices.user;
-				} else if (change.level.kind === 'org') {
-					if (id) node.choices.org = id;
-					else delete node.choices.org;
-				} else if (id) {
-					node.choices.teams[change.level.teamId] = id;
-				} else {
-					delete node.choices.teams[change.level.teamId];
-				}
-			}
+			// Step 3: a connection of the person's own, of the use's type; their default needs no record on the use
+			const row = rows.get(choice);
+			if (!row) throw new Error(`No connection ${choice}`);
+			if (row.connection.level.kind !== 'user' || row.connection.type !== use.type) throw new Error(`${row.connection.name} cannot be chosen for this node: it takes a connection of your own, of its type`);
+			if (!usable(row)) throw new Error(`${row.connection.name} cannot be used now, so it cannot be chosen`);
+			if (isDefault(row)) delete use.choice;
+			else use.choice = choice;
 		},
 
-		async listConnections() {
-			// The caller's own, their home team's and administered teams', and the workspace's: never another team's
-			return [...rows.values()].filter((row) => visible(row.connection.level)).map(view);
+		async setDefault(connectionId: string) {
+			// Only whoever may change a connection makes it its level's default
+			const row = writable(connectionId);
+			defaults.set(slot(row.connection.level, row.connection.type), connectionId);
 		},
 
 		async createConnection(input: ICreateConnectionInput) {
@@ -420,6 +487,7 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 			const scopes = scopesField(input.fields);
 			const connection: IRow['connection'] = { id, type: input.type, name: input.name.trim(), level: copy(input.level), ownerName: ownerName(input.level), origin: '', fields: copy(input.fields), secretsSet: Object.keys(secrets), status: 'active', ...(hint !== undefined ? { secretHint: hint } : {}), ...(scopes !== undefined ? { grants: scopes } : {}) };
 			const row: IRow = { connection, secrets };
+			// The first of its type at its level is that level's default with nothing stored (the oldest usable)
 			rows.set(id, row);
 			return view(row);
 		},
@@ -488,14 +556,14 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 		},
 
 		async deleteConnection(connectionId: string) {
-			// The row goes, and every choice of it goes back to its level's default
-			writable(connectionId);
+			// Step 1: the row goes, and every use that chose it goes back to the ladder
+			const row = writable(connectionId);
 			rows.delete(connectionId);
-			for (const choices of allChoices()) {
-				if (choices.user === connectionId) delete choices.user;
-				if (choices.org === connectionId) delete choices.org;
-				for (const [teamId, id] of Object.entries(choices.teams)) if (id === connectionId) delete choices.teams[teamId];
-			}
+			for (const use of uses) if (use.choice === connectionId) delete use.choice;
+
+			// Step 2: a default that was set goes with it; the level's oldest usable connection of the type takes over
+			const key = slot(row.connection.level, row.connection.type);
+			if (defaults.get(key) === connectionId) defaults.delete(key);
 		},
 
 		async testConnection(target: ConnectionTestTarget) {

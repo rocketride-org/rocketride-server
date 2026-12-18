@@ -495,7 +495,7 @@ def note_refusal(message: str) -> None:
 
 def connections_url(pipeline_key: Optional[str] = None) -> Optional[str]:
     """
-    Where a person chooses the connections an agent's nodes use: the cloud's Settings, at Agent Connections.
+    Where a person sees and sets the connections an agent's uses run on: the cloud's Settings, at Agent Connections.
 
     Only a host with a public origin has that page to point at: ``RR_APP_URL``
     pins it, on SaaS only. OSS and desktop engines get none; their clients

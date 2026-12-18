@@ -686,7 +686,7 @@ class MiscCommands(DAPConn):
         its ``project_id``: the key is the one its dev run reads its choices
         under (``task_credentials.pipeline_key_for``). They are recorded for
         the caller, who alone is shown them (``rrext_credentials``
-        ``agents``): a dev pipeline is one person's unpublished work. The
+        ``overview``): a dev pipeline is one person's unpublished work. The
         caller is the identity the validation began for; a connection that
         signed in as another person or org since (``task_conn`` replaces
         ``_account_info`` while a request waits) records nothing, for

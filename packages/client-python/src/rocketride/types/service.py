@@ -72,7 +72,7 @@ class SERVICE_CREDENTIALS(TypedDict, total=False):
     The credential a node runs on: its resolved ``credentials`` block.
 
     A node with one takes its key from a connection of that credential
-    type, chosen for the node per pipeline, never from its own config.
+    type, the one that resolves for the node per pipeline, never from its own config.
     ``type`` is always present.
     """
 
@@ -175,23 +175,19 @@ class VALIDATION_ERROR(TypedDict, total=False):
     id: str  # Component ID that caused the issue (if applicable)
 
 
-#: Why a node's credential is not bound, or was not looked up. Not bound: ``none_chosen`` (a
-#: connection of the type is open to the caller, none is chosen for the node),
-#: ``no_connection_of_type`` (none of the type is open to them), ``disabled`` (the chosen one is
-#: disabled or was deleted), ``chosen_unusable`` (it moved level, changed type, or names an address
-#: its type no longer takes), ``no_keyring`` (the server keeps no connections), ``connection_mismatch`` (the
-#: chosen connection is for another account than the node's config names; with level and connection),
-#: ``lists_no_target`` (a per-call node's chosen connection lists no target of its own to choose from
-#: per call; with level and connection).
+#: Why a node's credential is not bound, or was not looked up. Not bound:
+#: ``no_connection_of_type`` (no rung of the ladder has a connection of the type a run can use: the
+#: caller's own choice, their own default, their home team's, the workspace's; one disabled, needing a
+#: new sign-in or with a problem is skipped), ``no_keyring`` (the server keeps no connections),
+#: ``connection_mismatch`` (the connection the ladder gives is for another account than the node's
+#: config names; with level and connection), ``lists_no_target`` (a per-call node's connection lists
+#: no target of its own to choose from per call; with level and connection).
 #: Not looked up:
 #: ``no_project_id``, ``single_component``, ``signed_out``, ``keyring_silent``, ``session_changed``,
 #: ``pipeline_key_too_long``, ``node_error`` (the node's own credential settings are refused in
 #: ``errors``).
 CREDENTIAL_BINDING_REASON = Literal[
-    'none_chosen',
     'no_connection_of_type',
-    'disabled',
-    'chosen_unusable',
     'no_keyring',
     'connection_mismatch',
     'lists_no_target',
@@ -217,8 +213,8 @@ class CREDENTIAL_BINDING(TypedDict, total=False):
     Whether one node that needs a credential has one bound for the caller, as ``validate()`` found it.
 
     The lookup a start makes, stopped before any secret is opened. ``status``
-    is ``bound`` (a connection is chosen and allows what the node asks for),
-    ``insufficient`` (one is chosen but does not allow all the node needs,
+    is ``bound`` (a connection resolves for the caller and allows what the node asks for),
+    ``insufficient`` (one resolves but does not allow all the node needs,
     ``missing``; a connection the caller cannot view that lists no target for
     a per-call node is reported so too), ``unbound`` (none
     is usable, ``reason``) or ``unchecked`` (not looked up, ``reason``).

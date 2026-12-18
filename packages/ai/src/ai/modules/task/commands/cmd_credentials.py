@@ -24,8 +24,8 @@
 # CMD CREDENTIALS — rrext_credentials, the keyring for the caller
 #
 # One command with subcommands: the Agent Connections screens' (context,
-# types, agents, choose, allow; apps/shared agent-connections/api.ts) and the
-# management of connections (create, test, list, get, update, delete). Each acts
+# types, overview, use, setDefault, allow) and the management of connections
+# (create, test, list, get, update, delete). Each acts
 # for the CALLER of the connection: the org, the person and their teams come
 # from the session alone, never trusted from the arguments, so nothing
 # crosses an org.
@@ -36,25 +36,33 @@ CredentialsCommands: ``rrext_credentials``, the keyring for the caller (Agent Co
 
 A CONNECTION is a keyring credential: a named row of one credential type,
 owned by one LEVEL: the person (``user``), a team (``team``) or the
-workspace (``org``). An AGENT is a pipeline; each of its nodes that reaches
-a service needs a type and scopes (its REQUIREMENT, which the server records
-when the pipeline is validated or run). Each level may CHOOSE, per (agent,
-node), one of ITS OWN connections; a run resolves the node for its person by
-the ladder: their own choice, else their home team's, else the workspace's
-(``task_credentials.select_account``). The ``.pipe`` and the node's config
-name no connection. One command, ``rrext_credentials``, whose ``subcommand``
-says what to do, for the caller of the connection:
+workspace (``org``). Each level has one DEFAULT per type: the one it set
+(``setDefault``), else its oldest connection of the type a run can use. A
+USE is one node of an app or agent (a pipeline) that reaches a service: its
+type and scopes (its REQUIREMENT, which the server records when the pipeline
+is validated, run or served). A person may CHOOSE, for one use, one of THEIR
+OWN connections of its type; teams and the workspace choose nothing per use.
+A run resolves a use for its person by the ladder: their own choice, else
+their own default, else their home team's, else the workspace's, a
+connection a run cannot use skipped at every rung
+(``task_credentials.TypeLadder``, the one rule). The ``.pipe`` and the
+node's config name no connection. One command, ``rrext_credentials``, whose
+``subcommand`` says what to do, for the caller of the connection:
 
   - ``context``: who the caller is to these screens: ``{user, homeTeam,
     teamsAdministered, workspace, workspaceAdmin}``;
   - ``types``: the credential types, each with its label and resolved fields;
-  - ``agents``: the agents with a credentialed node, each node with what it
-    needs and the choices of the levels the caller sees: every published
-    agent of the org, and the caller's own dev pipelines (never another
-    person's);
-  - ``choose`` ``{agentKey, nodeId, changes: [{level: {kind, teamId?},
-    connectionId|null}]}``: set or clear a level's choice for one node; each
-    level needs the right to set it, and takes only its own connections;
+  - ``overview``: everything a screen shows, resolved for the caller:
+    ``{ctx, connections, uses}``; each use with the connection the ladder
+    gives it now, what that connection does not allow, the caller's own
+    choice and the options a screen offers (every published agent's and
+    app's uses of the org, and the caller's own dev pipelines', never
+    another person's);
+  - ``use`` ``{agentKey, nodeId, credentialId|null}``: set or clear the
+    caller's own choice for one use; only their own active connection of
+    the use's type; choosing their current default stores nothing;
+  - ``setDefault`` ``{credentialId}``: make a connection the caller may
+    change its level's default for its type;
   - ``allow`` ``{credentialId, scopes}``: add scopes or targets (a
     collection) to a connection the caller may change;
   - ``create`` ``{type, scope, teamId?, name, fields?, secretFields?}``: add
@@ -66,7 +74,8 @@ says what to do, for the caller of the connection:
   - ``list`` ``{type?, scope?, status?}``: every connection the caller can
     see (their own, their home team's, those of the teams they administer,
     the workspace's), whatever its status, with whether they may change it
-    (``canEdit``) and how many choices name it (``usedBy``);
+    (``canEdit``), whether it is its level's default (``isDefault``) and how
+    many per-use choices name it (``usedBy``);
   - ``get`` ``{credentialId}``: one connection the caller can see, as
     ``list`` shows it, with the names of the secret fields it holds
     (``secretFieldsHeld``), or ``heldUnknown`` and why when that is not
@@ -79,7 +88,12 @@ says what to do, for the caller of the connection:
     or set it ``active`` or ``disabled``; with ``scopesLoaded`` (what the
     form loaded) the scopes among the fields change only by this save's own
     removals and additions, applied to what the keyring holds then (R254);
-  - ``delete`` ``{credentialId}``: remove it, and every choice of it.
+  - ``delete`` ``{credentialId}``: remove it, and every choice of it (a
+    default it was included: the level's next oldest takes over).
+
+Every connection answered (``list``, ``get``, ``create``, ``update``,
+``allow``, ``setDefault``, ``overview``) carries ``isDefault``: whether it is
+its level's default for its type by the rule above.
 
 Neither ``create`` nor ``update`` takes an origin of its own, and one a
 client still sends is not read. Every text field, plain and secret, is saved
@@ -108,7 +122,7 @@ The org, the person and their teams are the session's (``_account_info``):
 a request names a team only by id, checked against the session, so it
 cannot reach another org's keyring, another person's connections or a team
 the caller neither belongs to at home nor administers. Changing a level
-(its connections and its choices) takes: nothing for the person's own,
+(its connections and its default) takes: nothing for the person's own,
 ``team.admin`` on the team for a team's, an org admin for the workspace's
 (``account.credential_scope_refusal``). A connection the caller cannot see,
 or may not change, is refused with one message whatever the reason, so no
@@ -190,9 +204,17 @@ from ai.common.scopes import is_scope_pattern, scope_pattern_problem, target_ref
 
 from ..address import in_endpoint_scope, validate_segment
 from ..task_credentials import (
+    APP_KEY_PREFIX,
+    DEFAULT_KEY,
     MAX_PIPELINE_KEY,
     SHORT_NAME,
+    TypeLadder,
+    default_of_level,
+    is_default_key,
     is_dev_key,
+    read_ladder,
+    use_choice,
+    use_missing,
 )
 from ..types import SessionChanged, TaskError, session_standing
 
@@ -222,11 +244,6 @@ NOT_YOURS_TO_CHANGE = 'No credential with that id is yours to change'
 #: The refusal of a credential to add when the connection signed in again, or
 #: out, while the role check ran: the check no longer speaks for the caller.
 SESSION_CHANGED = 'The session changed while the request ran, so nothing was added'
-
-#: The one refusal of a choice for a level the caller may not choose for: a
-#: team they do not administer, a team of another org and no team at all are
-#: not told apart.
-NOT_YOUR_LEVEL = 'That level is not yours to choose for'
 
 #: The field a type with scopes lists what a connection allows in
 #: (``<type>.scopes``): kept in the row's scopes, never among its fields.
@@ -417,7 +434,7 @@ async def _audit(caller: _Caller, action: str, data: Dict[str, Any]) -> None:
 
     One entry per change made, written as soon as the keyring has made it, as
     the deploy commands record theirs: a request that fails AFTER a write stood
-    (a later level of ``choose`` refused, the read-back of a new row) still leaves the entry of what stood, and a
+    (the read-back of a new row) still leaves the entry of what stood, and a
     request refused before any write records nothing. The entry
     names ids and field NAMES only: never a secret, a field's value or a
     connection's name, which its owner may change and another may not see.
@@ -426,7 +443,7 @@ async def _audit(caller: _Caller, action: str, data: Dict[str, Any]) -> None:
 
     Args:
         caller: Who made the change.
-        action: ``create``, ``update``, ``delete``, ``choose`` or ``allow``.
+        action: ``create``, ``update``, ``delete``, ``use``, ``set_default`` or ``allow``.
         data: The ids and names the change touched.
     """
     await account.audit(
@@ -463,10 +480,13 @@ def _agent_key(value: Any) -> str:
     An agent's key from a request: the key its run reads its choices under.
 
     Raises:
-        TaskError: ``TASK_INVALID_ARGUMENT``, not 1 to 255 printable characters.
+        TaskError: ``TASK_INVALID_ARGUMENT``, not 1 to 255 printable characters, or the
+            reserved key the levels' defaults are kept under (``DEFAULT_KEY``), which is no agent's.
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_AGENT_KEY or not value.isprintable():
         raise _refuse('agentKey', f'agentKey is 1 to {_MAX_AGENT_KEY} printable characters')
+    if is_default_key(value):
+        raise _refuse('agentKey', 'agentKey names no agent')
     return value
 
 
@@ -527,24 +547,6 @@ def _check_patterns(scopes: List[str], field: str) -> None:
             reason = scope_pattern_problem(scope)
             if reason is not None:
                 raise _refuse(field, f'{field} holds a pattern where {reason}')
-
-
-def _level(value: Any) -> Tuple[str, str]:
-    """
-    A level from a request: ``{kind: 'user'}``, ``{kind: 'team', teamId}`` or ``{kind: 'org'}``.
-
-    Returns:
-        ``(kind, team id)``; the team id is '' for a level that is no team.
-
-    Raises:
-        TaskError: ``TASK_INVALID_ARGUMENT``, not such an object.
-    """
-    kind = value.get('kind') if isinstance(value, dict) else None
-    if kind not in SCOPE_KINDS:
-        raise _refuse('level', 'level is {kind: user}, {kind: team, teamId} or {kind: org}')
-    if kind != 'team':
-        return kind, ''
-    return kind, _team_id(value.get('teamId'))
 
 
 def _team_id(value: Any) -> str:
@@ -1263,9 +1265,9 @@ async def _owned(backend: KeyringBackend, reach: _Reach, row_id: str) -> Account
     return found
 
 
-def _summary(row: AccountRef, caller: _Caller, scope_id: str) -> Dict[str, Any]:
+def _summary(row: AccountRef, caller: _Caller, scope_id: str, is_default: bool) -> Dict[str, Any]:
     """
-    A connection as ``create`` answers it: everything but its fields and secret.
+    A connection as ``create`` answers it: everything but its fields and secret, and whether it is its level's default.
 
     The keyring's ``get`` answers active rows only, so the status is ``active``.
     """
@@ -1278,6 +1280,7 @@ def _summary(row: AccountRef, caller: _Caller, scope_id: str) -> Dict[str, Any]:
         'name': row.name,
         'origin': row.origin,
         'status': 'active',
+        'isDefault': is_default,
     }
 
 
@@ -1323,12 +1326,29 @@ async def _visible(
     backend: KeyringAdmin, reach: _Reach, *, provider: Optional[str] = None, scope_kind: Optional[str] = None
 ) -> List[StoredRow]:
     """
-    The connections the caller can see, whatever their status: their own, their teams', the org's.
+    The connections the caller can see, whatever their status (:func:`_visible_rows`), read off the event loop.
+
+    Args:
+        backend: The keyring.
+        reach: Whose connections, and of which teams.
+        provider: Only this credential type, or None for every type.
+        scope_kind: Only this kind of level, or None for all three.
+
+    Returns:
+        As :func:`_visible_rows`.
+    """
+    return await asyncio.to_thread(_visible_rows, backend, reach, provider=provider, scope_kind=scope_kind)
+
+
+def _visible_rows(
+    backend: Any, reach: _Reach, *, provider: Optional[str] = None, scope_kind: Optional[str] = None
+) -> List[StoredRow]:
+    """
+    The connections the caller can see, whatever their status: their own, their teams', the org's; on a worker thread.
 
     One keyring list per level in reach, each filtered by the caller's org
-    and that level's owner, read off the event loop. A row the keyring
-    answers beyond its filters is left out, so a store that over-answers
-    shows nothing more.
+    and that level's owner. A row the keyring answers beyond its filters is
+    left out, so a store that over-answers shows nothing more.
 
     Args:
         backend: The keyring.
@@ -1345,7 +1365,7 @@ async def _visible(
     for kind, owner in reach.layers():
         if not owner or (scope_kind is not None and kind != scope_kind):
             continue
-        rows = await asyncio.to_thread(backend.list, org_id=org_id, scope_kind=kind, scope_id=owner, provider=provider)
+        rows = backend.list(org_id=org_id, scope_kind=kind, scope_id=owner, provider=provider)
         # A row of the server's own internal type (an org's run-log key) is never a caller's: never listed, so never
         # shown, changed, allowed, tested or deleted either (they reach rows through this listing)
         layer = [
@@ -1402,18 +1422,19 @@ async def _secret_names(
         raise PermissionError(NOT_YOURS_TO_CHANGE) from None
 
 
-def _listed(row: StoredRow, reach: _Reach, used_by: Optional[int] = None) -> Dict[str, Any]:
+def _listed(row: StoredRow, reach: _Reach, is_default: bool, used_by: Optional[int] = None) -> Dict[str, Any]:
     """
-    A connection as ``list``, ``update`` and ``allow`` answer it: everything but its secret.
+    A connection as ``list``, ``get``, ``update``, ``allow``, ``setDefault`` and ``overview`` answer it: everything but its secret.
 
     Args:
         row: The keyring's row.
         reach: Who asked: they name the row's owner, and their reach says whether they may change it.
-        used_by: How many choices name it, or None when not counted.
+        is_default: Whether it is its level's default for its type (:func:`_defaults`).
+        used_by: How many uses it serves, or None when not counted (each subcommand says what it counts).
 
     Returns:
         ``{id, scope, scopeId, scopeName, type, name, origin, fields, scopes,
-        status, createdAt, updatedAt, canEdit}`` and ``usedBy`` when
+        status, createdAt, updatedAt, canEdit, isDefault}`` and ``usedBy`` when
         counted; the fields and scopes are copies. For a type with scopes,
         the fields also hold them as ``scopes``, as the form sent them.
     """
@@ -1436,10 +1457,53 @@ def _listed(row: StoredRow, reach: _Reach, used_by: Optional[int] = None) -> Dic
         'createdAt': _timestamp(row.created_at),
         'updatedAt': _timestamp(row.updated_at),
         'canEdit': reach.may_change(row.scope_kind, row.scope_id),
+        'isDefault': is_default,
     }
     if used_by is not None:
         listed['usedBy'] = used_by
     return listed
+
+
+def _defaults(backend: KeyringBackend, org_id: str, rows: Iterable[Any]) -> Set[str]:
+    """
+    Which of some connections are their level's default for their type (``task_credentials.default_of_level``).
+
+    One reading per (level, owner, type) among the rows; called off the event loop.
+
+    Args:
+        backend: The keyring.
+        org_id: The caller's org.
+        rows: Connections, each a keyring row (``StoredRow``: ``scope_kind``, ``scope_id``, ``provider``).
+
+    Returns:
+        The ids of those that are.
+    """
+    found: Set[str] = set()
+    seen: Set[Tuple[str, str, str]] = set()
+    for row in rows:
+        level = (row.scope_kind, row.scope_id, row.provider)
+        if level in seen:
+            continue
+        seen.add(level)
+        ref = default_of_level(backend, org_id=org_id, kind=row.scope_kind, owner=row.scope_id, provider=row.provider)
+        if ref is not None:
+            found.add(ref.row_id)
+    return found
+
+
+def _choices_naming(backend: KeyringBackend, org_id: str, row: StoredRow) -> int:
+    """
+    How many stored per-use choices name a connection: every choice naming it (``choices_of``) but its default.
+
+    A level's explicit default is a choice row too (``DEFAULT_KEY``), and only of its own level (a store keeps a
+    choice of a level's own rows alone), so at most one row is the default's: it is no use and is not counted.
+    Called off the event loop.
+    """
+    count = int(backend.choices_of(org_id=org_id, row_id=row.id))
+    explicit = backend.choice(
+        org_id=org_id, owner_kind=row.scope_kind, owner_id=row.scope_id, pipeline_key=DEFAULT_KEY, node_id=row.provider
+    )
+    return max(0, count - (1 if explicit == row.id else 0))
 
 
 def _shown(row: Mapping[str, Any], caller: _Caller) -> bool:
@@ -1451,7 +1515,8 @@ def _shown(row: Mapping[str, Any], caller: _Caller) -> bool:
     nobody included. A published pipeline's are shown to everyone in the org,
     and so, on purpose, are an app's own pipe's (``app:<appId>/<project id>``,
     R252): they were recorded from the bytes the server loaded from the
-    app's version, and the org chooses the app's connections together.
+    app's version. A row under the reserved key the levels' defaults are kept
+    under (``DEFAULT_KEY``) is no agent's and is shown to no one.
 
     Args:
         row: The keyring's requirement row (``pipeline_key``, ``recorded_by``).
@@ -1460,36 +1525,118 @@ def _shown(row: Mapping[str, Any], caller: _Caller) -> bool:
     Returns:
         True when the caller is shown it.
     """
-    if not is_dev_key(row.get('pipeline_key')):
+    key = row.get('pipeline_key')
+    if is_default_key(key):
+        return False
+    if not is_dev_key(key):
         return True
     return row.get('recorded_by') == caller.user_id
 
 
-def _node_choices(backend: KeyringBackend, reach: _Reach, key: str, node_id: str) -> Dict[str, Any]:
+def _uses_shown(backend: KeyringBackend, caller: _Caller) -> List[Dict[str, Any]]:
     """
-    The choices made for one node by the levels the caller sees; called off the event loop.
+    The recorded uses the caller is shown, one per node, by agent key and then in the order recorded; off the loop.
 
     Args:
         backend: The keyring.
-        reach: The caller's levels.
-        key: The agent's key.
-        node_id: The node's id.
+        caller: Who asks.
 
     Returns:
-        ``{user?, teams: {team id: connection id}, org?}``: a level that
-        chose none is absent.
+        Each ``{agentKey, agentName, kind, nodeId, nodeTitle, type, scopes}``: the agent's name is its pipeline's
+        display name, else its key; a node's title is its display title, else its id; ``kind`` is ``app`` for an
+        app's own pipe (``app:``) and ``agent`` for any other.
     """
-    where = {'org_id': reach.caller.org_id, 'pipeline_key': key, 'node_id': node_id}
-    choices: Dict[str, Any] = {'teams': {}}
-    for kind, owner in reach.layers():
-        chosen = backend.choice(owner_kind=kind, owner_id=owner, **where) if owner else None
-        if chosen is None:
+    agents: Dict[str, List[Dict[str, Any]]] = {}
+    names: Dict[str, str] = {}
+    for row in backend.requirements(org_id=caller.org_id):
+        key, node_id, kind = row.get('pipeline_key'), row.get('node_id'), row.get('type')
+        if not all(isinstance(value, str) and value for value in (key, node_id, kind)):
             continue
-        if kind == 'team':
-            choices['teams'][owner] = chosen
-        else:
-            choices[kind] = chosen
-    return choices
+        if not _shown(row, caller):
+            continue
+        nodes = agents.setdefault(key, [])
+        # A node once per agent: the first row the store answers for it
+        if any(node['nodeId'] == node_id for node in nodes):
+            continue
+        names[key] = names.get(key) or str(row.get('pipeline') or '')
+        scopes = row.get('scopes')
+        nodes.append(
+            {
+                'agentKey': key,
+                'agentName': '',
+                'kind': 'app' if key.startswith(APP_KEY_PREFIX) else 'agent',
+                'nodeId': node_id,
+                'nodeTitle': str(row.get('title') or '') or node_id,
+                'type': kind,
+                'scopes': [scope for scope in scopes if isinstance(scope, str)] if isinstance(scopes, list) else [],
+            }
+        )
+    uses: List[Dict[str, Any]] = []
+    for key in sorted(agents):
+        for node in agents[key]:
+            node['agentName'] = names.get(key) or key
+            uses.append(node)
+    return uses
+
+
+#: An ``overview`` option's note on a team's or the workspace's default while the caller has a connection of their own.
+NOTE_YOURS_USED = 'your connection is used'
+
+#: An ``overview`` option's note on the workspace's default while the caller's home team provides one.
+NOTE_TEAMS_USED = 'team connection is used'
+
+
+def _option_ref(caller: _Caller, ladder: TypeLadder, ref: AccountRef) -> Dict[str, Any]:
+    """A connection on the caller's ladder as ``overview`` names it: ``{credentialId, name, scope, scopeId, scopeName}``."""
+    scope_id = ladder.owner(ref.scope)
+    return {
+        'credentialId': ref.row_id,
+        'name': ref.name,
+        'scope': ref.scope,
+        'scopeId': scope_id,
+        'scopeName': caller.scope_name(ref.scope, scope_id),
+    }
+
+
+def _options(caller: _Caller, reach: _Reach, ladder: TypeLadder) -> List[Dict[str, Any]]:
+    """
+    What a screen offers for one use of the ladder's type, in order: the workspace's default, the home team's, then the caller's own.
+
+    Only the caller's own are ``selectable`` (a use chooses nothing else); each own one in the order a run can
+    use them, oldest first. A team's or the workspace's line is noted while a rung above it gives the use its
+    connection: ``your connection is used`` while the caller has one of their own, else on the workspace's line
+    ``team connection is used`` while the home team provides one.
+
+    Args:
+        caller: Who asks.
+        reach: What they may change (``canEdit``).
+        ladder: The caller's ladder of the type.
+
+    Returns:
+        Each ``{credentialId, name, scope, scopeId, scopeName, selectable, isDefault, note?, canEdit}``.
+    """
+    own_default = ladder.default('user')
+    team_default = ladder.default('team')
+    org_default = ladder.default('org')
+    has_own = bool(ladder.own)
+
+    def option(ref: AccountRef, selectable: bool, is_default: bool, note: Optional[str]) -> Dict[str, Any]:
+        named = _option_ref(caller, ladder, ref)
+        entry = {**named, 'selectable': selectable, 'isDefault': is_default}
+        if note:
+            entry['note'] = note
+        entry['canEdit'] = reach.may_change(named['scope'], named['scopeId'])
+        return entry
+
+    options: List[Dict[str, Any]] = []
+    if org_default is not None:
+        note = NOTE_YOURS_USED if has_own else NOTE_TEAMS_USED if team_default is not None else None
+        options.append(option(org_default, False, True, note))
+    if team_default is not None:
+        options.append(option(team_default, False, True, NOTE_YOURS_USED if has_own else None))
+    for ref in ladder.own:
+        options.append(option(ref, True, own_default is not None and ref.row_id == own_default.row_id, None))
+    return options
 
 
 # =============================================================================
@@ -1520,8 +1667,9 @@ class CredentialsCommands(DAPConn):
         ] = {
             'context': self._credentials_context,
             'types': self._credentials_types,
-            'agents': self._credentials_agents,
-            'choose': self._credentials_choose,
+            'overview': self._credentials_overview,
+            'use': self._credentials_use,
+            'setDefault': self._credentials_set_default,
             'allow': self._credentials_allow,
             'create': self._credentials_create,
             'test': self._credentials_test,
@@ -1667,8 +1815,22 @@ class CredentialsCommands(DAPConn):
         raise PermissionError(NOT_YOURS_TO_CHANGE)
 
     # =========================================================================
-    # THE SCREENS: context, types, agents
+    # THE SCREENS: context, types, overview
     # =========================================================================
+
+    @staticmethod
+    def _context_body(caller: _Caller, reach: _Reach) -> Dict[str, Any]:
+        """``context``'s answer for a caller and their reach: the one shape ``context`` and ``overview`` answer."""
+        home = {'id': caller.team_id, 'name': caller.team_name(caller.team_id)} if caller.team_id else None
+        return {
+            'user': {'id': caller.user_id, 'name': caller.user_name},
+            'homeTeam': home,
+            'teamsAdministered': [
+                {'id': team, 'name': name} for team, name in caller.teams if team in reach.admin_teams
+            ],
+            'workspace': {'id': caller.org_id, 'name': caller.org_name},
+            'workspaceAdmin': reach.org_admin,
+        }
 
     async def _credentials_context(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1686,19 +1848,7 @@ class CredentialsCommands(DAPConn):
         """
         caller = self._credentials_caller()
         reach = await self._credentials_reach(caller)
-        home = {'id': caller.team_id, 'name': caller.team_name(caller.team_id)} if caller.team_id else None
-        return self.build_response(
-            request,
-            body={
-                'user': {'id': caller.user_id, 'name': caller.user_name},
-                'homeTeam': home,
-                'teamsAdministered': [
-                    {'id': team, 'name': name} for team, name in caller.teams if team in reach.admin_teams
-                ],
-                'workspace': {'id': caller.org_id, 'name': caller.org_name},
-                'workspaceAdmin': reach.org_admin,
-            },
-        )
+        return self.build_response(request, body=self._context_body(caller, reach))
 
     async def _credentials_types(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1729,92 +1879,110 @@ class CredentialsCommands(DAPConn):
             types.append(entry)
         return self.build_response(request, body={'types': sorted(types, key=lambda kind: kind['label'].lower())})
 
-    async def _credentials_agents(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    async def _credentials_overview(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        ``agents``: the agents with a credentialed node the caller is shown, from their recorded requirements.
+        ``overview``: everything the Agent Connections screens show, resolved for the caller in one answer.
 
-        Every published agent of the org, and the dev pipelines recorded for
-        the caller: another person's dev pipeline is never listed.
+        Each use is resolved by the ladder (``task_credentials.TypeLadder``), the very rule a run of the caller's
+        walks, so a screen never decides which connection a use runs on.
 
         Args:
             request: The DAP request.
             args: None read.
 
         Returns:
-            ``{agents: [{key, name, nodes: [{nodeId, title, type, scopes,
-            choices: {user?, teams: {teamId: id}, org?}}]}]}``: by key; an
-            agent's name is its pipeline's display name, else its key; a
-            node's title is its display title, else its id. ``choices`` holds
-            the caller's own, their home team's, those of the teams they
-            administer and the org's: a level that chose none is absent.
+            ``{ctx, connections, uses}``:
+
+            - ``ctx``: exactly what ``context`` answers.
+            - ``connections``: the caller's own, their HOME team's and the workspace's (never another team's, even
+              one they administer), whatever their status, as ``list`` shows them with ``isDefault``; ``usedBy`` is
+              how many of the caller's uses resolve to it now. Empty on a keyring that cannot list.
+            - ``uses``: one per credentialed node of every agent and app the caller is shown (published and
+              ``app:`` keys for everyone in the org; a ``dev:`` key only for the person who recorded it), by
+              ``agentKey`` then in the order recorded: ``{agentKey, agentName, kind, nodeId, nodeTitle, type,
+              scopes, using, missing, choice, options}``. ``using`` is the connection the ladder gives the caller
+              now (``{credentialId, name, scope, scopeId, scopeName}``) or None; ``missing`` what the use needs
+              that ``using`` does not allow (the run's own rule; ``[]`` when nothing resolves); ``choice`` the
+              caller's own choice as stored, or None; ``options`` the workspace's default (when any), the home
+              team's default (when any), then each of the caller's own usable connections of the type, oldest
+              first, each ``{credentialId, name, scope, scopeId, scopeName, selectable, isDefault, note?,
+              canEdit}``: ``selectable`` only for the caller's own, ``note`` only when one is due.
         """
         caller = self._credentials_caller()
         backend = _backend()
         reach = await self._credentials_reach(caller)
+        # The connections a run of the caller's can resolve to: never those of the other teams they administer
+        narrow = replace(reach, teams=tuple(team for team in reach.teams if team == caller.team_id))
+        types = credential_types()
 
-        def read() -> List[Dict[str, Any]]:
-            agents: Dict[str, Dict[str, Any]] = {}
-            for row in backend.requirements(org_id=caller.org_id):
-                key, node_id, kind = row.get('pipeline_key'), row.get('node_id'), row.get('type')
-                if not all(isinstance(value, str) and value for value in (key, node_id, kind)):
-                    continue
-                if not _shown(row, caller):
-                    continue
-                agent = agents.setdefault(key, {'key': key, 'name': '', 'nodes': []})
-                agent['name'] = agent['name'] or str(row.get('pipeline') or '')
-                scopes = row.get('scopes')
-                agent['nodes'].append(
-                    {
-                        'nodeId': node_id,
-                        'title': str(row.get('title') or '') or node_id,
-                        'type': kind,
-                        'scopes': [scope for scope in scopes if isinstance(scope, str)]
-                        if isinstance(scopes, list)
-                        else [],
-                        'choices': _node_choices(backend, reach, key, node_id),
-                    }
+        def read() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+            ladders: Dict[str, TypeLadder] = {}
+            uses: List[Dict[str, Any]] = []
+            for use in _uses_shown(backend, caller):
+                kind = use['type']
+                ladder = ladders.get(kind)
+                if ladder is None:
+                    ladder = ladders[kind] = read_ladder(
+                        backend,
+                        org_id=caller.org_id,
+                        user_id=caller.user_id,
+                        team_id=caller.team_id or None,
+                        provider=kind,
+                    )
+                choice = use_choice(
+                    backend, org_id=caller.org_id, user_id=caller.user_id, key=use['agentKey'], node_id=use['nodeId']
                 )
-            for agent in agents.values():
-                agent['name'] = agent['name'] or agent['key']
-            return sorted(agents.values(), key=lambda agent: agent['key'])
+                using = ladder.resolve(choice)
+                use['using'] = None if using is None else _option_ref(caller, ladder, using)
+                use['missing'] = [] if using is None else use_missing(types.get(kind), using.scopes, use['scopes'])
+                use['choice'] = choice
+                use['options'] = _options(caller, narrow, ladder)
+                uses.append(use)
 
-        return self.build_response(request, body={'agents': await asyncio.to_thread(read)})
+            # The connections: listed only by a keyring that can list
+            rows = _visible_rows(backend, narrow) if callable(getattr(backend, 'list', None)) else []
+            defaults = _defaults(backend, caller.org_id, rows)
+            serves: Dict[str, int] = {}
+            for use in uses:
+                if use['using'] is not None:
+                    serves[use['using']['credentialId']] = serves.get(use['using']['credentialId'], 0) + 1
+            connections = [_listed(row, reach, row.id in defaults, serves.get(row.id, 0)) for row in rows]
+            return connections, uses
+
+        connections, uses = await asyncio.to_thread(read)
+        return self.build_response(
+            request, body={'ctx': self._context_body(caller, reach), 'connections': connections, 'uses': uses}
+        )
 
     # =========================================================================
-    # CHOOSING: choose, allow, test
+    # CHOOSING: use, setDefault, allow, test
     # =========================================================================
 
-    async def _credentials_choose(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    async def _credentials_use(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        ``choose``: set or clear the choices of one node of one agent, one change per level.
+        ``use``: set or clear what the caller's own runs use for one use (one node of one agent or app).
+
+        Only the caller's own choice, ever: a team or the workspace chooses nothing per use. Choosing the caller's
+        current default for the use's type stores nothing and clears any stored choice: the ladder gives the same.
 
         Args:
             request: The DAP request.
-            args: ``agentKey`` (the agent's key, as ``agents`` lists it),
-                ``nodeId`` and ``changes``: ``[{level: {kind, teamId?},
-                connectionId}]``, each level once. ``connectionId`` is one of
-                THAT level's own connections, of the node's type and active,
-                or None to clear the level's choice.
+            args: ``agentKey`` (as ``overview`` lists it, or a key not recorded yet: a fresh key chosen for
+                before its first run), ``nodeId`` and ``credentialId``: one of the caller's own connections
+                (``user``), active, and of the use's recorded type when its requirement is recorded (any type
+                when none is: the run checks it); None clears the choice.
 
         Returns:
-            ``{agentKey, nodeId, choices}``: the node's choices now, as
-            ``agents`` answers them.
+            ``{agentKey, nodeId, choice}``: the caller's choice for the use as the keyring holds it now, or None.
 
         Raises:
-            TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
-                well formed (an ``agentKey`` over 255 characters or a
-                ``nodeId`` over 128, the tightest a keyring keeps, among
-                them), or that the keyring does not keep.
-            PermissionError: :data:`NOT_YOUR_LEVEL` for a level the caller
-                may not choose for (their own: themselves; a team's: its
-                admin; the org's: an org admin), also when the session
-                changed while the request ran; :data:`NOT_YOURS` for a
-                connection that is not that level's own (another org's,
-                another person's, another team's), not active or not of the
-                node's type. Every level and connection is checked before any
-                choice is kept; a connection that stops being the level's
-                between the check and the write is refused then, with the
-                changes before it kept.
+            TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not well formed (an ``agentKey`` over 255
+                characters or the reserved default key, a ``nodeId`` over 128, no ``credentialId`` given), or
+                for what the keyring does not keep.
+            PermissionError: :data:`NOT_YOURS` for a connection that is not the caller's own (a team's, the
+                workspace's, another person's, another org's), not active, or not of the use's recorded type, also when it
+                stops being so between the check and the write; :data:`NOT_YOURS` too when the session changed
+                while the request ran. Nothing is kept.
         """
         caller = self._credentials_caller()
 
@@ -1823,92 +1991,124 @@ class CredentialsCommands(DAPConn):
         node_id = validate_segment(args.get('nodeId'), 'nodeId')
         if len(node_id) > _MAX_NODE_ID:
             raise _refuse('nodeId', f'nodeId is at most {_MAX_NODE_ID} characters')
-        listed = args.get('changes')
-        if not isinstance(listed, list) or not listed or len(listed) > _MAX_SCOPES:
-            raise _refuse('changes', 'changes is a list of {level, connectionId}, at least one')
-        changes: List[Tuple[str, str, Optional[str]]] = []
-        for change in listed:
-            if not isinstance(change, dict) or 'connectionId' not in change:
-                raise _refuse('changes', 'each change is {level, connectionId}; connectionId null clears the choice')
-            kind, team = _level(change.get('level'))
-            chosen = change['connectionId']
-            changes.append((kind, team, None if chosen is None else _credential_id(chosen)))
-        if len({(kind, team) for kind, team, _ in changes}) != len(changes):
-            raise _refuse('changes', 'changes names each level once')
-
-        # Step 2: the right to set each level: one refusal for every level that is not the caller's
+        if 'credentialId' not in args:
+            raise _refuse('credentialId', 'credentialId is one of your own connections, or null to clear the choice')
+        chosen = None if args['credentialId'] is None else _credential_id(args['credentialId'])
         backend = _backend()
-        reach = await self._credentials_reach(caller)
-        owners = {'user': caller.user_id, 'org': caller.org_id}
-        writes = [(kind, owners.get(kind) or team, chosen) for kind, team, chosen in changes]
-        if not all(reach.may_change(kind, owner) for kind, owner, _ in writes):
-            raise PermissionError(NOT_YOUR_LEVEL)
 
-        # Step 3: each connection: active, this very level's own (its org,
-        # kind of level and owner) and, when the node's requirement is
-        # recorded (as the caller is shown it), of its type. All are checked
-        # before any is kept, so a request with one connection that is not
-        # its level's changes nothing; the keyring checks the owner again in
-        # the write that keeps each choice
-        def check() -> None:
-            needs = {
-                row.get('node_id'): row.get('type')
+        # Step 2: the use and the connection: the caller's own, active, of the use's recorded type. A connection
+        # that is the caller's default for the type stores nothing: the ladder already gives it
+        def check() -> Optional[str]:
+            if chosen is None:
+                return None
+            # The use's type, when its requirement is recorded (as the caller is shown it). A use not recorded
+            # yet (a fresh key, chosen for before its first run) takes the caller's own of any type: its run
+            # checks the type, and a row of another type is skipped there
+            recorded = [
+                row.get('type')
                 for row in backend.requirements(org_id=caller.org_id, pipeline_key=key)
-                if _shown(row, caller)
-            }
-            for kind, owner, chosen in writes:
-                if chosen is None:
-                    continue
-                row = backend.get(chosen)
-                # A row of the server's own internal type is no caller's to choose, whatever a node declares
-                if row is None or is_internal_type(row.provider):
-                    raise PermissionError(NOT_YOURS)
-                if row.scope != kind or needs.get(node_id, row.provider) != row.provider:
-                    raise PermissionError(NOT_YOURS)
-                # The level's own active rows of the type, in the caller's org: only that layer is asked for
-                own = backend.usable(
-                    org_id=caller.org_id,
-                    user_id=owner if kind == 'user' else None,
-                    team_id=owner if kind == 'team' else None,
-                    provider=row.provider,
-                )
-                if not any(ref.row_id == chosen and ref.scope == kind for ref in own):
-                    raise PermissionError(NOT_YOURS)
+                if row.get('node_id') == node_id and _shown(row, caller)
+            ]
+            row = backend.get(chosen)
+            # A row of the server's own internal type is no caller's to choose, whatever a node declares
+            if row is None or is_internal_type(row.provider) or row.scope != 'user':
+                raise PermissionError(NOT_YOURS)
+            if recorded and row.provider != recorded[0]:
+                raise PermissionError(NOT_YOURS)
+            ladder = read_ladder(
+                backend, org_id=caller.org_id, user_id=caller.user_id, team_id=None, provider=row.provider
+            )
+            if not any(ref.row_id == chosen for ref in ladder.own):
+                raise PermissionError(NOT_YOURS)
+            default = ladder.default('user')
+            return None if default is not None and default.row_id == chosen else chosen
 
-        await asyncio.to_thread(check)
+        stored = await asyncio.to_thread(check)
 
-        # Step 4: keep them, each only while the session is still the caller's. The
-        # receipt names each level's choice that was kept, as ids: a level refused
-        # after earlier ones were kept still leaves the receipt of those that stand
-        kept: List[Dict[str, Any]] = []
+        # Step 3: kept only while the session is still the caller's; the keyring checks the owner again in its write
+        if not self._credentials_acts_for(caller):
+            raise SessionChanged(NOT_YOURS)
         try:
-            for kind, owner, chosen in writes:
-                if not self._credentials_acts_for(caller):
-                    raise SessionChanged(NOT_YOUR_LEVEL)
-                try:
-                    await asyncio.to_thread(
-                        backend.set_choice,
-                        org_id=caller.org_id,
-                        owner_kind=kind,
-                        owner_id=owner,
-                        pipeline_key=key,
-                        node_id=node_id,
-                        row_id=chosen,
-                    )
-                except KeyError:
-                    # Another owner's, deleted or disabled: not told apart
-                    raise PermissionError(NOT_YOURS) from None
-                except ValueError as error:
-                    # A key or node id the store does not keep, past the checks above
-                    raise _keyring_refusal(error) from None
-                kept.append({'level': kind, 'ownerId': owner, 'connectionId': chosen})
-        finally:
-            if kept:
-                await _audit(caller, 'choose', {'agentKey': key, 'nodeId': node_id, 'changes': kept})
+            await asyncio.to_thread(
+                backend.set_choice,
+                org_id=caller.org_id,
+                owner_kind='user',
+                owner_id=caller.user_id,
+                pipeline_key=key,
+                node_id=node_id,
+                row_id=stored,
+            )
+        except KeyError:
+            # Deleted or disabled since the check: not told apart
+            raise PermissionError(NOT_YOURS) from None
+        except ValueError as error:
+            raise _keyring_refusal(error) from None
+        await _audit(caller, 'use', {'agentKey': key, 'nodeId': node_id, 'credentialId': chosen, 'choice': stored})
 
-        # Step 5: the node's choices as the keyring holds them now
-        choices = await asyncio.to_thread(_node_choices, backend, reach, key, node_id)
-        return self.build_response(request, body={'agentKey': key, 'nodeId': node_id, 'choices': choices})
+        # Step 4: the choice as the keyring holds it now
+        now = await asyncio.to_thread(
+            use_choice, backend, org_id=caller.org_id, user_id=caller.user_id, key=key, node_id=node_id
+        )
+        return self.build_response(request, body={'agentKey': key, 'nodeId': node_id, 'choice': now})
+
+    async def _credentials_set_default(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        ``setDefault``: make a connection its level's default for its type.
+
+        Kept as the level's choice under the reserved key (``task_credentials.DEFAULT_KEY``, the type as its node
+        id), so a deleted default takes the row with it and the level's oldest usable connection takes over.
+
+        Args:
+            request: The DAP request.
+            args: ``credentialId``: one the caller may change (their own; a team's they administer; the
+                workspace's as its admin), and active.
+
+        Returns:
+            The connection as ``list`` shows it, with ``isDefault``.
+
+        Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` for an id that is not well formed, or a connection that is not
+                active (it is no default a run could use).
+            PermissionError: :data:`NOT_YOURS_TO_CHANGE`, also when the session changed while the request ran,
+                or the connection went between the check and the write; nothing changes.
+            RuntimeError: The keyring cannot manage credentials.
+        """
+        caller = self._credentials_caller()
+        row_id = _credential_id(args.get('credentialId'))
+
+        # Step 1: only a connection the caller may change, whatever else it is
+        backend = _admin('change', 'list')
+        reach = await self._credentials_reach(caller)
+        row = await self._credentials_changeable(backend, reach, row_id)
+        if row.status != 'active':
+            raise _refuse('credentialId', 'A connection that is not active is no default: enable it first')
+
+        # Step 2: kept only while the session is still the caller's; the keyring checks the owner again in its write
+        if not self._credentials_acts_for(caller):
+            raise SessionChanged(NOT_YOURS_TO_CHANGE)
+        try:
+            await asyncio.to_thread(
+                backend.set_choice,
+                org_id=caller.org_id,
+                owner_kind=row.scope_kind,
+                owner_id=row.scope_id,
+                pipeline_key=DEFAULT_KEY,
+                node_id=row.provider,
+                row_id=row.id,
+            )
+        except KeyError:
+            raise PermissionError(NOT_YOURS_TO_CHANGE) from None
+        except ValueError as error:
+            raise _keyring_refusal(error) from None
+        await _audit(
+            caller,
+            'set_default',
+            {'credentialId': row.id, 'type': row.provider, 'scope': row.scope_kind, 'scopeId': row.scope_id},
+        )
+
+        # Step 3: the connection, its default read back as the ladder reads it
+        defaults = await asyncio.to_thread(_defaults, backend, caller.org_id, [row])
+        return self.build_response(request, body=_listed(row, reach, row.id in defaults))
 
     async def _credentials_allow(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1976,7 +2176,8 @@ class CredentialsCommands(DAPConn):
         live = self._reach_live_controls(row.id, revoked=False)
         # The scopes given are the caller's own words, now on a connection they may change
         await _audit(caller, 'allow', {'credentialId': row.id, 'type': row.provider, 'scopes': list(scopes)})
-        body = _listed(updated, reach)
+        defaults = await asyncio.to_thread(_defaults, backend, caller.org_id, [updated])
+        body = _listed(updated, reach, updated.id in defaults)
         if live is not None:
             body.update(live)
         return self.build_response(request, body=body)
@@ -2028,7 +2229,9 @@ class CredentialsCommands(DAPConn):
 
         Returns:
             The new connection's summary: ``{id, scope, scopeId, scopeName,
-            type, name, origin, status}``.
+            type, name, origin, status, isDefault}`` (``isDefault``: whether
+            it became its level's default for its type), and ``warnings``
+            when its fields ask for something its node will not do.
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
@@ -2147,7 +2350,11 @@ class CredentialsCommands(DAPConn):
         row = await asyncio.to_thread(backend.get, created.id)
         if row is None:
             raise RuntimeError('The credential was added, but the keyring no longer lists it')
-        body = _summary(row, caller, scope_id)
+        # Whether it became its level's default (the level's first of the type, or none set and it is the oldest)
+        default = await asyncio.to_thread(
+            default_of_level, backend, org_id=caller.org_id, kind=scope_kind, owner=scope_id, provider=kind
+        )
+        body = _summary(row, caller, scope_id, default is not None and default.row_id == row.row_id)
         # What its fields ask for that its node will not do: said, never refused
         warnings = _save_warnings(ctype, row.fields)
         if warnings:
@@ -2171,8 +2378,10 @@ class CredentialsCommands(DAPConn):
             team's, then those of the teams they administer), then the
             org's; within each, by type and then name. ``scopeId`` is the
             owner's id (which team). ``canEdit`` is whether they may change
-            or delete it, by the rule ``create`` follows. ``usedBy`` is how
-            many node choices name it, any level's in any agent. Which
+            or delete it, by the rule ``create`` follows. ``isDefault`` is
+            whether it is its level's default for its type. ``usedBy`` is how
+            many stored per-use choices name it, in any agent; the row that
+            makes it its level's default is no use and is not counted. Which
             secret fields it holds is not answered: only opening its secret
             tells, and a listing opens none.
 
@@ -2198,13 +2407,18 @@ class CredentialsCommands(DAPConn):
         if status is not None:
             rows = [row for row in rows if row.status == status]
 
-        # Step 3: how many choices name each, counted off the loop in one pass
-        def count() -> List[int]:
-            return [int(backend.choices_of(org_id=caller.org_id, row_id=row.id)) for row in rows]
+        # Step 3: how many per-use choices name each, and which are their level's default, off the loop in one pass
+        def count() -> Tuple[List[int], Set[str]]:
+            return [_choices_naming(backend, caller.org_id, row) for row in rows], _defaults(
+                backend, caller.org_id, rows
+            )
 
-        used = await asyncio.to_thread(count)
+        used, defaults = await asyncio.to_thread(count)
         return self.build_response(
-            request, body={'credentials': [_listed(row, reach, used_by) for row, used_by in zip(rows, used)]}
+            request,
+            body={
+                'credentials': [_listed(row, reach, row.id in defaults, used_by) for row, used_by in zip(rows, used)]
+            },
         )
 
     async def _credentials_get(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -2246,8 +2460,10 @@ class CredentialsCommands(DAPConn):
         row = next((found for found in await _visible(backend, reach) if found.id == row_id), None)
         if row is None:
             raise PermissionError(NOT_YOURS)
-        used = await asyncio.to_thread(lambda: int(backend.choices_of(org_id=caller.org_id, row_id=row.id)))
-        body = _listed(row, reach, used)
+        used, defaults = await asyncio.to_thread(
+            lambda: (_choices_naming(backend, caller.org_id, row), _defaults(backend, caller.org_id, [row]))
+        )
+        body = _listed(row, reach, row.id in defaults, used)
 
         # Step 2: the names of the secret fields it holds, its secret opened only for that and only when active
         unknown = None
@@ -2676,7 +2892,8 @@ class CredentialsCommands(DAPConn):
         live = self._reach_live_controls(row.id, revoked=updated.status != 'active')
         await _audit(caller, 'update', receipt)
 
-        body = _listed(updated, reach)
+        defaults = await asyncio.to_thread(_defaults, backend, caller.org_id, [updated])
+        body = _listed(updated, reach, updated.id in defaults)
         if live is not None:
             body.update(live)
         # A new key goes where the connection's sending fields say: the answer

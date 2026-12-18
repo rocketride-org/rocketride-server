@@ -108,13 +108,14 @@ and change its `project_id` to `chat`.
 The model key is not in it but in an Anthropic connection, added in Settings >
 Agent Connections.
 
-Validate it with `rocketride validate chat.pipe`, then choose the connection for
-`llm`. If no connection is chosen for it yet, the first `validate` reports
-`"llm" (anthropic: no connection chosen ...)` and exits with status 1. That is
+Validate it with `rocketride validate chat.pipe`. A run of `llm` uses your
+default Anthropic connection (else your home team's, else the workspace's); you
+may choose another of your own for it in Settings > Agent Connections. With no
+Anthropic connection at all, the first `validate` reports `"llm" (anthropic: no
+Anthropic connection yet: create one)` and exits with status 1. That is
 expected: it still records what the pipeline needs, so the pipeline then appears
-in Settings > Agent Connections. Once the
-connection is chosen, `validate` reports `valid`. Until then, `use()` is refused
-with `TASK_AUTH_REQUIRED`.
+in Settings > Agent Connections. Once a connection is there, `validate` reports
+`valid`. Until then, `use()` is refused with `TASK_AUTH_REQUIRED`.
 
 Send a question with `chat()` instead of `send()`. It writes to the
 `questions` lane and returns the same kind of result, with the model's reply in

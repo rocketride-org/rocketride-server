@@ -30,11 +30,10 @@
 // through it, so every count and caption the screens show is the server's
 // answer, never a guess.
 //
-// THE NAV. The group's first entry is always the Connections landing (the
-// services the person has connections to, and Add Connection), whatever is
-// loaded, so the settings page always has a section to show. The agents
-// follow by name, each with its red count of nodes needing attention; those
-// counts are the group's closed badge.
+// THE NAV. One entry, "Agent Connections", whatever is loaded, so the settings
+// page always has a section to show. Its red count is how many uses need the
+// person (nothing to use, or a connection that has not allowed what the use
+// needs).
 //
 // WHOSE DATA. The data keeps the identity it was read for (the signed-in
 // person and their workspace). A page opening, a connect and an account
@@ -48,11 +47,11 @@
 // data goes at once and the group shows no server to ask.
 // =============================================================================
 
-import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride';
+import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 
-import { credentialTypeLabel, errorMessage } from './connectionForm';
-import type { AgentConnectionsApi, ConnectionTestTarget, IAgent, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, IUpdateConnectionInput } from './api';
-import { agentProblemCount, connectionIndex } from './model';
+import { errorMessage } from './connectionForm';
+import type { AgentConnectionsApi, ConnectionTestTarget, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IOverview, IUpdateConnectionInput } from './api';
+import { attentionCount } from './view';
 
 // =============================================================================
 // TYPES
@@ -63,14 +62,10 @@ export type Phase = 'loading' | 'ready' | 'error' | 'offline';
 
 /** Everything the screens read. */
 export interface IAgentConnectionsData {
-	/** The caller. */
-	ctx: IAgentConnectionsContext;
-	/** Agents with credentialed nodes. */
-	agents: IAgent[];
-	/** The credential types, the catalog's and any a connection has. */
+	/** The caller, the connections they see and every use, resolved for them. */
+	overview: IOverview;
+	/** The credential types the server serves. */
 	types: IConnectionType[];
-	/** Every connection the caller sees. */
-	connections: IConnection[];
 	/** Whom it was loaded for: the host's identity key when the load began (never null for a host that names identities), null when the host gives none. */
 	identity: string | null;
 }
@@ -85,25 +80,22 @@ export interface IStoreState {
 	data: IAgentConnectionsData | null;
 }
 
-/** What a nav entry's page shows: the Connections landing, or an agent's page. */
-export type PageRef = { kind: 'landing' } | { kind: 'agent'; key: string };
-
-/** One nav entry of the group. */
+/** The group's one nav entry. */
 export interface INavEntry {
 	/** The settings section id. */
 	id: string;
 	/** The nav label. */
 	title: string;
-	/** The page it shows. */
-	page: PageRef;
-	/** An agent's nodes needing attention, only when some do; their total is the closed group's badge. */
+	/** How many uses need the person, only when some do. */
 	count?: number;
 }
 
 /** The operations a page may run; each reloads the store when it is done. */
 export interface IStoreActions {
-	/** Writes one node's choices. */
-	saveChoices(agentKey: string, nodeId: string, changes: INodeChoiceChange[]): Promise<void>;
+	/** Sets what the person's runs use for one use: a connection of their own, or null (the ladder decides). */
+	setUse(agentKey: string, nodeId: string, choice: string | null): Promise<void>;
+	/** Makes a connection its owner's default for its type. */
+	setDefault(connectionId: string): Promise<void>;
 	/** Adds a connection. */
 	create(input: ICreateConnectionInput): Promise<IConnection>;
 	/** Changes a connection. */
@@ -131,7 +123,7 @@ export interface AgentConnectionsStore {
 	subscribe(listener: () => void): () => void;
 	/** Loads everything again. */
 	reload(): Promise<void>;
-	/** The nav entries: the Connections landing, then the agents (stable between changes). */
+	/** The nav entries: the one page (stable between changes). */
 	entries(): readonly INavEntry[];
 	/** The operations. */
 	actions: IStoreActions;
@@ -167,87 +159,27 @@ export interface IAgentConnectionsStoreOptions {
 // CONSTANTS
 // =============================================================================
 
-/** The nav group the entries fold under. */
-export const AGENT_CONNECTIONS_GROUP = { id: 'agent-connections', label: 'Agent Connections' };
+/** The nav entry's label. */
+export const AGENT_CONNECTIONS_TITLE = 'Agent Connections';
 
 /** The group's nav position: after Account (10), before Integrations (30). */
 export const AGENT_CONNECTIONS_ORDER = 25;
 
 // =============================================================================
-// IDS
-// =============================================================================
-
-// The section ids themselves come from the client SDK
-// (CONNECTIONS_LANDING_SECTION, agentConnectionsSection): the ids the server
-// writes into an auth refusal's link, so a module that only links to a
-// section takes them without the store.
-
-/** The Connections landing's nav label. */
-export const LANDING_TITLE = 'Connections';
-
-// =============================================================================
 // ENTRIES
 // =============================================================================
 
-/** One service on the Connections landing: its type and how many of the person's visible connections it has. */
-export interface IServiceRow {
-	/** The credential type (the catalog's, else one a connection has, its fields then unknown). */
-	type: IConnectionType;
-	/** The connections of it the person sees, at every level. */
-	count: number;
-}
-
 /**
- * The Connections landing's rows: one per service with at least one
- * connection the person sees, by label.
- *
- * @param types - The catalog's types.
- * @param connections - Every connection the person sees.
- * @returns The rows.
- */
-export function serviceRows(types: readonly IConnectionType[], connections: readonly IConnection[]): IServiceRow[] {
-	// Count per type; a type the catalog does not declare is still a service the person has
-	const counts = new Map<string, number>();
-	for (const connection of connections) counts.set(connection.type, (counts.get(connection.type) ?? 0) + 1);
-	return [...counts]
-		.map(([type, count]): IServiceRow => ({ type: types.find((candidate) => candidate.type === type) ?? { type, label: credentialTypeLabel(type), fields: null }, count }))
-		.sort((a, b) => a.type.label.localeCompare(b.type.label));
-}
-
-/**
- * The Connections landing's Other services: every credential type the server
- * serves that the person has no connection to, by label. It reads the served
- * types only, so a type the server starts serving shows here with no change.
- *
- * @param types - The catalog's types.
- * @param connections - Every connection the person sees.
- * @returns The types, each opening its service page.
- */
-export function otherServiceRows(types: readonly IConnectionType[], connections: readonly IConnection[]): IConnectionType[] {
-	// A type with any connection the person sees is in Services instead
-	const connected = new Set(connections.map((connection) => connection.type));
-	return types.filter((type) => !connected.has(type.type)).sort((a, b) => a.label.localeCompare(b.label));
-}
-
-/**
- * The nav entries: the Connections landing first, always, then the agents by
- * name, each with its count of nodes needing attention.
+ * The nav entries: the one page, with its count of uses needing the person.
+ * Its id is the landing section the client SDK names
+ * (CONNECTIONS_LANDING_SECTION), the one the server links to.
  *
  * @param state - The store's state.
  * @returns The entries.
  */
 export function entriesFor(state: IStoreState): INavEntry[] {
-	const landing: INavEntry = { id: CONNECTIONS_LANDING_SECTION, title: LANDING_TITLE, page: { kind: 'landing' } };
-	const data = state.data;
-	if (!data) return [landing];
-	const byId = connectionIndex(data.connections);
-	const agents = [...data.agents]
-		.sort((a, b) => a.name.localeCompare(b.name))
-		.map((agent): INavEntry => {
-			const problems = agentProblemCount(agent, data.ctx, byId, data.types);
-			return { id: agentConnectionsSection(agent.key), title: agent.name, page: { kind: 'agent', key: agent.key }, ...(problems > 0 ? { count: problems } : {}) };
-		});
-	return [landing, ...agents];
+	const count = state.data ? attentionCount(state.data.overview.uses) : 0;
+	return [{ id: CONNECTIONS_LANDING_SECTION, title: AGENT_CONNECTIONS_TITLE, ...(count > 0 ? { count } : {}) }];
 }
 
 // =============================================================================
@@ -318,12 +250,12 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 		const foreign = state.data !== null && state.data.identity !== identity;
 		set({ phase: 'loading', error: null, ...(foreign ? { data: null } : {}) });
 
-		// Step 2: the four reads together; the data stays on screen while they run, and keeps whom it was read for
+		// Step 2: the two reads together; the data stays on screen while they run, and keeps whom it was read for
 		try {
-			const [ctx, agents, types, connections] = await Promise.all([api.context(), api.listAgents(), api.connectionTypes(), api.listConnections()]);
+			const [overview, types] = await Promise.all([api.overview(), api.connectionTypes()]);
 			if (seq !== loadSeq) return;
 			if (movedFrom(identity)) return reload();
-			set({ phase: 'ready', error: null, data: { ctx, agents, types, connections, identity } });
+			set({ phase: 'ready', error: null, data: { overview, types, identity } });
 		} catch (caught) {
 			if (seq !== loadSeq) return;
 			if (movedFrom(identity)) return reload();
@@ -383,7 +315,7 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 
 		subscribe(listener) {
 			// The first listener (a page opening) loads, and reloads follow the session while anyone listens;
-			// each time, data read for another identity goes first, so no page lists its agents; a sign-out drops it at once
+			// each time, data read for another identity goes first, so no page lists its uses; a sign-out drops it at once
 			listeners.add(listener);
 			if (listeners.size === 1) {
 				dropForeignData();
@@ -414,7 +346,8 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 		entries,
 
 		actions: {
-			saveChoices: (agentKey, nodeId, changes) => run((api) => api.setNodeChoices(agentKey, nodeId, changes)),
+			setUse: (agentKey, nodeId, choice) => run((api) => api.setUse(agentKey, nodeId, choice)),
+			setDefault: (connectionId) => run((api) => api.setDefault(connectionId)),
 			create: (input) => run((api) => api.createConnection(input)),
 			update: (connectionId, changes) => run((api) => api.updateConnection(connectionId, changes)),
 			remove: (connectionId) => run((api) => api.deleteConnection(connectionId)),
@@ -432,7 +365,7 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 				// for) keeps the data it had: answering from that would show a connection as the server may no
 				// longer hold it, so the refresh fails and the caller falls back
 				if (state.phase !== 'ready') throw new Error(state.error ?? 'The connections could not be read again');
-				return state.data?.connections.find((connection) => connection.id === connectionId);
+				return state.data?.overview.connections.find((connection) => connection.id === connectionId);
 			},
 			allow: async (connectionId, scopes) => {
 				await run((api) => api.allowAccess(connectionId, scopes));

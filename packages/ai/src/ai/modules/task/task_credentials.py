@@ -67,26 +67,31 @@ type with no scopes allows none): a node whose needs are not is one entry of
 the run's refusal, ``needs additional access``, naming what is missing and the
 connection, so a client can offer to allow it: to a person whose own
 credentials ``list`` shows that connection (:func:`levels_seen`). Anyone else
-is told the level that chose it and everything the node needs, never what the
-row holds (:func:`missing_text`). :func:`check_credentials` makes
+is told the level whose connection it is and everything the node needs, never
+what the row holds (:func:`missing_text`). :func:`check_credentials` makes
 the same checks for a person validating (spec §6, V1 to V4).
 
 The ``.pipe`` names no credential, and a node's config binds none. Each
-LEVEL (a person, a team, the org) chooses, per node of a pipeline, one of its
-OWN keyring rows, kept by the keyring as ``(level, pipeline, node id)``. A
-run resolves a node for its person by the ladder: their own choice, else
-their home team's, else the org's. :func:`select_account` is the one function
-that walks it, and :func:`resolve_credentials` resolves every such node when
-a spec is put on a control: its row, its scopes and the value its config
-carries under the reserved key ``credential``, kept together as one
-:class:`NodeCredential` per node (``TaskControl.credentials``). Nodes no
-level chose a row for are refused together, in one ``TASK_AUTH_REQUIRED``.
+LEVEL (a person, a team, the org) owns keyring rows and has one DEFAULT per
+type: the row it set (kept as a choice of the level under the reserved
+pipeline key :data:`DEFAULT_KEY`, node id = the type), else its oldest row of
+the type a run can use. A person may also CHOOSE, for one node of a pipeline
+(one use), one of their OWN rows, kept as ``(user, pipeline, node id)``. A
+run resolves a node for its person by the ladder (:class:`TypeLadder`, the one
+rule): their own choice for the node, else their own default, else their home
+team's default, else the org's default; a row a run cannot use is skipped at
+every rung. :func:`select_account` walks it for a control, and
+:func:`resolve_credentials` resolves every such node when a spec is put on a
+control: its row, its scopes and the value its config carries under the
+reserved key ``credential``, kept together as one :class:`NodeCredential` per
+node (``TaskControl.credentials``). Nodes the ladder finds no row for are
+refused together, in one ``TASK_AUTH_REQUIRED``.
 
 What each credentialed node needs (its type and scopes) is recorded in the
 keyring as the pipeline's REQUIREMENTS (:func:`record_requirements`): when a
 control's credentials are resolved, a run that is then refused included, and
 when a dev pipeline is validated (``rrext_validate``). ``rrext_credentials``
-``agents`` lists them, so a person can choose before a run or after one failed.
+``overview`` lists them as uses, each with the connection the ladder gives it.
 A dev pipeline's are recorded for the person who validated or ran it
 (``recorded_by``) and listed to them alone; a published pipeline's are the
 org's.
@@ -101,7 +106,21 @@ from __future__ import annotations
 import asyncio
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 from rocketlib import warning
 from rocketlib.config import CREDENTIAL_KEY, _enum_values, _index_schema, _param_paths
@@ -145,9 +164,21 @@ SHORT_NAME = re.compile(r'[a-z0-9_]{1,64}')
 DEV_KEY_PREFIX = 'dev:'
 
 #: What an app's own pipe's key starts with (:func:`app_key_for`): the
-#: pipe the server loaded from a version of the app (R252), whose choices
-#: and requirements are the org's, as a published pipeline's are.
+#: pipe the server loaded from a version of the app (R252), whose
+#: requirements are the org's, as a published pipeline's are.
 APP_KEY_PREFIX = 'app:'
+
+#: The reserved pipeline key a level's explicit default is kept under: a choice row of that level with this key
+#: and the credential type as its node id. No real key can be it: a dev key starts ``dev:``, an app's ``app:``, and
+#: a published one is ``<developerId>.<pipeId>`` (a dot). Never an agent or a use, never given requirements, never
+#: counted as a use; a deleted credential, user or team takes its rows with it as it takes every choice of it
+DEFAULT_KEY = 'default'
+
+
+def is_default_key(key: Any) -> bool:
+    """Whether a pipeline key is :data:`DEFAULT_KEY`, the key a level's defaults are kept under: never an agent's."""
+    return key == DEFAULT_KEY
+
 
 #: The longest pipeline key a keyring keeps: the SaaS store's column (the
 #: file keyring keeps 512). A choice or requirement under a longer one could
@@ -155,17 +186,16 @@ APP_KEY_PREFIX = 'app:'
 #: holds a key it is given to the same length).
 MAX_PIPELINE_KEY = 255
 
-#: Why a node cannot run, as a refusal's ``missing`` entry says it.
-REASON_NOT_CHOSEN = 'no connection chosen'
-REASON_CHOICE_UNUSABLE = 'chosen connection no longer usable'
+#: Why a node cannot run, as a refusal's ``missing`` entry says it. The ladder skips a row a run cannot use, so a
+#: node with no row is one no rung of the ladder has a usable row of its type for (:data:`REASON_NONE`)
 REASON_NONE = 'no credential of this type'
 REASON_NO_KEYRING = 'no keyring on this server'
 REASON_NEEDS_ACCESS = 'needs additional access'
 REASON_LISTS_NOTHING = 'chosen connection lists no target for a per-call scope'
 #: The one reason a refusal gives for a node whose ladder is not the person told's (another person's run, or a
-#: run no person is told of), whatever the ladder found: none chosen, none at all, a choice no longer usable, a
-#: connection for another value, or one that does not allow enough. Never in a validation (its ladder is always
-#: the validating person's own), so it has no code there
+#: run no person is told of), whatever the ladder found: none at all, a connection for another value, or one
+#: that does not allow enough. Never in a validation (its ladder is always the validating person's own), so it
+#: has no code there
 REASON_UNAVAILABLE = 'no connection in this run'
 
 #: What a refusal says of such a node: the words ``credential.get`` answers a node with no usable connection with
@@ -179,16 +209,12 @@ UNAVAILABLE_TEXT = 'the node has no connection of this type in this run'
 PER_CALL_SCOPE = '/per-call'
 
 #: The code a validation's ``credentials`` answer names each reason by (R344 group 4a): a closed set
-#: beside the reason's text, which the errors keep word for word. ``disabled`` is the chosen
-#: connection gone or disabled (the keyring tells the two apart for no one); ``chosen_unusable``
-#: the chosen one moved level, changed type, or names an address its type no longer takes
+#: beside the reason's text, which the errors keep word for word
 REASON_CODES: Dict[str, str] = {
-    REASON_NOT_CHOSEN: 'none_chosen',
-    REASON_CHOICE_UNUSABLE: 'chosen_unusable',
     REASON_NONE: 'no_connection_of_type',
     REASON_NO_KEYRING: 'no_keyring',
     REASON_NEEDS_ACCESS: 'needs_access',
-    # A per-call node's chosen connection lists no target beyond the node's names
+    # A per-call node's connection lists no target beyond the node's names
     REASON_LISTS_NOTHING: 'lists_no_target',
 }
 
@@ -207,8 +233,7 @@ UNCHECKED_REASONS: Dict[str, str] = {
 BINDING_REASONS = frozenset(
     {
         *(code for code in REASON_CODES.values() if code != 'needs_access'),
-        'disabled',
-        # A chosen connection other than the one the node's config names (``matches``, R344 A2)
+        # A connection other than the one the node's config names (``matches``, R344 A2)
         'connection_mismatch',
         *UNCHECKED_REASONS,
     }
@@ -798,25 +823,26 @@ def match_problem(
     shown: bool = True,
 ) -> Optional[str]:
     """
-    Why a node's chosen connection is not the one its config names (``matches``), or None.
+    Why the connection the ladder gives a node is not the one its config names (``matches``), or None.
 
     Each pair compares the connection's field with the node config's value at
     its path. A side that holds no text is not compared: the node refuses a
     missing value itself, and a connection saved before its type had the
-    field is the type's to require.
+    field is the type's to require. A mismatch is a refusal, never a rung the
+    ladder skips: the connection is usable, only not for this node's value.
 
     To a person who can view the connection (``shown``) the sentence names
     both values and the connection: it is their own row, their home team's,
     a team's they administer or the org's. To anyone else it names the
-    level that chose it alone, and nothing the row holds: not its name, not
-    its value. The config's own value is the person's own ``.pipe``, so it
-    is named either way. A user-level row no one may view has no such
+    level whose connection it is alone, and nothing the row holds: not its
+    name, not its value. The config's own value is the person's own ``.pipe``,
+    so it is named either way. A user-level row no one may view has no such
     sentence: its run's refusal gives :data:`UNAVAILABLE_TEXT` instead.
 
     Args:
         node_id: The node's id.
         decl: Its declaration.
-        account: The connection the ladder chose for it.
+        account: The connection the ladder gives it.
         config: Its config as the ``.pipe`` stores it.
         shown: The person told can view the connection.
 
@@ -835,13 +861,13 @@ def match_problem(
                 f'Node "{node_id}": its {path} is "{held}", but its {decl.type} connection "{account.name}" is for '
                 f'the {field_name} "{wanted}": choose a {decl.type} connection for "{held}", or set {path} to "{wanted}"'
             )
-        if account.scope not in _LEVEL_CHOOSER:
+        if account.scope not in _LEVEL_PROVIDER:
             return f'Node "{node_id}": {UNAVAILABLE_TEXT}'
-        chooser, ask = _LEVEL_CHOOSER[account.scope]
+        provider, ask = _LEVEL_PROVIDER[account.scope]
         label = _type_label(decl.type)
         return (
-            f'Node "{node_id}": its {path} is "{held}", but the {label} connection {chooser} chose for it is for '
-            f'another {field_name}: {ask} to change it, or choose a {label} connection of your own for "{held}"'
+            f'Node "{node_id}": its {path} is "{held}", but the {label} connection {provider} provides is for '
+            f'another {field_name}: {ask} to change it, or add a {label} connection of your own for "{held}"'
         )
     return None
 
@@ -1215,7 +1241,6 @@ class CredentialMissing(Exception):
         *,
         scopes: Optional[Iterable[str]] = None,
         credential_id: Optional[str] = None,
-        code: Optional[str] = None,
     ) -> None:
         """
         Args:
@@ -1224,12 +1249,10 @@ class CredentialMissing(Exception):
             reason: Why, one of the ``REASON_*`` texts.
             scopes: For ``needs additional access``, what the connection does not allow.
             credential_id: For ``needs additional access``, the connection's id.
-            code: The reason's code (:data:`REASON_CODES`) when it says more
-                than the text does (``disabled``); the text's own otherwise.
-                Never in ``entry``: a run's refusal lists what it always has.
         """
         super().__init__(f'{node_id}: {reason}')
-        self.code = code or REASON_CODES.get(reason, 'unbound')
+        # The reason's code (REASON_CODES), never in ``entry``: a run's refusal lists what it always has
+        self.code = REASON_CODES.get(reason, 'unbound')
         self.entry: Dict[str, Any] = {'node': node_id, 'type': kind, 'reason': reason}
         if scopes is not None:
             self.entry['scopes'] = list(scopes)
@@ -1288,8 +1311,8 @@ def _type_label(kind: Any) -> str:
 #: Whose connection a sentence names, by the level that owns it, when the person told may see it.
 _LEVEL_OWNER = {'user': 'your', 'team': "your team's", 'org': "the organization's"}
 
-#: Who chose a connection the person told may not see, and whom they ask to change it, by its level.
-_LEVEL_CHOOSER = {
+#: Which level provides a connection the person told may not see (its default), and whom they ask to change it.
+_LEVEL_PROVIDER = {
     'team': ('your team', "ask that team's admin"),
     'org': ('your organization', 'ask an organization admin'),
 }
@@ -1321,8 +1344,8 @@ def unavailable(node_id: str, decl: 'CredentialDecl', scopes: NodeScopes) -> Dic
     """
     The one entry a refusal gives for a node whose ladder is not the told person's own, whatever it found.
 
-    The same for none chosen, none at all, a choice no longer usable, a connection for another value and
-    one that does not allow enough, so no entry tells one from another: the node, its type, the reason
+    The same for none at all, a connection for another value and one that does not allow enough, so no
+    entry tells one from another: the node, its type, the reason
     :data:`REASON_UNAVAILABLE` and everything the node needs, read from the ``.pipe``. No connection id,
     level, name or value.
 
@@ -1385,7 +1408,10 @@ def missing_detail(
 
 def _access_text(entry: Mapping[str, Any], detail: MissingDetail) -> str:
     """
-    The sentence for a node whose chosen connection does not allow what it needs, or lists no target for it.
+    The sentence for a node whose connection does not allow what it needs, or lists no target for it.
+
+    A team's or the org's connection is used only while the person has no usable one of their own of the type
+    (the ladder), so the other way out it names is adding one of their own; for their own, choosing another.
 
     Args:
         entry: The entry (:data:`REASON_NEEDS_ACCESS` or :data:`REASON_LISTS_NOTHING`).
@@ -1398,23 +1424,24 @@ def _access_text(entry: Mapping[str, Any], detail: MissingDetail) -> str:
 
     # Step 1: a person's own row the one told may not see: nothing of it (a run gives the
     # :func:`unavailable` entry instead; this keeps any other caller to the same words)
-    if not detail.shown and detail.level not in _LEVEL_CHOOSER:
+    if not detail.shown and detail.level not in _LEVEL_PROVIDER:
         return UNAVAILABLE_TEXT
 
     # Step 2: a team's or the org's row the one told may not see: its level only
     if not detail.shown:
-        chooser, ask = _LEVEL_CHOOSER[detail.level]
+        provider, ask = _LEVEL_PROVIDER[detail.level]
         return (
-            f'the {label} connection {chooser} chose for it does not allow everything the node needs; '
-            f'{ask} to change it, or choose a connection of your own'
+            f'the {label} connection {provider} provides does not allow everything the node needs; '
+            f'{ask} to change it, or add a connection of your own'
         )
 
     # Step 3: a row they see: what it lacks
-    subject = f'{_LEVEL_OWNER.get(detail.level, "the")} {label} connection chosen for it'
+    subject = f'{_LEVEL_OWNER.get(detail.level, "the")} {label} connection used for it'
+    other = 'choose another connection' if detail.level == 'user' else 'add a connection of your own'
     if entry['reason'] == REASON_LISTS_NOTHING:
         return (
             f'{subject} lists no {detail.noun}, and the node uses only the {detail.noun}s its connection lists; '
-            'add one to it, or choose another connection'
+            f'add one to it, or {other}'
         )
     lacks = []
     if detail.tiers:
@@ -1422,9 +1449,9 @@ def _access_text(entry: Mapping[str, Any], detail: MissingDetail) -> str:
     if detail.targets:
         lacks.append(f'does not list {detail.noun} {", ".join(detail.targets)}')
     if len(detail.tiers) + len(detail.targets) > 1:
-        fix = 'add them to it, or choose another connection'
+        fix = f'add them to it, or {other}'
     else:
-        fix = 'add it to that connection, or choose another'
+        fix = f'add it to that connection, or {other}'
     return f'{subject} {" and ".join(lacks)}; {fix}'
 
 
@@ -1433,10 +1460,10 @@ def missing_text(entry: Mapping[str, Any], detail: Optional[MissingDetail] = Non
     How one node a run cannot start is named in the refusal's message: ``"<node>" (<type>: <reason>)``.
 
     The one text the run's ``TASK_AUTH_REQUIRED`` and a validation's error both use. The entry's ``reason`` is
-    machine-readable and stays as it is; the sentence says what to do for the two reasons a person fixes by
-    choosing or creating a connection, naming the type by its label ("choose a Neo4J connection"), and, with a
-    ``detail``, for a chosen connection that does not allow what the node needs: what it lacks when the person
-    told can view it, its level alone when they cannot. :data:`REASON_UNAVAILABLE`, the one entry on another
+    machine-readable and stays as it is; the sentence says what to do for a node with no connection (create
+    one), naming the type by its label ("no Neo4J connection yet: create one"), and, with a ``detail``, for a
+    connection that does not allow what the node needs: what it lacks when the person told can view it, its
+    level alone when they cannot. :data:`REASON_UNAVAILABLE`, the one entry on another
     person's ladder, reads :data:`UNAVAILABLE_TEXT`. It names no place to do it: where connections live differs
     between the web app, VS Code and the desktop.
 
@@ -1449,9 +1476,7 @@ def missing_text(entry: Mapping[str, Any], detail: Optional[MissingDetail] = Non
         The text.
     """
     reason = entry['reason']
-    if reason == REASON_NOT_CHOSEN:
-        reason = f'{REASON_NOT_CHOSEN}: choose a {_type_label(entry["type"])} connection'
-    elif reason == REASON_NONE:
+    if reason == REASON_NONE:
         reason = f'no {_type_label(entry["type"])} connection yet: create one'
     elif reason == REASON_UNAVAILABLE:
         reason = UNAVAILABLE_TEXT
@@ -1595,7 +1620,7 @@ def pipeline_key_for(project_id: Optional[str], publisher: Optional[str] = None)
 
     One function for both ends: a control's run reads its choices under it
     and ``rrext_validate`` records a pipeline's requirements under it, so the
-    agent ``rrext_credentials`` ``agents`` lists is the one the run reads.
+    use ``rrext_credentials`` ``overview`` lists is the one the run reads.
     The display name is never part of a key, so a rename keeps every choice.
     A key longer than a keyring keeps (:data:`MAX_PIPELINE_KEY`) is refused
     where the credentials are resolved, before any keyring is read.
@@ -1710,7 +1735,7 @@ async def select_account(control: 'TaskControl', node_id: str, decl: CredentialD
         The row.
 
     Raises:
-        CredentialMissing: No level chose a usable row, a server with no keyring included.
+        CredentialMissing: The ladder finds no usable row, a server with no keyring included.
     """
     return await ladder_account(
         org_id=control.orgId,
@@ -1722,22 +1747,185 @@ async def select_account(control: 'TaskControl', node_id: str, decl: CredentialD
     )
 
 
+#: The levels of the ladder, in the order it reads them.
+LADDER_LEVELS = ('user', 'team', 'org')
+
+
+def level_default(
+    backend: Any, *, org_id: str, kind: str, owner: str, provider: str, rows: Sequence[AccountRef]
+) -> Optional[AccountRef]:
+    """
+    A level's default connection of one type: the one it set, when a run can use it, else its oldest one a run can use.
+
+    The one it set is the level's choice under :data:`DEFAULT_KEY` with the type as its node id. A row a run cannot
+    use (gone, disabled, needing a new sign-in, another level's or another type's) is never among ``rows``, so the
+    rule falls through to the oldest without a word: a deleted default needs nothing migrated. Called off the loop.
+
+    Args:
+        backend: The keyring.
+        org_id: The org.
+        kind: The level: ``user``, ``team`` or ``org``.
+        owner: The level's owner (the person's, the team's or the org's id).
+        provider: The credential type.
+        rows: The level's own rows of the type a run can use, oldest first (``KeyringBackend.usable``'s order).
+
+    Returns:
+        The default, or None when the level has no usable row of the type.
+    """
+    if not rows:
+        return None
+    chosen = backend.choice(org_id=org_id, owner_kind=kind, owner_id=owner, pipeline_key=DEFAULT_KEY, node_id=provider)
+    if chosen is not None:
+        for ref in rows:
+            if ref.row_id == chosen:
+                return ref
+    return rows[0]
+
+
+def _level_rows(
+    backend: Any, *, org_id: str, user_id: Optional[str], team_id: Optional[str], provider: str
+) -> Dict[str, List[AccountRef]]:
+    """
+    The rows of one type a run can use, by level (``user``, ``team``, ``org``), each level's oldest first.
+
+    One ``usable`` call; a row of another type, or of the server's own internal type, is never a node's and is left
+    out whatever the keyring answers. Called off the loop.
+    """
+    levels: Dict[str, List[AccountRef]] = {kind: [] for kind in LADDER_LEVELS}
+    for ref in backend.usable(org_id=org_id, user_id=user_id or None, team_id=team_id or None, provider=provider):
+        if ref.provider == provider and ref.scope in levels and not is_internal_type(ref.provider):
+            levels[ref.scope].append(ref)
+    return levels
+
+
+@dataclass(frozen=True)
+class TypeLadder:
+    """
+    The ladder for one person and one credential type: the ONE rule that says which connection a use runs on.
+
+    Read once per type (:func:`read_ladder`), then asked per use (:meth:`resolve`), so a run, a validation, a
+    credential fetch for another caller and ``rrext_credentials`` ``overview`` answer alike. The rungs:
+
+    1. the person's own choice for the use, when it is one of their own usable rows of the type;
+    2. else their own default of the type (:func:`level_default`);
+    3. else their home team's default (a run with no person starts here, with the publication's team);
+    4. else the org's default;
+    5. else nothing: the use needs their attention.
+
+    A row a run cannot use is never among the rows read, so it is skipped at every rung, never a refusal.
+
+    Attributes:
+        provider: The credential type.
+        owners: ``(level, owner id)`` of each level the ladder reads, in ladder order; a level the person has none
+            of (no person, no team) is left out.
+        own: The person's own rows of the type a run can use, oldest first.
+        defaults: ``(level, its default)`` for each level that has one, in ladder order.
+    """
+
+    provider: str
+    owners: Tuple[Tuple[str, str], ...] = ()
+    own: Tuple[AccountRef, ...] = ()
+    defaults: Tuple[Tuple[str, AccountRef], ...] = ()
+
+    def default(self, kind: str) -> Optional[AccountRef]:
+        """One level's default of the type, or None when it has none (or the ladder does not read that level)."""
+        return next((ref for level, ref in self.defaults if level == kind), None)
+
+    def owner(self, kind: str) -> str:
+        """The owner id of one level the ladder reads, or '' for a level it leaves out."""
+        return next((owner for level, owner in self.owners if level == kind), '')
+
+    def resolve(self, choice: Optional[str]) -> Optional[AccountRef]:
+        """
+        The row a use runs on: the person's own choice when usable, else the first level's default.
+
+        Args:
+            choice: The row the person chose for the use (``choice`` of the ``user`` level), or None.
+
+        Returns:
+            The row, or None when no rung has one.
+        """
+        if choice is not None:
+            for ref in self.own:
+                if ref.row_id == choice:
+                    return ref
+        return self.defaults[0][1] if self.defaults else None
+
+
+def read_ladder(
+    backend: Any, *, org_id: str, user_id: Optional[str], team_id: Optional[str], provider: str
+) -> TypeLadder:
+    """
+    Read the ladder of one type for one person: each level's usable rows and its default. Called off the loop.
+
+    Args:
+        backend: The keyring.
+        org_id: The org.
+        user_id: The person, or None for a run with no person (the ladder then starts at the team).
+        team_id: Their home team (a run with no caller: the publication's team), or None.
+        provider: The credential type.
+
+    Returns:
+        The ladder.
+    """
+    owners = tuple((kind, owner) for kind, owner in zip(LADDER_LEVELS, (user_id, team_id, org_id)) if owner)
+    levels = _level_rows(backend, org_id=org_id, user_id=user_id, team_id=team_id, provider=provider)
+    defaults = []
+    for kind, owner in owners:
+        ref = level_default(backend, org_id=org_id, kind=kind, owner=owner, provider=provider, rows=levels[kind])
+        if ref is not None:
+            defaults.append((kind, ref))
+    return TypeLadder(provider, owners, tuple(levels['user'] if user_id else ()), tuple(defaults))
+
+
+def use_choice(backend: Any, *, org_id: str, user_id: Optional[str], key: str, node_id: str) -> Optional[str]:
+    """
+    The row a person chose for one use, as stored: their own level's choice; None for no person or none chosen.
+
+    Only the person's own choice is read: a team's or the org's per-use choice rows are no longer part of the
+    ladder. :data:`DEFAULT_KEY` is no use's key. Called off the loop.
+    """
+    if not user_id or is_default_key(key):
+        return None
+    return backend.choice(org_id=org_id, owner_kind='user', owner_id=user_id, pipeline_key=key, node_id=node_id)
+
+
+def default_of_level(backend: Any, *, org_id: str, kind: str, owner: str, provider: str) -> Optional[AccountRef]:
+    """
+    One level's default of one type, read on its own (a connection's ``isDefault``). Called off the loop.
+
+    Args:
+        backend: The keyring.
+        org_id: The org.
+        kind: The level: ``user``, ``team`` or ``org``.
+        owner: Its owner's id.
+        provider: The credential type.
+
+    Returns:
+        The default (:func:`level_default`), or None.
+    """
+    if kind not in LADDER_LEVELS or not owner:
+        return None
+    levels = _level_rows(
+        backend,
+        org_id=org_id,
+        user_id=owner if kind == 'user' else None,
+        team_id=owner if kind == 'team' else None,
+        provider=provider,
+    )
+    # The org's layer of a user or team read is left out: only this level's rows
+    rows = levels[kind] if kind != 'org' or owner == org_id else []
+    return level_default(backend, org_id=org_id, kind=kind, owner=owner, provider=provider, rows=rows)
+
+
 async def ladder_account(
     *, org_id: str, user_id: Optional[str], team_id: Optional[str], key: str, node_id: str, decl: CredentialDecl
 ) -> AccountRef:
     """
-    The keyring row one node runs on for one person: the one function that decides it.
+    The keyring row one node runs on for one person: :class:`TypeLadder`, the one rule, walked for one use.
 
-    The ladder: the person's own choice for this node, else their home
-    team's, else the org's; a level the person has none of (no person, no
-    team) is left out. Each level chooses only among its own rows (the
-    keyring refuses any other when the choice is kept), and nothing is
-    chosen for anyone: no automatic choice of an only row, none borrowed
-    from another node. The first level that chose decides: a choice whose
-    row is gone, disabled or of another type is that level's to change,
-    never passed over for a lower level's behind its back, so the node is
-    one entry of the run's refusal. A run (:func:`select_account`) and a
-    validation (:func:`check_credentials`) walk it alike.
+    A run (:func:`select_account`), a validation (:func:`check_credentials`) and a credential fetch for a caller
+    other than the control's own walk it alike, as ``rrext_credentials`` ``overview`` does.
 
     Args:
         org_id: The org.
@@ -1751,37 +1939,57 @@ async def ladder_account(
         The row.
 
     Raises:
-        CredentialMissing: No level chose a usable row, a server with no keyring included.
+        CredentialMissing: :data:`REASON_NO_KEYRING` on a server with no keyring; :data:`REASON_NONE` when no
+            rung has a row of the type a run can use.
     """
     backend = keyring_backend()
     if backend is None:
         raise CredentialMissing(node_id, decl.type, REASON_NO_KEYRING)
-    ladder = [(kind, owner) for kind, owner in (('user', user_id), ('team', team_id), ('org', org_id)) if owner]
 
-    def walk() -> AccountRef:
-        # Step 1: the first level that chose a row for this node
-        for kind, owner in ladder:
-            row_id = backend.choice(org_id=org_id, owner_kind=kind, owner_id=owner, pipeline_key=key, node_id=node_id)
-            if row_id is None:
-                continue
-            ref = backend.get(row_id)
-            if ref is None:
-                # Gone or no longer active: one text for the run, the code says which kind
-                raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE, code='disabled')
-            # A row of the server's own internal type is never a node's (node_credential never declares one)
-            if ref.scope != kind or ref.provider != decl.type or is_internal_type(ref.provider):
-                raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE)
-            return ref
-
-        # Step 2: no level chose. Whether any connection of the type is open
-        # to the person tells the two refusals apart: choose one, or add one
-        usable = backend.usable(org_id=org_id, user_id=user_id or None, team_id=team_id or None, provider=decl.type)
-        if any(ref.provider == decl.type for ref in usable):
-            raise CredentialMissing(node_id, decl.type, REASON_NOT_CHOSEN)
-        raise CredentialMissing(node_id, decl.type, REASON_NONE)
+    def walk() -> Optional[AccountRef]:
+        ladder = read_ladder(backend, org_id=org_id, user_id=user_id, team_id=team_id, provider=decl.type)
+        return ladder.resolve(use_choice(backend, org_id=org_id, user_id=user_id, key=key, node_id=node_id))
 
     # The keyring may block: the whole walk runs off the loop
-    return await asyncio.to_thread(walk)
+    found = await asyncio.to_thread(walk)
+    if found is None:
+        raise CredentialMissing(node_id, decl.type, REASON_NONE)
+    return found
+
+
+def use_missing(ctype: Optional[CredentialType], allowed: Iterable[str], needed: Iterable[str]) -> List[str]:
+    """
+    What a recorded use needs that a connection does not allow: the run's own rule (:func:`needs_beyond`, :func:`lists_no_target`).
+
+    A requirement keeps the node's needs as one list (its names, its targets, and :data:`PER_CALL_SCOPE` for a
+    per-call node), so the node's scopes are read back from it: a per-call node's other needs are its names (a
+    per-call scope is its only field scope); a login type's tiers (``read``, ``write``) are names and the rest
+    its databases; any other need is read as a target, which a pattern the connection lists may admit.
+
+    Args:
+        ctype: The connection's type; None (one the server does not know) allows nothing.
+        allowed: The connection's scopes.
+        needed: The use's recorded scopes.
+
+    Returns:
+        The needs the connection does not allow, in the use's order; :data:`PER_CALL_SCOPE` when a per-call node's
+        connection lists no target. Empty when it allows everything.
+    """
+    needs = [need for need in needed if isinstance(need, str)]
+    per_call = PER_CALL_SCOPE in needs
+    rest = [need for need in needs if need != PER_CALL_SCOPE]
+    if ctype is None:
+        return list(dict.fromkeys(needs))
+    login = ctype.name in LOGIN_TYPES
+    if per_call:
+        scopes = NodeScopes(tuple(rest), (), True)
+    else:
+        names = tuple(need for need in rest if login and need in LOGIN_TIERS)
+        scopes = NodeScopes(names, tuple(need for need in rest if need not in names))
+    beyond = needs_beyond(ctype, allowed, scopes)
+    if lists_no_target(ctype, allowed, scopes):
+        beyond.append(PER_CALL_SCOPE)
+    return beyond
 
 
 # ==== The requirements ==========================================================
@@ -1905,8 +2113,9 @@ async def record_requirements(
 
     A dev pipeline's (:func:`is_dev_key`) are recorded for the person
     (``recorded_by``), beside any another person recorded for the same key,
-    and ``rrext_credentials`` ``agents`` shows them to that person alone;
+    and ``rrext_credentials`` ``overview`` shows them to that person alone;
     with no person they are not recorded, since nobody would be shown them.
+    :data:`DEFAULT_KEY` is no pipeline's: nothing is ever recorded under it.
     A published pipeline's, and an app's own pipe's (:func:`app_key_for`),
     are NOT written here (R76 gap 1, R301): they are the org's, a function of
     the versions actually served, which ``served_requirements`` recomputes
@@ -1928,7 +2137,7 @@ async def record_requirements(
             rows written for ``org_id`` (review M1). Empty: the run's own org.
     """
     backend = keyring_backend()
-    if backend is None or not org_id:
+    if backend is None or not org_id or is_default_key(key):
         return
     if not is_dev_key(key):
         from .served_requirements import on_run
@@ -1946,7 +2155,7 @@ async def record_requirements(
     def record() -> None:
         # Compared on what the store answers for this recorder: another's rows
         # are theirs. The store answers them in the order recorded (pipeline
-        # order), which ``agents`` lists them in, so the same nodes in another
+        # order), which ``overview`` lists them in, so the same nodes in another
         # order are a change; a display field the store does not keep is none
         held = [
             row
@@ -2025,8 +2234,8 @@ async def check_credentials(
     reads non-empty (V2) and a value its type's scopes field takes (V3); its
     id and scope names ones a label carries (a run's egress label refuses
     any other). Then, for a person in an org and a pipeline with a key: the
-    connection their ladder gives each node (V4: "no
-    connection chosen" and the run's other reasons) and whether it allows
+    connection their ladder gives each node (V4: no connection of the type
+    and the run's other reasons) and whether it allows
     what the node needs ("needs additional access", with what is missing).
     Each is refused with the run's own text. A keyring that does not answer
     stops the lookups and adds a warning (:data:`KEYRING_SILENT`), the
@@ -2049,7 +2258,7 @@ async def check_credentials(
             entries say ``single_component`` when no key is given).
         unchecked: Why no keyring is looked up at all, when the caller
             knows better than the arguments do (``session_changed``).
-        told: The validating person's session (``AccountInfo``): a chosen
+        told: The validating person's session (``AccountInfo``): a
             connection their credentials ``list`` does not show them
             (:func:`levels_seen`: a team reached as their dev team, which
             they neither have as home nor administer) is named by its level
@@ -2178,7 +2387,7 @@ async def check_credentials(
         if not current():
             return none_looked_up('session_changed')
         ctype = types.get(decl.type)
-        # The level is whose row it is, the level that chose it (each chooses only among its own);
+        # The level is whose row it is (the rung of the ladder that gave it);
         # the connection is named only to a person whose own list shows it
         shown = (account.scope, owners.get(account.scope, '')) in seen
         chosen: Dict[str, Any] = {'level': account.scope}
@@ -2453,10 +2662,10 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
 
     Sets ``control.credentials`` (``{node id: NodeCredential}``) to a new
     dict in one assignment, so a reader never sees it half built nor one node's row beside another spec's
-    scopes. Every node no level chose a row for, and every node whose needs
+    scopes. Every node the ladder finds no row for, and every node whose needs
     its connection does not allow, is named in one refusal. What each node
     needs is recorded as the pipeline's requirements first
-    (:func:`record_requirements`), so a refused run's nodes can be chosen for.
+    (:func:`record_requirements`), so a refused run's nodes are listed as uses.
 
     The refusal names a node's connection only to a person who can view it:
     ``told``, when their own credentials ``list`` shows its row
@@ -2469,13 +2678,12 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
     ``.pipe``, never anything of the row.
 
     On another person's ladder (a restart by someone other than the run's
-    person), every outcome is ONE entry (:func:`unavailable`): none chosen,
-    none at all, a choice no longer usable, a connection for another value,
-    and one that does not allow enough read the same, in the same
-    ``TASK_AUTH_REQUIRED``, so none tells whether that person holds or chose
-    a connection. A run no one is told of gives the same entry for the three
-    outcomes with no usable choice, and for a person's own row. A server
-    with no keyring says so to anyone.
+    person), every outcome is ONE entry (:func:`unavailable`): none at all,
+    a connection for another value, and one that does not allow enough read
+    the same, in the same ``TASK_AUTH_REQUIRED``, so none tells whether that
+    person holds a connection. A run no one is told of gives the same entry
+    for no connection at all, and for a person's own row. A server with no
+    keyring says so to anyone.
 
     Args:
         control: The control, its env, config and caller set.
@@ -2549,7 +2757,7 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
         resolved_nodes.append((node_id, decl, scopes, value, stored))
 
     # Step 5: what the pipeline's nodes need, recorded before any refusal, so
-    # the nodes of a run that cannot start are there to choose for. A key no
+    # the nodes of a run that cannot start are listed as uses. A key no
     # keyring keeps could hold no choice: refused first, nothing read
     key = pipeline_key(control)
     overlong = overlong_key(key)
@@ -2579,7 +2787,7 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
         # scopes and value as one record; a node with none joins the
         # refusal, saying what it needs. To anyone but the run's own person
         # every outcome of the ladder is one entry (:func:`unavailable`), so
-        # none tells whether that ladder holds or chose a connection. A
+        # none tells whether that ladder holds a connection. A
         # server with no keyring says so to anyone: it is no one's ladder
         try:
             account = await select_account(control, node_id, decl)
@@ -2597,7 +2805,7 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
         # goes on to the next node
         if match_problem(node_id, decl, account, stored) is not None:
             shown = await shown_to_told(account)
-            if others or (not shown and account.scope not in _LEVEL_CHOOSER):
+            if others or (not shown and account.scope not in _LEVEL_PROVIDER):
                 missing.append(unavailable(node_id, decl, scopes))
                 continue
             problem = match_problem(node_id, decl, account, stored, shown=shown)
@@ -2614,7 +2822,7 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
         beyond = [] if nothing else needs_beyond(ctype, account.scopes, scopes)
         if nothing or beyond:
             shown = await shown_to_told(account)
-            if others or (not shown and account.scope not in _LEVEL_CHOOSER):
+            if others or (not shown and account.scope not in _LEVEL_PROVIDER):
                 # Another person's ladder, or a person's own row no one may view: the one entry
                 missing.append(unavailable(node_id, decl, scopes))
                 continue
@@ -2632,7 +2840,7 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
         credentials[node_id] = NodeCredential(account, scopes, value)
 
     # Step 7: one refusal naming every node that cannot run, so a client asks
-    # for them together; the agent's key lets it open that agent's choices
+    # for them together; the agent's key lets a client open that agent
     if missing:
         # Each entry carries its own sentence (``text``), the very words the message joins, built from the same
         # entry, so a client shows it per node and a collapsed entry's text holds nothing the entry does not
@@ -2658,5 +2866,5 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
 
     # Step 8: every node's record at once, as a new dict. Each node's scopes
     # lie within what its connection allows (Step 6, ``needs_beyond``), the
-    # connection its level chose for it (spec §6 run rule 2)
+    # connection the ladder gives it (spec §6 run rule 2)
     control.credentials = credentials

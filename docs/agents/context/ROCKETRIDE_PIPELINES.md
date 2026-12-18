@@ -426,7 +426,7 @@ Every value goes in one of three places:
    credentials from a connection (one whose `services.json` has a `credentials` block: most LLM,
    embedding and store nodes, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in
    their connection mode) reaches its
-   service through the connection chosen for it (Settings > Agent Connections; over MCP,
+   service through its connection (Settings > Agent Connections; over MCP,
    `list_integrations` gives the setup steps). The node's own secret setting (`telegram`'s
    `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such
    as `llm_bedrock` (`accessKey`, `secretKey`), has no connection:
@@ -457,7 +457,7 @@ Two kinds of field are always written in:
   connection's, chosen in Settings > Agent Connections, never the pipeline's.
 
 Keys do not go in `.env` or any other file: a node with a `credentials` block takes its key from
-the connection chosen for it in Settings > Agent Connections (point 1), and validate's
+its connection in Settings > Agent Connections (point 1), and validate's
 `credentials[]` says, per node, whether that connection is `bound`, `unbound` or `insufficient`.
 
 > **Pitfall 6 — a placeholder for a prompt.** `"instructions": ["${ROCKETRIDE_SUPPORT_PROMPT}"]`
@@ -1257,7 +1257,8 @@ Two Postgres providers, two different jobs; mixing them up fails validation:
 Neither node holds a host, user or password: each logs in with a
 `postgres` connection that holds the server's address and login and allows the write tier and
 the node's `database` (a scope field, always written in: see "No placeholders: where values
-go"). A run with no connection chosen for the node is refused (`TASK_AUTH_REQUIRED`), and a
+go"). A run with no `postgres` connection for the node (yours, your home team's or the
+workspace's) is refused (`TASK_AUTH_REQUIRED`), and a
 pipeline that still writes the old `host`/`port`/`user`/`password` is refused at validate, start
 and publish, naming each as a setting the node does not declare.
 
@@ -1388,11 +1389,12 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 ```
 
 The Qdrant server and its key are not in the file: add a Qdrant connection that lists the
-collection (`documents`) and choose it for `qdrant_1` in Settings > Agent Connections. A call
-may choose another collection the connection lists, through the pipeline's `parameters` map.
-The OpenAI key is not in the file either: add an OpenAI connection and choose it for
-`llm_openai_1` the same way. A run with no connection chosen for either node does not start,
-and the refusal names the node.
+collection (`documents`) in Settings > Agent Connections: a run uses your default connection
+of the type (your first, unless you set another), else your home team's, else the workspace's,
+and you may choose another of your own for `qdrant_1`. A call may choose another collection the
+connection lists, through the pipeline's `parameters` map. The OpenAI key is not in the file
+either: add an OpenAI connection the same way. A run with no connection of a node's type does
+not start, and the refusal names the node.
 
 For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` and wire
 `{ "lane": "questions", "from": "chat_1" }` straight into the LLM (Pattern 2).
@@ -1485,7 +1487,7 @@ Runtime errors:
 | `KeyError: 'answers'` | Custom `laneName` changed the response key — read keys via `result_types` |
 | `Pipeline is already running` | `use()` while running — `use_existing=True`, `terminate()` first, or a distinct `token=` segment per instance |
 | `Component not found` / `Lane not supported` | Provider or lane not in the catalog — check spelling and `lanes` |
-| `Connection refused` / `Invalid API key` | External service down, or wrong values — check the hosts, ports and values written in the node's settings, and the connection chosen for the node in Agent Connections |
+| `Connection refused` / `Invalid API key` | External service down, or wrong values — check the hosts, ports and values written in the node's settings, and the node's connection in Agent Connections |
 
 ---
 

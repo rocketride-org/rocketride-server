@@ -219,7 +219,7 @@ export function modelAmong(providers: readonly Provider[], wanted: ReadonlyArray
 
 /** What the picker shows of a provider the user can reach. */
 export interface ProviderOffer extends Provider {
-	/** Whether the user chose a connection for the provider's agent. 'unknown': it could not be read; the turn finds out. */
+	/** Whether a connection resolves for the provider's agent for the user ('chosen'), as the server answers it. 'unknown': it is not listed yet; the turn finds out. */
 	readonly connection: 'chosen' | 'missing' | 'unknown';
 	/** Where the picker's connection link goes: the agent's Agent Connections page. */
 	readonly section: string;

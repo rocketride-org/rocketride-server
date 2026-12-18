@@ -61,9 +61,8 @@ from ai.modules.task.task_credentials import (
     REASON_LISTS_NOTHING,
     REASON_NEEDS_ACCESS,
     REASON_NO_KEYRING,
-    REASON_CHOICE_UNUSABLE,
     REASON_NONE,
-    REASON_NOT_CHOSEN,
+    DEFAULT_KEY,
     KEYRING_SILENT,
     MAX_PIPELINE_KEY,
     CredentialDecl,
@@ -156,14 +155,14 @@ DEV_KEY = 'dev:docBrain'
 
 #: The refusal of a node whose own connection, which its person sees, does not list its collection "docs".
 LACKS_DOCS = (
-    'The pipeline needs a credential for "{node}" (qdrant: your Qdrant connection chosen for it does not list '
-    'collection docs; add it to that connection, or choose another)'
+    'The pipeline needs a credential for "{node}" (qdrant: your Qdrant connection used for it does not list '
+    'collection docs; add it to that connection, or choose another connection)'
 )
 
 #: The refusal of a node whose connection its team chose, which the person told cannot view (case 6).
 TEAM_HIDDEN = (
-    'The pipeline needs a credential for "store_1" (qdrant: the Qdrant connection your team chose for it does not '
-    "allow everything the node needs; ask that team's admin to change it, or choose a connection of your own)"
+    'The pipeline needs a credential for "store_1" (qdrant: the Qdrant connection your team provides does not '
+    "allow everything the node needs; ask that team's admin to change it, or add a connection of your own)"
 )
 
 #: The refusal told to someone other than the run's person, whatever their ladder found: nothing of it (case 7).
@@ -186,10 +185,14 @@ class _Keyring:
     tests that are not about choosing run on it); None for no such choice.
     """
 
-    def __init__(self, *rows: AccountRef, everyone: Any = None) -> None:
+    def __init__(self, *rows: AccountRef, everyone: Any = None, owners: Any = None) -> None:
         self.rows: Dict[str, AccountRef] = {row.row_id: row for row in rows}
         self.choices: Dict[tuple, str] = {}
         self.everyone = everyone
+        # A row's owner, by id: a row not named here is the row of whoever its level's owner is
+        self.owners: Dict[str, str] = dict(owners or {})
+        # Rows a run cannot use (disabled, needing a new sign-in): never answered by get or usable
+        self.inactive: set = set()
         self.needs: Dict[tuple, List[Dict[str, Any]]] = {}
         self.calls: List[tuple] = []
         self.threads = set()
@@ -200,12 +203,22 @@ class _Keyring:
 
     def get(self, row_id):
         self._note('get', row_id=row_id)
-        return self.rows.get(row_id)
+        return None if row_id in self.inactive else self.rows.get(row_id)
 
     def usable(self, *, org_id, user_id, team_id, provider):
         self._note('usable', org_id=org_id, user_id=user_id, team_id=team_id, provider=provider)
-        # Another type's row too: the server must never count it
-        return [row for row in self.rows.values()] + [AccountRef('row-x', 'org', 'openai', 'llm', '', {}, ())]
+        wanted = {'user': user_id, 'team': team_id, 'org': org_id}
+
+        def holds(row: AccountRef) -> bool:
+            owner = self.owners.get(row.row_id)
+            return (
+                bool(wanted.get(row.scope)) and owner in (None, wanted[row.scope]) and row.row_id not in self.inactive
+            )
+
+        # In the order added, the oldest first, as the protocol has it; another type's row too: never counted
+        return [row for row in self.rows.values() if holds(row)] + [
+            AccountRef('row-x', 'org', 'elsewhere', 'stray', '', {}, ())
+        ]
 
     def secret(self, row_id):
         raise AssertionError('a control never reads a secret: only the proxy does')
@@ -213,14 +226,18 @@ class _Keyring:
     def choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id):
         self._note('choice', owner_kind=owner_kind, owner_id=owner_id, pipeline_key=pipeline_key, node_id=node_id)
         chosen = self.choices.get((org_id, owner_kind, owner_id, pipeline_key, node_id))
-        return chosen or (self.everyone if owner_kind == 'user' else None)
+        return chosen or (self.everyone if owner_kind == 'user' and pipeline_key != DEFAULT_KEY else None)
 
     def set_choice(self, **arguments):
         raise AssertionError('a run never keeps a choice: only a person does')
 
     def choose(self, kind: str, owner: str, node_id: str, row_id: str, key: str = DEV_KEY) -> None:
-        """Keep one level's choice, as ``rrext_credentials`` ``choose`` would have."""
+        """Keep one level's choice, as ``rrext_credentials`` ``use`` would have (a team's or the org's: an old row)."""
         self.choices[('org-1', kind, owner, key, node_id)] = row_id
+
+    def set_default(self, kind: str, owner: str, row_id: str, provider: str = 'qdrant') -> None:
+        """Keep one level's explicit default of a type, as ``rrext_credentials`` ``setDefault`` would have."""
+        self.choices[('org-1', kind, owner, DEFAULT_KEY, provider)] = row_id
 
     def put_requirements(self, *, org_id, pipeline_key, nodes, recorded_by=None):
         self._note('put_requirements', org_id=org_id, pipeline_key=pipeline_key, recorded_by=recorded_by)
@@ -598,7 +615,7 @@ def test_a_per_call_nodes_requirement_and_refusal_say_any_target_its_connection_
     decl = credential_decl(_breaking(scopes=['read', {'field': 'collection', 'perCall': True}]), PER_CALL_SCHEMA)
     scopes = NodeScopes(('read',), (), True)
     assert requirement('store_1', decl, scopes, 'Store', 'Pipe')['scopes'] == ['read', PER_CALL_SCOPE]
-    entry = CredentialMissing('store_1', 'qdrant', REASON_NOT_CHOSEN).asking(scopes)
+    entry = CredentialMissing('store_1', 'qdrant', REASON_NONE).asking(scopes)
     assert entry['scopes'] == ['read', PER_CALL_SCOPE]
 
 
@@ -618,7 +635,7 @@ async def test_a_per_call_node_whose_connection_lists_no_target_is_refused_with_
     entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_LISTS_NOTHING, 'scopes': [PER_CALL_SCOPE]}
     assert _wire(refused.value) == {'missing': [{**entry, 'credentialId': 'row-1'}], 'pipelineKey': DEV_KEY}
     assert str(refused.value) == (
-        'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection chosen for it lists no '
+        'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection used for it lists no '
         'collection, and the node uses only the collections its connection lists; add one to it, or choose '
         'another connection)'
     )
@@ -783,7 +800,8 @@ async def test_an_apps_run_reads_its_choices_and_records_its_requirements_under_
 
     control = ts._task_control[result['token']]
     assert control.app_id == 'acme.helpdesk' and control.credentials['store_1'].account == ROW
-    assert {call['pipeline_key'] for call in keyring.named('choice')} == {DEV_KEY}
+    # The use's choice under the dev key; beside it only the levels' defaults
+    assert {call['pipeline_key'] for call in keyring.named('choice')} == {DEV_KEY, DEFAULT_KEY}
     # Recorded for the caller, as a dev pipeline's are: no row the whole org sees
     assert set(keyring.needs) == {('org-1', DEV_KEY, 'user-a')}
 
@@ -840,23 +858,23 @@ async def test_a_run_with_a_token_override_reads_its_choices_under_dev_and_the_t
     What the live SDK chat tests rely on (R272): their helper chooses the LLM
     node's connection under dev:<token>, the token their use() passes.
     """
-    ring = _Keyring(ROW)
+    ring = _Keyring(ROW, MINE_2)
     set_keyring_backend(ring)
     try:
-        # Chosen under the pipeline's own project id only: the run with a token finds nothing there
-        ring.choose('user', 'user-a', 'store_1', ROW.row_id, key=DEV_KEY)
+        # Chosen under the pipeline's own project id only: the run with a token finds no choice, so its default
+        ring.choose('user', 'user-a', 'store_1', MINE_2.row_id, key=DEV_KEY)
         request = {'command': 'execute', 'arguments': {'pipeline': _stored(), 'token': 'chat-1234'}}
         start = dict(client_id='user-a', user_id='user-a', team_id='team-1', org_id='org-1', developer_id='acme')
-        with pytest.raises(TaskError) as refused:
-            await _proxied().start_task(copy.deepcopy(request), MagicMock(), **start)
-        assert refused.value.code == TaskError.AUTH_REQUIRED and refused.value.pipelineKey == 'dev:chat-1234'
-
-        # Chosen under dev:<token>, as the chat helpers choose it: the run resolves
-        ring.choose('user', 'user-a', 'store_1', ROW.row_id, key='dev:chat-1234')
         ts = _proxied()
         result = await ts.start_task(copy.deepcopy(request), MagicMock(), **start)
         assert ts._task_control[result['token']].credentials['store_1'].account == ROW
-        assert {call['pipeline_key'] for call in ring.named('choice')} == {'dev:chat-1234'}
+
+        # Chosen under dev:<token>, as the chat helpers choose it: the run reads that choice
+        ring.choose('user', 'user-a', 'store_1', MINE_2.row_id, key='dev:chat-1234')
+        ts = _proxied()
+        result = await ts.start_task(copy.deepcopy(request), MagicMock(), **start)
+        assert ts._task_control[result['token']].credentials['store_1'].account == MINE_2
+        assert {call['pipeline_key'] for call in ring.named('choice')} - {DEFAULT_KEY} == {'dev:chat-1234'}
     finally:
         set_keyring_backend(None)
 
@@ -890,7 +908,7 @@ async def test_a_by_reference_run_reads_the_apps_choices_and_records_its_require
 
     control = ts._task_control[result['token']]
     assert control.credentials['store_1'].account == ROW
-    assert {call['pipeline_key'] for call in keyring.named('choice')} == {'app:store.viewer/docBrain'}
+    assert {call['pipeline_key'] for call in keyring.named('choice')} - {DEFAULT_KEY} == {'app:store.viewer/docBrain'}
     # The run writes no rows of its own (R301): it asks for the served versions' recompute
     assert keyring.recomputes == [('org-1', 'app:store.viewer/docBrain')] and keyring.needs == {}
 
@@ -1022,138 +1040,186 @@ def test_a_boolean_map_keyed_by_its_json_text_matches_a_literal_and_its_text():
 
 
 # =============================================================================
-# THE CHOICE: the person's own, else their home team's, else the org's
+# THE LADDER: the person's choice, their default, their home team's, the org's
 # =============================================================================
 
 DECL = CredentialDecl('qdrant')
 
+#: A second row of the person's own, added after ROW (so younger), for a choice and an explicit default.
+MINE_2 = AccountRef('row-4', 'user', 'qdrant', 'mine-2', '', {'url': 'https://m.example.com'}, ALLOWED)
+
 
 @pytest.fixture
 def ladder():
-    """The registered keyring holding a row of each level, with nobody having chosen; removed after."""
-    ring = _Keyring(ROW, OTHER_ROW, ORG_ROW)
+    """The registered keyring: two rows of the person's own (ROW the older), their home team's and the org's; nothing set."""
+    ring = _Keyring(ROW, MINE_2, OTHER_ROW, ORG_ROW, owners={'row-1': 'user-a', 'row-4': 'user-a', 'row-2': 'team-1'})
     set_keyring_backend(ring)
     yield ring
     set_keyring_backend(None)
 
 
 @pytest.mark.asyncio
-async def test_the_persons_own_choice_wins_over_their_teams_and_the_orgs(stores, ladder):
-    ladder.choose('user', 'user-a', 'store_1', 'row-1')
-    ladder.choose('team', 'team-1', 'store_1', 'row-2')
-    ladder.choose('org', 'org-1', 'store_1', 'row-3')
+async def test_the_ladder_is_the_choice_then_the_persons_default_then_the_home_teams_then_the_orgs(stores, ladder):
+    # Rung 1: the person's own choice for the use, though not their default
+    ladder.choose('user', 'user-a', 'store_1', 'row-4')
+    assert await select_account(_control(), 'store_1', DECL) == MINE_2
 
+    # Rung 2: with no choice, their own default: with none set, their oldest usable row
+    ladder.choices.clear()
     assert await select_account(_control(), 'store_1', DECL) == ROW
-    # The walk stops at the first level that chose
-    assert [call['owner_kind'] for call in ladder.named('choice')] == ['user']
+
+    # Rung 3: with no row of their own, their home team's default
+    del ladder.rows['row-1'], ladder.rows['row-4']
+    assert await select_account(_control(), 'store_1', DECL) == OTHER_ROW
+
+    # Rung 4: with none at the team either, the org's
+    del ladder.rows['row-2']
+    assert await select_account(_control(), 'store_1', DECL) == ORG_ROW
+
+    # Rung 5: nothing at all: the use needs the person's attention
+    del ladder.rows['row-3']
+    with pytest.raises(CredentialMissing) as missing:
+        await select_account(_control(), 'store_1', DECL)
+    assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NONE}
 
 
 @pytest.mark.asyncio
-async def test_with_no_choice_of_their_own_the_home_teams_is_used_then_the_orgs(stores, ladder):
-    ladder.choose('org', 'org-1', 'store_1', 'row-3')
+@pytest.mark.parametrize(
+    'rung, setup, expected',
+    [
+        # The chosen row cannot be used: the person's default instead, never a refusal
+        ('choice', lambda ring: (ring.choose('user', 'user-a', 'store_1', 'row-4'), ring.inactive.add('row-4')), ROW),
+        # A choice of a row of another level (the team's) or another type is never one of their own: skipped
+        ('choice of another level', lambda ring: ring.choose('user', 'user-a', 'store_1', 'row-2'), ROW),
+        ('choice of another type', lambda ring: ring.choose('user', 'user-a', 'store_1', 'row-x'), ROW),
+        # The person's only rows cannot be used, their explicit default among them: the home team's
+        (
+            'own default',
+            lambda ring: (ring.set_default('user', 'user-a', 'row-4'), ring.inactive.update({'row-1', 'row-4'})),
+            OTHER_ROW,
+        ),
+        # The team's set default cannot be used and it has no other: the org's
+        (
+            'team default',
+            lambda ring: (
+                ring.inactive.update({'row-1', 'row-4', 'row-2'}),
+                ring.set_default('team', 'team-1', 'row-2'),
+            ),
+            ORG_ROW,
+        ),
+    ],
+    ids=lambda value: value if isinstance(value, str) else '',
+)
+async def test_a_row_a_run_cannot_use_is_skipped_at_every_rung(stores, ladder, rung, setup, expected):
+    setup(ladder)
+    assert await select_account(_control(), 'store_1', DECL) == expected
+
+
+@pytest.mark.asyncio
+async def test_an_unusable_row_at_the_last_rung_leaves_the_use_with_none(stores, ladder):
+    ladder.inactive.update({'row-1', 'row-4', 'row-2', 'row-3'})
+    ladder.set_default('org', 'org-1', 'row-3')
+
+    with pytest.raises(CredentialMissing) as missing:
+        await select_account(_control(), 'store_1', DECL)
+    # Never a reason of its own: a row a run cannot use is as if it were not there
+    assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NONE}
+
+
+@pytest.mark.asyncio
+async def test_a_levels_default_is_the_one_it_set_else_its_oldest_usable_one(stores, ladder):
+    # None set: the oldest
+    assert await select_account(_control(), 'store_1', DECL) == ROW
+
+    # The one set, though younger
+    ladder.set_default('user', 'user-a', 'row-4')
+    assert await select_account(_control(), 'store_1', DECL) == MINE_2
+
+    # The one set, once a run cannot use it: the oldest again, nothing migrated
+    ladder.inactive.add('row-4')
+    assert await select_account(_control(), 'store_1', DECL) == ROW
+
+    # The explicit default is read under the reserved key, the type as its node id
+    assert {'owner_kind': 'user', 'owner_id': 'user-a', 'pipeline_key': DEFAULT_KEY, 'node_id': 'qdrant'} in (
+        ladder.named('choice')
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_first_connection_a_level_has_is_its_default_with_nothing_stored(stores):
+    ring = _Keyring(ORG_ROW)
+    set_keyring_backend(ring)
+    try:
+        assert await select_account(_control(), 'store_1', DECL) == ORG_ROW
+    finally:
+        set_keyring_backend(None)
+    # Nothing was set for anyone: the ladder reads, never writes (the fake refuses a write)
+    assert ring.choices == {}
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_default_passes_to_the_levels_next_oldest(stores, ladder):
+    ladder.set_default('user', 'user-a', 'row-1')
+    assert await select_account(_control(), 'store_1', DECL) == ROW
+
+    # The default's row is deleted (its choice row may outlive it in this fake): the next oldest takes over
+    del ladder.rows['row-1']
+    assert await select_account(_control(), 'store_1', DECL) == MINE_2
+
+
+@pytest.mark.asyncio
+async def test_only_the_home_teams_default_counts_never_another_teams(stores, ladder):
+    del ladder.rows['row-1'], ladder.rows['row-4']
+    ladder.owners['row-2'] = 'team-2'
+
     assert await select_account(_control(), 'store_1', DECL) == ORG_ROW
 
-    ladder.choose('team', 'team-1', 'store_1', 'row-2')
+
+@pytest.mark.asyncio
+async def test_a_teams_or_the_orgs_per_use_choice_is_no_longer_read(stores, ladder):
+    del ladder.rows['row-1'], ladder.rows['row-4']
+    # Rows kept from the old model: the org "chose" its row for this use, the team chose nothing
+    ladder.choose('org', 'org-1', 'store_1', 'row-3')
+    ladder.choose('team', 'team-1', 'store_1', 'row-3')
+
+    # The team's default, by the ladder alone
     assert await select_account(_control(), 'store_1', DECL) == OTHER_ROW
-    # Each level is asked for its own choice, under the run's key
-    assert ladder.named('choice')[-2:] == [
-        {'owner_kind': 'user', 'owner_id': 'user-a', 'pipeline_key': DEV_KEY, 'node_id': 'store_1'},
-        {'owner_kind': 'team', 'owner_id': 'team-1', 'pipeline_key': DEV_KEY, 'node_id': 'store_1'},
+    assert not [
+        call for call in ladder.named('choice') if call['pipeline_key'] == DEV_KEY and call['owner_kind'] != 'user'
     ]
 
 
 @pytest.mark.asyncio
-async def test_only_the_home_teams_choice_counts_never_another_teams(stores, ladder):
-    ladder.choose('team', 'team-2', 'store_1', 'row-2')
-
-    with pytest.raises(CredentialMissing) as missing:
-        await select_account(_control(), 'store_1', DECL)
-    assert missing.value.entry['reason'] == REASON_NOT_CHOSEN
-
-
-@pytest.mark.asyncio
 async def test_a_choice_is_per_node_and_per_pipeline(stores, ladder):
-    ladder.choose('user', 'user-a', 'store_2', 'row-1')
-    ladder.choose('user', 'user-a', 'store_1', 'row-1', key='dev:another')
+    ladder.choose('user', 'user-a', 'store_2', 'row-4')
+    ladder.choose('user', 'user-a', 'store_1', 'row-4', key='dev:another')
 
-    with pytest.raises(CredentialMissing) as missing:
-        await select_account(_control(_node('store_1'), _node('store_2')), 'store_1', DECL)
-    assert missing.value.entry['reason'] == REASON_NOT_CHOSEN
-
-
-@pytest.mark.asyncio
-async def test_nothing_is_chosen_for_anyone_even_with_one_row_to_choose(stores):
-    ring = _Keyring(ROW)
-    set_keyring_backend(ring)
-    try:
-        with pytest.raises(CredentialMissing) as missing:
-            await select_account(_control(), 'store_1', DECL)
-    finally:
-        set_keyring_backend(None)
-    assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NOT_CHOSEN}
+    # Neither is this use's: its person's default
+    assert await select_account(_control(_node('store_1'), _node('store_2')), 'store_1', DECL) == ROW
+    assert await select_account(_control(_node('store_1'), _node('store_2')), 'store_2', DECL) == MINE_2
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'row',
-    [
-        None,
-        AccountRef('row-1', 'team', 'qdrant', 'work', '', {}, ALLOWED),
-        AccountRef('row-1', 'user', 'openai', 'work', '', {}, ()),
-    ],
-    ids=['gone or disabled', 'a row of another level', 'a row of another type'],
-)
-async def test_a_choice_that_is_no_longer_usable_is_missing_and_never_passed_over_for_a_lower_level(
-    stores, ladder, row
-):
-    """The person's own choice went bad; their team's good one is not used behind their back."""
-    ladder.choose('user', 'user-a', 'store_1', 'row-1')
-    ladder.choose('team', 'team-1', 'store_1', 'row-2')
-    if row is None:
-        del ladder.rows['row-1']
-    else:
-        ladder.rows['row-1'] = row
+async def test_a_run_with_no_person_starts_at_its_teams_default(stores, ladder):
+    # A person's choice and rows are never an unattended run's
+    ladder.choose('user', 'user-a', 'store_1', 'row-4')
 
+    assert await select_account(_control(user=''), 'store_1', DECL) == OTHER_ROW
+    assert 'user' not in {call['owner_kind'] for call in ladder.named('choice')}
+    assert [call['user_id'] for call in ladder.named('usable')] == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_server_with_no_keyring_says_so(stores):
+    set_keyring_backend(None)
     with pytest.raises(CredentialMissing) as missing:
         await select_account(_control(), 'store_1', DECL)
-    assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_CHOICE_UNUSABLE}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'rows, registered, reason',
-    [([ROW, OTHER_ROW], True, REASON_NOT_CHOSEN), ([], True, REASON_NONE), ([ROW], False, REASON_NO_KEYRING)],
-    ids=['rows and no choice', 'no row of the type', 'no keyring'],
-)
-async def test_with_no_choice_the_node_is_missing_with_its_type_and_why(stores, rows, registered, reason):
-    ring = _Keyring(*rows)
-    set_keyring_backend(ring if registered else None)
-    try:
-        with pytest.raises(CredentialMissing) as missing:
-            await select_account(_control(), 'store_1', DECL)
-    finally:
-        set_keyring_backend(None)
-
-    assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': reason}
-    if registered:
-        # Whether a connection of the type is open to the person: their own, their home team's, the org's
-        usable = {'org_id': 'org-1', 'user_id': 'user-a', 'team_id': 'team-1', 'provider': 'qdrant'}
-        assert ring.named('usable') == [usable]
-
-
-@pytest.mark.asyncio
-async def test_a_run_with_no_person_reads_its_teams_choice_then_the_orgs(stores, ladder):
-    ladder.choose('user', '', 'store_1', 'row-1')
-    ladder.choose('org', 'org-1', 'store_1', 'row-3')
-
-    assert await select_account(_control(user=''), 'store_1', DECL) == ORG_ROW
-    assert [call['owner_kind'] for call in ladder.named('choice')] == ['team', 'org']
+    assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NO_KEYRING}
 
 
 @pytest.mark.asyncio
 async def test_the_keyring_is_called_off_the_servers_loop(stores, ladder):
-    with pytest.raises(CredentialMissing):
-        await select_account(_control(), 'store_1', DECL)
+    await select_account(_control(), 'store_1', DECL)
 
     assert {'choice', 'usable'} <= {name for name, _ in ladder.calls}
     assert threading.get_ident() not in ladder.threads
@@ -1191,8 +1257,9 @@ async def test_a_run_records_what_its_credentialed_nodes_need_under_the_runs_key
 
 
 @pytest.mark.asyncio
-async def test_a_refused_run_has_recorded_its_nodes_so_they_can_be_chosen_for(catalog, engines, stores):
-    ring = _Keyring(ROW)
+async def test_a_refused_run_has_recorded_its_nodes_so_they_are_listed_as_uses(catalog, engines, stores):
+    # A connection of another type only: the run is refused
+    ring = _Keyring(AccountRef('row-9', 'user', 'elsewhere', 'other', '', {}, ()))
     set_keyring_backend(ring)
     try:
         with pytest.raises(TaskError) as refused:
@@ -1768,26 +1835,27 @@ async def test_a_pipeline_that_writes_the_credential_key_is_refused(catalog, eng
 
 @pytest.mark.asyncio
 async def test_every_node_without_a_row_is_named_in_one_refusal(catalog, engines, stores, keyring):
-    """store_1's choice is gone and nobody chose for store_2: both nodes, each with its reason and what it needs, in one refusal."""
+    """No usable row anywhere (store_1's choice is gone too): both nodes, each with what it needs, in one refusal."""
     keyring.everyone = None
     keyring.choose('user', 'user-a', 'store_1', 'row-gone')
+    keyring.rows.clear()
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
         await _start_told(ts, _stored(_node('store_1'), _node('store_2', collection='stinky', access='write')))
 
-    # Every entry carries the node's scopes, not only one that needs additional access
+    # Every entry carries the node's scopes, not only one that needs additional access; a choice gone is skipped
     missing = [
         {
             'node': 'store_1',
             'type': 'qdrant',
-            'reason': REASON_CHOICE_UNUSABLE,
+            'reason': REASON_NONE,
             'scopes': ['read', 'points_read', 'docs'],
         },
         {
             'node': 'store_2',
             'type': 'qdrant',
-            'reason': REASON_NOT_CHOSEN,
+            'reason': REASON_NONE,
             'scopes': ['read', 'points_read', 'points_write', 'stinky'],
         },
     ]
@@ -1810,7 +1878,11 @@ async def test_two_callers_with_a_credential_share_the_engine_and_never_the_key(
     assert a.caller_config()[index]['credential']['control'] == a.control_id
     assert b.caller_config()[index]['credential']['control'] == b.control_id
     # Each caller's own choice is read under the publication's registry name, the key its requirements are under
-    asked = [(call['owner_id'], call['pipeline_key']) for call in keyring.named('choice')]
+    asked = [
+        (call['owner_id'], call['pipeline_key'])
+        for call in keyring.named('choice')
+        if call['pipeline_key'] != DEFAULT_KEY
+    ]
     assert asked == [('user-a', 'acme.docBrain'), ('user-b', 'acme.docBrain')]
     # Its rows are the served versions' recompute, which each run asks for (once per process, there)
     assert keyring.recomputes == [('org-1', 'acme.docBrain')] * 2 and keyring.needs == {}
@@ -1824,14 +1896,18 @@ async def test_step_9_exit_two_people_run_on_their_own_and_a_schedule_never_read
     Step 9's exit (R76): two users on one shared instance each run on their own credentials, and a schedule cannot read a person's.
 
     The plan's case: a scheduled run of an agent with a node that reads one
-    person's mail. A schedule has no person, so the ladder skips the person
-    rung: a choice only a person made is not chosen for it (refused at
-    start, nothing running), and a team's choice is the one it gets.
+    person's mail. A schedule has no person, so the ladder starts at the
+    team: a person's choice or connection is never its (refused at start,
+    nothing running, while the team and the org have none), and the team's
+    default is the one it gets.
     """
     from ai.modules.task.task_control import DeploymentRef
 
     bobs = AccountRef('row-4', 'user', 'qdrant', 'bobs', '', {'url': 'https://b.example.com'}, ALLOWED)
     ladder.rows[bobs.row_id] = bobs
+    ladder.owners[bobs.row_id] = 'user-b'
+    # The team's and the org's rows, set aside until Step 3
+    team_row, org_row = ladder.rows.pop(OTHER_ROW.row_id), ladder.rows.pop(ORG_ROW.row_id)
     ladder.choose('user', 'user-a', 'store_1', ROW.row_id, key='acme.docBrain')
     ladder.choose('user', 'user-b', 'store_1', bobs.row_id, key='acme.docBrain')
     ts = _proxied()
@@ -1866,8 +1942,8 @@ async def test_step_9_exit_two_people_run_on_their_own_and_a_schedule_never_read
     assert [entry['node'] for entry in _wire(refused.value)['missing']] == ['store_1']
     assert len(ts._task_control) == running
 
-    # Step 3: what the team chose for it is what it reads, never a person's
-    ladder.choose('team', 'team-1', 'store_1', OTHER_ROW.row_id, key='acme.docBrain')
+    # Step 3: the team's default is what it reads, never a person's, though the org has one too
+    ladder.rows[team_row.row_id], ladder.rows[org_row.row_id] = team_row, org_row
     control = ts._task_control[(await scheduled())['token']]
     assert control.credentials['store_1'].account == OTHER_ROW
     asked = {(call['owner_kind'], call['owner_id']) for call in ladder.named('choice') if call['owner_kind'] == 'user'}
@@ -1932,7 +2008,7 @@ async def test_a_spec_checked_on_another_control_names_this_one_once_put_on_it(c
         (
             ('read', 'points_read'),
             ['docs'],
-            'does not list collection docs; add it to that connection, or choose another',
+            'does not list collection docs; add it to that connection, or choose another connection',
         ),
         (
             ('docs',),
@@ -1962,35 +2038,26 @@ async def test_a_node_needing_more_than_its_connection_allows_is_a_missing_entry
     entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NEEDS_ACCESS, 'scopes': beyond}
     assert _wire(refused.value) == {'missing': [{**entry, 'credentialId': 'row-1'}], 'pipelineKey': DEV_KEY}
     assert str(refused.value) == (
-        f'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection chosen for it {lacks})'
+        f'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection used for it {lacks})'
     )
     assert len(ts._task_control) == 0
 
 
 @pytest.mark.asyncio
-async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_refusal(catalog, engines, stores, keyring):
+async def test_a_gone_choice_is_skipped_at_a_start_and_every_node_needing_access_is_in_one_refusal(
+    catalog, engines, stores, keyring
+):
     keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+    keyring.everyone = None
     keyring.choose('user', 'user-a', 'store_2', 'row-gone')
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
         await _start_told(ts, _stored(_node('store_1'), _node('store_2')))
 
-    assert _wire(refused.value)['missing'] == [
-        {
-            'node': 'store_1',
-            'type': 'qdrant',
-            'reason': REASON_NEEDS_ACCESS,
-            'scopes': ['docs'],
-            'credentialId': 'row-1',
-        },
-        {
-            'node': 'store_2',
-            'type': 'qdrant',
-            'reason': REASON_CHOICE_UNUSABLE,
-            'scopes': ['read', 'points_read', 'docs'],
-        },
-    ]
+    # store_2's choice is gone: never a refusal of its own, the person's default is read, and it lacks "docs" too
+    entry = {'type': 'qdrant', 'reason': REASON_NEEDS_ACCESS, 'scopes': ['docs'], 'credentialId': 'row-1'}
+    assert _wire(refused.value)['missing'] == [{'node': 'store_1', **entry}, {'node': 'store_2', **entry}]
 
 
 # =============================================================================
@@ -2153,9 +2220,9 @@ def llms(catalog, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('provider, kind', sorted(LLMS.items()))
-async def test_an_llm_node_with_no_connection_chosen_cannot_start(catalog, engines, llms, provider, kind):
-    """A connection of the node's type exists and nobody chose it: the run is refused naming the node."""
-    ring = _Keyring(AccountRef('row-9', 'user', kind, 'llm', '', {}, ()))
+async def test_an_llm_node_with_no_connection_of_its_type_cannot_start(catalog, engines, llms, provider, kind):
+    """The person has a connection, of another type only: the run is refused naming the node."""
+    ring = _Keyring(AccountRef('row-9', 'user', 'elsewhere', 'llm', '', {}, ()))
     set_keyring_backend(ring)
     llm = {'id': 'llm_1', 'provider': provider, 'config': {}, 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
     ts = _proxied()
@@ -2166,9 +2233,9 @@ async def test_an_llm_node_with_no_connection_chosen_cannot_start(catalog, engin
         set_keyring_backend(None)
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
-    missing = [{'node': 'llm_1', 'type': kind, 'reason': REASON_NOT_CHOSEN, 'scopes': []}]
+    missing = [{'node': 'llm_1', 'type': kind, 'reason': REASON_NONE, 'scopes': []}]
     assert _wire(refused.value) == {'missing': missing, 'pipelineKey': DEV_KEY}
-    assert '"llm_1"' in str(refused.value) and REASON_NOT_CHOSEN in str(refused.value)
+    assert '"llm_1"' in str(refused.value) and 'connection yet: create one' in str(refused.value)
     assert len(ts._task_control) == 0 and len(ts._engines) == 0
 
 
@@ -2196,48 +2263,53 @@ def _entry(node_id='store_1', **rest):
 
 
 @pytest.mark.asyncio
-async def test_a_bound_node_names_its_connection_and_the_level_that_chose_it(stores, keyring):
+async def test_a_bound_node_names_its_connection_and_the_level_whose_it_is(stores, keyring):
     keyring.rows[OTHER_ROW.row_id] = OTHER_ROW
     keyring.rows[ORG_ROW.row_id] = ORG_ROW
     keyring.everyone = None
-    keyring.choose('user', 'user-a', 'store_1', ROW.row_id)
-    keyring.choose('team', 'team-1', 'store_2', OTHER_ROW.row_id)
-    keyring.choose('org', 'org-1', 'store_3', ORG_ROW.row_id)
+    nodes = [_node('store_1')]
 
-    check = await _bindings([_node('store_1'), _node('store_2'), _node('store_3')])
+    # The person's own default, then (with none of their own) the home team's, then the org's
+    found = []
+    for gone in (None, ROW.row_id, OTHER_ROW.row_id):
+        if gone is not None:
+            del keyring.rows[gone]
+        check = await _bindings(nodes)
+        assert check.errors == [] and check.warnings == []
+        found.extend(check.bindings)
 
-    assert check.errors == [] and check.warnings == []
-    assert check.bindings == [
+    assert found == [
         _entry('store_1', status='bound', level='user', connection={'id': 'row-1', 'name': 'work'}),
-        _entry('store_2', status='bound', level='team', connection={'id': 'row-2', 'name': 'team-store'}),
-        _entry('store_3', status='bound', level='org', connection={'id': 'row-3', 'name': 'org-store'}),
+        _entry('store_1', status='bound', level='team', connection={'id': 'row-2', 'name': 'team-store'}),
+        _entry('store_1', status='bound', level='org', connection={'id': 'row-3', 'name': 'org-store'}),
     ]
 
 
 @pytest.mark.asyncio
-async def test_an_unbound_node_says_why_by_code_with_the_errors_own_sentence(stores, keyring):
+async def test_a_choice_a_run_cannot_use_is_skipped_and_only_no_connection_at_all_is_unbound(stores, keyring):
     keyring.everyone = None
-    # store_1: a connection of the type is open to the person, none chosen
-    # store_2: the chosen row is gone or disabled; store_3: it is another level's row
+    # store_2: the chosen row is gone or disabled; store_3: it is another level's row. Both skipped to the default
     keyring.choose('user', 'user-a', 'store_2', 'row-gone')
     keyring.rows[ORG_ROW.row_id] = ORG_ROW
     keyring.choose('user', 'user-a', 'store_3', ORG_ROW.row_id)
+    nodes = [_node('store_1'), _node('store_2'), _node('store_3')]
 
-    check = await _bindings([_node('store_1'), _node('store_2'), _node('store_3')])
+    check = await _bindings(nodes)
+    assert check.errors == []
+    assert [(entry['status'], entry['level'], entry['connection']['id']) for entry in check.bindings] == [
+        ('bound', 'user', 'row-1')
+    ] * 3
 
-    reasons = [(entry['id'], entry['status'], entry['reason']) for entry in check.bindings]
-    assert reasons == [
-        ('store_1', 'unbound', 'none_chosen'),
-        ('store_2', 'unbound', 'disabled'),
-        ('store_3', 'unbound', 'chosen_unusable'),
-    ]
-    # Each sentence is the error's own, and the errors are what they always were
+    # No connection of the type at any rung: unbound, by its own code and the error's own sentence
+    keyring.rows.clear()
+    check = await _bindings(nodes)
+    assert [(entry['status'], entry['reason']) for entry in check.bindings] == [
+        ('unbound', 'no_connection_of_type')
+    ] * 3
     assert [entry['message'] for entry in check.bindings] == [entry['message'] for entry in check.errors]
-    assert [entry['message'] for entry in check.errors] == [
-        f'The pipeline needs a credential for "store_1" (qdrant: {REASON_NOT_CHOSEN}: choose a Qdrant connection)',
-        f'The pipeline needs a credential for "store_2" (qdrant: {REASON_CHOICE_UNUSABLE})',
-        f'The pipeline needs a credential for "store_3" (qdrant: {REASON_CHOICE_UNUSABLE})',
-    ]
+    assert check.errors[0]['message'] == (
+        'The pipeline needs a credential for "store_1" (qdrant: no Qdrant connection yet: create one)'
+    )
     assert all('level' not in entry and 'connection' not in entry for entry in check.bindings)
 
 
@@ -2277,7 +2349,7 @@ async def test_a_per_call_node_whose_connection_lists_no_target_is_unbound_by_it
     check = await _bindings([_node('store_1')])
 
     message = (
-        'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection chosen for it lists no '
+        'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection used for it lists no '
         'collection, and the node uses only the collections its connection lists; add one to it, or choose '
         'another connection)'
     )
@@ -2390,18 +2462,17 @@ async def test_every_reason_a_binding_carries_is_one_of_the_closed_set(stores, k
     from ai.modules.task.task_credentials import BINDING_REASONS, UNCHECKED_REASONS
 
     keyring.everyone = None
+    keyring.rows.clear()
     check = await _bindings([_node('store_1')])
     unchecked = await _bindings([_node('store_1')], key='')
 
     for entry in [*check.bindings, *unchecked.bindings]:
         assert entry['reason'] in BINDING_REASONS
     assert set(UNCHECKED_REASONS) <= BINDING_REASONS
+    # A choice a run cannot use is skipped, never a reason: none_chosen, chosen_unusable and disabled are gone
     assert BINDING_REASONS == {
-        'none_chosen',
-        'chosen_unusable',
         'no_connection_of_type',
         'no_keyring',
-        'disabled',
         'connection_mismatch',
         'lists_no_target',
         *UNCHECKED_REASONS,
@@ -2555,8 +2626,8 @@ async def test_a_run_refuses_a_node_whose_acting_user_its_users_connections_patt
     [error] = check.errors
     assert error['message'] == (
         'The pipeline needs a credential for "store_1" (microsoft_users: your Microsoft 365 users (app) connection '
-        'chosen for it does not list user principal name bob@fabrikam.com; add it to that connection, or choose '
-        'another)'
+        'used for it does not list user principal name bob@fabrikam.com; add it to that connection, or choose '
+        'another connection)'
     )
 
 
@@ -2646,11 +2717,9 @@ async def test_the_connection_id_comes_from_the_keyring_and_none_without_one(mon
 @pytest.mark.parametrize(
     ('reason', 'said'),
     [
-        # The two a person fixes by choosing or creating a connection: what to do, by the type's label
-        (REASON_NOT_CHOSEN, 'no connection chosen: choose a Qdrant connection'),
+        # The one a person fixes by creating a connection: what to do, by the type's label
         (REASON_NONE, 'no Qdrant connection yet: create one'),
         # The rest as they are
-        (REASON_CHOICE_UNUSABLE, REASON_CHOICE_UNUSABLE),
         (REASON_NEEDS_ACCESS, REASON_NEEDS_ACCESS),
         (REASON_NO_KEYRING, REASON_NO_KEYRING),
     ],
@@ -2671,8 +2740,8 @@ def test_a_type_with_no_label_is_named_by_its_own_name(monkeypatch):
 
     monkeypatch.setattr(task_credentials, 'credential_types', lambda: {})
 
-    assert task_credentials.missing_text({'node': 'x_1', 'type': 'nosuchtype', 'reason': REASON_NOT_CHOSEN}) == (
-        '"x_1" (nosuchtype: no connection chosen: choose a nosuchtype connection)'
+    assert task_credentials.missing_text({'node': 'x_1', 'type': 'nosuchtype', 'reason': REASON_NONE}) == (
+        '"x_1" (nosuchtype: no nosuchtype connection yet: create one)'
     )
 
 
@@ -2698,7 +2767,7 @@ QDRANT_PER_CALL = CredentialDecl('qdrant', ('read', ScopeField('collection', Tru
             ['write', 'hr'],
             'user',
             True,
-            '"db_1" (postgres: your PostgreSQL connection chosen for it does not allow write and does not list '
+            '"db_1" (postgres: your PostgreSQL connection used for it does not allow write and does not list '
             'database hr; add them to it, or choose another connection)',
         ),
         (
@@ -2708,8 +2777,8 @@ QDRANT_PER_CALL = CredentialDecl('qdrant', ('read', ScopeField('collection', Tru
             ['write'],
             'team',
             True,
-            '"db_1" (postgres: your team\'s PostgreSQL connection chosen for it does not allow write; add it to that '
-            'connection, or choose another)',
+            '"db_1" (postgres: your team\'s PostgreSQL connection used for it does not allow write; add it to that '
+            'connection, or add a connection of your own)',
         ),
         (
             PG_READ,
@@ -2718,8 +2787,8 @@ QDRANT_PER_CALL = CredentialDecl('qdrant', ('read', ScopeField('collection', Tru
             ['read'],
             'org',
             True,
-            '"db_1" (postgres: the organization\'s PostgreSQL connection chosen for it does not allow read; add it to '
-            'that connection, or choose another)',
+            '"db_1" (postgres: the organization\'s PostgreSQL connection used for it does not allow read; add it to '
+            'that connection, or add a connection of your own)',
         ),
         (
             PG_WRITE,
@@ -2728,7 +2797,7 @@ QDRANT_PER_CALL = CredentialDecl('qdrant', ('read', ScopeField('collection', Tru
             ['hr', 'sales'],
             'user',
             True,
-            '"db_1" (postgres: your PostgreSQL connection chosen for it does not list database hr, sales; add them to '
+            '"db_1" (postgres: your PostgreSQL connection used for it does not list database hr, sales; add them to '
             'it, or choose another connection)',
         ),
         (
@@ -2738,7 +2807,7 @@ QDRANT_PER_CALL = CredentialDecl('qdrant', ('read', ScopeField('collection', Tru
             [],
             'user',
             True,
-            '"db_1" (qdrant: your Qdrant connection chosen for it lists no collection, and the node uses only the '
+            '"db_1" (qdrant: your Qdrant connection used for it lists no collection, and the node uses only the '
             'collections its connection lists; add one to it, or choose another connection)',
         ),
         (
@@ -2748,8 +2817,8 @@ QDRANT_PER_CALL = CredentialDecl('qdrant', ('read', ScopeField('collection', Tru
             ['write'],
             'team',
             False,
-            '"db_1" (postgres: the PostgreSQL connection your team chose for it does not allow everything the node '
-            "needs; ask that team's admin to change it, or choose a connection of your own)",
+            '"db_1" (postgres: the PostgreSQL connection your team provides does not allow everything the node '
+            "needs; ask that team's admin to change it, or add a connection of your own)",
         ),
         (
             PG_WRITE,
@@ -2758,8 +2827,8 @@ QDRANT_PER_CALL = CredentialDecl('qdrant', ('read', ScopeField('collection', Tru
             ['write'],
             'org',
             False,
-            '"db_1" (postgres: the PostgreSQL connection your organization chose for it does not allow everything the '
-            'node needs; ask an organization admin to change it, or choose a connection of your own)',
+            '"db_1" (postgres: the PostgreSQL connection your organization provides does not allow everything the '
+            'node needs; ask an organization admin to change it, or add a connection of your own)',
         ),
         (
             PG_WRITE,
@@ -2820,7 +2889,7 @@ async def test_a_start_names_a_home_team_connection_its_caller_sees(catalog, eng
     """Case 2 end to end: the caller's home team chose it, so their own list shows it, and the refusal says what it lacks."""
     keyring.everyone = None
     keyring.rows[TEAM_SHORT.row_id] = TEAM_SHORT
-    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id)
+    keyring.rows.pop(ROW.row_id, None)
 
     with pytest.raises(TaskError) as refused:
         await _start_told(_proxied(), _stored())
@@ -2835,8 +2904,8 @@ async def test_a_start_names_a_home_team_connection_its_caller_sees(catalog, eng
         }
     ]
     assert str(refused.value) == (
-        'The pipeline needs a credential for "store_1" (qdrant: your team\'s Qdrant connection chosen for it does not '
-        'list collection docs; add it to that connection, or choose another)'
+        'The pipeline needs a credential for "store_1" (qdrant: your team\'s Qdrant connection used for it does not '
+        'list collection docs; add it to that connection, or add a connection of your own)'
     )
 
 
@@ -2847,7 +2916,7 @@ async def test_a_team_connection_reached_through_the_dev_team_its_caller_cannot_
     """No home team: the ladder reads the dev team, whose connections the caller's own list does not show."""
     keyring.everyone = None
     keyring.rows[TEAM_SHORT.row_id] = TEAM_SHORT
-    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id)
+    keyring.rows.pop(ROW.row_id, None)
 
     with pytest.raises(TaskError) as refused:
         await _start_told(_proxied(), _stored(), _no_home_team())
@@ -2906,8 +2975,7 @@ def _team_short(keyring) -> None:
     """A team connection short of the collection, chosen for store_1 at team-1: one a person told may not see."""
     keyring.everyone = None
     keyring.rows[TEAM_SHORT.row_id] = TEAM_SHORT
-    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id)
-    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id, key='acme.docBrain')
+    keyring.rows.pop(ROW.row_id, None)
 
 
 @pytest.mark.asyncio
@@ -3089,7 +3157,6 @@ async def test_a_hidden_row_that_lists_no_target_is_told_as_any_hidden_row_short
     async def told(row: AccountRef) -> tuple:
         keyring.everyone = None
         keyring.rows = {row.row_id: row}
-        keyring.choose('team', 'team-1', 'store_1', row.row_id)
         with pytest.raises(TaskError) as refused:
             await _start_told(_proxied(), _stored(), _no_home_team())
         check = await check_credentials(
@@ -3166,7 +3233,7 @@ async def test_a_scope_rule_that_fails_names_no_connection_and_says_so_in_the_se
     # The caller's own home-team connection, which they would see by name
     keyring.everyone = None
     keyring.rows[TEAM_SHORT.row_id] = TEAM_SHORT
-    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id)
+    keyring.rows.pop(ROW.row_id, None)
 
     assert await task_credentials.levels_seen(_caller('user-a')) == frozenset()
     with pytest.raises(TaskError) as refused:
@@ -3186,7 +3253,8 @@ async def test_a_scope_rule_that_fails_names_no_connection_and_says_so_in_the_se
 FOR_DOCS = AccountRef('row-1', 'user', 'qdrant', 'work', '', {'url': 'docs'}, ALLOWED)
 
 #: What each outcome of user-a's ladder makes of FOR_DOCS once their team control runs.
-LADDER_OUTCOMES = ['none chosen', 'none at all', 'chosen no longer usable', 'needs access', 'wrong connection']
+#: (A choice no longer usable is no outcome of its own: the ladder skips it, to the same row, or to none.)
+LADDER_OUTCOMES = ['none at all', 'disabled', 'needs access', 'wrong connection']
 
 
 def _docs(node_id: str = 'store_1') -> Dict[str, Any]:
@@ -3196,13 +3264,12 @@ def _docs(node_id: str = 'store_1') -> Dict[str, Any]:
 
 def _come_to(keyring, outcome: str, node_id: str = 'store_1') -> None:
     """user-a's ladder for ``node_id``, which ran on FOR_DOCS, as it stands after ``outcome``."""
-    if outcome == 'none chosen':
-        keyring.everyone = None
-    elif outcome == 'none at all':
+    if outcome == 'none at all':
         keyring.everyone = None
         keyring.usable = lambda **_: []
-    elif outcome == 'chosen no longer usable':
-        keyring.choose('user', 'user-a', node_id, 'row-gone', key='acme.docBrain')
+    elif outcome == 'disabled':
+        # Their only connection, chosen, can no longer be used: skipped, and no rung has another
+        keyring.inactive.add('row-1')
     elif outcome == 'needs access':
         keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {'url': 'docs'}, ('read',))
     else:
@@ -3213,7 +3280,7 @@ def _come_to(keyring, outcome: str, node_id: str = 'store_1') -> None:
 
 async def _another_persons_refusal(keyring, outcome: str) -> TaskError:
     """user-b restarts user-a's team control once user-a's ladder came to ``outcome``: the refusal user-b gets."""
-    keyring.rows, keyring.choices, keyring.everyone = {'row-1': FOR_DOCS}, {}, 'row-1'
+    keyring.rows, keyring.choices, keyring.everyone, keyring.inactive = {'row-1': FOR_DOCS}, {}, 'row-1', set()
     keyring.__dict__.pop('usable', None)
     ts = _proxied()
     control = await _team_run(ts, user='user-a', pipeline=_stored(_docs()))
@@ -3227,7 +3294,7 @@ async def _another_persons_refusal(keyring, outcome: str) -> TaskError:
 async def test_on_another_persons_ladder_every_outcome_is_one_byte_identical_entry(
     catalog, engines, matched, keyring, released
 ):
-    """None chosen, none at all, a choice gone, too little access and the wrong connection: user-b cannot tell them apart."""
+    """None at all, a connection disabled, too little access and the wrong connection: user-b cannot tell them apart."""
     refusals = {outcome: await _another_persons_refusal(keyring, outcome) for outcome in LADDER_OUTCOMES}
 
     told = {outcome: (error.code, str(error), json.dumps(_wire(error))) for outcome, error in refusals.items()}
@@ -3289,16 +3356,19 @@ def _team_deployment():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('outcome', ['none chosen', 'none at all', 'chosen no longer usable'])
-async def test_a_run_no_one_is_told_of_gives_the_one_entry_for_every_outcome_with_no_usable_choice(
+@pytest.mark.parametrize('outcome', ['a person holds one', 'none at all', 'the teams disabled'])
+async def test_a_run_no_one_is_told_of_gives_the_one_entry_for_every_outcome_with_no_usable_connection(
     catalog, engines, stores, keyring, outcome
 ):
-    """A run-now of a team publication: the runner learns nothing of whether the team holds or chose a connection."""
+    """A run-now of a team publication: the runner learns nothing of whether the team holds a connection."""
     keyring.everyone = None
     if outcome == 'none at all':
         keyring.usable = lambda **_: []
-    elif outcome == 'chosen no longer usable':
-        keyring.choose('team', 'team-1', 'store_1', 'row-gone', key='acme.docBrain')
+    elif outcome == 'the teams disabled':
+        # The team's own, set as its default, can no longer be used: skipped, and no rung has another
+        keyring.rows = {OTHER_ROW.row_id: OTHER_ROW}
+        keyring.set_default('team', 'team-1', OTHER_ROW.row_id)
+        keyring.inactive.add(OTHER_ROW.row_id)
 
     with pytest.raises(TaskError) as refused:
         await _team_run(_proxied(), trigger='manual')
@@ -3352,8 +3422,8 @@ TEAM_ELSEWHERE = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {'url':
 
 #: The wrong-connection refusal that names the level that chose it alone (the middle tier).
 TEAM_CHOSE_ELSEWHERE = (
-    'Node "store_1": its collection is "docs", but the Qdrant connection your team chose for it is for another url: '
-    'ask that team\'s admin to change it, or choose a Qdrant connection of your own for "docs"'
+    'Node "store_1": its collection is "docs", but the Qdrant connection your team provides is for another url: '
+    'ask that team\'s admin to change it, or add a Qdrant connection of your own for "docs"'
 )
 
 
@@ -3361,7 +3431,7 @@ def _team_chose_elsewhere(keyring, key: str) -> None:
     """team-1 chose TEAM_ELSEWHERE for store_1 under ``key``, and no person chose anything."""
     keyring.everyone = None
     keyring.rows[TEAM_ELSEWHERE.row_id] = TEAM_ELSEWHERE
-    keyring.choose('team', 'team-1', 'store_1', TEAM_ELSEWHERE.row_id, key=key)
+    keyring.rows.pop(ROW.row_id, None)
 
 
 def _names_nothing_of_the_row(text: str) -> bool:

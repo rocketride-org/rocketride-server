@@ -168,8 +168,9 @@ See [Connections](/clients/python/credentials) for the model. No method returns 
 | --- | --- | --- |
 | `credentials.context` | `async def context(self) -> ConnectionsContext` | `{user, homeTeam, teamsAdministered, workspace, workspaceAdmin}` |
 | `credentials.types` | `async def types(self) -> list[CredentialTypeInfo]` | The credential types, by label |
-| `credentials.agents` | `async def agents(self) -> list[AgentConnections]` | The agents with a node that needs a connection |
-| `credentials.choose` | `async def choose(self, agent_key, node_id, changes) -> NodeChoices` | The node's choices now |
+| `credentials.overview` | `async def overview(self) -> CredentialsOverview` | `{ctx, connections, uses}`, resolved by the server for you; each use's `using` is what it uses now |
+| `credentials.use` | `async def use(self, agent_key, node_id, credential_id) -> CredentialUseChoice` | `{agentKey, nodeId, choice}`; `credential_id=None` clears your choice |
+| `credentials.set_default` | `async def set_default(self, credential_id) -> CredentialRecord` | The connection now, `isDefault: True` |
 | `credentials.allow` | `async def allow(self, credential_id, scopes) -> CredentialRecord` | The connection now |
 | `credentials.test` | `async def test(self, credential_id, scopes=None, node=None) -> CredentialTestResult` | The current server answers `available: False` for every type; `scopes` and `node` are for compatibility only |
 | `credentials.create` | `async def create(self, *, type, scope, name, secret_fields, fields=None, team_id=None) -> CredentialSummary` | The new connection's summary |
@@ -341,7 +342,7 @@ From `rocketride.schema`. Parses chat response content — see
 - **QuestionExample**: `{ 'given': str, 'result': str }`.
 - **QuestionType** / **QuestionText**: question kind enum and text wrapper from `rocketride.schema`.
 - **Deploy types**: `DeployArtifact`, `Deployment`, `DeploymentSchedule`, `DeployActor`, `DeployHistoryEntry`, `DeployFailure`, `DeployFailureData`, `PublishResult`, `DeployListResult`, `DeployVersionsResult`, `DeployHistoryResult`, `DeployFailuresResult`, `SchedulePreview`, `AppVerifyReport`, `AppVerifyCheck` (from `rocketride.types`).
-- **Credential types**: `ConnectionsContext`, `ConnectionsTeam`, `CredentialTypeInfo`, `AgentConnections`, `AgentNode`, `NodeChoices`, `NodeChoiceChange`, `ConnectionLevel`, `CredentialSummary`, `CredentialRecord`, `CredentialScope`, `CredentialStatus`, `CredentialTestResult`, `CredentialTargetResult` (from `rocketride.types`); see [Connections](/clients/python/credentials).
+- **Credential types**: `ConnectionsContext`, `ConnectionsTeam`, `CredentialTypeInfo`, `CredentialsOverview`, `CredentialUse`, `CredentialUsing`, `CredentialUseOption`, `CredentialUseChoice`, `CredentialUseKind`, `CredentialSummary`, `CredentialRecord`, `CredentialScope`, `CredentialStatus`, `CredentialTestResult`, `CredentialTargetResult` (from `rocketride.types`); see [Connections](/clients/python/credentials).
 
 ### Additional client surface
 

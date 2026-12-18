@@ -96,7 +96,7 @@ const INSTRUCTIONS = `## RocketRide client
 - Call any RocketRide client method with rocketride_client, named as .rocketride/docs/ROCKETRIDE_typescript_API.md names it, with its arguments in order in params, because that guide documents every method.
 - Skip the guide's install, environment and connect steps, because the client is already connected and signed in as the user.
 - Pass a workspace pipeline as {"filepath": "pipelines/<name>.pipe"}, because the tool reads it from the workspace, unsaved edits included.
-- Credentials come from Agent Connections: a node with a credentials block takes no key in the pipeline. When a node has no usable connection, ask the user to choose one with ask_user kind "connection", passing node (its component id, such as llm_openai_1) and, optionally, agent (the pipeline's agent key as credentials.agents() lists it).
+- Credentials come from Agent Connections: a node with a credentials block takes no key in the pipeline. When a node has no usable connection, ask the user to choose one with ask_user kind "connection", passing node (its component id, such as llm_openai_1) and, optionally, agent (the pipeline's agent key, agentKey, as credentials.overview() lists it among its uses).
 - Make file changes with the file tools, because they keep the editor in step and validate every .pipe save.`;
 
 /** What the model reads about `rocketride_client`: what to pass, what is refused, one example. */

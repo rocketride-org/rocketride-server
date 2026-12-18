@@ -1270,9 +1270,9 @@ scaffold a custom node for a store app.
 ### Secrets and configuration
 
 No key ever ships inside your app bundle or `.pipe` file. A node with a
-`credentials` block takes its key from the connection chosen for it in
-Agent Connections; your app's pipe, run by reference, uses the app's
-connection choices. Every other setting (model, URL, collection, prompt) is
+`credentials` block takes its key from its connection in
+Agent Connections; your app's pipe, run by reference, resolves each node's
+connection for the person running it. Every other setting (model, URL, collection, prompt) is
 written in the node's settings; a value that should vary per request is a
 pipeline parameter, passed per call with `submit`/`pipe`/`send` params, and
 only for a field the node marks as a parameter, never a secret. Nothing fills
@@ -1358,8 +1358,8 @@ it as unreliable.
 
 - Isolation — whatever state the pipeline holds in memory (accumulated
   documents, warm models, conversation state) belongs to that user alone.
-- Cost — each user's task runs and bills under their own identity, on the
-  connections chosen for its nodes.
+- Cost — each user's task runs and bills under their own identity, on its
+  nodes' connections.
 - Cleanup — each instance idles out on its own `ttl`; `terminate(token)`
   ends only that user's instance. Pass `useExisting: true` routinely so a
   reload re-attaches instead of erroring while the previous instance lives.

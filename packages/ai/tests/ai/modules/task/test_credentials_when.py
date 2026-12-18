@@ -44,7 +44,6 @@ from ai.common import node_config
 from ai.credentials.keyring import set_keyring_backend
 from ai.modules.task import task_credentials
 from ai.modules.task.task_credentials import (
-    REASON_NOT_CHOSEN,
     CredentialDecl,
     applies,
     check_credentials,
@@ -468,6 +467,7 @@ def test_the_requirements_list_a_node_whose_declaration_applies_and_omit_one_who
 @pytest.mark.asyncio
 async def test_a_validation_asks_no_connection_of_a_node_whose_declaration_does_not_apply(moded, keyring):
     keyring.everyone = None
+    keyring.rows.clear()
 
     check = await check_credentials(
         [_node('store_1'), _node('store_2', auth='connection')],
@@ -482,17 +482,17 @@ async def test_a_validation_asks_no_connection_of_a_node_whose_declaration_does_
     assert check.errors == [
         {
             'id': 'store_2',
-            'message': f'The pipeline needs a credential for "store_2" (qdrant: {REASON_NOT_CHOSEN}: choose a Qdrant connection)',
+            'message': 'The pipeline needs a credential for "store_2" (qdrant: no Qdrant connection yet: create one)',
         }
     ]
 
 
 @pytest.mark.asyncio
 async def test_a_start_asks_no_connection_of_a_node_whose_declaration_does_not_apply(catalog, engines, moded):
-    ring = _Keyring(ROW)
+    ring = _Keyring()
     set_keyring_backend(ring)
     try:
-        # The key mode: no connection chosen, and none asked
+        # The key mode: no connection held, and none asked
         control = await _start(_proxied(), _stored(_node('store_1')))
         assert control.credentials == {}
         assert ring.needs.get(('org-1', DEV_KEY, 'user-a'), []) == []

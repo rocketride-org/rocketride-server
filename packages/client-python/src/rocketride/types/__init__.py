@@ -166,22 +166,23 @@ from .account import (
     TeamMemberParams,
 )
 
-# Credential types: the keyring's connections and each level's choices (no secret in any).
+# Credential types: the keyring's connections, each level's default and the uses (no secret in any).
 from .credentials import (
-    AgentConnections,
-    AgentNode,
-    ConnectionLevel,
     ConnectionsContext,
     ConnectionsTeam,
     CredentialRecord,
     CredentialScope,
+    CredentialsOverview,
     CredentialStatus,
     CredentialSummary,
     CredentialTargetResult,
     CredentialTestResult,
     CredentialTypeInfo,
-    NodeChoiceChange,
-    NodeChoices,
+    CredentialUse,
+    CredentialUseChoice,
+    CredentialUseKind,
+    CredentialUseOption,
+    CredentialUsing,
 )
 
 # Deploy types: teams-as-environments deployment records.
@@ -377,20 +378,21 @@ __all__ = [
     'TeamAssignment',
     'TeamMemberParams',
     # Credential types
-    'AgentConnections',
-    'AgentNode',
-    'ConnectionLevel',
     'ConnectionsContext',
     'ConnectionsTeam',
     'CredentialRecord',
     'CredentialScope',
+    'CredentialsOverview',
     'CredentialStatus',
     'CredentialSummary',
     'CredentialTargetResult',
     'CredentialTestResult',
     'CredentialTypeInfo',
-    'NodeChoiceChange',
-    'NodeChoices',
+    'CredentialUse',
+    'CredentialUseChoice',
+    'CredentialUseKind',
+    'CredentialUseOption',
+    'CredentialUsing',
     # Deploy types
     'AppVerifyCheck',
     'AppVerifyReport',

@@ -29,9 +29,12 @@
  * by the node-config form itself, so a secret is masked with Replace, an enum
  * opens its branch's fields, an upload takes a key file and an `oauth2`
  * field is a sign-in button, exactly as in a node's configuration. "Test
- * connection" is a body verb. Opened by the Connections landing's Add
- * Connection, its first field is the Service (the form's own select): the
- * picked service's fields follow, and the connection is the person's own.
+ * connection" is a body verb. Adding, the panel says whose the connection
+ * will be: for a team or workspace admin an owner switch (Me | My team | My
+ * workspace) heads the form, the name starts as a suggestion the keyring
+ * accepts, and the primary verb names the owner. Given `services` instead of
+ * a type, its first field is the Service (the form's own select) and the
+ * picked service's fields follow.
  * A connection that cannot be used (its `problem`, such as an address its
  * type no longer takes) says why above its fields; Delete is in the footer
  * as for any other.
@@ -49,9 +52,10 @@
  * The footer contract: [Delete] on the left (edit only); [Save] / [Add
  * connection] appears on the first change, left of a stationary [Cancel]; a
  * dirty Cancel, X or Escape asks "Discard changes?"; Save commits and the
- * panel stays open; Delete is confirmed. Opened from a node-panel section,
- * the panel stacks over the node panel and, after Add, returns there with the
- * new connection selected for that section (`onCreated`).
+ * panel stays open; Delete is confirmed. After Add the new connection is
+ * handed back (`onCreated`). An edit also says whether the connection is its
+ * owner's default for its type (with "Make it the default" when it is not)
+ * and which uses resolve to it.
  */
 
 import { CSSProperties, ReactElement, useEffect, useMemo, useRef, useState } from 'react';
@@ -66,6 +70,7 @@ import NodeConfigForm from '../../components/node-config/NodeConfigForm';
 import type { INodeConfigFormHandle } from '../../components/node-config/NodeConfigForm';
 import { OAuthEnvProvider } from '../../components/node-config/OAuthEnvContext';
 import type { IOAuthEnv } from '../../components/node-config/OAuthEnvContext';
+import { ToggleGroup } from '../../components/toggle-group/ToggleGroup';
 import BooleanWidget from '../../components/node-config/widgets/BooleanWidget';
 import EnumWidget from '../../components/node-config/widgets/EnumWidget';
 import PropertyField from '../../components/node-config/widgets/PropertyField';
@@ -74,9 +79,10 @@ import { commonStyles } from '../../themes/styles';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, keptScopes, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, removableSecretPaths, savedWithWarnings, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withoutTypedSecrets, withScopeChoice } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, keptScopes, keyAgainNotes, keyAgainRefusal, levelHeading, levelKey, pointsToWords, removableSecretPaths, savedWithWarnings, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withoutTypedSecrets, withScopeChoice } from './model';
 import type { IKeyAgainRefusal, ITestRun, ScopeChoice } from './model';
 import { TypeTile } from './TypeTile';
+import { addLevelLabel, addVerb } from './view';
 
 // =============================================================================
 // CONSTANTS
@@ -87,6 +93,9 @@ const NAME_ID = 'rr-connection-name';
 
 /** The Service field's element id (adding from the Connections landing). */
 const SERVICE_ID = 'rr-connection-service';
+
+/** The owner switch's element id (adding, for an admin). */
+const OWNER_ID = 'rr-connection-owner';
 
 /** The reach's on/off control's element id (a storage type: every bucket in the account). */
 const EVERY_SCOPE_ID = 'rr-connection-every-scope';
@@ -110,7 +119,7 @@ const styles = {
 		marginBottom: 14,
 	} as CSSProperties,
 
-	// Opened from a node: which node and level the new connection will serve.
+	// Adding: what the new connection will serve, at the owner chosen.
 	forNode: {
 		...commonStyles.textMuted,
 		marginBottom: 14,
@@ -135,9 +144,25 @@ const styles = {
 		...commonStyles.textMuted,
 	} as CSSProperties,
 
-	// "Used by N node choice(s)."
+	// The uses that resolve to it, one per line.
 	usedBy: {
 		...commonStyles.textMuted,
+		lineHeight: 1.7,
+	} as CSSProperties,
+
+	// Whether it is its owner's default, with the verb that makes it so.
+	defaultRow: {
+		...commonStyles.textMuted,
+		display: 'flex',
+		alignItems: 'center',
+		gap: 10,
+		marginBottom: 14,
+	} as CSSProperties,
+
+	// A small heading over a block of the body.
+	blockLabel: {
+		...commonStyles.labelUppercase,
+		marginBottom: 6,
 	} as CSSProperties,
 
 	// Space above a banner in the body.
@@ -180,17 +205,25 @@ export interface IConnectionPanelProps {
 	type?: IConnectionType;
 	/** Adding from the Connections landing: the services to pick from, in a Service field first; the picked one's fields follow. */
 	services?: IConnectionType[];
-	/** The level a new connection is added to, or the edited one's level. */
+	/** The level a new connection is added to (the owner switch's first choice), or the edited one's level. */
 	level: LevelRef;
+	/** Adding: the levels the person may add for; more than one draws the owner switch (Me | My team | My workspace). */
+	levels?: LevelRef[];
 	/** The connection being edited; absent to add one. */
 	connection?: IConnection;
 	/** The caller (level names). */
 	ctx: IAgentConnectionsContext;
-	/** Opened from a node panel: the node the new connection will serve. */
-	forNode?: { agentName: string; nodeTitle: string };
+	/** Adding: what a connection added at a level will serve, in a sentence. */
+	note?: (level: LevelRef) => string;
+	/** Adding: a name the keyring accepts for a connection at a level; the field starts on it and follows the owner until the person types their own. */
+	suggestName?: (level: LevelRef) => string;
+	/** Editing: the uses that resolve to it, as the page names them; absent draws no list. */
+	usedByNames?: string[];
+	/** Editing: makes it its owner's default for its type; absent offers no such verb. */
+	onSetDefault?: () => Promise<void>;
 	/** The keyring operations. */
 	actions: IConnectionActions;
-	/** A new connection was added (the stacked node panel selects it). */
+	/** A new connection was added. */
 	onCreated?: (connection: IConnection) => void;
 	/** The connection was deleted. */
 	onDeleted?: () => void;
@@ -221,16 +254,18 @@ function serviceOptions(services: readonly IConnectionType[]): Array<[unknown, s
  * @param props - {@link IConnectionPanelProps}.
  * @returns The panel.
  */
-export function ConnectionPanel({ type: givenType, services, level, connection, ctx, forNode, actions, onCreated, onDeleted, onClose }: IConnectionPanelProps): ReactElement {
+export function ConnectionPanel({ type: givenType, services, level: givenLevel, levels, connection, ctx, note, suggestName, usedByNames, onSetDefault, actions, onCreated, onDeleted, onClose }: IConnectionPanelProps): ReactElement {
 	const formRef = useRef<INodeConfigFormHandle | null>(null);
 	const editing = connection !== undefined;
+	// Whose a new connection will be: the owner switch moves it
+	const [level, setLevel] = useState<LevelRef>(givenLevel);
 	// The service: the one given, or the one picked in the Service field (none yet: no fields, nothing to add)
 	const [picked, setPicked] = useState('');
 	const type = givenType ?? services?.find((candidate) => candidate.type === picked);
 	const fields = type?.fields ?? null;
 
 	// The baseline the form opened with (moved by a Save that keeps the panel open)
-	const [baseline, setBaseline] = useState(() => ({ name: connection?.name ?? '', config: configOfConnection(connection, fields), connection }));
+	const [baseline, setBaseline] = useState(() => ({ name: connection?.name ?? suggestName?.(givenLevel) ?? '', config: configOfConnection(connection, fields), connection }));
 	const [name, setName] = useState(baseline.name);
 	const [nameTouched, setNameTouched] = useState(false);
 	const [config, setConfig] = useState<IConfigTree>(baseline.config);
@@ -549,6 +584,37 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 		setConfig(withScopeChoice(config, choice, namedScopes.current));
 	};
 
+	/**
+	 * The owner switch: whose the new connection will be. A name still on its
+	 * suggestion follows to the new owner's; one the person typed stays.
+	 *
+	 * @param key - The level's key.
+	 */
+	const handleOwner = (key: string): void => {
+		const next = levels?.find((candidate) => levelKey(candidate) === key);
+		if (!next) return;
+		const suggested = suggestName?.(next);
+		if (suggested !== undefined && name === baseline.name) {
+			setName(suggested);
+			setBaseline((was) => ({ ...was, name: suggested }));
+		}
+		setLevel(next);
+	};
+
+	/** Make it the default: its owner's uses of the type resolve to it. */
+	const handleSetDefault = async (): Promise<void> => {
+		if (busy || !onSetDefault) return;
+		setBusy('saving');
+		setError(null);
+		try {
+			await onSetDefault();
+		} catch (caught) {
+			setError(errorMessage(caught));
+		} finally {
+			setBusy(null);
+		}
+	};
+
 	/** Cancel: a dirty form asks first; silent discard is banned. */
 	const handleCancel = (): void => {
 		if (busy) return;
@@ -578,7 +644,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 			)}
 			{verbs.primary && (
 				<Button variant="primary" small disabled={busy !== null || needsSignIn || (!editing && !fields)} onClick={handleSave}>
-					{busy === 'saving' ? 'Saving…' : verbs.primary}
+					{busy === 'saving' ? 'Saving…' : editing ? verbs.primary : addVerb(level)}
 				</Button>
 			)}
 			<Button variant="ghost" small disabled={busy !== null} onClick={handleCancel}>
@@ -601,11 +667,14 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				busy={busy !== null}
 				footer={footer}
 			>
-				{/* Opened from a node: which node and level the new connection serves */}
-				{forNode && !editing && (
-					<div style={styles.forNode}>
-						When you add it, <b>{`${forNode.agentName} › ${forNode.nodeTitle}`}</b> will use it for {levelObject(level, ctx)}.
-					</div>
+				{/* Adding: what the new connection will serve, at the owner chosen */}
+				{note && !editing && <div style={styles.forNode}>{note(level)}</div>}
+
+				{/* Adding, for an admin: whose it will be */}
+				{!editing && levels && levels.length > 1 && (
+					<PropertyField id={OWNER_ID} title="This connection is for">
+						<ToggleGroup options={levels.map((candidate) => ({ id: levelKey(candidate), label: addLevelLabel(candidate) }))} value={levelKey(level)} onChange={handleOwner} disabled={locked} aria-label="This connection is for" />
+					</PropertyField>
 				)}
 
 				{/* One that cannot be used: why, in the server's words, above its fields; Delete stays in the footer */}
@@ -686,7 +755,31 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 					</div>
 				)}
 
-				{current && current.usedBy !== undefined && <div style={styles.usedBy}>Used by {current.usedBy} node choice(s).</div>}
+				{/* Editing: whether it is its owner's default for its type, and the verb that makes it so */}
+				{connection && type && connection.isDefault !== undefined && (
+					<div style={styles.defaultRow}>
+						{connection.isDefault ? (
+							<span>{connection.level.kind === 'user' ? `Your default for ${type.label}: everything of yours uses it unless you choose otherwise.` : `The default for ${type.label}: everyone in ${levelHeading(connection.level, ctx)} uses it unless they use their own.`}</span>
+						) : (
+							<>
+								<span>{`Not the default for ${type.label}.`}</span>
+								{onSetDefault && connection.canEdit && (
+									<Button variant="secondary" small disabled={busy !== null} onClick={() => void handleSetDefault()}>
+										Make it the default
+									</Button>
+								)}
+							</>
+						)}
+					</div>
+				)}
+
+				{/* Editing: the uses that resolve to it */}
+				{usedByNames && (
+					<div>
+						<div style={styles.blockLabel}>Used by</div>
+						<div style={styles.usedBy}>{usedByNames.length > 0 ? usedByNames.map((line) => <div key={line}>{line}</div>) : 'Nothing uses it.'}</div>
+					</div>
+				)}
 
 				{error && (
 					<div style={styles.bannerGap}>

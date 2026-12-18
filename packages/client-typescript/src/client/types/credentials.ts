@@ -25,12 +25,14 @@
 /**
  * Keyring credential type definitions for the RocketRide TypeScript SDK.
  *
- * A node that reaches an outside service declares a credential type. A
- * connection is a keyring credential owned by one level (a person, a team or
- * the org); each level chooses one of its own connections per node of an
- * agent (a pipeline), and the `.pipe` names none. These are the shapes the `rrext_credentials` command's
- * subcommands take and answer with. No answer here ever carries a secret;
- * only the secret fields a person sends to `create` or `update` do.
+ * A node that reaches an outside service declares a credential type; each such
+ * node of an app or agent is a use. A connection is a keyring credential owned
+ * by one level (a person, a team or the org), and each level has one default
+ * connection per type. A person may choose, for one use, one of their own
+ * connections; the `.pipe` names none. These are the shapes the
+ * `rrext_credentials` command's subcommands take and answer with. No answer
+ * here ever carries a secret; only the secret fields a person sends to
+ * `create` or `update` do.
  */
 
 // =============================================================================
@@ -61,6 +63,14 @@ export interface CredentialSummary {
 	origin: string;
 	/** Whether it can be used now. */
 	status: CredentialStatus;
+	/**
+	 * Whether it is its level's default for its type: the one the level set
+	 * (`setDefault`), else, with none set or the one set not usable, the
+	 * level's oldest connection of the type that a run can use. Every answer
+	 * that carries a connection (`create`, `list`, `get`, `update`, `allow`,
+	 * `setDefault`, `overview`) sets it.
+	 */
+	isDefault?: boolean;
 	/** On a create or update answer, what the saved fields ask for that its node will not do, one sentence each (a region a custom endpoint replaces); absent when there is none. The save stands. */
 	warnings?: string[];
 }
@@ -93,7 +103,7 @@ export interface CredentialRecord extends CredentialSummary {
 	updatedAt: string | null;
 	/** Whether the person may change or delete it: their own always, a team's as its team admin, the org's as an org admin. */
 	canEdit: boolean;
-	/** How many node choices (any level's, in any agent) name it; `list` answers it. */
+	/** How many uses name it: from `list`, the node choices (in any agent) that name it; from `overview`, how many of the caller's uses resolve to it. */
 	usedBy?: number;
 	/**
 	 * Where its key goes, on an `update` that carried the key: its plain sending fields (endpoint, region,
@@ -225,7 +235,7 @@ export interface ConnectionsTeam {
 export interface ConnectionsContext {
 	/** The person. */
 	user: { id: string; name: string };
-	/** Their home team, whose choices their runs fall back to; null without one. */
+	/** Their home team, whose default connections their runs fall back to; null without one. */
 	homeTeam: ConnectionsTeam | null;
 	/** The teams they administer, in their team order. */
 	teamsAdministered: ConnectionsTeam[];
@@ -254,49 +264,82 @@ export interface CredentialTypeInfo {
 	sendingFields?: string[];
 }
 
-/** One level, addressed: a team level names its team. */
-export type ConnectionLevel = { kind: 'user' } | { kind: 'team'; teamId: string } | { kind: 'org' };
+/** Whose a use is: an app's (its key starts with `app:`) or an agent's. */
+export type CredentialUseKind = 'app' | 'agent';
 
-/** The choices made for one node, by level: connection ids. A level absent here chose none. */
-export interface NodeChoices {
-	/** The person's own choice. */
-	user?: string;
-	/** Each team's choice, by team id: their home team's and those of the teams they administer. */
-	teams: Record<string, string>;
-	/** The workspace's choice. */
-	org?: string;
+/** A connection a use resolves to, or may: who owns it and what it is called. */
+export interface CredentialUsing {
+	/** The connection's id. */
+	credentialId: string;
+	/** The name its owner gave it. */
+	name: string;
+	/** Whose it is: the caller's own, their home team's or the workspace's. */
+	scope: CredentialScope;
+	/** The owner's id: the person's, the team's or the org's. */
+	scopeId: string;
+	/** The owner's display name, or its id when the server has no name for it. */
+	scopeName: string;
 }
 
-/** One level's change to one node's choice (`choose`). */
-export interface NodeChoiceChange {
-	/** The level whose choice changes. */
-	level: ConnectionLevel;
-	/** One of that level's own connections, or null to clear its choice. */
-	connectionId: string | null;
+/** One line a use offers: a connection the ladder may reach for it, and whether the caller may choose it. */
+export interface CredentialUseOption extends CredentialUsing {
+	/** Whether the caller may choose it for the use: true only for their own connections. */
+	selectable: boolean;
+	/** Whether it is its level's default for the use's type. */
+	isDefault: boolean;
+	/** Why it is not used while it is listed, in words a person reads (`team connection is used`, `your connection is used`); absent when nothing needs saying. */
+	note?: string;
+	/** Whether the caller may change or delete the connection. */
+	canEdit: boolean;
 }
 
-/** One node of an agent that needs a connection. */
-export interface AgentNode {
+/**
+ * One use: a node of an app or agent that reaches a service, as it resolves
+ * for the caller now. The server walks the ladder (their own choice for the
+ * use, else their own default for the type, else their home team's default,
+ * else the workspace's) and answers the rung that won in `using`.
+ */
+export interface CredentialUse {
+	/** The app's or agent's key: `dev:<project>`, `<developerId>.<pipeId>` or `app:<appId>/<pipe>`. */
+	agentKey: string;
+	/** Its display name, or its key when none is recorded. */
+	agentName: string;
+	/** Whether it is an app's or an agent's. */
+	kind: CredentialUseKind;
 	/** The node's component id in the `.pipe`. */
 	nodeId: string;
-	/** Its display title, or its id when none is recorded. */
-	title: string;
-	/** The credential type it declares. */
+	/** The node's display title, or its id when none is recorded. */
+	nodeTitle: string;
+	/** The credential type the node declares. */
 	type: string;
-	/** What it needs, resolved from its config: scope names and targets (a collection's name); a connection must allow each. */
+	/** What the node needs: scope names and targets (a collection's name); a connection must allow each. */
 	scopes: string[];
-	/** The choices made for it. */
-	choices: NodeChoices;
-	/** The node's component (`rocketride.postgres`), when the server records it: what a Test for the node checks it needs. */
-	provider?: string;
+	/** The connection the use resolves to for the caller now; null when none does, and the use needs their attention. */
+	using: CredentialUsing | null;
+	/** The scopes the use needs that `using` does not allow; empty when none, or when nothing resolves. */
+	missing: string[];
+	/** The caller's own choice for this use, as stored: a connection id, or null when they chose none. */
+	choice: string | null;
+	/** What the use may reach: the workspace's default for the type, the home team's, then each of the caller's own that a run can use, oldest first. */
+	options: CredentialUseOption[];
 }
 
-/** An agent (a pipeline) with the nodes that need a connection (`agents`). */
-export interface AgentConnections {
-	/** The agent's key, as its run reads its choices. */
-	key: string;
-	/** Its display name, or its key when none is recorded. */
-	name: string;
-	/** Its credentialed nodes, in pipeline order. */
-	nodes: AgentNode[];
+/** Everything the Agent Connections screens show, resolved for the caller (`overview`). */
+export interface CredentialsOverview {
+	/** Who the caller is, as `context` answers it. */
+	ctx: ConnectionsContext;
+	/** The caller's own connections, their home team's and the workspace's, each with `isDefault` and `usedBy` (how many of the caller's uses resolve to it). */
+	connections: CredentialRecord[];
+	/** Every use the caller sees, one per node, sorted by agent key then position. */
+	uses: CredentialUse[];
+}
+
+/** What the caller's own runs now use for one use (`use`). */
+export interface CredentialUseChoice {
+	/** The app's or agent's key. */
+	agentKey: string;
+	/** The node's component id. */
+	nodeId: string;
+	/** The caller's stored choice for the use, or null when none is stored (the ladder answers from their default and up). */
+	choice: string | null;
 }

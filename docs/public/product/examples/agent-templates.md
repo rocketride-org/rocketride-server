@@ -42,24 +42,26 @@ rocketride validate support-triage.pipe
 ```
 
 The first validate reports that `llm_1` needs an Anthropic connection, prints
-`support-triage.pipe: invalid` and exits 1. That is expected: the template has
-no connection chosen yet, and the validate added it to Settings > Agent
+`support-triage.pipe: invalid` and exits 1. That is expected: you have no
+Anthropic connection yet, and the validate added the node to Settings > Agent
 Connections.
 
 The Anthropic key is a connection, not part of the template. Open Settings >
 Agent Connections in the RocketRide VS Code extension or the RocketRide web app
 (the engine serves it at its own address, http://localhost:5565 for the engine
-above), add an Anthropic connection and choose it for the template's `llm_1` node. From
-code, the Python SDK does the same with `client.credentials.create()` and
-`client.credentials.choose()`. Then validate again; it now prints
+above) and add an Anthropic connection: your first connection of a type is your
+default for it, so the template's `llm_1` node uses it with nothing more to
+choose. From code, the Python SDK does the same with
+`client.credentials.create()` (and `client.credentials.use()` to pick another of
+your connections for that one node). Then validate again; it now prints
 `support-triage.pipe: valid`:
 
 ```bash
 rocketride validate support-triage.pipe
 ```
 
-The choice is kept per template (each `.pipe` has its own `project_id`), so do
-this for each template you run. A run whose node has no connection chosen is
+A choice of another connection is kept per template (each `.pipe` has its own
+`project_id`). A run whose node has no connection of its type to use is
 refused (`TASK_AUTH_REQUIRED`). Then run the template with the shared runner
 script
 ([`run.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/run.py)):

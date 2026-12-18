@@ -45,8 +45,9 @@ passed with each call, and only for a field the node marks as one; never a
 secret. Stored organization, team and user environment variables have been
 removed: nothing reads them.
 
-Connections are chosen **per node**: a node gets only the connection chosen for
-it, and nodes do not share credential state.
+Connections resolve **per node**: a node gets only its connection (the one of your own you chose for it,
+else your default for its type, else your home team's, else the workspace's), and nodes do not share
+credential state.
 
 ## Choosing a preprocessor
 

@@ -130,7 +130,8 @@ def register(registry: ToolRegistry) -> None:
         'Entries include setup instructions you can relay to the user. An entry with a `connection` '
         'runs on an Agent Connections connection of that type: its status says whether the user has '
         'one (connected, available, unconfirmed, or unavailable here), and its setup says where to '
-        'add one and that it must be chosen for the node. An entry with status "set on the node" '
+        "add one and which one a run uses (the user's default of the type, else their team's, else the "
+        'workspace\'s). An entry with status "set on the node" '
         "takes its secret in its own setting: it is written in the node's config and stored with the "
         'pipeline, and its setup names each such setting by title and path. Pass a name for full '
         'field detail.',

@@ -131,12 +131,14 @@ class NodeTestRunner:
         """
         Give each node whose service declares a credential a connection, chosen for the test's person.
 
-        A node's config names no connection: each level chooses one per
-        node, and a run with none is refused. So the test adds a connection
-        of the node's type to the keyring (its fields and secret fields are
-        the node's ``test.connection``, a ``${NAME}`` value read from the
-        environment) and chooses it at the person's own level, under the key
-        the pipeline's dev run reads its choices under.
+        A node's config names no connection: a run resolves one for its
+        person (their own choice for the node, else a default), and a run
+        with none is refused. So the test adds a connection of the node's
+        type to the keyring (its fields and secret fields are the node's
+        ``test.connection``, a ``${NAME}`` value read from the environment)
+        and makes it the person's own choice for the node (``use``), under
+        the key the pipeline's dev run reads it under: an older connection
+        of the person's of the type (their default) is not the one used.
 
         Args:
             pipeline: The pipeline about to start (``project_id``, ``components``).
@@ -156,11 +158,7 @@ class NodeTestRunner:
                 secret_fields=_from_env(connection.get('secretFields') or {}),
             )
             self._connections.append(created['id'])
-            await self.client.credentials.choose(
-                f'dev:{pipeline["project_id"]}',
-                component['id'],
-                [{'level': {'kind': 'user'}, 'connectionId': created['id']}],
-            )
+            await self.client.credentials.use(f'dev:{pipeline["project_id"]}', component['id'], created['id'])
             print(f'[SETUP] Connection {created["name"]} ({block["type"]}) chosen for {component["id"]}')
 
     async def teardown(self):
