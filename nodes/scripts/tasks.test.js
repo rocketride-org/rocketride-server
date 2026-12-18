@@ -22,6 +22,7 @@ const {
 	makeFullTestAction,
 	makeTestAction,
 	makeContainerRuntimeTestAction,
+	nodeSelectionArgs,
 } = require('./tasks');
 
 // What every test node declares in each of its services files, and no seeded node may declare
@@ -415,13 +416,37 @@ test('nodes:test-full runs the full node tests, the doors tests, then nodes:test
 });
 
 test('nodes:test-full leaves the doors tests out of a run the caller selects', () => {
-	for (const options of [{ pytest: ['-k question'] }, { pytestPattern: 'llm' }, { markers: 'skip_node' }]) {
+	const selections = [
+		{ pytest: ['-k question'] },
+		{ pytestPattern: 'llm' },
+		{ markers: 'skip_node' },
+		{ nodes: 'chunker' },
+	];
+	for (const options of selections) {
 		const { steps } = makeFullTestAction(options);
 		assert.deepStrictEqual(
 			steps.map((step) => (typeof step === 'string' ? step : step.name)),
 			['nodes:test-full:long', 'nodes:test']
 		);
 	}
+});
+
+test('nodes:test --nodes names node folders, all or none, and reaches pytest as --only-nodes', () => {
+	const known = new Set(['chunker', 'parse', 'llm_openai']);
+	assert.deepStrictEqual(nodeSelectionArgs(undefined, known), []);
+	assert.deepStrictEqual(nodeSelectionArgs('all', known), []);
+	assert.deepStrictEqual(nodeSelectionArgs('none', known), ['--only-nodes=none']);
+	assert.deepStrictEqual(nodeSelectionArgs('parse, chunker,,parse', known), ['--only-nodes=chunker,parse']);
+	for (const value of ['', ',', 'chunkr', 'chunker,nosuch', 'none,chunker', 'all,parse', 'core', 'chunker;x']) {
+		assert.throws(() => nodeSelectionArgs(value, known), /^Error: --nodes=/, value);
+	}
+});
+
+test("nodes:test --nodes knows this tree's node folders, and refuses another before anything is built", () => {
+	assert.deepStrictEqual(nodeSelectionArgs('chunker,parse'), ['--only-nodes=chunker,parse']);
+	assert.throws(() => nodeSelectionArgs('core'), /no node folder core/);
+	assert.throws(() => makeTestAction({ test_full: false, nodes: 'nosuch' }), /no node folder nosuch/);
+	assert.throws(() => makeFullTestAction({ nodes: 'nosuch' }), /no node folder nosuch/);
 });
 
 test('nodes:test-full keeps its report-only runs in one listing', () => {

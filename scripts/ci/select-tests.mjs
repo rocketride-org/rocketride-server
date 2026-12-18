@@ -22,7 +22,10 @@
  * node when they list the name or read a file of the node's folder. A change
  * to a node's Python reaches the suites that run it; a change to any other
  * file of the node (services*.json, requirements, README) also reaches the
- * suites that name it.
+ * suites that name it. Within nodes:test, each node's own tests are read the
+ * same way: a changed node also runs the tests of the nodes whose tests run
+ * (or name) it, and a node the test framework puts into every node's pipeline
+ * runs every node's tests.
  *
  * Usage:
  *     node scripts/ci/select-tests.mjs --base origin/feat/named-pipes-v3
@@ -44,9 +47,10 @@
  * In GitHub Actions the selection also goes to $GITHUB_OUTPUT (full, test,
  * targets, nodes, container) and a Markdown table of what was picked and why
  * to $GITHUB_STEP_SUMMARY. `targets` is `test` for a full run, else the
- * builder targets separated by spaces; `nodes` is `all`, the node names
- * separated by commas, or empty for only the node checks that belong to no
- * node.
+ * builder targets separated by spaces; `nodes` (for `builder nodes:test
+ * --nodes=`) is `all`, the node names separated by commas, or `none` for only
+ * the node tests and checks that belong to no node; it is empty when nodes:test
+ * does not run.
  *
  * Exits 0 after a selection, 1 when --check-map finds unmapped files, and 2 on
  * a usage error, a bad map, or a git command that fails.
@@ -101,6 +105,10 @@ const RUN_PATTERNS = [
 	/\bnodes\.([a-z][a-z0-9_]*)/g,
 ];
 const MENTION_PATTERNS = [/\bnodes\/([a-z][a-z0-9_]*)/g, /['"]([a-z][a-z0-9]*_[a-z0-9_]+)['"]/g];
+// The nodes the node test framework puts into every node's pipeline (`'provider': 'webhook'`): a
+// change to one reaches every node's tests. Only a dictionary entry: the framework's docstrings name
+// other nodes as examples (`provider='llm_openai'`)
+const FRAMEWORK_PROVIDER_RE = /['"]provider['"]\s*:\s*['"]([a-z][a-z0-9_]*)['"]/g;
 const PROTOCOL_RE = /"protocol"\s*:\s*"([a-z0-9_]+):\/\//g;
 /**
  * What a node folder's name may be. A path in the pull request gives it, and it
@@ -108,6 +116,9 @@ const PROTOCOL_RE = /"protocol"\s*:\s*"([a-z0-9_]+):\/\//g;
  * otherwise is no node: its files fall in no area and run every suite.
  */
 const NODE_NAME_RE = /^[a-z0-9][a-z0-9_]*$/;
+/** The words `builder nodes:test --nodes=` takes for no list: a folder so named is no node either. */
+const NOT_NODE_NAMES = new Set(['all', 'none']);
+const isNodeName = (name) => NODE_NAME_RE.test(name) && !NOT_NODE_NAMES.has(name);
 const FROM_IMPORT_RE = /^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+([^\n#]+)/gm;
 const IMPORT_RE = /^[ \t]*import[ \t]+([\w., \t]+)/gm;
 
@@ -246,8 +257,7 @@ export class Tree {
 				return new Set(
 					readdirSync(path.join(this.root, sources), { withFileTypes: true })
 						.filter(
-							(entry) =>
-								entry.isDirectory() && NODE_NAME_RE.test(entry.name) && !shared.includes(entry.name)
+							(entry) => entry.isDirectory() && isNodeName(entry.name) && !shared.includes(entry.name)
 						)
 						.map((entry) => entry.name)
 				);
@@ -347,6 +357,53 @@ export class Tree {
 			return result;
 		});
 	}
+
+	/**
+	 * What the node tests use of the nodes: { runs, mentions, everyTest }. `runs` and `mentions` map a
+	 * name to Map(owner -> the first file of the owner's tests that uses it so), over each node's own tests
+	 * (its folder under nodes/test, its test_<node>*.py) and the data files those tests mention by file
+	 * name; `everyTest` maps a node the framework puts into every node's pipeline to the framework file.
+	 * A test that belongs to no node runs on every run of nodes:test: what it uses is not looked at.
+	 */
+	nodeTests() {
+		return this.once('nodeTests', () => {
+			const { tests, framework, references } = this.map.nodes;
+			const found = { runs: new Map(), mentions: new Map(), everyTest: new Map() };
+			const collect = (text, file, owner) => {
+				for (const [patterns, into] of [
+					[RUN_PATTERNS, found.runs],
+					[MENTION_PATTERNS, found.mentions],
+				]) {
+					for (const pattern of patterns) {
+						for (const [, name] of text.matchAll(pattern)) {
+							if (!into.has(name)) into.set(name, new Map());
+							if (!into.get(name).has(owner)) into.get(name).set(owner, file);
+						}
+					}
+				}
+			};
+			const corpus = new Map(); // owner -> the text of its tests
+			for (const file of walk(this.root, tests, isText)) {
+				const owner = nodeOf(file, 'tests', this.map, this);
+				if (!owner) continue;
+				const text = readText(this.root, file);
+				collect(text, file, owner);
+				corpus.set(owner, `${corpus.get(owner) ?? ''}\n${text}`);
+			}
+			for (const file of references.data.flatMap((dir) => walk(this.root, dir, isText))) {
+				const owners = [...corpus].filter(([, text]) => text.includes(path.posix.basename(file)));
+				if (!owners.length) continue;
+				const text = readText(this.root, file);
+				for (const [owner] of owners) collect(text, file, owner);
+			}
+			for (const file of walk(this.root, framework, (rel) => rel.endsWith('.py'))) {
+				for (const [, name] of readText(this.root, file).matchAll(FRAMEWORK_PROVIDER_RE)) {
+					if (!found.everyTest.has(name)) found.everyTest.set(name, file);
+				}
+			}
+			return found;
+		});
+	}
 }
 
 // =============================================================================
@@ -373,7 +430,7 @@ function nodeOf(file, kind, map, tree) {
 	if (kind === 'source') {
 		if (!file.startsWith(`${sources}/`)) return null;
 		const parts = file.slice(sources.length + 1).split('/');
-		return parts.length > 1 && NODE_NAME_RE.test(parts[0]) && !shared.includes(parts[0]) ? parts[0] : null;
+		return parts.length > 1 && isNodeName(parts[0]) && !shared.includes(parts[0]) ? parts[0] : null;
 	}
 	if (!file.startsWith(`${tests}/`)) return null;
 	const parts = file.slice(tests.length + 1).split('/');
@@ -394,7 +451,8 @@ function nodeOf(file, kind, map, tree) {
  *
  * Returns { full, fullReason, test, targets, nodes, container, reasons, files }:
  * `targets` lists the suites (every suite when full), `nodes` is 'all' or a
- * sorted list of node names (empty: only the checks that belong to no node),
+ * sorted list of node names (empty: only the tests and checks that belong to
+ * no node),
  * `reasons` maps a suite to why it runs, `files` gives each changed file its
  * area.
  */
@@ -518,6 +576,7 @@ export function select({ files, labels = [], baseBranch = '', event = 'pull_requ
 			}
 		}
 		const references = tree.references();
+		const nodeTests = tree.nodeTests();
 		for (const [node, { chain, definition }] of chainOf) {
 			const gone = !known.has(node);
 			if (gone) {
@@ -538,6 +597,26 @@ export function select({ files, labels = [], baseBranch = '', event = 'pull_requ
 				const mentioned = (definition || gone) && names.find((name) => mentions.has(name));
 				if (ran) why(suite, `${chain}, run in ${runs.get(ran)}`);
 				else if (mentioned) why(suite, `${chain}, named in ${mentions.get(mentioned)}`);
+			}
+			// The node tests the same way: every node's, when the framework builds each node's pipeline
+			// with it; else those of the nodes whose tests run it, or name it
+			const everyTest = names.find((name) => nodeTests.everyTest.has(name));
+			if (everyTest) {
+				allNodes = true;
+				nodesWhy(`${chain}, in every node's test pipeline (${nodeTests.everyTest.get(everyTest)})`);
+			}
+			// Every node runs already: which others use this one adds nothing
+			if (allNodes) continue;
+			const users = [[nodeTests.runs, 'run']];
+			if (definition) users.push([nodeTests.mentions, 'named']);
+			for (const [into, how] of users) {
+				for (const name of names) {
+					for (const [owner, file] of into.get(name) ?? []) {
+						if (owner === node || nodes.has(owner)) continue;
+						nodes.add(owner);
+						nodesWhy(`${chain}, ${how} in ${file} (node ${owner})`);
+					}
+				}
 			}
 		}
 	}
@@ -566,7 +645,7 @@ export function outputs(selection) {
 		`full=${selection.full}`,
 		`test=${selection.test}`,
 		`targets=${selection.full ? 'test' : selection.targets.join(' ')}`,
-		`nodes=${selection.targets.includes('nodes:test') ? nodes : ''}`,
+		`nodes=${selection.targets.includes('nodes:test') ? nodes || 'none' : ''}`,
 		`container=${selection.container}`,
 	].join('\n');
 }
@@ -595,7 +674,7 @@ export function renderSummary(selection) {
 					? 'every node'
 					: selection.nodes.length
 						? selection.nodes.map(code).join(', ')
-						: 'none: only the checks that belong to no node';
+						: 'none: only the tests and checks that belong to no node';
 			lines.push(`Node tests: ${nodes}.`, '');
 		}
 	}
@@ -625,9 +704,8 @@ function renderText(selection) {
 			for (const reason of selection.reasons.get(suite) ?? []) lines.push(`    ${reason}`);
 		}
 		if (selection.targets.includes('nodes:test')) {
-			lines.push(
-				`nodes: ${selection.nodes === 'all' ? 'all' : selection.nodes.join(', ') || '(only the common checks)'}`
-			);
+			const nodes = selection.nodes === 'all' ? 'all' : selection.nodes.join(', ');
+			lines.push(`nodes: ${nodes || 'none (only the tests and checks of no node)'}`);
 		}
 	}
 	lines.push(`container:test: ${selection.container ? 'yes' : 'no'}`);

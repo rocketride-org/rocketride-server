@@ -59,6 +59,19 @@ const FIXTURE = {
 	'packages/client-typescript/tests/x.test.ts': "it('runs', () => {});\n",
 	'testdata/flows.pipe': '{ "components": [{ "provider": "lonely" }] }\n',
 	'testdata/unread.pipe': '{ "components": [{ "provider": "plain" }] }\n',
+	// The tests of tool_user run sink_echo, name tool_named, and read a data file that runs via_data
+	'nodes/src/nodes/tool_user/IGlobal.py': 'import os\n',
+	'nodes/src/nodes/sink_echo/IGlobal.py': 'import os\n',
+	'nodes/src/nodes/tool_named/IGlobal.py': 'import os\n',
+	'nodes/src/nodes/tool_named/services.json': '{ "protocol": "named://" }\n',
+	'nodes/src/nodes/via_data/IGlobal.py': 'import os\n',
+	'nodes/test/tool_user/test_pipeline.py':
+		"PIPE = [{'provider': 'sink_echo'}]\nSPEC = 'nodes/tool_named/services.json'\nFLOW = 'echo_flow.pipe'\n",
+	'testdata/echo_flow.pipe': '{ "components": [{ "provider": "via_data" }] }\n',
+	// The framework puts response_sink into every node's pipeline; its docstring only names llm_alpha
+	'nodes/src/nodes/response_sink/IGlobal.py': 'import os\n',
+	'nodes/test/framework/pipeline.py':
+		`"""Credentials, e.g. (provider='llm_alpha')."""\n` + "SINK = {'id': 's', 'provider': 'response_sink'}\n",
 };
 
 let root;
@@ -269,6 +282,33 @@ describe('select: nodes', () => {
 		}
 	});
 
+	it('runs the tests of another node that run the changed node, on any change to it', () => {
+		const s = pick('nodes/src/nodes/sink_echo/IGlobal.py');
+		assert.deepEqual(s.targets, ['nodes:test', 'docs:test']);
+		assert.deepEqual(s.nodes, ['sink_echo', 'tool_user']);
+		const chain = 'nodes/src/nodes/sink_echo/IGlobal.py → node sink_echo';
+		assert.ok(
+			s.reasons
+				.get('nodes:test')
+				.includes(`${chain}, run in nodes/test/tool_user/test_pipeline.py (node tool_user)`)
+		);
+		// Through a data file those tests read
+		assert.deepEqual(pick('nodes/src/nodes/via_data/IGlobal.py').nodes, ['tool_user', 'via_data']);
+	});
+
+	it('runs the tests of another node that only name the changed node for a change to its definition', () => {
+		assert.deepEqual(pick('nodes/src/nodes/tool_named/IGlobal.py').nodes, ['tool_named']);
+		assert.deepEqual(pick('nodes/src/nodes/tool_named/services.json').nodes, ['tool_named', 'tool_user']);
+	});
+
+	it("runs every node's tests for a node the test framework puts into every node's pipeline", () => {
+		const s = pick('nodes/src/nodes/response_sink/IGlobal.py');
+		assert.equal(s.nodes, 'all');
+		assert.match(s.reasons.get('nodes:test').join('\n'), /every node's test pipeline \(nodes\/test\/framework\//);
+		// A node the framework only names in a docstring is no such node
+		assert.deepEqual(pick('nodes/src/nodes/llm_alpha/IGlobal.py').nodes, ['llm_alpha', 'tool_beta', 'tool_gamma']);
+	});
+
 	it('runs every node and the clients for the shared node code', () => {
 		assert.equal(pick('nodes/src/nodes/constraints.lock').nodes, 'all');
 		const s = pick('nodes/src/nodes/core/shared.py');
@@ -283,7 +323,8 @@ describe('select: nodes', () => {
 	});
 
 	it('runs every suite for a node folder whose name could not go on a command line', () => {
-		for (const name of ['bad name', 'semi;colon', 'new\nline', '$(x)', 'Upper']) {
+		// all and none are words of builder nodes:test --nodes, not node names
+		for (const name of ['bad name', 'semi;colon', 'new\nline', '$(x)', 'Upper', 'all', 'none']) {
 			const s = pick(`nodes/src/nodes/${name}/IGlobal.py`);
 			assert.equal(s.full, true, name);
 			assert.match(s.fullReason, /in no area/, name);
@@ -358,7 +399,8 @@ describe('output', () => {
 			'full=true\ntest=true\ntargets=test\nnodes=all\ncontainer=true'
 		);
 		assert.equal(outputs(pick('LICENSE')), 'full=false\ntest=false\ntargets=\nnodes=\ncontainer=false');
-		assert.match(outputs(pick('tests/test_lint_node_code.py')), /\nnodes=\n/);
+		// nodes:test with no node of its own: the tests and checks that belong to no node
+		assert.match(outputs(pick('tests/test_lint_node_code.py')), /\nnodes=none\n/);
 	});
 
 	it('explains every suite in the summary', () => {

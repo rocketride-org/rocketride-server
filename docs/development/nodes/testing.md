@@ -535,6 +535,29 @@ Integration tests execute the test cases defined in `services*.json` through a l
 ./builder nodes:test-full --pytest-pattern="llm"
 ```
 
+### The tests of some nodes
+
+```bash
+# The tests of chunker and parse, every test that belongs to no node, and the checks
+./builder nodes:test --nodes=chunker,parse
+
+# Only the tests that belong to no node, and the checks
+./builder nodes:test --nodes=none
+```
+
+A test belongs to a node when it is the node's dynamic test (the `test` block of its `services*.json`),
+when it is in the node's folder under `nodes/test` (`nodes/test/chunker/...`), or when its file is
+`nodes/test/test_<node>.py` or `test_<node>_*.py`; the longest node name wins, so
+`test_llm_openai_api_x.py` is `llm_openai_api`'s, not `llm_openai`'s. Every other test belongs to no node
+(the framework's own tests, the contracts, the tests that read every node) and runs whatever `--nodes`
+names, as do the static checks in `tests/`. `--nodes=all` is the same as no `--nodes`. A name that is no
+folder of `nodes/src/nodes` is refused before anything is built.
+
+CI gives `--nodes` the nodes a pull request changes, with every node whose tests use one of them
+(`scripts/ci/select-tests.mjs`). A test file that belongs to one node but runs another (puts it in a
+pipeline, opens it by protocol, imports it) is found that way, so put such a test where it belongs: with
+the node it tests.
+
 ### Test dependencies
 
 A node installs its `requirements.txt` only when a pipeline first loads it. A test
@@ -577,7 +600,7 @@ everything its `test` task runs:
 
 The doors' tests are with the nodes because the door nodes (`rocketride_sql`,
 `rocketride_vector`, `rocketride_graph`) are what use the doors. A `nodes:test-full`
-run that selects tests (`--pytest`, `--pytest-pattern`, `--markers`) leaves them out:
+run that selects tests (`--pytest`, `--pytest-pattern`, `--markers`, `--nodes`) leaves them out:
 the selection names node tests. To run the doors' tests, or some of them, by themselves:
 
 ```bash
