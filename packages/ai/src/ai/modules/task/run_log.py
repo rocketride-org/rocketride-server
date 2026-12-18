@@ -82,6 +82,7 @@ from ai.constants import (
     CONST_LOG_KF_OPEN_CEILING,
 )
 
+from rocketride._json_numbers import dumps_json
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
 from ai.account.store import StorageError, StorageNotFoundError, Store
@@ -875,7 +876,7 @@ async def _salvage_stream(
                     control['completed'] = True
             try:
                 await file_store.put_bytes(
-                    ctrl_path, json.dumps(control, separators=(',', ':'), default=str).encode('utf-8')
+                    ctrl_path, dumps_json(control, separators=(',', ':'), default=str).encode('utf-8')
                 )
             except Exception:
                 return False
@@ -1071,7 +1072,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
     Returns:
         The original message if within the cap, else a truncated copy.
     """
-    line = json.dumps(message, separators=(',', ':'), default=str)
+    line = dumps_json(message, separators=(',', ':'), default=str)
     if len(line) <= max_bytes:
         return message
 
@@ -1110,7 +1111,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
             if isinstance(body.get(name), str):
                 body[name] = _cut_message(body[name], sealed)
     clipped['__truncated'] = True
-    if isinstance(body, dict) and len(json.dumps(clipped, separators=(',', ':'), default=str)) > max_bytes:
+    if isinstance(body, dict) and len(dumps_json(clipped, separators=(',', ':'), default=str)) > max_bytes:
         if status:
             # A status is a reader's whole snapshot: it keeps its counts and state, losing its largest fields only
             _shrink_status(clipped, max_bytes, sealed)
@@ -1145,7 +1146,7 @@ def _shrink_status(clipped: Dict[str, Any], max_bytes: int, sealed: bool) -> Non
 
     def size(value: Any) -> int:
         """The serialized length of ``value``, as the line will hold it."""
-        return len(json.dumps(value, separators=(',', ':'), default=str))
+        return len(dumps_json(value, separators=(',', ':'), default=str))
 
     # Every text field at most as long as a status message, the identity's short ones untouched by it
     for name, value in list(body.items()):
@@ -1235,7 +1236,7 @@ def _bound_messages(messages: List[Any], budget: int, sealed: bool) -> List[Any]
         # Each message at its capped length, counted as the line will hold it (escapes included)
         if isinstance(item, str):
             item = _cut_message(item, sealed)
-        size = len(json.dumps(item, separators=(',', ':'), default=str)) + 1
+        size = len(dumps_json(item, separators=(',', ':'), default=str)) + 1
         if kept and used + size > budget:
             break
         kept.append(item)
@@ -2039,7 +2040,7 @@ class RunLogWriter:
         if self._active_bytes == 0:
             # The keyframe is the state built from sealed records: stamped as one, so it is read the same way
             line = (
-                json.dumps({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str)
+                dumps_json({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str)
                 + '\n'
             )
             self._active_file.write(line)
@@ -2061,7 +2062,7 @@ class RunLogWriter:
         # The codec may have rebuilt the record (a status delta): the stamp rides the line as written
         if isinstance(message, dict) and message.get(SEAL_STAMP) != SEAL_VERSION:
             message = {**message, SEAL_STAMP: SEAL_VERSION}
-        line = json.dumps(message, separators=(',', ':'), default=str) + '\n'
+        line = dumps_json(message, separators=(',', ':'), default=str) + '\n'
         self._active_file.write(line)
         self._active_bytes += len(line)
 
@@ -2704,7 +2705,7 @@ class RunLogWriter:
             # One request: cancelled (a bounded stop), it leaves the stored control as it was
             await self._store.put_bytes(
                 self._control_path(),
-                json.dumps(target, separators=(',', ':'), default=str).encode('utf-8'),
+                dumps_json(target, separators=(',', ':'), default=str).encode('utf-8'),
             )
             return True
         except Exception as e:
@@ -3312,7 +3313,7 @@ class RunLogReader:
                 return
             await self._store.put_bytes(
                 self._control_path(),
-                json.dumps(control if state is None else state, separators=(',', ':'), default=str).encode('utf-8'),
+                dumps_json(control if state is None else state, separators=(',', ':'), default=str).encode('utf-8'),
             )
 
         def _apply_dropped(
