@@ -65,6 +65,8 @@ import secrets
 import threading
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from rocketride._json_numbers import dumps_json
+
 from .credential_scrub import MASK, held_spans, replace_spans
 
 #: The stamp every record of a sealing writer carries: ``{"seal": 1}``
@@ -188,11 +190,15 @@ def client_chunk(text: str) -> str:
     Returns:
         The chunk to serve.
     """
-    if not any(marker in text for marker in ('\\ue000', '\\ue002', TOKEN_START, ESCAPE)):
+    seal_markers = ('\\ue000', '\\ue002', TOKEN_START, ESCAPE)
+    nonfinite_markers = ('NaN', 'Infinity')
+    if not any(marker in text for marker in (*seal_markers, *nonfinite_markers)):
         return text
     served: List[str] = []
     for line in text.splitlines(keepends=True):
-        if '"seal"' not in line or not any(marker in line for marker in ('\\ue000', '\\ue002', TOKEN_START, ESCAPE)):
+        maybe_sealed = '"seal"' in line and any(marker in line for marker in seal_markers)
+        maybe_nonfinite = any(marker in line for marker in nonfinite_markers)
+        if not maybe_sealed and not maybe_nonfinite:
             served.append(line)
             continue
         body = line.rstrip('\r\n')
@@ -202,10 +208,12 @@ def client_chunk(text: str) -> str:
         except ValueError:
             served.append(line)
             continue
-        if not is_sealed_record(record):
+        if is_sealed_record(record):
+            record = client_record(record)
+        elif not maybe_nonfinite:
             served.append(line)
             continue
-        served.append(json.dumps(client_record(record), separators=(',', ':'), default=str) + ending)
+        served.append(dumps_json(record, separators=(',', ':'), default=str) + ending)
     return ''.join(served)
 
 

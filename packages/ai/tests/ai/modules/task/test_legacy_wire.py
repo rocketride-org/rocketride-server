@@ -429,6 +429,13 @@ def test_a_segment_line_that_is_not_json_is_passed_on():
     assert legacy_wire.encode(response) is response
 
 
+def test_encode_segment_line_replaces_nonfinite_floats_with_null():
+    """Re-serializing a legacy SSE line never emits bare Infinity/NaN tokens."""
+    line = '{"type":"event","event":"apaevt_sse","body":{"pipeId":7,"v":Infinity,"n":NaN}}\n'
+    out = legacy_wire.encode(_log_response({'data': line, 'final': True}))['body']['data']
+    assert 'Infinity' not in out and 'NaN' not in out and json.loads(out)['body']['pipe_id'] == 7
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('build', [_read_response, _segment_response])
 async def test_a_log_response_through_the_connection(build):
