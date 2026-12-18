@@ -68,7 +68,7 @@ def _replace_in_paragraph(paragraph, find: str, replace: str) -> int:
     """Replace every occurrence of ``find`` with ``replace`` in a paragraph; return the count.
 
     Single pass, computed from the paragraph's ORIGINAL text
-    (``paragraph.text``, the concatenation of every run's text at the
+    (the concatenation of each run group's text at the
     moment this function is called) — never from text already mutated by
     an earlier pass. Re-scanning mutated text is how a two-pass
     run-then-paragraph approach double-counts and corrupts the result
@@ -85,35 +85,98 @@ def _replace_in_paragraph(paragraph, find: str, replace: str) -> int:
 
     - **Single run**: set that run's text directly — formatting is
       unaffected.
-    - **Multiple runs**: set the first run's text to the whole new
-      paragraph text and blank every other run. The first run's
+    - **Multiple runs**: write the new text into the first run that
+      holds text and blank the others. The first run's
       formatting wins for the entire merged text — a paragraph made of
       multiple runs (whether or not the match itself spans a run
       boundary) loses its intra-paragraph formatting (bold/italic/etc.
       boundaries) on any replacement. This is a known, documented
       trade-off of a plain read-modify-write text replace; it is not a
       substitute for a real Word editing session.
+
+    Each hyperlink's runs are replaced as their own group, apart from the
+    plain runs around it, so link text stays inside its link. Within a group,
+    a picture or page break splits the text: each side is replaced on its own
+    and stays on its side, and a match across one is not replaced.
     """
-    original = paragraph.text
-    count = original.count(find)
-    if count == 0:
-        return 0
-    new_text = original.replace(find, replace)
-    runs = paragraph.runs
-    if runs:
-        runs[0].text = new_text
-        for run in runs[1:]:
-            run.text = ''
+    from docx.oxml import OxmlElement
+
+    count = 0
+    for runs in _run_groups(paragraph):
+        for segment in _text_segments(runs):
+            original = ''.join(str(e) for e in segment)
+            found = original.count(find)
+            if found == 0:
+                continue
+            count += found
+            # The new text takes the place of the segment's first text element; the rest are dropped
+            parent = segment[0].getparent()
+            at = parent.index(segment[0])
+            for e in segment:
+                e.getparent().remove(e)
+            scratch = OxmlElement('w:r')
+            scratch.text = original.replace(find, replace)
+            for i, e in enumerate(list(scratch)):
+                parent.insert(at + i, e)
     return count
+
+
+def _text_segments(runs) -> list[list]:
+    """Split the text elements ``Run.text`` reads across ``runs`` at anything else (a picture, a page break)."""
+    from docx.oxml.ns import qn
+
+    text_tags = {qn(f'w:{tag}') for tag in ('br', 'cr', 'noBreakHyphen', 'ptab', 't', 'tab')}
+    no_content_tags = {qn('w:rPr'), qn('w:lastRenderedPageBreak')}
+    segments: list[list] = [[]]
+    for run in runs:
+        for e in run._r.iterchildren():
+            if e.tag in no_content_tags:
+                continue
+            # A page break is a w:br that reads as ''
+            if e.tag in text_tags and str(e):
+                segments[-1].append(e)
+            elif segments[-1]:
+                segments.append([])
+    return [segment for segment in segments if segment]
+
+
+def _run_groups(paragraph) -> list[list]:
+    """Split a paragraph into runs of contiguous plain text and each hyperlink's runs, in order."""
+    groups: list[list] = []
+    plain: list = []
+    for item in paragraph.iter_inner_content():
+        # A Hyperlink has .runs; a Run does not
+        if hasattr(item, 'runs'):
+            if plain:
+                groups.append(plain)
+                plain = []
+            if item.runs:
+                groups.append(item.runs)
+        else:
+            plain.append(item)
+    if plain:
+        groups.append(plain)
+    return groups
+
+
+def _iter_cells(doc):
+    """Yield every table cell once, a merged cell included."""
+    seen = set()
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                # A merged cell is yielded once per grid column it spans
+                if cell._tc in seen:
+                    continue
+                seen.add(cell._tc)
+                yield cell
 
 
 def _iter_all_paragraphs(doc):
     """Yield every paragraph in the document body and in every table cell."""
     yield from doc.paragraphs
-    for table in doc.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                yield from cell.paragraphs
+    for cell in _iter_cells(doc):
+        yield from cell.paragraphs
 
 
 class IInstance(MicrosoftToolInstanceBase):
@@ -177,10 +240,7 @@ class IInstance(MicrosoftToolInstanceBase):
         content, _etag = download_docx(self._auth(), self._base(), file)
         doc = docx.Document(BytesIO(content))
         parts = [p.text for p in doc.paragraphs]
-        for table in doc.tables:
-            for row in table.rows:
-                for cell in row.cells:
-                    parts.append(cell.text)
+        parts.extend(cell.text for cell in _iter_cells(doc))
         return {'text': '\n'.join(parts)}
 
     # =======================================================================
@@ -287,10 +347,11 @@ class IInstance(MicrosoftToolInstanceBase):
             },
         },
         description=(
-            'Find and replace text throughout a .docx: every body paragraph and every table cell. Each '
-            'matching paragraph is replaced as a whole (single pass over its original text, so a '
-            'replacement that itself contains the search text is never re-matched). Paragraphs with no '
-            'match are untouched; a paragraph made of multiple text runs loses its intra-paragraph '
+            'Find and replace text throughout a .docx: every body paragraph and every top-level table '
+            'cell. A paragraph is matched per run group: its contiguous plain text, and each hyperlink '
+            'on its own, so a match that crosses a hyperlink edge is not replaced (single pass over the '
+            "group's original text, so a replacement that itself contains the search text is never "
+            're-matched). Groups with no match are untouched; a group made of multiple text runs loses its '
             'formatting boundaries when it does match. Re-uploads with an If-Match precondition. Returns '
             '{replacements: <count>}. Requires the write tier.'
         ),
