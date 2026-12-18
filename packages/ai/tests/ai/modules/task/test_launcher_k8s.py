@@ -49,7 +49,7 @@ import tarfile
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -82,6 +82,8 @@ from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in
 from .test_launcher_docker import _LAUNCH_HOME_NAMES, _running_engine
+from .test_task_engine import _console, _ending_task, _HeldCommand, _MadeLate, _stop_while_rolling_back
+from .test_task_engine import _stop_while_starting
 
 TOKEN_SHA = 'a' * 64
 SELECTOR = 'rocketride.eas=host-a_5565-7fbe1a96'
@@ -1947,6 +1949,22 @@ async def test_a_watch_that_cannot_be_started_again_is_tried_again(monkeypatch):
     assert settle == k8.CONST_WATCH_SETTLE
 
 
+async def test_a_pod_counted_lost_takes_the_code_and_reason_the_new_watch_shows_after_the_listing(monkeypatch):
+    """The listing can come back before the new watch's lines about a pod that has gone since (#3503)."""
+    _no_waiting(monkeypatch)
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    cli.responses['get'] = CliResult(0, 'some-other-pod', '')
+    cli.watches[0].exit(1)
+    assert await launch.wait() == -9
+    cli.emit('Failed', exit_code='137', reason='OOMKilled')
+    cli.emit('Failed', exit_code='137', reason='OOMKilled', event='DELETED')
+    await _settle()
+    assert launch.returncode == 137
+    assert await launch.oom_killed()
+    assert launch.lost is None
+
+
 async def test_a_pod_that_went_while_the_watch_was_down_is_lost(monkeypatch):
     """The new watch lists the pods that exist and says nothing of one that is gone."""
     _no_waiting(monkeypatch)
@@ -2017,6 +2035,25 @@ async def test_kill_leaves_a_pod_whose_end_the_watch_showed_during_the_look():
     assert await launch.wait() == 7
     assert cli.deletes('pod') == []
     assert launch.lost is None
+    assert launch.ended_before_kill
+
+
+async def test_kill_keeps_the_code_its_look_found_while_a_resync_counted_the_pod_lost():
+    """A resync can count the pod lost while the look is on its way: the code the look found stands (#3503)."""
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+
+    def look(args, stdin):
+        """The pod has ended for the look; the listing of a resync misses it before the answer is back."""
+        launch._pod.lost()
+        return CliResult(0, '7|Error', '')
+
+    cli.responses['get'] = look
+    launch.kill()
+    await asyncio.gather(*launch._signals)
+    assert launch.returncode == 7
+    assert launch.lost is None
+    assert cli.deletes('pod') == []
 
 
 @pytest.mark.parametrize(
@@ -2037,6 +2074,61 @@ async def test_kill_keeps_the_reason_a_pod_that_has_ended_shows(reason, oom_kill
     assert await launch.oom_killed() is oom_killed
     assert launch.lost == lost
     assert cli.deletes('pod') == []
+
+
+async def _end_with_a_late_watch(cli, monkeypatch):
+    """
+    Start a pod task and end its run while the watch shows nothing: the engine's wait runs out and it kills (#3503).
+
+    Returns:
+        The engine, its teardown done.
+    """
+    monkeypatch.setattr(task_engine, 'CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.2)
+    t = _ending_task(None)
+    del t._process_exit_code
+    t._launcher = SimpleNamespace(isolated=True)
+    t._launch = await _launcher(cli).start(_spec())
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': AsyncMock()}
+    await TaskEngine._terminated(t)
+    return t
+
+
+@pytest.mark.parametrize(
+    'reason, crash',
+    [
+        ('OOMKilled', "SIGKILL (code 9): the kernel's out-of-memory killer ended the task (OOMKilled)"),
+        ('Error', 'SIGKILL (code 9)'),
+    ],
+    ids=['oom-killed', 'killed-from-outside'],
+)
+async def test_a_pod_the_kill_finds_ended_is_judged_by_its_own_code(reason, crash, monkeypatch):
+    """The watch shows the end later than the engine's wait: the kill's look finds it, and the kill ended nothing.
+
+    The 137 is the pod's own, so it reads as the SIGKILL it was, not as the engine's kill.
+    """
+    cli = FakeKubectl(get=CliResult(0, f'137|{reason}', ''))
+    t = await _end_with_a_late_watch(cli, monkeypatch)
+    assert (t._status.status, t._status.exitCode) == ('Stopped unexpectedly', 137)
+    assert _console(t) == [f'Unexpected termination: {crash}\n']
+    assert cli.deletes('pod') == []
+
+
+async def test_a_pod_the_kill_deletes_is_the_engines_stop_whatever_its_end_shows(monkeypatch):
+    """The look finds the pod running and the engine deletes it: its 137 is the engine's kill, and no OOM question."""
+
+    def delete(args, stdin):
+        """The cluster takes the delete, and the watch then shows the end."""
+        cli.emit('Failed', exit_code='137', reason='OOMKilled')
+        return CliResult(0, '', '')
+
+    cli = FakeKubectl(get=CliResult(0, '', ''), **{'delete pod': delete})
+    oom_killed = AsyncMock(return_value=True)
+    monkeypatch.setattr(k8.K8sLaunch, 'oom_killed', oom_killed)
+    t = await _end_with_a_late_watch(cli, monkeypatch)
+    assert len(cli.deletes('pod')) == 1
+    assert (t._status.status, t._status.exitCode) == ('Stopped', 137)
+    assert _console(t) == []
+    oom_killed.assert_not_awaited()
 
 
 def _timed_out(args, stdin):
@@ -2297,6 +2389,92 @@ async def test_a_failure_after_create_deletes_the_job(failing):
     server.release_port.assert_not_called()
 
 
+@pytest.mark.parametrize('failing', ['attach', 'port'])
+async def test_a_stop_while_a_failed_start_rolls_back_lets_the_rollback_finish(failing):
+    """The start failed, and a stop's one cancel comes while its rollback deletes the Job (#3503).
+
+    The delete runs to its end, and the start's own failure is raised: cut short, the Job would stay, watched by no
+    one, with its pod waiting for room.
+    """
+    cli = FakeKubectl()
+    server = _server()
+    if failing == 'attach':
+        cli.attach_error = OSError('no kubectl binary')
+    else:
+        server.assign_port.side_effect = RuntimeError('no free port')
+    removal = _HeldCommand(cli, lambda args: args[:2] == ['delete', 'job'])
+    start = _launcher(cli, server=server).start(_spec())
+    await _stop_while_rolling_back(start, removal, OSError if failing == 'attach' else RuntimeError)
+    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+
+
+@pytest.mark.parametrize('when', ['before the timeout', 'after the first removal', 'never'])
+async def test_a_create_timed_out_deletes_the_job_the_api_server_made(when, monkeypatch):
+    """The CLI's timeout cut kubectl create short, while the API server made the Job all the same: before the
+    rollback's first delete, after it, or not at all (#3503).
+
+    The rollback deletes it by its name, and looks for it again for one more CLI timeout: that window ends the wait
+    when none comes.
+    """
+    monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_POLL', 0.01)
+    if when == 'never':
+        monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_WINDOW', 0.1)
+    cli = FakeKubectl()
+    api_server = _MadeLate(
+        cli,
+        created=lambda args, stdin: json.loads(stdin)['metadata']['name'] if args[0] == 'create' else None,
+        removed=lambda args: args[2:3] if args[:2] == ['delete', 'job'] else [],
+        timeout=K8sError('kubectl create timed out after 60 s'),
+        when=when,
+        answer=lambda names, found: CliResult(0, f'job.batch/{found[0]}\n' if found else '', ''),
+    )
+    with pytest.raises(K8sError, match='timed out'):
+        await _launcher(cli).start(_spec())
+    assert not await api_server.left(), 'the Job the API server made is left'
+    deletes = [call for call in cli.calls if call.args[:2] == ['delete', 'job']]
+    assert all(
+        delete.args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false', '-o', 'name']
+        for delete in deletes
+    )
+    assert (len(deletes) == 1) if when == 'before the timeout' else (len(deletes) > 1)
+    if when == 'never':
+        # About 11 looks 0.01 s apart in 0.1 s, with no pause thousands; each given what is left of the window
+        assert len(deletes) <= 20
+        assert all(delete.timeout <= 0.1 for delete in deletes)
+
+
+def _kubectl_missing(args, stdin):
+    raise FileNotFoundError(2, 'No such file or directory', 'kubectl')
+
+
+@pytest.mark.parametrize(
+    'create, error, match',
+    [
+        # A Job of that name exists, another run's
+        pytest.param(
+            CliResult(
+                1,
+                '',
+                'Error from server (AlreadyExists): error when creating "STDIN": jobs.batch "rr-x" already exists',
+            ),
+            K8sError,
+            'AlreadyExists',
+            id='name taken',
+        ),
+        # No create reached the API server
+        pytest.param(_kubectl_missing, FileNotFoundError, 'No such file', id='kubectl did not start'),
+    ],
+)
+async def test_a_create_that_made_no_job_of_this_run_deletes_nothing(create, error, match, monkeypatch):
+    """The create made no Job of this run, so the rollback deletes none, nor looks for one."""
+    monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_POLL', 0.01)
+    monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_WINDOW', 0.1)
+    cli = FakeKubectl(create=create)
+    with pytest.raises(error, match=match):
+        await _launcher(cli).start(_spec())
+    assert [call.args for call in cli.calls if call.args[:2] == ['delete', 'job']] == []
+
+
 async def test_an_attach_that_does_not_take_the_start_stream_is_given_up():
     cli = FakeKubectl()
     original = cli.attach
@@ -2393,6 +2571,33 @@ async def test_a_start_that_is_cancelled_deletes_the_job():
     with pytest.raises(asyncio.CancelledError):
         await starting
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+
+
+async def test_a_stop_while_the_pod_is_pending_cancels_the_start_and_deletes_the_job(monkeypatch):
+    """No room in the cluster, or an image still pulling: the stop does not wait out the start's timeout (#3503)."""
+    cli = FakeKubectl()
+    cli.pod_events = [('Pending', '', '', 'ContainerCreating')]
+    reached = asyncio.Event()
+    create = cli.responses['create']
+    cli.responses['create'] = lambda args, stdin: reached.set() or create(args, stdin)
+    await _stop_while_starting(_launcher(cli), reached, monkeypatch)
+    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+
+
+async def test_a_stop_during_create_deletes_the_job_the_api_server_makes_after_it(monkeypatch):
+    """A stop while kubectl create runs: the API server makes the Job even when its kubectl is killed, and a delete
+    right after the kill can find nothing yet (#3503). The start waits for the create's answer, then deletes the Job.
+    """
+    cli = FakeKubectl()
+    cli.pod_events = [('Pending', '', '', '')]
+    api_server = _MadeLate(
+        cli,
+        created=lambda args, stdin: json.loads(stdin)['metadata']['name'] if args[0] == 'create' else None,
+        removed=lambda args: args[2:3] if args[:2] == ['delete', 'job'] else [],
+    )
+    await _stop_while_starting(_launcher(cli), api_server.reached, monkeypatch)
+    assert not await api_server.left(), 'the Job the API server made after the stop is left'
+    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
 
 
 # ---------------------------------------------------------------------------
