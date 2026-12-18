@@ -230,8 +230,12 @@ jobs:
       - name: Fail on sanitizer reports
         if: always() && env.SANITIZER_REPORT_DIR != ''
         run: |
-          node scripts/ci/sanitizer-symbolize.mjs "$SANITIZER_REPORT_DIR"
-          node scripts/ci/sanitizer-report.mjs "$SANITIZER_REPORT_DIR"
+          # A symbolizer that cannot run leaves the reports unchanged: the report
+          # script still groups them in the job summary, and the step still fails.
+          status=0
+          node scripts/ci/sanitizer-symbolize.mjs "$SANITIZER_REPORT_DIR" || status=$?
+          node scripts/ci/sanitizer-report.mjs "$SANITIZER_REPORT_DIR" || status=$?
+          exit "$status"
 
       # storage-cleanup.yml deletes artifacts older than 3 days; the job summary
       # keeps the grouped reports for as long as the run.
