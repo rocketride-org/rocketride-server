@@ -1086,6 +1086,40 @@ async def test_a_container_that_never_starts_is_removed(monkeypatch, states, end
     assert 'wait' not in cli.commands()
 
 
+#: A value the engine masks in what a task writes
+TASK_SECRET = 'placeholder-task-value-000123'
+
+
+def _masked(text):
+    """The spec's mask (LaunchSpec.scrub), a stand-in for the engine's that knows one value: it reads ***."""
+    return text.replace(TASK_SECRET, '***')
+
+
+def _cut_through_the_secret(head=''):
+    """Text whose last 4000 characters start with the secret's last 10: cut before it is masked, they show."""
+    return f'{head}{TASK_SECRET}{"y" * 3990}'
+
+
+@pytest.mark.parametrize('cut', [False, True], ids=['whole', 'cut'])
+@pytest.mark.parametrize(
+    'states, end',
+    [(['created'], {'returncode': 1}), (['created', 'gone'], {'exit_code': 1})],
+    ids=['exited', 'refused'],
+)
+async def test_what_a_container_that_never_starts_said_is_masked_before_it_is_cut(monkeypatch, states, end, cut):
+    """The CLI's stderr in the start's error goes through the spec's mask whole: no piece of a held value is left."""
+    monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
+    head = 'Error response from daemon: '
+    said = _cut_through_the_secret(head) if cut else f'{head}{TASK_SECRET} refused'
+    cli = FakeCli()
+    cli.states = states
+    cli.start_cli = dict(end, stderr=f'{said}\n'.encode())
+    with pytest.raises(DockerError) as raised:
+        await _launcher(cli).start(_spec(scrub=_masked))
+    assert TASK_SECRET[-10:] not in str(raised.value)
+    assert str(raised.value) == f'Container c0ffee did not start: {_masked(said)[-4000:]}'
+
+
 @pytest.mark.full
 async def test_a_start_whose_every_look_is_slow_ends_in_time(monkeypatch):
     """Each look answers, slowly, that the container is only created: the start ends within its time, not its count."""
@@ -1428,6 +1462,34 @@ async def test_a_task_that_exits_before_its_address_says_so(monkeypatch):
     with pytest.raises(DockerError, match=r'exited \(code 3\) before its address was read'):
         await _launcher(cli).start(_spec())
     assert any('Traceback: boom' in line for line in logged)
+
+
+@pytest.mark.parametrize('cut', [False, True], ids=['whole', 'cut'])
+async def test_what_a_task_wrote_before_its_start_was_undone_is_logged_masked(monkeypatch, cut):
+    """The rollback logs the task's stderr through the spec's mask, whole, and only then its last 4000 characters."""
+    monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
+    logged = []
+    monkeypatch.setattr(dk, 'debug', logged.append)
+    said = _cut_through_the_secret() if cut else f'Traceback: boom {TASK_SECRET}'
+
+    class Crashed(FakeProcess):
+        """A task that wrote a held value and exited with 3."""
+
+        async def communicate(self, input=None):
+            """What it wrote on stderr before it went."""
+            return b'', said.encode()
+
+    async def gone(args):
+        """The attached CLI of a task that has already exited."""
+        return Crashed(returncode=3)
+
+    cli = FakeCli()
+    cli.networks = json.dumps({'bridge': {'IPAddress': ''}})
+    cli.attach = gone
+    with pytest.raises(DockerError, match=r'exited \(code 3\) before its address was read'):
+        await _launcher(cli).start(_spec(scrub=_masked))
+    assert not [line for line in logged if TASK_SECRET[-10:] in line]
+    assert f'[docker] task proj.src wrote before its start was undone: {_masked(said)[-4000:]}' in logged
 
 
 async def test_a_start_that_fails_after_attach_kills_and_reaps_the_cli(monkeypatch):

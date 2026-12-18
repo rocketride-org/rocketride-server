@@ -1613,7 +1613,9 @@ class DockerLauncher(Launcher):
 
         return mounts, overrides
 
-    async def _wait_started(self, container_id: str, process: asyncio.subprocess.Process) -> None:
+    async def _wait_started(
+        self, container_id: str, process: asyncio.subprocess.Process, scrub: Callable[[str], str]
+    ) -> None:
         """
         Poll until the daemon has started the container.
 
@@ -1624,6 +1626,7 @@ class DockerLauncher(Launcher):
         Args:
             container_id: The container.
             process: The attached CLI, to stop polling if it already died.
+            scrub: Masks what the CLI said (``LaunchSpec.scrub``).
 
         Raises:
             DockerError: If the container does not start; with the daemon's reason when the CLI gave up.
@@ -1636,7 +1639,7 @@ class DockerLauncher(Launcher):
                 result.returncode != 0 and 'no such' in (result.stderr + result.stdout).lower()
             ):
                 await process.wait()
-                refusal = await _start_refusal(process)
+                refusal = await _start_refusal(process, scrub)
                 if refusal:
                     raise DockerError(f'Container {container_id[:12]} did not start: {refusal}')
                 return
@@ -1645,7 +1648,7 @@ class DockerLauncher(Launcher):
             if process.returncode is not None:
                 # The daemon's reason, a port already allocated for one, is on the CLI's stderr
                 _, said = await process.communicate()
-                detail = said.decode(errors='replace').strip()[-4000:]
+                detail = scrub(said.decode(errors='replace')).strip()[-4000:]
                 raise DockerError(f'Container {container_id[:12]} did not start: {detail or "no message"}')
             await asyncio.sleep(0.05)
         raise DockerError(f'Container {container_id[:12]} did not start')
@@ -1748,7 +1751,7 @@ class DockerLauncher(Launcher):
             process = await self._cli.attach(['start', '-a', '-i', container_id])
             try:
                 # Counted looks that each answer slowly would stretch a start without end
-                await asyncio.wait_for(self._wait_started(container_id, process), CONST_CLI_TIMEOUT)
+                await asyncio.wait_for(self._wait_started(container_id, process, spec.scrub), CONST_CLI_TIMEOUT)
                 address = (
                     f'127.0.0.1:{port}'
                     if port
@@ -1761,7 +1764,9 @@ class DockerLauncher(Launcher):
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
             # or the container and its port stay with no launch to give them back
-            rollback = self._roll_back(spec.task_id, process, container_id, port, unanswered=container_id == name)
+            rollback = self._roll_back(
+                spec.task_id, process, container_id, port, unanswered=container_id == name, scrub=spec.scrub
+            )
             await finish_through_cancels(rollback)
             raise
         launch = DockerLaunch(process, address, self._cli, container_id, port, self._server)
@@ -1776,6 +1781,8 @@ class DockerLauncher(Launcher):
         container_id: str,
         port: Optional[int],
         unanswered: bool = False,
+        *,
+        scrub: Callable[[str], str],
     ) -> None:
         """
         Undo a start that failed or was stopped: reap the attached CLI, remove the container, then give the port back.
@@ -1789,6 +1796,7 @@ class DockerLauncher(Launcher):
             container_id: The container, or its name until its create answered; '' when none was made.
             port: The published port, or None.
             unanswered: The create never answered (its CLI's timeout): the daemon may make the container later.
+            scrub: Masks what the task wrote (``LaunchSpec.scrub``).
         """
         # The attached CLI goes with the container: left alone, its pipes stay open
         if process is not None:
@@ -1798,9 +1806,10 @@ class DockerLauncher(Launcher):
                 except ProcessLookupError:
                     pass
             _, said = await process.communicate()
-            # What the task wrote before its start failed: its crash message, for one
+            # What the task wrote before its start was undone: its crash message, for one
             if said:
-                debug(f'[docker] task {task_id} before its start failed: {said.decode(errors="replace")[-4000:]}')
+                written = scrub(said.decode(errors='replace'))[-4000:]
+                debug(f'[docker] task {task_id} wrote before its start was undone: {written}')
         # The start's own failure is the one to report: what the rollback meets is logged
         if unanswered:
             removed = await remove_made_late(
@@ -1859,7 +1868,7 @@ class DockerLauncher(Launcher):
         return False
 
 
-async def _start_refusal(process: asyncio.subprocess.Process) -> str:
+async def _start_refusal(process: asyncio.subprocess.Process, scrub: Callable[[str], str]) -> str:
     """
     The daemon's refusal to start the container, read from the CLI that has exited; '' when the task ran.
 
@@ -1869,13 +1878,14 @@ async def _start_refusal(process: asyncio.subprocess.Process) -> str:
 
     Args:
         process: The attached CLI, exited.
+        scrub: Masks the refusal (``LaunchSpec.scrub``).
 
     Returns:
-        The refusal's last 4000 characters, or ''.
+        The refusal's last 4000 characters, masked, or ''.
     """
     said = await process.stderr.read()
     if process.returncode == 1 and said.startswith(b'Error response from daemon:'):
-        return said.decode(errors='replace').strip()[-4000:]
+        return scrub(said.decode(errors='replace')).strip()[-4000:]
     process.stderr = asyncio.StreamReader(limit=CONST_SUBPROCESS_BUFFER_LIMIT)
     process.stderr.feed_data(said)
     process.stderr.feed_eof()

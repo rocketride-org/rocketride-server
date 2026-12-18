@@ -382,6 +382,23 @@ def test_a_cut_that_leaves_fewer_characters_of_a_value_than_the_shortest_tail_sh
     assert body['trace']['data']['text'] == text
 
 
+def test_a_text_that_may_end_inside_a_value_has_that_tail_masked(control, monkeypatch):
+    """mask_cut masks what mask does, and a tail of MIN_TAIL characters or more that begins a held value."""
+    credential_scrub.register_values(control, [SECRET])
+
+    assert credential_scrub.mask_cut(f'wrote {SECRET} then {SECRET[:6]}', [control]) == 'wrote *** then ***'
+    assert credential_scrub.mask(f'wrote {SECRET} then {SECRET[:6]}', [control]) == f'wrote *** then {SECRET[:6]}'
+    assert credential_scrub.mask_cut(f'then {SECRET[:3]}', [control]) == f'then {SECRET[:3]}'
+    assert credential_scrub.mask_cut('', [control]) == ''
+    assert credential_scrub.mask_cut(None, [control]) is None
+
+    def broken(_keys):
+        raise RuntimeError('cannot read the held values')
+
+    monkeypatch.setattr(credential_scrub, '_snapshot', broken)
+    assert credential_scrub.mask_cut(f'fail {SECRET[:6]}', [control]) == credential_scrub.WITHHELD
+
+
 def test_the_longest_cut_tail_is_masked_whichever_form_it_begins(control):
     """Two held values begin alike: the tail is read against each, and the longer match is the one masked."""
     credential_scrub.register_values(control, ['abcd-abcd-one-0123', 'abcd-two-456789'])

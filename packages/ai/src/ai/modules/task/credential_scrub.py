@@ -1088,6 +1088,27 @@ def mask(text: Any, control_keys: Iterable[str]) -> Any:
         return WITHHELD
 
 
+def mask_cut(text: Any, control_keys: Iterable[str]) -> Any:
+    """
+    As :func:`mask`, for a text that may end inside a held value: a read cut short, or a process killed while it wrote.
+
+    A tail of :data:`MIN_TAIL` characters or more that begins a held form is masked too (:func:`_mask_cut_tail`).
+
+    Args:
+        text: The text as it was read. Anything that is not text is returned as it is.
+        control_keys: As :func:`mask`.
+
+    Returns:
+        The text, each held form and such a tail replaced by :data:`MASK`; :data:`WITHHELD` when it cannot be masked.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        return _mask_cut_tail(text, _snapshot(_keys(control_keys)))
+    except Exception:
+        return WITHHELD
+
+
 def mask_strings(value: Any, control_keys: Iterable[str]) -> Any:
     """
     ``value`` with every text value inside it masked: mappings' keys and values, and lists, walked.

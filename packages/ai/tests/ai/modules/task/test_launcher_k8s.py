@@ -81,7 +81,7 @@ from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in
-from .test_launcher_docker import _LAUNCH_HOME_NAMES, _running_engine
+from .test_launcher_docker import _LAUNCH_HOME_NAMES, TASK_SECRET, _cut_through_the_secret, _masked, _running_engine
 from .test_task_engine import _console, _ending_task, _HeldCommand, _MadeLate, _stop_while_rolling_back
 from .test_task_engine import _stop_while_starting
 
@@ -2535,7 +2535,8 @@ def _attach_that_breaks(cli, chunks=(), end='exit'):
     [
         ([f'{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL),
         ([f'{"x" * 5000}\n{ATTACH_REFUSAL}\n'], f'{"x" * 5000}\n{ATTACH_REFUSAL}'[-4000:]),
-        (['y' * 3000] * 10 + [f'\n{ATTACH_REFUSAL}\n'], f'{"y" * 30000}\n{ATTACH_REFUSAL}'[-4000:]),
+        # Only the last 16000 bytes are kept, and their first line, cut, goes
+        (['y' * 3000] * 10 + [f'\n{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL),
     ],
     ids=['refusal', 'long', 'many-chunks'],
 )
@@ -2564,6 +2565,32 @@ async def test_an_attach_whose_stderr_does_not_end_still_ends_the_start_with_wha
         await asyncio.wait_for(_launcher(cli).start(_spec()), 5)
     assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+
+
+@pytest.mark.parametrize('cut', [False, True], ids=['whole', 'cut'])
+async def test_what_an_attach_that_ended_said_is_masked_before_it_is_cut(cut):
+    """What kubectl wrote in the start's error is masked before it is cut: no piece of a held value is left."""
+    said = _cut_through_the_secret() if cut else f'{ATTACH_REFUSAL} {TASK_SECRET}'
+    cli = FakeKubectl()
+    _attach_that_breaks(cli, [f'{said}\n'])
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec(scrub=_masked))
+    assert TASK_SECRET[-10:] not in str(raised.value)
+    assert str(raised.value) == f'kubectl attach ended before it took the task: {_masked(said)[-4000:]}'
+
+
+@pytest.mark.parametrize('then', ['blanks', 'refusal'])
+async def test_a_value_cut_at_the_start_of_the_kept_window_never_shows(then):
+    """Only the attach's last 16000 bytes are kept: the line they start inside goes, and a piece of a value with it."""
+    told = f'\n{ATTACH_REFUSAL}\n' if then == 'refusal' else ''
+    # The kept bytes start with the value's last 10 characters; blanks, which the strip drops, fill the rest
+    said = f'{TASK_SECRET}{told}{" " * (16000 - 10 - len(told))}'
+    cli = FakeKubectl()
+    _attach_that_breaks(cli, [said])
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec(scrub=_masked))
+    expected = ATTACH_REFUSAL if told else '(one line longer than the last 16000 bytes kept, not shown)'
+    assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
 
 
 async def test_a_start_that_is_cancelled_deletes_the_job():
