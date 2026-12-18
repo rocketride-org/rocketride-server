@@ -65,7 +65,7 @@ org/user 'local') and SaaS alike — no marketplace dependency.
 
 import hashlib
 import time
-from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional
+from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
 from rocketlib import debug
@@ -103,6 +103,10 @@ REVIEWED_KINDS = ('app', 'pipe', 'node')
 #: The artifact kinds whose publish rows the ``where`` verb and the version
 #: chips read: a pipe's rows read as an app's do (plan 10.1).
 PUBLISHED_KINDS = ('app', 'pipe')
+
+#: Registry versions ``(org_id, project_id, version)`` whose content bytes are being written by
+#: ``_add_version``: internal rung moves and review submits refuse them until the write finishes.
+_UPLOADING_VERSIONS: Set[Tuple[str, str, int]] = set()
 
 #: The appManifest fields that reach every caller's app entry (through the
 #: publish row's snapshot, ``manifest_snapshot``), held at deploy to the type
@@ -1558,6 +1562,17 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
         submit_entry = await _registry_entry_of(account, home, app_id, version)
         if (artifact.get('kind') or 'pipe') == 'app' and not _is_built(submit_entry):
             return conn.build_error(request, _not_built_error(app_id, version, submit_entry))
+        if (home, app_id, version) in _UPLOADING_VERSIONS:
+            return conn.build_error(
+                request,
+                f'Version {version} of {app_id} is still uploading — wait for the upload to finish before submitting',
+            )
+        if not account.review_ladder and (submit_entry or {}).get('state') == 'private':
+            return conn.build_error(
+                request,
+                f"Version {version} of {app_id} is not ready to submit (state 'private'): "
+                'its deploy did not finish, so deploy it again',
+            )
         if conn.changed():
             return conn.refused(request)
         try:
