@@ -25,11 +25,14 @@
 #   shipped with.
 # - A node that needs another version of one of the engine's packages is
 #   resolved together with the engine's own files, and so is a run that uses it.
-#   That resolve asks for torch at the build the engine pins, which uv reads
-#   from the index it comes from and from no cache: such a run resolves with the
-#   network. Its files are warmed all the same (the wheels are then at hand) and
-#   listed in $UV_CACHE_DIR/needs-network.txt instead of warmed.txt, so the
-#   offline test does not expect them.
+#   Without a model server that resolve asks for torch at the build the engine
+#   pins, and on Linux uv does not resolve torch's CUDA packages from this
+#   cache (with torch 2.10.0+cu128: cuda-bindings): such a run resolves with the
+#   network. With one, torch is left out of it, and the run resolves
+#   from the cache: such a node is resolved that way here too, and its files
+#   installed against that result, so the cache holds what that resolve picks.
+#   Their files are listed in $UV_CACHE_DIR/needs-network.txt instead of
+#   warmed.txt, so the offline test installs them with a model server.
 #
 # - The engine is the interpreter: cp312 / manylinux wheels for this glibc.
 # - No local inference runtime: torch and onnxruntime. The run never installs
@@ -130,6 +133,22 @@ forbidden=''
 # Set while the files of a node whose resolve moved one of the engine's packages are warmed
 online=''
 
+# Installs requirement file $2 into folder $1 the way a run does, with the
+# rest of the arguments (its constraints and overrides).
+uv_install() {
+    install_target=$1
+    install_req=$2
+    shift 2
+    ./bin/uv pip install --quiet \
+        -r "$install_req" \
+        "$@" \
+        --python ./engine \
+        --target "$install_target" \
+        --index-strategy unsafe-best-match \
+        --no-build-isolation \
+        --excludes "$excludes"
+}
+
 # Installs requirement file $1 (a path under /opt/rocketride) the way a run
 # does, against the constraints the engine compiled last, and lists it.
 warm() {
@@ -140,14 +159,7 @@ warm() {
     fi
     total=$((total + 1))
     target=$(mktemp -d)
-    if ! ./bin/uv pip install --quiet \
-            -r "$req" \
-            "$@" \
-            --python ./engine \
-            --target "$target" \
-            --index-strategy unsafe-best-match \
-            --no-build-isolation \
-            --excludes "$excludes"; then
+    if ! uv_install "$target" "$req" "$@"; then
         failed="$failed $req"
     elif ! plan=$(plan_with_inference "$req" "$target" "$@"); then
         echo "FATAL: could not tell whether $req needs torch or onnxruntime; uv failed 3 times:"
@@ -174,6 +186,51 @@ for req in $({ find . -maxdepth 1 -name 'requirement*.txt' -type f | sed 's|^\./
     warm "$req"
 done
 
+# Resolves node $2 of nodes/ in run folder $1 as a run that uses that node
+# alone resolves it, under a model server when $3 is one's address, and prints
+# MOVED=<how many of the engine's packages the resolve moved>.
+resolve_node() {
+    ./engine -c "
+import sys
+if sys.argv[3]:
+    sys.argv.append('--modelserver=' + sys.argv[3])
+from depends import _base_constraints_path, _read_pins, ensure_constraints, use_environment, use_node_folders
+use_environment(sys.argv[1])
+use_node_folders([sys.argv[2]])
+ensure_constraints()
+base = {name: version for name, version, _ in _read_pins(_base_constraints_path())[1]}
+run = _read_pins(sys.argv[1] + '/cache/constraints.txt')[1]
+print('MOVED=%d' % sum(1 for name, version, _ in run if version and name in base and base[name] != version))
+" "$1" "nodes/$2" "${3:-}"
+}
+
+# A run of node $1 that moves one of the engine's packages, under a model
+# server: resolved with torch left out, and its files $2 installed against that
+# result, so what that resolve picks is in the cache too. Lists nothing: the
+# files are listed as they were warmed without one. What fails here fails the
+# offline test, which says why.
+warm_with_model_server() {
+    hosted_env=$(mktemp -d)
+    if resolve_node "$hosted_env" "$1" ws://model-server.invalid:5590 >/dev/null; then
+        set -- "$1" "$2" -c "$hosted_env/cache/constraints.txt"
+        if [ -s "$hosted_env/cache/overrides-combined.txt" ]; then
+            set -- "$@" --override "$hosted_env/cache/overrides-combined.txt"
+        fi
+        hosted_name=$1
+        hosted_files=$2
+        shift 2
+        for file in $hosted_files; do
+            target=$(mktemp -d)
+            uv_install "$target" "nodes/$hosted_name/$file" "$@" ||
+                echo "nodes/$hosted_name/$file did not install under a model server."
+            rm -rf "$target"
+        done
+    else
+        echo "nodes/$1 did not resolve under a model server."
+    fi
+    rm -rf "$hosted_env"
+}
+
 # Each node of the seed folder, alone with the engine's own files.
 for dir in "$seed_nodes"/*/; do
     [ -d "$dir" ] || continue
@@ -194,19 +251,10 @@ for dir in "$seed_nodes"/*/; do
     # the installer, under the versions the engine's own set resolved to or, when the node needs another
     # version of one of those, together with the engine's own files. The files then install against the
     # constraints of that run folder. The MOVED= line is how many of the engine's packages the resolve
-    # moved: with any, a run of this node resolves the engine's own set again, torch's pin among it,
-    # which no wheel cache can serve (see needs-network.txt above). No such line: the resolve failed
+    # moved: with any, a run of this node resolves the engine's own set again, torch's pin among it
+    # unless a model server is used (see needs-network.txt above). No such line: the resolve failed
     run_env=$(mktemp -d)
-    moved=$(./engine -c "
-import sys
-from depends import _base_constraints_path, _read_pins, ensure_constraints, use_environment, use_node_folders
-use_environment(sys.argv[1])
-use_node_folders([sys.argv[2]])
-ensure_constraints()
-base = {name: version for name, version, _ in _read_pins(_base_constraints_path())[1]}
-run = _read_pins(sys.argv[1] + '/cache/constraints.txt')[1]
-print('MOVED=%d' % sum(1 for name, version, _ in run if version and name in base and base[name] != version))
-" "$run_env" "nodes/$name" | sed -n 's/^MOVED=//p' | tail -n 1) || true
+    moved=$(resolve_node "$run_env" "$name" | sed -n 's/^MOVED=//p' | tail -n 1) || true
     if [ -n "$moved" ]; then
         constraints=$run_env/cache/constraints.txt
         overrides=$run_env/cache/overrides-combined.txt
@@ -217,6 +265,9 @@ print('MOVED=%d' % sum(1 for name, version, _ in run if version and name in base
         for file in $files; do
             warm "nodes/$name/$file"
         done
+        if [ -n "$online" ]; then
+            warm_with_model_server "$name" "$files"
+        fi
         online=''
         constraints=cache/constraints.txt
         overrides=cache/overrides-combined.txt
@@ -253,7 +304,7 @@ if [ -n "$needs_inference" ]; then
     for req in $needs_inference; do echo "  $req"; done
 fi
 if [ -n "$needs_network" ]; then
-    echo "Need another version of one of the engine's packages (their wheels are warmed; a run resolves them with the network):"
+    echo "Need another version of one of the engine's packages (their wheels are warmed; a run without a model server resolves them with the network):"
     for req in $needs_network; do echo "  $req"; done
 fi
 if [ -n "$forbidden" ]; then

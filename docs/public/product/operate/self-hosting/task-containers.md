@@ -157,8 +157,9 @@ task's own when the node asks for it.
 The image ships the versions of the engine's own packages worked out, and a
 node is installed under them. A node that needs another version of one of
 those packages gets that version in the task's own folder, for that task
-alone; working that out takes the network, since the engine's own packages
-are then worked out again with it. Two nodes of one pipeline that cannot be
+alone; when the server runs without `--modelserver`, working that out takes
+the network, since the engine's own packages, torch among them, are then
+worked out again with it. Two nodes of one pipeline that cannot be
 installed together are refused, by name.
 
 By default a task asks the package index which versions to use, and downloads
@@ -175,9 +176,11 @@ For an installation with no route to an index, set `RR_DOCKER_UV_OFFLINE` (or
 uses the cache alone: uv asks no index, and the versions are the ones the
 image was built with. When the cache cannot serve a step (two nodes that
 together need another version of a package than either needs alone, a node
-that needs another version of one of the engine's packages, or a published
-node whose packages the image never held), the task runs that step again with
-the network, and fails that step if it has no route to an index.
+that needs another version of one of the engine's packages when the server
+runs without `--modelserver`, or a published node whose packages the image
+never held), the task runs that step again with the network, and fails that
+step if it has no route to an index. With `--modelserver` torch is never
+installed, and such a node's step leaves it out and resolves from the cache.
 
 `UV_OFFLINE` is uv's setting, not a network control: code in a task that calls
 pip, or clears the variable, still reaches whatever the network allows.

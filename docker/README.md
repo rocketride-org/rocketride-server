@@ -171,9 +171,10 @@ tiktoken downloads them from, `openaipublic.blob.core.windows.net`: the build
 needs to reach it. `./builder container:test` builds them and checks the node image as a run gets it: with capabilities dropped the
 engine is non-dumpable, every requirement file the cache was warmed from
 installs from it with no network (a node's file with that node's folder mounted
-where a run puts it), tiktoken's encodings load with no network, and a uid
-other than 1000 in the image's group can write what a run writes and install
-(`docker/test-node-image.sh`).
+where a run puts it; with a model server, which leaves torch out, the files of
+a node that needs another version of one of the engine's packages), tiktoken's
+encodings load with no network, and a uid other than 1000 in the image's group
+can write what a run writes and install (`docker/test-node-image.sh`).
 That last one matters because a task runs as the engine's own uid and gid with
 `--group-add 1000`, so the image keeps everything a run writes — site-packages,
 `cache/`, the uv cache, `/opt/data`, `HOME` — writable by its group. Files whose
