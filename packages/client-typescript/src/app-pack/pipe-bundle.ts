@@ -168,9 +168,10 @@ export function packPipe(pipePath: string): PackedPipe {
 	if (!fs.existsSync(pipePath) || !fs.statSync(pipePath).isFile()) throw new Error(`${pipePath} does not exist`);
 	const pipeDir = path.dirname(pipePath);
 	const pipeBytes = fs.readFileSync(pipePath);
-	const pipeText = pipeBytes.toString('utf8');
+	let pipeText: string;
 	let parsed: unknown;
 	try {
+		pipeText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(pipeBytes);
 		parsed = JSON.parse(pipeText);
 	} catch (err) {
 		throw new Error(`${base} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
