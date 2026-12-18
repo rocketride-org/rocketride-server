@@ -543,3 +543,60 @@ def test_a_close_cancelled_before_it_was_sent_leaves_the_pipe_open_for_the_next_
 
     assert _run(run()) == {'objectId': 'obj-1'}
     assert _requests(transport) == ['open', 'write', 'close']
+
+
+@pytest.mark.parametrize('features', [[FEATURE_STREAM], []])
+def test_cancelling_send_during_write_cancels_once_and_closes_without_waiting(small_frames, features):
+    """A cancelled send() schedules cancel then close so the pipe is not left open on the server."""
+    pending_close = []
+
+    def answer(message):
+        subcmd = message['arguments']['subcommand']
+        if subcmd == 'write':
+            return None
+        if subcmd == 'close':
+            pending_close.append(message)
+            return None
+        return 'ok', {}
+
+    _pipe, client, transport = _make_pipe(answer, features=features)
+
+    async def run():
+        sending = asyncio.ensure_future(client.send(CONTROL_ID, b'123456789'))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert _requests(transport) == ['open', 'write']
+        sending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(sending, timeout=1)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert _requests(transport) == ['open', 'write', 'cancel', 'close']
+        await client.on_receive(
+            {'type': 'response', 'request_seq': pending_close[0]['seq'], 'success': True, 'body': {}}
+        )
+        await asyncio.sleep(0)
+
+    _run(run())
+
+
+def test_cancelling_send_during_in_flight_close_does_not_resend_close(small_frames):
+    """Once close() has already gone out, cancelling send() sends neither a second close nor a cancel."""
+    _pipe, client, transport = _make_pipe(
+        lambda message: None if message['arguments']['subcommand'] == 'close' else ('ok', {}),
+        features=[FEATURE_STREAM],
+    )
+
+    async def run():
+        sending = asyncio.ensure_future(client.send(CONTROL_ID, b'123456789'))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert _requests(transport) == ['open', 'write', 'close']
+        sending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(sending, timeout=1)
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    _run(run())
+    assert _requests(transport) == ['open', 'write', 'close']
