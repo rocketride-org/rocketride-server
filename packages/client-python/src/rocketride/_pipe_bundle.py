@@ -554,6 +554,12 @@ def _read_contained(pipe_dir: str, rel: str, cap: int) -> bytes:
     """
     if rel.split('/')[0] == '..':
         raise ValueError(f"{rel} resolves outside the pipe file's directory")
+    # Deferred so importing pure helpers (pipe_store_files) in the server engine
+    # does not pull _app_pack's pathspec dependency.
+    from ._app_pack import env_file_refusal, is_env_file, is_npmrc_file, npmrc_holds_token, npmrc_token_refusal
+
+    if is_env_file(rel):
+        raise ValueError(env_file_refusal(rel))
     root = os.path.realpath(pipe_dir)
     abs_path = os.path.join(pipe_dir, *rel.split('/'))
     if not os.path.exists(abs_path):
@@ -561,12 +567,19 @@ def _read_contained(pipe_dir: str, rel: str, cap: int) -> bytes:
     real = os.path.realpath(abs_path)
     if os.path.commonpath([root, real]) != root or real == root:
         raise ValueError(f"{rel} resolves outside the pipe file's directory")
+    real_rel = os.path.relpath(real, root).replace(os.sep, '/')
+    if is_env_file(real_rel):
+        raise ValueError(env_file_refusal(real_rel))
     if not os.path.isfile(real):
         raise ValueError(f'{rel} is not a file')
     if os.path.getsize(real) > cap:
         raise ValueError(f'{rel} exceeds {cap} bytes')
     with open(real, 'rb') as handle:
-        return handle.read()
+        data = handle.read()
+    npmrc_name = real_rel if is_npmrc_file(real_rel) else (rel if is_npmrc_file(rel) else None)
+    if npmrc_name is not None and npmrc_holds_token(data):
+        raise ValueError(npmrc_token_refusal(npmrc_name))
+    return data
 
 
 # ==== Pack ====================================================================

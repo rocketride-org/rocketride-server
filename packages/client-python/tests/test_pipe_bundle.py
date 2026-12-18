@@ -496,6 +496,93 @@ def test_pack_refuses_a_non_pipe_invalid_json_an_invalid_block_and_an_oversized_
         pack_pipe(os.path.join(folder, 'big.pipe'))
 
 
+@pytest.mark.parametrize(
+    'rel,kind',
+    [
+        ('.env', r'is a \.env file'),
+        ('.env.local', r'is a \.env file'),
+        ('.envrc', r'is a \.env file'),
+        ('sub/.env', r'is a \.env file'),
+        ('.dev.vars', 'is a credentials file'),
+    ],
+)
+def test_pack_refuses_readme_linked_env_and_credentials_files(tmp_path, rel, kind):
+    folder = _folder(
+        tmp_path,
+        'env',
+        {'env.pipe': _pipe_json({'readme': 'README.md'}), 'README.md': f'[cfg]({rel})', rel: 'SECRET=1'},
+    )
+    with pytest.raises(ValueError, match=kind):
+        pack_pipe(os.path.join(folder, 'env.pipe'))
+
+
+def test_pack_refuses_declared_and_symlinked_env_files_and_allows_example(tmp_path):
+    for key in ('readme', 'icon'):
+        folder = _folder(tmp_path, f'decl_{key}', {'p.pipe': _pipe_json({key: '.env'}), '.env': 'SECRET=1'})
+        with pytest.raises(ValueError, match=r'\.env is a \.env file'):
+            pack_pipe(os.path.join(folder, 'p.pipe'))
+
+    example = _folder(
+        tmp_path,
+        'example',
+        {'p.pipe': _pipe_json({'readme': 'README.md'}), 'README.md': '[tpl](.env.example)', '.env.example': 'KEY='},
+    )
+    assert '.env.example' in pack_pipe(os.path.join(example, 'p.pipe')).files
+
+    sym = _folder(
+        tmp_path,
+        'sym',
+        {'p.pipe': _pipe_json({'readme': 'README.md'}), 'README.md': '[n](notes.txt)', '.env': 'SECRET=1'},
+    )
+    try:
+        os.symlink(os.path.join(sym, '.env'), os.path.join(sym, 'notes.txt'))
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks are not available to this process')
+    with pytest.raises(ValueError, match=r'\.env is a \.env file'):
+        pack_pipe(os.path.join(sym, 'p.pipe'))
+
+
+def test_pack_refuses_token_bearing_npmrc_and_allows_token_free(tmp_path):
+    token = _folder(
+        tmp_path,
+        'npmrc_token',
+        {
+            'p.pipe': _pipe_json({'readme': 'README.md'}),
+            'README.md': '[rc](.npmrc)',
+            '.npmrc': '//registry.npmjs.org/:_authToken=npm_old\n',
+        },
+    )
+    with pytest.raises(ValueError, match=r'\.npmrc holds a registry credential'):
+        pack_pipe(os.path.join(token, 'p.pipe'))
+
+    clean = _folder(
+        tmp_path,
+        'npmrc_clean',
+        {
+            'p.pipe': _pipe_json({'readme': 'README.md'}),
+            'README.md': '[rc](.npmrc)',
+            '.npmrc': 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n',
+        },
+    )
+    assert '.npmrc' in pack_pipe(os.path.join(clean, 'p.pipe')).files
+
+    sym = _folder(
+        tmp_path,
+        'npmrc_sym',
+        {
+            'p.pipe': _pipe_json({'readme': 'README.md'}),
+            'README.md': '[n](notes.txt)',
+            '.npmrc': '//registry.npmjs.org/:_authToken=npm_old\n',
+        },
+    )
+    try:
+        os.symlink(os.path.join(sym, '.npmrc'), os.path.join(sym, 'notes.txt'))
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks are not available to this process')
+    with pytest.raises(ValueError, match=r'\.npmrc holds a registry credential'):
+        pack_pipe(os.path.join(sym, 'p.pipe'))
+
+
 def test_scaffold_writes_the_pipe_with_the_default_block_a_readme_and_assets_and_no_icon(tmp_path):
     created = scaffold_pipe(str(tmp_path), 'ingest', name='Document ingest')
     assert created == {
