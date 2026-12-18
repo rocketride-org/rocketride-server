@@ -8,8 +8,10 @@ async function withMavenRetry(run, { task, sleep = delay } = {}) {
 		let tail = '';
 		const onOutput = (chunk) => {
 			// Keep enough context across chunks, without retaining the whole build log.
-			tail = (tail + chunk).slice(-16384);
-			resolutionFailed ||= /Could not transfer (?:artifact|metadata)|No plugin found for prefix 'dependency'/i.test(tail);
+			const output = tail + chunk;
+			resolutionFailed ||= /Could not transfer (?:artifact|metadata)|No plugin found for prefix 'dependency'/i.test(output);
+			resolutionFailed ||= /was cached in the local repository, resolution will not be reattempted/i.test(output);
+			tail = output.slice(-16384);
 		};
 		try {
 			// Maven caches failed downloads. Force a fresh resolution on retries.

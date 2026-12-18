@@ -50,3 +50,20 @@ test('resolution state resets after each attempt', async () => {
 	}, { sleep: async () => {} }), /COMPILATION ERROR/);
 	assert.equal(calls, 2);
 });
+
+test('cached repository failures and large chunks trigger a retry', async () => {
+	for (const message of [
+		'was cached in the local repository, resolution will not be reattempted until updates are forced',
+		'Could not transfer artifact example' + ' '.repeat(20000)
+	]) {
+		const calls = [];
+		await withMavenRetry(async (args, output) => {
+			calls.push(args);
+			if (calls.length === 1) {
+				output(message);
+				throw new Error('Maven failed');
+			}
+		}, { sleep: async () => {} });
+		assert.deepEqual(calls, [[], ['-U']]);
+	}
+});
