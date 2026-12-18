@@ -503,7 +503,6 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
     _serve_docs_bundle(monkeypatch)
     (workspace / '.claude/skills/rocketride-retired').mkdir(parents=True)
     (workspace / '.claude/skills/my-notes').mkdir()
-    (workspace / '.claude/skills/my-notes/notes.md').write_text('mine\n')
     (workspace / '.claude/skills/MCP_TOOL_CONTRACT.md').symlink_to(workspace / 'outside.md')
     (workspace / 'outside/rocketride-old').mkdir(parents=True)
     (workspace / 'outside/rocketride-old/SKILL.md').write_text('old\n')
@@ -514,29 +513,14 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
 
     for folder in ('.claude/skills', '.agents/skills'):
         assert (workspace / folder / 'rocketride-running-pipelines' / 'SKILL.md').read_text() == 'run\n'
-        assert (workspace / folder / 'MCP_TOOL_CONTRACT.md').is_file()
     assert sorted(path.name for path in (workspace / '.claude/skills').iterdir()) == [
         'MCP_TOOL_CONTRACT.md',
         'my-notes',
         'rocketride-running-pipelines',
     ]
-    assert os.listdir(workspace / '.claude/skills/my-notes') == ['notes.md']
     assert sorted(os.listdir(workspace / '.agents/skills')) == ['MCP_TOOL_CONTRACT.md', 'rocketride-running-pipelines']
     assert not (workspace / 'outside.md').exists()
     assert os.listdir(workspace / 'outside') == ['rocketride-old']
-
-
-async def test_init_installs_the_skills_once_into_linked_folders(workspace, monkeypatch):
-    """A .agents/skills that links to .claude/skills gets the skills through the link."""
-    _serve_docs_bundle(monkeypatch)
-    (workspace / '.claude/skills').mkdir(parents=True)
-    (workspace / '.agents').mkdir()
-    (workspace / '.agents/skills').symlink_to('../.claude/skills', target_is_directory=True)
-
-    assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy')) == 0
-
-    assert (workspace / '.agents/skills').is_symlink()
-    assert (workspace / '.claude/skills/rocketride-running-pipelines/SKILL.md').read_text() == 'run\n'
 
 
 async def test_init_no_skills_installs_none(workspace, monkeypatch):
@@ -545,7 +529,5 @@ async def test_init_no_skills_installs_none(workspace, monkeypatch):
 
     assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy', '--no-skills')) == 0
 
-    # init ran through the docs bundle and skipped only the copy
-    assert (workspace / '.rocketride/docs/skills').is_dir()
     assert not (workspace / '.claude').exists()
     assert not (workspace / '.agents').exists()

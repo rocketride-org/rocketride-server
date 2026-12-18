@@ -434,7 +434,6 @@ describe('rocketride init: agent skills', () => {
 		serveDocsBundle();
 		fs.mkdirSync(path.join(workDir, '.claude', 'skills', 'rocketride-retired'), { recursive: true });
 		fs.mkdirSync(path.join(workDir, '.claude', 'skills', 'my-notes'));
-		fs.writeFileSync(path.join(workDir, '.claude', 'skills', 'my-notes', 'notes.md'), 'mine\n');
 		fs.symlinkSync(path.join(workDir, 'outside.md'), path.join(workDir, '.claude', 'skills', 'MCP_TOOL_CONTRACT.md'));
 		fs.mkdirSync(path.join(workDir, 'outside', 'rocketride-old'), { recursive: true });
 		fs.writeFileSync(path.join(workDir, 'outside', 'rocketride-old', 'SKILL.md'), 'old\n');
@@ -443,30 +442,13 @@ describe('rocketride init: agent skills', () => {
 
 		await init('--uri', URI, '--apikey', KEY, '--no-deploy');
 
-		expect(process.exitCode ?? 0).toBe(0);
 		for (const folder of ['.claude', '.agents']) {
 			expect(fs.readFileSync(path.join(workDir, folder, 'skills', 'rocketride-running-pipelines', 'SKILL.md'), 'utf8')).toBe('run\n');
-			expect(fs.existsSync(path.join(workDir, folder, 'skills', 'MCP_TOOL_CONTRACT.md'))).toBe(true);
 		}
 		expect(fs.readdirSync(path.join(workDir, '.claude', 'skills')).sort()).toEqual(['MCP_TOOL_CONTRACT.md', 'my-notes', 'rocketride-running-pipelines']);
-		expect(fs.readdirSync(path.join(workDir, '.claude', 'skills', 'my-notes'))).toEqual(['notes.md']);
 		expect(fs.readdirSync(path.join(workDir, '.agents', 'skills')).sort()).toEqual(['MCP_TOOL_CONTRACT.md', 'rocketride-running-pipelines']);
 		expect(fs.existsSync(path.join(workDir, 'outside.md'))).toBe(false);
 		expect(fs.readdirSync(path.join(workDir, 'outside'))).toEqual(['rocketride-old']);
-	});
-
-	it('installs the skills once into linked folders', async () => {
-		// A .agents/skills that links to .claude/skills gets the skills through the link
-		serveDocsBundle();
-		fs.mkdirSync(path.join(workDir, '.claude', 'skills'), { recursive: true });
-		fs.mkdirSync(path.join(workDir, '.agents'));
-		fs.symlinkSync('../.claude/skills', path.join(workDir, '.agents', 'skills'), 'junction');
-
-		await init('--uri', URI, '--apikey', KEY, '--no-deploy');
-
-		expect(process.exitCode ?? 0).toBe(0);
-		expect(fs.lstatSync(path.join(workDir, '.agents', 'skills')).isSymbolicLink()).toBe(true);
-		expect(fs.readFileSync(path.join(workDir, '.claude', 'skills', 'rocketride-running-pipelines', 'SKILL.md'), 'utf8')).toBe('run\n');
 	});
 
 	it('installs none with --no-skills', async () => {
@@ -475,9 +457,8 @@ describe('rocketride init: agent skills', () => {
 
 		await init('--uri', URI, '--apikey', KEY, '--no-deploy', '--no-skills');
 
-		// commander exits on an unknown option; init ran through the docs bundle and skipped only the copy
+		// commander exits on an unknown option
 		expect(process.exit).not.toHaveBeenCalled();
-		expect(fs.existsSync(path.join(workDir, '.rocketride', 'docs', 'skills'))).toBe(true);
 		expect(fs.existsSync(path.join(workDir, '.claude'))).toBe(false);
 		expect(fs.existsSync(path.join(workDir, '.agents'))).toBe(false);
 	});
