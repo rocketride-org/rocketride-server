@@ -1891,3 +1891,58 @@ class TestAMetaStoredUnderAnotherName:
         await store.write_file(path, json.dumps(meta))
 
         assert [v['version'] for v in await backend.versions('org-1', 'acme.mypipe')] == [1]
+
+
+class TestFailIncompleteDeploys:
+    """Startup recovery of pipe/node versions stranded ``'private'`` by a killed OSS deploy."""
+
+    @pytest.mark.asyncio
+    async def test_fails_private_pipe_and_node_and_deletes_partial_content(self, backend, store):
+        pipe_v1 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        pipe_v2 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        await backend.set_artifact_state('local', 'rocketride.proj-1', pipe_v2['version'], 'ready', ACTOR)
+        pipe_v3 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        meta_path = backend._meta_path('local', 'rocketride.proj-1')
+        meta = json.loads(await store.read_file(meta_path))
+        del next(v for v in meta['versions'] if v['version'] == pipe_v3['version'])['state']
+        await store.write_file(meta_path, json.dumps(meta))
+
+        node_v1 = await backend.publish(
+            'local', 'rocketride.n', {'kind': 'node', 'nodeId': 'rocketride.n', 'module': 'n'}, ACTOR
+        )
+        await backend.publish('local', 'rocketride.a', {'kind': 'app', 'id': 'a'}, ACTOR)
+
+        partial_pipe = f'{artifact_content_dir(pipe_v1["artifactPath"])}/store/README.md'
+        partial_node = f'{artifact_content_dir(node_v1["artifactPath"])}/pkg.rrnode'
+        await store.write_file(partial_pipe, '# partial')
+        await store.write_file(partial_node, 'bytes')
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 2
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+
+        pipe_states = {v['version']: v.get('state') for v in await backend.versions('local', 'rocketride.proj-1')}
+        assert pipe_states == {1: 'failed', 2: 'ready', 3: None}
+        assert (await backend.versions('local', 'rocketride.n'))[0]['state'] == 'failed'
+        assert (await backend.versions('local', 'rocketride.a'))[0]['state'] == 'private'
+        for path in (partial_pipe, partial_node):
+            with pytest.raises(StorageNotFoundError):
+                await store.read_file(path)
+
+    @pytest.mark.asyncio
+    async def test_preserves_withdrawn_private_version(self, backend, store):
+        pipe_v1 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        pipe_v2 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        meta_path = backend._meta_path('local', 'rocketride.proj-1')
+        meta = json.loads(await store.read_file(meta_path))
+        del next(v for v in meta['versions'] if v['version'] == pipe_v1['version'])['state']
+        await store.write_file(meta_path, json.dumps(meta))
+
+        await backend.set_artifact_state('local', 'rocketride.proj-1', pipe_v1['version'], 'submit', ACTOR)
+        await backend.set_artifact_state('local', 'rocketride.proj-1', pipe_v1['version'], 'private', ACTOR)
+        kept = f'{artifact_content_dir(pipe_v1["artifactPath"])}/store/README.md'
+        await store.write_file(kept, '# kept')
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 1
+        states = {v['version']: v.get('state') for v in await backend.versions('local', 'rocketride.proj-1')}
+        assert states == {pipe_v1['version']: 'private', pipe_v2['version']: 'failed'}
+        assert await store.read_file(kept) == '# kept'
