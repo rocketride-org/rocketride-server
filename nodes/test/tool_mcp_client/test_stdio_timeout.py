@@ -162,6 +162,7 @@ time.sleep(60)
     assert len(procs) == 1 and procs[0].poll() is not None
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX-only inherited-pipe grandchild and os.kill(pid, 0) check')
 def test_stop_does_not_block_when_grandchild_holds_stdout_open(tmp_path):
     pid_file = tmp_path / 'grandchild.pid'
     client, procs = _make_client(_SPAWNS_GRANDCHILD.format(pid_file=repr(str(pid_file))), timeout_s=1.0)

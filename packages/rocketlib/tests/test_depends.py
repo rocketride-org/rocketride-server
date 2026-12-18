@@ -2273,7 +2273,6 @@ class TestCacheFirst:
 
         assert calls == ['base-combined.txt', 'combined.txt.tmp.nodes']
 
-
     def test_install_node_pins_defers_error_logging_until_retries_fail(self, exe_dir, monkeypatch):
         errors = []
         cache_dir = exe_dir / 'cache'
