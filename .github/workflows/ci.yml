@@ -395,6 +395,10 @@ jobs:
       - run: node --test packages/vcpkg/scripts/tasks.test.js
       # Reading nm and readelf for the Linux engine's post-build checks
       - run: node --test packages/server/scripts/runtime-libs.test.js
+      # The test suites a pull request runs, picked from the files it changes
+      - run: node --test scripts/ci/select-tests.test.mjs
+      # Every tracked file is in an area of scripts/ci/test-scope.json; the list of those that are not
+      - run: node scripts/ci/select-tests.mjs --check-map
 
   # ---------------------------------------------------------------------------
   #  gitleaks — secret scan. Installs the binary directly because the upstream
