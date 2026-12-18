@@ -21,17 +21,22 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import importlib.util
+import json
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Optional
 
 from contract_checks.engine_env import (
+    DoesNotResolve,
     depends,
     ensure_constraints,
     installed_version,
     requirements_file_disabled,
     requirements_file_skipped,
+    use_constraints_of,
     version_matches,
 )
 from contract_checks.extractor import (
@@ -349,10 +354,71 @@ def _build_parser() -> argparse.ArgumentParser:
         'files and install everything. PR lanes respect markers (fast); '
         'nightly lanes use this flag for full coverage.',
     )
+    parser.add_argument(
+        '--own-folder',
+        metavar='FILE',
+        help='Check only the components FILE belongs to, after installing FILE as '
+        'a process with no folder of its own does: into a folder of its own when '
+        "FILE does not resolve under the engine's versions. A run starts one such "
+        'process for each such file; the other filters apply too.',
+    )
+    # With --own-folder: the counts go to this JSON file, for the run that started the process
+    parser.add_argument('--counts-file', metavar='FILE', help=argparse.SUPPRESS)
     return parser
 
 
-def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> None:
+# The wrapper the engine runs (tools/contract_checks/cli.py): a process of its own starts it again
+_ENTRY_SCRIPT = Path(__file__).resolve().parents[2] / 'cli.py'
+
+
+def _belongs_to(component_dir: Path, requirements_file: Path) -> bool:
+    """Whether a requirements file lies in a component's directory (a flat tree's root holds them all)."""
+    return requirements_file.is_relative_to(component_dir.resolve())
+
+
+def _check_in_own_process(requirements_file: Path, argv: list[str]) -> tuple[int, int, int]:
+    """
+    Check the components of one requirements file in an engine process of its own, with its own folder.
+
+    The process gets this run's arguments, so the same filters apply. Its rows
+    reach the same output; its counts come back through a file.
+
+    Args:
+        requirements_file: A file that does not resolve under the engine's versions.
+        argv: This run's own arguments.
+
+    Returns:
+        ``(passed, skipped, failed)``. A process that ends with a code other
+        than 0 or 1 (killed, aborted, a bad argument), or without counts it
+        wrote, is one failure, reported as a row.
+    """
+    with tempfile.TemporaryDirectory(prefix='rr-check-externals-', ignore_cleanup_errors=True) as folder:
+        counts_file = Path(folder) / 'counts.json'
+        command = [
+            sys.executable,
+            str(_ENTRY_SCRIPT),
+            *argv,
+            '--own-folder',
+            str(requirements_file),
+            '--counts-file',
+            str(counts_file),
+        ]
+        # The rows printed so far come before the other process's
+        sys.stdout.flush()
+        sys.stderr.flush()
+        code = subprocess.run(command, check=False).returncode
+        if code in (0, 1):
+            try:
+                counts = json.loads(counts_file.read_text(encoding='utf-8'))
+                return int(counts['passed']), int(counts['skipped']), int(counts['failed'])
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+    ending = f'ended with code {code}' + (' without counts' if code in (0, 1) else '')
+    _emit(str(requirements_file), '', 'fail', f'the process that checks it in its own folder {ending}', False)
+    return 0, 0, 1
+
+
+def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> list[Path]:
     """
     Walk every ``requirement*.txt`` under each scanned tree and install via
     ``depends()``, honouring ``# contract-check: skip-install`` markers
@@ -368,6 +434,11 @@ def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> Non
     deduped by absolute path. The engine's ``depends._processed`` set
     further dedupes inside the engine.
 
+    Each file goes into the engine's packages or not at all (``shared``): a
+    folder of this process's own would hold other versions, and every later
+    check would read them. A file that does not resolve under the engine's
+    versions is returned, for a process of its own (``--own-folder``).
+
     Args:
         trees:       Iterable of :class:`Tree` configs to walk.
         install_all: When True, install every file regardless of marker.
@@ -376,7 +447,11 @@ def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> Non
                      line naming the file + reason.
         verbose:     When True, also emit one stderr line per file
                      ``depends()`` is called on (for trace visibility).
+
+    Returns:
+        The files that do not resolve under the engine's versions, in the order found.
     """
+    unresolved: list[Path] = []
     seen: set[Path] = set()
     for tree in trees:
         if not tree.root.exists():
@@ -398,7 +473,7 @@ def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> Non
             # on the consuming imports so the contract isn't checked either.
             #
             # Install-layer status lines ([disable], [skip-install],
-            # [install-all], [install]) go to STDOUT alongside the contract
+            # [install-all], [install], [own-folder]) go to STDOUT alongside the contract
             # check output ([OK]/[SKIP]/[FAIL]) so a single redirect
             # captures the full transcript. Only [install-failed] goes to
             # STDERR since it's a real failure event.
@@ -424,6 +499,11 @@ def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> Non
                 print(f'[install] {req}')
             try:
                 depends(str(req))
+            except DoesNotResolve as e:
+                print(
+                    f"[own-folder] {req}: does not resolve under the engine's versions, checked in a process of its own: {e}"
+                )
+                unresolved.append(req)
             except Exception as e:
                 # Don't abort the run — a single failing file shouldn't
                 # cost coverage of every other file. Make the failure
@@ -436,6 +516,7 @@ def _install_all_requirements(trees, *, install_all: bool, verbose: bool) -> Non
                     f'[install-failed] {req}: {type(e).__name__}: {e}',
                     file=sys.stderr,
                 )
+    return unresolved
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -484,7 +565,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     package_filter: Optional[set[str]] = set(args.package) if args.package else None
     pattern_filter: Optional[list[str]] = args.pattern if args.pattern else None
 
-    if not args.no_install:
+    # The one file this process checks, in a folder of its own; else the files
+    # that do not resolve under the engine's versions, each for a process of its own
+    only: Optional[Path] = Path(args.own_folder).resolve() if args.own_folder else None
+    unresolved: list[Path] = []
+    if only is not None:
+        try:
+            depends(str(only), shared=False)
+            # Its versions are that resolve's: the engine's own pins hold only for what it did not move
+            use_constraints_of(str(only))
+        except Exception as e:
+            print(f'[install-failed] {only}: {type(e).__name__}: {e}', file=sys.stderr)
+            # Its versions were never installed: nothing here can be checked against them
+            trees = []
+    elif not args.no_install:
         ensure_constraints()
         # Recursive install hook: walks every requirement*.txt under each
         # tree (matching the engine's own glob) and feeds each to depends().
@@ -492,12 +586,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         # --install-all is set. This subsumes the old per-component
         # requirements_finder mechanism (which only saw the exact filename
         # `requirements.txt` and only at the tree-root immediate subdir).
-        _install_all_requirements(trees, install_all=args.install_all, verbose=args.verbose)
+        unresolved = _install_all_requirements(trees, install_all=args.install_all, verbose=args.verbose)
 
     passed = skipped = failed = 0
 
     for tree in trees:
         for component_dir in iter_components(tree):
+            if only is not None and not _belongs_to(component_dir, only):
+                continue
+            if any(_belongs_to(component_dir, req) for req in unresolved):
+                # Checked by the process of that file, with the versions the engine gives it
+                continue
             contract = extract_component(tree, component_dir)
 
             for package in contract.packages:
@@ -528,6 +627,19 @@ def main(argv: Optional[list[str]] = None) -> int:
                         skipped += 1
                     else:
                         failed += 1
+
+    if only is not None and args.counts_file:
+        Path(args.counts_file).write_text(
+            json.dumps({'passed': passed, 'skipped': skipped, 'failed': failed}), encoding='utf-8'
+        )
+        return 0 if failed == 0 else 1
+
+    run_argv = list(sys.argv[1:] if argv is None else argv)
+    for req in unresolved:
+        own_passed, own_skipped, own_failed = _check_in_own_process(req, run_argv)
+        passed += own_passed
+        skipped += own_skipped
+        failed += own_failed
 
     total = passed + skipped + failed
     print(f'\n{passed} passed, {skipped} skipped, {failed} failed ({total} checks total)')

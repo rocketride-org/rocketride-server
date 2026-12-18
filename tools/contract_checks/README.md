@@ -63,6 +63,7 @@ Use these when the engine + trees are already built and you want a faster inner 
 | `--no-install` | no | Skip the per-component `depends()` calls entirely. Only verifies what's already installed in the engine's site-packages. Big speedup for iteration when you know the env is already correct; misses packages that need installing. |
 | `--fail-on-missing` | no | Treat "package not installed in engine env" as a hard failure instead of a `[SKIP]`. Default behavior is skip, the lane's job is to flag interface drift, not absence. Useful when you want to confirm everything that *should* be installed actually is. |
 | `--install-all` | no | Ignore `# contract-check: skip-install` markers in requirements files and attempt to install every `requirement*.txt` under the scanned trees. PR lanes respect the markers (fast); nightly cron lanes use this flag for full coverage. See [`# contract-check: skip-install`](#-contract-check-skip-install) below. |
+| `--own-folder=FILE` | no | Check only the components `FILE` belongs to, after installing `FILE` as a process with no folder of its own does: into a folder of its own when `FILE` does not resolve under the engine's versions, and against that resolve's pins. A full run starts one such process for each such file (see [`[own-folder]`](#own-folder-stdout) below); run it by hand to look at one such node. The other filters apply too. |
 | `--verbose`, `-v` | no | Print `OK` and `SKIP` rows in addition to `FAIL`. **Default is FAIL-only**: the framework stays quiet when everything is green so red rows pop out, and the summary line (`N passed, M skipped, K failed`) always prints regardless. Turn on for debugging or when you want to confirm exactly which entries the framework saw and skipped. |
 
 ### Examples
@@ -186,7 +187,7 @@ surya-ocr>=0.17.0
 
 ### Output routing
 
-Install-layer status lines (`[disable]`, `[skip-install]`, `[install-all]`, `[install]`) go to **stdout** alongside the contract check output (`[OK]`/`[SKIP]`/`[FAIL]`). A single redirect captures the full transcript. Only `[install-failed]` goes to **stderr** since it's a real failure event.
+Install-layer status lines (`[disable]`, `[skip-install]`, `[install-all]`, `[install]`, `[own-folder]`) go to **stdout** alongside the contract check output (`[OK]`/`[SKIP]`/`[FAIL]`). A single redirect captures the full transcript. Only `[install-failed]` goes to **stderr** since it's a real failure event.
 
 ### Effects in detail
 
@@ -204,6 +205,19 @@ When `depends()` raises for a file that was attempted (i.e., NOT `disable`d AND 
 ```
 
 This is the drift signal for the install layer itself. If a previously-installable file starts failing, the `[install-failed]` line appears in nightly logs and we can act. Files with fundamental conflicts should use `disable` precisely so they never reach this branch, `[install-failed]` lines are reserved for unexpected failures.
+
+### `[own-folder]` (stdout)
+
+A node whose file needs other versions of the engine's own packages (the base set: its baseline, the shared core, `ai`'s and rocketlib's files) does not resolve under the engine's versions. A run with that node gets a folder of its own, first on its import path, with the versions that node needs (agent_crewai's range `crewai>=1.14.1,<2` holds httpx, aiofiles and json5 below the engine's). The framework checks such a file in an engine process of its own:
+
+```text
+[own-folder] /path/to/nodes/src/nodes/agent_crewai/requirements.txt: does not resolve under the engine's versions, checked in a process of its own: Failed to compile constraints: ...
+```
+
+- The run installs each file it installs as the builder installs a test run's packages (`depends(<file>, shared=True)`): into the engine's packages, or the engine refuses it. The run's process never gets a folder, and keeps the engine's versions for every component it checks.
+- A file is an `[own-folder]` row when three things hold: the engine refused it because its compile with the engine's versions failed (`it does not resolve under the engine's versions`), the resolver's verdict on that compile is that no versions satisfy it (`unsatisfiable`), and the engine's own set compiles alone. Any other failure (the engine's own set, a compile that cannot reach the index, files that kept changing, an install after a good compile, even one whose resolution finds no versions) stays an `[install-failed]` row. So does a refusal whose text lost the verdict: the engine keeps only the last 300 characters of uv's output.
+- After its own checks, the run starts `engine cli.py <its arguments> --own-folder <file> --counts-file <tmp>` once per such file. That process installs the file as any process with no folder of its own does, so the engine gives it the folder, and checks only the components the file belongs to, against that resolve's pins. Each such file prints a compile error in the run and one more in that process, which then compiles that file's own resolve.
+- The summary adds the counts of those processes. One that ends with a code other than 0 or 1, or without counts it wrote, is one `[FAIL] <file>: the process that checks it in its own folder ended with code N` row. One that cannot install its file prints `[install-failed]` and checks nothing.
 
 ### What's currently marked (9 files)
 
@@ -435,7 +449,8 @@ tools/contract_checks/
 └── test/
     ├── conftest.py              ← sys.path bootstrap so `from contract_checks.X import ...` works
     ├── test_extractor.py              ← framework unit tests
-    └── test_runner.py                 ← framework unit tests
+    ├── test_runner.py                 ← framework unit tests
+    └── test_own_folder.py             ← the run and the process of its own for a file that does not resolve
 ```
 
 ## CI lanes

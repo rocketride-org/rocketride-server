@@ -16,7 +16,7 @@
  *                                        nightly cron lane to catch fresh
  *                                        upstream releases.
  *   check-externals:test                 Run unit tests for the framework
- *                                        itself (extractor + runner). No
+ *                                        itself (extractor, runner, own folder). No
  *                                        engine trees are built; only the
  *                                        engine binary is needed.
  *
@@ -133,10 +133,10 @@ function makeRunTestsAction(options = {}) {
 				extraArgs.push('-k', patterns.join(' or '));
 			}
 
-			// Target the two self-test files directly so collection doesn't
+			// Target the self-test files directly so collection doesn't
 			// also pull in any future parametrized contract tests (which
 			// would require the four trees to be built).
-			for (const fname of ['test_extractor.py', 'test_runner.py']) {
+			for (const fname of ['test_extractor.py', 'test_runner.py', 'test_own_folder.py']) {
 				await runPytest({
 					engine: ENGINE,
 					testsDir: path.join(TEST_DIR, fname),

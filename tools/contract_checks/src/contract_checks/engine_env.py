@@ -53,14 +53,32 @@ def _try_import_engine_depends():
         return None
 
 
-def ensure_constraints() -> Optional[Path]:
+class DoesNotResolve(RuntimeError):
+    """A requirements file the resolver finds no versions for beside the engine's own; the message says why."""
+
+
+#: The engine's words when it refuses a file for its packages because the file's compile with them failed
+_REFUSED = "it does not resolve under the engine's versions"
+#: uv's verdict when no versions satisfy the requirements; a download or a line it cannot read fails otherwise
+_NO_SOLUTION = 'unsatisfiable'
+
+#: The requirements file whose resolve ``read_constraints`` reads, or None for the engine's own set
+_constraints_of: Optional[str] = None
+
+
+def ensure_constraints(requirements_path: Optional[str] = None) -> Optional[Path]:
     """
     Run the engine's constraint-compile step and return the path to the
     resolved ``constraints.txt``.
 
+    Args:
+        requirements_path: A file to resolve with the engine's own set, as the
+            engine does for the file it installs; None for that set alone.
+
     Returns:
-        Path to ``cache/constraints.txt`` on success; ``None`` when the engine
-        env is not available (e.g., framework self-tests on a dev laptop).
+        Path to the process's ``constraints.txt`` on success; ``None`` when the
+        engine env is not available (e.g., framework self-tests on a dev
+        laptop) or the compile failed.
     """
     mod = _try_import_engine_depends()
     if mod is None:
@@ -69,12 +87,21 @@ def ensure_constraints() -> Optional[Path]:
     if fn is None:
         return None
     try:
-        return Path(fn())
+        return Path(fn(requirements_path) if requirements_path else fn())
     except Exception:
         return None
 
 
-def depends(requirements_path: str) -> None:
+def _engine_set_compiles(mod) -> bool:
+    """Whether the engine's own set compiles alone: when it does not, no file resolves, whatever it asks for."""
+    try:
+        mod.ensure_constraints()
+    except RuntimeError:
+        return False
+    return True
+
+
+def depends(requirements_path: str, shared: bool = True) -> None:
     """
     Install ``requirements_path`` via the engine's ``depends()``.
 
@@ -82,10 +109,21 @@ def depends(requirements_path: str) -> None:
     exist. ``depends._processed`` (the engine's dedup set) ensures repeat
     calls for the same file are cheap.
 
+    ``shared`` installs as the builder's install steps do: into the engine's
+    packages, or the engine refuses the file. Without it, the file installs as
+    for any process with no folder of its own (a test process, a tool): one
+    that does not resolve under the engine's versions gets this process a
+    folder of its own, first on its import path, and every later import
+    reads that folder's versions.
+
     Args:
         requirements_path: Absolute path to a requirements.txt file.
+        shared: Into the engine's packages, or not at all.
 
     Raises:
+        DoesNotResolve: ``shared``, the engine refused the file for its
+            compile, the resolver found no versions for the file beside the
+            engine's own, and the engine's own set compiles.
         Exception: Propagates whatever the engine's underlying ``depends()``
                    raises (typically uv resolution / network / disk errors).
                    Callers are expected to handle per-file failures and
@@ -106,7 +144,32 @@ def depends(requirements_path: str) -> None:
         return
     if not Path(requirements_path).exists():
         return
-    fn(requirements_path)
+    if not shared:
+        fn(requirements_path)
+        return
+    try:
+        fn(requirements_path, shared=True)
+    except RuntimeError as e:
+        # The engine refuses a file whose compile with its versions failed, for any reason (an install
+        # after a good compile fails otherwise); only the resolver's verdict says no versions hold it
+        if _REFUSED in str(e) and _NO_SOLUTION in str(e.__cause__) and _engine_set_compiles(mod):
+            raise DoesNotResolve(str(e.__cause__)) from e
+        raise
+
+
+def use_constraints_of(requirements_path: str) -> None:
+    """
+    Make ``read_constraints`` read the resolve of ``requirements_path`` with the engine's own set.
+
+    In a process that installed the file into a folder of its own, those are
+    the versions it installed.
+
+    Args:
+        requirements_path: Absolute path to the requirements file this process installed.
+    """
+    global _constraints_of
+    _constraints_of = requirements_path
+    read_constraints.cache_clear()
 
 
 @lru_cache(maxsize=1)
@@ -114,11 +177,13 @@ def read_constraints() -> dict[str, str]:
     """
     Parse the engine's resolved constraints file into ``{package: version}``.
 
+    The engine's own set, or the resolve :func:`use_constraints_of` names.
+
     Returns:
         Dict mapping each pinned package name to its resolved version.
         Empty dict when the engine env / file is unavailable.
     """
-    constraints_path = ensure_constraints()
+    constraints_path = ensure_constraints(_constraints_of)
     if constraints_path is None or not constraints_path.exists():
         return {}
     pins: dict[str, str] = {}

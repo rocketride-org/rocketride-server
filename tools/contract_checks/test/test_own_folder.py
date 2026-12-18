@@ -1,0 +1,411 @@
+"""
+A file that does not resolve under the engine's versions is checked in a process of its own.
+
+The engine gives a process a folder of its own, first on its import path, when
+a file it installs needs other versions of the engine's packages. The run that
+checks every component must not get that folder: every component checked after
+it would read the folder's versions. These tests stand in for the engine's
+``depends`` module and for the process the run starts, and check that the run
+keeps the engine's versions, hands such a file to a process of its own, and adds
+that process's counts to its own.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from contract_checks import cli, engine_env
+from contract_checks.engine_env import DoesNotResolve
+from contract_checks.trees import Tree
+
+_NO_SOLUTION = (
+    'Failed to compile constraints: crewai==1.15.52 ... we can conclude that your requirements are unsatisfiable.'
+)
+#: An install after a good compile can carry uv's verdict too, in its text and in its cause; it is no refusal
+_INSTALL_NO_SOLUTION = 'Dependency resolution failed: ... we can conclude that your requirements are unsatisfiable.'
+
+
+class _FakeEngineDepends:
+    """Stand-in for the engine's ``depends`` module: compiles, installs, and gives a process a folder as it does."""
+
+    class InputsUnsettled(RuntimeError):
+        """The engine's error for files that changed while they were compiled."""
+
+    def __init__(
+        self,
+        tmp_path: Path,
+        unresolved=(),
+        engine_set_fails=False,
+        unsettled=(),
+        fetch_fails=(),
+        install_fails=(),
+        install_error='Failed to install requirements: no network',
+    ):
+        """Name the files that do not resolve, whose compile meets changing inputs or no index, or whose install fails."""
+        self.install_error = install_error
+        self.unresolved = {str(p) for p in unresolved}
+        self.unsettled = {str(p) for p in unsettled}
+        self.fetch_fails = {str(p) for p in fetch_fails}
+        self.install_fails = {str(p) for p in install_fails}
+        self.engine_set_fails = engine_set_fails
+        self.compiled: list = []
+        self.calls: list[tuple[str, bool]] = []
+        self.installed: list[str] = []
+        self.own_folder = False
+        self.engine_pins = tmp_path / 'engine-constraints.txt'
+        self.engine_pins.write_text('httpx==0.29.0\njson5==0.17.3\n', encoding='utf-8')
+        self.moved_pins = tmp_path / 'own-constraints.txt'
+        self.moved_pins.write_text('httpx==0.28.1\njson5==0.10.0\n', encoding='utf-8')
+
+    def ensure_constraints(self, requirements=None):
+        """
+        Compile the engine's own set, with ``requirements`` when given, as the engine does.
+
+        A file that does not resolve under the engine's versions resolves with
+        them in a process that has a folder of its own, and moves their pins.
+        """
+        self.compiled.append(requirements)
+        if self.engine_set_fails:
+            raise RuntimeError(f"Failed to compile constraints: the engine's own set: {_NO_SOLUTION}")
+        if requirements in self.unsettled:
+            raise self.InputsUnsettled('Failed to compile constraints: a file went away')
+        if requirements in self.fetch_fails:
+            raise RuntimeError('Failed to compile constraints: Request failed after 3 retries')
+        if requirements in self.unresolved and not self.own_folder:
+            raise RuntimeError(_NO_SOLUTION)
+        return str(self.moved_pins if requirements and self.own_folder else self.engine_pins)
+
+    def depends(self, requirements, shared=False):
+        """Install a file as the engine does: one that does not resolve gets the process a folder, unless shared."""
+        self.calls.append((requirements, shared))
+        try:
+            self.ensure_constraints(requirements)
+        except self.InputsUnsettled:
+            raise
+        except RuntimeError as e:
+            if shared:
+                raise RuntimeError(
+                    f"{requirements} cannot be installed into the engine's packages: "
+                    f"it does not resolve under the engine's versions. {e}"
+                ) from e
+            self.own_folder = True
+            self.ensure_constraints(requirements)
+        if requirements in self.install_fails:
+            raise RuntimeError(self.install_error) from RuntimeError(self.install_error)
+        self.installed.append(requirements)
+
+
+@pytest.fixture
+def requirements_file(tmp_path):
+    """A requirements file on disk (the wrappers install only files that exist)."""
+    path = tmp_path / 'requirements.txt'
+    path.write_text('crewai>=1.14.1,<2\n', encoding='utf-8')
+    return path
+
+
+@pytest.fixture
+def fresh_constraints(monkeypatch):
+    """Read the constraints from the engine's own set, with an empty cache before and after the test."""
+    monkeypatch.setattr(engine_env, '_constraints_of', None)
+    engine_env.read_constraints.cache_clear()
+    yield
+    engine_env.read_constraints.cache_clear()
+
+
+def _engine(monkeypatch, fake: _FakeEngineDepends) -> _FakeEngineDepends:
+    """Make the wrappers talk to ``fake`` as they would to the engine's module."""
+    monkeypatch.setattr(engine_env, '_try_import_engine_depends', lambda: fake)
+    return fake
+
+
+# --------------------------------------------------------------------------- #
+# engine_env: into the engine's packages, or refused
+# --------------------------------------------------------------------------- #
+
+
+def test_the_stand_in_has_the_shape_of_the_engines_depends_module():
+    """What the wrappers call exists in the engine's module (the self-tests run in the engine)."""
+    real = pytest.importorskip('depends')
+
+    assert 'shared' in inspect.signature(real.depends).parameters
+    assert len(inspect.signature(real.ensure_constraints).parameters) == 1
+    assert issubclass(real.InputsUnsettled, RuntimeError)
+
+
+def test_depends_refuses_a_file_that_does_not_resolve_and_gets_no_folder(monkeypatch, tmp_path, requirements_file):
+    """The engine refuses the file instead of giving this process a folder of its own; the reason is the resolver's."""
+    fake = _engine(monkeypatch, _FakeEngineDepends(tmp_path, unresolved=[requirements_file]))
+
+    with pytest.raises(DoesNotResolve, match='^Failed to compile constraints: .*unsatisfiable'):
+        engine_env.depends(str(requirements_file))
+
+    assert fake.calls == [(str(requirements_file), True)]
+    assert fake.installed == []
+    assert not fake.own_folder
+
+
+def test_depends_installs_a_file_that_resolves_into_the_engines_packages(monkeypatch, tmp_path, requirements_file):
+    """A file that resolves is installed as the builder installs a test run's packages, with one compile."""
+    fake = _engine(monkeypatch, _FakeEngineDepends(tmp_path))
+
+    engine_env.depends(str(requirements_file))
+
+    assert fake.calls == [(str(requirements_file), True)]
+    assert fake.installed == [str(requirements_file)]
+    assert fake.compiled == [str(requirements_file)]
+
+
+@pytest.mark.parametrize(
+    'failure, raised',
+    [
+        ('engine_set_fails', "engine's own set"),
+        ('unsettled', 'a file went away'),
+        ('fetch_fails', 'Request failed'),
+        ('install_fails', 'no network'),
+        ('install_finds_no_versions', 'Dependency resolution failed'),
+    ],
+)
+def test_depends_raises_every_other_failure_as_an_install_failure(
+    monkeypatch, tmp_path, requirements_file, failure, raised
+):
+    """
+    Only the engine's refusal with the resolver's verdict on this file sends it to a process of its own.
+
+    No file resolves when the engine's own set does not compile; files that
+    kept changing, a compile that cannot reach the index, and an install after
+    a good compile, even one whose resolution finds no versions, fail the
+    same in any process.
+    """
+    options = {
+        'engine_set_fails': {'engine_set_fails': True},
+        'install_finds_no_versions': {'install_fails': [requirements_file], 'install_error': _INSTALL_NO_SOLUTION},
+    }.get(failure, {failure: [requirements_file]})
+    fake = _engine(monkeypatch, _FakeEngineDepends(tmp_path, **options))
+
+    with pytest.raises(RuntimeError, match=raised) as caught:
+        engine_env.depends(str(requirements_file))
+
+    assert not isinstance(caught.value, DoesNotResolve)
+    assert fake.installed == []
+    assert not fake.own_folder
+
+
+def test_depends_not_shared_lets_the_engine_give_the_process_a_folder(monkeypatch, tmp_path, requirements_file):
+    """A process of its own installs the file as any process with no folder does."""
+    fake = _engine(monkeypatch, _FakeEngineDepends(tmp_path, unresolved=[requirements_file]))
+
+    engine_env.depends(str(requirements_file), shared=False)
+
+    assert fake.calls == [(str(requirements_file), False)]
+    assert fake.own_folder
+    assert fake.installed == [str(requirements_file)]
+
+
+def test_read_constraints_reads_the_resolve_this_process_installed(
+    monkeypatch, tmp_path, requirements_file, fresh_constraints
+):
+    """In a process of its own, after use_constraints_of, the pins are the ones its folder holds."""
+    _engine(monkeypatch, _FakeEngineDepends(tmp_path, unresolved=[requirements_file]))
+    assert engine_env.read_constraints()['httpx'] == '0.29.0'
+
+    engine_env.depends(str(requirements_file), shared=False)
+    engine_env.use_constraints_of(str(requirements_file))
+
+    assert engine_env.read_constraints()['httpx'] == '0.28.1'
+
+
+def test_a_file_installed_into_the_engines_packages_keeps_the_engines_pins(
+    monkeypatch, tmp_path, requirements_file, fresh_constraints
+):
+    """The run's own checks read the engine's versions, whatever it installed."""
+    _engine(monkeypatch, _FakeEngineDepends(tmp_path))
+
+    engine_env.depends(str(requirements_file))
+
+    assert engine_env.read_constraints()['httpx'] == '0.29.0'
+
+
+# --------------------------------------------------------------------------- #
+# cli: the run and the process of its own
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def two_components(tmp_path, monkeypatch):
+    """
+    A scanned tree with two components that import the same installed package.
+
+    ``ok_node`` resolves under the engine's versions; ``own_node`` does not.
+    The package is importable (find_spec finds it) and every check of it passes.
+    """
+    site = tmp_path / 'site'
+    (site / 'ccownfolderpkg').mkdir(parents=True)
+    (site / 'ccownfolderpkg' / '__init__.py').write_text('', encoding='utf-8')
+    monkeypatch.syspath_prepend(str(site))
+
+    root = tmp_path / 'tree'
+    files = {}
+    for name in ('ok_node', 'own_node'):
+        component = root / name
+        component.mkdir(parents=True)
+        (component / 'node.py').write_text('import ccownfolderpkg\n', encoding='utf-8')
+        files[name] = component / 'requirements.txt'
+        files[name].write_text('ccownfolderpkg\n', encoding='utf-8')
+
+    tree = Tree(name='t', root=root, internal_packages=frozenset())
+    monkeypatch.setattr(cli, 'SCANNED_TREES', [tree])
+    monkeypatch.setattr(cli, 'ensure_constraints', lambda *args: None)
+    monkeypatch.setattr(cli, '_checks_for_package', lambda contract, package: iter([('ok', package, 'checked')]))
+    return {name: path.resolve() for name, path in files.items()}
+
+
+def _refuse(files):
+    """A cli.depends that refuses ``files`` as the engine would and records the rest."""
+    installed = []
+
+    def fake(path: str, shared: bool = True) -> None:
+        if Path(path) in files:
+            raise DoesNotResolve('Failed to compile constraints: requirements are unsatisfiable')
+        installed.append(Path(path))
+
+    return fake, installed
+
+
+def test_install_loop_hands_back_the_files_that_need_their_own_folder(two_components, monkeypatch, capsys):
+    """The run installs the other files and names the refused one on stdout, not as an install failure."""
+    fake, installed = _refuse({two_components['own_node']})
+    monkeypatch.setattr(cli, 'depends', fake)
+
+    unresolved = cli._install_all_requirements(cli.SCANNED_TREES, install_all=False, verbose=False)
+
+    assert unresolved == [two_components['own_node']]
+    assert installed == [two_components['ok_node']]
+    out, err = capsys.readouterr()
+    assert f'[own-folder] {two_components["own_node"]}: ' in out
+    assert 'unsatisfiable' in out
+    assert '[install-failed]' not in err
+
+
+def test_run_checks_a_refused_file_in_a_process_of_its_own_and_adds_its_counts(two_components, monkeypatch, capsys):
+    """
+    The run checks only the components it installed; the refused file's process checks the rest.
+
+    The process gets the run's own arguments, then ``--own-folder`` and the file
+    that names where its counts go. Its counts are added to the run's summary.
+    """
+    fake, _ = _refuse({two_components['own_node']})
+    monkeypatch.setattr(cli, 'depends', fake)
+    started = []
+
+    def fake_run(command, check):
+        assert check is False
+        started.append(command)
+        counts = Path(command[command.index('--counts-file') + 1])
+        counts.write_text(json.dumps({'passed': 3, 'skipped': 1, 'failed': 1}), encoding='utf-8')
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(cli.subprocess, 'run', fake_run)
+
+    code = cli.main(['--verbose', '--pattern=t/'])
+
+    out = capsys.readouterr().out
+    assert '[OK  ] t/ok_node/ccownfolderpkg' in out
+    assert 't/own_node/' not in out
+    assert len(started) == 1
+    command = started[0]
+    assert command[0] == sys.executable
+    assert Path(command[1]) == cli._ENTRY_SCRIPT and cli._ENTRY_SCRIPT.is_file()
+    assert command[2:4] == ['--verbose', '--pattern=t/']
+    assert command[command.index('--own-folder') + 1] == str(two_components['own_node'])
+    # 1 check of its own, and the other process's 3 passed, 1 skipped, 1 failed
+    assert '4 passed, 1 skipped, 1 failed (6 checks total)' in out
+    assert code == 1
+
+
+@pytest.mark.parametrize(
+    'returncode, counts, ending',
+    [
+        (-6, None, 'ended with code -6'),
+        (-11, '{"passed": 3, "skipped": 0, "failed": 0}', 'ended with code -11'),
+        (1, None, 'ended with code 1 without counts'),
+        (0, None, 'ended with code 0 without counts'),
+        (1, '{"passed": 3', 'ended with code 1 without counts'),
+    ],
+)
+def test_a_process_of_its_own_without_counts_it_wrote_is_one_failure(
+    two_components, monkeypatch, capsys, returncode, counts, ending
+):
+    """An abort, a crash after the counts, or counts that cannot be read: a failure row of the run, not its end."""
+    fake, _ = _refuse({two_components['own_node']})
+    monkeypatch.setattr(cli, 'depends', fake)
+
+    def fake_run(command, check):
+        if counts is not None:
+            Path(command[command.index('--counts-file') + 1]).write_text(counts, encoding='utf-8')
+        return subprocess.CompletedProcess(command, returncode)
+
+    monkeypatch.setattr(cli.subprocess, 'run', fake_run)
+
+    code = cli.main([])
+
+    out = capsys.readouterr().out
+    assert f'[FAIL] {two_components["own_node"]}: the process that checks it in its own folder {ending}\n' in out
+    assert '1 passed, 0 skipped, 1 failed (2 checks total)' in out
+    assert code == 1
+
+
+def test_own_folder_process_checks_only_its_files_components_against_its_resolve(
+    two_components, monkeypatch, tmp_path, capsys
+):
+    """
+    The process of its own installs its file as a process with no folder does and checks only its components.
+
+    It reads the pins of its own resolve and writes its counts instead of a summary.
+    """
+
+    def never(*args):
+        raise AssertionError('the process of its own compiles nothing else')
+
+    installed, pins_of = [], []
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: installed.append((path, shared)))
+    monkeypatch.setattr(cli, 'ensure_constraints', never)
+    monkeypatch.setattr(cli, 'use_constraints_of', pins_of.append)
+    counts = tmp_path / 'counts.json'
+
+    code = cli.main(['--verbose', '--own-folder', str(two_components['own_node']), '--counts-file', str(counts)])
+
+    out = capsys.readouterr().out
+    assert '[OK  ] t/own_node/ccownfolderpkg' in out
+    assert 't/ok_node/' not in out
+    assert 'checks total' not in out
+    assert json.loads(counts.read_text(encoding='utf-8')) == {'passed': 1, 'skipped': 0, 'failed': 0}
+    assert installed == [(str(two_components['own_node']), False)]
+    assert pins_of == [str(two_components['own_node'])]
+    assert code == 0
+
+
+def test_own_folder_process_that_cannot_install_its_file_says_so_and_checks_nothing(
+    two_components, monkeypatch, tmp_path, capsys
+):
+    """An install failure there is an ``[install-failed]`` row, as in the run; no versions were installed to check."""
+
+    def no_network(path: str, shared: bool = True) -> None:
+        raise RuntimeError('no network')
+
+    monkeypatch.setattr(cli, 'depends', no_network)
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+    counts = tmp_path / 'counts.json'
+
+    code = cli.main(['--verbose', '--own-folder', str(two_components['own_node']), '--counts-file', str(counts)])
+
+    out, err = capsys.readouterr()
+    assert f'[install-failed] {two_components["own_node"]}: RuntimeError: no network' in err
+    assert 'own_node/ccownfolderpkg' not in out
+    assert json.loads(counts.read_text(encoding='utf-8')) == {'passed': 0, 'skipped': 0, 'failed': 0}
+    assert code == 0
