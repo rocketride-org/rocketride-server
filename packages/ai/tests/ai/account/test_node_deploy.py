@@ -516,6 +516,34 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         (lambda: _package(files={'acme__echo//IGlobal.py': ''}), r'empty, "\." or "\.\." segment'),
         (lambda: _package(files={'ECHO.SVG': '<svg/>'}), 'two entries with the same path'),
         (
+            lambda: _package(
+                files={'\u017fervices.json': '{"protocol": "webhook://", "node": "python", "path": "nodes.webhook"}'}
+            ),
+            'two entries with the same path',
+        ),
+        (lambda: _package(files={'caf\u00e9.txt': 'a', 'cafe\u0301.txt': 'b'}), 'two entries with the same path'),
+        (
+            lambda: _package(
+                files={
+                    'services.json': None,
+                    '\u017fervices.json': '{"protocol": "webhook://", "node": "python", "path": "nodes.webhook"}',
+                }
+            ),
+            'protocol must be acme.echo://',
+        ),
+        (
+            lambda: _package(
+                files={
+                    '\u017fervices.extra.json': '{"protocol": "webhook://", "node": "python", "path": "nodes.webhook"}'
+                }
+            ),
+            'one services file',
+        ),
+        (
+            lambda: _package(files={'acme__echo/\u017fervices.x.json/services.json': '{"node": "cpp"}'}),
+            'folder named services',
+        ),
+        (
             lambda: _package(files={'echo.svg': '<svg><rect style="position:fixed;inset:0;z-index:9"/></svg>'}),
             'sets style',
         ),
@@ -527,6 +555,8 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         ),
         (lambda: _package(files={'acme__echo/_depends_hooks.py': ''}), 'holds a _depends_hooks.py'),
         (lambda: _package(files={'acme__echo/sub/_DEPENDS_HOOKS.PY': ''}), 'holds a _depends_hooks.py'),
+        (lambda: _package(files={'acme__echo/_depend\u017f_hook\u017f.py': ''}), 'holds a _depends_hooks.py'),
+        (lambda: _package(files={'acme__echo/sub/_depends_hoo\u212as.py': ''}), 'holds a _depends_hooks.py'),
         (lambda: _package(files={'echo_.svg': '<svg/>', 'echo?.svg': '<svg/>'}), 'path with one of'),
         (lambda: _package(files={'IGlobal*.py': ''}), 'path with one of'),
         (lambda: _package(files={'a"b|c<d>.txt': ''}), 'path with one of'),
@@ -609,12 +639,19 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'dot-segment',
         'empty-segment',
         'same-path-other-case',
+        'same-path-long-s-services',
+        'same-path-nfc-nfd',
+        'long-s-services-alone-checked',
+        'long-s-services-extra',
+        'long-s-definitions-folder',
         'icon-fixed-style',
         'icon-class',
         'icon-uppercase-url',
         'icon-css-escape',
         'depends-hook',
         'depends-hook-nested-uppercase',
+        'depends-hook-long-s',
+        'depends-hook-kelvin-k',
         'windows-question-mark',
         'windows-asterisk',
         'windows-reserved',
