@@ -36,6 +36,7 @@ from ai.common.provider_errors import first_use_error
 from rocketlib import warning
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from ai.common.llm_adapter import report_usage_metadata
+from ai.common.util import ThinkTruncatedError
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
 from openai import DefaultAsyncHttpxClient
@@ -51,6 +52,8 @@ MINIMAX_URLS = {
 # https://platform.minimax.io/docs/api-reference/text-chat-openai). The block is
 # stripped here so downstream pipeline nodes only see the final answer.
 _THINK_BLOCK_RE = re.compile(r'<think>.*?</think>\s*', re.DOTALL | re.IGNORECASE)
+# A block left open runs to the end: the model hit its output limit while still reasoning
+_OPEN_THINK_RE = re.compile(r'<think>.*', re.DOTALL | re.IGNORECASE)
 
 
 class Chat(ChatBase):
@@ -155,6 +158,10 @@ class Chat(ChatBase):
         """
         return first_use_error(error, 'MiniMax', 'MiniMax') or super().map_exception(error)
 
+    def is_retryable_error(self, error: Exception) -> bool:
+        """Never retry a reply cut off mid-reasoning: the same call runs out of output again."""
+        return not isinstance(error, ThinkTruncatedError) and super().is_retryable_error(error)
+
     def _chat(self, prompt: str) -> str:
         """
         Invoke the LLM and strip any <think>...</think> reasoning block from the response.
@@ -164,10 +171,20 @@ class Chat(ChatBase):
 
         Returns:
             The answer, without its reasoning block.
+
+        Raises:
+            ThinkTruncatedError: The output limit was reached while reasoning, so no answer is left.
         """
         llm = self.bound_llm()
         results = llm.invoke(prompt)
         # This override bypasses LangChainAdapter.collect(), the capture point that
         # meters every other non-streaming call, so report from here or the call is not counted.
         report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
-        return _THINK_BLOCK_RE.sub('', results.content)
+        answer = _THINK_BLOCK_RE.sub('', results.content)
+        cut = _OPEN_THINK_RE.sub('', answer)
+        if cut != answer and not cut.strip():
+            raise ThinkTruncatedError(
+                'MiniMax: the model reached its output limit while still reasoning and gave no answer; '
+                'raise modelOutputTokens, or disable reasoning for this call'
+            )
+        return cut
