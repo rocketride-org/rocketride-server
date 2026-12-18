@@ -286,6 +286,9 @@
 			"auth_header": "Authorization",
 			"auth_prefix": "Bearer",
 			"smoke_test": "chat",
+			// OpenRouter's DeepSeek IDs are not the DeepSeek API's, so a keyless run
+			// could only add models the node cannot call (see llm_gmi_cloud).
+			"require_api_key": true,
 			"model_filter": {
 				"include_prefixes": ["deepseek-"],
 				"exclude_prefixes": [],
