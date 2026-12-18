@@ -82,7 +82,8 @@ from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in
 from .test_launcher_docker import _LAUNCH_HOME_NAMES, _running_engine
-from .test_task_engine import _console, _ending_task, _MadeLate, _stop_while_starting
+from .test_task_engine import _console, _ending_task, _HeldCommand, _MadeLate, _stop_while_rolling_back
+from .test_task_engine import _stop_while_starting
 
 TOKEN_SHA = 'a' * 64
 SELECTOR = 'rocketride.eas=host-a_5565-7fbe1a96'
@@ -2386,6 +2387,25 @@ async def test_a_failure_after_create_deletes_the_job(failing):
     if failing != 'attach':
         assert cli.attach_process.killed
     server.release_port.assert_not_called()
+
+
+@pytest.mark.parametrize('failing', ['attach', 'port'])
+async def test_a_stop_while_a_failed_start_rolls_back_lets_the_rollback_finish(failing):
+    """The start failed, and a stop's one cancel comes while its rollback deletes the Job (#3503).
+
+    The delete runs to its end, and the start's own failure is raised: cut short, the Job would stay, watched by no
+    one, with its pod waiting for room.
+    """
+    cli = FakeKubectl()
+    server = _server()
+    if failing == 'attach':
+        cli.attach_error = OSError('no kubectl binary')
+    else:
+        server.assign_port.side_effect = RuntimeError('no free port')
+    removal = _HeldCommand(cli, lambda args: args[:2] == ['delete', 'job'])
+    start = _launcher(cli, server=server).start(_spec())
+    await _stop_while_rolling_back(start, removal, OSError if failing == 'attach' else RuntimeError)
+    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
 
 
 async def test_an_attach_that_does_not_take_the_start_stream_is_given_up():

@@ -3295,6 +3295,16 @@ async def test_a_start_cancelled_as_the_runtime_brings_the_task_ends_that_task()
     t._terminated.assert_awaited_once()
 
 
+async def _until_let(let_end, ended):
+    """Wait until the test lets it end: ``ended`` gets 'done', or 'cut short' when a cancel came first (#3503)."""
+    try:
+        await let_end.wait()
+    except asyncio.CancelledError:
+        ended.append('cut short')
+        raise
+    ended.append('done')
+
+
 def _start_that_ends_when_let(reached, let_end, ended, brings=None):
     """
     A runtime's start of the task: it runs until cancelled, then removes what it made, which ends once ``let_end`` is
@@ -3316,12 +3326,7 @@ def _start_that_ends_when_let(reached, let_end, ended, brings=None):
             reached.set()
             await asyncio.Event().wait()
         except asyncio.CancelledError:
-            try:
-                await let_end.wait()
-            except asyncio.CancelledError:
-                ended.append('cut short')
-                raise
-            ended.append('done')
+            await _until_let(let_end, ended)
             if brings is not None:
                 return brings
             raise
@@ -3330,24 +3335,29 @@ def _start_that_ends_when_let(reached, let_end, ended, brings=None):
 
 
 @contextlib.asynccontextmanager
-async def _running_start(t, let_end=None):
-    """start_task of ``t`` in a task of its own; on the way out the runtime's removal is let end, and the start joined."""
-    start = asyncio.ensure_future(TaskEngine.start_task(t))
+async def _joined(work, let_end=None):
+    """``work`` in a task of its own; on the way out what it waits for is let end, and the task joined."""
+    task = asyncio.ensure_future(work)
     try:
-        yield start
+        yield task
     finally:
         if let_end is not None:
             let_end.set()
-        start.cancel()
-        await asyncio.gather(start, return_exceptions=True)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def _running_start(t, let_end=None):
+    """start_task of ``t`` in a task of its own, joined on the way out (``_joined``)."""
+    return _joined(TaskEngine.start_task(t), let_end)
 
 
 @pytest.mark.asyncio
 async def test_a_start_cancelled_while_a_stop_has_the_runtime_remove_what_it_made_lets_that_finish(monkeypatch):
     """A stop cancelled the runtime's start, and the server then cancels the start itself (#3503).
 
-    The runtime's start is not cancelled a second time: that would cut short its removal of what it made (a kubectl
-    delete or a docker rm -f killed on the way), and the Job or the container would stay until the next start's sweep.
+    The runtime's start is not cancelled a second time: that would cut short the removal of what it made in a runtime
+    that does not guard its own (this fake), and the Job or the container would stay until the next start's sweep.
     """
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
     monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
@@ -3465,6 +3475,56 @@ class _MadeLate:
         """What is left made, once every create the runtime was making has ended."""
         await asyncio.gather(*self._making)
         return self._made
+
+
+class _HeldCommand:
+    """
+    A fake CLI's command that ends only when the test lets it (#3503).
+
+    ``reached`` is set once it runs; ``ended`` gets 'done' when it ended, 'cut short' when a cancel ended it first.
+    """
+
+    def __init__(self, cli, matches):
+        """
+        Args:
+            cli: The fake CLI, whose ``run`` this wraps.
+            matches: Whether a command's args are the one held.
+        """
+        self.reached, self.let_end, self.ended = asyncio.Event(), asyncio.Event(), []
+        run = cli.run
+
+        async def held(args, **kwargs):
+            if matches(args):
+                self.reached.set()
+                await _until_let(self.let_end, self.ended)
+            return await run(args, **kwargs)
+
+        cli.run = held
+
+
+async def _stop_while_rolling_back(start, removal, failure, match=None):
+    """
+    Cancel a runtime's start once, as a stop does, while its rollback's ``removal`` runs; then let the removal end.
+
+    The start must wait for the removal, then raise its own failure (#3503).
+
+    Args:
+        start: The runtime's start, not awaited yet.
+        removal: The ``_HeldCommand`` of the rollback's removal.
+        failure: The start's own failure.
+        match: What its message says, if checked.
+    """
+    async with _joined(start, removal.let_end) as start:
+        await asyncio.wait_for(removal.reached.wait(), timeout=5)
+        # TaskEngine._cancel_launching: the stop's one cancel
+        start.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not start.done() and removal.ended == []
+        removal.let_end.set()
+        with pytest.raises(failure, match=match):
+            await asyncio.wait_for(start, timeout=5)
+    assert removal.ended == ['done']
 
 
 @pytest.mark.asyncio

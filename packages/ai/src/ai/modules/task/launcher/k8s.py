@@ -67,7 +67,7 @@ from rocketlib import debug, warning
 from ai.common.utils.outbound import CA_FILE_VARIABLE
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
-from .base import CONST_ENV_DIR_ENV, Launch, Launcher, LaunchSpec, check_launch_line
+from .base import CONST_ENV_DIR_ENV, Launch, Launcher, LaunchSpec, check_launch_line, finish_through_cancels
 from .docker import (
     CONST_CLI_TIMEOUT,
     CONST_CONTAINER_DATA_PATH,
@@ -1570,6 +1570,23 @@ class K8sLauncher(Launcher):
         elif names:
             debug(f'[k8s] removed {len(names)} job(s) left by an earlier run of {self.config["instance"]}')
 
+    async def _roll_back(self, job: str, port: Optional[int], process: Optional[asyncio.subprocess.Process]) -> None:
+        """
+        Undo a start that failed or was stopped: give the port back, end the attach, delete the Job.
+
+        Args:
+            job: The Job's name, made or not.
+            port: The forwarded port, or None.
+            process: The ``kubectl attach``, or None before it ran.
+        """
+        # A forward that did not come to listen has ended itself
+        if port:
+            self._server.release_port(port)
+        try:
+            await _stop(process)
+        finally:
+            await self.remove(job)
+
     async def remove(self, job: str) -> None:
         """
         Delete a Job, its pod with it, and stop watching for that pod.
@@ -1909,13 +1926,9 @@ class K8sLauncher(Launcher):
             else:
                 address = f'{pod.ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
         except BaseException:
-            # A forward that did not come to listen has ended itself
-            if port:
-                self._server.release_port(port)
-            try:
-                await _stop(process)
-            finally:
-                await self.remove(job)
+            # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
+            # or the Job stays, watched by no one
+            await finish_through_cancels(self._roll_back(job, port, process))
             raise
         launch = K8sLaunch(process, address, self._cli, job, pod, port, forward, self._server, self, spec.task_id)
         if spec.launch_line is not None:

@@ -71,7 +71,7 @@ from ai.modules.task.task_home import CONST_MODEL_CACHE_NAMES, CONST_TASK_HOME_N
 from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in, _Stdin
-from .test_task_engine import _MadeLate, _stop_while_starting
+from .test_task_engine import _HeldCommand, _MadeLate, _stop_while_rolling_back, _stop_while_starting
 
 LINUX_ENGINE = {'OSType': 'linux', 'OperatingSystem': 'Ubuntu 22.04.4 LTS'}
 DOCKER_DESKTOP = {'OSType': 'linux', 'OperatingSystem': 'Docker Desktop (containerized)'}
@@ -1382,6 +1382,27 @@ async def test_a_rollback_that_fails_gives_the_port_back_only_before_docker_star
     else:
         server.release_port.assert_not_called()
     assert any('could not remove c0ffee after a failed start' in line for line in logged)
+
+
+@pytest.mark.parametrize('failing', ['cp', 'start'])
+async def test_a_stop_while_a_failed_start_rolls_back_lets_the_rollback_finish(failing, monkeypatch):
+    """The start failed, and a stop's one cancel comes while its rollback removes the container (#3503).
+
+    The removal and the port's return run to their end, and the start's own failure is raised: cut short, the container
+    and its port would stay with no launch to give them back.
+    """
+    monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
+    server = _server()
+    cli = FakeCli()
+    if failing == 'cp':
+        cli.responses['cp'] = CliResult(1, '', 'cp refused')
+    else:
+        cli.states = ['created']
+    removal = _HeldCommand(cli, lambda args: args[0] == 'rm')
+    start = _launcher(cli, server=server, publish='true').start(_spec())
+    await _stop_while_rolling_back(start, removal, DockerError, 'cp refused' if failing == 'cp' else 'did not start')
+    assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
+    server.release_port.assert_called_once_with(20009)
 
 
 async def test_a_task_that_exits_before_its_address_says_so(monkeypatch):

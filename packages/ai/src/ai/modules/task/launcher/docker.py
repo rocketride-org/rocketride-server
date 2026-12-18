@@ -60,7 +60,8 @@ from ai.common.utils.outbound import CA_FILE_VARIABLE
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
 from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
-from .base import Launch, Launcher, LaunchSpec, check_launch_line, task_argv, wait_through_cancels
+from .base import Launch, Launcher, LaunchSpec, check_launch_line, finish_through_cancels, task_argv
+from .base import wait_through_cancels
 from .subprocess import write_launch_line
 
 if TYPE_CHECKING:
@@ -1704,29 +1705,43 @@ class DockerLauncher(Launcher):
                     f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s'
                 ) from None
         except BaseException:
-            # The attached CLI goes with the container: left alone, its pipes stay open
-            if process is not None:
-                if process.returncode is None:
-                    try:
-                        process.kill()
-                    except ProcessLookupError:
-                        pass
-                _, said = await process.communicate()
-                # What the task wrote before its start failed: its crash message, for one
-                if said:
-                    debug(
-                        f'[docker] task {spec.task_id} before its start failed: {said.decode(errors="replace")[-4000:]}'
-                    )
-            # The start's own failure is the one to report: what the rollback meets is logged
-            removed = await self._remove_quietly(container_id) if container_id else True
-            # A container docker start ran keeps its published port until it is gone, as in cleanup()
-            if port and (removed or process is None):
-                self._server.release_port(port)
+            # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
+            # or the container and its port stay with no launch to give them back
+            await finish_through_cancels(self._roll_back(spec.task_id, process, container_id, port))
             raise
         launch = DockerLaunch(process, address, self._cli, container_id, port, self._server)
         if spec.launch_line is not None:
             launch.deliver(spec.launch_line)
         return launch
+
+    async def _roll_back(
+        self, task_id: str, process: Optional[asyncio.subprocess.Process], container_id: str, port: Optional[int]
+    ) -> None:
+        """
+        Undo a start that failed or was stopped: reap the attached CLI, remove the container, give the port back.
+
+        Args:
+            task_id: The task's id, for the log.
+            process: The attached ``docker start``, or None before it ran.
+            container_id: The container, or its name until its create answered; '' when none was made.
+            port: The published port, or None.
+        """
+        # The attached CLI goes with the container: left alone, its pipes stay open
+        if process is not None:
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            _, said = await process.communicate()
+            # What the task wrote before its start failed: its crash message, for one
+            if said:
+                debug(f'[docker] task {task_id} before its start failed: {said.decode(errors="replace")[-4000:]}')
+        # The start's own failure is the one to report: what the rollback meets is logged
+        removed = await self._remove_quietly(container_id) if container_id else True
+        # A container docker start ran keeps its published port until it is gone, as in cleanup()
+        if port and (removed or process is None):
+            self._server.release_port(port)
 
     async def _remove_quietly(self, container_id: str) -> bool:
         """

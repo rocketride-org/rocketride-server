@@ -6752,7 +6752,7 @@ class TaskEngine(DAPBase):
             raise
 
     def _cancel_launching(self) -> None:
-        """Cancel the runtime's start once: a second cancel would cut short its removal of what it made."""
+        """Cancel the runtime's start once: a second would cut short the removal of a runtime not guarding its own."""
         if self._launching is not None and not self._launching.cancelling():
             self._launching.cancel()
 
