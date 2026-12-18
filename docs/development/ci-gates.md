@@ -99,8 +99,10 @@ pull request's own copy never runs in that job. A base branch without them has
 no pick. The
 labels are read when the job runs: to run every suite, add `ci:full`, then
 **Re-run all jobs** (a re-run keeps the event it started from, with the labels
-it had then). `ci:full` widens a run that has tests; a pull request into a
-feature branch still needs `ci:test` to run tests at all.
+it had then). With `CI_TEST_SCOPE=on`, `ci:full` or a file in no area also
+starts the build of a pull request in which the `code` filter finds no code
+(docs only, say). A pull request into a feature branch still needs `ci:test` to
+run tests at all.
 
 ```bash
 node scripts/ci/select-tests.mjs --base origin/develop   # what your branch would run, and why

@@ -99,7 +99,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      code: ${{ steps.filter.outputs.code }}
+      code: ${{ steps.scope.outputs.code }}
       container: ${{ steps.scope.outputs.container }}
       cpp: ${{ steps.filter.outputs.cpp }}
       tests: ${{ steps.scope.outputs.tests }}
@@ -248,6 +248,7 @@ jobs:
           PICK_TARGETS: ${{ steps.pick.outputs.targets }}
           PICK_NODES: ${{ steps.pick.outputs.nodes }}
           PICK_CONTAINER: ${{ steps.pick.outputs.container }}
+          PICK_BUILD: ${{ steps.pick.outputs.build }}
         run: |
           set -euo pipefail
           # As before the pick: every suite, or the TypeScript suites when only TypeScript areas changed
@@ -259,6 +260,7 @@ jobs:
           tests=$before
           nodes=
           container=$CONTAINER
+          code=$CODE
           if [ "$MODE" != on ]; then
             note="Shadow mode (the repository variable CI_TEST_SCOPE is not \`on\`): this run runs \`$before\`, as before the pick."
             if [ "$PICK" != success ]; then
@@ -279,7 +281,8 @@ jobs:
           elif ! [[ "$PICK_TEST" =~ ^(true|false)$ ]] \
             || ! [[ "$PICK_TARGETS" =~ ^(test|[a-z0-9-]+:[a-z0-9-]+( [a-z0-9-]+:[a-z0-9-]+)*)?$ ]] \
             || ! [[ "$PICK_NODES" =~ ^([a-z0-9][a-z0-9_]*(,[a-z0-9][a-z0-9_]*)*)?$ ]] \
-            || ! [[ "$PICK_CONTAINER" =~ ^(true|false)$ ]]; then
+            || ! [[ "$PICK_CONTAINER" =~ ^(true|false)$ ]] \
+            || ! [[ "$PICK_BUILD" =~ ^(true|false)$ ]]; then
             tests=test
             container=true
             note="The pick wrote outputs this step does not read: every suite runs."
@@ -289,9 +292,13 @@ jobs:
             nodes=$PICK_NODES
             container=$PICK_CONTAINER
             note="This run runs the pick above."
+            # A file in no area, or the label, runs every suite: the build starts even where the
+            # code filter finds no code
+            [ "$PICK_BUILD" = false ] || code=true
           fi
-          [ "$CODE" = true ] || note="No code changed: no build, no test suite."
+          [ "$code" = true ] || note="No code changed: no build, no test suite."
           {
+            echo "code=$code"
             echo "tests=$tests"
             echo "nodes=$nodes"
             echo "container=$container"

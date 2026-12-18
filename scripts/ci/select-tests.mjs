@@ -67,7 +67,7 @@
  *     --map <path>          the map (default test-scope.json beside this script)
  *
  * In GitHub Actions the selection also goes to $GITHUB_OUTPUT (full, test,
- * targets, nodes, container) and a Markdown table of what was picked and why
+ * targets, nodes, container, build) and a Markdown table of what was picked and why
  * to $GITHUB_STEP_SUMMARY. `targets` is `test` for a full run, else the
  * builder targets separated by spaces; `nodes` (for `builder nodes:test
  * --nodes=`) is `all`, the node names separated by commas, or `none` for only
@@ -150,8 +150,10 @@ const NODE_NAME_RE = /^[a-z0-9][a-z0-9_]*$/;
 /** The words `builder nodes:test --nodes=` takes for no list: a folder so named is no node either. */
 const NOT_NODE_NAMES = new Set(['all', 'none']);
 const isNodeName = (name) => NODE_NAME_RE.test(name) && !NOT_NODE_NAMES.has(name);
-// The list of a `from` import: in parentheses, over lines, or on one line and the lines a backslash continues
-const FROM_IMPORT_RE = /^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+(\([^)]*\)|(?:[^\n#\\]|\\\r?\n)+)/gm;
+// The list of a `from` import: in parentheses over lines (a comment there runs to its line's end, so a
+// parenthesis in it closes nothing), or on one line and the lines a backslash continues
+const FROM_IMPORT_RE =
+	/^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+(\((?:[^)#]|#[^\n]*(?![^\n]))*\)|(?:[^\n#\\]|\\\r?\n)+)/gm;
 /** The names a `from ... import` list brings in, without its parentheses, comments and `as` names. */
 const importedNames = (list) =>
 	list
@@ -262,9 +264,28 @@ export function loadMap(file = DEFAULT_MAP) {
 // The tree: nodes, their protocols and imports, and the tests that name them
 // =============================================================================
 
+const realRoots = new Map();
+/**
+ * Whether `rel` is a path in the checkout that no link leads to: resolved, every part of it below the
+ * checkout's top is itself. A link the pull request adds, at the path or at a folder above it, could point
+ * outside the checkout.
+ */
+function plainPath(root, rel) {
+	try {
+		if (!realRoots.has(root)) realRoots.set(root, realpathSync(root));
+		const top = realRoots.get(root);
+		const want = path.resolve(top, rel);
+		if (want !== top && !want.startsWith(top + path.sep)) return false;
+		return realpathSync(path.join(root, rel)) === want;
+	} catch {
+		return false;
+	}
+}
+
 /** Every file below `dir` (a path relative to root), as root-relative POSIX paths; none when it does not exist. */
 function walk(root, dir, keep = () => true) {
 	const found = [];
+	if (!plainPath(root, dir)) return found;
 	const visit = (rel) => {
 		let entries;
 		try {
@@ -289,11 +310,11 @@ function walk(root, dir, keep = () => true) {
 const isText = (file) => TEXT_EXTENSIONS.has(path.extname(file).toLowerCase());
 /** The files of a suite's tests the reads scan looks in: code, not the data they read. */
 const isTestSource = (file) => /\.(?:py|ts|tsx|js|mjs|cjs)$/.test(file);
-/** A plain file's text; nothing for a link, a pipe or a folder, which the pull request could point anywhere. */
+/** A plain file's text; nothing for a link (at it or above it), a pipe or a folder: they could lead anywhere. */
 const readText = (root, file) => {
 	const full = path.join(root, file);
 	try {
-		if (!lstatSync(full).isFile()) return '';
+		if (!plainPath(root, file) || !lstatSync(full).isFile()) return '';
 	} catch {
 		return '';
 	}
@@ -322,6 +343,7 @@ export class Tree {
 	nodes() {
 		return this.once('nodes', () => {
 			const { sources, shared } = this.map.nodes;
+			if (!plainPath(this.root, sources)) return new Set();
 			try {
 				return new Set(
 					readdirSync(path.join(this.root, sources), { withFileTypes: true })
@@ -672,8 +694,10 @@ function nodeOf(file, kind, map, tree) {
 /**
  * The selection for a list of changed files.
  *
- * Returns { full, fullReason, test, targets, nodes, container, containerFiles,
- * reasons, files }: `targets` lists the suites (every suite when full), `nodes`
+ * Returns { full, fullReason, build, test, targets, nodes, container, containerFiles,
+ * reasons, files }: `build` says the build must start even where ci.yml's `code`
+ * filter sees no code (a file in no area, a build or CI file, or the label: every
+ * suite runs for them), `targets` lists the suites (every suite when full), `nodes`
  * is 'all' or a sorted list of node names (empty: only the tests and checks
  * that belong to no node), `containerFiles` the changed files of the node
  * image, `reasons` maps a suite to why it runs, and `files` gives each changed
@@ -683,6 +707,7 @@ export function select({ files, labels = [], baseBranch = '', event = 'pull_requ
 	const result = {
 		full: false,
 		fullReason: '',
+		build: false,
 		test: false,
 		targets: [],
 		nodes: [],
@@ -700,7 +725,10 @@ export function select({ files, labels = [], baseBranch = '', event = 'pull_requ
 
 	if (event && !PULL_REQUEST_EVENTS.has(event)) goFull(`event ${event}`);
 	const fullLabel = labels.find((label) => map.full.labels.includes(label));
-	if (fullLabel) goFull(`label ${fullLabel}`);
+	if (fullLabel) {
+		goFull(`label ${fullLabel}`);
+		result.build = true;
+	}
 	if (baseBranch && map.baseBranchRes.some((re) => re.test(baseBranch))) goFull(`pull request into ${baseBranch}`);
 	// A full run asked for also runs container:test; one a changed file causes, only for the image's own files
 	const askedFull = result.full;
@@ -730,10 +758,12 @@ export function select({ files, labels = [], baseBranch = '', event = 'pull_requ
 		result.files.push({ file, area: hit ? hit.area.name : null, node: hit?.node ?? null });
 		if (!hit) {
 			goFull(`${file} is in no area of the map`);
+			result.build = true;
 			continue;
 		}
 		if (hit.area.full) {
 			goFull(`${file} (${hit.area.name})`);
+			result.build = true;
 			continue;
 		}
 		// Whatever its area, a file that a suite's tests read by name or import runs that suite. A full
@@ -900,6 +930,7 @@ export function outputs(selection) {
 		`targets=${selection.full ? 'test' : selection.targets.join(' ')}`,
 		`nodes=${selection.targets.includes('nodes:test') ? nodes || 'none' : ''}`,
 		`container=${selection.container}`,
+		`build=${selection.build}`,
 	].join('\n');
 }
 
@@ -1041,10 +1072,14 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
 			return 1;
 		}
 
+		// A path git gives (--base, a NUL-separated list) is kept as it is: `\` may be part of a file's name.
+		// One typed by hand (--file, a list one a line) takes `\` as Windows' folder separator
+		const typed = (list) => (process.platform === 'win32' ? list.map((file) => file.replace(/\\/g, '/')) : list);
+		const listed = (text) => (text.includes('\0') ? splitList(text) : typed(splitList(text)));
 		let files;
-		if (values.file?.length) files = values.file;
-		else if (values.files === '-') files = splitList(readFileSync(0, 'utf8'));
-		else if (values.files) files = splitList(readFileSync(values.files, 'utf8'));
+		if (values.file?.length) files = typed(values.file);
+		else if (values.files === '-') files = listed(readFileSync(0, 'utf8'));
+		else if (values.files) files = listed(readFileSync(values.files, 'utf8'));
 		else if (values.base) {
 			// --no-renames: a moved file counts at both paths, the one it left and the one it went to
 			files = splitList(
@@ -1054,7 +1089,6 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
 			stderr.write('select-tests: give --base, --files or --file (or --check-map)\n');
 			return 2;
 		}
-		files = files.map((file) => file.replace(/\\/g, '/'));
 
 		const selection = select({
 			files,

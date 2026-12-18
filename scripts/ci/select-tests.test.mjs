@@ -302,7 +302,7 @@ describe('select: nodes', () => {
 	it('reads a `from nodes import` list in parentheses over lines, or continued, with its comments', () => {
 		const files = {
 			'nodes/src/nodes/tool_wrapped/IGlobal.py':
-				'from nodes import (\r\n    core,  # the shared code\r\n    lonely as alone,\r\n)\r\n',
+				'from nodes import (\r\n    core,  # the shared code (always)\r\n    lonely as alone,\r\n)\r\n',
 			'nodes/src/nodes/tool_continued/IGlobal.py': 'from nodes import core, \\\n    lonely\n',
 			'nodes/test/tool_user/test_imports.py': 'from nodes import (\n    quiet,  # its client\n    plain,\n)\n',
 		};
@@ -551,7 +551,8 @@ describe('select: what the tests read', () => {
 		withFiles({ 'testdata/elsewhere.txt': ref }, () => {
 			try {
 				symlinkSync(path.join(root, 'testdata/elsewhere.txt'), test);
-			} catch {
+			} catch (error) {
+				if (error.code !== 'EPERM') throw error;
 				t.skip('this user may not make symbolic links here');
 				return;
 			}
@@ -564,6 +565,32 @@ describe('select: what the tests read', () => {
 		withFiles({ 'packages/client-python/tests/test_link.py': ref }, () => {
 			assert.ok(pick('packages/ai/tests/tls.py').targets.includes('client-python:test'));
 		});
+	});
+
+	it('reads no test folder a link leads to, from the folder or from one above it', (t) => {
+		const outside = mkdtempSync(path.join(os.tmpdir(), 'select-tests-outside-'));
+		const folder = path.join(root, 'packages/client-mcp/tests');
+		try {
+			writeFileSync(path.join(outside, 'test_far.py'), "TLS = REPO / 'packages' / 'ai' / 'tests' / 'tls.py'\n");
+			rmSync(folder, { recursive: true, force: true });
+			mkdirSync(path.dirname(folder), { recursive: true });
+			try {
+				symlinkSync(outside, folder, 'dir');
+			} catch (error) {
+				if (error.code !== 'EPERM') throw error;
+				t.skip('this user may not make symbolic links here');
+				return;
+			}
+			assert.equal(pick('packages/ai/tests/tls.py').targets.includes('client-mcp:test'), false);
+			// The same folder in the checkout is read
+			rmSync(folder, { force: true, recursive: false });
+			mkdirSync(folder, { recursive: true });
+			writeFileSync(path.join(folder, 'test_far.py'), readFileSync(path.join(outside, 'test_far.py')));
+			assert.ok(pick('packages/ai/tests/tls.py').targets.includes('client-mcp:test'));
+		} finally {
+			rmSync(folder, { recursive: true, force: true });
+			rmSync(outside, { recursive: true, force: true });
+		}
 	});
 
 	it('reads a path relative to the test file, and only in the files the map names as tests', () => {
@@ -609,6 +636,14 @@ describe('select: everything', () => {
 		return s.fullReason;
 	};
 
+	it('starts the build for a file in no area and for the label, not for the base branch alone', () => {
+		assert.equal(pick('brand-new/x.ini').build, true);
+		assert.equal(pick('scripts/build.js').build, true);
+		assert.equal(pick('docs/x.md', { labels: ['ci:full'] }).build, true);
+		assert.equal(pick('docs/x.md', { baseBranch: 'main' }).build, false);
+		assert.equal(pick('docs/x.md').build, false);
+	});
+
 	it('without reading the tests: a run of every suite needs no scan', () => {
 		const tree = new Tree(root, map);
 		tree.reads = () => assert.fail('scanned the tests for a run of every suite');
@@ -650,17 +685,21 @@ describe('output', () => {
 	it('writes the step outputs', () => {
 		assert.equal(
 			outputs(pick('nodes/src/nodes/llm_alpha/IGlobal.py')),
-			'full=false\ntest=true\ntargets=nodes:test docs:test\nnodes=llm_alpha,tool_beta,tool_gamma\ncontainer=false'
+			'full=false\ntest=true\ntargets=nodes:test docs:test\n' +
+				'nodes=llm_alpha,tool_beta,tool_gamma\ncontainer=false\nbuild=false'
 		);
 		assert.equal(
 			outputs(pick('scripts/build.js')),
-			'full=true\ntest=true\ntargets=test\nnodes=all\ncontainer=false'
+			'full=true\ntest=true\ntargets=test\nnodes=all\ncontainer=false\nbuild=true'
 		);
 		assert.equal(
 			outputs(pick('docs/x.md', { labels: ['ci:full'] })),
-			'full=true\ntest=true\ntargets=test\nnodes=all\ncontainer=true'
+			'full=true\ntest=true\ntargets=test\nnodes=all\ncontainer=true\nbuild=true'
 		);
-		assert.equal(outputs(pick('LICENSE')), 'full=false\ntest=false\ntargets=\nnodes=\ncontainer=false');
+		assert.equal(
+			outputs(pick('LICENSE')),
+			'full=false\ntest=false\ntargets=\nnodes=\ncontainer=false\nbuild=false'
+		);
 		// nodes:test with no node of its own: the tests and checks that belong to no node
 		assert.match(outputs(pick('tests/test_lint_node_code.py')), /\nnodes=none\n/);
 	});
@@ -727,6 +766,9 @@ describe('main', () => {
 			// `LICENSE ` (git diff -z keeps the space) is in no area, so every suite runs; LICENSE runs none
 			assert.equal((await run('LICENSE \0')).full, true);
 			assert.equal((await run('LICENSE \r\n')).full, false);
+			// A `\` git gives is part of the name: apps/events-ui\x.bin is no file of apps/events-ui
+			assert.equal((await run('apps/events-ui\\x.bin\0')).full, true);
+			assert.equal((await run('apps/events-ui/x.bin\0')).full, false);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
