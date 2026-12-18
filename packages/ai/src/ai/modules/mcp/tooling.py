@@ -93,6 +93,20 @@ def _local_engine_only_refusal(name: str) -> Callable:
     return _refuse
 
 
+def _endpoints_scoped_refusal() -> Callable:
+    """Build the handler dispatched for a local-engine-only tool under an endpoints-scoped key."""
+
+    async def _refuse(client: Any, tasks: Any, args: Dict[str, Any]) -> dict:
+        return {
+            'ok': False,
+            'error_type': 'CommandException',
+            'message': 'Command not permitted for an API key with an endpoints scope',
+            'hint': None,
+        }
+
+    return _refuse
+
+
 class ToolRegistry:
     """Registry of named tools: description, JSON input schema, and handler."""
 
@@ -112,7 +126,7 @@ class ToolRegistry:
             return True
         if not self._local_engine:
             return False
-        return identity.LOCAL_REQUEST.get() is not False
+        return identity.LOCAL_REQUEST.get() is not False and not identity.ENDPOINTS_SCOPED.get()
 
     def register(
         self,
@@ -181,7 +195,11 @@ class ToolRegistry:
         entry = self._entries.get(name)
         if entry is None:
             return None
-        return entry.handler if self._offered(entry) else _local_engine_only_refusal(name)
+        if self._offered(entry):
+            return entry.handler
+        if self._local_engine and identity.LOCAL_REQUEST.get() is not False and identity.ENDPOINTS_SCOPED.get():
+            return _endpoints_scoped_refusal()
+        return _local_engine_only_refusal(name)
 
     def names(self) -> List[str]:
         """Return the names of the tools this registry offers."""
