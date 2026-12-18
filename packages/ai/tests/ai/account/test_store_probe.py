@@ -46,7 +46,14 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
 
 from ai.account import store as store_module
-from ai.account.store import PROBE_TIMEOUT_SECONDS, Store, StorageError, StoreUnavailable
+from ai.account.store import (
+    PROBE_TIMEOUT_SECONDS,
+    Store,
+    StorageError,
+    StorageNotFoundError,
+    StoreUnavailable,
+    VersionMismatchError,
+)
 from ai.account.store_providers.azure import AzureBlobStore
 from ai.account.store_providers.filesystem import FilesystemStore
 from ai.account.store_providers.memory import MemoryStore
@@ -653,6 +660,100 @@ def test_filesystem_probe_refuses_a_folder_whose_mode_forbids_writing(tmp_path):
         assert exc.value.reason == 'could not write a test file in it: PermissionError: Permission denied'
     finally:
         root.chmod(0o755)
+
+
+def test_filesystem_lost_root_is_not_recreated_and_recovers(tmp_path):
+    """Once established, a vanished store root fails every operation and is never silently recreated."""
+    root = tmp_path / 'store'
+    moved = tmp_path / 'moved'
+    store = FilesystemStore(f'filesystem://{root.as_posix()}')
+    _probe(store)
+    asyncio.run(store.write_file('qa/before.txt', 'kept'))
+
+    root.rename(moved)
+    try:
+        ops = [
+            store.write_file('qa/during.txt', 'lost'),
+            store.write_bytes('qa/during.bin', b'lost'),
+            store.write_object('qa/obj.bin', b'lost'),
+            store.write_file_atomic('qa/atomic.txt', 'lost'),
+            store.write_bytes_if_absent('qa/new.bin', b'lost'),
+            store.open_write('qa/handle.txt'),
+            store.move_file('qa/before.txt', 'qa/moved.txt'),
+            store.read_file('qa/before.txt'),
+            store.read_file_with_metadata('qa/before.txt'),
+            store.read_bytes('qa/before.txt'),
+            store.open_read('qa/before.txt'),
+            store.get_file_info('qa/before.txt'),
+            store.list_files('qa'),
+            store.list_files(''),
+            store.list_entries('qa'),
+            store.list_entries(''),
+            store.delete_file('qa/before.txt'),
+            store.delete_tree('qa'),
+            store.write_object_if_version('qa/before.txt', b'x', '0'),
+        ]
+        for coro in ops:
+            with pytest.raises(StorageError) as exc:
+                asyncio.run(coro)
+            assert not isinstance(exc.value, (StorageNotFoundError, VersionMismatchError)), type(exc.value)
+            assert 'store root' in str(exc.value).lower(), str(exc.value)
+            assert not root.exists()
+        with pytest.raises(StoreUnavailable) as probe_exc:
+            _probe(store)
+        assert probe_exc.value.missing is True
+        assert not root.exists()
+    finally:
+        if moved.exists() and not root.exists():
+            moved.rename(root)
+
+    assert asyncio.run(store.read_file('qa/before.txt')) == 'kept'
+    asyncio.run(store.write_file('qa/after.txt', 'ok'))
+    assert asyncio.run(store.read_file('qa/after.txt')) == 'ok'
+
+
+def test_filesystem_unprobed_root_lost_after_first_write_is_not_recreated(tmp_path):
+    """An unprobed store makes its root on the first write, then refuses to recreate it if removed."""
+    import shutil
+
+    root = tmp_path / 'store'
+    store = FilesystemStore(f'filesystem://{root.as_posix()}')
+    asyncio.run(store.write_file('a.txt', '1'))
+    shutil.rmtree(root)
+    with pytest.raises(StorageError, match='store root'):
+        asyncio.run(store.write_file('b.txt', '2'))
+    assert not root.exists()
+
+
+def test_filesystem_root_replaced_by_file_fails_without_leaking_host_path(tmp_path):
+    """A root replaced by a regular file fails reads, lists, stats and writes as a store-root error."""
+    root = tmp_path / 'store'
+    root.mkdir()
+    store = FilesystemStore(f'filesystem://{root.as_posix()}')
+    root.rmdir()
+    root.write_text('not a dir')
+
+    for coro in (
+        store.write_file('a.txt', 'x'),
+        store.open_write('b.txt'),
+        store.read_file('a.txt'),
+        store.list_files(''),
+        store.list_entries(''),
+        store.get_file_info('a.txt'),
+    ):
+        with pytest.raises(StorageError) as exc:
+            asyncio.run(coro)
+        assert not isinstance(exc.value, StorageNotFoundError)
+        assert 'not a directory' in str(exc.value).lower()
+        assert str(tmp_path) not in str(exc.value)
+
+
+def test_mkdir_under_root_never_recreates_missing_root(tmp_path):
+    """TOCTOU guard: creating nested subdirs cannot create a missing root directory."""
+    root = tmp_path / 'missing'
+    with pytest.raises(FileNotFoundError):
+        filesystem_module._mkdir_under_root(root, root / 'a' / 'b')
+    assert not root.exists()
 
 
 def test_memory_store_has_nothing_to_check():

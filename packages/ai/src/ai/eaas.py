@@ -35,9 +35,12 @@ if _sys.path and (_sys.path[0].endswith('ai') or _sys.path[0].endswith('ai\\') o
 
 import argparse
 import asyncio
+import errno
+import logging
 import os
+import socket
 import tempfile
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from rocketlib import warning
 
@@ -46,6 +49,63 @@ from ai.constants import CONST_TASK_DATA_PATH
 from ai.modules.task.launcher import RUNTIMES
 from ai.proc_privacy import make_process_private, should_make_private
 from ai.web import WebServer
+
+
+def _bind_listen_sockets(server: Any) -> List[socket.socket]:
+    """Bind a fixed TCP port before ``init_account`` writes to the store.
+
+    Returns the bound sockets (passed to ``server.serve(sockets=...)`` so there
+    is no TOCTOU gap), or an empty list for ephemeral port 0, UDS/FD configs,
+    or test doubles. Exits with uvicorn's ``STARTUP_FAILURE`` code (3) if a
+    resolved address cannot be bound (e.g. ``EADDRINUSE``).
+    """
+    uvicorn_server = getattr(server, 'server', None)
+    cfg = getattr(uvicorn_server, 'config', None)
+    if cfg is None or cfg.uds is not None or cfg.fd is not None or not cfg.port:
+        return []
+    try:
+        infos = socket.getaddrinfo(cfg.host or None, cfg.port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
+    except OSError as exc:
+        detail = exc.strerror.lower() if exc.strerror else str(exc)
+        logging.getLogger('uvicorn.error').error(
+            'error while attempting to bind on address %r: %s', (cfg.host, cfg.port), detail
+        )
+        raise SystemExit(3) from None
+
+    seen = set()
+    sockets: List[socket.socket] = []
+    last_skipped: Optional[OSError] = None
+    for af, socktype, proto, _canonname, sockaddr in infos:
+        key = (af, socktype, proto, sockaddr)
+        if key in seen:
+            continue
+        seen.add(key)
+        sock: Optional[socket.socket] = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if os.name == 'posix':
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if af == socket.AF_INET6 and hasattr(socket, 'IPV6_V6ONLY'):
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.bind(sockaddr)
+        except OSError as exc:
+            if sock is not None:
+                sock.close()
+            if exc.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+                last_skipped = exc
+                continue
+            for bound in sockets:
+                bound.close()
+            detail = exc.strerror.lower() if exc.strerror else str(exc)
+            logging.getLogger('uvicorn.error').error(
+                'error while attempting to bind on address %r: %s', sockaddr[:2], detail
+            )
+            raise SystemExit(3) from None
+        sockets.append(sock)
+
+    if not sockets and last_skipped is not None:
+        raise last_skipped
+    return sockets
 
 
 def _make_engine_private() -> None:
@@ -385,41 +445,51 @@ async def run(config: Dict[str, Any] = None) -> None:
     # initialises the database schema before the server starts accepting connections.
     from ai.account import account
 
-    await account.init_account(server)
+    # Claim the listening port before seeding/init touches the store so a second
+    # server that loses a port clash exits without writing anything.
+    bound_sockets = _bind_listen_sockets(server)
+    try:
+        await account.init_account(server)
 
-    # Start the build worker after init_account so incomplete-deploy recovery
-    # finishes before the startup build sweep inspects queued rows.
-    server.app.state.app_build.start()
+        # Start the build worker after init_account so incomplete-deploy recovery
+        # finishes before the startup build sweep inspects queued rows.
+        server.app.state.app_build.start()
 
-    # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
-    # are settled from them. After init_account, which makes the rail readable and, on OSS, seeds it
-    from ai.modules.task import node_store
+        # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
+        # are settled from them. After init_account, which makes the rail readable and, on OSS, seeds it
+        from ai.modules.task import node_store
 
-    await node_store.refresh_declarations()
-    # A rail that cannot be read at the start stops the start, as a store that cannot be reached does: the
-    # reason is in the log line above. A rail that is read and holds no node yet (a seed still running)
-    # does not: a request that names a node whose type is not held reads them again (node_store._learn_types)
-    unreadable = node_store.unavailable()
-    if unreadable:
-        raise SystemExit(f'{unreadable}. Start the server again once the rail can be read.')
+        await node_store.refresh_declarations()
+        # A rail that cannot be read at the start stops the start, as a store that cannot be reached does: the
+        # reason is in the log line above. A rail that is read and holds no node yet (a seed still running)
+        # does not: a request that names a node whose type is not held reads them again (node_store._learn_types)
+        unreadable = node_store.unavailable()
+        if unreadable:
+            raise SystemExit(f'{unreadable}. Start the server again once the rail can be read.')
 
-    # The hold releases of the other server processes, on the bus
-    # init_account just installed (SaaS's Redis one; OSS keeps the in-process
-    # bus), before any command is served
-    server.app.state.task.subscribe_server_bus()
+        # The hold releases of the other server processes, on the bus
+        # init_account just installed (SaaS's Redis one; OSS keeps the in-process
+        # bus), before any command is served
+        server.app.state.task.subscribe_server_bus()
 
-    # The public-page catch-all registers LAST, after every module and account
-    # route, so every real route wins (FastAPI matches in registration order).
-    # It then builds the first page aggregate from the published app manifests.
-    # Bounded: a slow store starts the engine on the legacy page list while the
-    # build finishes in the background; a failed build keeps the legacy list
-    # until the next platform app deploy event or the refresh backstop.
-    from ai.modules.shell import register_public_pages
+        # The public-page catch-all registers LAST, after every module and account
+        # route, so every real route wins (FastAPI matches in registration order).
+        # It then builds the first page aggregate from the published app manifests.
+        # Bounded: a slow store starts the engine on the legacy page list while the
+        # build finishes in the background; a failed build keeps the legacy list
+        # until the next platform app deploy event or the refresh backstop.
+        from ai.modules.shell import register_public_pages
 
-    await register_public_pages(server)
+        await register_public_pages(server)
 
-    # Start the FastAPI server loop
-    await server.serve()
+        # Start the FastAPI server loop
+        if bound_sockets:
+            await server.serve(sockets=bound_sockets)
+        else:
+            await server.serve()
+    finally:
+        for sock in bound_sockets:
+            sock.close()
 
 
 def main():

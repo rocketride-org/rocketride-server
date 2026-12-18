@@ -59,7 +59,9 @@ import json
 import os
 import sys
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+import uuid
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
 from rocketlib import debug, warning
 
@@ -88,6 +90,11 @@ _PYCACHE = '__pycache__'
 
 # The marker at the top of a packed node: ``{"name": <folder>}``.
 MARKER_FILE = '.rrnode'
+
+# Cross-process seed lock lease, wait bound, and poll interval (seconds).
+_SEED_LOCK_TTL = 60.0
+_SEED_LOCK_WAIT = 60.0
+_SEED_LOCK_POLL = 0.05
 
 
 # =============================================================================
@@ -469,6 +476,67 @@ def _seed_is_current(row: Dict[str, Any], entry: Dict[str, Any], digest: str) ->
     return seed_build_current(row, digest)
 
 
+@asynccontextmanager
+async def seed_lock(org_id: str, kind: str, name: str) -> AsyncIterator[None]:
+    """
+    Serialize seeding of one ``(org_id, kind, name)`` entry across processes sharing the store.
+
+    Claims a short-lived lease file via ``write_bytes_if_absent`` under the org's ``.deployments``
+    system tree (a flat file, so ``_project_ids`` directory listings and per-project directories for
+    unoffered nodes are untouched). Expired leases are reclaimed atomically via ``write_object_if_version``.
+    """
+    from ai.account.store import StorageNotFoundError, Store, VersionMismatchError
+
+    store = Store.instance().raw_store()
+    path = f'orgs/{org_id}/files/.deployments/.seed-{kind}-{name}.lock'
+    token = uuid.uuid4().hex
+    deadline = time.monotonic() + _SEED_LOCK_WAIT
+
+    def _payload() -> bytes:
+        return json.dumps({'token': token, 'expiresAt': time.time() + _SEED_LOCK_TTL}).encode('utf-8')
+
+    while True:
+        if await store.write_bytes_if_absent(path, _payload()):
+            break
+        try:
+            raw, cas_version = await store.read_file_with_metadata(path)
+        except StorageNotFoundError:
+            continue
+        try:
+            expires_at = float(json.loads(raw).get('expiresAt', 0))
+        except (ValueError, TypeError, AttributeError):
+            expires_at = 0.0
+        if time.time() >= expires_at:
+            try:
+                await store.write_object_if_version(path, _payload(), cas_version)
+                break
+            except (VersionMismatchError, StorageNotFoundError):
+                continue
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f'{name}: timed out waiting for seed lock')
+        await asyncio.sleep(_SEED_LOCK_POLL)
+
+    try:
+        yield
+    finally:
+        try:
+            raw, cas_version = await store.read_file_with_metadata(path)
+            if json.loads(raw).get('token') == token:
+                await store.delete_file(path, expected_version=cas_version)
+        except Exception as exc:
+            debug(f'[seed] {name}: seed lock release skipped: {exc}')
+
+
+async def seed_public_current(
+    account: Any, org_id: str, kind: str, name: str, rows: Optional[List[Dict[str, Any]]], version: int
+) -> bool:
+    """Whether ``@public`` already points at ``version`` or serves a user's own deploy."""
+    public = await account.publish_get(org_id, kind, name, PUBLIC_AUDIENCE)
+    return public is not None and (
+        int(public.get('version') or 0) == version or public_serves_user_deploy(rows or [], public)
+    )
+
+
 async def bind_seed_public(
     account: Any,
     org_id: str,
@@ -548,34 +616,44 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
         warning(f'[seed_nodes] no node folder at {_local_node_root(module_id)}: {node_id} is not seeded (rebuild)')
         return False
 
-    # Step 2: what the rail holds
-    try:
-        rows = await account.deployments_versions(org_id, node_id)
-    except Exception as exc:
-        raise RuntimeError(f'{node_id}: version lookup failed, refusing to seed') from exc
+    async def _load_rows() -> List[Dict[str, Any]]:
+        try:
+            return await account.deployments_versions(org_id, node_id)
+        except Exception as exc:
+            raise RuntimeError(f'{node_id}: version lookup failed, refusing to seed') from exc
+
+    # Fast path (no lock): already current and bound on steady-state starts
+    rows = await _load_rows()
     seed = newest_seed(rows)
-    artifact = seed_artifact_of(entry, digest)
-
     if seed is not None and _seed_is_current(seed, entry, digest):
-        # The version is there. A pointer that is not on it (none at all, or one an earlier seed left on an
-        # older seed version when its move failed) is bound to it, a disabled binding staying disabled
-        version = int(seed.get('version', 1))
-        snapshot = manifest_snapshot(seed, artifact)
-        if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor):
+        if await seed_public_current(account, org_id, KIND, node_id, rows, int(seed.get('version', 1))):
             return False
-        debug(f'[seed_nodes] restored the public binding of {node_id} v{version}')
+
+    artifact = seed_artifact_of(entry, digest)
+    async with seed_lock(org_id, KIND, node_id):
+        # Step 2: re-read under the lock so a concurrent seeder's version or binding is observed
+        rows = await _load_rows()
+        seed = newest_seed(rows)
+        if seed is not None and _seed_is_current(seed, entry, digest):
+            # The version is there. A pointer that is not on it (none at all, or one an earlier seed left on an
+            # older seed version when its move failed) is bound to it, a disabled binding staying disabled
+            version = int(seed.get('version', 1))
+            snapshot = manifest_snapshot(seed, artifact)
+            if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor):
+                return False
+            debug(f'[seed_nodes] restored the public binding of {node_id} v{version}')
+            return True
+
+        # Step 3: mint the version
+        registered = await seed_node(account, org_id, entry, actor, files, digest)
+        version = int(registered.get('version', 1))
+
+        # Step 4: bind the public audience, unless it serves a deliberate deploy. The binding is read at the
+        # write: the mint expanded the definition and stored the files, and a binding disabled meanwhile stays so
+        snapshot = manifest_snapshot(registered, artifact)
+        if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor):
+            debug(f'[seed_nodes] {node_id}: the public binding serves a direct deploy and is left alone')
         return True
-
-    # Step 3: mint the version
-    registered = await seed_node(account, org_id, entry, actor, files, digest)
-    version = int(registered.get('version', 1))
-
-    # Step 4: bind the public audience, unless it serves a deliberate deploy. The binding is read at the
-    # write: the mint expanded the definition and stored the files, and a binding disabled meanwhile stays so
-    snapshot = manifest_snapshot(registered, artifact)
-    if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor):
-        debug(f'[seed_nodes] {node_id}: the public binding serves a direct deploy and is left alone')
-    return True
 
 
 # =============================================================================
