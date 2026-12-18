@@ -31,17 +31,88 @@ get_model_server_address() reads --modelserver=<addr> from sys.argv and
 returns the raw string — no parsing or URL construction.
 """
 
-import contextlib
-import threading
 import hashlib
 import json
-import sys
 import asyncio
+import os
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from contextlib import contextmanager
+from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple, Union
 
+import hosting
 from rocketride import RocketRideClient
 from ai import node as ai_node
+
+
+# =============================================================================
+# A MODEL REPOSITORY'S OWN CODE
+# =============================================================================
+
+#: The operator's setting naming the models whose own repository code the sentence-transformers and transformers
+#: loaders (the embedding and named-entity nodes) may run (``trust_remote_code``): a comma-separated list of exact
+#: model ids, no wildcard and no prefix. Unset, none. A model needs it when its config's ``auto_map`` names classes of
+#: its own; none of the models those nodes ship with does. A hosted or shared-host engine refuses the setting
+#: (task_engine ``subprocess_env_refusals``). The vision loaders (caption, background removal) do not read it: they
+#: run their pinned model's repository code on every engine.
+CONST_TRUSTED_MODEL_CODE = 'RR_TRUSTED_MODEL_CODE'
+
+
+def trusted_model_code(environ: Optional[Mapping[str, str]] = None) -> FrozenSet[str]:
+    """
+    The model ids the operator lets run their own repository code (``RR_TRUSTED_MODEL_CODE``).
+
+    Args:
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        The exact ids named, empty when the setting is unset.
+    """
+    environ = os.environ if environ is None else environ
+    return frozenset(
+        part.strip() for part in str(environ.get(CONST_TRUSTED_MODEL_CODE) or '').split(',') if part.strip()
+    )
+
+
+def remote_code_allowed(model_name: Optional[str], environ: Optional[Mapping[str, str]] = None) -> bool:
+    """
+    Whether a loader may pass ``trust_remote_code=True`` for ``model_name``: only an id the operator names exactly.
+
+    A caller's own ``trust_remote_code`` is never read: the loaders set it from this alone.
+
+    Args:
+        model_name: The model id as loaded.
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        True when the id is named in ``RR_TRUSTED_MODEL_CODE``.
+    """
+    return bool(model_name) and str(model_name) in trusted_model_code(environ)
+
+
+@contextmanager
+def refusing_remote_code(model_name: Optional[str]) -> Iterator[None]:
+    """
+    Turn the library's refusal of a model that needs its repository's code into the sentence a person acts on.
+
+    transformers and sentence-transformers refuse such a model, with ``trust_remote_code`` off, with a
+    ``ValueError`` that asks for the flag; any other error passes as it is.
+
+    Args:
+        model_name: The model id being loaded.
+
+    Raises:
+        ValueError: Naming the model, the node's Model setting and the operator's setting.
+    """
+    try:
+        yield
+    except ValueError as error:
+        if 'trust_remote_code' not in str(error):
+            raise
+        raise ValueError(
+            f'The model {model_name} needs to run code from its own repository, which is not allowed: choose '
+            "another model in the node's Model setting. On a self-hosted engine, its operator can allow this "
+            f'model by naming it in {CONST_TRUSTED_MODEL_CODE}'
+        ) from None
 
 
 # =============================================================================
@@ -239,11 +310,7 @@ def get_model_server_address() -> Optional[str]:
     Returns:
         Address string if --modelserver is set, None otherwise.
     """
-    for arg in sys.argv:
-        if arg.startswith('--modelserver='):
-            value = arg.split('=', 1)[1]
-            return value if value else None
-    return None
+    return hosting.model_server_address()
 
 
 def is_model_server_enabled() -> bool:
@@ -257,20 +324,6 @@ def is_model_server_enabled() -> bool:
         True if ``--modelserver=<address>`` is present, False otherwise.
     """
     return bool(get_model_server_address())
-
-
-def make_device_lock() -> contextlib.AbstractContextManager:
-    """Return the device-access guard for the current run mode.
-
-    Local in-process GPU inference must serialize, so this returns a real
-    ``threading.Lock``. In proxy mode the model server batches and the DAP transport
-    multiplexes concurrent requests, so a node-side lock would only throttle it —
-    returns a no-op ``contextlib.nullcontext`` instead.
-
-    Returns:
-        A context manager — ``threading.Lock`` locally, ``nullcontext`` when proxying.
-    """
-    return contextlib.nullcontext() if is_model_server_enabled() else threading.Lock()
 
 
 # =============================================================================
@@ -467,7 +520,7 @@ class ModelClient(RocketRideClient):
         Used for inference and other commands (not model loading).
         If the response contains a ``perf`` dict (server-reported timing
         breakdown), it is automatically recorded into the metrics singleton
-        via ``metrics.add_time()``.
+        via ``metrics._add_engine_time()``.
 
         Args:
             command: Command name
@@ -491,9 +544,10 @@ class ModelClient(RocketRideClient):
         # all model wrappers that go through ModelClient
         perf = body.get('perf') if isinstance(body, dict) else None
         if perf:
-            from ai.web.metrics import metrics
+            # The engine's own reference: rebinding the public name redirects nothing (R389)
+            from ai.web.metrics import _metrics
 
-            metrics.add_time(perf)
+            _metrics._add_engine_time(perf)
 
         return body
 

@@ -29,12 +29,14 @@
 // during concurrent runs.
 //
 // Pipeline structure:
-//   { components: [...], source: '<source node id>', project_id: '<unique>' }
+//   { schema: 2, components: [...], source: '<source node id>', project_id: '<unique>' }
 //
 // Node wiring:
 //   source (webhook/chat) -> processing nodes -> response
 //   Each node's `input` array declares which lane it reads from which node.
 // =============================================================================
+
+import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 
 // =============================================================================
 // HELPERS
@@ -56,16 +58,17 @@ function uid(prefix: string): string {
  */
 export function getEchoPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
+				provider: 'rocketride.webhook',
 				name: 'Test webhook',
-				config: { hideForm: true, mode: 'Source', type: 'webhook' },
+				config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: 'response_1',
-				provider: 'response',
+				provider: 'rocketride.response',
 				config: { lanes: [] },
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
@@ -82,23 +85,24 @@ export function getEchoPipeline() {
  */
 export function getChainPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
+				provider: 'rocketride.webhook',
 				name: 'Test webhook',
-				config: { hideForm: true, mode: 'Source', type: 'webhook' },
+				config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: 'preproc_1',
-				provider: 'preprocessor_code',
+				provider: 'rocketride.preprocessor_code',
 				name: 'Pass-through',
 				config: {},
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
 			{
 				id: 'response_1',
-				provider: 'response',
+				provider: 'rocketride.response',
 				config: { lanes: [] },
 				input: [{ lane: 'text', from: 'preproc_1' }],
 			},
@@ -115,37 +119,38 @@ export function getChainPipeline() {
  */
 export function getFanOutPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
+				provider: 'rocketride.webhook',
 				name: 'Test webhook',
-				config: { hideForm: true, mode: 'Source', type: 'webhook' },
+				config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: 'preproc_1',
-				provider: 'preprocessor_code',
+				provider: 'rocketride.preprocessor_code',
 				name: 'Fan-out A',
 				config: {},
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
 			{
 				id: 'preproc_2',
-				provider: 'preprocessor_code',
+				provider: 'rocketride.preprocessor_code',
 				name: 'Fan-out B',
 				config: {},
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
 			{
 				id: 'preproc_3',
-				provider: 'preprocessor_code',
+				provider: 'rocketride.preprocessor_code',
 				name: 'Fan-out C',
 				config: {},
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
 			{
 				id: 'response_1',
-				provider: 'response',
+				provider: 'rocketride.response',
 				config: { lanes: [] },
 				input: [
 					{ lane: 'text', from: 'preproc_1' },
@@ -166,44 +171,45 @@ export function getFanOutPipeline() {
  */
 export function getDeepPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
+				provider: 'rocketride.webhook',
 				name: 'Test webhook',
-				config: { hideForm: true, mode: 'Source', type: 'webhook' },
+				config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: 'preproc_1',
-				provider: 'preprocessor_code',
+				provider: 'rocketride.preprocessor_code',
 				name: 'Stage 1',
 				config: {},
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
 			{
 				id: 'preproc_2',
-				provider: 'preprocessor_code',
+				provider: 'rocketride.preprocessor_code',
 				name: 'Stage 2',
 				config: {},
 				input: [{ lane: 'text', from: 'preproc_1' }],
 			},
 			{
 				id: 'preproc_3',
-				provider: 'preprocessor_code',
+				provider: 'rocketride.preprocessor_code',
 				name: 'Stage 3',
 				config: {},
 				input: [{ lane: 'text', from: 'preproc_2' }],
 			},
 			{
 				id: 'preproc_4',
-				provider: 'preprocessor_code',
+				provider: 'rocketride.preprocessor_code',
 				name: 'Stage 4',
 				config: {},
 				input: [{ lane: 'text', from: 'preproc_3' }],
 			},
 			{
 				id: 'response_1',
-				provider: 'response',
+				provider: 'rocketride.response',
 				config: { lanes: [] },
 				input: [{ lane: 'text', from: 'preproc_4' }],
 			},
@@ -220,23 +226,24 @@ export function getDeepPipeline() {
  */
 export function getToolPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
+				provider: 'rocketride.webhook',
 				name: 'Test webhook',
-				config: { hideForm: true, mode: 'Source', type: 'webhook' },
+				config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: 'tool_python_1',
-				provider: 'tool_python',
+				provider: 'rocketride.tool_python',
 				name: 'Python tool',
 				config: {},
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
 			{
 				id: 'response_1',
-				provider: 'response',
+				provider: 'rocketride.response',
 				config: { lanes: [] },
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
@@ -253,16 +260,17 @@ export function getToolPipeline() {
  */
 export function getChatPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'chat_1',
-				provider: 'chat',
+				provider: 'rocketride.chat',
 				name: 'Test chat',
-				config: { hideForm: true, mode: 'Source', type: 'chat' },
+				config: { hideForm: true, mode: 'Source', type: 'rocketride.chat' },
 			},
 			{
 				id: 'response_1',
-				provider: 'response',
+				provider: 'rocketride.response',
 				config: { lanes: [] },
 				input: [{ lane: 'questions', from: 'chat_1' }],
 			},
@@ -283,29 +291,30 @@ export function getChatPipeline() {
  */
 export function getEmbeddingPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				provider: 'rocketride.webhook',
+				config: { mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: 'preprocessor_1',
-				provider: 'preprocessor_langchain',
+				provider: 'rocketride.preprocessor_langchain',
 				name: 'Langchain chunker',
-				config: { profile: 'default' },
+				config: {},
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
 			{
 				id: 'embedding_1',
-				provider: 'embedding_transformer',
+				provider: 'rocketride.embedding_transformer',
 				name: 'Embedder',
 				config: {},
 				input: [{ lane: 'documents', from: 'preprocessor_1' }],
 			},
 			{
 				id: 'response_1',
-				provider: 'response_documents',
+				provider: 'rocketride.response_documents',
 				config: { laneName: 'documents' },
 				input: [{ lane: 'documents', from: 'embedding_1' }],
 			},
@@ -322,22 +331,23 @@ export function getEmbeddingPipeline() {
  */
 export function getNerPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				provider: 'rocketride.webhook',
+				config: { mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: 'ner_1',
-				provider: 'ner',
+				provider: 'rocketride.ner',
 				name: 'Entity extraction',
 				config: {},
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
 			{
 				id: 'response_1',
-				provider: 'response_text',
+				provider: 'rocketride.response_text',
 				config: { laneName: 'text' },
 				input: [{ lane: 'text', from: 'ner_1' }],
 			},
@@ -354,22 +364,23 @@ export function getNerPipeline() {
  */
 export function getCpuOnlyPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				provider: 'rocketride.webhook',
+				config: { mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: 'parse_1',
-				provider: 'parse',
+				provider: 'rocketride.parse',
 				name: 'Tika parser',
 				config: {},
 				input: [{ lane: 'tags', from: 'webhook_1' }],
 			},
 			{
 				id: 'response_1',
-				provider: 'response_text',
+				provider: 'rocketride.response_text',
 				config: { laneName: 'text' },
 				input: [{ lane: 'text', from: 'parse_1' }],
 			},
@@ -386,31 +397,32 @@ export function getCpuOnlyPipeline() {
  */
 export function getFullDocumentPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				provider: 'rocketride.webhook',
+				config: { mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: 'parse_1',
-				provider: 'parse',
+				provider: 'rocketride.parse',
 				name: 'Tika parser',
 				config: {},
 				input: [{ lane: 'tags', from: 'webhook_1' }],
 			},
 			{
 				id: 'ocr_1',
-				provider: 'ocr',
+				provider: 'rocketride.ocr',
 				name: 'OCR',
 				config: {},
 				input: [{ lane: 'image', from: 'parse_1' }],
 			},
 			{
 				id: 'preprocessor_1',
-				provider: 'preprocessor_langchain',
+				provider: 'rocketride.preprocessor_langchain',
 				name: 'Langchain chunker',
-				config: { profile: 'default' },
+				config: {},
 				input: [
 					{ lane: 'text', from: 'parse_1' },
 					{ lane: 'text', from: 'ocr_1' },
@@ -418,14 +430,14 @@ export function getFullDocumentPipeline() {
 			},
 			{
 				id: 'embedding_1',
-				provider: 'embedding_transformer',
+				provider: 'rocketride.embedding_transformer',
 				name: 'Embedder',
 				config: {},
 				input: [{ lane: 'documents', from: 'preprocessor_1' }],
 			},
 			{
 				id: 'response_1',
-				provider: 'response_documents',
+				provider: 'rocketride.response_documents',
 				config: { laneName: 'documents' },
 				input: [{ lane: 'documents', from: 'embedding_1' }],
 			},

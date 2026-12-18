@@ -12,17 +12,17 @@ The node has no data lanes and registers one real-time search function. It sends
 
 ## As a tool
 
-The prefix defaults to `tavily`, so the registered function is `tavily.tavily`.
+The node registers one function, `tavily`. Pipeline agents call it as `<node id>.tavily`, where the node id is this node's id in the pipeline (for example `tool_tavily_1.tavily` for a node with id `tool_tavily_1`).
 
 | Function | Description |
 |---|---|
-| `tavily.tavily` | Search the web with a required natural-language `query`. |
+| `tavily` | Search the web with a required natural-language `query`. |
 
 Optional arguments are `max_results` (1–20), `search_depth` (`basic` or `advanced`), `topic` (`general`, `news`, or `finance`), `time_range` (`day`, `week`, `month`, or `year`), and `include_domains` / `exclude_domains`. A successful response includes `success`, the query, `num_results`, and `results`; a failed request returns `success: false` with an `error` string.
 
 ## Configuration
 
-Set the API key, then use the defaults as a sensible baseline. Call-level arguments override the configured result count, depth, and topic when a specific question needs a different search.
+Choose a Tavily connection for the node, then use the defaults as a sensible baseline. Call-level arguments override the configured result count, depth, and topic when a specific question needs a different search.
 
 ### Max Results
 
@@ -34,7 +34,17 @@ The configured count must be 1–20 and defaults to 5. Increase it when the agen
 
 ## Authentication
 
-Set `apikey` to a Tavily API key. An empty key prevents the node from performing a search.
+The node has no `apikey` field and holds no key. Its service declares a `tavily`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Tavily type: add one in Settings → Agent Connections with your Tavily API key, then
+choose it for the node (for yourself, your team or the workspace). The node fetches its
+key when the pipeline starts; `ROCKETRIDE_TAVILY_KEY` is not read. A pipeline started with no connection
+chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen").
+
+Each search attempt has a 30-second timeout; timeouts, connection errors, 429 and 5xx
+responses are retried (four attempts in all, with exponential waits). A redirect is not
+followed: a 3xx from Tavily comes back as a failed search.
 
 ## Upstream docs
 
@@ -47,14 +57,13 @@ Set `apikey` to a Tavily API key. An empty key prevents the node from performing
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_tavily.apikey` | `string` | **API Key**<br/>Tavily API key (from https://tavily.com) | `""` |
-| `tool_tavily.maxResults` | `integer` | **Max Results**<br/>Maximum number of search results to return (1-20) | `5` |
-| `tool_tavily.searchDepth` | `string` | **Search Depth**<br/>Tavily search depth | `"advanced"` |
-| `tool_tavily.topic` | `string` | **Topic**<br/>Search topic category | `"general"` |
+| `maxResults` | `integer` | **Max Results**<br/>Maximum number of search results to return (1-20) | `5` |
+| `searchDepth` | `string` | **Search Depth**<br/>Tavily search depth | `"advanced"` |
+| `topic` | `string` | **Topic**<br/>Search topic category | `"general"` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

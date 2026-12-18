@@ -117,6 +117,7 @@ from .types import (
     PIPELINE_RESULT,
     PipelineComponent,
     PipelineConfig,
+    PIPELINE_FORMAT_SCHEMA,
     TASK_METRICS,
     TASK_STATE,
     TASK_STATUS_COMPONENT_STAT,
@@ -167,10 +168,12 @@ from .types.client import TeamInfo, OrgInfo, ConnectResult, ServerInfoResult
 
 # Pure deploy/publish helpers shared by every host (teams, versions, names)
 from .deploy_helpers import (
+    LOCAL_DEVELOPER_ID,
     DeployTeamRef,
     parse_registry_version,
     pick_publish_version,
     pipeline_name_from_path,
+    registry_id_of,
     resolve_deploy_teams,
     resolve_team_arg,
     team_name_of,
@@ -180,6 +183,9 @@ from .deploy_helpers import (
 # Import the run-log DVR session class (the codec stays internal — only the
 # session and its user-facing types are public surface).
 from .log_stream import LogEventStream
+
+# The versioned JSON store calls' answers and their 'no condition' default
+from .mixins.store import ANY_VERSION, JsonWrite, VersionedJson
 
 # Import server/connection constants so callers can reference defaults without
 # diving into the internal core package.
@@ -194,6 +200,7 @@ from .core.constants import (
     CONST_SOCKET_TIMEOUT,
     CONST_WS_PING_INTERVAL,
     CONST_WS_PING_TIMEOUT,
+    SUBMIT_INLINE_MAX,
     PROJECT_DIR,
 )
 
@@ -209,10 +216,15 @@ __all__ = [
     'RocketRideClientConfig',
     'RocketRideException',
     'LogEventStream',
+    'ANY_VERSION',
+    'JsonWrite',
+    'VersionedJson',
+    'LOCAL_DEVELOPER_ID',
     'DeployTeamRef',
     'parse_registry_version',
     'pick_publish_version',
     'pipeline_name_from_path',
+    'registry_id_of',
     'resolve_deploy_teams',
     'resolve_team_arg',
     'team_name_of',
@@ -227,6 +239,7 @@ __all__ = [
     'CONST_ENV_MASK',
     'CONST_SOCKET_TIMEOUT',
     'CONST_WS_PING_INTERVAL',
+    'SUBMIT_INLINE_MAX',
     'CONST_WS_PING_TIMEOUT',
     'PROJECT_DIR',
     'ConnectCallback',
@@ -251,6 +264,7 @@ __all__ = [
     'PIPELINE_RESULT',
     'PipelineComponent',
     'PipelineConfig',
+    'PIPELINE_FORMAT_SCHEMA',
     'Question',
     'QuestionExample',
     'QuestionHistory',

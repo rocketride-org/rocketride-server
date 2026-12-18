@@ -16,7 +16,13 @@ The connection has two layers you can drive together or separately:
   requests are available on an anonymous attachment.
 - **Login** authenticates over the attachment, restores monitor subscriptions, and
   returns a `ConnectResult` carrying your full identity (user, organizations, apps,
-  teams).
+  teams). Its `endpoints` field is the API key's task-address scope: the
+  `developerId.pipelineId.source` (or `developerId.pipelineId.*`) patterns a
+  scoped key may reach, or `null`/absent for an unscoped key. It is not
+  `ServerInfoResult.endpoints`, which holds the server's `api` and `ui` URLs.
+  Every login names the wire protocol the SDK speaks (`protocol: 2` in the auth
+  arguments); a server that does not speak it refuses the login with the error code
+  `TASK_VERSION_MISMATCH` and closes the connection.
 
 `connect()` performs attach + login as one foreground operation; `disconnect()` does
 a best-effort logout, cancels pending work, and detaches. The state probes mirror
@@ -102,8 +108,8 @@ when reconnection should stop.
 
 `getConnectionInfo()` returns `{ connected, transport, uri }` — useful for a
 "Connected to …" display. `getApiKey()` returns the key in use (debugging only;
-avoid logging it). `setEnv()` replaces the environment map used for
-`${ROCKETRIDE_*}` substitution and credential lookup.
+avoid logging it). `setEnv()` replaces the environment map the client reads for
+its own credential lookup (`ROCKETRIDE_APIKEY`); nothing from it is sent to a run.
 
 ## Optional signup attribution
 

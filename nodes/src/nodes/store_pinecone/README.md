@@ -13,7 +13,7 @@ retrieval and you want RocketRide to store and query the same index.
 
 The node accepts embedded documents on its `documents` lane and can retrieve matching documents for incoming questions. It also exposes the store to an agent as tools. It creates a Pinecone index when documents are first added, and rejects incoming chunks without embeddings. Pick it over a self-managed store when the retrieval corpus belongs in a Pinecone index and its selected deployment mode is already part of the intended Pinecone setup.
 
-The driver treats its Collection setting as the Pinecone index name. When it has to create that index, the supplied embeddings determine its dimension and the selected similarity setting determines its metric.
+The driver treats its Collection setting as the Pinecone index name. When it has to create that index, the supplied embeddings determine its dimension and the metric is always `cosine`.
 
 ## Lanes
 
@@ -54,36 +54,63 @@ Default: **Pinecone Serverless Dense Index** (`serverless-dense`).
 
 ## Configuration
 
-Choose the profile that matches the target index, then provide the API key and collection name. New indexes use the selected profile; an existing index is checked against it during the save-time probe. The profile selection matters at creation time, while the key and collection select which existing Pinecone resource this node connects to.
+Choose the profile that matches the target index and name the collection; the API key, and the collections it may reach, belong to the connection (see Connection). New indexes use the selected profile; an existing index is checked against it on the store's first call to Pinecone. The profile selection matters at creation time, while the connection's key and the collection select which existing Pinecone resource this node connects to.
+
+### Connection
+
+The node reaches Pinecone through an Agent Connections connection of the `pinecone` type, which each level (a person, a team, the workspace) chooses for the node in Settings > Agent Connections. The node's config holds no key; a run whose node has no Pinecone connection chosen is refused at start. The connection holds:
+
+- **API key**: the Pinecone project's API key. Pinecone's client finds each index's host from the key, so the connection names no URL.
+- **Collections**: the collections (indexes) the connection may reach. With none listed it reaches none.
+
+The collection is a parameter: a call may name another one, as long as the connection lists it. A call naming a collection the connection does not list is refused before anything is sent, with "This connection does not cover the collection '<name>': it covers ..." followed by the collections it lists.
+
+A pipeline saved before the key moved to the connection, which still stores `apikey` in the node's config, is refused at validate and at start with `unknown config key "apikey"`. Nothing converts it: remove the `apikey` field from the node's config and choose a Pinecone connection for the node.
 
 ### Index profile
 
 `Pinecone Serverless Dense Index` is the default profile and creates an index
 with the driver's serverless specification; `Pinecone Pod-Based Index` uses its
 pod-based specification. Select the one that matches an index you already have,
-or the kind of index you intend the node to create. The save-time probe compares
-an existing index's specification with the selected profile and warns if they do
-not agree; change the profile rather than assuming the node can change the
+or the kind of index you intend the node to create. On the store's first call
+to Pinecone, the node compares an existing index's specification with the
+selected profile once and warns if they do not agree; the store keeps using the
+index as it is. Change the profile rather than assuming the node can change the
 existing index's deployment type.
 
 ### Collection
 
-The collection is the Pinecone index name and defaults to `rocketride`. Validation requires lowercase letters, numbers, and hyphens only; it rejects leading or trailing hyphens, consecutive hyphens, and names over 45 characters. Choose a name that identifies the one index this node will use. Change it to direct the node to a different Pinecone index, not to split a corpus inside one index. A validation warning flags a name that cannot be used by the configured service.
+The collection is the Pinecone index name and defaults to `rocketride`. Validation requires lowercase letters, numbers, and hyphens only; it rejects leading or trailing hyphens, consecutive hyphens, and names over 45 characters. Choose a name that identifies the one index this node will use. Change it to direct the node to a different Pinecone index, not to split a corpus inside one index; the node's connection must list that index among its collections. A validation warning flags a name that cannot be used by the configured service.
 
 ### Similarity and retrieval score
 
-The runtime accepts `cosine`, `euclidean`, or `dotproduct` as the similarity setting, defaulting to `cosine`; another value stops initialization. This value becomes the metric when the driver creates an index, so make it agree with the embedding data and leave an existing index's metric alone. Choosing the wrong metric changes ranking and can make good matches appear weak.
+The metric is not configurable: the driver creates every index with the `cosine` metric. An index created earlier with `euclidean` or `dotproduct` keeps its metric, and the node reads it back from the index (once, on the first semantic search) to convert the scores so that higher always means closer: a `cosine` score is Pinecone's cosine similarity as returned; a `euclidean` index's squared distance `d` becomes `1 / (1 + d)`, so an identical vector scores `1.0`; a `dotproduct` score is the raw dot product, which equals the cosine similarity only for unit-length embeddings. Recreate a legacy index under a new collection name to get cosine scores.
 
-Although the configuration value `score` is read with a default of `0.5`, the semantic-search filtering code reads the separately named `threshhold_search` attribute, whose initial value is `0.0`; therefore the configured score is not applied by this implementation. Do not rely on this setting to suppress weak Pinecone results. If relevance needs stricter filtering, apply a downstream constraint or use a store whose retrieval threshold is enforced until this implementation changes.
+Retrieval Score (`score`, default `0.7`) is the minimum converted score a semantic-search result must reach; matches below it are dropped before they are returned, and the returned score is the converted one. `0.0` returns every match.
 
 ### API key
 
-The API key is trimmed before the Pinecone client is created. It is needed both
-to open the store and for the save-time probe that lists indexes. Rotate or
-replace it when authentication fails rather than changing the collection name;
-the probe can also reveal a key that reaches Pinecone but cannot inspect the
-chosen index. Keep one key per intended service boundary when the node should
-not see every index available to a broader application credential.
+The connection's API key is trimmed before the Pinecone client is created, and a
+key of blank spaces stops the node at start with "Pinecone: no API key: check the
+connection chosen for this node in Agent Connections". Saving the node never
+contacts Pinecone and never opens the connection: a save checks the settings'
+shape and the collection name. The key is first used by
+the store's first call, which names a refused key as "Pinecone: Pinecone refused
+the key: check the connection chosen for this node in Agent Connections" and a
+service it cannot reach as "Pinecone: could not reach Pinecone (unreachable):
+check this server's network access to Pinecone" (or `timed out` / `TLS refused`
+in place of `unreachable`). Every later
+call to the index (query, upsert, update, delete) names the same failures in the
+same words. Any other answer, a 403 included (Pinecone sends it for a valid key
+whose roles, quota or a deletion-protection setting refuse the operation), reads
+"Pinecone: Pinecone answered with an error (HTTP 403): " followed by Pinecone's
+own explanation, with any address or key in it removed; a failure with no answer
+from Pinecone reads "Pinecone: the call to Pinecone failed (" with the error's
+kind and its words. The full error stays in the run log.
+Rotate or replace the connection's key when authentication fails rather than
+changing the collection name. Keep one key per intended service boundary when the
+node should not see every index available to a broader application credential,
+and list on the connection only the collections the node should reach.
 
 ### Tool Server Name
 
@@ -91,7 +118,7 @@ The tool-server name defaults to `pinecone` and labels this store in tool-respon
 
 ## Authentication
 
-Set the API key for the selected Pinecone profile. The runtime creates its client with that key, and the save-time probe uses it to list indexes and check an existing index's deployment mode.
+The API key is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. When a caller's control starts, the node is served that caller's connection and builds one Pinecone client from its key, shared by every store that caller opens and closed when the control ends; the store's first call uses it to find the index and, once, to compare an existing index's deployment mode with the profile. Saving the node does not use the key. A connection edited while a control is running is served to that caller's next control.
 
 ## Notes
 

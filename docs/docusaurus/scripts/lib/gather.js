@@ -115,7 +115,6 @@ const NODE_LABEL_OVERRIDES = {
 	response: 'Response',
 	webhook: 'Webhook',
 	tool_mcp_client: 'MCP Client',
-	llm_ibm_watson: 'IBM Watson',
 };
 
 const LABEL_ACRONYMS = {

@@ -133,6 +133,81 @@ ErrorOr<LifecycleRegions> computeLifecycleRegions(
 
 //-------------------------------------------------------------------------
 /// @details
+///		One component of a pipeline's canonical stack (plan 7.2): its
+///		stack index, the author's id (never part of the shape), its
+///		provider and its wiring by stack index. `inputs` holds
+///		(from index, lane) and `controls` (from index, classType), each
+///		sorted and free of duplicates; an edge from a component outside
+///		the stack is not wiring the engine builds, so it is not here.
+//-------------------------------------------------------------------------
+struct PipelineStackEntry {
+    int index = -1;
+    std::string id;
+    std::string provider;
+    std::vector<std::pair<int, std::string>> inputs;
+    std::vector<std::pair<int, std::string>> controls;
+};
+
+//-------------------------------------------------------------------------
+/// @details
+///		The canonical stack of a pipeline: its components in stack order
+///		(index 0 is the source, then every component the engine walks to
+///		from it) and the SHAPE hash over that order.
+//-------------------------------------------------------------------------
+struct PipelineStack {
+    std::vector<PipelineStackEntry> components;
+    std::string hash;
+};
+
+//-------------------------------------------------------------------------
+/// @details
+///		Compute the canonical stack of a pipeline (plan 7.2). The members
+///		are the ones generatePipelineStack has always walked: the source,
+///		every component reachable from it over input edges, then every
+///		component invoked (control edge) from a member, with its own data
+///		consumers, until nothing more joins. The ORDER does not depend on
+///		component ids or on the order the file lists components or edges:
+///		a component's data consumers are walked by lane name, then
+///		provider, then canonical form; the invoked components join by
+///		classType, then provider, then canonical form. The canonical form
+///		is the component's colour after refining provider labels over the
+///		labelled data and control edges in both directions until the
+///		partition is stable; the id breaks a tie that remains.
+///
+///		LIMIT: equal colours do not prove two components interchangeable.
+///		Refinement cannot split some regular structures (for example four
+///		identical branches off the source whose sinks are shared by
+///		neighbouring pairs in a ring): there the id tie-break decides which
+///		branch is walked first, and renaming ids can change the order and
+///		so the hash. Two specs that differ only in ids get one hash
+///		whenever refinement separates every component that is not
+///		interchangeable with another, which covers chains, trees, forks,
+///		symmetric branches and agents with their tools; for the rest the
+///		cost is a second engine for one shape, never a wrong one.
+///
+///		Edges INTO the source (index 0) are not wiring the engine builds
+///		(the source is the endpoint, never a stack filter), so they are
+///		left out of the stack and the hash; edges out of it are kept.
+///
+///		The SHAPE hash is sha256 over the ordered list of (provider, input
+///		edges by stack index and lane, control edges by stack index and
+///		classType) plus the pipeline's `avoidMocks` flag. Ids, names,
+///		positions, file order, UI data and every configuration value are
+///		outside it.
+///	@param[in]	pipeline
+///		The pipeline object: `components` (each with `id`, `provider`,
+///		`input`, `control`) and an optional `avoidMocks`
+///	@param[in]	sourceId
+///		The id of the component the stack is walked from
+///	@returns
+///		The canonical stack, or Ec::InvalidParam when two components share
+///		an id or a stack member names no provider
+//-------------------------------------------------------------------------
+ErrorOr<PipelineStack> computePipelineStack(
+    const json::Value &pipeline, const std::string &sourceId) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Define the pipe stack we build
 //-------------------------------------------------------------------------
 struct IPipeType {
@@ -141,6 +216,11 @@ struct IPipeType {
     Text physicalType;
     uint32_t capabilities = 0;
     json::Value connConfig = json::Value();
+
+    // The component's index in the pipeline's canonical stack
+    // (computePipelineStack), what traces name it by; -1 for a filter the
+    // pipeline does not name (the pipe head, an endpoint's own filters)
+    int stackIndex = -1;
 
     // Default constructor
     IPipeType() {}
@@ -261,11 +341,78 @@ public:
     // Public functions - pipe support
     //-----------------------------------------------------------------
     virtual int getPipeCount() noexcept;
+
+    // Hands out a pipe as a new BINDING. traceId 0 mints a new id and
+    // starts a request tree at the given trace level; a non-zero traceId
+    // joins that live tree: the pipe is stamped with THAT id and inherits
+    // the tree's trace level. The argless form binds at the endpoint's
+    // default level (the task file's pipelineTraceLevel).
+    virtual ErrorOr<ServicePipe> getPipe(PIPELINE_TRACE_LEVEL traceLevel,
+                                         uint64_t traceId = 0) noexcept;
     virtual ErrorOr<ServicePipe> getPipe() noexcept;
+
+    // Hands out a pipe that starts a request tree under an id its CALLER
+    // chose: the server numbers its requests itself (1, 2, 3 ... per
+    // engine), so it knows a request's id before the request runs. The id
+    // is below CONST_ENGINE_TRACE_BASE and no busy pipe holds it.
+    ErrorOr<ServicePipe> getPipeAs(PIPELINE_TRACE_LEVEL traceLevel,
+                                   uint64_t newTraceId) noexcept;
+
+    // The one implementation the forms above run: join the live tree
+    // traceId, or start a tree as newTraceId, or (both 0) start one under
+    // the engine's own next id
+    ErrorOr<ServicePipe> bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
+                                  uint64_t traceId,
+                                  uint64_t newTraceId) noexcept;
 
     // Runs before getPipe() hands out a pipe; an error refuses it
     static inline std::function<Error()> pipeGate;
     virtual Error putPipe(ServicePipe &pipe) noexcept;
+
+    // A test's hook (none in the engine): runs in putPipe() between its
+    // first wait for the calls in flight and its ending mark, the moment
+    // a call counted in after the wait reads no mark
+    static inline std::function<void(const ServicePipe &)> putPipeBeforeMark;
+
+    // Mark a pipe free for the next getPipe(): the end of putPipe(), or of
+    // the last late call into a pipe putPipe() quarantined
+    void releasePipe(const ServicePipe &pipe) noexcept;
+
+    // The last call out of a pipe (BoundCall's count-out): gives the pipe
+    // back if putPipe() quarantined it, counted on m_pipeOps throughout, so
+    // endPipeCalls() waits for it to finish (review of #3750)
+    void givePipeBack(const ServicePipe &pipe) noexcept;
+
+    // Refuse new calls into every pipe's instances and wait, a bounded time,
+    // for those in flight and the quarantines they give back; false if one
+    // is still running (endEndpoint() then leaves the endpoint whole, R351)
+    bool endPipeCalls() noexcept;
+
+    // Count a getPipe() (put false) or putPipe() (put true) in on
+    // m_pipeOps, or refuse it once the endpoint is ending
+    Error admitPipeOp(bool put) noexcept;
+
+    // endEndpoint(), as a task's owner ends an endpoint: an end left whole
+    // by a call still in flight is waited for and retried, bounded
+    // (endRetries), so the node's endEndpoint, endInstance and endGlobal run
+    // once the call counts out (review of 262, item 2)
+    Error endEndpointRetrying() noexcept;
+
+    // How many times endEndpointRetrying() ends again, and how long each end
+    // waits for the calls into the pipes (endPipeCalls); 5 and 5 s, so 30 s
+    // in all. A test may lower them
+    static inline int endRetries = 5;
+    static inline std::chrono::milliseconds endWait{5000};
+
+    // One filter of a pipe's stack, copied out under m_stackLock, none if
+    // there is no such filter: a getPipe() on another thread may push a
+    // stack meanwhile and move m_instanceStacks (review of 262, item 1)
+    ServiceInstance stackFilter(size_t pipeId, size_t index) noexcept;
+
+    // Trace level names on the wire: none / metadata / summary / full
+    static bool parseTraceLevel(TextView name,
+                                PIPELINE_TRACE_LEVEL &level) noexcept;
+    static TextView traceLevelName(PIPELINE_TRACE_LEVEL level) noexcept;
 
     //-----------------------------------------------------------------
     // Public functions - Statics to get a specified type and
@@ -327,6 +474,25 @@ public:
     ServiceInstanceStacks m_instanceStacks;
 
     mutable async::Mutex m_stackLock;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Where the engine's own trace ids start. The ids below it are
+    ///		the server's: it numbers the requests it sends from 1
+    ///		(getPipeAs), and the trees the engine starts itself (a
+    ///		source's scan, a pipe taken with no id named) are numbered from
+    ///		here, so the two never meet. 2^40: far above any count of
+    ///		requests, and exact as a JSON number
+    //-----------------------------------------------------------------
+    static constexpr uint64_t CONST_ENGINE_TRACE_BASE = 1ull << 40;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Source of the engine's own trace ids - one counter for the
+    ///		whole process, so a trace id is unique across every endpoint
+    ///		the engine holds and is never reused while the process lives
+    //-----------------------------------------------------------------
+    static inline std::atomic<uint64_t> s_nextTraceId{CONST_ENGINE_TRACE_BASE};
 
     //-----------------------------------------------------------------
     // These are valid to be called during beginFilterGlobal and
@@ -447,15 +613,9 @@ public:
     //-----------------------------------------------------------------
     std::string taskId = "";
 
-    //-----------------------------------------------------------------
-    // The debugger for this endpoint
-    //-----------------------------------------------------------------
-    Debugger debugger;
-
 private:
     Error bindFilters(size_t pipeId, ServiceInstanceStack &filters) noexcept;
     Error buildGlobalPipe() noexcept;
-    Error buildBreakpoints() noexcept;
     Error buildPipeStack() noexcept;
     Error buildConnections() noexcept;
     Error generatePipelineStack() noexcept;
@@ -514,5 +674,30 @@ protected:
     ///		and the pipe filters
     //-------------------------------------------------------------
     keystore::KeyStorePtr m_keyStore;
+
+    //=================================================================
+    // Members added after the v3 layout, appended so every member
+    // before them keeps its offset. A module built against an
+    // older layout is still refused at load (abi.hpp): appending does
+    // not keep a derived class's own members where they were
+    //=================================================================
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The endpoint's teardown has begun: set by endPipeCalls()
+    ///		under m_stackLock, with the thread that set it, and cleared
+    ///		only by the next beginEndpoint(). From then on getPipe() is
+    ///		refused, and putPipe() too but on that thread
+    //-----------------------------------------------------------------
+    std::atomic<bool> m_ending{false};
+    std::atomic<std::thread::id> m_endingThread{};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		getPipe() and putPipe() calls in progress, counted in by
+    ///		admitPipeOp() and out when they return; endPipeCalls() waits
+    ///		for them
+    //-----------------------------------------------------------------
+    std::atomic<int> m_pipeOps{0};
 };
 }  // namespace engine::store

@@ -39,7 +39,7 @@
 //   6. Concurrent API   — hammer multiple methods in parallel from all clients
 // =============================================================================
 
-import { RocketRideClient, Question } from 'rocketride';
+import { RocketRideClient, PIPELINE_FORMAT_SCHEMA, Question } from 'rocketride';
 import { getClient } from 'shell';
 import { API_METHODS } from './apiMethods';
 import {
@@ -918,7 +918,7 @@ export function createTestEngine(): TestEngine {
 			case 'saveTemplate': {
 				await client.saveTemplate({
 					templateId: '__test_tpl__',
-					pipeline: { components: [] },
+					pipeline: { components: [], schema: PIPELINE_FORMAT_SCHEMA },
 				});
 				return;
 			}
@@ -1100,16 +1100,6 @@ export function createTestEngine(): TestEngine {
 			case 'account.updateTeamMemberPerms':
 			case 'account.removeTeamMember':
 				return;
-			case 'account.getEnvironmentKeys': {
-				await client.account.getEnvironmentKeys();
-				return;
-			}
-			case 'account.getEnv': {
-				await client.account.getEnv('user');
-				return;
-			}
-			case 'account.setEnv':
-				return;
 
 			// Billing
 			case 'billing.getDetails': {
@@ -1158,7 +1148,7 @@ export function createTestEngine(): TestEngine {
 			// Services — getServices stores a service name for getService
 			case 'getServices': {
 				await client.getServices();
-				ctx.serviceName = 'parse';
+				ctx.serviceName = 'rocketride.parse';
 				return;
 			}
 			case 'getService': {

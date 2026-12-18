@@ -11,6 +11,11 @@ spec:
   {{- if not .Values.engine.autoscaling.enabled }}
   replicas: {{ .Values.engine.replicaCount }}
   {{- end }}
+  {{- if and (include "rocketride.engine.chartStore" .) .Values.engine.store.persistence.enabled }}
+  # A ReadWriteOnce store claim attaches to one node: the old pod lets go of it before the new one starts
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "rocketride.selectorLabels" . | nindent 6 }}
@@ -38,13 +43,15 @@ spec:
       serviceAccountName: {{ include "rocketride.serviceAccountName" . }}
       securityContext:
         {{- toYaml .Values.engine.podSecurityContext | nindent 8 }}
-      # Runs unpack the nodes they name into nodes/, so it is a writable copy of the image's
+      # Runs unpack the nodes they name into nodes/, so it is a writable copy of the image's.
+      # The engine cache is one too: every process takes its install.lock and records its install
+      # verdicts there, and the copy keeps the base constraints the image ships, so no pod compiles them again
       initContainers:
         - name: nodes
           image: {{ include "rocketride.engine.image" . }}
           imagePullPolicy: {{ .Values.engine.image.pullPolicy }}
           # Entries, not nodes/.: cp -a cannot set the times of the emptyDir root, which root owns
-          command: ['sh', '-c', 'cp -a /opt/rocketride/nodes/* /nodes/']
+          command: ['sh', '-c', 'cp -a /opt/rocketride/nodes/* /nodes/ && cp -a /opt/rocketride/cache/* /cache/']
           securityContext:
             {{- toYaml .Values.engine.securityContext | nindent 12 }}
           # A namespace quota on cpu or memory refuses a pod whose init container sets none; devices stay with the engine
@@ -58,6 +65,8 @@ spec:
           volumeMounts:
             - name: nodes
               mountPath: /nodes
+            - name: cache
+              mountPath: /cache
       containers:
         - name: engine
           image: {{ include "rocketride.engine.image" . }}
@@ -95,11 +104,30 @@ spec:
             {{- end }}
           securityContext:
             {{- toYaml .Values.engine.securityContext | nindent 12 }}
+          # The root filesystem is read-only: every folder the engine writes at run time is one of these
           volumeMounts:
+            # The run-log spool, task homes, app build scratch
             - name: tmp
               mountPath: /tmp
             - name: nodes
               mountPath: /opt/rocketride/nodes
+            # Each run of the spawn runtime makes its own folder here, for its nodes and their packages
+            - name: envs
+              mountPath: /opt/rocketride/envs
+            # Every task's paths.base; the server refuses to start when it cannot write here
+            - name: data
+              mountPath: /opt/data
+            - name: cache
+              mountPath: /opt/rocketride/cache
+            # HOME: the saved connections (.rocketlib, lost with the pod unless engine.volumeMounts puts a
+            # persistent volume there), the uv and pip caches and the model caches runs download into
+            - name: home
+              mountPath: /home/rocketride
+            {{- if include "rocketride.engine.chartStore" . }}
+            # The account file store RR_STORE_URL names (engine.store)
+            - name: store
+              mountPath: {{ .Values.engine.store.mountPath }}
+            {{- end }}
             {{- with .Values.engine.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -108,6 +136,23 @@ spec:
           emptyDir: {}
         - name: nodes
           emptyDir: {}
+        - name: envs
+          emptyDir: {}
+        - name: data
+          emptyDir: {}
+        - name: cache
+          emptyDir: {}
+        - name: home
+          emptyDir: {}
+        {{- if include "rocketride.engine.chartStore" . }}
+        - name: store
+          {{- if .Values.engine.store.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "rocketride.engine.storeClaimName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- end }}
         {{- with .Values.engine.volumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

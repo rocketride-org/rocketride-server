@@ -34,17 +34,28 @@
 // All frame-owned effects (documents, overlays) go through the
 // SqlSidebarBridge: straight calls in the full app, the tool channel in the
 // host-mounted devToolSidebar (see sqlBridge.ts).
+//
+// This is the owner realm of the list, so it is also where a record that
+// still holds a password moves into a keyring connection (connect/keyring.ts):
+// one record from its row, or every one from the banner shown while any
+// record holds a password. Apps run in the shell's realm and can all read
+// the user store, so the banner shows whichever record is open.
 // =============================================================================
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { useShellConnection } from 'shell';
-import { SidebarMenu, BxPlus, BxCheck, BxEditAlt, BxTrash } from 'shell';
+import { useShellConnection, useOptionalWorkspace } from 'shell';
+import { Banner, Button, SidebarMenu, BxPlus, BxCheck, BxEditAlt, BxTrash } from 'shell';
 import type { DevToolProps, ViewMenu } from 'shell';
-import { useSavedConnections, useSavedConnectionsStatus, loadSavedConnections, deleteSavedConnection, endpointKeyForConnection, releaseDirectEndpoint } from './connect';
-import type { SavedSqlConnection } from './connect';
+import {
+	useSavedConnections, useSavedConnectionsStatus, loadSavedConnections, deleteSavedConnection, endpointKeyForConnection, releaseDirectEndpoint, setDirectAppId,
+	MOVE_BANNER_TEXT, MOVE_ONE_LABEL, anyHoldsPassword, claimMoves, failuresNeedOwnBanner, connectionNeed, getSavedConnections, keyringFromClient, moveAllToConnections, refreshListedConnections,
+	replaceSavedConnectionIfUnchanged, useListedConnectionIds,
+} from './connect';
+import type { MoveFailure, SavedSqlConnection } from './connect';
+import { CHOOSE_CONNECTIONS } from 'shared/tools/pipelines/authRequired';
 import { localSidebarBridge, createSidebarToolBridge } from './sqlBridge';
-import type { SqlSidebarBridge } from './sqlBridge';
+import type { SqlOpenFailure, SqlSidebarBridge } from './sqlBridge';
 import { DatabaseIcon } from './icons';
 
 // =============================================================================
@@ -142,6 +153,39 @@ const styles = {
 		fontSize: 12,
 		color: 'var(--rr-error, #f44747)',
 	} as CSSProperties,
+
+	/** The passwords banner, above the list (prominent: full sidebar width). */
+	bannerWrap: {
+		padding: '0 8px 12px',
+		flexShrink: 0,
+	} as CSSProperties,
+
+	/** The banner's action row, under its sentence. */
+	bannerAction: {
+		marginTop: 8,
+	} as CSSProperties,
+
+	/** One record that could not be moved, under the banner's sentence. */
+	moveFailure: {
+		marginTop: 6,
+		fontSize: 12,
+	} as CSSProperties,
+
+	/** A record's keyring state under its row: what it needs and the action. */
+	rowNeed: {
+		display: 'flex',
+		alignItems: 'center',
+		flexWrap: 'wrap',
+		gap: 6,
+		padding: '0 8px 4px 41px',
+		fontSize: 12,
+		color: 'var(--rr-text-secondary)',
+	} as CSSProperties,
+
+	/** An open failure's action, beside its words. */
+	errorAction: {
+		padding: '0 8px 4px 18px',
+	} as CSSProperties,
 };
 
 // =============================================================================
@@ -179,7 +223,7 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 	// Row hover + in-flight open (direct mode starts a pipeline — not instant).
 	const [hoveredId, setHoveredId] = useState<string | null>(null);
 	const [openingId, setOpeningId] = useState<string | null>(null);
-	const [openError, setOpenError] = useState('');
+	const [openError, setOpenError] = useState<SqlOpenFailure | null>(null);
 	// Two-step inline delete: the row's trash click arms it, check confirms.
 	// Inline (not a dialog) so it works identically in every mount — drawers
 	// and tool webviews have no overlay-safe place to raise a confirm.
@@ -195,10 +239,61 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 	}), [bridge]);
 
 	// Open failures arrive from wherever the resolve ran (frame or local).
-	useEffect(() => bridge.subscribeError((message) => {
-		setOpenError(message);
+	useEffect(() => bridge.subscribeError((failure) => {
+		setOpenError(failure);
 		setOpeningId(null);
 	}), [bridge]);
+
+	// ── Keyring state ────────────────────────────────────────────────────────
+
+	// The person's own connections, re-read on connect and whenever the list
+	// changes (a save may have created one), so a record whose connection was
+	// deleted shows that it needs one.
+	const listedIds = useListedConnectionIds();
+	useEffect(() => {
+		if (isConnected && client) void refreshListedConnections(keyringFromClient(client));
+	}, [isConnected, client, connections]);
+
+	// Moves in flight (one record from its row, or all from the banner) and
+	// the records the last moves could not take, each named. The ref is the
+	// claim itself, read and written synchronously so a second click before
+	// the next render can never start a second move of the same record; the
+	// state mirrors it for rendering.
+	const inFlight = useRef<Set<string>>(new Set());
+	const [movingIds, setMovingIds] = useState<ReadonlySet<string>>(() => new Set());
+	const [movingAll, setMovingAll] = useState(false);
+	const [moveFailures, setMoveFailures] = useState<MoveFailure[]>([]);
+	const showBanner = anyHoldsPassword(connections);
+
+	/**
+	 * Moves records into keyring connections, each its own create-and-rewrite
+	 * committed in this (the owner) realm, written only over the record the
+	 * move began from and counted only once written. A record that fails is
+	 * named under the banner; the others go on. No record is in two moves at
+	 * once, and "Move all" waits until no row move is in flight.
+	 *
+	 * @param records - The records to move (those holding no password are skipped).
+	 * @param all - True for the banner's "Move all".
+	 */
+	const moveRecords = useCallback(async (records: readonly SavedSqlConnection[], all: boolean): Promise<void> => {
+		if (!isConnected || !client) return;
+		// Step 1: claim the records no other move holds, and disable their actions
+		const claimed = claimMoves(records, inFlight.current, all);
+		if (claimed.length === 0) return;
+		const ids = claimed.map((conn) => conn.id);
+		setMovingIds(new Set(inFlight.current));
+		if (all) setMovingAll(true);
+		try {
+			// Step 2: each record's create-and-rewrite; failures come back named
+			const failures = await moveAllToConnections(keyringFromClient(client), claimed, replaceSavedConnectionIfUnchanged);
+			// Step 3: the moved records leave the failure list; the failed ones replace their old entries
+			setMoveFailures((prev) => [...prev.filter((f) => !ids.includes(f.id)), ...failures]);
+		} finally {
+			ids.forEach((id) => inFlight.current.delete(id));
+			setMovingIds(new Set(inFlight.current));
+			if (all) setMovingAll(false);
+		}
+	}, [isConnected, client]);
 
 	// The selection this sidebar follows. The host's signal wins when it has
 	// one: a saved connection's docKey maps to its endpoint key; anything
@@ -218,13 +313,25 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 	// ── Open a connection ────────────────────────────────────────────────────
 
 	const openConnection = useCallback((conn: SavedSqlConnection) => {
-		if (!isConnected) { setOpenError('Not connected to a server.'); return; }
-		setOpenError('');
+		if (!isConnected) { setOpenError({ message: 'Not connected to a server.', connId: conn.id, chooseConnections: false }); return; }
+		setOpenError(null);
+		// A record with no connection it can use cannot open: its editor is
+		// where a connection is chosen or created (or its password moved)
+		if (connectionNeed(conn, listedIds) !== 'ready') {
+			bridge.openConnectionEditor(conn);
+			return;
+		}
 		// An already-active connection raises no focus change, so nothing
 		// would clear the opening state — skip it and just re-focus.
 		if (endpointKeyForConnection(conn) !== activeKey) setOpeningId(conn.id);
 		bridge.openConnection(conn);
-	}, [bridge, isConnected, activeKey]);
+	}, [bridge, isConnected, activeKey, listedIds]);
+
+	// "Choose connections" on a refused open: the record's editor, where its
+	// connection is chosen. The resolver chooses the record's connection for
+	// its node before every start, so a choice made anywhere else would be
+	// replaced on the next open.
+	const chooseFor = openError?.chooseConnections && openError.connId ? connections.find((c) => c.id === openError.connId) ?? null : null;
 
 	// "+ New Connection" as a stock SidebarMenu entry, mirroring the app-builder
 	// sidebar's "+ New app" nav above its MY APPS list. No persistent selection
@@ -246,6 +353,41 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 				/>
 			</div>
 
+			{/* ── Saved passwords ───────────────────────────────────────────── */}
+			{/* Shown whenever ANY record still holds a password, not only an
+			    open one: every app the user runs can read the store. */}
+			{showBanner && (
+				<div style={styles.bannerWrap}>
+					<Banner variant="warning">
+						<div>{MOVE_BANNER_TEXT}</div>
+						{moveFailures.map((failure) => (
+							<div key={failure.id} style={styles.moveFailure}>Could not move {failure.name}: {failure.message}</div>
+						))}
+						<div style={styles.bannerAction}>
+							<Button variant="primary" small onClick={() => { void moveRecords(getSavedConnections(), true); }} disabled={movingAll || movingIds.size > 0 || !isConnected}>
+								{movingAll ? 'Moving…' : 'Move all'}
+							</Button>
+						</div>
+					</Banner>
+				</div>
+			)}
+
+			{/* ── Move failures, once no record holds a password ────────────── */}
+			{/* The password banner is gone with the last such record, but what
+			    its moves could not do must still be seen until dismissed. */}
+			{failuresNeedOwnBanner(moveFailures.length, showBanner) && (
+				<div style={styles.bannerWrap}>
+					<Banner variant="warning">
+						{moveFailures.map((failure) => (
+							<div key={failure.id} style={styles.moveFailure}>Could not move {failure.name}: {failure.message}</div>
+						))}
+						<div style={styles.bannerAction}>
+							<Button variant="ghost" small onClick={() => setMoveFailures([])}>Dismiss</Button>
+						</div>
+					</Banner>
+				</div>
+			)}
+
 			{/* ── Saved connections ─────────────────────────────────────────── */}
 			<div style={styles.section}>
 				<div style={styles.sectionLabel}>Connections</div>
@@ -259,89 +401,111 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 					const isHovered = hoveredId === conn.id;
 					const isOpening = openingId === conn.id;
 					const isConfirming = confirmDeleteId === conn.id;
+					const need = connectionNeed(conn, listedIds);
 					return (
-						<div
-							key={conn.id}
-							role="button"
-							tabIndex={0}
-							title={conn.mode === 'pipeline' ? `${conn.name} — pipeline: ${conn.pipelineName}` : `${conn.name} — direct (${conn.provider})`}
-							style={styles.row(isActive, isHovered)}
-							onClick={() => { if (!isOpening && !isConfirming) openConnection(conn); }}
-							// Only the ROW itself opens — the nested action buttons'
-							// Enter/Space bubbles here and must keep its own meaning.
-							onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ') && !isOpening && !isConfirming) { e.preventDefault(); openConnection(conn); } }}
-							onMouseEnter={() => setHoveredId(conn.id)}
-							onMouseLeave={() => setHoveredId(null)}
-							// Focus mirrors hover so keyboard users reach the revealed
-							// actions; blur only clears when focus leaves the row.
-							onFocus={() => setHoveredId(conn.id)}
-							onBlur={(e) => {
-								if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHoveredId((prev) => (prev === conn.id ? null : prev));
-							}}
-						>
-							<span style={styles.rowIcon(isActive)}><DatabaseIcon /></span>
-							{isConfirming ? (
-								<>
-									<span style={{ ...styles.rowLabel, color: 'var(--rr-error, #f44747)' }}>Delete {conn.name}?</span>
-									<button
-										type="button"
-										style={styles.rowAction}
-										title="Confirm delete"
-										aria-label={`Confirm delete ${conn.name}`}
-										onClick={(e) => {
-											e.stopPropagation();
-											// Best-effort stop of a direct connection's temp
-											// pipeline; the idle TTL reaps it otherwise.
-											if (conn.mode === 'direct' && isConnected && client) void releaseDirectEndpoint(client, endpointKeyForConnection(conn));
-											deleteSavedConnection(conn.id);
-											setConfirmDeleteId(null);
-										}}
-									>
-										<BxCheck size={14} />
-									</button>
-									<button
-										type="button"
-										style={styles.rowAction}
-										title="Cancel delete"
-										aria-label="Cancel delete"
-										onClick={(e) => { e.stopPropagation(); setConfirmDeleteId(null); }}
-									>
-										✕
-									</button>
-								</>
-							) : (
-								<>
-									<span style={styles.rowLabel}>{isOpening ? `${conn.name}…` : conn.name}</span>
-									{/* Hover/focus actions: modify / delete. */}
-									{isHovered && !isOpening && (
-										<>
-											<button
-												type="button"
-												style={styles.rowAction}
-												title="Edit connection"
-												aria-label={`Edit ${conn.name}`}
-												onClick={(e) => { e.stopPropagation(); bridge.openConnectionEditor(conn); }}
-											>
-												<BxEditAlt size={14} />
-											</button>
-											<button
-												type="button"
-												style={styles.rowAction}
-												title="Delete connection"
-												aria-label={`Delete ${conn.name}`}
-												onClick={(e) => { e.stopPropagation(); setConfirmDeleteId(conn.id); }}
-											>
-												<BxTrash size={14} />
-											</button>
-										</>
-									)}
-								</>
+						<React.Fragment key={conn.id}>
+							<div
+								role="button"
+								tabIndex={0}
+								title={conn.mode === 'pipeline' ? `${conn.name} — pipeline: ${conn.pipelineName}` : `${conn.name} — direct (${conn.provider})`}
+								style={styles.row(isActive, isHovered)}
+								onClick={() => { if (!isOpening && !isConfirming) openConnection(conn); }}
+								// Only the ROW itself opens — the nested action buttons'
+								// Enter/Space bubbles here and must keep its own meaning.
+								onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ') && !isOpening && !isConfirming) { e.preventDefault(); openConnection(conn); } }}
+								onMouseEnter={() => setHoveredId(conn.id)}
+								onMouseLeave={() => setHoveredId(null)}
+								// Focus mirrors hover so keyboard users reach the revealed
+								// actions; blur only clears when focus leaves the row.
+								onFocus={() => setHoveredId(conn.id)}
+								onBlur={(e) => {
+									if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHoveredId((prev) => (prev === conn.id ? null : prev));
+								}}
+							>
+								<span style={styles.rowIcon(isActive)}><DatabaseIcon /></span>
+								{isConfirming ? (
+									<>
+										<span style={{ ...styles.rowLabel, color: 'var(--rr-error, #f44747)' }}>Delete {conn.name}?</span>
+										<button
+											type="button"
+											style={styles.rowAction}
+											title="Confirm delete"
+											aria-label={`Confirm delete ${conn.name}`}
+											onClick={(e) => {
+												e.stopPropagation();
+												// Best-effort stop of a direct connection's temp
+												// pipeline; the idle TTL reaps it otherwise.
+												if (conn.mode === 'direct' && isConnected && client) void releaseDirectEndpoint(client, endpointKeyForConnection(conn));
+												deleteSavedConnection(conn.id);
+												setConfirmDeleteId(null);
+											}}
+										>
+											<BxCheck size={14} />
+										</button>
+										<button
+											type="button"
+											style={styles.rowAction}
+											title="Cancel delete"
+											aria-label="Cancel delete"
+											onClick={(e) => { e.stopPropagation(); setConfirmDeleteId(null); }}
+										>
+											✕
+										</button>
+									</>
+								) : (
+									<>
+										<span style={styles.rowLabel}>{isOpening ? `${conn.name}…` : conn.name}</span>
+										{/* Hover/focus actions: modify / delete. */}
+										{isHovered && !isOpening && (
+											<>
+												<button
+													type="button"
+													style={styles.rowAction}
+													title="Edit connection"
+													aria-label={`Edit ${conn.name}`}
+													onClick={(e) => { e.stopPropagation(); bridge.openConnectionEditor(conn); }}
+												>
+													<BxEditAlt size={14} />
+												</button>
+												<button
+													type="button"
+													style={styles.rowAction}
+													title="Delete connection"
+													aria-label={`Delete ${conn.name}`}
+													onClick={(e) => { e.stopPropagation(); setConfirmDeleteId(conn.id); }}
+												>
+													<BxTrash size={14} />
+												</button>
+											</>
+										)}
+									</>
+								)}
+							</div>
+							{/* The record's keyring state, outside the row so its
+							    action never also opens the row. */}
+							{need === 'move' && conn.mode === 'direct' && (
+								<div style={styles.rowNeed}>
+									<Button variant="ghost" small title="Create a connection from this record's login and remove its password from your workspace settings" onClick={() => { void moveRecords([conn], false); }} disabled={movingIds.has(conn.id) || !isConnected}>
+										{movingIds.has(conn.id) ? 'Moving…' : MOVE_ONE_LABEL}
+									</Button>
+								</div>
 							)}
-						</div>
+							{need === 'needs-connection' && (
+								<div style={styles.rowNeed}>
+									<span>Needs a connection</span>
+									<Button variant="ghost" small onClick={() => bridge.openConnectionEditor(conn)}>Choose or create one</Button>
+								</div>
+							)}
+						</React.Fragment>
 					);
 				})}
 
-				{openError && <div style={styles.error}>{openError}</div>}
+				{openError && <div style={styles.error}>{openError.message}</div>}
+				{chooseFor && (
+					<div style={styles.errorAction}>
+						<Button variant="ghost" small onClick={() => { setOpenError(null); bridge.openConnectionEditor(chooseFor); }}>{CHOOSE_CONNECTIONS}</Button>
+					</div>
+				)}
 			</div>
 
 			{/* No schema tree here by design (2026-10-16): the sidebar is the
@@ -361,6 +525,22 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 // =============================================================================
 
 /**
+ * The host's active app id, or undefined on a host that has no workspace.
+ *
+ * As a dev tool the SQL surface runs inside a HOST app, and the temp
+ * pipelines it starts are attributed to that app (the one the user opened).
+ * The VS Code sidebar mounts this component outside a `WorkspaceProvider`,
+ * where `useWorkspace()` throws, so the read goes through the shell's
+ * `useOptionalWorkspace()`: null there, and a host without a workspace has
+ * no active app, which sends no `appId`.
+ *
+ * @returns The active app id, or undefined.
+ */
+function useHostAppId(): string | undefined {
+	return useOptionalWorkspace()?.activeAppId || undefined;
+}
+
+/**
  * The sidebar as a host-mounted devToolSidebar — the tool's CONTROLLER: it
  * owns the saved-connection list (loads it with persistence, commits every
  * mutation, publishes it as retained channel state) and follows the host's
@@ -371,6 +551,15 @@ export const SqlDevToolSidebar: React.FC<DevToolProps> = ({ channel, documents, 
 	// Controller bridge: commits incoming saves, publishes the list as
 	// retained channel state, and carries the sidebar's actions.
 	const bridge = useMemo(() => createSidebarToolBridge({ channel, ...(documents ? { documents } : {}) }), [channel, documents]);
+
+	// This realm starts the tool's temp pipelines (the frames resolve their
+	// endpoints through it), so the host app's id is set here: a direct
+	// connection opened from the tool is attributed to the host app.
+	const hostAppId = useHostAppId();
+	useEffect(() => {
+		setDirectAppId(hostAppId);
+		return () => setDirectAppId(undefined);
+	}, [hostAppId]);
 
 	// This is the OWNER realm: load the list from the server store with the
 	// persistence writer installed. Every mutation — inline delete here,

@@ -1,9 +1,32 @@
+// MIT License
+//
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 /**
  * registerApp — App self-registration action factory
  *
  * Returns an action object for use in a tasks.js bundle action.
- * Declares locks: ['apps-json'] so the action runner handles mutual
- * exclusion automatically — safe when multiple apps build concurrently.
+ * Declares locks: [SEED_LOCK] so the action runner handles mutual
+ * exclusion automatically — safe when multiple apps build concurrently,
+ * and beside the node sync, which holds the same lock (see paths.js).
  *
  * The app's package.json must have an appManifest field:
  *   "appManifest": {
@@ -32,7 +55,15 @@
  *   /${APPS_BASE_URL}/${appManifest.id}/icon.svg
  *
  * apps.json is written to both build/ (dev server publicDir) and
- * dist/server/static/ (production server static root).
+ * dist/server/seed/ (what the server's seed step reads).
+ *
+ * The app's *.pipe files are copied, at their app-relative paths, into
+ * dist/server/seed/apps/<appId>.source/ (R303): BESIDE the bundle
+ * folder, never inside it, and never into build/ (the dev server serves
+ * that). The platform seeder records them as the seeded version's
+ * metadata.pipes and writes them into its source/ tree, so the app can run
+ * its own pipes by reference. The app build bundles pipes into the JS, so
+ * without this copy a seeded version would ship none.
  *
  * Usage in tasks.js:
  *   const { registerApp } = require('../../../scripts/lib/registerApp');
@@ -43,11 +74,30 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { BUILD_ROOT, DIST_ROOT, setState } = require('./index');
+const { BUILD_ROOT, DIST_ROOT, SEED_DIR, SEED_LOCK, setState } = require('./index');
 
 const BUILD_APPS_JSON = path.join(BUILD_ROOT, 'apps.json');
-const DIST_APPS_JSON = path.join(DIST_ROOT, 'server', 'static', 'apps.json');
+const DIST_APPS_JSON = path.join(SEED_DIR, 'apps.json');
 const APPS_BASE = process.env.APPS_BASE_URL ?? 'apps';
+
+// The server's root and the seed's apps folder. The pipes folder is named
+// after the bundle folder (appModule's copy target), which the seeder reads
+// at <engine_dir>/seed/apps/<appId>/ whatever APPS_BASE_URL says.
+const DIST_SERVER_DIR = path.join(DIST_ROOT, 'server');
+const DIST_SEED_APPS = path.join(SEED_DIR, 'apps');
+
+// The suffix of the pipes folder beside an app's bundle folder; seed_apps.py
+// SOURCE_SUFFIX names the same folder.
+const SOURCE_SUFFIX = '.source';
+
+// The extension of a pipeline file (app_deploy.py PIPE_SUFFIX, matched the same
+// case-insensitive way).
+const PIPE_SUFFIX = '.pipe';
+
+// Folders never searched for pipes: the deploy zip's baseline excludes plus the
+// vendored workspace folder (client-typescript app-pack scan's WALK_SKIP), so a
+// seeded app ships the pipes a deploy of it would.
+const PIPE_WALK_SKIP = new Set(['node_modules', '.git', 'dist', '.rocketride']);
 
 // Single source of truth for the shell contract version (freeze auto-writes it).
 const APIVER_TS = path.join(__dirname, '..', '..', 'packages', 'shell', 'src', 'apiver.ts');
@@ -131,6 +181,24 @@ function upsert(manifest, entry) {
  * @param {string} appId - The app identifier (e.g. 'rocketride.pipeBuilder').
  * @returns {string} A valid JS identifier (e.g. 'rocketride_pipeBuilder').
  */
+/**
+ * The served id of an in-repo platform app: its manifest SLUG inside the
+ * platform namespace. The manifest never carries a developer id (the
+ * organization that deploys an app attaches its own); for the apps this
+ * repo builds and serves itself, that organization is the platform. A
+ * prefix an older manifest still carries is ignored.
+ *
+ * @param {string} manifestId - package.json appManifest.id as written.
+ * @returns {string} `rocketride.<slug>`.
+ */
+function servedAppIdOf(manifestId) {
+	const slug = String(manifestId || '').split('.').pop();
+	return `${PLATFORM_DEVELOPER_ID}.${slug}`;
+}
+
+/** The developer namespace the platform's own apps are served under. */
+const PLATFORM_DEVELOPER_ID = 'rocketride';
+
 function toModuleId(appId) {
 	return appId.replace(/[^a-zA-Z0-9_$]/g, '_');
 }
@@ -159,6 +227,69 @@ function assertSafeAppId(appId) {
 	}
 }
 
+/**
+ * Lists an app's *.pipe files, as paths relative to the app root with "/"
+ * separators, in sorted order so every build lists them the same way. Skips
+ * PIPE_WALK_SKIP folders and symlinked directories (a Dirent for a symlink is
+ * never a directory, so a link loop cannot recurse).
+ *
+ * @param {string} appRoot - Absolute path to the app's root directory.
+ * @returns {string[]} The pipes' app-relative paths.
+ */
+function listAppPipes(appRoot) {
+	const found = [];
+	const walk = (dir, rel) => {
+		const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+		for (const entry of entries) {
+			const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+			if (entry.isDirectory()) {
+				if (!PIPE_WALK_SKIP.has(entry.name)) walk(path.join(dir, entry.name), childRel);
+			} else if (entry.isFile() && entry.name.toLowerCase().endsWith(PIPE_SUFFIX)) {
+				found.push(childRel);
+			}
+		}
+	};
+	walk(appRoot, '');
+	return found;
+}
+
+/**
+ * Copies an app's *.pipe files into dist/server/seed/apps/<appId>.source/ at
+ * their app-relative paths, and registers them for packaging (R303).
+ *
+ * The folder is rebuilt from scratch each time, so a pipe removed or renamed
+ * in the app leaves no stale copy for the seeder to record. It sits BESIDE the
+ * bundle folder, never inside it: the bundle folder is what the seed copies
+ * into the version's servable dist/ tree, and a pipe is source. An app with no
+ * pipes gets no folder and no packaging entry.
+ *
+ * @param {string} appRoot - Absolute path to the app's root directory.
+ * @param {string} appId   - The served app id (already checked by assertSafeAppId).
+ * @returns {Promise<number>} The number of pipes copied.
+ */
+async function copyAppPipes(appRoot, appId) {
+	const sourceDir = path.join(DIST_SEED_APPS, `${appId}${SOURCE_SUFFIX}`);
+	fs.rmSync(sourceDir, { recursive: true, force: true });
+
+	const pipes = listAppPipes(appRoot);
+	for (const rel of pipes) {
+		const dest = path.join(sourceDir, ...rel.split('/'));
+		fs.mkdirSync(path.dirname(dest), { recursive: true });
+		fs.copyFileSync(path.join(appRoot, ...rel.split('/')), dest);
+	}
+
+	// Package entries are relative to dist/server, like apps.json's below; an
+	// app that no longer ships a pipe drops its entry (null prunes the key).
+	const packaged = pipes.map((rel) =>
+		path
+			.relative(DIST_SERVER_DIR, path.join(sourceDir, ...rel.split('/')))
+			.split(path.sep)
+			.join('/')
+	);
+	await setState(['package', sourceDir], packaged.length ? packaged : null);
+	return pipes.length;
+}
+
 // =============================================================================
 // REGISTER APP
 // =============================================================================
@@ -171,7 +302,7 @@ function assertSafeAppId(appId) {
  */
 function registerApp(appRoot) {
 	return {
-		locks: ['apps-json'],
+		locks: [SEED_LOCK],
 		run: async (ctx, task) => {
 			// Read the app's package.json
 			let pkg;
@@ -192,20 +323,24 @@ function registerApp(appRoot) {
 			// public URL (entry/icon/readme) below, so it MUST be a
 			// filesystem-safe slug — an id with a path separator or a ".."
 			// segment could write copies outside build/apps/.
-			assertSafeAppId(appManifest.id);
+			if (typeof appManifest.id !== 'string' || !appManifest.id.split('.').pop()) {
+				throw new Error(`${appRoot}: package.json appManifest.id must be a non-empty string`);
+			}
+			const appId = servedAppIdOf(appManifest.id);
+			assertSafeAppId(appId);
 
 			// The SERVED name is the app id, not the source folder: rsbuild
 			// bundles to build/apps/<appId>, appModule's copy step lands it at
-			// dist/server/static/apps/<appId>/, so every public URL
+			// dist/server/seed/apps/<appId>/, so every public URL
 			// (entry/icon/readme) points there and the server authorizes each
 			// fetch by app id. The icon/readme copies below MUST target the
 			// same appId dir — keying them on the source folder name would
 			// recreate the old build/apps/<folder>-ui dirs.
-			const servedName = appManifest.id;
+			const servedName = appId;
 			const buildDir = path.join(BUILD_ROOT, APPS_BASE, servedName);
 
 			// Derive moduleId from appId
-			const moduleId = appManifest.moduleId ?? toModuleId(appManifest.id);
+			const moduleId = toModuleId(appId);
 
 			// The shell contract version this app was built against.
 			const shellApiVersion = readShellApiVersion();
@@ -219,7 +354,7 @@ function registerApp(appRoot) {
 			// Validate mode value
 			if (!['free', 'subscription', 'paywall'].includes(mode)) {
 				throw new Error(
-					`App "${appManifest.id}" has invalid mode="${mode}". ` +
+					`App "${appId}" has invalid mode="${mode}". ` +
 						'Must be "free", "subscription", or "paywall".'
 				);
 			}
@@ -237,21 +372,21 @@ function registerApp(appRoot) {
 					Array.isArray(configuration.properties)
 				) {
 					throw new Error(
-						`App "${appManifest.id}" has an invalid contributes.configuration. ` +
+						`App "${appId}" has an invalid contributes.configuration. ` +
 							'Expected { title?, properties: { "<appId>.<setting>": { type, ... } } }.'
 					);
 				}
 				const validTypes = ['string', 'number', 'integer', 'boolean'];
 				for (const [key, schema] of Object.entries(configuration.properties)) {
-					if (!key.startsWith(`${appManifest.id}.`)) {
+					if (!key.startsWith(`${appId}.`)) {
 						throw new Error(
-							`App "${appManifest.id}" setting "${key}" must be prefixed with the app id ` +
-								`("${appManifest.id}.<settingName>") so setting keys are globally unique.`
+							`App "${appId}" setting "${key}" must be prefixed with the app id ` +
+								`("${appId}.<settingName>") so setting keys are globally unique.`
 						);
 					}
 					if (!schema || !validTypes.includes(schema.type)) {
 						throw new Error(
-							`App "${appManifest.id}" setting "${key}" has invalid type ` +
+							`App "${appId}" setting "${key}" has invalid type ` +
 								`"${schema && schema.type}". Must be one of: ${validTypes.join(', ')}.`
 						);
 					}
@@ -270,7 +405,7 @@ function registerApp(appRoot) {
 				for (const s of shells) {
 					if (!valid.includes(s)) {
 						throw new Error(
-							`App "${appManifest.id}" has invalid shell="${s}". ` +
+							`App "${appId}" has invalid shell="${s}". ` +
 								`Must be one of: ${valid.join(', ')}.`
 						);
 					}
@@ -316,9 +451,37 @@ function registerApp(appRoot) {
 				}
 			}
 
+			// One namespace across apps and nodes: the rail refuses an app under a
+			// node's id, so the build says so first. The node build checks the
+			// other way (nodes/scripts/tasks.js writeSeeds)
+			const nodesJson = path.join(SEED_DIR, 'nodes.json');
+			if (fs.existsSync(nodesJson)) {
+				const nodes = JSON.parse(fs.readFileSync(nodesJson, 'utf8')).nodes ?? [];
+				const node = nodes.find((entry) => String(entry.id).toLowerCase() === appId.toLowerCase());
+				if (node) {
+					throw new Error(
+						`${appRoot}: the app id ${appId} is the id of the node ${node.moduleId}/${node.services}: ` +
+							'an app and a node may not share one. Change appManifest.id.'
+					);
+				}
+			}
+
+			// The same for the platform's pipelines (pipelines/scripts/tasks.js writeSeeds checks the other way)
+			const pipesJson = path.join(SEED_DIR, 'pipes.json');
+			if (fs.existsSync(pipesJson)) {
+				const pipes = JSON.parse(fs.readFileSync(pipesJson, 'utf8')).pipes ?? [];
+				const pipe = pipes.find((entry) => String(entry.id).toLowerCase() === appId.toLowerCase());
+				if (pipe) {
+					throw new Error(
+						`${appRoot}: the app id ${appId} is the id of the pipeline pipelines/src/${pipe.folder}: ` +
+							'an app and a pipeline may not share one. Change appManifest.id.'
+					);
+				}
+			}
+
 			// Build the apps.json entry
 			const appEntry = {
-				id: appManifest.id,
+				id: appId,
 				moduleId,
 				publisher: appManifest.publisher ?? '',
 				name: appManifest.name,
@@ -362,19 +525,24 @@ function registerApp(appRoot) {
 			// Upsert into build/apps.json (dev server publicDir)
 			writeManifest(BUILD_APPS_JSON, upsert(readManifest(BUILD_APPS_JSON), appEntry));
 
-			// Upsert into dist/server/static/apps.json (production server)
+			// Upsert into dist/server/seed/apps.json (what the server's seed reads)
 			writeManifest(DIST_APPS_JSON, upsert(readManifest(DIST_APPS_JSON), appEntry));
 
 			// Register apps.json for packaging so it's included in release archives
-			await setState(['package', DIST_APPS_JSON], ['static/apps.json']);
+			await setState(['package', DIST_APPS_JSON], ['seed/apps.json']);
+
+			// The app's pipes, beside its bundle folder, for the seeder to record (R303)
+			const pipeCount = await copyAppPipes(appRoot, appId);
 
 			// Success line last; accumulated warnings surface above it instead of
 			// being clobbered by it.
-			task.output = [...warnings, `Registered "${appEntry.name}" (${appEntry.id}) → ${appEntry.entry}`].join(
-				'\n'
-			);
+			const pipesNote = pipeCount ? ` (${pipeCount} pipe${pipeCount === 1 ? '' : 's'})` : '';
+			task.output = [
+				...warnings,
+				`Registered "${appEntry.name}" (${appEntry.id}) → ${appEntry.entry}${pipesNote}`,
+			].join('\n');
 		},
 	};
 }
 
-module.exports = { registerApp, assertSafeAppId };
+module.exports = { registerApp, assertSafeAppId, servedAppIdOf, PLATFORM_DEVELOPER_ID };

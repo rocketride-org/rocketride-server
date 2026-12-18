@@ -70,7 +70,13 @@ SCENE_SCALE_WIDTH = 320  # the scene score is measured on a small decode
 
 
 def analysis_wav(
-    src: str | Path, out_path: str | Path, start_ms: int = 0, end_ms: int = 0, sample_rate: int = ANALYSIS_RATE
+    src: str | Path,
+    out_path: str | Path,
+    start_ms: int = 0,
+    end_ms: int = 0,
+    sample_rate: int = ANALYSIS_RATE,
+    *,
+    process,
 ) -> Path:
     """One mono decode of an interval — shared by the silence scan and the waveform."""
     out_path = Path(out_path)
@@ -81,7 +87,7 @@ def analysis_wav(
     if end_ms > start_ms:
         args += ['-t', f'{(end_ms - start_ms) / 1000:.3f}']
     args += ['-i', str(src), '-vn', '-ac', '1', '-ar', str(int(sample_rate)), '-c:a', 'pcm_s16le', str(out_path)]
-    run_ffmpeg(args)
+    run_ffmpeg(args, process=process)
     return out_path
 
 
@@ -127,7 +133,7 @@ def peaks_from_wav(path: str | Path, bucket_ms: int = PEAK_MS) -> list[float]:
     return [round(min(1.0, v / top), 4) for v in raw]
 
 
-def measure_ranges(src: str | Path, ranges) -> list[dict]:
+def measure_ranges(src: str | Path, ranges, *, process) -> list[dict]:
     """
     The RMS level (dBFS) of each window, in the order they were asked for.
 
@@ -140,7 +146,7 @@ def measure_ranges(src: str | Path, ranges) -> list[dict]:
     out: list[dict] = []
     for row in ranges or []:
         start, end = int(row[0]), int(row[1])
-        level = rms_level(src, start, max(1, end - start)) if end > start else None
+        level = rms_level(src, start, max(1, end - start), process=process) if end > start else None
         out.append({'start': start, 'end': end, 'rms_db': level})
     return out
 
@@ -149,6 +155,7 @@ def scan_levels(
     local: str | Path,
     work: str | Path,
     *,
+    process,
     start_ms: int = 0,
     end_ms: int = 0,
     silence_db: float = SILENCE_DB,
@@ -183,18 +190,20 @@ def scan_levels(
     measured: list = []
     peaks: list = []
     if scan_audio:
-        wav = analysis_wav(local, Path(work) / 'levels.wav', start_ms, end_ms)
+        wav = analysis_wav(local, Path(work) / 'levels.wav', start_ms, end_ms, process=process)
         try:
             # keep_pause_ms=0: the raw silence, not the part of it that would be
             # safe to cut — what to leave of a pause is the caller's decision
             measured = detect_silences(
-                wav, threshold_db=float(silence_db), min_silence_ms=int(silence_ms), keep_pause_ms=0
+                wav, threshold_db=float(silence_db), min_silence_ms=int(silence_ms), keep_pause_ms=0, process=process
             )
             peaks = peaks_from_wav(wav, peak_ms)
         finally:
             Path(wav).unlink(missing_ok=True)
     scenes = (
-        detect_scenes(local, float(scene_threshold), scene_scale_width, start_ms=start_ms, end_ms=end_ms)
+        detect_scenes(
+            local, float(scene_threshold), scene_scale_width, start_ms=start_ms, end_ms=end_ms, process=process
+        )
         if scan_video
         else []
     )

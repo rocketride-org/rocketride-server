@@ -131,8 +131,15 @@ export default defineConfig(({ command }) => {
 					'/task': { target: 'http://localhost:5565', ws: true },
 					'/auth': { target: 'http://localhost:5565' },
 					'/api': { target: 'http://localhost:5565', ws: true },
-					// App remotes (/apps/<appId>/v<N>/remoteEntry.js) are engine-served.
+					// App remotes (/apps/<appId>/v<N>/remoteEntry.js) and the store's
+					// pipeline files (/pipelines/<id>/v<N>/README.md, icons) are
+					// engine-served; the artifact cookie that gates them is minted
+					// by the engine's POST /artifacts/session (connection.ts primes it).
 					'/apps/': { target: 'http://localhost:5565' },
+					// /client/docs and /client/shell are engine routes that rocket-ui fetches.
+					'/client/': { target: 'http://localhost:5565' },
+					'/pipelines/': { target: 'http://localhost:5565' },
+					'/artifacts/session': { target: 'http://localhost:5565' },
 					'/marketplace': { target: 'http://localhost:5565' },
 					// Endpoint UIs and URLs that running pipelines publish as {host}/... links.
 					'/dropper': { target: 'http://localhost:5565' },
@@ -220,8 +227,11 @@ export default defineConfig(({ command }) => {
 			alias: {
 				// shell source lives inside this package; alias resolves to the
 				// local index.ts so imports work identically across host and remotes.
-				// Exact-match: bare 'shell' is the barrel; subpaths ('shell/src/
-				// stock/...', the in-tree static path form) resolve via the dir alias.
+				// Exact-match: bare 'shell' is the barrel. The dir alias below
+				// catches any other 'shell/...' specifier, and nothing in THIS
+				// build graph has one: the package imports itself relatively, and
+				// the DOM-free entry ('shell/core') is a door for other packages,
+				// which reach it through the exports map, not through this alias.
 				'shell$': path.resolve(__dirname, './src/index.ts'),
 				'shell': path.resolve(__dirname, '.'),
 			},

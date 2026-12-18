@@ -22,8 +22,9 @@
 # =============================================================================
 """Run one agent template: python run.py <template>.pipe "<message>"
 
-Needs ROCKETRIDE_URI, ROCKETRIDE_APIKEY and ROCKETRIDE_ANTHROPIC_KEY in the
-environment (or a .env file in the working directory).
+Needs ROCKETRIDE_URI and ROCKETRIDE_APIKEY in the environment (or a .env file
+in the working directory), and an Anthropic connection in Settings > Agent
+Connections chosen for the template's llm_anthropic node.
 """
 
 import asyncio

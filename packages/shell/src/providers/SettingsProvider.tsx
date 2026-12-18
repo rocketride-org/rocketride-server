@@ -38,6 +38,12 @@
 //   wraps it over useWorkspace(); VS Code feeds it mirrored stores and
 //   injects its Connections sections. Rich sections are SELF-MANAGED
 //   (their own footer/apply semantics) and never touch the schema draft.
+//   Beside the host's own, the page merges every REGISTERED section source
+//   (registerSettingsSections), and a rich section may carry a nav count,
+//   severity and icon (a group's header totals its members' counts). The
+//   shell registers one source itself as this module loads (its import of
+//   settingsBuiltins): Agent Connections, so every host's page lists it with
+//   no app loaded first.
 // - store routing: 'host'-scoped entries read/write through the hostStore
 //   adapter (hidden entirely when the host provides none); everything else
 //   rides updateSetting into the workspace.
@@ -55,25 +61,32 @@
 //
 // =============================================================================
 
-import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { commonStyles } from '../themes/styles';
 import { ContentHeader } from '../components/content-header/ContentHeader';
 import { useWorkspace } from '../components/workspace/WorkspaceContext';
+import { getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged } from '../components/workspace/settingsSections';
 import { useShellConnection } from '../connection/ConnectionContext';
 import { ConnectionManager } from '../connection/connection';
+import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../modules/billing/platform';
 import { labelFromKey, settingStoreOf } from '../components/workspace/settingsRegistry';
 import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../components/workspace/settingsRegistry';
 import type { SettingValue } from '../components/workspace/types';
 import { SidebarMenu } from '../components/sidebar-menu/SidebarMenu';
 import { Banner } from '../components/banner/Banner';
-import type { ViewMenu, ViewMenuEntry } from '../types/viewMenu';
-import EnvironmentProvider from './EnvironmentProvider';
+import type { ViewMenu } from '../types/viewMenu';
+import { buildSettingsNav } from '../components/workspace/settingsNav';
 import AccountProvider from './AccountProvider';
 import { useAuthUser } from '../hooks/useAuthUser';
 import { lockedAppId } from '../util/devGate';
 import { telemetryEnabled } from '../telemetry/host';
+import { getConsentState } from '../telemetry/consentState';
+import { privacySectionVisible } from '../telemetry/consentUi';
 import { PrivacyPanel } from '../telemetry/PrivacyPanel';
+// The shell's built-in section sources (Agent Connections), registered as
+// this module, which every SettingsPage comes from, loads.
+import './settingsBuiltins';
 
 // =============================================================================
 // CONSTANTS
@@ -99,7 +112,7 @@ const styles = {
 		backgroundColor: 'var(--rr-bg-default)',
 		fontFamily: 'var(--rr-font-family)',
 		// The positioned ancestor for every `contained` DetailPanel opened from
-		// a settings pane (manage-workspaces, environment drawers): the drawer
+		// a settings pane (manage-workspaces): the drawer
 		// and its scrim must cover the WHOLE settings surface — nav sidebar
 		// included — not whichever inner pane happens to be positioned.
 		position: 'relative',
@@ -251,17 +264,6 @@ const styles = {
 		cursor: disabled ? 'default' : 'pointer',
 		color: disabled ? 'var(--rr-text-disabled)' : 'var(--rr-text-primary)',
 	}),
-	manageLink: {
-		fontSize: 12,
-		color: 'var(--rr-color-info)',
-		background: 'none',
-		border: 'none',
-		padding: 0,
-		marginTop: 6,
-		cursor: 'pointer',
-		textAlign: 'left',
-		fontFamily: 'var(--rr-font-family)',
-	} as CSSProperties,
 	noResults: {
 		padding: '40px 0',
 		textAlign: 'center',
@@ -295,9 +297,8 @@ const styles = {
  * - `enum`                        — dropdown of the fixed choices
  * - `type: 'boolean'`             — checkbox with inline description
  * - `type: 'number' | 'integer'`  — numeric input
- * - `format: 'rocketride.envkey'` — Variable-name picker (never a secret value)
  * - `format: 'rocketride.service'`— service dropdown from the cached catalog
- * - otherwise                     — text input
+ * - otherwise (any other format)  — text input
  */
 const SettingRow: React.FC<{
 	category: string;
@@ -305,21 +306,15 @@ const SettingRow: React.FC<{
 	value: SettingValue | undefined;
 	modified: boolean;
 	menuOpen: boolean;
-	envKeys: string[];
 	services: Record<string, unknown>;
 	onChange: (key: string, value: SettingValue | undefined) => void;
 	onToggleMenu: (key: string | null) => void;
-}> = ({ category, entry, value, modified, menuOpen, envKeys, services, onChange, onToggleMenu }) => {
+}> = ({ category, entry, value, modified, menuOpen, services, onChange, onToggleMenu }) => {
 	const { key, schema } = entry;
 	const label = labelFromKey(key);
 	const description = schema.description ?? schema.markdownDescription ?? '';
 	// Hovering reveals the gear; menuOpen pins it
 	const [hovered, setHovered] = useState(false);
-
-	/** Opens the Variables overlay for envkey settings. */
-	const openVariables = useCallback(() => {
-		ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'environment' });
-	}, []);
 
 	// ── Default hint appended to the description ──────────────────────────
 	// Enum defaults show their friendly enumDescriptions label when declared
@@ -407,23 +402,6 @@ const SettingRow: React.FC<{
 				))}
 			</select>
 		);
-	} else if (schema.format === 'rocketride.envkey') {
-		// Envkey: pick the NAME of a server-side Variable — never a secret value
-		control = (
-			<div style={{ display: 'flex', flexDirection: 'column', maxWidth: 400 }}>
-				<select value={String(value ?? '')} onChange={(e) => onChange(key, e.target.value === '' ? undefined : e.target.value)} style={{ ...styles.control, cursor: 'pointer' }}>
-					<option value="">(not set)</option>
-					{envKeys.map((k) => (
-						<option key={k} value={k}>
-							{k}
-						</option>
-					))}
-				</select>
-				<button style={styles.manageLink} onClick={openVariables}>
-					Manage variables
-				</button>
-			</div>
-		);
 	} else if (schema.format === 'rocketride.service') {
 		// Service: dropdown from the cached service catalog, filtered by classType
 		const filtered = Object.entries(services).filter(([, svc]) => {
@@ -507,7 +485,7 @@ export interface SettingsHostStore {
 }
 
 /**
- * A host-injected RICH section: a self-managed body (Connections, Variables)
+ * A host-injected RICH section: a self-managed body (Connections, Account)
  * beside the schema sections. Rich sections own their whole pane INCLUDING
  * any footer (Save & Reconnect, per-card saves) — they never touch the
  * schema draft, and the schema Save/Cancel footer appears independently
@@ -538,6 +516,14 @@ export interface SettingsRichSection {
 	order?: number;
 	/** Renders the section's whole pane. */
 	render: (ctx?: ISettingsRichContext) => React.ReactNode;
+	/** Count badge on the section's nav entry (absent = no badge). A group's
+	 *  header shows the sum of its members' counts while it is closed. */
+	count?: number;
+	/** 'error' draws the count badge in --rr-color-error (a group's header
+	 *  takes it when any member has it). */
+	severity?: 'error';
+	/** Leading nav icon (also the glyph the collapsed icon rail shows). */
+	icon?: React.ReactNode;
 }
 
 /** Props for {@link SettingsPage} — everything a host feeds the page. */
@@ -550,7 +536,7 @@ export interface SettingsPageProps {
 	updateSetting: (key: string, value: SettingValue | undefined) => void;
 	/** Host store adapter for 'host'-scoped entries (VS Code only). */
 	hostStore?: SettingsHostStore;
-	/** Host-injected rich sections (Connections, Variables). */
+	/** Host-injected rich sections (Connections, Account). */
 	extraSections?: SettingsRichSection[];
 	/** Deep link: the nav section to open on mount. */
 	initialSectionId?: string;
@@ -676,7 +662,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 		},
 		[draft, registry]
 	);
-	const { client, isConnected } = useShellConnection();
+	const { client } = useShellConnection();
 	const [search, setSearch] = useState('');
 	const [selectedNav, setSelectedNav] = useState<string | null>(initialSectionId ?? null);
 	// A deep link can arrive while the page is LIVE (VS Code's open command
@@ -732,17 +718,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 		});
 	}, []);
 
-	// ── Variable names from account (for format 'rocketride.envkey') ──────
-	const [envKeys, setEnvKeys] = useState<string[]>([]);
-
-	useEffect(() => {
-		if (!client || !isConnected) return;
-		client.account
-			.getEnvironmentKeys()
-			.then((keys: string[]) => setEnvKeys(keys))
-			.catch(() => {});
-	}, [client, isConnected]);
-
 	// ── Close any open gear menu on outside click ──────────────────────────
 	useEffect(() => {
 		if (!openMenuKey) return;
@@ -762,7 +737,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 			.map((sec) => ({ ...sec, entries: sec.entries.filter((e) => settingStoreOf(e.schema) !== 'host') }))
 			.filter((sec) => sec.entries.length > 0);
 	}, [registry, hostStore]);
-	const richSections = extraSections ?? [];
+	// Rich sections: the host's own, then every registered source's (a pane
+	// built outside the shell reaches both hosts this way). The registry's
+	// snapshot is stable between changes, so the merge re-runs only on one.
+	const registeredSections = useSyncExternalStore(onRegisteredSettingsSectionsChanged, getRegisteredSettingsSections, getRegisteredSettingsSections);
+	const richSections = useMemo<SettingsRichSection[]>(() => [...(extraSections ?? []), ...registeredSections], [extraSections, registeredSections]);
 	const query = search.toLowerCase().trim();
 
 	// The selected section — defaults to the first, falls back when apps change
@@ -790,34 +769,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	}), [handleCancel]);
 
 	// ── Nav menu: sections + rich sections, group-folded and ORDERED ───────
-	// Entries sharing a group.id fold as children under one expandable parent
-	// (SidebarMenu's one-level accordion); everything else is a flat entry.
-	// Top-level position follows the declared `order` (default 100; a group
-	// sits at its lowest member's order), ties ALPHABETICAL by label — the
-	// product rule is Account, Environment Variables, Integrations,
-	// Connections, then every other category A→Z.
-	const navMenu = useMemo<ViewMenu>(() => {
-		const ranked: Array<{ entry: ViewMenuEntry; order: number }> = [];
-		const groupParents = new Map<string, { entry: ViewMenuEntry; order: number }>();
-		const add = (id: string, label: string, group?: { id: string; label: string }, order = 100): void => {
-			if (!group) {
-				ranked.push({ entry: { id, label }, order });
-				return;
-			}
-			let parent = groupParents.get(group.id);
-			if (!parent) {
-				parent = { entry: { id: `group:${group.id}`, label: group.label, children: [] }, order };
-				groupParents.set(group.id, parent);
-				ranked.push(parent);
-			}
-			parent.order = Math.min(parent.order, order);
-			parent.entry.children!.push({ id, label });
-		};
-		for (const sec of sections) add(sec.id, sec.title, sec.group, sec.order);
-		for (const rich of richSections) add(rich.id, rich.title, rich.group, rich.order);
-		ranked.sort((a, b) => a.order - b.order || a.entry.label.localeCompare(b.entry.label));
-		return { entries: ranked.map((r) => r.entry) };
-	}, [sections, richSections]);
+	// The rules (grouping, order then label, counts and icons, a group's
+	// total) live in buildSettingsNav, where they are tested.
+	const navMenu = useMemo<ViewMenu>(() => buildSettingsNav([...sections, ...richSections]), [sections, richSections]);
 
 	// Visible sections: search spans ALL sections; otherwise only the selected
 	// section renders — each nav entry is its own page.
@@ -923,7 +877,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 								<span style={styles.sectionAppId}>{sec.appIds.join(', ')}</span>
 							</div>
 							{sec.entries.map((entry) => (
-								<SettingRow key={entry.key} category={sec.title} entry={entry} value={effectiveValue(entry.key)} modified={entry.key in draft} menuOpen={openMenuKey === entry.key} envKeys={envKeys} services={services} onChange={handleDraftChange} onToggleMenu={setOpenMenuKey} />
+								<SettingRow key={entry.key} category={sec.title} entry={entry} value={effectiveValue(entry.key)} modified={entry.key in draft} menuOpen={openMenuKey === entry.key} services={services} onChange={handleDraftChange} onToggleMenu={setOpenMenuKey} />
 							))}
 						</section>
 					))}
@@ -961,9 +915,6 @@ export interface ISettingsProviderProps {
 /** The Account group's nav identity (Profile / Billing / API Keys children). */
 const ACCOUNT_GROUP = { id: 'account', label: 'Account' };
 
-/** The one subscribable product app (same identity CheckoutFlow consumers use). */
-const PIPE_BUILDER_ID = 'rocketride.pipeBuilder';
-
 /**
  * Builds the workspace-switch guard for one render: a dirty schema draft is
  * confirmed-and-discarded BEFORE the switch commits — a workspace-A draft
@@ -981,28 +932,28 @@ function switchGuardOf(ctx?: ISettingsRichContext): () => boolean {
 }
 
 const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }) => {
-	const { settingsRegistry, settingsOverrides, updateSetting, appManifest } = useWorkspace();
+	const { settingsRegistry, settingsOverrides, updateSetting } = useWorkspace();
 	const authUser = useAuthUser();
 	const isSaas = (authUser?.capabilities ?? []).includes('saas');
 
-	// The cloud's rich sections: Environment Variables (the old standalone
-	// overlay's body, unchanged) and — on SaaS — the Account group (the old
-	// account overlay collapsed to Profile / Billing / API Keys). Section ids
-	// are the deep-link vocabulary the legacy overlay ids map onto.
-	// Nav order (product rule): Account (10), Environment Variables (20),
+	// The cloud's rich sections: on SaaS, the Account group (the account
+	// overlay collapsed to Profile / Billing / API Keys). Section ids are the
+	// deep-link vocabulary the 'account' overlay id maps onto.
+	// Nav order (product rule): Account (10),
+	// Agent Connections (25, the shell's registered source: settingsBuiltins),
 	// Integrations (30, VS Code), Connections (40, VS Code), then every other
 	// category at the default (100).
-	// Read per render: telemetry can switch off mid-load (its init failed).
-	const privacyAvailable = telemetryEnabled();
+	// Read per render: telemetry can switch off mid-load (its init failed). An
+	// acceptance on record keeps the section (and its withdrawal) reachable even
+	// while capture is off, a privacy signal at load among the reasons.
+	const privacyAvailable = privacySectionVisible(telemetryEnabled(), getConsentState());
 	const extraSections = useMemo<SettingsRichSection[]>(() => {
-		const sections: SettingsRichSection[] = [
-			{ id: 'environment', title: 'Environment Variables', order: 20, render: () => <EnvironmentProvider /> },
-		];
+		const sections: SettingsRichSection[] = [];
 		if (isSaas) {
 			const onSubscribe = (): void => {
 				// Shell.tsx mounts the global CheckoutFlow — the emit is enough.
-				const app = appManifest.find((a) => a.id === PIPE_BUILDER_ID);
-				ConnectionManager.getInstance().emit('shell:subscribe', { app: app ?? { id: PIPE_BUILDER_ID, name: 'Rocket Builder' } } as never);
+				// The platform app sells the plans; it is listed for billing staff only, so it is named by id.
+				ConnectionManager.getInstance().emit('shell:subscribe', { app: { id: PLATFORM_APP_ID, name: PLATFORM_APP_NAME } } as never);
 			};
 			sections.push(
 				{
@@ -1029,7 +980,7 @@ const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }
 			sections.push({ id: 'privacy', title: 'Privacy', order: 50, render: () => <PrivacyPanel /> });
 		}
 		return sections;
-	}, [isSaas, appManifest, privacyAvailable]);
+	}, [isSaas, privacyAvailable]);
 
 	// Signed out, the workspace store never writes — changes would apply in
 	// memory and vanish on reload. Say so instead of failing silently.

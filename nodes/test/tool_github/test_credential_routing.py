@@ -18,7 +18,7 @@ import threading
 import pytest
 import requests
 
-from ._fake_github import FakeGitHub, app, app_config, claims, dispatch, real_node, response
+from ._fake_github import FakeGitHub, app, app_config, claims, dispatch, install, real_node, response
 
 SENTINEL_PAT = 'ghp_sentinel_node_pat_2592pr3'
 SENTINEL_MAP_PAT = 'ghp_sentinel_map_pat_2592pr3'
@@ -34,7 +34,7 @@ NO_REQUEST_FAILURE = {
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     return fake
 
 
@@ -287,18 +287,21 @@ def test_dot_segments_on_the_envelope_path_are_a_result(github):
 
 @pytest.mark.parametrize('name', ['a..b.md', '..foo', 'a.b', '...', 'x%2Fy', 'dir/'])
 def test_names_that_are_not_dot_segments_are_sent_as_given(github, name):
-    # Dots inside a name are not a segment; x%2Fy is sent as given, and GitHub reads it as x/y.
+    # Dots inside a name are not a segment; x%2Fy is sent as given directly to GitHub (a map's
+    # credential), which reads it as x/y. On the connection it is sent as x/y (test_connection.py).
     path = f'/repos/acme/app/contents/docs/{name}'
     github.routes[('GET', path)] = response({'content': '', 'path': name})
-    with real_node({'token': 'ghp_node'}) as inst:
+    with real_node({'credentialMap': {'acme/*': 'ghp_node'}}) as inst:
         assert dispatch(inst, 'file_get', {'repo': 'acme/app', 'path': f'docs/{name}'})['found'] is True
     assert [call.path for call in github.calls] == [path]
 
 
 def test_a_ref_with_a_slash_is_sent_encoded_and_allowed(github):
+    # Sent directly to GitHub (a map's credential); on the connection the ref is resolved
+    # to its SHA first (test_connection.py)
     path = '/repos/acme/app/git/trees/release%2Fnext'
     github.routes[('GET', path)] = response({'sha': 'abc', 'truncated': False, 'tree': []})
-    with real_node({'token': 'ghp_node'}) as inst:
+    with real_node({'credentialMap': {'acme/*': 'ghp_node'}}) as inst:
         result = dispatch(inst, 'repo_tree', {'repo': 'acme/app', 'ref': 'release/next'})
     assert result['status'] == 200
     assert [call.path for call in github.calls] == [path]
@@ -329,7 +332,12 @@ def _kinds(pem):
     """(config, preparation, secrets the fake echoes) per credential kind; ``bearer`` is echoed too."""
     other_app = app(pem, '999', '77')
     return {
-        'node-pat': ({'token': SENTINEL_PAT}, None, [SENTINEL_PAT]),
+        # The node's own PAT is read beside a map only (without one the node holds none)
+        'node-pat': (
+            {'token': SENTINEL_PAT, 'credentialMap': {'beta/*': SENTINEL_OTHER}},
+            None,
+            [SENTINEL_PAT, SENTINEL_OTHER],
+        ),
         'map-pat': (
             {'credentialMap': {'acme/*': SENTINEL_MAP_PAT, 'beta/*': SENTINEL_OTHER}},
             None,
@@ -447,7 +455,7 @@ def test_an_error_without_a_secret_is_raised_unchanged(github):
 
 def test_a_secret_only_in_a_chained_error_is_redacted(github):
     """The chain is walked: a clean message over a cause that holds the token is replaced, unchained."""
-    with real_node({'token': SENTINEL_PAT}) as inst:
+    with real_node({'token': SENTINEL_PAT, 'credentialMap': {'beta/*': SENTINEL_OTHER}}) as inst:
         error = ValueError('request failed')
         error.__cause__ = RuntimeError(f'token endpoint said Bearer {SENTINEL_PAT}')
         safe = inst._safe_error(error)
@@ -692,6 +700,7 @@ def test_after_a_reinstall_the_401_leads_to_the_404_rule(github, rsa_private_key
     assert github.bearer_for('/repos/acme/api/languages') == 'ghs_fake_12_1'
 
 
+@pytest.mark.full
 def test_two_calls_in_flight_with_the_same_revoked_token_are_both_retried(github, rsa_private_key_pem):
     github.installations = {'acme/app': 11}
     barrier = threading.Barrier(2)
@@ -754,7 +763,7 @@ def test_the_retry_after_a_401_continues_the_calls_rate_limit_budget(github, rsa
     with real_node(app_config(rsa_private_key_pem, rateLimitBudgetSeconds=5)) as inst:
         from tool_github import github_client
 
-        inst.IGlobal.retry_policy = github_client.RetryPolicy(budget_seconds=5, sleep=slept.append)
+        inst._options().retry_policy = github_client.RetryPolicy(budget_seconds=5, sleep=slept.append)
         result = dispatch(inst, 'repo_tree', {'repo': 'acme/api', 'walk': True})
     # The second 4 s wait does not fit the 1 s the first left: the call stops there.
     assert slept == [4.0]
@@ -785,7 +794,7 @@ def test_separate_tool_calls_get_separate_budgets(github, rsa_private_key_pem):
     with real_node(app_config(rsa_private_key_pem)) as inst:
         from tool_github import github_client
 
-        inst.IGlobal.retry_policy = github_client.RetryPolicy(budget_seconds=5, sleep=slept.append)
+        inst._options().retry_policy = github_client.RetryPolicy(budget_seconds=5, sleep=slept.append)
         first = dispatch(inst, 'repo_languages', {'repo': 'acme/api'})
         second = dispatch(inst, 'repo_languages', {'repo': 'acme/api'})
     # Each call waits its own 4 s of a 5 s budget.
@@ -820,7 +829,7 @@ def test_a_second_401_is_returned_as_github_sent_it(github, rsa_private_key_pem)
 
 def test_a_401_with_a_token_the_node_cannot_replace_is_not_retried(github):
     github.routes[LANGUAGES] = _revoked(SENTINEL_PAT)
-    with real_node({'token': SENTINEL_PAT}) as inst:
+    with real_node({'token': SENTINEL_PAT, 'credentialMap': {'beta/*': SENTINEL_OTHER}}) as inst:
         result = dispatch(inst, 'repo_languages', {'repo': 'acme/api'})
     assert result['status'] == 401
     assert _sequence(github, 0) == [LANGUAGES]
@@ -913,9 +922,10 @@ def test_an_empty_default_repo_does_not_break_a_pat(github):
 
 
 def test_a_malformed_default_repo_is_refused_before_it_can_pick_a_credential(github):
-    with pytest.raises(ValueError, match='defaultRepo must be a repository in owner/repo form'):
-        with real_node({'credentialMap': {'acme/*': 'tok-owner'}, 'defaultRepo': 'acme'}):
-            pytest.fail('pipeline started with an invalid credential-routing default')
+    """The defaultRepo is a call's setting: the call that reads it is refused before any tool runs."""
+    with real_node({'credentialMap': {'acme/*': 'tok-owner'}, 'defaultRepo': 'acme'}) as inst:
+        with pytest.raises(ValueError, match='defaultRepo must be a repository in owner/repo form'):
+            dispatch(inst, 'repo_get', {})
     assert github.calls == []
 
 
@@ -944,7 +954,7 @@ def test_a_transport_failure_in_a_legacy_call_never_quotes_the_header(monkeypatc
     def prepare(method, url, headers=None, **kwargs):
         return requests.Request(method, url, headers=headers).prepare()
 
-    monkeypatch.setattr(requests, 'request', prepare)
+    install(monkeypatch, prepare)
     from ._stubs import scoped_stubs
 
     with scoped_stubs():
@@ -1055,8 +1065,110 @@ def test_many_secrets_over_many_strings_are_redacted_as_before():
         dumped = json.dumps(redacted)
         assert all(secret not in dumped for secret in secrets if secret)
         assert dumped.count('[REDACTED]') > 4000
-        # The pattern is compiled once per secret set, not once per call.
-        before = github_client._secret_pattern.cache_info()
-        github_client.redact_result({'again': text(1)}, tuple(reversed(secrets)))
-        assert github_client._secret_pattern.cache_info().hits == before.hits + 1
         assert github_client.redact_result(result, ()) is result
+
+
+def test_a_callers_patterns_are_its_own_and_are_compiled_once_per_secret_set(monkeypatch):
+    """What a cache is for, without a cache anyone else can reach.
+
+    A caller's secret set grows over a run, and an alternation of 150 secrets is worth
+    compiling once per set rather than once per call. The store that holds them belongs to
+    ONE control: another control's store shares nothing with it, and a control that ends
+    takes its own with it and leaves every other one alone.
+
+    Compiles are counted rather than compared: Python's ``re`` keeps a cache of its own by
+    pattern text, so two stores compiling the same set are handed the same object and
+    identity says nothing about who compiled it.
+    """
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        secrets = frozenset(f'ghs_{n:064x}' for n in range(150))
+        compiled = []
+        build_one = github_client._secret_pattern
+        monkeypatch.setattr(github_client, '_secret_pattern', lambda sets: compiled.append(sets) or build_one(sets))
+
+        mine = github_client.Redactor()
+        mine.pattern(secrets)
+        mine.pattern(frozenset(sorted(secrets, reverse=True)))
+
+        # One compile for one set, whatever order it was listed in, and one entry for it
+        assert len(compiled) == 1
+        assert len(mine) == 1
+
+        # Another caller's store compiles for itself and holds its own entry
+        theirs = github_client.Redactor()
+        theirs.pattern(secrets)
+        assert len(compiled) == 2
+        assert len(theirs) == 1 and len(mine) == 1
+
+        # Past its bound a store forgets the oldest set, not every set
+        for n in range(github_client.Redactor.BOUND + 2):
+            mine.pattern(frozenset({f'token-{n}'}))
+        assert len(mine) == github_client.Redactor.BOUND
+
+        # The end of one caller empties its own store and leaves every other one alone
+        mine.clear()
+        assert len(mine) == 0
+        assert len(theirs) == 1
+
+
+def test_a_redaction_without_a_store_holds_nothing_anywhere():
+    """A call that hands no store compiles for itself: nothing of the caller's is kept."""
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        assert github_client.redact_result({'m': 'ghs_secret'}, ('ghs_secret',)) == {'m': '[REDACTED]'}
+        assert not hasattr(github_client._secret_pattern, 'cache_info'), 'no cache in module scope'
+
+        # Nor in the regular expression library's own: re.compile keeps what it compiled, keyed by
+        # the pattern's text, which for an alternation of secrets IS the secrets. A call with no
+        # store compiles nothing, so there is nothing of the caller's for that cache to hold.
+        import re
+
+        re.purge()
+        github_client.redact_result({'m': 'ghs_another_secret'}, ('ghs_another_secret',))
+        held = ' '.join(str(key) for key in getattr(re, '_cache', {}))
+        assert 'ghs_another_secret' not in held
+
+
+def test_a_store_releases_its_own_patterns_and_not_the_librarys_copy():
+    """What a store's end does and does not reach, asserted as it is rather than as wanted.
+
+    The store is the caller's own and ``clear()`` empties it. The text of every pattern
+    compiled through it stays in the regular expression library's cache, which is the
+    process's and which no node can empty, and that text is the secrets. The docstrings on
+    ``Redactor`` and ``_secret_pattern`` say so; this holds them to it, and will fail -- to
+    be rewritten, not deleted -- the day a matcher that compiles no secret replaces this.
+    """
+    import re
+
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        if not isinstance(getattr(re, '_cache', None), dict):
+            pytest.skip('this build of the library keeps no readable cache to assert about')
+
+        re.purge()
+        store = github_client.Redactor()
+        assert github_client.redact_result({'m': 'ghs_through_a_store'}, ('ghs_through_a_store',), store) == {
+            'm': '[REDACTED]'
+        }
+        assert len(store) == 1
+
+        store.clear()
+        assert len(store) == 0, "the caller's own patterns are gone"
+
+        held = ' '.join(str(key) for key in re._cache)
+        assert 'ghs_through_a_store' in held, 'the library still holds the text, and clear() cannot reach it'
+
+        # Only re.purge() reaches it, which is why no node calls it: it would discard every
+        # compiled pattern in the engine, not just this node's.
+        re.purge()
+        assert 'ghs_through_a_store' not in ' '.join(str(key) for key in re._cache)

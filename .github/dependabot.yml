@@ -35,8 +35,6 @@ updates:
       - "/"
       - "/packages/client-typescript"
       - "/packages/shared-ui"
-      - "/apps/dropper-ui"
-      - "/apps/chat-ui"
     schedule:
       interval: "monthly"
       time: "06:00"
@@ -61,10 +59,9 @@ updates:
       # Block major-version PRs — handle via manual `pnpm outdated` cycles.
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
-      # rsbuild/rspack: shared-ui is on 1.x while apps/{chat,dropper}-ui
-      # are pinned to 0.4.x. Bumps strand the apps at intermediate versions
-      # (see #855, #860, #866). Coordinate via manual PRs across all three
-      # locations together.
+      # rsbuild/rspack: the apps pin their own rsbuild line; bumps strand
+      # them at intermediate versions (see #855, #860, #866). Coordinate via
+      # manual PRs across every location together.
       - dependency-name: "@rsbuild/*"
       - dependency-name: "@rspack/*"
       # @types/vscode is constrained by apps/vscode/package.json's
@@ -77,14 +74,14 @@ updates:
       - dependency-name: "@types/vscode"
 
   # ---------------------------------------------------------------------------
-  # Python (pip) — root pyproject + published SDKs + node deps (ML runtime)
+  # Python (pip) — root pyproject + published SDKs + the engine's Python baseline
   # ---------------------------------------------------------------------------
   - package-ecosystem: "pip"
     directories:
       - "/"
       - "/packages/client-python"
       - "/packages/client-mcp"
-      - "/nodes/src/nodes"
+      - "/packages/rocketlib"
     schedule:
       interval: "monthly"
       time: "06:00"
@@ -98,8 +95,7 @@ updates:
       include: "scope"
     groups:
       # One PR per month for ALL pip bumps (minor + patch) across every Python
-      # location above — including large ML libs in nodes/src/nodes (torch,
-      # transformers, etc.).
+      # location above.
       pip-all:
         applies-to: version-updates
         update-types:

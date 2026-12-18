@@ -35,18 +35,17 @@ A healthy run shows empty `errors` and `warnings` and an `exitCode` of `0`.
 ## 3. Re-run with a trace level
 
 `pipelineTraceLevel` is set when the run starts. For a run started with `use()`,
-the default is `none`, which records no trace. Terminate the earlier run first
-(or change `project_id`): while it is live, a second `use()` with the same
-`project_id` and source fails with `Pipeline is already running`, and
-`use_existing=True` returns that run at its old trace level, with `reused`
-true. As measured on an agent run:
+the default is `none`, which records no trace. A `use()` with the same
+`project_id` and configuration as a live run returns that run at its old trace
+level, so terminate the earlier run first (or change `project_id`), and check
+that the result's `reused` is false. As measured on an agent run:
 
 | Level | Flow events | What they hold |
 | --- | --- | --- |
 | `none` (default) | None | |
 | `metadata` | Yes | Components and lanes, with sizes (text length, document count), no payloads |
 | `summary` | Yes | The same, plus JSON sizes, classification counts and the final response on the last event |
-| `full` | Yes | Payloads, including model requests, tool input and output, and answers; text and table lanes are cut at 2,000 characters (answers, questions and invoke data are not), audio, image and video show only type and size, classifications only a count. Live, a trace payload over 1,000,000 bytes is replaced by a `truncated` marker with a preview; in the run log, any event over 64 KB has its trace data replaced by a `__truncated` marker, except a trace already cut to the live `truncated` marker, whose preview (up to about 1 MB) stays in the run log |
+| `full` | Yes | Payloads, including model requests, tool input and output, and answers; text and table lanes are cut at 2,000 UTF-8 bytes (answers, questions and invoke data are not), audio, image and video show only type and size, classifications only a count. Live, a trace payload over 1,000,000 bytes is replaced by a `truncated` marker with a preview; in the run log, any event over 64 KB has its trace data replaced by a `__truncated` marker, except the final response on the last event, which is kept whole, and a trace already cut to the live `truncated` marker, whose preview (up to about 1 MB) stays in the run log |
 
 Use `summary` to find the earliest node whose output is empty, from text
 lengths and document counts; errors after it are usually consequences. Answer

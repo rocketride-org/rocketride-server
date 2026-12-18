@@ -151,16 +151,16 @@ Callback function for handling real-time events from the server.
 Events include pipeline status updates, processing progress,
 error notifications, and system alerts.
 """
-EventCallback = Callable[[DAPMessage], Awaitable[None]]
+EventCallback = Callable[[DAPMessage], None | Awaitable[None]]
 
 """Callback function for connection establishment events."""
-ConnectCallback = Callable[[Optional[str]], Awaitable[None]]
+ConnectCallback = Callable[[Optional[str]], None | Awaitable[None]]
 
-"""Callback function for connection attempt failure (e.g. connect or reconnect failed). Async."""
-ConnectErrorCallback = Callable[[str], Awaitable[None]]
+"""Callback function for connection attempt failure (e.g. connect or reconnect failed). Sync or async."""
+ConnectErrorCallback = Callable[[str], None | Awaitable[None]]
 
 """Callback function for disconnection events."""
-DisconnectCallback = Callable[[Optional[str], Optional[bool]], Awaitable[None]]
+DisconnectCallback = Callable[[Optional[str], Optional[bool]], None | Awaitable[None]]
 
 
 class RocketRideClientConfig(TypedDict, total=False):
@@ -177,8 +177,9 @@ class RocketRideClientConfig(TypedDict, total=False):
     auth: str  # API authentication key or token
     uri: str  # Server URI (will be converted to WebSocket URI automatically)
 
-    # Environment variables for pipeline config substitution.
-    # If not provided, loads values from `.env`.
+    # Environment variables for the client's own connection (ROCKETRIDE_URI,
+    # ROCKETRIDE_APIKEY); nothing from it is sent to a run.
+    # If not provided, uses os.environ and loads values from `.env`.
     env: dict[str, str]
 
     # Callbacks
@@ -211,11 +212,15 @@ class TeamInfo(TypedDict):
         id (str): Unique identifier for the team.
         name (str): Human-readable display name.
         permissions (list[str]): Permission strings granted to this team.
+        audience (str): The team's audience as the server composes it
+            (``=team/<tid>``): what a deploy verb's ``teamId`` takes for this
+            team. Pass it unchanged; never build or parse one.
     """
 
     id: str
     name: str
     permissions: list[str]
+    audience: NotRequired[str]
 
 
 class OrgInfo(TypedDict):
@@ -230,6 +235,9 @@ class OrgInfo(TypedDict):
             organisation registers as a marketplace developer (always absent on OSS).
         permissions (list[str]): Permission strings granted at the org level.
         teams (list[TeamInfo]): Teams within this organisation that the user is a member of.
+        audience (str): The org rung's audience as the server composes it
+            (``=org/<oid>``): the target to pass back unchanged to publish to
+            the organisation (org admins only). Never parse it.
     """
 
     id: str
@@ -237,24 +245,7 @@ class OrgInfo(TypedDict):
     developerId: NotRequired[str | None]
     permissions: list[str]
     teams: list[TeamInfo]
-
-
-class DevEntry(TypedDict):
-    """
-    One live dev-server registration in an app's ``devEntries`` list.
-
-    The server emits all three keys on every entry ('' / 0 as the unknown
-    fallbacks), so none is optional.
-
-    Attributes:
-        url (str): The dev server's remoteEntry URL (with its cache-buster).
-        session (str): The owning editor's session nonce ('' when unknown).
-        registeredAt (float): Registration time, epoch seconds (0 when unknown).
-    """
-
-    url: str
-    session: str
-    registeredAt: float
+    audience: NotRequired[str]
 
 
 class AppManifestEntry(TypedDict, total=False):
@@ -266,13 +257,35 @@ class AppManifestEntry(TypedDict, total=False):
     When returned as a desktop app in ConnectResult.apps, also includes
     subscription status fields.
 
+    Every key the server puts on an entry is declared here: the engine's
+    ``AccountInfo.apps`` validates its entries against this type, and a key
+    it does not declare is dropped from the sign-in payload and from every
+    pushed account update.
+
     Attributes:
         id (str): Unique app identifier (e.g. "rocketride.pipeBuilder").
         moduleId (str): Module Federation remote name.
         name (str): Human-readable app name.
+        publisher (str): The publisher's developer id, derived by the
+            server from the id's namespace (``acme`` for ``acme.reports``);
+            never authored.
         description (str): Short description.
         icon (str): URL path to the app's icon.
+        readme (str): URL of the version's readme (``/apps/<id>/v<N>/...``,
+            ``/pipelines/<id>/v<N>/...`` for an agent). Absent when the
+            manifest declares none.
         categories (list[str]): Category tags for filtering.
+        shells (list[str] | None): The shell editions the app serves
+            (``'saas'``, ``'oss'``, ``'vscode'``). None or absent: every
+            shell.
+        mode (str): The app's monetization model: ``'free'``,
+            ``'paywall'`` or ``'subscription'`` (absent = free). Distinct
+            from ``appStatus``, which is this account's relationship to it.
+        requiredPermissions (list[str]): The platform permissions a caller
+            must hold, all of them, to be served the app (SaaS enforces
+            them; empty = none).
+        rung (str): The rung whose publication answers the caller:
+            ``'personal'``, ``'team'``, ``'org'`` or ``'public'``.
         configuration (dict): Settings contribution in the VSCode
             ``contributes.configuration`` shape ({title, properties}). Preserved
             through ConnectResult so permission-gated desktop apps (which never
@@ -295,19 +308,35 @@ class AppManifestEntry(TypedDict, total=False):
         seats (int): Total seats on the subscription.
         seatsUsed (int): Seats currently occupied in this org.
         features (list[str]): Feature flags enabled by the subscribed plan.
-        dev (bool): True when ``entry`` is a dev-overlay override (live
-            watch build).
-        devEntries (list[DevEntry]): Every live dev-server registration
-            for this app — one per editor session, newest first; ``entry``
-            already carries the newest.
+        kind (str): ``'pipe'`` on an agent entry: a published pipeline in
+            the catalog or on the desktop. Absent on an app.
+        pipe (str): An agent entry's address ``developerId.pipeId``; ``id``
+            carries the same name. Absent on an app.
+        hostAppId (str): The app an agent entry opens, bound to it with
+            ``?pipe=<address>``; ``moduleId`` is that app's module. Absent
+            on an app.
+        tagline (str): An agent entry's one-line pitch from its store
+            block. Absent on an app.
+        tags (list[str]): An agent entry's search tags from its store
+            block. Absent on an app.
+        links (dict[str, str]): An agent entry's links from its store
+            block, label to URL. Absent on an app.
+        defaultSource (str): The source an agent entry's address names
+            when it names none. Absent on an app.
     """
 
     id: str
     moduleId: str
     name: str
+    publisher: str
     description: str
     icon: str
+    readme: str
     categories: list[str]
+    shells: Optional[list[str]]
+    mode: str
+    requiredPermissions: list[str]
+    rung: str
     configuration: dict[str, Any]
     entry: str
     registryVersion: int
@@ -322,8 +351,13 @@ class AppManifestEntry(TypedDict, total=False):
     seats: int
     seatsUsed: int
     features: list[str]
-    dev: bool
-    devEntries: list[DevEntry]
+    kind: str
+    pipe: str
+    hostAppId: str
+    tagline: str
+    tags: list[str]
+    links: dict[str, str]
+    defaultSource: str
 
 
 class ConnectResult(TypedDict, total=False):
@@ -344,11 +378,18 @@ class ConnectResult(TypedDict, total=False):
         phoneNumber (str): Primary phone number in E.164 format.
         phoneNumberVerified (bool): True when the phone number has been verified.
         locale (str): BCP-47 locale tag (e.g. "en-US").
-        devTeam (str): The user's DEV team — dev-mode runs bill to it and use its environment layer.
+        devTeam (str): The user's HOME team (the first of ``teamOrder``) — dev-mode runs bill to it and use its environment layer.
+        teamOrder (list[str]): The user's team order in the active org: ``@team`` resolution walks it first to last.
         organization (OrgInfo | None): The organisation the user belongs to, or None.
         apps (list[AppManifestEntry]): Apps on the user's desktop — full manifest entries with subscription status.
         serverVersion (str): Version string of the server that handled the handshake; newer servers only.
         waitlisted (bool): True when authenticated but not yet granted full app access.
+        endpoints (list[str] | None): The API key's task-address scope — patterns
+            (``developerId.pipelineId.source`` or ``developerId.pipelineId.*``) the key may send
+            to; None for an unscoped key. Enforced server-side where a task address is resolved.
+        serverFeatures (list[str]): What this server does beyond the wire protocol's base, by name;
+            absent from a server that names none. ``'process'``: a whole small request runs in one
+            frame, and a request's SSE events reach the connection that opened it with no subscription.
     """
 
     userToken: str
@@ -363,13 +404,20 @@ class ConnectResult(TypedDict, total=False):
     phoneNumberVerified: bool
     locale: str
     devTeam: str
+    teamOrder: list[str]
     organization: OrgInfo
     capabilities: list[str]
     serverVersion: str
     sysPermissions: list[str]
     credits: dict
+    # The org's platform plan: {'appId': the app that sells the plans, 'status': the subscription's
+    # status or '' when the org has no plan, 'plan': the plan's name or None}. Absent from a server
+    # that sells no plans (open source): nothing is gated on a plan there.
+    platformPlan: dict
     apps: list[AppManifestEntry]
     waitlisted: bool
+    endpoints: list[str] | None
+    serverFeatures: list[str]
 
 
 class ServerInfoResult(TypedDict, total=False):
@@ -406,6 +454,13 @@ class ServerInfoResult(TypedDict, total=False):
             at") is substituted client-side, and the block is manufactured
             when probing a pre-endpoints server. Consumers always receive
             both keys and never branch on presence.
+        build (ServerBuild): The engine's build, whole, as the server reports
+            it. The probe's ``version`` on the wire is this object -- the
+            engine's ``getVersion()`` returns the version string, the build's
+            hash and its stamp -- and ``version`` above is its ``version``
+            member, the string this type has always declared. Absent when the
+            server sends a plain version string instead of the object, which
+            is what an older server does.
     """
 
     version: str
@@ -416,6 +471,28 @@ class ServerInfoResult(TypedDict, total=False):
     posthogPublishableKey: str
     posthogHost: str
     endpoints: 'ServerEndpoints'
+    build: 'ServerBuild'
+
+
+class ServerBuild(TypedDict):
+    """
+    The engine's build, as the pre-auth probe reports it.
+
+    The wire sends this object as the probe's ``version``;
+    :meth:`RocketRideClient.get_server_info` takes its ``version`` member out
+    as the result's ``version`` string, which every released client declares,
+    and keeps this whole for callers who want the rest.
+
+    Attributes:
+        version (str): The engine's version, the same string as
+            :attr:`ServerInfoResult.version`.
+        hash (str): The build's hash.
+        stamp (str): The build's stamp.
+    """
+
+    version: str
+    hash: str
+    stamp: str
 
 
 class ServerEndpoints(TypedDict):

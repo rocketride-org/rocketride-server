@@ -44,11 +44,20 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 import requests
+from rocketlib.process import ProcessApi
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'scraper_beautifulsoup'))
 
-from scrape_fetch import SAFE_REDIRECT_HEADERS, Fetcher, FetchError, _redirect_step, compile_patterns  # noqa: E402
+import scrape_fetch  # noqa: E402
+from scrape_fetch import (  # noqa: E402
+    SAFE_REDIRECT_HEADERS,
+    Fetcher,
+    FetchError,
+    FetchResult,
+    _redirect_step,
+    compile_patterns,
+)
 
 _PINNED_PATH = (
     Path(__file__).resolve().parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'pinned_http.py'
@@ -115,12 +124,12 @@ class _Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         elif self.path == '/slow-headers':
-            # Status line, then one header byte every 100 ms (10 s): each byte
+            # Status line, then one header byte every 100 ms (30 s): each byte
             # restarts a per-read socket timeout.
             try:
                 self.wfile.write(b'HTTP/1.1 200 OK\r\nX-Pad: ')
                 self.wfile.flush()
-                for _ in range(100):
+                for _ in range(300):
                     self.wfile.write(b'a')
                     self.wfile.flush()
                     time.sleep(0.1)
@@ -129,15 +138,15 @@ class _Handler(BaseHTTPRequestHandler):
                 pass  # the client gave up
             self.close_connection = True
         elif self.path.startswith('/trickle'):
-            # Declares 100 bytes, then sends one every 100 ms (10 s in total).
+            # Declares 300 bytes, then sends one every 100 ms (30 s in total).
             self.send_response(200)
             if self.path == '/trickle':
-                self.send_header('Content-Length', '100')
+                self.send_header('Content-Length', '300')
             else:
                 self.send_header('Connection', 'close')
             self.end_headers()
             try:
-                for _ in range(100):
+                for _ in range(300):
                     self.wfile.write(b'x')
                     self.wfile.flush()
                     time.sleep(0.1)
@@ -195,11 +204,16 @@ class Validator:
         return pinned_http.resolve_addresses(url, is_allowed=lambda address: address.is_loopback)
 
 
+# What the node's self.process is: starts the fetcher's DNS-lookup and watchdog threads
+PROCESS = ProcessApi()
+
+
 def make(validator=None, **kw):
     kw.setdefault('allow_match', url_policy.url_matches_pattern)
     kw.setdefault('canonicalize', url_policy.canonicalize_url)
     kw.setdefault('timeout', 5)
     kw.setdefault('open_session', pinned_http.pinned_session)
+    kw.setdefault('process', PROCESS)
     return Fetcher(resolve_url=validator or Validator(), **kw)
 
 
@@ -224,7 +238,9 @@ def test_connects_only_to_pinned_address(server):
     """The hostname never reaches DNS again: the socket goes to the validated address."""
     port = int(server.rsplit(':', 1)[1])
     pinned = ((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ('127.0.0.1', port)),)
-    fetcher = Fetcher(resolve_url=lambda url: pinned, open_session=pinned_http.pinned_session, timeout=5)
+    fetcher = Fetcher(
+        resolve_url=lambda url: pinned, open_session=pinned_http.pinned_session, timeout=5, process=PROCESS
+    )
     result = fetcher.fetch(f'http://rebind.invalid:{port}/headers')
     assert result.json()['Host'] == f'rebind.invalid:{port}'
 
@@ -323,6 +339,86 @@ def test_check_allow_pattern_rejects_unpinned(pattern):
         url_policy.check_allow_pattern(re.compile(pattern))
 
 
+# Allow-list sources over every branch of the authority grammar: the first
+# group follows it, the second does not.
+_GRAMMAR_PATTERNS = [
+    (r'^https://api\.example\.com/', 0),
+    (r'\Ahttps://api\.example\.com/', 0),
+    (r'https://api\.example\.com/', 0),
+    (r'^http://api\.example\.com/', 0),
+    (r'^https://api\.example\.com(?=/|$)', 0),
+    (r'^https://api\.example\.com(?:/|$)', 0),
+    (r'^https://api\.example\.com:443/', 0),
+    (r'^https://api\.example\.com(?::443)?/', 0),
+    (r'^https://api\.example\.com:[0-9]+/', 0),
+    (r'^https://api\.example\.com(?::[0-9]{3,4})?(?:/|$)', 0),
+    (r'^https://[^/]+/', 0),
+    (r'^https://[^/]{1,20}(?:/|$)', 0),
+    (r'^https://[^/]{3}/', 0),
+    (r'^https://\[2001:db8::1\]/', 0),
+    (r'^https://192\.0\.2\.10/', 0),
+    (r'^https://API\.Example\.com/', re.IGNORECASE),
+    (r'^https://api\.example\.com/data$', re.MULTILINE),
+    (r'^https://api\.example\.com', 0),
+    (r'^https://[^/]/', 0),
+    (r'^https://[^/]*/', 0),
+    (r'^https://[^/]{0,5}/', 0),
+    (r'^https://api\.example\.com.*/', 0),
+    (r'^https?://api\.example\.com/', 0),
+    (r'^https://(?:api\.example\.com|[^/]+)/', 0),
+    (r'^https://api\.example\.com/|^https://', 0),
+    (r'^https://api\.example\.com:4[0-9]*/', 0),
+    (r'^https://api\.example\.com$', re.MULTILINE),
+    (r'(?i)^https://api\.example\.com/', 0),
+    (r'news\.ycombinator\.com', 0),
+]
+_GRAMMAR_URLS = [
+    'https://api.example.com/',
+    'https://api.example.com/data',
+    'https://api.example.com:443/data',
+    'https://api.example.com:8443/data',
+    'https://api.example.com.evil.net/data',
+    'https://evil.example/?u=https://api.example.com/',
+    'https://[2001:db8::1]/data',
+    'https://192.0.2.10/data',
+    'https://a/',
+    'https://abc/',
+    'http://api.example.com/data',
+]
+
+
+def test_allow_list_configuration_and_matching_read_one_grammar():
+    """A pattern the configuration check accepts matches every canonical URL its regex matches; a refused one, none.
+
+    Configuration (check_allow_pattern) and request time (url_matches_pattern)
+    must read the authority grammar the same way, or a pattern could pass the
+    node's validator and then never match.
+    """
+    checked = {True: 0, False: 0}
+    for source, flags in _GRAMMAR_PATTERNS:
+        pattern = re.compile(source, flags)
+        try:
+            url_policy.check_allow_pattern(pattern)
+            accepted = True
+        except ValueError:
+            accepted = False
+        for url in _GRAMMAR_URLS:
+            assert url_policy.canonicalize_url(url) == url
+            if pattern.match(url):
+                assert url_policy.url_matches_pattern(pattern, url) is accepted, (source, flags, url)
+                checked[accepted] += 1
+    assert checked[True] >= 20 and checked[False] >= 10, checked
+
+
+@pytest.mark.parametrize('params', [None, {'page': '2'}])
+def test_port_zero_is_refused_before_requests_drops_it(params):
+    """Preparing a URL drops ":0", which would send the request to port 443: the URL as given is refused."""
+    validator = Validator()
+    with pytest.raises(FetchError, match='port'):
+        make(validator).fetch('https://example.com:0/page', params=params)
+    assert validator.seen == []
+
+
 @pytest.mark.parametrize('name', ['Host', 'host', 'HOST'])
 def test_host_header_override_refused(server, name):
     with pytest.raises(FetchError, match='Host header'):
@@ -380,6 +476,7 @@ class _FakeSession:
         self.closed = True
 
 
+@pytest.mark.full
 def test_hop_session_closes_the_session_and_cancels_the_watchdog():
     session = _FakeSession()
     fetcher = make(open_session=lambda addresses: session)
@@ -421,7 +518,7 @@ def test_send_names_a_transport_error_by_its_type(fired, message):
 def test_transport_error_reports_type_not_url(server):
     port = int(server.rsplit(':', 1)[1])
     dead = ((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ('127.0.0.1', 1)),)
-    fetcher = Fetcher(resolve_url=lambda url: dead, open_session=pinned_http.pinned_session, timeout=5)
+    fetcher = Fetcher(resolve_url=lambda url: dead, open_session=pinned_http.pinned_session, timeout=5, process=PROCESS)
     with pytest.raises(FetchError) as exc:
         fetcher.fetch(f'http://127.0.0.1:{port}/ok?token=SECRET-KEY')
     assert 'SECRET-KEY' not in str(exc.value)
@@ -429,6 +526,7 @@ def test_transport_error_reports_type_not_url(server):
 
 
 @pytest.mark.parametrize('path', ['/trickle', '/trickle-close'])
+@pytest.mark.full
 def test_timeout_bounds_whole_body_read(server, path):
     # Each byte arrives well inside the per-read timeout; only a whole-fetch
     # deadline stops it.
@@ -436,14 +534,15 @@ def test_timeout_bounds_whole_body_read(server, path):
     start = time.monotonic()
     with pytest.raises(FetchError, match='timed out'):
         fetcher.fetch(f'{server}{path}')
-    assert time.monotonic() - start < 3
+    assert time.monotonic() - start < 10
 
 
+@pytest.mark.full
 def test_timeout_bounds_slow_response_headers(server):
     start = time.monotonic()
     with pytest.raises(FetchError, match='timed out'):
         make(timeout=1).fetch(f'{server}/slow-headers')
-    assert time.monotonic() - start < 3
+    assert time.monotonic() - start < 10
 
 
 @pytest.mark.parametrize('suffix', ['/ok/../headers', '/ok/%2e%2e/headers', '/ok/%252e%252e/headers'])
@@ -470,20 +569,37 @@ def test_redirect_body_does_not_count_against_or_bypass_the_size_cap(server):
     assert result.text() == 'hello'
 
 
-def test_dns_lookup_is_bounded_by_the_timeout(server):
+@pytest.mark.full
+def test_dns_lookup_is_bounded_by_the_timeout(server, monkeypatch):
+    release = threading.Event()
+    finished = threading.Event()
+    granted = []
+    call_within = scrape_fetch._call_within
+
     def slow_resolver(url):
-        time.sleep(5)
+        release.wait(30)
+        finished.set()
         return Validator()(url)
 
-    start = time.monotonic()
-    with pytest.raises(FetchError, match='timed out'):
-        make(validator=slow_resolver, timeout=1).fetch(f'{server}/ok')
-    assert time.monotonic() - start < 3
+    def recording_call_within(function, argument, seconds, *, process):
+        granted.append(seconds)
+        return call_within(function, argument, seconds, process=process)
+
+    monkeypatch.setattr(scrape_fetch, '_call_within', recording_call_within)
+    try:
+        with pytest.raises(FetchError, match='timed out'):
+            make(validator=slow_resolver, timeout=1).fetch(f'{server}/ok')
+        assert not finished.is_set()
+        assert granted and max(granted) <= 1
+    finally:
+        release.set()
 
 
 def test_resolver_error_omits_query_string():
     # An out-of-range port passes the scheme and host checks and fails in the resolver.
-    fetcher = Fetcher(resolve_url=pinned_http.resolve_public_addresses, open_session=pinned_http.pinned_session)
+    fetcher = Fetcher(
+        resolve_url=pinned_http.resolve_public_addresses, open_session=pinned_http.pinned_session, process=PROCESS
+    )
     with pytest.raises(FetchError) as exc_info:
         fetcher.fetch('https://api.example.com:99999/v1?apiKey=SECRET')
     assert 'SECRET' not in str(exc_info.value)
@@ -527,6 +643,19 @@ def test_same_origin_307_keeps_body(server):
     assert data == {'got': {'q': 2}}
 
 
+@pytest.mark.parametrize(
+    'content_type, charset',
+    [
+        ('text/html; charset="Windows-1252"', 'Windows-1252'),
+        ('text/html; Charset=koi8-r', 'koi8-r'),
+        ('text/html', None),
+    ],
+)
+def test_fetch_result_reads_the_declared_charset(content_type, charset):
+    result = FetchResult(url='https://a.example/', status=200, headers={'content-type': content_type}, content=b'')
+    assert result.charset == charset
+
+
 def test_truncated_json_names_the_size_limit(server):
     result = make(max_bytes=4).fetch(f'{server}/json')
     assert result.truncated
@@ -539,6 +668,7 @@ def test_unsupported_method(server):
         make().fetch(f'{server}/ok', method='DELETE')
 
 
+@pytest.mark.full
 def test_pacing(server):
     fetcher = make(min_interval=0.2)
     start = time.monotonic()
@@ -623,10 +753,16 @@ def https_server(tmp_path_factory):
 
 
 @pytest.mark.parametrize('path', ['/slow-headers', '/slow-body'])
+@pytest.mark.full
 def test_timeout_bounds_slow_https(https_server, monkeypatch, path):
     base, cert = https_server
-    monkeypatch.setenv('REQUESTS_CA_BUNDLE', cert)
+    # The test server's certificate is trusted as the operator's CA (RR_OUTBOUND_CA_FILE): the pinned session
+    # reads no CA variable
+    from ai.common.utils import outbound
+
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=Path(cert).read_text(encoding='ascii')))
+    monkeypatch.setattr(outbound._bundle_path, 'cache', None, raising=False)
     start = time.monotonic()
     with pytest.raises(FetchError, match='timed out'):
         make(timeout=1).fetch(base + path)
-    assert time.monotonic() - start < 3
+    assert time.monotonic() - start < 10

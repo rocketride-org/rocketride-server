@@ -22,31 +22,88 @@
 # =============================================================================
 
 from typing import Any, Dict, List, Optional
+import math
 import os
 import base64
 
 from rocketlib import IInstanceBase, IJson
 from ai.common.schema import Doc, Question, Answer
-from ai.common.avi.descriptor import descriptor_from_payload, source_media_detail
+from ai.common.avi.descriptor import description_from_payload, nested_source
 from rocketlib import AVI_ACTION, Entry
 
-from .IGlobal import IGlobal, TOKENS_RESULT_KEY
+from .IValidator import TOKENS_RESULT_KEY, configured_keys, reserved_key_error
 
 # The four disjoint billing counts report_llm_tokens writes (llm_adapter.py); `model`, `calls` and
 # `breakdown` are left out, so one answer and several sum to the same shape.
 _BILLING_COUNTS = ('input', 'output', 'cache_read', 'cache_creation')
 
 
-class IInstance(IInstanceBase):
-    IGlobal: IGlobal
+# The largest whole number the result object takes: the engine stores one as a 32-bit int
+# (IJson.cpp), and assigning a larger one raises. Measured: 2**31 - 1 is stored, 2**31 is refused.
+_MAX_COUNT = 2**31 - 1
 
+
+def _count(value: Any) -> int:
+    """One billing count as a whole number; a value that is not a usable number counts as none.
+
+    An answer written from outside is parsed without a check on its counts (``Answer.tokens`` is a
+    dict of anything), and its text is in the result by the time the counts are summed: a count
+    such as ``"unknown"`` or ``10**400`` must not fail the write after it.
+
+    Args:
+        value: The count as the answer carries it.
+
+    Returns:
+        The count, or 0 for None, a bool, a string, NaN, an infinity or a number beyond ``_MAX_COUNT``.
+    """
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, float):
+        # Checked on a float only: math.isfinite() overflows on a whole number too large for one
+        if not math.isfinite(value):
+            return 0
+        value = int(value)
+    if not isinstance(value, int) or abs(value) > _MAX_COUNT:
+        return 0
+    return value
+
+
+def _sum(total: Any, count: Any) -> int:
+    """Two counts added, kept within what the result object holds however many answers are summed."""
+    return max(-_MAX_COUNT, min(_MAX_COUNT, _count(total) + _count(count)))
+
+
+class IInstance(IInstanceBase):
     text: str = ''
 
     def __init__(self, *args, **kwargs):
+        """Start with no media buffered, no result keys read and no object described."""
         super().__init__(*args, **kwargs)
         # Per-lane buffers + descriptors; per-instance, not class-level mutables (shared).
         self._media_buffers = {}
         self._media_descriptors = {}
+        # This call's result keys (see beginInstance)
+        self._lane_name = None
+        self._lanes = {}
+        # Whether the current object's own fields (its hash, metadata, name, path)
+        # are in the result: its first flush writes them, a later one does not
+        self._described = False
+
+    def beginInstance(self):
+        """
+        Read this call's result keys from its settings; refuse a reserved one.
+
+        ``laneName`` is a per-call parameter; the generic service's ``lanes``
+        mapping is the control's. Both are read here, once per binding.
+
+        Raises:
+            ValueError: A key the result object already uses.
+        """
+        settings = self.settings
+        message = reserved_key_error(settings)
+        if message:
+            raise ValueError(message)
+        self._lane_name, self._lanes = configured_keys(settings)
 
     def _getkey(self, type: str):
         # Allow the key to be overriden by
@@ -61,12 +118,12 @@ class IInstance(IInstanceBase):
         #   }
 
         # If we are using the new stye:
-        if self.IGlobal.laneName is not None:
+        if self._lane_name is not None:
             # Grab the key name
-            key = self.IGlobal.laneName
-        elif self.IGlobal.lanes:
+            key = self._lane_name
+        elif self._lanes:
             # If we are using the old style, grab the key
-            key = self.IGlobal.lanes.get(type, type)
+            key = self._lanes.get(type, type)
         else:
             key = type
 
@@ -91,47 +148,47 @@ class IInstance(IInstanceBase):
         # Per-lane media buffers + descriptors; each lane's BEGIN (re)initializes its entry.
         self._media_buffers = {}
         self._media_descriptors = {}
+        # The new object's own fields are not in the result yet
+        self._described = False
 
-    def close(self):
+    def flush(self):
         """
-        Finalize the instance for the current object.
+        Write what arrived since the previous flush into the result object.
 
-        This method is called when processing of the current object is complete.
+        The text gathered since the previous flush becomes one entry and the
+        gathering starts again, so a flush with no new text writes no text.
+        The object's own fields (its hash entry, metadata, name and path) are
+        written by its first flush only. The result is output, so it is written
+        here and never from close(): a cancelled request skips the flush pass,
+        and its result is the cancellation.
         """
-
-        def deep_merge_dicts(src: dict, dest: dict):
-            for key, value in src.items():
-                if isinstance(value, dict) and isinstance(dest.get(key), dict):
-                    deep_merge_dicts(value, dest[key])
-                else:
-                    # Manually copy dict or list to avoid shared references
-                    if isinstance(value, dict):
-                        dest[key] = deep_merge_dicts(value, {})
-                    elif isinstance(value, list):
-                        dest[key] = [deep_merge_dicts(item, {}) if isinstance(item, dict) else item for item in value]
-                    else:
-                        dest[key] = value
-            return dest
-
-        if self.instance.currentObject.hasComponentId and self.IGlobal.glb.logicalType == 'response_hash':
+        # Step 1: the object's hash entry, on its first flush only
+        first = not self._described
+        self._described = True
+        if (
+            first
+            and self.instance.currentObject.hasComponentId
+            and self.IGlobal.config.node.provider == 'rocketride.response_hash'
+        ):
             key = self._getkey('hash')
-
             if key not in self.instance.currentObject.response:
                 self.instance.currentObject.response[key] = []
-
             self.instance.currentObject.response[key].append(self.instance.currentObject.componentId)
 
+        # Step 2: the text since the previous flush, as one entry, and the gathering starts again
         if self.text:
-            # Get the key to write to
+            text, self.text = self.text, ''
             key = self._getkey('text')
-
-            # If it isn't there, create it
             if key not in self.instance.currentObject.response:
                 self.instance.currentObject.response[key] = []
+            self.instance.currentObject.response[key].append(text)
 
-            # Add the text
-            self.instance.currentObject.response[key].append(self.text)
+        # Step 3: the object's metadata, name and path, on its first flush only
+        if first:
+            self._describe_object()
 
+    def _describe_object(self) -> None:
+        """Copy the current object's metadata (less tika's), name and folder into the result."""
         # Copy over the metadata info
         if self.instance.currentObject.hasMetadata:
             # Create the dict we will return
@@ -225,7 +282,7 @@ class IInstance(IInstanceBase):
             self.instance.currentObject.response[key].append({k: v for k, v in turn.items() if v is not None})
             return
 
-        # A text or JSON answer stays a plain entry: chat-ui keeps only strings. Its tokens go beside it.
+        # A text or JSON answer stays a plain entry: a chat front end keeps only strings. Its tokens go beside it.
         if answer.isJson():
             self.instance.currentObject.response[key].append(answer.getJson())
         else:
@@ -247,7 +304,7 @@ class IInstance(IInstanceBase):
             return
         response = self.instance.currentObject.response
         total = response.get(TOKENS_RESULT_KEY) or {}
-        response[TOKENS_RESULT_KEY] = {k: int(total.get(k, 0)) + int(tokens.get(k) or 0) for k in _BILLING_COUNTS}
+        response[TOKENS_RESULT_KEY] = {k: _sum(total.get(k), tokens.get(k)) for k in _BILLING_COUNTS}
 
     def _write_media(self, lane: str, action: int, mimeType: str, data: bytes):
         """Shared handler for the image/audio/video stream lanes.
@@ -272,7 +329,7 @@ class IInstance(IInstanceBase):
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the stream descriptor, not media bytes.
             self._media_buffers[lane] = bytearray()
-            self._media_descriptors[lane] = descriptor_from_payload(data)
+            self._media_descriptors[lane] = description_from_payload(data)
 
         elif action == AVI_ACTION.WRITE:
             self._media_buffers[lane] += data
@@ -298,9 +355,14 @@ class IInstance(IInstanceBase):
         payload = base64.b64encode(self._media_buffers.get(lane, bytearray())).decode('utf-8')
         self._media_buffers[lane] = bytearray()
 
-        # source_media_detail() strips the identity/security backlink from the response.
+        # WHAT THE PRODUCER SENT, as it sent it: this node does not curate a stream's
+        # description, because there is no shape to curate it into. A caller sees the keys
+        # that producer chose, and no `metadata` key at all for a stream that came with no
+        # description. Nothing is filtered on the way out: no producer puts the object's
+        # identity in a stream's description, and a filter here would be another fixed key
+        # list - the guarantee lives on what producers send (test_embedded_media_join)
         entry = {'mime_type': mimeType, lane: payload}
-        detail = source_media_detail(self._media_descriptors.get(lane))
+        detail = nested_source(self._media_descriptors.get(lane))
         if detail:
             entry['metadata'] = detail
         self.instance.currentObject.response[key].append(entry)

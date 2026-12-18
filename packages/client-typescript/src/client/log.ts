@@ -89,13 +89,17 @@ export class LogApi {
 	}
 
 	/**
-	 * Lists every continuum of one source that you may read, each with its chapters.
+	 * Lists the continua of one source in each scope you may read, each with its chapters.
 	 *
-	 * Covers your own dev stream, your own @me deploy stream, and the deploy
-	 * stream of each team you can monitor. Never-logged scopes are absent.
+	 * Covers your own dev stream, your own @me deploy stream, the deploy
+	 * stream of each team you can monitor, and the organization's for an org
+	 * admin. A pinned version's run (`:<version>`) logs into a continuum of
+	 * its own: each scope lists its published version's continuum first,
+	 * then each pinned version's, ascending, carrying `version` (pass it back
+	 * on the stream reference to open that one). Never-logged streams are absent.
 	 *
 	 * @param identity - Source identity (projectId + source); the scopes come from your permissions.
-	 * @returns One entry per readable stream: the `chapters()` body tagged with `teamId`, `teamName`, `runKind` and `ownerKind`.
+	 * @returns One entry per readable stream: the `chapters()` body tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and `owner`, and `version` on a pinned version's.
 	 */
 	async streams(identity: LogStreamIdentity): Promise<LogStreamsResult> {
 		return this.client.call<LogStreamsResult>('rrext_log', {

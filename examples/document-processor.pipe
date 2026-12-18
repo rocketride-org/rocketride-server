@@ -2,12 +2,11 @@
   "components": [
     {
       "id": "webhook_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "webhook"
+        "type": "rocketride.webhook"
       },
       "ui": {
         "position": {
@@ -24,7 +23,7 @@
     },
     {
       "id": "parse_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "input": [
         {
@@ -47,7 +46,7 @@
     },
     {
       "id": "ocr_1",
-      "provider": "ocr",
+      "provider": "rocketride.ocr",
       "config": {},
       "input": [
         {
@@ -70,7 +69,7 @@
     },
     {
       "id": "ner_1",
-      "provider": "ner",
+      "provider": "rocketride.ner",
       "config": {},
       "input": [
         {
@@ -97,7 +96,7 @@
     },
     {
       "id": "anonymize_text_1",
-      "provider": "anonymize_text",
+      "provider": "rocketride.anonymize_text",
       "config": {},
       "input": [
         {
@@ -120,7 +119,7 @@
     },
     {
       "id": "response_text_1",
-      "provider": "response_text",
+      "provider": "rocketride.response_text",
       "config": {
         "laneName": "text"
       },
@@ -150,5 +149,6 @@
     "y": 0,
     "zoom": 1
   },
+  "schema": 2,
   "version": 1
 }

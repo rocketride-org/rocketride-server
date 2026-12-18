@@ -48,4 +48,26 @@ inline ErrorOr<T> parse(TextView jsonString, Args &&...args) noexcept {
         return _fjc<T>(j, std::forward<Args>(args)...);
 }
 
+// Parse a json ext as plain DATA: it does NOT bootstrap the vars subsystem, so
+// there is no %name% substitution and no $ENV[...] expansion over the tree.
+// Use this where the parsed text is CONTENT rather than configuration: it must
+// come back exactly as written, and must not reach the host process's
+// environment. Decrypted secure-parameter content is parsed this way. A value
+// that literally contains "$ENV[X]" or "%x%" comes back byte for byte.
+// parse() keeps the vars subsystem for the configs that rely on it.
+// The parsed value is NEVER logged here: what this entry exists to parse is
+// decrypted secure-parameter content, so writing it to the Json channel would
+// put the secret in the log. parse() logs its tree; this one deliberately does
+// not, with or without the channel on.
+template <typename T, typename... Args>
+inline ErrorOr<T> parseData(TextView jsonString, Args &&...args) noexcept {
+    json::Value j;
+    if (auto ccode = j.parse(jsonString)) return ccode;
+
+    if constexpr (traits::IsSameTypeV<T, json::Value>)
+        return j;
+    else
+        return _fjc<T>(j, std::forward<Args>(args)...);
+}
+
 }  // namespace ap::json

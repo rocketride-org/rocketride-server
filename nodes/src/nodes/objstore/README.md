@@ -7,8 +7,9 @@ A RocketRide source and target endpoint for S3 buckets: Amazon S3 itself, or any
 The node scans objects in one or more buckets and feeds them into the pipeline
 on the `tags` lane, and can export, download, or delete objects as a target.
 It registers two services backed by the same implementation: `aws` for Amazon
-S3, addressed by region, and `objstore` for S3-compatible stores, addressed by
-endpoint URL. Pick `objstore` for anything that is not Amazon S3.
+S3 and `objstore` for S3-compatible stores. Both reach their store the same
+way, through an S3 connection; the two differ only in the URLs of the objects
+they name.
 
 ## Lanes
 
@@ -18,19 +19,40 @@ endpoint URL. Pick `objstore` for anything that is not Amazon S3.
 
 ## Configuration
 
-Both services take an access key and secret key, and paths in the form
-`bucket/folder/*` for include and exclude. The first path component is always
-the bucket.
+### The S3 connection
 
-### aws
+The store, its region and its access key are not the node's. They belong to an
+**S3** connection in Settings > Agent Connections, which holds:
 
-Set the region the buckets live in. The endpoint is derived from it, so no URL
-is needed.
+- the endpoint: `https://s3.<region>.amazonaws.com` on AWS, or an S3-compatible
+  store's URL, such as `http://127.0.0.1:9000` for a local MinIO;
+- the region requests are signed for;
+- the access key ID and secret, and a session token for temporary credentials;
+- the buckets the connection may reach;
+- for a store behind a private CA, or a self-signed one, that CA's certificate
+  (PEM; a self-signed certificate is its own CA), trusted beside the usual
+  roots. The store's certificate is always verified: there is no switch to
+  turn the check off.
 
-### objstore
+Choose a connection for the node at any level (you, a team, the workspace). The
+node asks the server for the connection when it opens an endpoint, builds its
+own S3 client from that connection's keys and endpoint, and talks to the store
+directly, signing each request itself. The key lives only in that client, and
+never in a log, an error message or the pipeline's data.
 
-Set the store's endpoint URL, e.g. `localhost:9000` for a local MinIO.
-`useSSL` defaults to true; set it to false for a plain HTTP endpoint.
+### Buckets
+
+`buckets` lists the buckets the node reads. It is the node's credential scope,
+so the connection must list every one of them. Include and exclude paths take
+the form `bucket/folder/*`, and the first segment of every include path must be
+one of `buckets`: a path in any other bucket is refused, and so is a pattern in
+the bucket's place (`*/folder/*`). Scanning the root lists the node's own
+buckets. The node never asks for the account's bucket listing.
+
+The list is checked on **every operation that names a bucket** - a scan, a read,
+a write (single or multipart), a stat, a change check, a delete, the tagging
+pair and a permissions read - where the bucket name is read out of the path, so
+no request is built for a bucket the node does not list, whatever named it.
 
 ## Notes
 
@@ -40,6 +62,54 @@ Both services name the same `objstore` library, which the engine loads once,
 on the first lookup of either. That load registers both services' factories
 and initializes the AWS SDK, which is shut down again when the engine unloads
 its nodes.
+
+### Straight to the store
+
+The node sends each request to its connection's own endpoint, in path style
+(`/<bucket>/<key>`), signed by the SDK with the connection's access key, secret
+and region - the region matters, because the store checks a signature against
+it. No redirect is followed, and the AWS SDK reads no region, profile or
+instance metadata from its environment and ignores the engine's system proxy.
+Its own log stops at Warn. The node drops a key's leading `/` (so `/x` is the
+key `x`); any other key S3 takes reaches the store as it is.
+
+A connection that names **no** CA is verified against whatever the SDK's
+transport trusts by default - the platform's own roots - and nothing the engine
+writes is involved.
+
+A connection may name its own CA, trusted **beside** the usual roots rather
+than instead of them. On Windows this SDK build ships only the WinHTTP client,
+which verifies against the Windows certificate store and ignores a CA file, so
+a Windows engine cannot apply the connection's **CA certificate (optional)**
+field: the node says so once when it starts, and a store behind a private CA
+needs that CA installed in the Windows certificate store for the engine. The
+connection is not refused for naming one, because a connection shared with
+Linux engines may name a CA the Windows store already trusts.
+
+A store that could not be reached, or that answered nothing, says so and names
+the field that settles the commonest cause: **CA certificate (optional)**,
+where the store's own authority belongs (on Windows, the Windows certificate
+store), and ends "Certificate verification can no longer be turned off". A CA
+field holding no certificate that can be read fails the start, naming the
+field. A refusal whose answer carries no body
+to explain it - a HEAD's does not - says what its status means and what to
+check, rather than handing on a bare number.
+
+### Targets and scan state
+
+A target writes into the bucket its store path names, and `buckets` must list
+it: the node's connection is asked for the buckets its saved `buckets` names, so
+a store path outside them is refused when the node starts, before anything is
+sent - and refused again at each operation, where the bucket is read out of the
+path.
+
+The node's key store and endpoint URL are keyed by its buckets. A node that
+already holds an endpoint key in its hidden `stateKey` keeps it, with its scan
+state and its objects' URLs, while its S3 connection is for the store that key
+belongs to: the key is completed at each run with the connection's access key
+ID. A connection for another store keys the node by its buckets, and a
+connection with another access key ID (a rotated key) completes the key with
+that one; either way the node scans in full once and its objects get new URLs.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

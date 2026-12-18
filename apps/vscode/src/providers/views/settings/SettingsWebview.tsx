@@ -23,7 +23,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, CSSProperties } from 'react';
 import { ConnectionManager, SettingsPage, buildSettingsRegistry, registerSettings, getSettingsContributions, onSettingsContributionsChanged, AccountProvider, CheckoutFlow, createMirroredPrefsStore, useGridConfigAnswering } from 'shell';
 import type { SettingsRichSection, ISettingsRichContext, AppManifestEntry } from 'shell';
-import { SHELL_PARTITION } from 'shell/src/workspace/workspaceStore';
+import { SHELL_PARTITION } from 'shell';
 import { CheckoutUnavailableNotice } from '../components/CheckoutUnavailableNotice';
 import type { StripeKeyReason } from 'shared/ops/hostOps';
 import type { ConnectResult } from 'rocketride';
@@ -33,12 +33,10 @@ import { MessageDisplay } from './MessageDisplay';
 import { commonStyles } from 'shell';
 import type { CheckoutPlan } from 'shell';
 import type { ServiceStatus, DockerStatus, VersionOption } from '../components/panels/shared';
-import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
-import { TOOL_SETTINGS_CONTRIBUTIONS } from 'shared/tools/toolSettings';
+import { PLATFORM_APP_ID } from '../../../shared/types';
+import { TOOL_SETTINGS_CONTRIBUTIONS } from 'shared/tools/toolSettingsContributions';
 import { INTEGRATIONS_SETTINGS, INTEGRATIONS_APP_ID } from '../../../shared/integrationsSettings';
 import { useMirroredWorkspaceSettings } from './settingsMirror';
-import { EnvironmentSection } from './EnvironmentSection';
-import type { EnvSlotsPayload } from 'shared/ops/hostOps';
 import type { SettingsData as SharedSettingsData, SettingsConnectionMode, SettingsPayload, SettingsOpenArgs, CloudAuthStatus, EngineVersionItem as SharedEngineVersionItem, EngineVersionsPayload, EngineStatusPayload, EngineControlResult, EngineProgress, ServerProbeResult } from 'shared/ops/settingsOps';
 
 import 'shell/themes/rocketride-default.css';
@@ -80,7 +78,8 @@ registerSettings({
 	appId: INTEGRATIONS_APP_ID,
 	name: 'Integrations',
 	shells: ['vscode'],
-	// Nav order (product rule): Account 10, Environment Variables 20,
+	// Nav order (product rule): Account 10,
+	// Agent Connections 25 (built into the shell's Settings),
 	// Integrations 30, Connections 40, every other category 100.
 	order: 30,
 	configuration: INTEGRATIONS_SETTINGS,
@@ -89,30 +88,23 @@ registerSettings({
 /** Rich-section nav group: the two connection pages fold under one parent. */
 const CONNECTIONS_GROUP = { id: 'connections', label: 'Connections' };
 
-/** Env nav group — used only when dev and deploy have DISTINCT connections
- *  (the nav is the server selector; shared mode renders one flat entry). */
-const ENVIRONMENT_GROUP = { id: 'environment-group', label: 'Environment Variables' };
-
 /** The Account group's nav identity (Profile / Billing / API Keys children). */
 const ACCOUNT_GROUP = { id: 'account', label: 'Account' };
 
-/** The one subscribable app this host offers (the identity the old Account
- *  page hardcoded into its CheckoutModal). */
-const PIPE_BUILDER_APP = {
-	id: 'rocketride.pipeBuilder',
-	name: 'Pipe Builder',
-	description: 'Visual AI pipeline editor: run and deploy pipelines on RocketRide Cloud.',
+/** The one subscribable app this host offers: the platform app, which sells
+ *  RocketRide's plans and token packs (its manifest's name and description). */
+const PLATFORM_APP = {
+	id: PLATFORM_APP_ID,
+	name: 'RocketRide',
+	description: "RocketRide's plans and token packs.",
 };
 
-/** Legacy open-args focus ids → the new nav section ids. The development
- *  slot's env section always carries the id 'environment', so the env deep
- *  link is static regardless of shared/split mode. */
+/** Legacy open-args focus ids → the new nav section ids. */
 const FOCUS_TO_SECTION: Record<string, string> = {
 	development: 'host:development',
 	deployment: 'host:deployment',
 	pipeline: 'builtin.pipelines',
 	integrations: INTEGRATIONS_APP_ID,
-	environment: 'environment',
 	account: 'account:profile',
 	'account:profile': 'account:profile',
 	'account:billing': 'account:billing',
@@ -382,22 +374,6 @@ export const Settings: React.FC = () => {
 	// the nav without a remount (an unsaved draft survives).
 	const [initialSection, setInitialSection] = useState<string | undefined>(undefined);
 
-	// The pre-run env gate's missing keys (from the open args) — seeded as
-	// empty required rows in the DEVELOPMENT env section's user scope.
-	const [envPrefill, setEnvPrefill] = useState<string[]>([]);
-
-	// Env connection slots (shared vs distinct + per-slot state) — drives how
-	// many Environment Variables sections the nav shows.
-	const [envSlots, setEnvSlots] = useState<EnvSlotsPayload | null>(null);
-	useEffect(() => {
-		const off = cm.handle('host.envSlotsChanged', (p) => setEnvSlots(p as EnvSlotsPayload));
-		void cm.request('host.envSlots', {}).then(
-			(p) => setEnvSlots(p as EnvSlotsPayload),
-			() => { /* host not ready — the first push will seed us */ }
-		);
-		return off;
-	}, [cm]);
-
 	// ── Account group plumbing (the old Account page's host seams) ──────────
 	// Mirrored prefs (SHELL partition) answer DataGrid layout persistence for
 	// the billing dashboard and member grids, exactly as the old page did.
@@ -427,7 +403,7 @@ export const Settings: React.FC = () => {
 			setShowUnavailable(true);
 			return;
 		}
-		cm.emit('shell:subscribe', { app: PIPE_BUILDER_APP } as never);
+		cm.emit('shell:subscribe', { app: PLATFORM_APP } as never);
 	}, [cm, stripe]);
 
 	// Dirty-state tracking — the footer Save/Cancel appear only when the user has edited something
@@ -480,12 +456,12 @@ export const Settings: React.FC = () => {
 		// Focus ids are the LEGACY tab names (the open command's public
 		// vocabulary — commands and the auth-failure flow still speak them);
 		// they map onto the unified page's section ids.
-		const section = typeof args.focus === 'string' ? FOCUS_TO_SECTION[args.focus] : undefined;
+		// Any other focus is a section id itself (a rich section's, such as
+		// Agent Connections' `agent-connections:agent:<key>`), taken as given.
+		const focus = typeof args.focus === 'string' ? args.focus : undefined;
+		const section = focus && Object.prototype.hasOwnProperty.call(FOCUS_TO_SECTION, focus) ? FOCUS_TO_SECTION[focus] : focus;
 		if (section) setInitialSection(section);
 		if (args.authError) setAuthError(args.authError);
-		// The env gate's keys REPLACE on every open — an argless open clears
-		// any previous gate (the old page's stale-prefill bug, fixed here).
-		setEnvPrefill(Array.isArray(args.envPrefill) ? args.envPrefill : []);
 	}, []);
 
 	useEffect(() => {
@@ -785,14 +761,14 @@ export const Settings: React.FC = () => {
 	}, [cm]);
 
 	const handleFetchPlans = useCallback((): Promise<CheckoutPlan[]> => {
-		return needClient().billing.getProductPrices(PIPE_BUILDER_APP_ID) as Promise<CheckoutPlan[]>;
+		return needClient().billing.getProductPrices(PLATFORM_APP_ID) as Promise<CheckoutPlan[]>;
 	}, [needClient]);
 
 	const handleCreateCheckout = useCallback(
 		(priceId: string): Promise<{ clientSecret: string; subscriptionId: string }> => {
 			const orgId = cm.getAccountInfo()?.organization?.id;
 			if (!orgId) return Promise.reject(new Error('No organisation found'));
-			return needClient().billing.createCheckoutSession(orgId, PIPE_BUILDER_APP_ID, priceId) as Promise<{ clientSecret: string; subscriptionId: string }>;
+			return needClient().billing.createCheckoutSession(orgId, PLATFORM_APP_ID, priceId) as Promise<{ clientSecret: string; subscriptionId: string }>;
 		},
 		[cm, needClient]
 	);
@@ -801,7 +777,7 @@ export const Settings: React.FC = () => {
 		async (subscriptionId: string, priceId: string): Promise<void> => {
 			// No SDK method exists for confirm_pending; wrap the public call()
 			// exactly as BillingApi wraps its other verbs.
-			await needClient().call('rrext_account_billing', { subcommand: 'confirm_pending', appId: PIPE_BUILDER_APP_ID, subscriptionId, priceId });
+			await needClient().call('rrext_account_billing', { subcommand: 'confirm_pending', appId: PLATFORM_APP_ID, subscriptionId, priceId });
 		},
 		[needClient]
 	);
@@ -983,26 +959,6 @@ export const Settings: React.FC = () => {
 		[settings, dirty, message, testMessage, engineVersions, engineVersionsLoading, devProbe, deployProbe, cloudSignedIn, cloudUserName, cloudSignedInUrl, cloudWaitlisted, cloudWaitlistedName, cloudPending, subscribed, dockerStatus, dockerProgress, dockerError, dockerBusy, dockerAction, dockerSelectedVersion, serviceStatus, serviceProgress, serviceError, serviceBusy, serviceAction, serviceSelectedVersion, dockerTags, sudoPromptVisible, sudoPasswordInput]
 	);
 
-	// Environment Variables sections — one flat entry when dev and deploy
-	// share a connection, else an accordion with the two slots as children
-	// (the nav IS the server selector). The dev section always carries the
-	// id 'environment' (the deep-link vocabulary) and receives the gate's
-	// prefill keys; runs execute against the dev connection.
-	const envSections = useMemo<SettingsRichSection[]>(() => {
-		if (!envSlots) return [];
-		const bySlot = new Map(envSlots.slots.map((s) => [s.slot, s]));
-		const dev = bySlot.get('development');
-		if (!dev) return [];
-		const deploy = envSlots.shared ? undefined : bySlot.get('deployment');
-		if (!deploy) {
-			return [{ id: 'environment', title: 'Environment Variables', order: 20, render: () => <EnvironmentSection slot={dev} label="Environment" requiredKeys={envPrefill} /> }];
-		}
-		return [
-			{ id: 'environment', title: 'Development', group: ENVIRONMENT_GROUP, order: 20, render: () => <EnvironmentSection slot={dev} label="Development" requiredKeys={envPrefill} /> },
-			{ id: 'environment:deployment', title: 'Deployment', group: ENVIRONMENT_GROUP, order: 20, render: () => <EnvironmentSection slot={deploy} label="Deployment" /> },
-		];
-	}, [envSlots, envPrefill]);
-
 	// Account group — Profile (identity + workspace master card, absorbing the
 	// old Organization/Teams/Members tabs), Billing, API Keys. Only with a
 	// signed-in account (the old page was gated on the cloud connection too).
@@ -1031,7 +987,7 @@ export const Settings: React.FC = () => {
 		];
 	}, [account?.organization, handleAccountSubscribe]);
 
-	const allSections = useMemo<SettingsRichSection[]>(() => [...extraSections, ...accountSections, ...envSections], [extraSections, accountSections, envSections]);
+	const allSections = useMemo<SettingsRichSection[]>(() => [...extraSections, ...accountSections], [extraSections, accountSections]);
 
 	return (
 		<div style={commonStyles.columnFill}>

@@ -569,6 +569,7 @@ class IInstance(GoogleToolInstanceBase):
                 body=args.get('body') or '',
                 cc=args.get('cc'),
                 bcc=args.get('bcc'),
+                attachments=args.get('attachments') or None,
             )
         message: dict = {'raw': raw}
         if args.get('threadId'):
@@ -633,6 +634,7 @@ class IInstance(GoogleToolInstanceBase):
                 body=args.get('body') or '',
                 cc=args.get('cc'),
                 bcc=args.get('bcc'),
+                attachments=args.get('attachments') or None,
             )
         message: dict = {'raw': raw}
         if args.get('threadId'):
@@ -750,6 +752,7 @@ class IInstance(GoogleToolInstanceBase):
                 bcc=args.get('bcc'),
                 in_reply_to=in_reply_to,
                 references=references,
+                attachments=args.get('attachments') or None,
             )
         body: dict = {'raw': raw}
         if thread_id:

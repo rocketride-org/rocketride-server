@@ -14,11 +14,11 @@ into a single line. This page shows the exact same change through both lenses.
 
 Someone upgraded a RAG pipeline in one commit:
 
-- **Swapped the LLM** from OpenAI to Anthropic (`llm_openai` → `llm_anthropic`,
-  with the matching profile/key config).
+- **Swapped the LLM** from OpenAI to Anthropic (`rocketride.llm_openai` →
+  `rocketride.llm_anthropic`, with its `model` changed from `gpt-4o` to `claude-sonnet-4-6`).
 - **Tightened the prompt** — added a "cite your sources" instruction.
-- **Inserted a reranker** (`reranker_cohere`) between retrieval and the prompt, so
-  the `documents` lane now flows `qdrant_1 → reranker_1 → prompt_1` instead of
+- **Inserted a reranker** (`rocketride.rerank_cohere`) between retrieval and the prompt, so
+  the retrieved context now flows `qdrant_1 → reranker_1 → prompt_1` instead of
   `qdrant_1 → prompt_1`.
 - ...and, incidentally, **tidied the canvas** — nudged every node a few pixels and
   zoomed out a little.
@@ -27,13 +27,13 @@ Three real changes. One cosmetic one. Here is what each tool shows.
 
 ## What a raw `git diff` shows
 
-Of the **69** added/removed lines in the raw diff, **33 are pure canvas
+Of the **64** added/removed lines in the raw diff, **30 are pure canvas
 coordinates** — nearly half the diff is noise, and it's interleaved with the real
 changes so a reviewer has to hunt for them. Excerpt (repetitive `x`/`y` hunks
 elided):
 
 ```diff
-@@ -11,8 +11,8 @@
+@@ -10,8 +10,8 @@
        },
        "ui": {
          "position": {
@@ -43,39 +43,55 @@ elided):
 +          "y": 512
          },
          "measured": {
+           "width": 150,
 
-@@ ... 5 more identical x/y position hunks, one per node ... @@
+@@ ... 1 more identical x/y position hunk ... @@
 
-@@ -80,18 +80,45 @@
-       }
-     },
-     {
-+      "id": "reranker_1",
-+      "provider": "reranker_cohere",
-+      "config": {
-+        "profile": "rerank-3",
-+        "parameters": {},
-+        "topN": 5
-+      },
-+      "input": [
-+        { "lane": "documents", "from": "qdrant_1" }
-+      ],
-+      "ui": {
-+        "position": { "x": 690, "y": 380 },
-+        "measured": { "width": 150, "height": 66 },
+@@ -60,8 +60,34 @@
+       ],
+       "ui": {
+         "position": {
+-          "x": 460,
+-          "y": 500
++          "x": 472,
++          "y": 512
++        },
++        "measured": {
++          "width": 150,
++          "height": 135
++        },
 +        "nodeType": "default",
 +        "formDataValid": true
 +      }
 +    },
 +    {
-       "id": "prompt_1",
-       "provider": "prompt",
++      "id": "reranker_1",
++      "provider": "rocketride.rerank_cohere",
++      "config": {
++        "profile": "rerank-v3.5",
++        "top_n": 5
++      },
++      "input": [
++        {
++          "lane": "questions",
++          "from": "qdrant_1"
++        }
++      ],
++      "ui": {
++        "position": {
++          "x": 690,
++          "y": 380
+         },
+         "measured": {
+           "width": 150,
+
+@@ -76,13 +102,13 @@
+       "provider": "rocketride.prompt",
        "config": {
          "instructions": [
 -          "Answer using only the retrieved context."
 +          "Answer using only the retrieved context. Cite the source document for every claim."
-         ],
-         "parameters": {}
+         ]
        },
        "input": [
          {
@@ -83,26 +99,28 @@ elided):
 -          "from": "qdrant_1"
 +          "from": "reranker_1"
          },
+         {
+           "lane": "questions",
 
-@@ -113,11 +140,11 @@
+@@ ... 1 more identical x/y position hunk ... @@
+
+@@ -104,9 +130,9 @@
+     },
      {
        "id": "llm_1",
--      "provider": "llm_openai",
-+      "provider": "llm_anthropic",
+-      "provider": "rocketride.llm_openai",
++      "provider": "rocketride.llm_anthropic",
        "config": {
--        "profile": "openai-4o",
--        "openai-4o": {
--          "apikey": "${ROCKETRIDE_OPENAI_KEY}"
-+        "profile": "claude-sonnet-4-6",
-+        "claude-sonnet-4-6": {
-+          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-         },
-         "parameters": {}
+-        "model": "gpt-4o"
++        "model": "claude-sonnet-4-6"
        },
+       "input": [
+         {
 
-@@ ... 3 more x/y position hunks ... @@
+@@ ... 2 more identical x/y position hunks ... @@
 
-@@ -168,9 +195,9 @@
+@@ -156,9 +182,9 @@
+   "source": "chat_1",
    "project_id": "1327e7c0-8479-4ab7-a319-c4dc944daeb5",
    "viewport": {
 -    "x": 0,
@@ -112,7 +130,7 @@ elided):
 +    "y": -40,
 +    "zoom": 0.85
    },
-   "version": 1
+   "schema": 2
  }
 ```
 
@@ -130,19 +148,17 @@ rocketride diff old.pipe new.pipe
 Pipeline diff: 1 node added, 2 nodes changed, 2 edges added, 1 edge removed, layout changed
 
 Nodes
-  + reranker_1 (reranker_cohere)
-  ~ llm_1 provider: llm_openai -> llm_anthropic
+  + reranker_1 (rocketride.rerank_cohere)
+  ~ llm_1 provider: rocketride.llm_openai -> rocketride.llm_anthropic
 
 Edges
-  + qdrant_1 --documents--> reranker_1
+  + qdrant_1 --questions--> reranker_1
   + reranker_1 --documents--> prompt_1
   - qdrant_1 --documents--> prompt_1
 
 Config
   llm_1
-    + config.claude-sonnet-4-6 = {"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"}
-    - config.openai-4o = {"apikey": "${ROCKETRIDE_OPENAI_KEY}"}
-    ~ config.profile: openai-4o -> claude-sonnet-4-6
+    ~ config.model: gpt-4o -> claude-sonnet-4-6
   prompt_1
     ~ config.instructions[0]: Answer using only the retrieved context. -> Answer using only the retrieved context. Cite the source document for every claim.
 
@@ -165,11 +181,11 @@ the CI job below posts on the pull request:
 **Pipeline diff:** 1 node added, 2 nodes changed, 2 edges added, 1 edge removed, layout changed
 
 **Nodes**
-- `+` `reranker_1` (`reranker_cohere`)
-- ~ `llm_1` provider: `llm_openai` → `llm_anthropic`
+- `+` `reranker_1` (`rocketride.rerank_cohere`)
+- ~ `llm_1` provider: `rocketride.llm_openai` → `rocketride.llm_anthropic`
 
 **Edges**
-- `+` `qdrant_1` --`documents`--> `reranker_1`
+- `+` `qdrant_1` --`questions`--> `reranker_1`
 - `+` `reranker_1` --`documents`--> `prompt_1`
 - `-` `qdrant_1` --`documents`--> `prompt_1`
 
@@ -177,9 +193,7 @@ the CI job below posts on the pull request:
 
 | Node | Field | Change |
 | --- | --- | --- |
-| `llm_1` | `config.claude-sonnet-4-6` | + `{"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"}` |
-| `llm_1` | `config.openai-4o` | - `{"apikey": "${ROCKETRIDE_OPENAI_KEY}"}` |
-| `llm_1` | `config.profile` | `openai-4o` → `claude-sonnet-4-6` |
+| `llm_1` | `config.model` | `gpt-4o` → `claude-sonnet-4-6` |
 | `prompt_1` | `config.instructions[0]` | `Answer using only the retrieved context.` → `Answer using only the retrieved context. Cite the source document for every claim.` |
 
 _Layout (ui/viewport) changed._
@@ -288,5 +302,5 @@ quality, and **diff** it to see exactly what changed between revisions — the s
 lint / test / review loop teams already run on their source, now applied to their
 AI pipelines. A reviewer approving "OpenAI → Anthropic, added a reranker, tightened
 the prompt" is reviewing the pipeline; a reviewer squinting at `"x": 900` → `"x":
-1120` is reviewing the canvas. `rocketride diff` makes sure they only ever have to
+1132` is reviewing the canvas. `rocketride diff` makes sure they only ever have to
 do the first.

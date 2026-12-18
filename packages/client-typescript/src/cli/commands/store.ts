@@ -31,7 +31,8 @@
 
 import * as fs from 'fs';
 import { Command } from 'commander';
-import { addConnectionOptions, connectClient, runCliCommand } from '../common';
+import { addConnectionOptions, connectClient, formatWhen, runCliCommand } from '../common';
+import type { RocketRideClient } from '../../client/client';
 
 /**
  * Locale the listing's grouped numbers are pinned to. The host locale
@@ -40,6 +41,54 @@ import { addConnectionOptions, connectClient, runCliCommand } from '../common';
  * listing is kept byte-compatible with it.
  */
 const BYTE_COUNT_LOCALE = 'en-US';
+
+/** Bytes read from the local file and sent per `fsWrite`. */
+const UPLOAD_CHUNK = 65536;
+
+/**
+ * Upload a local file to a store path through the write-handle API.
+ *
+ * The store file is replaced only when the handle is committed
+ * (`fsClose(handle, 'w')`), and a commit replaces it with whatever the handle
+ * received. So the local file is opened, and its first chunk read, before
+ * any handle exists: a path that is missing, a folder, or unreadable fails
+ * here with the store file untouched. A failure after the open (a read
+ * error, a lost connection) sends no commit from here, and a write that is
+ * not closed is not saved: the server discards a write handle still open
+ * when the client's connection ends, so the store file keeps its previous
+ * content (a new file is not created).
+ *
+ * @param client - The connected client.
+ * @param storePath - The store path to write.
+ * @param localFile - The local file to upload.
+ * @throws Error when the local file cannot be opened or read, or a store call fails (no commit was sent; the server discards the open handle when the connection ends, so the store file keeps its previous content).
+ */
+async function uploadFile(client: RocketRideClient, storePath: string, localFile: string): Promise<void> {
+	const file = await fs.promises.open(localFile, 'r');
+	try {
+		// Each chunk gets its own buffer: the client may still hold the previous one
+		const readChunk = async (): Promise<Uint8Array> => {
+			const buffer = Buffer.alloc(UPLOAD_CHUNK);
+			const { bytesRead } = await file.read(buffer, 0, UPLOAD_CHUNK, null);
+			return buffer.subarray(0, bytesRead);
+		};
+
+		// Read before opening the handle: a folder opens on some systems and fails only on read
+		let chunk = await readChunk();
+
+		// The source is readable: open the store handle and stream the file through it
+		const { handle } = await client.fsOpen(storePath, 'w');
+		while (chunk.length > 0) {
+			await client.fsWrite(handle, chunk);
+			chunk = await readChunk();
+		}
+
+		// Every byte was sent: commit, which replaces the store file
+		await client.fsClose(handle, 'w');
+	} finally {
+		await file.close();
+	}
+}
 
 /**
  * Register the `store` command group on the program.
@@ -127,28 +176,15 @@ export function registerStoreCommands(program: Command): void {
 		.option('--file <localFile>', 'Local file to upload')
 		.option('--content <text>', 'Inline text content')
 		.action(async (filePath, options) => {
-			await runCliCommand(options, async (out) => {
+			// The store path is remote; the one local input is the file --file uploads
+			await runCliCommand(options, [options.file], async (out) => {
 				if (!options.file && options.content === undefined) {
 					return out.fail('Either --file or --content is required');
 				}
 				const client = await connectClient(options);
 				if (options.file) {
 					// Stream the local file through the store handle API
-					const { handle } = await client.fsOpen(filePath, 'w');
-					try {
-						const stream = fs.createReadStream(options.file);
-						for await (const chunk of stream) {
-							await client.fsWrite(handle, chunk as Uint8Array);
-						}
-						await client.fsClose(handle, 'w');
-					} catch (err) {
-						try {
-							await client.fsClose(handle, 'w');
-						} catch {
-							/* best-effort */
-						}
-						throw err;
-					}
+					await uploadFile(client, filePath, options.file);
 				} else {
 					await client.fsWriteString(filePath, options.content);
 				}
@@ -202,7 +238,7 @@ export function registerStoreCommands(program: Command): void {
 				} else {
 					const details: string[] = [];
 					if (result.size !== undefined) details.push(`size: ${result.size.toLocaleString(BYTE_COUNT_LOCALE)}`);
-					if (result.modified) details.push(`modified: ${new Date(result.modified * 1000).toISOString()}`);
+					if (result.modified) details.push(`modified: ${formatWhen(result.modified)}`);
 					out.line(`${filePath}: ${result.type}${details.length ? ` (${details.join(', ')})` : ''}`);
 				}
 				out.result({ path: filePath, ...result });

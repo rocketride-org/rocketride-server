@@ -11,10 +11,11 @@ Future:
 - Speaker diarization
 """
 
-from .kokoro_loader import KokoroLoader
+from .kokoro_loader import Kokoro, KokoroLoader
 from .whisper import Whisper, WhisperLoader
 
 __all__ = [
+    'Kokoro',
     'KokoroLoader',
     'Whisper',
     'WhisperLoader',

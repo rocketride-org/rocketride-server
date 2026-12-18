@@ -41,17 +41,17 @@ def pipeline(request, output):
     """Build a real streaming pipeline with stock persistence sinks."""
     lanes = {'media_inspect': ['image'], 'media_speech': ['audio'], 'media_render': ['image', 'audio', 'video']}[NODE]
     components = [
-        {'id': 'source', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
-        {'id': 'parse', 'provider': 'parse', 'config': {}, 'input': [{'from': 'source', 'lane': 'tags'}]},
+        {'id': 'source', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}},
+        {'id': 'parse', 'provider': 'rocketride.parse', 'config': {}, 'input': [{'from': 'source', 'lane': 'tags'}]},
         {
             'id': 'media',
-            'provider': NODE,
-            'config': {'profile': 'default', 'default': {'request': json.dumps(request)}},
+            'provider': f'rocketride.{NODE}',
+            'config': {'request': json.dumps(request)},
             'input': [{'from': 'parse', 'lane': 'video'}],
         },
         {
             'id': 'answer',
-            'provider': 'response_answers',
+            'provider': 'rocketride.response_answers',
             'config': {'laneName': 'answers'},
             'input': [{'from': 'media', 'lane': 'answers'}],
         },
@@ -60,12 +60,12 @@ def pipeline(request, output):
         components.append(
             {
                 'id': 'save_' + lane,
-                'provider': 'filestore',
-                'config': {'profile': 'default', 'default': {'targetDir': output + '/' + lane, 'onConflict': 'unique'}},
+                'provider': 'rocketride.filestore',
+                'config': {'targetDir': output + '/' + lane, 'onConflict': 'unique'},
                 'input': [{'from': 'media', 'lane': lane}],
             }
         )
-    return {'version': 1, 'project_id': str(uuid.uuid4()), 'components': components}
+    return {'schema': 2, 'version': 1, 'project_id': str(uuid.uuid4()), 'components': components}
 
 
 def requests():
@@ -117,8 +117,11 @@ async def test_streamed_operations_through_engine(client, media, record_property
             if request['mode'] == 'probe':
                 assert answer['width'] == 320 and answer['height'] == 180
             if request['mode'] in ('stills', 'pieces', 'render'):
+                # The file sink writes inside the caller's node storage: the session lists it there
                 lane = {'stills': 'image', 'pieces': 'audio', 'render': 'video'}[request['mode']]
-                entries = (await client.fs_list_dir(root + '/' + request['mode'] + '/' + lane))['entries']
+                # (a person's folder is one an org; a standalone server's one org is local)
+                folder = '.node-storage/local/' + root + '/' + request['mode'] + '/' + lane
+                entries = (await client.fs_list_dir(folder))['entries']
                 assert any(entry['type'] == 'file' and entry['size'] > 0 for entry in entries)
         finally:
             await client.terminate(token)

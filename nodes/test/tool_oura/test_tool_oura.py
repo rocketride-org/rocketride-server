@@ -27,12 +27,12 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 # ---------------------------------------------------------------------------
@@ -62,20 +62,6 @@ def _build_import_stubs():
     runtime (depends, rocketlib, ai.common) — stub all of it.
     """
     requests = MagicMock()
-    # Use real exception classes so oura_client's except clauses (which
-    # reference these) can actually catch them under the stub.
-    requests.Timeout = TimeoutError
-    requests.ConnectionError = ConnectionError
-    requests.RequestException = Exception
-
-    class _HTTPError(Exception):
-        """Stand-in for requests.HTTPError, which carries the failed response."""
-
-        def __init__(self, *args, response=None):
-            super().__init__(*args)
-            self.response = response
-
-    requests.HTTPError = _HTTPError
 
     # oura_client compares against named HTTP status codes per repo convention
     # (from requests.status_codes import codes); mirror the real values here.
@@ -91,9 +77,15 @@ def _build_import_stubs():
     status_codes.codes = _Codes
     requests.status_codes = status_codes
 
+    # The real base: its ``config`` property resolves self.glb.connConfig against the engine's
+    # schema for tool_oura (rocketlib.filters is never stubbed); the stub stands in for the rest.
+    from rocketlib.filters import IGlobalBase
+
     rocketlib = MagicMock()
     rocketlib.IInstanceBase = object  # must be a real class for inheritance
-    rocketlib.IGlobalBase = object
+    rocketlib.IGlobalBase = IGlobalBase
+    rocketlib.engine = importlib.import_module('rocketlib.engine')
+    rocketlib.config = importlib.import_module('rocketlib.config')
     rocketlib.tool_function = lambda **kwargs: lambda f: f  # pass-through decorator
     rocketlib.debug = lambda *a, **kw: None
     rocketlib.error = lambda *a, **kw: None
@@ -118,7 +110,6 @@ def _build_import_stubs():
         'ai': MagicMock(),
         'ai.common': MagicMock(),
         'ai.common.utils': ai_common_utils,
-        'ai.common.config': MagicMock(),
     }
 
 
@@ -324,7 +315,7 @@ def _resp(status, payload=None, text='', headers=None):
     resp = MagicMock()
     resp.status_code = status
     resp.text = text
-    resp.reason = 'reason'
+    resp.reason_phrase = 'reason'
     resp.headers = headers or {}
     if payload is None:
         resp.json.side_effect = ValueError('no json')
@@ -408,48 +399,58 @@ def test_date_helpers_reject_non_iso_types():
 
 
 # ---------------------------------------------------------------------------
-# IGlobal._get_token credential precedence
+# IGlobal token: the node's Access Token setting, or its Oura connection; never the process env
 # ---------------------------------------------------------------------------
 
 
-def test_get_token_node_config_wins_over_all():
+def _begin(conn_config):
+    """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
+    glb = glb_mod.IGlobal.__new__(glb_mod.IGlobal)
+    glb.glb = MagicMock(logicalType='rocketride.tool_oura', connConfig=conn_config)
+    depends_stub = MagicMock()
+    depends_stub.load_depends = lambda *a, **kw: None
+    with patch.dict(sys.modules, {'depends': depends_stub}):
+        glb.beginGlobal()
+    return glb
+
+
+def test_begin_global_reads_and_strips_the_configured_token():
     with patch.dict('os.environ', {'ROCKETRIDE_OURA_TOKEN': 'env-token'}):
-        token = glb_mod.IGlobal._get_token({'token': 'cfg-token'}, {'token': 'conn-token'})
-    assert token == 'cfg-token'
+        assert _begin({'token': '  cfg-token  '}).token == 'cfg-token'
 
 
-def test_get_token_falls_back_to_connection_config():
+def _no_connection(monkeypatch):
+    """The node's server, refusing every connection: what a node with no token gets when none is chosen."""
+
+    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
+        raise RuntimeError('this node has no connection chosen')
+
+    monkeypatch.setattr(glb_mod.IGlobal, 'server', MagicMock(credentials=credentials), raising=False)
+
+
+def test_begin_global_has_no_process_env_fallback(monkeypatch):
+    # A node with no token asks for its Oura connection; the process environment's token is never read
+    _no_connection(monkeypatch)
     with patch.dict('os.environ', {'ROCKETRIDE_OURA_TOKEN': 'env-token'}):
-        token = glb_mod.IGlobal._get_token({}, {'token': 'conn-token'})
-    assert token == 'conn-token'
+        with pytest.raises(Exception, match='no Oura connection could be had') as refused:
+            _begin({})
+    assert 'env-token' not in str(refused.value)
 
 
-def test_get_token_falls_back_to_environment():
-    with patch.dict('os.environ', {'ROCKETRIDE_OURA_TOKEN': 'env-token'}):
-        token = glb_mod.IGlobal._get_token({}, {})
-    assert token == 'env-token'
+def test_begin_global_reads_a_whitespace_only_token_as_none(monkeypatch):
+    _no_connection(monkeypatch)
+    with pytest.raises(Exception, match='no Oura connection could be had'):
+        _begin({'token': '   '})
 
 
-def test_get_token_empty_when_no_source():
-    with patch.dict('os.environ', {}, clear=False):
-        import os
-
-        os.environ.pop('ROCKETRIDE_OURA_TOKEN', None)
-        token = glb_mod.IGlobal._get_token({}, {})
-    assert token == ''
-
-
-def test_get_token_strips_whitespace_and_skips_blank_values():
-    # A whitespace-only node-config token must not shadow the next source.
-    with patch.dict('os.environ', {'ROCKETRIDE_OURA_TOKEN': ''}):
-        token = glb_mod.IGlobal._get_token({'token': '   '}, {'token': '  conn-token  '})
-    assert token == 'conn-token'
-
-
-def test_get_token_whitespace_only_env_yields_empty():
-    with patch.dict('os.environ', {'ROCKETRIDE_OURA_TOKEN': '   '}):
-        token = glb_mod.IGlobal._get_token({}, {})
-    assert token == ''
+def test_no_token_at_all_names_the_setting_and_the_connection_never_a_variable(monkeypatch):
+    # A connection that gave no token: the start fails naming where a token is written
+    monkeypatch.setattr(glb_mod.IGlobal, '_fetch_connection', lambda self: '')
+    with pytest.raises(Exception) as refused:
+        _begin({})
+    message = str(refused.value)
+    assert "the node's Access Token setting" in message and 'Oura connection' in message
+    assert 'ROCKETRIDE_' not in message and '${' not in message
 
 
 # ---------------------------------------------------------------------------
@@ -459,7 +460,7 @@ def test_get_token_whitespace_only_env_yields_empty():
 
 def _make_instance():
     inst = inst_mod.IInstance.__new__(inst_mod.IInstance)
-    inst.IGlobal = type('FakeGlobal', (), {'token': 'tok'})()
+    inst.IGlobal = type('FakeGlobal', (), {'client': 'the-client'})()
     return inst
 
 
@@ -687,46 +688,71 @@ def test_escape_hatches_exclude_ring_battery_level():
 def test_call_returns_parsed_json_on_success():
     """A successful response is parsed and handed back to the caller."""
     with patch.object(mod, 'get_with_retry', return_value=_resp(200, {'data': [{'id': '1'}]})):
-        assert mod.call('tok', '/usercollection/daily_sleep') == {'data': [{'id': '1'}]}
+        assert mod.call(MagicMock(), '/usercollection/daily_sleep') == {'data': [{'id': '1'}]}
 
 
-def test_call_sends_bearer_token_and_drops_none_params():
-    """The bearer header is set and None-valued params are stripped."""
+def test_open_client_carries_the_bearer_token_and_base_url():
+    """The client the IGlobal opens sends the bearer header to the Oura base URL, ignoring the environment."""
+    with mod.open_client('tok') as client:
+        assert client.headers['Authorization'] == 'Bearer tok'
+        assert str(client.base_url).rstrip('/') == mod.BASE_URL
+        assert client.trust_env is False
+
+
+def test_open_client_keeps_no_cookie():
+    """A cookie an answer sets is not kept, so nothing of one call reaches the next."""
+    with mod.open_client('tok') as client:
+        request = httpx.Request('GET', mod.BASE_URL + '/usercollection/daily_sleep')
+        answer = httpx.Response(200, headers={'Set-Cookie': 'sid=one-caller; Path=/'}, request=request)
+        client.cookies.extract_cookies(answer)
+
+        assert len(client.cookies.jar) == 0
+
+
+def test_call_sends_through_the_client_and_drops_none_params():
+    """The request goes through the caller's client and None-valued params are stripped."""
+    client = MagicMock()
     fake = MagicMock(return_value=_resp(200, {}))
     with patch.object(mod, 'get_with_retry', fake):
-        mod.call('tok', '/usercollection/daily_sleep', params={'start_date': '2026-07-01', 'next_token': None})
+        mod.call(client, '/usercollection/daily_sleep', params={'start_date': '2026-07-01', 'next_token': None})
     kwargs = fake.call_args.kwargs
-    assert kwargs['headers']['Authorization'] == 'Bearer tok'
+    assert kwargs['client'] is client
+    assert fake.call_args.args == ('/usercollection/daily_sleep',)
     assert kwargs['params'] == {'start_date': '2026-07-01'}
+
+
+def _status_error(resp):
+    """The error httpx raises for a failed status, carrying the response."""
+    return httpx.HTTPStatusError(str(resp.status_code), request=httpx.Request('GET', mod.BASE_URL), response=resp)
 
 
 def test_call_maps_http_error_through_map_error():
     """A non-retryable status still yields the status-specific message."""
-    err = mod.requests.HTTPError('401', response=_resp(401, {'detail': 'invalid token'}))
+    err = _status_error(_resp(401, {'detail': 'invalid token'}))
     with patch.object(mod, 'get_with_retry', side_effect=err):
         with pytest.raises(ValueError, match='authentication failed'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(MagicMock(), '/usercollection/daily_sleep')
 
 
 def test_call_timeout_survives_retry_as_timeout_message():
     """A timeout that outlives the retry policy is reported as a timeout."""
-    with patch.object(mod, 'get_with_retry', side_effect=mod.requests.Timeout()):
+    with patch.object(mod, 'get_with_retry', side_effect=httpx.ReadTimeout('slow')):
         with pytest.raises(ValueError, match='timed out'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(MagicMock(), '/usercollection/daily_sleep')
 
 
 def test_call_connection_error_survives_retry_as_request_failed():
     """A connection error that outlives the retry policy is reported clearly."""
-    with patch.object(mod, 'get_with_retry', side_effect=mod.requests.ConnectionError('boom')):
+    with patch.object(mod, 'get_with_retry', side_effect=httpx.ConnectError('boom')):
         with pytest.raises(ValueError, match='request failed'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(MagicMock(), '/usercollection/daily_sleep')
 
 
 def test_call_non_json_success_body_raises():
     """A 2xx with an unparseable body is reported instead of returned raw."""
     with patch.object(mod, 'get_with_retry', return_value=_resp(200)):
         with pytest.raises(ValueError, match='non-JSON'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(MagicMock(), '/usercollection/daily_sleep')
 
 
 # ---------------------------------------------------------------------------
@@ -734,20 +760,36 @@ def test_call_non_json_success_body_raises():
 # ---------------------------------------------------------------------------
 
 
-def test_begin_global_raises_when_no_token_available():
-    """No token from any source fails the pipeline early with a node-specific message."""
+def test_begin_global_installs_depends_before_reading_the_token():
+    """The node imports `depends` lazily in beginGlobal; the bootstrap stubs were removed after import."""
+    calls = []
     glb = glb_mod.IGlobal.__new__(glb_mod.IGlobal)
-    glb.IEndpoint = MagicMock()
-    glb.IEndpoint.endpoint.openMode = object()  # anything but OPEN_MODE.CONFIG
-    glb.glb = MagicMock(logicalType='tool_oura', connConfig={})
-
-    # beginGlobal imports `depends` lazily at call time, and the bootstrap
-    # stubs were removed after import — re-inject one just for this call.
+    glb.glb = MagicMock(logicalType='rocketride.tool_oura', connConfig={'token': 'cfg-token'})
     depends_stub = MagicMock()
-    depends_stub.load_depends = lambda *a, **kw: None
+    depends_stub.load_depends = lambda *a, **kw: calls.append(a)
 
     with patch.dict(sys.modules, {'depends': depends_stub}):
-        with patch.object(glb_mod.Config, 'getNodeConfig', return_value={}):
-            with patch.dict(os.environ, {'ROCKETRIDE_OURA_TOKEN': ''}, clear=False):
-                with pytest.raises(Exception, match='token is required'):
-                    glb.beginGlobal()
+        glb.beginGlobal()
+    assert len(calls) == 1 and glb.token == 'cfg-token'
+    glb.endGlobal()
+
+
+def test_client_is_built_once_at_start_and_closed_at_end():
+    """The one client is opened at start; two tool calls send through it; endGlobal closes it."""
+    glb = _begin({'token': 'cfg-token'})
+    client = glb.client
+    assert isinstance(client, httpx.Client)
+    assert client.headers['Authorization'] == 'Bearer cfg-token'
+
+    inst = inst_mod.IInstance.__new__(inst_mod.IInstance)
+    inst.IGlobal = glb
+    fake = MagicMock(return_value=_resp(200, {'id': 'me'}))
+    with patch.object(mod, 'get_with_retry', fake):
+        inst.personal_info({})
+        inst.personal_info({})
+    assert fake.call_count == 2
+    assert all(call.kwargs['client'] is client for call in fake.call_args_list)
+
+    glb.endGlobal()
+    assert client.is_closed
+    assert glb.client is None

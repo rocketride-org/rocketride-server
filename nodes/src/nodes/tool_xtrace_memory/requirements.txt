@@ -1,2 +1,5 @@
-requests
+# tool_xtrace_memory talks to the xTrace Memory API with httpx, retried with
+# tenacity. Declares the dependencies only; both are already present in the
+# engine. No SDK.
+httpx
 tenacity

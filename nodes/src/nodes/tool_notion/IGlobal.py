@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,45 +24,43 @@
 """
 Notion tool node - global (shared) state.
 
-Reads the Notion internal integration secret from the node config.
-Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP client, built from the integration secret of the
+node's Notion connection. Tool logic lives on IInstance via @tool_function.
 """
 
 from __future__ import annotations
 
-import os
+from typing import Optional
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, error, warning
+import httpx
+
+from rocketlib import IGlobalBase
+
+#: Notion's API (a path in notion_client is ``/search``, not ``/v1/search``).
+NOTION_API_URL = 'https://api.notion.com/v1'
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_notion."""
+    """Global state for tool_notion: the HTTP client on the secret of the node's ``notion`` connection."""
 
-    apikey: str = ''
+    client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Fetch the node's Notion connection and build the control's HTTP client from its secret."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        apikey = str(cfg.get('apikey') or os.environ.get('NOTION_API_KEY', '')).strip()
-
-        if not apikey:
-            error('tool_notion: apikey is required — set it in node config or NOTION_API_KEY env var')
-            raise ValueError('tool_notion: apikey is required')
-
-        self.apikey = apikey
-
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = str(cfg.get('apikey') or os.environ.get('NOTION_API_KEY', '')).strip()
-            if not apikey:
-                warning('apikey is required')
-        except Exception as e:
-            warning(str(e))
+        creds = self.server.credentials('notion')
+        self.client = httpx.Client(
+            **httpx_kwargs(),
+            cookies=no_cookies(),
+            base_url=NOTION_API_URL,
+            headers={'Authorization': f'Bearer {creds.fields["apikey"]}'},
+        )
 
     def endGlobal(self) -> None:
-        self.apikey = ''
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

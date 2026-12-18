@@ -86,10 +86,12 @@ Error TikaInstance::extractTextFromPath(const file::Path &path, long flags,
 ///		Handle to the jni
 ///	@param[in] path
 ///		The path to render
-///	@param[in] pBuffer
-///		Ptr to the buffer
-///	@param[in] size
-///		Size of data in the buffer
+///	@param[in] contentType
+///		The content type the object was declared with, parameters
+///		included (its charset); empty for none. Tika takes it as its hint
+///		for the type and the charset
+///	@param[in] buffer
+///		The buffer holding the object's data
 /// @param[in] flags
 ///		Flags to pass to tika api: the entry flags (apLib/entry.hpp)
 ///		plus the SKIP_* media bits (tika.hpp)
@@ -99,6 +101,7 @@ Error TikaInstance::extractTextFromPath(const file::Path &path, long flags,
 ///		Error
 //-----------------------------------------------------------------
 Error TikaInstance::extractTextFromBuffer(const file::Path &path,
+                                          const Text &contentType,
                                           IBuffer &buffer, long flags,
                                           TikaContext &ctx) noexcept {
     // Get the API methods
@@ -112,16 +115,18 @@ Error TikaInstance::extractTextFromBuffer(const file::Path &path,
         // Create a java stream object out of that
         auto javaStream = TikaStream(buffer, methods.m_jni);
 
-        // Setup
+        // Setup: the declared content type goes as a string, empty for none
         auto userData = _reCast<jlong>(&ctx);
         auto javaPath = methods.m_jni.createString(path.plat(false));
+        auto javaContentType = methods.m_jni.createString(contentType);
 
         // And invoke it
-        LOG(Parse, "extractTextFromStream", path.fileName(), size, "...");
+        LOG(Parse, "extractTextFromStream", path.fileName(), contentType, size,
+            "...");
         if (!methods.m_jni.invokeStaticMethod<jboolean>(
                 methods.m_class, methods.m_extractTextFromStreamMethodId,
-                javaStream.stream(), javaPath, _cast<jlong>(size),
-                _cast<jlong>(flags), userData))
+                javaStream.stream(), javaPath, javaContentType,
+                _cast<jlong>(size), _cast<jlong>(flags), userData))
             return APERR(Ec::Failed, "Failed to parse");
         LOG(Parse, "extractTextFromStream", path.fileName(), size, "done");
         return {};

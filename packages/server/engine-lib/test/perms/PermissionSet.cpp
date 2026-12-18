@@ -42,6 +42,37 @@ TEST_CASE("perms::rights") {
     REQUIRE(rights.size() == rightStrings.size());
 }
 
+//-----------------------------------------------------------------------------
+// A STORED RIGHTS VALUE THAT CANNOT BE READ IS AN ERROR, NOT AN ABORT.
+//
+// This reads STORED data, not a node's: the permissions a scan wrote, read
+// back through the checked `_fjc` (filter.source.cpp), so nothing a caller
+// sends reaches it today. It used `_fs` all the same - fromString with
+// Format::NOFAIL and a `.value()` - whose ASSERTD checks in release builds,
+// so a store that had been corrupted or hand-edited ended the whole engine
+// inside a function whose contract is to return an error.
+//-----------------------------------------------------------------------------
+TEST_CASE("perms::a stored rights value that cannot be read is an error") {
+    const auto stored = [](TextView rights) {
+        return _ts(R"({"ownerId": "owner-1", "index": 0, "perms": [)",
+                   R"({"principalId": "u:1000", "rights": ")", rights,
+                   R"("}]})");
+    };
+
+    SECTION("a rights value nobody defined") {
+        auto read = _fjc<perms::PermissionSet>(*json::parse(stored("+zz")));
+        REQUIRE(read.hasCcode());
+        INFO(read.ccode().message());
+        REQUIRE(read.ccode().message().find("+zz") != Text::npos);
+    }
+
+    SECTION("a real one still reads") {
+        auto read = _fjc<perms::PermissionSet>(*json::parse(stored("+rw")));
+        REQUIRE(read.hasValue());
+        REQUIRE((*read).perms.size() == 1);
+    }
+}
+
 TEST_CASE("perms::permissionSet") {
     using namespace engine::perms;
 

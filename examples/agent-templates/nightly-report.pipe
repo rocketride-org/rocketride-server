@@ -2,24 +2,22 @@
 	"components": [
 		{
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"parameters": {},
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"id": "reporter_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": {
 				"instructions": [
 					"You write a short daily status report. Use the HTTP request tool to GET the public JSON at https://api.github.com/repos/rocketride-org/rocketride-server, then use the Python tool to compute anything numeric.",
 					"Report: repository name, stars, forks, open issues, last push time. Use only values from the response. Output five lines at most."
 				],
-				"max_waves": 8,
-				"parameters": {}
+				"max_waves": 8
 			},
 			"input": [
 				{
@@ -30,13 +28,9 @@
 		},
 		{
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"config": {
-				"profile": "claude-haiku-4-5",
-				"claude-haiku-4-5": {
-					"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-				},
-				"parameters": {}
+				"model": "claude-haiku-4-5"
 			},
 			"control": [
 				{
@@ -47,10 +41,8 @@
 		},
 		{
 			"id": "memory_1",
-			"provider": "memory_internal",
-			"config": {
-				"type": "memory_internal"
-			},
+			"provider": "rocketride.memory_internal",
+			"config": {},
 			"control": [
 				{
 					"classType": "memory",
@@ -60,9 +52,9 @@
 		},
 		{
 			"id": "tool_http_request_1",
-			"provider": "tool_http_request",
+			"provider": "rocketride.tool_http_request",
 			"config": {
-				"type": "tool_http_request",
+				"type": "rocketride.tool_http_request",
 				"allowPOST": false,
 				"allowPUT": false,
 				"allowPATCH": false,
@@ -77,9 +69,9 @@
 		},
 		{
 			"id": "tool_python_1",
-			"provider": "tool_python",
+			"provider": "rocketride.tool_python",
 			"config": {
-				"type": "tool_python"
+				"type": "rocketride.tool_python"
 			},
 			"control": [
 				{
@@ -90,7 +82,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": {
 				"laneName": "answers"
 			},
@@ -103,5 +95,6 @@
 		}
 	],
 	"project_id": "template-nightly-report",
+	"schema": 2,
 	"version": 1
 }

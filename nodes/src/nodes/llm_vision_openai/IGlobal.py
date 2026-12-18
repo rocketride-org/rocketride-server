@@ -27,11 +27,12 @@ from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
-    """Global lifecycle handler for the OpenAI Vision node."""
+    """Global lifecycle handler for the OpenAI Vision node: its chat uses the key of its ``openai`` connection."""
 
     _chat: ChatBase | None = None
 
     def beginGlobal(self):
+        """Fetch the node's OpenAI connection and build the chat from its key."""
         from depends import depends  # type: ignore
 
         requirements = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt')
@@ -40,7 +41,14 @@ class IGlobal(IGlobalBase):
         from .openai_vision import Chat
 
         bag = self.IEndpoint.endpoint.bag
-        self._chat = Chat(self.glb.logicalType, self.glb.connConfig, bag)
+
+        # The node's connection: the key comes from its fields
+        creds = self.server.credentials('openai')
+
+        self._chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'], process=self.process)
 
     def endGlobal(self):
-        self._chat = None
+        """Close the chat: the clients of its attempts still out are closed and their threads waited for."""
+        chat, self._chat = getattr(self, '_chat', None), None
+        if chat is not None:
+            chat.close()

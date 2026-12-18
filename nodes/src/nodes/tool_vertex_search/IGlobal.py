@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -23,10 +21,28 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Vertex AI Vector Search tool node - global (shared) state.
+
+Reads the region and index ids from the resolved node config, authenticates
+through the shared GCP definitions (gcp.authType) and holds the index endpoint
+handle every instance call goes through.
+"""
+
 from __future__ import annotations
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, debug, warning
+import os
+from rocketlib import IGlobalBase, debug
+
+from depends import depends
+
+from nodes.core.google_errors import credentials_sentence, sentence
+
+# google.cloud.aiplatform is imported at module scope, so the requirements are
+# installed before that happens. This module is only imported on the run path
+# (config mode imports the validator alone), so the install never runs while a
+# user is merely opening the node's settings panel.
+depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
 try:
     from google.cloud import aiplatform
@@ -36,6 +52,13 @@ except ImportError:
 _VERTEX_SCOPES = ['https://www.googleapis.com/auth/cloud-platform']
 
 
+#: The node's title, which starts every sentence the person is shown.
+TITLE = 'Vertex AI Vector Search'
+
+#: What a NotFound from Vertex means: the endpoint the node names is not there (the old save-time probe said so).
+NOT_FOUND = "the index endpoint does not exist: check the node's Index Endpoint ID, Location and Project ID"
+
+
 class IGlobal(IGlobalBase):
     """Global state for Vertex AI Vector Search node."""
 
@@ -43,36 +66,50 @@ class IGlobal(IGlobalBase):
     deployed_index_id: str = ''
     location: str = 'us-central1'
     project_id: str = ''
+    auth_type: str = 'adc'
 
     def beginGlobal(self) -> None:
-        """Connect to the configured Vertex Matching Engine index endpoint."""
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Connect to the configured Vertex Matching Engine index endpoint.
 
+        Saving the node no longer contacts Google, so this is where a
+        key Google refuses, missing credentials, an index endpoint that does
+        not exist or a deployed index that is not on it is named, in one
+        sentence (see ``google_errors``); the SDK's text goes to the debug log
+        and stays on the raised error's cause.
+
+        Raises:
+            ImportError: google-cloud-aiplatform is not installed.
+            ValueError: An index id is blank.
+            RuntimeError: The credentials could not be built, the endpoint
+                could not be opened, or the deployed index is not on it.
+        """
         if aiplatform is None:
             raise ImportError('google-cloud-aiplatform is not installed.')
 
         # deferred: engine-path import
         from nodes.core.gcp_auth import get_gcp_credentials
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        self.location = str((cfg.get('location') or 'us-central1')).strip()
-        index_endpoint_id = str((cfg.get('indexEndpointId') or '')).strip()
-        self.deployed_index_id = str((cfg.get('deployedIndexId') or '')).strip()
-
+        # The resolved config: the active gcp.authType branch flattened beside the
+        # index settings, both ids required by the schema
+        cfg = self.config
+        self.location = cfg.location.strip()
+        index_endpoint_id = cfg.indexEndpointId.strip()
+        self.deployed_index_id = cfg.deployedIndexId.strip()
+        self.auth_type = cfg.get('authType', 'adc')
         if not index_endpoint_id or not self.deployed_index_id:
-            raise ValueError('indexEndpointId and deployedIndexId are required for Vertex AI Vector Search.')
+            raise ValueError(f"{TITLE}: no index to search: set the node's Index Endpoint ID and Deployed Index ID")
 
         # Auth
         try:
             creds, self.project_id = get_gcp_credentials(cfg, scopes=_VERTEX_SCOPES)
         except Exception as e:
-            warning(f'Vertex AI authentication failed: {e}')
-            raise
+            debug(f'tool_vertex_search: credentials failed: {type(e).__name__}: {e}')
+            raise RuntimeError(credentials_sentence(TITLE, cfg, e, NOT_FOUND)) from e
 
-        # Pass project/location/credentials to the endpoint constructor — do not
-        # call aiplatform.init(), which mutates process-global SDK state.
+        # Pass project/location/credentials to the endpoint constructor - do not
+        # call aiplatform.init(), which mutates process-global SDK state. The
+        # constructor reads the endpoint from Google, so a refused key or a
+        # missing endpoint shows here.
         try:
             self.index_endpoint = aiplatform.MatchingEngineIndexEndpoint(
                 index_endpoint_name=index_endpoint_id,
@@ -81,32 +118,17 @@ class IGlobal(IGlobalBase):
                 credentials=creds,
             )
             deployed = list(getattr(self.index_endpoint, 'deployed_indexes', None) or [])
-            deployed_ids = {str(getattr(idx, 'id', '') or '') for idx in deployed}
-            if self.deployed_index_id not in deployed_ids:
-                raise ValueError(
-                    f'deployedIndexId {self.deployed_index_id!r} is not deployed on index endpoint {index_endpoint_id}.'
-                )
-            debug(f'tool_vertex_search: connected to index endpoint {index_endpoint_id}')
         except Exception as e:
-            warning(f'Vertex AI connection check failed: {e}')
-            raise
+            debug(f'tool_vertex_search: index endpoint failed: {type(e).__name__}: {e}')
+            raise RuntimeError(sentence(TITLE, e, NOT_FOUND, self.auth_type)) from e
 
-    def validateConfig(self) -> None:
-        """Warn on missing auth or required Vertex index settings."""
-        # deferred: engine-path import
-        from nodes.core.gcp_auth import get_gcp_credentials, GCPAuthError
-
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            get_gcp_credentials(cfg, scopes=_VERTEX_SCOPES)
-            if not str(cfg.get('indexEndpointId') or '').strip():
-                warning('indexEndpointId is required')
-            if not str(cfg.get('deployedIndexId') or '').strip():
-                warning('deployedIndexId is required')
-        except GCPAuthError as e:
-            warning(f'Auth configuration error: {e}')
-        except Exception as e:
-            warning(str(e))
+        deployed_ids = {str(getattr(idx, 'id', '') or '') for idx in deployed}
+        if self.deployed_index_id not in deployed_ids:
+            raise RuntimeError(
+                f'{TITLE}: the deployed index is not on the index endpoint: '
+                "check the node's Deployed Index ID and Index Endpoint ID"
+            )
+        debug(f'tool_vertex_search: connected to index endpoint {index_endpoint_id}')
 
     def endGlobal(self) -> None:
         """Drop the index endpoint handle."""

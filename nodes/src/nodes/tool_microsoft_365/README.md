@@ -112,9 +112,11 @@ Write, delete, and sharing calls can be refused by the configured access tier or
 
 Choose the authentication mode and the narrowest access tier for each service. The five services are independently configured, so setting a high tier for one does not broaden another service.
 
+The access tier and the safety flags (`allowHardDelete`, `allowPublicSharing`) are the node's configuration, read once when the pipeline starts, not per-call parameters: a call cannot raise the tier or turn a flag on, and a call that passes one is refused. Only a flag that is explicitly on enables its operation. A tier that was never set takes the service's default below; an empty one is `readonly`, and a tier the service does not offer fails the node's start.
+
 ### Microsoft authentication
 
-Every service exposes `microsoft.authType`, defaulting to `service`: an Entra app using the client-credentials flow (`microsoft.tenantId` / `microsoft.clientId` / `microsoft.clientSecret`), acting as `microsoft.userPrincipalName` (app-only calls target `/users/{upn}`). The `user` mode is OAuth via the RocketRide broker: the `microsoft.oAuthButton` sign-in populates `microsoft.userToken`, which the broker refreshes automatically. Application (`service`) permissions always require admin consent.
+Every service exposes `microsoft.authType`, defaulting to `service`: an Entra app using the client-credentials flow, held by a **Microsoft 365 users connection** (see [Connection](#connection-app-mode) below), acting as `microsoft.userPrincipalName` (app-only calls target `/users/{upn}`). The node itself holds no tenant, client ID or secret. The `user` mode is OAuth via the RocketRide broker: the `microsoft.oAuthButton` sign-in populates `microsoft.userToken`, which the broker refreshes automatically, and needs no connection. Application (`service`) permissions always require admin consent.
 
 ### Excel
 
@@ -138,9 +140,16 @@ Word defaults to `write`; `readonly` allows only `word_read_text`. There are no 
 
 ## Authentication
 
-Every service authenticates through the shared Microsoft Graph credential and request machinery in `graph_client.py` — the one copy every service's `client.py` binds via `functools.partial`. Credential construction validates its token endpoint against Microsoft's own Entra ID (Azure AD) host (`login.microsoftonline.com`) only, and validates the broker refresh URL against `https` plus a trusted broker host (`oauth2.rocketride.ai` / `oauth.rocketride.ai`, or `RR_OAUTH_BROKER_URL` for a self-hosted broker) — so a tampered stored token can never redirect credentials elsewhere. The broker-backed refresh fails loud on HTTP rejection, connection errors, malformed bodies, and 200 responses without an access token, and clears a stale expiry so a fresh token is never re-refreshed per call. Scope diagnostics (`token_scope_report`) back each service's `validateConfig`, its `check_connection` tool, and `build_auth`, so the three checks cannot drift. Requests retry `429`/`5xx` with exponential backoff; permission `401`/`403` and other errors fail fast with an agent-readable message.
+Every service authenticates through the shared Microsoft Graph credential and request machinery in `graph_client.py` — the one copy every service's `client.py` binds via `functools.partial`. In the `user` mode, credential construction validates its token endpoint against Microsoft's own Entra ID (Azure AD) host (`login.microsoftonline.com`) only, and validates the broker refresh URL against `https` plus a trusted broker host (`oauth2.rocketride.ai` / `oauth.rocketride.ai`, or, for a self-hosted broker, the host the operator sets as `RR_OAUTH_BROKER_URL` on the RocketRide server, which hands it to the task; the node never reads it from the environment) — so a tampered stored token can never redirect credentials elsewhere. The broker-backed refresh fails loud on HTTP rejection, connection errors, malformed bodies, and 200 responses without an access token, and clears a stale expiry so a fresh token is never re-refreshed per call. Scope diagnostics (`token_scope_report`) back each service's `validateConfig`, its `check_connection` tool, and `build_auth`, so the three checks cannot drift. Requests retry `429`/`5xx` with exponential backoff; permission `401`/`403` and other errors fail fast with an agent-readable message.
 
 Register the app in the Entra admin center (`entra.microsoft.com` → App registrations) and grant the Graph permission each service's Configuration section names, with admin consent required for application (`service`) permissions.
+
+### Connection (app mode)
+
+In the `service` (app) mode the node takes its credential from a **Microsoft 365 users connection** (Settings > Agent Connections), kept encrypted in the server's keyring: the app registration's tenant (its Directory ID or a domain such as `contoso.onmicrosoft.com`), its client ID and a client secret, and the **users** (user principal names) it may act as. A connection's list may hold a pattern (`*@contoso.com`): it admits every acting user it matches. Choose the connection for the node (for yourself, your team or the workspace). The `user` mode asks for none.
+
+- The node fetches the tenant, client ID and secret when the pipeline starts, and signs in with them itself, as an app (client credentials), on its first Graph request: a secret that Microsoft no longer accepts passes the start and fails that request. A connection changed later is used when the node next starts.
+- `microsoft.userPrincipalName` must be a user the connection lists, written as the connection lists it and with no spaces around it; the node refuses to start otherwise. A name holding `/`, `?`, a backslash, whitespace or a control character is refused at start: no directory writes a name that way, and the name is written into the Graph path (`/users/<name>`). A name with other characters a URL reserves is sent encoded, so a guest's user principal name (which holds `#EXT#`) works as it is written.
 
 ## Notes
 
@@ -163,7 +172,7 @@ Register the app in the Entra admin center (`entra.microsoft.com` → App regist
 - `outlook_calendar_create_event` / `outlook_calendar_update_event` accept `start`/`end` as either a plain `'YYYY-MM-DDTHH:MM:SS'` string (wrapped as UTC) or an already-shaped `{dateTime, timeZone}` object.
 - `attendees` invites are sent by Graph itself as part of creating/updating the event — the `write` tier gates the Graph call, not a separate "send" step.
 - `outlook_calendar_find_meeting_times` needs a delegated (signed-in user) context on Microsoft's side and may not be supported under app-only (client-credentials) authentication.
-- `outlook_calendar_delta_sync` takes `start`/`end` on the first call; pass the returned `delta_link` back in on subsequent calls to fetch only what changed.
+- `outlook_calendar_delta_sync` takes `start`/`end` on the first call; pass the returned `delta_link` back in on subsequent calls to fetch only what changed. Only a link of the shape the first call returns is sent: https on `graph.microsoft.com`, path `/v1.0/me/calendarView/delta` when signed in as a user, or `/v1.0/users/<user>/calendarView/delta` in app mode for a user the Microsoft 365 users connection lists. Any other link is refused. One call follows Graph's pages up to 50; past that it returns `next_link` with `delta_link` null, and passing `next_link` back as `delta_link` fetches the rest.
 - Troubleshooting: scope/403 errors — call `outlook_calendar_check_connection`. `access` is `readonly` — every write tool raises `MicrosoftAccessError`; raise `outlook_calendar.access` to `write`. `outlook_calendar_find_meeting_times` fails under app-only auth — this endpoint needs a delegated (signed-in user) context; switch to user OAuth or use `outlook_calendar_get_schedule` instead.
 
 ### Outlook Mail

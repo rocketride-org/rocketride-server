@@ -47,6 +47,21 @@ class IInstance(IInstanceBase):
             raise RuntimeError('HydraDB client is not configured')
         return self.IGlobal.client
 
+    def _collection(self) -> str:
+        """Return the collection every call reads and writes: the node's setting, held by the control.
+
+        A call's settings never name it, so a call cannot point the node at
+        another collection.
+
+        Raises:
+            ValueError: The control holds no collection (it never started),
+                which the client would silently replace with ``default``.
+        """
+        collection = self.IGlobal.collection
+        if not collection:
+            raise ValueError('"collection" must be a non-blank collection name')
+        return collection
+
     # ------------------------------------------------------------------
     # Tool methods
     # ------------------------------------------------------------------
@@ -95,7 +110,7 @@ class IInstance(IInstanceBase):
             raise ValueError('"metadata" must be an object if provided')
 
         client = self._require_client()
-        result = client.store_memory(text.strip(), metadata=metadata)
+        result = client.store_memory(text.strip(), metadata=metadata, collection=self._collection())
         return {'status': 'ok', 'result': result}
 
     @tool_function(
@@ -141,14 +156,14 @@ class IInstance(IInstanceBase):
 
         max_results = args.get('max_results')
         if max_results is None:
-            max_results = self.IGlobal.max_results
+            max_results = self.settings['max_results']
         elif isinstance(max_results, bool) or not isinstance(max_results, int):
             raise ValueError('"max_results" must be an integer')
         else:
             max_results = max(1, min(100, max_results))
 
         client = self._require_client()
-        result = client.query(query.strip(), type='all', max_results=max_results)
+        result = client.query(query.strip(), type='all', max_results=max_results, collection=self._collection())
         results = client.extract_results(result)
         return {'results': results, 'result': result}
 
@@ -193,7 +208,7 @@ class IInstance(IInstanceBase):
             raise ValueError('"source_id" must be a non-empty string if provided')
 
         client = self._require_client()
-        result = client.relations(source_id=source_id.strip() if source_id else None)
+        result = client.relations(source_id=source_id.strip() if source_id else None, collection=self._collection())
         return {'relations': client.unwrap(result), 'result': result}
 
     @tool_function(

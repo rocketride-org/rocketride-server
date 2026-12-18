@@ -21,43 +21,58 @@
 # SOFTWARE.
 # =============================================================================
 
-from rocketlib import IGlobalBase, debug, warning
+import httpx
+from rocketlib import IGlobalBase, debug
 
-from ..landing_ai_base import ensure_dependencies, get_node_config, validate_credentials
+from ..landing_ai_base import api_base, ensure_dependencies
 
 
 class IGlobal(IGlobalBase):
-    """Global configuration for the Landing.ai Parse node."""
+    """
+    Global configuration for the Landing.ai Parse node.
+
+    The node fetches its key when the pipeline starts.
+    """
 
     def __init__(self):
         """Declare instance attributes; heavy initialization happens in beginGlobal."""
         super().__init__()
-        self.parser = None
+        self._parser = None
+        self._http_client = None
 
     def beginGlobal(self):
-        """Install dependencies and build the shared parser instance."""
+        """
+        Fetch the node's Landing.ai connection, install the dependencies and build the shared parser from its key.
+        """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
         debug('Landing.ai Parse Global: starting global initialization')
+
+        # Asked first, so a node with no connection is refused before anything is installed
+        creds = self.server.credentials('landing_ai')
+        base_url = api_base(creds.fields.get('region'))
 
         ensure_dependencies()
 
         from .parse import Parser
 
+        # One httpx client, shared by every parse's ADE client
+        self._http_client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
+
         bag = self.IEndpoint.endpoint.bag
-        self.parser = Parser(self.glb.logicalType, self.glb.connConfig, bag)
+        self._parser = Parser(self.config.node.provider, bag, creds.fields['apikey'], base_url, self._http_client)
         debug('Landing.ai Parse Global: parser initialized')
 
-    def validateConfig(self):
-        """Validate config + credentials with a live ADE call (warn-only, like the LLM nodes)."""
-        try:
-            ensure_dependencies()
-            config = get_node_config(self.glb.logicalType, self.glb.connConfig)
-            err = validate_credentials(config)
-            if err:
-                warning(f'Landing.ai Parse: {err}')
-        except Exception as e:  # noqa: BLE001 — warn-only; never block canvas editing
-            warning(f'Landing.ai Parse: {e}')
+    def parser(self):
+        """The shared client (an accessor: instances read IGlobal through methods)."""
+        return self._parser
 
     def endGlobal(self):
-        """Clean up resources when global configuration is being destroyed."""
+        """Release the parser and close the httpx client its parses sent through."""
         debug('Landing.ai Parse Global: cleanup')
-        self.parser = None
+        self._parser = None
+        http_client, self._http_client = self._http_client, None
+        if http_client is not None:
+            http_client.close()

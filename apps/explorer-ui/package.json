@@ -1,13 +1,12 @@
 {
 	"name": "@rocketride/explorer-ui",
-	"version": "1.0.0",
+	"version": "2.0.0",
 	"private": true,
 	"description": "File Explorer — browse and edit files in the RocketRide store",
 	"license": "MIT",
 	"appManifest": {
-		"id": "rocketride.explorer",
+		"id": "explorer",
 		"projectId": "71e95c24-091d-4dce-a50a-053579b68838",
-		"publisher": "RocketRide",
 		"name": "File Explorer",
 		"description": "Browse, view, and edit files stored on the RocketRide server",
 		"icon": "./icon.svg",
@@ -52,6 +51,7 @@
 		"typescript": "^5.3.0",
 		"@types/react": "~18.3.31",
 		"@types/react-dom": "~18.3.7",
-		"tsx": "~4.23.1"
+		"tsx": "~4.23.1",
+		"jsdom": "20.0.3"
 	}
 }

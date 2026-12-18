@@ -30,25 +30,19 @@
  * pipe-bound paths.
  */
 
+import { randomUUID } from 'crypto';
 import { RocketRideClient } from '../src/client';
-import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { getToolPipeline } from './tool.pipeline';
 
 const TEST_CONFIG = {
 	uri: process.env.ROCKETRIDE_URI || 'http://localhost:5565',
 	auth: process.env.ROCKETRIDE_APIKEY || 'MYAPIKEY',
-	timeout: 120000,
+	// A hang guard, not a speed bound: on a shared CI runner a pipeline's engine has taken about 110 s to come up
+	timeout: 300000,
 };
-
-const TOOL_TOKEN = 'TS-TOOL';
-
-async function ensureCleanPipeline(client: RocketRideClient, token: string): Promise<void> {
-	try {
-		await client.terminate(token);
-	} catch {
-		// Ignore errors - pipeline might not be running
-	}
-}
+// Every case of this file, the ones that name no limit of their own included
+jest.setTimeout(TEST_CONFIG.timeout);
 
 describe('Tool Operations', () => {
 	let client: RocketRideClient;
@@ -60,11 +54,12 @@ describe('Tool Operations', () => {
 			uri: TEST_CONFIG.uri,
 		});
 		await client.connect();
-		await ensureCleanPipeline(client, TOOL_TOKEN);
 
 		const result = await client.use({
 			pipeline: getToolPipeline(),
-			token: TOOL_TOKEN,
+			// A unique token overrides the pipeline id, so this run has an
+			// address of its own and a leftover run never blocks the next one
+			token: `ts-tool-${randomUUID().slice(0, 8)}`,
 		});
 		pipelineToken = result.token;
 	});
@@ -77,7 +72,6 @@ describe('Tool Operations', () => {
 				// Ignore cleanup errors
 			}
 		}
-		await ensureCleanPipeline(client, TOOL_TOKEN);
 		if (client.isConnected()) {
 			await Promise.race([
 				client.disconnect(),

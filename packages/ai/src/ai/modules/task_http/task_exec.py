@@ -7,7 +7,13 @@ from rocketride import RocketRideClient
 async def task_Execute(
     request: Request,
     pipeline: Dict[str, Any],
-    token: str | None = Query(None, description='Optional token for the task'),
+    token: str | None = Query(
+        None,
+        description=(
+            "Optional override of the pipeline-id segment of the task address (the pipeline's project_id); "
+            'not a credential'
+        ),
+    ),
     threads: int = Query(4, ge=1, le=64, description='Optional number of threads to use (1–64)'),
     trace: str = Query(None, description='Optional trace flags for debugging'),
     authorization: str = Header(..., description='Bearer API key in the Authorization header'),
@@ -17,6 +23,10 @@ async def task_Execute(
 
     Args:
         pipeline (Dict[str, Any]): The configuration for the new pipeline.
+        token (str, optional): Overrides the pipeline-id segment of the task
+            address, exactly as ``use(token=)`` does. The run belongs to the
+            authenticated account; this names a pipeline id inside its own
+            namespace, which the body's ``project_id`` could name already.
         authorization (str): The API key for authentication, provided in the Authorization header.
 
     Returns:
@@ -31,7 +41,7 @@ async def task_Execute(
         - Returns a success response upon successful creation.
 
     Example Request:
-        >>> PUT / task
+        >>> POST / task
         Headers:
             Authorization: Bearer abc123
         Body:
@@ -65,11 +75,10 @@ async def task_Execute(
         # Get the port we are serving
         port = server.get_port()
 
-        # Only a loopback-bound (local) engine forwards this process's SDK env.
-        # Without env the SDK sends every ROCKETRIDE_* var from os.environ and
-        # ./.env on use(), and the engine applies that caller env over the
-        # org/team/user secrets -- so on a deployed engine the server's own
-        # vars would override a user's same-named secrets. Same rule as MCP.
+        # Only a loopback-bound (local) engine keeps the SDK's default env: on a
+        # deployed engine the client gets env={}, so this process's
+        # ROCKETRIDE_URI and key never stand in for the caller's connection.
+        # The SDK sends no env with a run either way. Same rule as MCP.
         # Deferred import: keeps the MCP package off the /task module load.
         from ai.modules.mcp.auth import is_loopback_bind
 
@@ -85,24 +94,31 @@ async def task_Execute(
         # Connect to the socket interface
         await client.connect()
 
-        # Add any trace flags
+        # Add any trace flags. A trace that could spell the engine's $ENV[...] macro refuses the run in words on
+        # every engine, and on a hosted one so does a trace that is not the engine's own level names
+        # (task_engine.CONST_TRACE_LEVELS, comma-separated; task_engine.pipeline_arg_refusal). The engine's start
+        # asks again
         args = []
         if trace:
-            args.append(f'--trace={trace}')
+            from ai.modules.task.task_engine import _is_saas_engine, pipeline_arg_refusal, pipeline_args_macro_refusal
 
-        # For launch/execute the apikey and token are in the arguments
+            args.append(f'--trace={trace}')
+            # args[-1] is the only token: the list is built empty just above and this is its one append, so
+            # the hosted check sees everything the self-hosted one does (which reads every token)
+            refusal = pipeline_arg_refusal(args[-1]) if _is_saas_engine() else pipeline_args_macro_refusal(args)
+            if refusal:
+                raise ValueError(refusal)
+
+        # Start the run as the caller; the address comes back in the token slot
         result = await client.use(
-            token=token,  #
+            token=token,
             pipeline=pipeline,
             threads=threads,
             args=args,
         )
 
-        # Get the token
-        token = result.get('token', '')
-
-        # Return a success response
-        return response({'token': token})
+        # Return the address
+        return response({'token': result.get('token', '')})
 
     except Exception as e:
         return exception(e)

@@ -6,12 +6,13 @@
 
 ## How Component Information Is Organized
 
-When the RocketRide VS Code extension is installed, it populates a `.rocketride/` directory in your workspace:
+The connected server's catalog describes every component. The client's `getServices()` lists each one's name, class, lanes, and `invoke` requirements, and `getService(name)` returns one component's full definition, config schema included (Python: `get_services()` / `get_service(name)`). In a local checkout, `rocketride init` and the RocketRide VS Code extension (on connect) also copy both into a `.rocketride/` directory in your workspace:
 
 ```text
 .rocketride/
-├── services-catalog.json    # Summary of ALL components (name, class, lanes, descriptions)
-├── schema/                  # Detailed config schema for each component
+├── services-catalog.json    # Summary of ALL components (name, class, lanes, descriptions, digest)
+├── services-sync.json       # Per node: the digest, server version and file hash it was fetched at
+├── schema/                  # Full definition of each component, config schema included
 │   ├── webhook.json
 │   ├── llm_openai.json
 │   ├── qdrant.json
@@ -19,14 +20,28 @@ When the RocketRide VS Code extension is installed, it populates a `.rocketride/
 └── docs/                    # Documentation files (these files)
 ```
 
-**IMPORTANT:** Always read `.rocketride/services-catalog.json` for the current list of available components. The catalog is the single source of truth: it is generated from the connected server and may contain components not listed in this document.
+**IMPORTANT:** Always check the catalog (`getServices()`, or `.rocketride/services-catalog.json` locally) for the current list of available components. The catalog is the single source of truth: it is generated from the connected server and may contain components not listed in this document.
 
-> **See also:** the two files above are the working pair behind this
-> reference. `.rocketride/services-catalog.json` is the node catalog: every
-> node's class, lanes, and control-plane (`invoke`) requirements.
-> `.rocketride/schema/{component_name}.json` is that node's detailed config
-> model: profiles, required fields, and defaults. Both are explained in the
-> sections below.
+> **See also:** the two files above are local copies of the working pair
+> behind this reference. `.rocketride/services-catalog.json` (`getServices()`)
+> is the node catalog: every node's class, lanes, and control-plane
+> (`invoke`) requirements. `.rocketride/schema/{component_name}.json`
+> (`getService(name)`) is that node's detailed config model: its fields,
+> required fields, and defaults. Both are explained in the sections below.
+
+### How the local copy is kept
+
+The `.rocketride/` copy is a cache of what the server serves the workspace's connection, kept by one sync that `rocketride init` (both CLIs) and the VS Code extension share:
+
+- **Each schema file is the node's full definition** as `getService(name)` answers it for the workspace's connection, written as served. `getService(name)` stays the live source.
+- **A node is fetched only when** it has no schema file, `services-sync.json` has no record of it, its digest (`sha256` on its catalog entry) differs from the recorded one, the server's catalog `version` differs from the one it was fetched under, the file's bytes are not the ones the sync wrote (each record carries their SHA-256), or the server sends no digest (a server that predates them: such a node is fetched on every sync). Every other file is left as it is. Nodes are fetched one per request, at most four at a time.
+- **A schema file edited by hand is fetched again** on the next sync: the folder holds what the server serves. So is every node after a sync record written by an older client.
+- **A fetch that fails** leaves the node's previous file, or no file if it had none, keeps its old record, and is retried on the next sync. `rocketride init` reports it as an incomplete catalog and exits 1.
+- **A local server must be restarted** after you edit a node's definition file before a sync sees the change: a server started from node sources computes each of its nodes' digests once, when it first reads them.
+- **The schema folder holds exactly what the server serves**: one file per node. Every other file or folder in it (a node renamed or no longer served, anything else left there) is removed; a link there is removed without following it. One the platform will not let go of (a locked file) is named, and `rocketride init` reports the catalog as incomplete (`notRemoved` in its `catalog` result).
+- **The files are what the connected account was served**: a node's definition is served per caller, so each file holds what the account whose sync wrote it was served. It stays on disk, readable by anyone who can read the workspace. A sync under another account rewrites `services-catalog.json` and `services-sync.json` whole, fetches each node whose digest or version differs, keeps a file whose digest matches, and removes the files of nodes that account is not served, but a node whose fetch fails keeps the previous account's file, as does a file it could not remove: after switching accounts on a shared workspace, sync again and check that it completed (`rocketride init` exits 0), or delete `.rocketride/schema` first. The files hold settings shapes and defaults, never credentials.
+- **The sync is refused, and touches nothing**, when `.rocketride` or `.rocketride/schema` is a link (a symlink or a junction), is not a folder, or does not resolve to its place in the workspace; it checks again right before it writes. That check precedes the writes and is not atomic with them: it stops a workspace that arrives with a link in it (a cloned repository); a process that can already write inside the workspace while a sync runs has your own rights and is outside what it can stop. Every file the sync writes is written whole and replaces what was there.
+- **Two syncs at once** (the CLI and the editor) never leave a file trusted under a record it does not match. They may fetch the same node twice, the catalog index of whichever finishes last stands until the next sync, and one may remove the other's temporary file, which fails that node until the next sync.
 
 ### Reading the Catalog
 
@@ -44,7 +59,8 @@ Each entry in `services-catalog.json` has this structure:
 		"llm": { "description": "LLM used by the component", "min": 1 },
 		"tool": { "description": "Tools available to the component", "min": 0 },
 		"memory": { "description": "Memory store", "min": 0, "max": 1 }
-	}
+	},
+	"sha256": "digest of the node version the server serves"
 }
 ```
 
@@ -54,10 +70,11 @@ Each entry in `services-catalog.json` has this structure:
 - `classType`: component category: source, data, text, image, audio, video, embedding, llm, store, database, tool, agent, memory, infrastructure, target, preprocessor
 - `lanes`: the definitive reference for data flow. Each key is an input lane; its value array lists the output lanes produced. An empty array `[]` means the component consumes data with no lane output (e.g., storage, response). Source components use `_source` as the input lane key
 - `invoke`: (optional) defines what control-plane connections the component requires or accepts. Each key is a `classType` (e.g., `llm`, `tool`, `memory`) with `min`/`max` constraints and a description. Components with `invoke` need corresponding entries in the `control` array of the pipeline definition
+- `sha256`: the digest of the node version the server serves your connection: a published node's publish digest, or for a node the server runs from its own node sources a digest of its definition. A server that predates it sends none
 
 ### Reading Component Schemas
 
-For detailed configuration (profiles, required fields, defaults), read the schema file:
+For detailed configuration (fields, required fields, defaults), read the schema file:
 
 ```text
 .rocketride/schema/{component_name}.json
@@ -69,17 +86,14 @@ Each schema file contains:
 - `classType`: component categories
 - `lanes`: input/output lane mappings (same as catalog)
 - `invoke`: control-plane connection requirements (same as catalog, if applicable)
-- `Pipe.schema`: JSON Schema for the component's `config` object, including:
-  - Profile definitions (`dependencies.profile.oneOf`)
-  - Required fields
-  - Default values
-  - Field descriptions and types
+- `properties`: the fields of the component's `config` object. Each field has a `path` (where its value goes in `config`), a `type`, usually a `default` and a `description`, and `required` when it must be set. A selector (such as `model` or `profile`) lists its choices under `enum`, each with its own `properties`
+- `credentials`: only on a node that runs on a connection. It names the connection type; the key and server are the connection's, chosen in Settings > Agent Connections, never `config`
 - `documentation`: link to external documentation (if available)
 
-**Example:** To find what profiles `llm_openai` supports:
+**Example:** To find what models `llm_openai` supports:
 
 ```text
-Read .rocketride/schema/llm_openai.json → Pipe.schema.dependencies.profile.oneOf
+Read .rocketride/schema/rocketride.llm_openai.json → the `enum` of the property named `model`
 ```
 
 ---
@@ -95,22 +109,22 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 	"components": [],
 	"project_id": "<unique-uuid>",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
-	"version": 1
+	"schema": 2
 }
 ```
 
 - `components`: array of component objects. **Must be the first field.**
-- `project_id`: unique GUID per pipeline file. Must be a literal UUID, not a variable. Goes at the bottom.
+- `project_id`: the pipeline's literal id, unique per pipeline file: one dot-free segment of letters, digits, `_` or `-` (a short id such as `echo`, or a GUID). Never a variable. Goes at the bottom.
 - `viewport`: editor pan/zoom state. Goes at the bottom. Use `{ "x": 0, "y": 0, "zoom": 1 }` as default.
-- `version`: pipeline format version. Always `1`. Goes at the bottom.
+- `schema`: the pipeline format marker. Always `2`. Goes at the bottom. A pipeline without it is refused.
 - `source`: optional. ID of the entry-point component. Managed automatically by the VS Code extension.
 
 ### Component Structure
 
 ```json
 {
-	"id": "<provider>_<n>",
-	"provider": "<provider_key>",
+	"id": "<name>_<n>",
+	"provider": "...",
 	"config": {},
 	"input": [{ "lane": "<lane_name>", "from": "<source_component_id>" }],
 	"ui": {
@@ -122,7 +136,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 }
 ```
 
-- `id`: unique within the pipeline. Pattern: `<provider>_<n>` (e.g., `chat_1`, `qdrant_1`, `llm_openai_1`)
+- `id`: unique within the pipeline. Pattern: `<name>_<n>`, where `<name>` is the provider without its `rocketride.` namespace (e.g., `chat_1`, `qdrant_1`, `llm_openai_1`)
 - `provider`: exact key from the services catalog (`name` field)
 - `config`: component-specific configuration (see Config Patterns below)
 - `input`: array of lane connections. Source nodes have no `input`
@@ -130,7 +144,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 
 ### Multiple Pipelines
 
-Each `.pipe` file contains a single pipeline (`{ components, project_id, viewport, version }`). To build multi-pipeline workflows (e.g., an ingestion pipeline + a query pipeline sharing the same vector DB collection), create separate `.pipe` files and use the same collection name in the vector DB config to share data between them.
+Each `.pipe` file contains a single pipeline (`{ components, project_id, viewport, schema }`). To build multi-pipeline workflows (e.g., an ingestion pipeline + a query pipeline sharing the same vector DB collection), create separate `.pipe` files and use the same collection name in the vector DB config to share data between them.
 
 ---
 
@@ -184,7 +198,7 @@ Response components (classType `infrastructure`) send processed data back to the
 ```json
 {
 	"id": "response_answers_1",
-	"provider": "response_answers",
+	"provider": "rocketride.response_answers",
 	"config": { "laneName": "answers" },
 	"input": [{ "lane": "answers", "from": "llm_1" }]
 }
@@ -204,7 +218,7 @@ Use the `prompt` node when you need to merge multiple data sources or add custom
 ```json
 {
 	"id": "prompt_1",
-	"provider": "prompt",
+	"provider": "rocketride.prompt",
 	"config": {
 		"instructions": ["Use the provided context to answer the question."]
 	},
@@ -264,32 +278,32 @@ Some components require control-plane connections: typically an LLM, tools, or m
 // The AGENT has no control array — only input lanes:
 {
   "id": "agent_rocketride_1",
-  "provider": "agent_rocketride",
-  "config": { "instructions": [], "max_waves": 10, "parameters": {} },
+  "provider": "rocketride.agent_rocketride",
+  "config": { "instructions": [], "max_waves": 10 },
   "input": [{"lane": "questions", "from": "chat_1"}]
 }
 
 // The LLM declares it is controlled BY the agent:
 {
   "id": "llm_openai_1",
-  "provider": "llm_openai",
-  "config": { "profile": "openai-4o", "openai-4o": {"apikey": "${ROCKETRIDE_OPENAI_KEY}"} },
+  "provider": "rocketride.llm_openai",
+  "config": { "model": "gpt-4o" },
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
 
 // The tool declares it is controlled BY the agent:
 {
   "id": "tool_http_request_1",
-  "provider": "tool_http_request",
-  "config": { "type": "tool_http_request" },
+  "provider": "rocketride.tool_http_request",
+  "config": { "type": "rocketride.tool_http_request" },
   "control": [{"classType": "tool", "from": "agent_rocketride_1"}]
 }
 
 // The memory declares it is controlled BY the agent:
 {
   "id": "memory_internal_1",
-  "provider": "memory_internal",
-  "config": { "type": "memory_internal" },
+  "provider": "rocketride.memory_internal",
+  "config": {},
   "control": [{"classType": "memory", "from": "agent_rocketride_1"}]
 }
 ```
@@ -361,41 +375,86 @@ Tool components (classType `tool`) have empty `lanes` (`{}`). They are not conne
 
 ### Source Nodes
 
-Source node config must include `hideForm`, `mode`, `parameters`, and `type`:
+Source node config must include `hideForm`, `mode`, and `type`:
 
 ```json
-"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" }
+"config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" }
 ```
 
-Replace `"chat"` with the actual provider name (`"webhook"`, `"dropper"`, etc.).
+Replace `"rocketride.chat"` with the source's full name, the same value as its `provider` (`"rocketride.webhook"`, `"rocketride.dropper"`, etc.). A source whose schema declares no `mode` (`telegram`, `filestore_source`) takes neither `hideForm` nor `mode`: name it in the pipeline's top-level `source` field instead.
 
-### LLM Nodes: Profile-Based
+### LLM Nodes
 
-The `profile` field selects the model. API keys nest under the profile key. Include `"parameters": {}`. Read the schema file for available profiles.
+The `model` field selects the model. A node whose schema has a `credentials` block (`llm_openai`, `llm_anthropic` and the other converted providers) holds no key: its key is the connection chosen for the node in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps), and with none chosen the run is refused. Validate refuses an `apikey` written for such a node. Read the schema file for available models.
 
 ```json
-"config": {
-  "profile": "openai-4o",
-  "openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
-  "parameters": {}
-}
+"config": { "model": "gpt-4o" }
 ```
 
-### Embedding Nodes: Profile-Based
+### Embedding Nodes
+
+`embedding_transformer` runs on the server with no key; `profile` selects the model:
 
 ```json
-"config": { "profile": "miniLM", "parameters": {} }
+"config": { "profile": "miniLM" }
 ```
 
-### Vector DB Nodes: Profile-Based
+`embedding_openai` selects with `model` (`{ "model": "text-embedding-3-small" }`); its key is an OpenAI connection, chosen in Settings > Agent Connections.
+
+### Vector DB Nodes
+
+`qdrant` reaches its server through a connection (Settings > Agent Connections), so its config
+holds the collection only, written in (a credential scope is never `${...}`):
 
 ```json
-"config": {
-  "profile": "local",
-  "local": { "host": "localhost", "port": 6333, "collection": "my_collection" },
-  "parameters": {}
-}
+"config": { "collection": "my_collection" }
 ```
+
+`milvus`, `postgres`, `chroma`, `astra_db`, `pinecone` and `weaviate` reach their servers through
+a connection too: the address and the key are the connection's, never the node's. `pinecone` and
+`weaviate` keep a `profile` in config (the index type; your own server or Weaviate Cloud); their
+schemas (`.rocketride/schema/<provider>.json`) give each one's fields.
+
+### RocketRide Cloud Database Nodes
+
+`rocketride_sql` (relational, SQL), `rocketride_vector` (vector store) and `rocketride_graph`
+(Apache AGE graph, Cypher) use the managed database RocketRide keeps for each organization,
+team and person. Their config has no host, user, password, database name or connection: the
+node names only a `scope`, and the server picks the database, holds the connection and runs
+every statement. No connection string reaches the task.
+
+```json
+"config": { "scope": "@org", "table": "orders" }
+```
+
+| `scope` | A request with a caller (webhook, chat, dropper, tool call; any rung) | A run with no caller (listener, scan; on demand or scheduled) |
+| --- | --- | --- |
+| `@org` (default; also what an absent or `""` `scope` means) | the caller's organization | the run's organization |
+| `@team` | the caller's default team (first in their team order); refused with no team | a person's run: the run's team; a team deployment: that team; an org deployment: refused |
+| `@me` | the caller's own database in the caller's organization | a person's run: that person; a team or org deployment: refused |
+| `@<team name>` | that team of the caller's organization, any case, members only | refused |
+| `=team/<team id>` | that team of the caller's organization by id: a team the caller is a member of (any team for an org admin) | a person's run: one of that person's teams (any team for an org admin); a team deployment: its own team only; an org deployment: refused |
+
+- One database per scope backs all three nodes: `rocketride_sql` sees `rocketride_vector`'s
+  collection tables, and graphs live in the same database. Each scope is a separate database,
+  created empty on first use; switching scope moves no data.
+- Nothing crosses an organization: a caller from another organization reaches their own
+  organization's databases, never the publisher's. A named team needs membership only.
+- `""` (or no `scope`) is read as `@org`, the organization's database shared by every caller,
+  never a database per caller. Only `@me` gives every caller a database of their own; use it
+  only when callers' data must stay apart. Keep `@org` for shared data.
+- A pipeline saved with the old values (`org`, `team`, `user`) is refused when it is
+  validated, started or published, with a message naming the scope word to write instead: `@org`
+  for `org`, `@team` for `team`, `@me` for `user`. An empty scope is still taken, as `@org`. The old hidden `target` (another
+  team's or person's database by id) is no setting any more and is refused by name; write
+  `=team/<id>` for a team's database. Write the scope words; never write the old values or
+  `target`.
+- A self-hosted server without a database broker serves `rocketride_sql` and `rocketride_vector`
+  from a SQLite file per scope and refuses `rocketride_graph` ("the graph door needs Postgres
+  with Apache AGE; set RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN"). For a database of your own,
+  use `db_postgres`, `postgres` (pgvector), `graph_neo4j` or `graph_falkordb` instead.
+- The other fields (`table`, `collection`, `graph`, `db_description`, `allow_execute`, ...) are in
+  `.rocketride/schema/<provider>.json`.
 
 ### Response Nodes
 
@@ -410,64 +469,56 @@ The `laneName` identifies the key in the JSON response returned to the client:
 The `instructions` array defines the system prompt:
 
 ```json
-"config": { "instructions": ["You are a helpful assistant. Use the provided context to answer questions."], "parameters": {} }
+"config": { "instructions": ["You are a helpful assistant. Use the provided context to answer questions."] }
 ```
 
 ### Agent Nodes
 
-Agent config is flat: `instructions` and `max_waves` go directly in `config`, plus `"parameters": {}`:
+Agent config is flat: `instructions` and `max_waves` go directly in `config`:
 
 ```json
-"config": { "instructions": ["You are a research assistant."], "max_waves": 10, "parameters": {} }
+"config": { "instructions": ["You are a research assistant."], "max_waves": 10 }
 ```
 
-`max_waves` applies to `agent_rocketride` only. `agent_crewai` and `agent_langchain` only use `instructions` and `parameters`.
+`max_waves` applies to `agent_rocketride` only. `agent_crewai` and `agent_langchain` use `instructions` plus their own fields.
 
 ### Memory Nodes
 
-`memory_internal` requires `"type"` in config:
+`memory_internal` takes no config:
 
 ```json
-"config": { "type": "memory_internal" }
+"config": {}
 ```
 
 **Only wire memory to `agent_rocketride`.** `agent_crewai` and `agent_langchain` do not have a memory port and cannot accept memory connections.
 
-### Environment Variable Substitution
+### No Placeholders: Where Values Go
 
-Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject values from the environment or `.env` file at runtime:
+Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder. A `${...}` in a pipeline is ordinary text: neither the server, the engine nor a client fills it, and its setting takes it as it takes any other text (a setting that must be a number refuses it). The engine's `$ENV[...]` macro is refused at validate and every start. Stored org, team and user environment variables have been removed: nothing reads them, and the account calls that read or wrote them are refused. Write every value in one of three places:
 
 ```json
 "config": {
-  "profile": "openai-4o",
-  "openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }
+  "instructions": ["Answer questions about our refund policy."]
 }
 ```
 
-**When creating a pipeline with environment variables, you MUST also:**
+- **A secret (API key, token, password) is the node's connection.** A node that takes its credentials from a connection (one with a `credentials` block: most LLM, embedding and store nodes, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) gets its API key or password from the connection chosen for it in Settings > Agent Connections; the node's own secret setting (`telegram`'s `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such as `llm_bedrock`, has no connection: its secret is written in its own setting. Google nodes sign in with the node's own "Login with Google", which writes the token into its `userAuth` field.
+- **Any other value is written in the node's setting:** model name, URL, collection, ids, paths, prompts.
+- **A value that should vary per request is a pipeline parameter:** a field the node marks `"param": true`, mapped in the pipeline's `parameters` and passed per call with `submit`/`pipe`/`send` params. Only a param field can be one, never a secret.
 
-1. **Update `.env`** in the project with all injected variables and their values so the pipeline can run immediately:
+Never put a key in `.env` or any other file: validate's `credentials[]` reports, per node, whether the connection chosen for it is `bound`, `unbound` or `insufficient`.
 
-   ```env
-   ROCKETRIDE_OPENAI_KEY=sk-...
-   ROCKETRIDE_QDRANT_HOST=localhost
-   ROCKETRIDE_QDRANT_PORT=6333
-   ```
+**A field a credential scope reads is always written in.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in. A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the node checks each call's collection against that list instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
 
-2. **Update `.env.example`** with the same variable names but placeholder values. Unlike `.env` — which holds the real key and must stay gitignored — this file is safe to commit so other developers know what to configure:
-   ```env
-   ROCKETRIDE_OPENAI_KEY=your-openai-api-key-here
-   ROCKETRIDE_QDRANT_HOST=localhost
-   ROCKETRIDE_QDRANT_PORT=6333
-   ```
-
-Only variables prefixed with `ROCKETRIDE_` are substituted. Unknown variables are left unchanged.
-
-**For MCP callers**: the `list_integrations` tool reports per-integration
-credential readiness (`configured`/`unconfirmed`/`available`) plus which
-`ROCKETRIDE_*` variables a node still needs. `list_components`' `wiring`
-field gives the exact `${...}` placeholders to copy into `config` for
-components that are already configured.
+**For MCP callers**: the `list_integrations` tool reports per-node credential
+readiness. A node that runs on a connection (a `credentials` block) reports
+`connected`/`available`/`unconfirmed`/`unavailable here` with its `connection`
+type: the user adds one in Settings > Agent Connections and chooses it for the
+node; the `config` takes no key for it. A node that takes its secret in its own
+setting reports `set on the node`, and its `setup.settings` names each secret
+setting by `title` and `path`: the secret is written in the node's config.
+`list_integrations` returns no secret value, and no reply proposes a
+placeholder: nothing fills a `${...}` in a pipeline.
 
 ---
 
@@ -575,6 +626,7 @@ Space each parallel agent 160px apart on the y-axis. The response node sits at t
 | Existing Postgres | `postgres`                  |
 | Hybrid search     | `weaviate`, `elasticsearch` |
 | Large scale       | `milvus`                    |
+| No setup, managed | `rocketride_vector`         |
 
 ---
 
@@ -698,17 +750,17 @@ chat → [questions] → embedding_openai → [questions] → qdrant (collection
 **List all available components:**
 
 ```text
-Read .rocketride/services-catalog.json
+client.getServices()        (local copy: .rocketride/services-catalog.json)
 ```
 
 **Get detailed config for a specific component:**
 
 ```text
-Read .rocketride/schema/{component_name}.json
+client.getService('{component_name}')   (local copy: .rocketride/schema/{component_name}.json)
 ```
 
 **Find components by category:**
-Filter `services-catalog.json` entries where `classType` includes the desired category.
+Filter the catalog entries where `classType` includes the desired category.
 
 **Find what lanes a component supports:**
 Check the `lanes` field in the catalog entry. Keys are input lanes, values are output lane arrays.
@@ -718,4 +770,4 @@ Check the `invoke` field in the catalog entry. Each key is a `classType` with `m
 
 ---
 
-**Remember:** The `.rocketride/services-catalog.json` file is the authoritative source. Always consult it for the current list of components available on your connected server.
+**Remember:** The connected server's catalog (`getServices()`, copied locally to `.rocketride/services-catalog.json`) is the authoritative source. Always consult it for the current list of components available on your connected server.

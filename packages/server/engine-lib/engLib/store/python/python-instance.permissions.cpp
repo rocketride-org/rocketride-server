@@ -35,6 +35,14 @@ namespace engine::store::pythonBase {
 Error IPythonInstanceBase::getPermissions(Entry &entry) noexcept {
     LOGPIPE();
 
+    // The engine drives this node's pipe from here, outside callMethods: the
+    // thread is inside its chain while the node runs
+    InChain inChain{pipe, InChain::Kind::Driver};
+
+    // An entry that came in after a put claimed the binding runs no node
+    // code: the put does not wait for it (InChain::refused)
+    if (auto rc = inChain.refused()) return rc;
+
     // Get permissions
     const auto python = localfcn()->Error {
         // If we don't have a getPermissions method
@@ -49,7 +57,7 @@ Error IPythonInstanceBase::getPermissions(Entry &entry) noexcept {
         auto pythonObject = py::cast(&entry);
 
         // Call it
-        m_pyInstance.attr("getPermissions")(pythonObject);
+        boundInstance().attr("getPermissions")(pythonObject);
         return {};
     };
 
@@ -67,6 +75,13 @@ Error IPythonInstanceBase::getPermissions(Entry &entry) noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<size_t> IPythonInstanceBase::getPermissions(
     std::vector<Entry> &entries) noexcept {
+    // Inside the pipe's chain while the node runs, as getPermissions
+    InChain inChain{pipe, InChain::Kind::Driver};
+
+    // An entry that came in after a put claimed the binding runs no node
+    // code: the put does not wait for it (InChain::refused)
+    if (auto rc = inChain.refused()) return rc;
+
     // if wrong value is returned -> set batch size to 1
     size_t value = 1;
 
@@ -84,7 +99,7 @@ ErrorOr<size_t> IPythonInstanceBase::getPermissions(
         auto pythonObject = py::cast(&entries);
 
         // Call it
-        auto res = m_pyInstance.attr("getPermissionsBulk")(pythonObject);
+        auto res = boundInstance().attr("getPermissionsBulk")(pythonObject);
         if (res == py::none()) return {};
         value = res.cast<size_t>();
         return {};

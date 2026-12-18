@@ -47,7 +47,7 @@ on:
         type: boolean
         default: true
       container_test:
-        description: Build the node image and run nodes:test-container (Linux)
+        description: Build the node image and run container:test (Linux)
         required: false
         type: boolean
         default: false
@@ -72,7 +72,14 @@ on:
 jobs:
   build:
     name: ${{ matrix.label }}
-    timeout-minutes: 90
+    # Ubuntu also runs container:test, whose node run through the docker runtime
+    # takes about 20 minutes: at 90 a run was cancelled with its node tests at 73 %.
+    # ai:run-pytest runs its tests in one process on every platform: at 90 a
+    # Windows run was cancelled with it at 74 % (#4244). On Ubuntu it also runs
+    # the live PostgreSQL tests, beside the node suites: at 150 a run was
+    # cancelled with it at 43 %, 91 minutes in, so Ubuntu gets the most GitHub
+    # allows a job on a hosted runner
+    timeout-minutes: ${{ matrix.platform == 'ubuntu' && 360 || 150 }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -111,23 +118,32 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4
         with:
           version: 10.33.0
+      # Whether this run compiles is settled first. The engine built from these
+      # C++ sources is taken from the engine cache when it holds one, and then
+      # nothing here installs a native package: vcpkg, its nuget feed and the
+      # macOS build tools below are set up only when no engine arrived
+      # (dist/server holds none after this step). The Build step asks again
+      # and finds the engine already there.
+      - name: Fetch the engine
+        run: ${{ matrix.builder_cmd }} engine:fetch --verbose ${{ inputs.nodownload && '--nodownload' || '' }}
       - name: Set up vcpkg
+        if: hashFiles('dist/server/engine', 'dist/server/engine.exe') == ''
         run: ${{ matrix.builder_cmd }} vcpkg:submodule-build
       - name: Install mono / macOS
         # The macos-15 image dropped mono, and both this step and vcpkg itself
         # run nuget.exe through it for the binary cache. Preinstalled on the
         # ubuntu image, so macOS only.
-        if: matrix.platform == 'macos'
+        if: matrix.platform == 'macos' && hashFiles('dist/server/engine', 'dist/server/engine.exe') == ''
         run: brew install mono
       - name: Install Python build tools / macOS
         # compiler-unix.sh requires build + wheel for the python3 on PATH, and
         # its --autoinstall only covers apt. The macos-15 image's Homebrew
         # python3 (3.15 since late Oct 2026) ships without wheel, and it is
         # PEP 668 managed, hence --break-system-packages. macOS only.
-        if: matrix.platform == 'macos'
+        if: matrix.platform == 'macos' && hashFiles('dist/server/engine', 'dist/server/engine.exe') == ''
         run: python3 -m pip install --break-system-packages build wheel
       - name: Set up vcpkg nuget / Linux/macOS
-        if: matrix.platform != 'windows'
+        if: matrix.platform != 'windows' && hashFiles('dist/server/engine', 'dist/server/engine.exe') == ''
         run: |
           NUGET_EXE=$(${{ matrix.vcpkg_cmd }} fetch nuget | tail -n1)
           mono $NUGET_EXE sources add \
@@ -139,7 +155,7 @@ jobs:
           mono $NUGET_EXE setapikey "${{ secrets.GITHUB_TOKEN }}" \
             -Source "${{ env.NUGET_FEED_URL }}"
       - name: Set up vcpkg nuget / Windows
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && hashFiles('dist/server/engine', 'dist/server/engine.exe') == ''
         shell: pwsh
         run: |
           $NUGET_EXE = $(${{ matrix.vcpkg_cmd }} fetch nuget | Select-Object -Last 1)
@@ -183,8 +199,9 @@ jobs:
         run: ${{ matrix.builder_cmd }} build --verbose --autoinstall ${{ matrix.platform == 'ubuntu' && '--system-compiler' || '' }} --version="$FULL_VERSION" --hash="$BUILD_HASH" --stamp="$BUILD_STAMP" ${{ inputs.nodownload && '--nodownload' || '' }}
 
       # The node image, built from the dist/server just built and checked as a
-      # run gets it. Before the tests, which install into dist/server (the image
-      # filters that out, but there is no reason to build from a dirtier tree).
+      # run gets it, then the node tests with every task in a container
+      # (--runtime=docker). Before the tests, which install into dist/server (the
+      # image filters that out, but there is no reason to build from a dirtier tree).
       # Docker's data goes to /mnt, the runner's large disk: the image is ~6 GB
       # unpacked, and the root filesystem is needed by the tests that follow.
       - name: Test the node container image / Linux
@@ -197,7 +214,7 @@ jobs:
           sudo mv "$conf.new" "$conf"
           sudo systemctl restart docker
           docker info --format 'docker {{.ServerVersion}}, data in {{.DockerRootDir}}'
-          ${{ matrix.builder_cmd }} nodes:test-container --verbose --autoinstall --system-compiler
+          ${{ matrix.builder_cmd }} container:test --verbose --autoinstall --system-compiler
           docker system prune -af >/dev/null
 
       # S3-compatible server for S3Store integration tests (Linux only): moto,
@@ -314,11 +331,16 @@ jobs:
           for name in rr-age rr-age-1-6; do
             docker exec "$name" psql -U rruser -d rrtenant -c "SET search_path=ag_catalog,\"\$user\",public; SELECT create_graph('ci_smoke'); SELECT drop_graph('ci_smoke', true);"
           done
+          # The doors' tenant tests run as a tenant, as on the hosted server: a role that is no superuser, on its own
+          # database, with the provisioner's hardening applied. rruser above is the container's superuser and stays
+          # the node suites' DSN.
+          docker exec -i rr-pgvector psql -v ON_ERROR_STOP=1 -U rruser -d rrtenant < packages/ai/tests/ai/doors/audit/tenant_provision.sql
           # Export test vars only once all databases are live. RR_TEST_AGE_DSN
           # (AGE 1.5.0) is the one the Test step uses; the 1.6.0 address is for
           # the graph step after it.
           {
             echo "RR_TEST_PG_DSN=postgresql://rruser:rrpass@localhost:55432/rrtenant"
+            echo "RR_TEST_PG_TENANT_DSN=postgresql://doors_audit_t1_rw:rrtenant1@localhost:55432/doors_audit_t1"
             echo "RR_TEST_AGE_DSN=postgresql://rruser:rrpass@localhost:55433/rrtenant"
             echo "RR_TEST_AGE_1_6_DSN=postgresql://rruser:rrpass@localhost:55434/rrtenant"
             echo "RR_REQUIRE_DB_TESTS=1"
@@ -332,9 +354,10 @@ jobs:
       # process of the test run. Remove this step, the removal step before
       # Package and scripts/ci/*rr_ci_skip_wmi* once the engine runs Python 3.13
       # or later. On 3.13+ the step only prints that reminder as a warning and
-      # installs nothing; it never fails the job for it.
+      # installs nothing; it never fails the job for it. It runs for the test
+      # run and for an engine this job compiled, which is always tested below.
       - name: Skip WMI queries in the engine's Python / Windows
-        if: inputs.codeql == false && inputs.test && matrix.platform == 'windows'
+        if: inputs.codeql == false && (inputs.test || hashFiles('build/CMakeCache.txt') != '') && matrix.platform == 'windows'
         shell: bash
         run: |
           if [ "$(dist/server/engine.exe -c "import sys; print('new' if sys.version_info >= (3, 13) else 'old', end='')")" = new ]; then
@@ -345,6 +368,39 @@ jobs:
           dist/server/engine.exe -c "import _wmi, sys; sys.exit(0 if getattr(_wmi.exec_query, '_rr_ci_skip_wmi', False) else 'the WMI hook is not active in a new engine process')"
           dist/server/engine.exe -m pytest scripts/ci/test_rr_ci_skip_wmi.py -q -p no:cacheprovider
 
+      # The engine just compiled, packed as its bundle (the engine, the C++ node
+      # libraries and the runtime the engine starts with), then tested with
+      # aptest and engtest. A bundle that passes is uploaded for the engine-cache
+      # job of ci.yml, which publishes it: the next build of the same C++ sources
+      # downloads it instead of compiling. Skipped when this engine was itself
+      # downloaded (no CMake cache): it passed before it was published.
+      #
+      # An engine this job compiled is ALWAYS tested here, whatever the `test`
+      # and `test_targets` inputs say (a pull request without the ci:test label,
+      # a release build, a run narrowed to the TypeScript suites). Do not put
+      # either input back in this condition: an engine that was compiled and not
+      # tested is never published, so every later build compiles it again.
+      - name: Test the engine and pack its bundle
+        if: inputs.codeql == false && hashFiles('build/CMakeCache.txt') != ''
+        env:
+          # As the Test step below sets them
+          RR_APIKEY: MYAPIKEY
+          ROCKETRIDE_APIKEY: MYAPIKEY
+          UV_LINK_MODE: copy
+        run: ${{ matrix.builder_cmd }} engine:test --verbose --autoinstall ${{ matrix.platform == 'ubuntu' && '--system-compiler' || '' }}
+
+      # Only a bundle that passed is in dist/artifacts/engine
+      - name: Upload the engine bundle
+        if: inputs.codeql == false && hashFiles('dist/artifacts/engine/*') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: engine-bundle-${{ matrix.platform }}
+          path: dist/artifacts/engine/*
+          if-no-files-found: ignore
+          retention-days: 1
+          # The archive is compressed already
+          compression-level: 0
+
       - name: Compile the C++ tests
         if: inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'server:test')) && hashFiles('build/CMakeCache.txt') != ''
         run: ${{ matrix.builder_cmd }} server:compile-tests --verbose --autoinstall ${{ matrix.platform == 'ubuntu' && '--system-compiler' || '' }}
@@ -352,9 +408,9 @@ jobs:
       - name: Test
         if: inputs.codeql == false && inputs.test
         # Integration tests boot a local server on :5565 and connect a test
-        # client. Both sides need the same shared secret to authenticate;
-        # without ROCKETRIDE_APIKEY the server raises AuthenticationException
-        # and the client tests fail with "No authentication configured".
+        # client. Both sides need the same shared secret to authenticate: the
+        # server requires RR_APIKEY, the test client sends ROCKETRIDE_APIKEY,
+        # and a server holding only ROCKETRIDE_APIKEY refuses to start.
         #
         # Use a literal CI-only value rather than ${{ secrets.ROCKETRIDE_APIKEY }}.
         # The original PR #712 wired this through a secret, but as its own
@@ -371,6 +427,7 @@ jobs:
         # documented "MYAPIKEY" placeholder used elsewhere in the codebase
         # (.env.template, the engine's built-in dev key).
         env:
+          RR_APIKEY: MYAPIKEY
           ROCKETRIDE_APIKEY: MYAPIKEY
           # Force uv to copy rather than hardlink when (re)installing node deps at
           # test time. On Windows a hardlink over an already-loaded native .pyd
@@ -381,10 +438,12 @@ jobs:
       # rocketride_graph applies different Cypher rules on AGE 1.5.0 and 1.6.0,
       # so its suite runs on both: the Test step above covers 1.5.0, this step
       # runs the same file against the 1.6.0 database with the engine's Python.
-      # It runs only when test_targets includes the node suites.
+      # It runs only when test_targets includes the node suites. RR_NODES names
+      # the node sources, as the node suite's own run does: an engine holds no
+      # node but the shared core until it is given some.
       - name: Test rocketride_graph on AGE 1.6.0 / Linux
         if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'nodes:test'))
-        run: RR_TEST_AGE_DSN="$RR_TEST_AGE_1_6_DSN" ./dist/server/engine -m pytest nodes/test/test_rocketride_graph_live.py -v
+        run: RR_NODES="$PWD/nodes/src/nodes" RR_TEST_AGE_DSN="$RR_TEST_AGE_1_6_DSN" ./dist/server/engine -m pytest nodes/test/test_rocketride_graph_live.py -v
 
       # The test servers' side of a failure. Printed rather than uploaded:
       # storage-cleanup.yml deletes artifacts after 3 days, the job log stays.
@@ -430,18 +489,6 @@ jobs:
             ${{ github.workspace }}/dist/artifacts/*.zip
             ${{ github.workspace }}/dist/artifacts/*.tar.gz
             ${{ github.workspace }}/dist/artifacts/*.json
-          if-no-files-found: error
-
-      # One platform only: the Python nodes are the same on every platform, and each server's index names this archive
-      - name: Upload node archive
-        if: inputs.package && matrix.platform == 'ubuntu'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: server-artifacts-nodes
-          retention-days: ${{ inputs.retention_days }}
-          path: |
-            ${{ github.workspace }}/dist/nodes/rocketride-nodes-v*.zip
-            ${{ github.workspace }}/dist/nodes/index.json
           if-no-files-found: error
 
       - name: Upload VS Code extension

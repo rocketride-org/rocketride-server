@@ -46,18 +46,19 @@ Default: **Manual configuration (host and port)** (`default`).
 |---|---|---|
 | `default` *(default)* | Manual configuration | Uses host and port fields. |
 | `url` | FalkorDB URL | Uses the supplied connection string. |
+| `connection` | FalkorDB connection | Uses the address and login of a FalkorDB connection chosen in Settings > Agent Connections. |
 
 ## Configuration
 
-Select Manual configuration for host and port fields, or the URL profile for a connection string. Both profiles include graph, LLM context, query safety, result caps, and timeout settings; begin with the defaults and adjust only for the actual graph and workload.
+Select Manual configuration for host and port fields, the URL profile for a connection string, or the FalkorDB connection profile for a connection held in Settings > Agent Connections. Every profile includes graph, LLM context, query safety, result caps, and timeout settings; begin with the defaults and adjust only for the actual graph and workload.
 
 ### Connection and credentials
 
-The manual profile passes host, port, optional username/password, and TLS to the FalkorDB client. The URL profile requires a `falkor://`, `falkors://`, `redis://`, `rediss://`, or `unix://` URL. If a Password field is set with a URL, the node removes an embedded password and uses the field value, so the two cannot silently disagree.
+The manual profile passes host, port, optional username/password, and TLS to the FalkorDB client. Over TLS (the TLS field, or a `falkors://` or `rediss://` URL), the client also trusts the CA in the engine's `RR_OUTBOUND_CA_FILE`, beside the system's roots. The URL profile requires a `falkor://`, `falkors://`, `redis://`, `rediss://`, or `unix://` URL. If a Password field is set with a URL, the node removes an embedded password and uses the field value, so the two cannot silently disagree.
 
 ### Graph description and retries
 
-`graph` selects the named graph when a tool caller does not supply one, defaulting to `agent` when left blank. Unless `allow_writes` or `allow_execute` is on, the node checks at save time and at pipeline start that this graph actually exists on the server, since FalkorDB otherwise accepts a query against a missing graph and only fails later, on the first result, with a Redis-level error that gives no hint the graph itself was the problem. With a write path enabled, no such check runs, since FalkorDB creates a graph lazily on its first write. `db_description` is supplied to the LLM when it writes Cypher; add labels, relationships, and domain language when generation targets the wrong shape. `max_attempts` defaults to five and controls how often a rejected `EXPLAIN` result is repaired.
+`graph` selects the named graph when a tool caller does not supply one, defaulting to `agent` when left blank. FalkorDB accepts a query against a missing graph and only fails later, on the first result, with a Redis-level error that gives no hint the graph itself was the problem, so the node checks the graph at two points. At pipeline start, the node connects and lists the server's graphs, so a wrong host or password fails there; a missing graph does not fail the start, because the two write switches are set per call. During a call that uses the default graph with neither write path on, a missing graph fails the call with a message naming the available graphs, and the node looks again on each such call until the graph exists (once it has seen the graph it stops looking, so a graph deleted later surfaces as FalkorDB's own error); a call with a write path on skips the check, since FalkorDB creates a graph lazily on its first write. The schema tool does not check at all: it returns the schema read at pipeline start, which is empty while the default graph is missing and stays so until the pipeline restarts. A `query` call that supplies its own `graph` argument is not checked either, so a missing graph there surfaces as FalkorDB's own error rather than the list of available graphs. `db_description` is supplied to the LLM when it writes Cypher; add labels, relationships, and domain language when generation targets the wrong shape. `max_attempts` defaults to five and controls how often a rejected `EXPLAIN` result is repaired.
 
 ### Write access, row caps, and timeout
 
@@ -67,7 +68,9 @@ Both caps are applied after the client has read the whole server reply, so neith
 
 ## Authentication
 
-Manual connections can omit credentials or provide the configured username and password. URL connections may carry credentials, but the separate Password field takes precedence when present. The node probes the connection at startup, so malformed connection settings, an unavailable server, or (in read-only mode) a configured graph that does not exist all fail before a tool call, rather than surfacing as a Redis error on the first query.
+Manual connections can omit credentials or provide the configured username and password. URL connections may carry credentials, but the separate Password field takes precedence when present. The node probes the connection at startup, so malformed connection settings or an unavailable server fail before a tool call. A configured graph that does not exist fails each read-only call that uses it as the default graph with a clear message (a write-capable call may create it), rather than surfacing as a Redis error on the query. The node remembers a graph once it has found it, so a graph deleted afterwards is reported by FalkorDB itself.
+
+On the FalkorDB connection profile, the node uses a FalkorDB connection chosen in Settings > Agent Connections. A FalkorDB connection holds either a host and port (with an optional username, password, and TLS switch) or a `redis://`, `rediss://`, `falkor://`, or `falkors://` URL that may carry the login, never both. On that profile the node's own host, port, username, password, TLS, and URL are not used: it connects with the connection's values only and sends the login only to that server, while the graph and the query settings stay the node's own. The Manual configuration and URL profiles ask for no connection and run as before, an empty password included (a server with no auth).
 
 ## Notes
 

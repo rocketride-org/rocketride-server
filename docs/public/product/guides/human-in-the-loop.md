@@ -24,20 +24,23 @@ from rocketride import RocketRideClient
 from rocketride.schema import Answer, Question
 
 PIPELINE = {
+    'schema': 2,
     'project_id': 'review-example',
     'source': 'chat_1',
     'components': [
-        {'id': 'chat_1', 'provider': 'chat', 'config': {}},
+        {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}},
         {
             'id': 'llm_1',
-            'provider': 'llm_anthropic',
-            'config': {
-                'profile': 'claude-haiku-4-5',
-                'claude-haiku-4-5': {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'},
-            },
+            'provider': 'rocketride.llm_anthropic',
+            'config': {'model': 'claude-haiku-4-5'},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         },
-        {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
+        {
+            'id': 'response_1',
+            'provider': 'rocketride.response',
+            'config': {},
+            'input': [{'lane': 'answers', 'from': 'llm_1'}],
+        },
     ],
 }
 
@@ -88,10 +91,21 @@ Proposed: {"action": "issue_refund", "amount_usd": 45, "order_id": "A-1001", "re
 Approve? [y/N] Rejected. Nothing ran.
 ```
 
-The model key is the `llm_1` node's `apikey` field, filled in from the
-`ROCKETRIDE_ANTHROPIC_KEY` variable in your environment or `.env` file (see
-[Security](/operate/security#credential-isolation)). Set it before you run the
-example.
+The model key is not part of the pipeline. Before the first run, validate the
+pipeline once by running this in place of `asyncio.run(main())`:
+
+```python
+async def check():
+    async with RocketRideClient() as client:
+        print(await client.validate(pipeline=PIPELINE))
+
+
+asyncio.run(check())
+```
+
+The first result reports that `llm_1` needs a connection, which is expected. Add an Anthropic connection in
+Settings > Agent Connections, choose it for the `llm_1` node, validate again,
+then run the example.
 
 The example stops the pipeline before it asks the person, because the decision
 does not need it. A pipeline started with `use()` stops by itself after its idle
@@ -156,12 +170,14 @@ what the work produced, such as running the tests of the code the agent changed.
 One agent can also call another as a tool, so a reviewer agent can check a
 writer agent's work; see
 [Handing work to other agents](/concepts/how-agents-run#handing-work-to-other-agents).
-An instruction such as "stop when the reviewer replies ACCEPT or after three
-reviews" is followed by the model; the only limit the engine enforces is each
-agent's `max_waves`. Likewise, telling an agent to act only when a message
-contains a phrase such as `CONFIRMED: yes` is an instruction to the model, not
-an approval step: the run does not pause to ask a person, and anyone who can
-send the message can type the phrase.
+`review-loop.pipe` in [Agent Templates](/examples/agent-templates) is a
+runnable version: an editor agent has a writer agent draft and a reviewer agent
+check the draft. The editor's instructions tell it to stop when the reviewer
+replies ACCEPT or after three reviews; the only limit the engine enforces is
+each agent's `max_waves`. `booking.pipe` there is told to return a booking
+record only when the message contains `CONFIRMED: yes`. That is an instruction
+to the model, not an approval step: the run does not pause to ask a person, and
+anyone who can send the message can type the phrase.
 
 ## What is not built in
 
@@ -174,3 +190,4 @@ send the message can type the phrase.
 
 - [How agents run](/concepts/how-agents-run)
 - [Advanced agents](/guides/advanced-agents)
+- [Agent Templates](/examples/agent-templates)

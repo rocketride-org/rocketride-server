@@ -2,13 +2,12 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -21,7 +20,7 @@
     },
     {
       "id": "agent_rocketride_1",
-      "provider": "agent_rocketride",
+      "provider": "rocketride.agent_rocketride",
       "name": "RocketRide Wave",
       "config": {
         "instructions": [
@@ -31,8 +30,7 @@
           "When you build a frontend for the app: use the ABSOLUTE data API base https://api.butterbase.ai/v1/<app_id>, and the auth base https://api.butterbase.ai/auth/<app_id> for signup/login/me (auth is NOT under /v1). Set is_published=true so anonymous visitors can read public rows, auto-login right after signup (email verification is not required to log in), and confirm the frontend deployment reaches status READY so the domain serves the real app.",
           "Inspect available butterbase tools before acting, prefer dry-run/preview where offered, and confirm destructive changes."
         ],
-        "max_waves": 20,
-        "parameters": {}
+        "max_waves": 20
       },
       "ui": {
         "position": {
@@ -51,11 +49,9 @@
     },
     {
       "id": "memory_internal_1",
-      "provider": "memory_internal",
+      "provider": "rocketride.memory_internal",
       "name": "Memory (Internal)",
-      "config": {
-        "type": "memory_internal"
-      },
+      "config": {},
       "ui": {
         "position": {
           "x": 300,
@@ -73,14 +69,13 @@
     },
     {
       "id": "tool_butterbase_1",
-      "provider": "tool_butterbase",
+      "provider": "rocketride.tool_butterbase",
       "name": "Butterbase MCP Client",
       "config": {
-        "type": "tool_butterbase",
+        "type": "rocketride.tool_butterbase",
         "transport": "streamable-http",
         "endpoint": "https://api.butterbase.ai/mcp",
-        "serverName": "butterbase",
-        "bearer": "${ROCKETRIDE_BUTTERBASE_API_KEY}"
+        "serverName": "butterbase"
       },
       "ui": {
         "position": {
@@ -99,7 +94,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {
         "laneName": "answers"
@@ -121,15 +116,9 @@
     },
     {
       "id": "llm_anthropic_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-        },
-        "parameters": {}
-      },
+      "config": {"model": "claude-sonnet-4-6"},
       "ui": {
         "position": {
           "x": 80,
@@ -147,6 +136,7 @@
     }
   ],
   "project_id": "b5c8c9fa-a05d-4c9c-b7e0-fd250ee5b679",
+  "schema": 2,
   "version": 1,
   "isLocked": false,
   "snapToGrid": true,

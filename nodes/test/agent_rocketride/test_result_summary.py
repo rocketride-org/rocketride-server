@@ -26,6 +26,7 @@ import random
 import re
 import sys
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -45,10 +46,13 @@ def _load_executor():
         'ai': types.ModuleType('ai'),
         'ai.common': types.ModuleType('ai.common'),
         'ai.common.agent': types.ModuleType('ai.common.agent'),
+        'ai.common.egress_chat': types.ModuleType('ai.common.egress_chat'),
         'ai.common.schema': types.ModuleType('ai.common.schema'),
     }
     stubs['rocketlib'].debug = lambda *a, **kw: None
     stubs['rocketlib'].error = lambda *a, **kw: None
+    # A failed tool call's text passes through the sanitizer; no test here reads it
+    stubs['ai.common.egress_chat'].sanitize_provider_message = lambda text, **kw: text
     stubs['ai.common.agent'].AgentBase = type('AgentBase', (), {})
     stubs['ai.common.agent'].AgentContext = type('AgentContext', (), {})
     stubs['ai.common.schema'].Question = type('Question', (), {})
@@ -991,8 +995,12 @@ def test_a_plain_list_that_json_cannot_encode_is_summarised_rather_than_lost(kin
         result.append(result)
     agent = _FakeAgent()
     agent.call_tool = lambda *args: result
+    # rocketlib is stubbed here, so a plain pool stands in for the node's self.process
+    process = types.SimpleNamespace(new_executor=ThreadPoolExecutor)
 
-    entries = executor.execute_wave([{'tool': 'test', 'args': {}}], agent_base=agent, context=_FakeContext())
+    entries = executor.execute_wave(
+        [{'tool': 'test', 'args': {}}], agent_base=agent, context=_FakeContext(), process=process
+    )
 
     assert 'error' not in entries[0]
     assert '1 items' in entries[0]['summary']

@@ -59,12 +59,39 @@ export interface AtaEngine {
 	 * supplier is read at fire time so the pass sees the latest content).
 	 */
 	enqueue: (key: string, getSource: () => string) => void;
+	/**
+	 * Drops the work enqueued so far, and the engine stays usable: every file waiting for the debounced
+	 * pass is forgotten and that pass does not run. A pass already started requests nothing more from
+	 * here on and registers nothing it still receives; a request it already sent finishes unread. A file
+	 * enqueued after this is acquired as usual, packages the dropped work left half-fetched included.
+	 */
+	cancel: () => void;
 	/** Cancels pending work and detaches (registered libs die with the tsHandle). */
 	dispose: () => void;
 }
 
-/** The acquisition function @typescript/ata hands back. */
-type AcquireFn = (sourceCode: string) => void;
+/** The acquisition function @typescript/ata hands back; it settles once the pass's downloads end. */
+type AcquireFn = (sourceCode: string) => Promise<void>;
+
+/** The lazily loaded toolchain: TypeScript and @typescript/ata's setup. */
+interface Toolchain {
+	readonly typescript: typeof import('typescript');
+	readonly setupTypeAcquisition: typeof import('@typescript/ata').setupTypeAcquisition;
+}
+
+/**
+ * One @typescript/ata setup. It remembers every package it started, so a package a cancelled pass left
+ * half-fetched would never be fetched by it again: a cancel that catches a pass running retires it.
+ */
+interface Acquirer {
+	readonly acquire: AcquireFn;
+	/** The engine generation it serves; once cancel() moves past it, it requests and registers nothing more. */
+	generation: number;
+	/** Its passes not yet settled. */
+	running: number;
+	/** The fetches it was given, against ATA_MAX_REQUESTS. */
+	requests: number;
+}
 
 /** Keystroke settle time before a pass runs. */
 const ATA_DEBOUNCE_MS = 1000;
@@ -99,9 +126,11 @@ const ATA_MAX_REQUESTS = 1000;
  *
  * @param input - The request URL.
  * @param init - Request init (ATA passes none that matter for caching).
+ * @param live - Whether the pass asking still wants the file; asked again after the cache miss, so a
+ *   pass cancelled while the cache was read sends no request.
  * @returns The (possibly cache-served) response.
  */
-async function cachedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+async function cachedFetch(input: RequestInfo | URL, init: RequestInit | undefined, live: () => boolean): Promise<Response> {
 	const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 	// ahead of the cache, which can hold platform files from older builds
 	const name = JSDELIVR_PACKAGE.exec(url)?.[1];
@@ -111,6 +140,7 @@ async function cachedFetch(input: RequestInfo | URL, init?: RequestInit): Promis
 	if (cached !== undefined) {
 		return new Response(cached, { status: 200, headers: { 'content-type': 'application/octet-stream' } });
 	}
+	if (!live()) return new Response(null, { status: 404 });
 	const response = await fetch(input, init);
 	if (response.ok) {
 		const text = await response.clone().text();
@@ -137,52 +167,79 @@ export function createAtaEngine(tsHandle: TypescriptSetupHandle, onProblem: (mes
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	/** file key -> latest source supplier (read when the debounce fires). */
 	const pending = new Map<string, () => string>();
-	/** The lazily built acquisition function (null until first use). */
-	let acquirePromise: Promise<AcquireFn | null> | null = null;
-	let requests = 0;
+	/** The lazily loaded toolchain (null until first use; resolves null when it cannot load). */
+	let toolchain: Promise<Toolchain | null> | null = null;
+	/** Moved on by cancel(): work of an older generation requests and registers nothing more. */
+	let generation = 0;
+	/** The setup passes run on (null until the first pass, and after a cancel() that caught one running). */
+	let acquirer: Acquirer | null = null;
 
-	const cappedFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-		requests += 1;
-		if (requests <= ATA_MAX_REQUESTS) return cachedFetch(input, init);
-		if (requests === ATA_MAX_REQUESTS + 1) onProblem(`[types] stopped downloading types after ${ATA_MAX_REQUESTS} requests; some imports will have no types`);
-		return Promise.resolve(new Response(null, { status: 404 }));
-	};
-
-	// step: build the acquisition function — dynamic imports keep typescript
-	// and the ATA engine out of the main bundle
-	const loadAcquire = async (): Promise<AcquireFn | null> => {
+	// step: load the toolchain — dynamic imports keep typescript and the ATA
+	// engine out of the main bundle
+	const loadToolchain = async (): Promise<Toolchain | null> => {
 		try {
 			const [tsModule, ataModule] = await Promise.all([import('typescript'), import('@typescript/ata')]);
-			return ataModule.setupTypeAcquisition({
-				projectName: 'rr-appdev',
-				typescript: tsModule.default ?? (tsModule as unknown as typeof import('typescript')),
-				fetcher: cappedFetch,
-				delegate: {
-					// step: every downloaded .d.ts registers at its real
-					// node_modules path, through the session handle so the libs
-					// dispose with the session
-					receivedFile: (code: string, path: string) => {
-						if (!disposed) tsHandle.addExtraLib(code, `file://${path}`);
-					},
-					errorMessage: (message: string) => {
-						onProblem(`[types] ${message}`);
-					},
-				},
-			});
+			return { typescript: tsModule.default ?? (tsModule as unknown as typeof import('typescript')), setupTypeAcquisition: ataModule.setupTypeAcquisition };
 		} catch (err) {
 			onProblem(`[types] automatic type acquisition unavailable: ${err instanceof Error ? err.message : String(err)}`);
 			return null;
 		}
 	};
 
+	// step: one ATA setup for the current generation, whose fetches and files stop counting once cancel() moves past it
+	const createAcquirer = (tools: Toolchain): Acquirer => {
+		const owner = { generation, running: 0, requests: 0 };
+		const live = (): boolean => !disposed && owner.generation === generation;
+		const cappedFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+			// step: a cancelled pass's further downloads answer as missing, with no request and nothing counted
+			if (!live()) return Promise.resolve(new Response(null, { status: 404 }));
+			owner.requests += 1;
+			if (owner.requests <= ATA_MAX_REQUESTS) return cachedFetch(input, init, live);
+			if (owner.requests === ATA_MAX_REQUESTS + 1) onProblem(`[types] stopped downloading types after ${ATA_MAX_REQUESTS} requests; some imports will have no types`);
+			return Promise.resolve(new Response(null, { status: 404 }));
+		};
+		const acquire = tools.setupTypeAcquisition({
+			projectName: 'rr-appdev',
+			typescript: tools.typescript,
+			fetcher: cappedFetch,
+			delegate: {
+				// step: every downloaded .d.ts registers at its real
+				// node_modules path, through the session handle so the libs
+				// dispose with the session; a cancelled pass's files do not
+				receivedFile: (code: string, path: string) => {
+					if (live()) tsHandle.addExtraLib(code, `file://${path}`);
+				},
+				errorMessage: (message: string) => {
+					if (live()) onProblem(`[types] ${message}`);
+				},
+			},
+		});
+		return Object.assign(owner, { acquire });
+	};
+
 	// step: the debounce body — one pass over every pending file's current text
 	const fire = async (): Promise<void> => {
+		const batchGeneration = generation;
 		const batch = [...pending.values()];
 		pending.clear();
-		acquirePromise ??= loadAcquire();
-		const acquire = await acquirePromise;
-		if (!acquire || disposed) return;
-		for (const getSource of batch) acquire(getSource());
+		toolchain ??= loadToolchain();
+		const tools = await toolchain;
+		// step: a cancel() while the toolchain loaded dropped this batch
+		if (!tools || disposed || batchGeneration !== generation) return;
+		acquirer ??= createAcquirer(tools);
+		const current = acquirer;
+		for (const getSource of batch) {
+			current.running += 1;
+			current.acquire(getSource()).then(
+				() => {
+					current.running -= 1;
+				},
+				(err: unknown) => {
+					current.running -= 1;
+					if (!disposed && current.generation === generation) onProblem(`[types] ${err instanceof Error ? err.message : String(err)}`);
+				}
+			);
+		}
 	};
 
 	return {
@@ -194,6 +251,17 @@ export function createAtaEngine(tsHandle: TypescriptSetupHandle, onProblem: (mes
 				timer = null;
 				void fire();
 			}, ATA_DEBOUNCE_MS);
+		},
+		cancel: () => {
+			generation += 1;
+			if (timer) clearTimeout(timer);
+			timer = null;
+			pending.clear();
+			// step: a setup with no pass running finished every download it started, so it serves the next pass.
+			// One caught mid-pass keeps the packages it started marked as taken, and their downloads stop here, so
+			// it would never fetch them again: the next pass starts on a new setup
+			if (acquirer && acquirer.running === 0) acquirer.generation = generation;
+			else acquirer = null;
 		},
 		dispose: () => {
 			disposed = true;

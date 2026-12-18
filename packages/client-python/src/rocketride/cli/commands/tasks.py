@@ -31,11 +31,12 @@ CLI. Kept in exact parity with the TypeScript CLI's
 
 import os
 import time
-from typing import Any, Dict
+import uuid
+from typing import Any, Dict, Optional
 
 from ..utils.common import connect_client, run_cli_command
 from ..utils.config import load_pipeline_config
-from ..utils.file_utils import find_files, validate_files
+from ..utils.file_utils import FoundFiles, find_files, validate_files
 from ..utils.formatters import format_size
 from ..utils.output import Output
 
@@ -75,7 +76,8 @@ async def run_start(args) -> int:
         out.result({'token': token})
         return 0
 
-    return await run_cli_command(args, action)
+    # The pipeline file is the local input a --json=FILE must not name
+    return await run_cli_command(args, action, inputs=[args.pipeline])
 
 
 async def run_stop(args) -> int:
@@ -122,10 +124,9 @@ async def run_list(args) -> int:
             out.line('')
             for i, task in enumerate(tasks, 1):
                 out.line(f'Task {i}:')
-                out.line(f'  Name: {task.get("name", "N/A")}')
-                out.line(f'  Token: {task.get("token", "N/A")}')
-                out.line(f'  Source: {task.get("source", "N/A")}')
-                out.line(f'  Status: {task.get("status", "N/A")}')
+                for label in ('Name', 'Token', 'Source', 'Status'):
+                    value = task.get(label.lower())
+                    out.line(f'  {label}: {"N/A" if value is None else value}')
                 description = task.get('description', '')
                 if description and description != 'N/A':
                     out.line(f'  Description: {description}')
@@ -141,11 +142,22 @@ async def run_upload(args) -> int:
     Upload files to a pipeline with plain per-file progress lines.
 
     Args:
-        args: Parsed argparse namespace (files, pipeline, token, threads).
+        args: Parsed argparse namespace (files, pipeline, token, threads,
+            max_concurrent). ``threads`` sizes the pipeline this command may
+            start; ``max_concurrent`` caps how many files upload at once.
 
     Returns:
         Exit code.
     """
+    # step: expand the file arguments (files, folders, patterns) once, before the output channel
+    # exists: the files found are the inputs a --json=FILE must not name, and the same list is
+    # what the body uploads. An error is kept for the body, which reports it as any other failure.
+    found = FoundFiles()
+    find_error: Optional[Exception] = None
+    try:
+        found = find_files(args.files or [])
+    except Exception as error:  # noqa: BLE001
+        find_error = error
 
     async def action(out: Output) -> int:
         if not args.pipeline and not args.token:
@@ -154,8 +166,26 @@ async def run_upload(args) -> int:
                 'pass one of them or set ROCKETRIDE_PIPELINE/ROCKETRIDE_TOKEN in .env',
             )
 
-        # step: expand and validate the file arguments
-        all_files = find_files(args.files)
+        # step: an argument that names no file stops the command before anything is sent
+        if find_error is not None:
+            raise find_error
+        if found.unmatched:
+            return out.fail(f'No files found matching {", ".join(found.unmatched)}', 'nothing was uploaded')
+        # step: say how many hidden entries and unreadable folders the folder walks left out, in one
+        # line, so none goes missing unsaid
+        notes = []
+        if found.hidden_skipped:
+            notes.append(
+                f"left out {found.hidden_skipped} hidden file(s) or folder(s) (names starting with '.') "
+                'under the folders named; name a hidden file to upload it'
+            )
+        if found.unreadable_folders:
+            notes.append(f'{found.unreadable_folders} folder(s) could not be read and were left out')
+        if notes:
+            out.warn('; '.join(notes))
+
+        # step: validate the files found
+        all_files = found.files
         if not all_files:
             return out.fail('No files found matching the specified patterns')
         valid_files, invalid_files = validate_files(all_files)
@@ -184,20 +214,24 @@ async def run_upload(args) -> int:
         manage_pipeline = bool(args.pipeline) and not args.token
         if manage_pipeline:
             pipeline_config = load_pipeline_config(args.pipeline)
+            # A private run: its own pipeline id, so it neither attaches to nor
+            # collides with another run of the same pipe; terminated below.
             use_result = await client.use(
                 pipeline=pipeline_config,
                 threads=args.threads,
-                token='UPLOAD_TASK',
+                token=f'upload-{uuid.uuid4().hex}',
                 args=args.pipeline_args or [],
             )
             task_token = use_result.get('token', '')
+            # The private address, so a caller can follow or stop this run
+            out.line(f'Token: {task_token}')
 
         # step: send the files and collect per-file results — the teardown
         # sits in a finally so a raised send still stops the pipeline this
         # command started, instead of leaving it alive until its TTL expires
         start_time = time.time()
         try:
-            results = await client.send_files(valid_files, task_token)
+            results = await client.send_files(valid_files, task_token, max_concurrent=args.max_concurrent)
         finally:
             # step: tear down a pipeline this command started
             if manage_pipeline and task_token:
@@ -237,4 +271,7 @@ async def run_upload(args) -> int:
         out.result(payload)
         return 1 if failed else 0
 
-    return await run_cli_command(args, action)
+    # The pipeline file and the files to upload are the local inputs a --json=FILE must not name: the
+    # arguments as typed first (so a refusal names a file as it was typed), then every file a folder
+    # or pattern came to
+    return await run_cli_command(args, action, inputs=[args.pipeline, *(args.files or []), *found.files])

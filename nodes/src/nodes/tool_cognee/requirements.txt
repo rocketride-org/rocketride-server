@@ -1,2 +1,6 @@
-requests>=2.34.2
+# tool_cognee talks to the Cognee REST API: each call goes through the node's
+# httpx client (the GETs through the shared get_with_retry, whose retries are
+# tenacity's).
+# Declares the dependencies only; both are already present in the engine. No SDK.
+httpx
 tenacity

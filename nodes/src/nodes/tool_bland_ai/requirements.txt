@@ -1,1 +1,2 @@
-requests
+# Bland AI: HTTPS calls to the Bland AI API.
+httpx

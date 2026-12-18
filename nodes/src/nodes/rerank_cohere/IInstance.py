@@ -42,6 +42,14 @@ class IInstance(IInstanceBase):
         then filtered by the configured min_score threshold. The reranked
         documents are written to the documents output lane, and an answer
         with the reranked documents is written to the answers output lane.
+
+        Args:
+            question: The incoming question.
+
+        Raises:
+            RuntimeError: The reranker was not initialized.
+            ValueError: The question has no text, no documents, or none with
+                content.
         """
         # Deep copy to avoid mutating the shared question object in fan-out pipelines
         question = copy.deepcopy(question)
@@ -86,10 +94,15 @@ class IInstance(IInstanceBase):
         if not doc_texts:
             raise ValueError('No document content found to rerank')
 
-        # Rerank the documents with threshold filtering
+        # Rerank the documents with threshold filtering, by this call's model,
+        # result count and score threshold
+        settings = self.settings
         reranked = reranker.rerank_with_threshold(
             query=query_text,
             documents=doc_texts,
+            top_n=settings.top_n,
+            min_score=settings.min_score,
+            model=settings.model,
         )
 
         # Build reranked Doc objects preserving original metadata

@@ -55,8 +55,9 @@ spec, ChatGPT among them, read it from the `resources/read` result.
 - `csp`: what the widget may load and contact. The bundles are single files
   with no outside scripts, styles, fonts or frames, so `resourceDomains` is
   empty for all three. Only the file dropper connects out: its
-  `connectDomains` holds the engine's origin, where it uploads files. The
-  pipelines table and the trace viewer call tools through the host and
+  `connectDomains` holds the engine's origin and the MCP server's own, where
+  it uploads files (one origin when the engine serves its own MCP endpoint).
+  The pipelines table and the trace viewer call tools through the host and
   declare no origins.
 - `openai/widgetDomain` (next to `ui`, not inside it): ChatGPT's widget
   domain, from `MCP_UI_DOMAIN` (see [Self-hosting](/connect/mcp/http/self-hosting)).
@@ -79,8 +80,8 @@ spec, ChatGPT among them, read it from the `resources/read` result.
 ```
 
 The dropper's upload is also a cross-origin request from the host's widget
-sandbox, so the engine's `RR_CORS_ORIGINS` allowlist must include that
-sandbox origin.
+sandbox, so the `RR_CORS_ORIGINS` allowlist of the server that takes the
+upload must include that sandbox origin.
 
 **Self-hosters:** the widget bundles are built with `./builder
 mcp-widgets:build`; until they exist on disk the server simply advertises no

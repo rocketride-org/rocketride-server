@@ -5,13 +5,14 @@ A node lives in `nodes/src/nodes/<node>/` and is defined by one or more
 
 1. **Registers** the node with the engine (protocol, class, executable).
 2. **Declares how it connects** to other nodes (`lanes`).
-3. **Describes its configuration UI**, which the visual canvas renders
-   automatically (`preconfig`, `profiles`, `fields`, `shape`).
+3. **Describes its configuration UI** via `propertyDefinitions` and
+   `properties`.
 
 A directory may contain several definitions (`services.chat.json`,
-`services.manager.json`, …); each registers a separate service/variant. The files
-are **JSONC**: `//` comments and trailing commas are allowed, so they cannot be
-read with a strict JSON parser.
+`services.manager.json`, …); each registers a separate service/variant. A file
+with **no `protocol`** registers no service at all — it is a library of shared
+`propertyDefinitions` (see below). The files are **JSONC**: `//` comments and
+trailing commas are allowed, so they cannot be read with a strict JSON parser.
 
 > For how nodes wire together and how to add one, see
 > [Pipeline Nodes](index.md). For testing, see [Node Testing](testing.md).
@@ -20,23 +21,28 @@ read with a strict JSON parser.
 
 ## Top-level keys
 
-| Key             | Required | Purpose                                                                 |
-| --------------- | :------: | ----------------------------------------------------------------------- |
-| `title`         |    ✓     | Display name shown on the canvas tile.                                   |
-| `protocol`      |    ✓     | Endpoint protocol, e.g. `llm_openai://`.                                 |
-| `classType`     |    ✓     | What the node is, e.g. `["llm"]`, `["tool"]`, `["store"]`. Drives catalog grouping and behavior. |
-| `capabilities`  |    ✓     | Engine behavior flags, e.g. `["invoke"]`.                               |
-| `register`      |          | `filter`, `endpoint`, or omitted. Registers a factory of that type.      |
-| `node` / `path` |          | Runtime (`python`, `cpp`) and what to load — a module path or a library name. |
-| `prefix`        |    ✓     | Prefix added/removed when converting URLs ⇄ paths.                       |
-| `description`   |          | Array of strings (joined) describing the node.                          |
-| `icon`          |          | SVG filename next to the definition (auto-discovered, auto-themed).     |
-| `tile`          |          | Rendering hints shown on the canvas tile.                               |
-| `lanes`         |          | **Data-flow ports** (see below). Absent for `tool` nodes.              |
-| `preconfig`     |          | Default profile + named `profiles` merged into config.                 |
-| `fields`        |          | Config field schema the canvas renders (RJSF).                         |
-| `shape`         |          | Layout of fields into UI sections.                                     |
-| `test`          |          | Automated test cases (see [Node Testing](testing.md)).                     |
+| Key                   | Required | Purpose                                                                 |
+| --------------------- | :------: | ----------------------------------------------------------------------- |
+| `title`               |    ✓     | Display name shown on the canvas tile.                                   |
+| `protocol`            |    ✓     | Endpoint protocol, e.g. `rocketride.llm_openai://`. The part before `://` is the node type: one services file per type, in any letter case. A second file naming a type stops the engine's start, naming both files. |
+| `classType`           |    ✓     | What the node is — free-form tags that drive catalog grouping and behavior. In use: `agent`, `audio`, `crewai`, `data`, `database`, `deepagent`, `embedding`, `graph`, `image`, `infrastructure`, `llm`, `memory`, `other`, `preprocessor`, `rerank`, `search`, `source`, `store`, `target`, `text`, `tool`, `video`. May be `[]`. |
+| `capabilities`        |    ✓     | Engine behavior flags, validated against a fixed set: `security`, `filesystem`, `substream`, `network`, `datanet`, `sync`, `internal`, `catalog`, `nomonitor`, `noinclude`, `invoke`, `gpu`, `nosaas`, `focus`, `noremote`, `deprecated`, `experimental`, `debug`. An unknown value is a load error. |
+| `register`            |          | `filter`, `endpoint`, or omitted. Registers a factory of that type.      |
+| `sourceKind`          |          | Sources only: how work reaches the source. `request` (every unit of work arrives as a caller's request: webhook, chat, dropper, tools, Pipeline Tool), `listener` (it listens on an outside channel for as long as it runs: Telegram, Discord) or `scan` (it reads a store on its own: S3, Azure, SharePoint, the file system). A source that declares none is a `scan`. Any other value is a load error. It reaches clients in the services catalog. |
+| `path`                |          | Module path of the implementation, e.g. `nodes.llm_openai`.             |
+| `prefix`              |          | Path segment, `source`-mode nodes only. |
+| `description`         |          | A string, or an array of strings concatenated as-is (embed `\n` where a line break is wanted). |
+| `documentation`       |          | External documentation URL for the node.                                |
+| `icon`                |          | SVG filename next to the definition (auto-discovered, auto-themed).     |
+| `lanes`               |          | **Data-flow ports** (see below). Absent for `tool` nodes.              |
+| `invoke`              |          | Control-plane slots an agent node accepts, name → `{description, min, max}` (e.g. `llm`, `tool`, `memory`). |
+| `actions`             |          | UI actions the node supports: `delete`, `export`, `download`. Like `capabilities`, an unknown value is a load error. |
+| `propertyDefinitions` |          | Named property definitions, global and/or local (see below).           |
+| `properties`          |    ✓     | Ordered list of properties shown in the node's config panel (see below). May be `[]` for a node with no configuration. |
+| `test`                |          | Automated test cases (see [Node Testing](testing.md)).                 |
+| `fulltest`            |          | Extended cases run only by the full test sweep (see [Node Testing](testing.md)). |
+| `stateKeyRule`        |          | Store nodes only: how the endpoint key that names the node's stored scan state is made from its settings, and which store it belongs to (see below). Read by the server only; new nodes do not carry it. |
+| `legacy`              |          | Data of an earlier pipeline format, no longer used to convert a pipeline (see below); being removed. New nodes do not carry it. |
 
 ---
 
@@ -58,100 +64,379 @@ ontology and the wire-vs-bind rule live in
 
 ---
 
-## `preconfig` and `profiles`: preset configurations
+## `propertyDefinitions`: named property definitions
 
-`preconfig` holds the default profile name and a map of named **profiles**. A
-profile is a preset bundle of values (model, token limits, etc.) merged into the
-node config unless the profile is `absolute`:
+`propertyDefinitions` is a map of name → property definition. The name is the
+map key; it is never repeated inside the definition itself.
+
+- **Global** definitions live in `nodes/src/nodes/core/services.common*.json`
+  and are available to every node.
+- **Local** definitions live in the node's own `services*.json`, under its own
+  `propertyDefinitions`, and are only visible to that node.
+
+On a name collision, the **local** definition wins.
+
+An entry may itself be written as `{"base": "name", ...overrides}` to alias
+another definition under a locally unique name, e.g.:
 
 ```jsonc
-"preconfig": {
-  "default": "gemini-2.5-flash",
-  "profiles": {
-    "gemini-2.5-flash": { "title": "Gemini 2.5 Flash", "model": "gemini-2.5-flash", "modelTotalTokens": 1048576, "apikey": "" },
-    "gemini-2.5-pro":   { "title": "Gemini 2.5 Pro",   "model": "gemini-2.5-pro",   "modelTotalTokens": 1048576, "apikey": "" }
-  }
+"propertyDefinitions": {
+  "qdrant.cloud.host": { "base": "vector.host", "description": "Enter the server IP address e.g. <your-instance-name>.<region>.qdrant.io" }
 }
 ```
+
+The final property name is always the **last dot-separated component** of
+whatever reference produced it (`vector.host` → `host`, `qdrant.cloud.host` →
+`host`) — the dotted prefix exists only to keep keys globally unique, and is
+dropped for the name shown in the final schema. Names must be unique among
+siblings within the same `properties` list (or the same group/branch — see
+below).
+
+A definition may be a plain field, or one of the structural forms described
+under [Property notations](#property-notations) below.
 
 ---
 
-## `fields`: the configuration schema (rendered by the canvas)
+## `properties`: the config panel
 
-`fields` is a JSON-Schema-flavored description of every configurable value. The
-canvas renders it with **RJSF (React JSON Schema Form)**, so each field becomes a
-form control automatically. Supported per-field keys include `type`, `title`,
-`description`, `default`, `format` (e.g. `textarea`), and `enum`:
+`properties` is the ordered list of what's shown in the node's config panel.
+Each entry is one of:
 
-```jsonc
-"accessibility.spatialFormat": {
-  "type": "string",
-  "title": "Spatial Format",
-  "default": "clock",
-  "enum": [
-    ["clock", "Clock positions (12 o'clock, 3 o'clock)"],
-    ["relative", "Relative (left, right, ahead, behind)"]
-  ]
-}
-```
+- **a bare string** — a reference to a `propertyDefinitions` entry by name.
+- **`{"base": "name", ...overrides}`** — same, with the listed members merged
+  on top of the referenced definition (overrides win).
+- **an inline object carrying its own `"name"`** — a fully authored property,
+  not resolved via lookup.
 
-Two dynamic features are used heavily:
+---
 
-- **Profile selector**: a field (commonly `<node>.profile`) whose options are
-  generated from the profiles via a reference pattern, and which swaps the visible
-  fields with `conditional`:
+## Property notations
 
+- **Plain field** — `type`, `title`, `description`, `default`, plus the flags
+  `hidden`, `secret`, `readonly`, `required`. Standard constraints also apply:
+  `minLength`/`maxLength` for strings, `minimum`/`maximum` and
+  `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
+- **`pattern` and `patternDescription`** — `pattern` is the form a string value
+  must have, and it is enforced: the engine refuses a value its leaf's pattern
+  refuses while the config resolves, and the node panel refuses it before the
+  save. One text is read by two engines — Python here, ECMAScript with the `u`
+  flag in the panel — so write it with neither inline flags nor `\s`, `\d` or
+  `\w`, whose meanings differ between them (spell the characters out as a class
+  instead), and anchor it with `^` and `$`: the check is a search, so an
+  unanchored pattern also takes any value that merely contains an acceptable
+  part. A test over every pattern every node ships holds all of this.
+
+  `patternDescription` says the same form in words, and it is what the person
+  reads when the value is refused; without it the refusal prints the pattern
+  itself. **A pattern longer than 80 characters must have one** — the database
+  nodes' scope pattern is 737 characters, and a wall of regex is a worse answer
+  than none — and `nodes/test/test_schema_patterns.py` fails a leaf that breaks
+  this rule. Write it to follow the field's name, as the message is built that
+  way: `"patternDescription": "must be @org (the default), @team, ..."` is read
+  as `"scope" must be @org (the default), @team, ...`.
+
+  The value is also bounded before it is searched, because a search costs time
+  in the length of the value: a leaf's own `maxLength` where it has one, else
+  1,024 characters, past which the value is refused on its length and never
+  searched.
+
+  **`maxLength` bounds the value as stored, so do not use it to express a limit
+  that is really about a trimmed or normalised form of the value.** The database
+  nodes' `scope` learned this: its names are limited to 64 characters of the
+  trimmed, composed name, a `maxLength` of 65 was added to say so, and it then
+  refused `@` followed by twenty spaces and a 64-character name — 86 characters
+  as stored, and a perfectly valid name. The leaf carries no length now; the
+  limit lives where the trimming happens, and the 1,024-character cap is left to
+  do what it is for, which is bounding the search.
+
+  A `pattern` is part of the shape the schema asks for, so a validator asked for
+  the shape only (`validateConfig(syntaxOnly=True)`) still holds a value to it,
+  as it holds the value to its type and its bounds. What shape-only mode leaves
+  out is a node's own judgements, not the schema's.
+- **`reserved`** — the values a string field may not take, and the sentence
+  that says so:
   ```jsonc
-  "accessibility_describe.profile": {
-    "title": "Vision Model",
-    "type": "string",
-    "default": "gemini-2.5-flash",
-    "enum": ["*>preconfig.profiles.*.title"],          // options pulled from profiles
-    "conditional": [
-      { "value": "gemini-2.5-flash", "properties": ["accessibility_describe.gemini-2.5-flash"] },
-      { "value": "gemini-2.5-pro",   "properties": ["accessibility_describe.gemini-2.5-pro"] }
-    ]
+  "reserved": {
+      "values": ["result_types", "name", "metadata"],
+      "message": "Result key {keys} is reserved: the result already holds {reserved}. Choose another key."
   }
   ```
-
-- **Property groups**: an entry whose `properties` array lists which fields to
-  show together for a given profile/object.
+  `{keys}` names the forbidden values the config uses, quoted and sorted;
+  `{reserved}` names the whole list. Fields that carry the same declaration (a
+  top-level field and the same field inside an array's items) are answered in
+  one sentence. Unlike `pattern`, this is not checked while a config resolves,
+  so it does not refuse a save on every component: validate and publish check
+  it only for the nodes the pipeline's source reaches (the engine's own walk:
+  its data consumers, the nodes it invokes and theirs), and a node checks it in
+  its own validator and at each call, all through `rocketlib.reserved_problems`.
+  So one list and one sentence serve all three. Whole-pipeline validate with no
+  source checks it on no node and says so; publish checks the nodes every
+  source of the pipeline reaches.
+- **Enum** — `"enum": [["value", "Label"], ...]`.
+- **Enum with property sets** — when different values expose different
+  sub-properties, `"enum"` is an object keyed by value instead of an array:
+  ```jsonc
+  "enum": {
+    "cloud": { "title": "Cloud", "properties": ["vector.host", "vector.port"] },
+    "local": { "title": "Local", "properties": ["vector.host"] }
+  }
+  ```
+- **Grouped subsection** — `{"name": "...", "properties": [...]}`, groups
+  related fields together.
+- **Array** — `{"name": "...", "type": "array", "item": <property specifier>}`,
+  a repeatable list of a single field (the item can itself be a reference or
+  an inline definition). `"type": "array"` is required.
+- **`type: "constant"`** — a fixed, non-editable value baked into the schema
+  (e.g. a discriminator field).
+- **`type: "oauth2"`** — an OAuth login action; the UI drives the flow and
+  supplies the resulting credentials. `"options"` may carry hints such as
+  `scopes`.
+- **`type: "upload"`** — a file upload; `"options": {"accept": "..."}`
+  restricts the accepted file type.
+- **`env`** — never declared: no field names a variable its value would be
+  filled from (nothing fills a `${...}` placeholder), and the forms lint's
+  `env-variable` rule refuses one. A secret belongs in the node's connection
+  when its services file has a `credentials` block, and otherwise in a
+  setting marked `"secret": true`; any other value is written in the setting.
+- **`param`** — `"param": true` makes the property a per-call parameter: a
+  pipeline may expose it in its `parameters` map, and each call may then send
+  its own value, which the node reads from `self.settings` (never
+  `self.config`, which refuses it). It is legal on any leaf, a leaf inside a
+  selector branch, a selector itself (the call's value picks the branch its
+  settings resolve under) and a whole array (the caller sends the whole list;
+  each element is checked against the array's `item`). It is a load error on
+  a grouped subsection, inside an array item, and on a `constant`, `oauth2`,
+  `upload`, `secret` or `env` property. Whether a key should be a parameter
+  is a cost question: keep it configuration only when the node's `IGlobal`
+  builds something expensive from it (weights in memory, a connection pool, a
+  token that costs a network round trip, a subprocess, a listener); anything
+  cheap is a parameter. An alias inherits the flag from the definition it
+  names. The engine strips the flag and lists each parameter, with its
+  `path`, in the resolved schema's `params`.
+- **`tool`** — whether an LLM may set a parameter through a tool's input
+  schema. It defaults to the value of `param`, so `"tool": false` beside
+  `"param": true` is the only value ever written: callers may set the value,
+  an agent may not (safety switches, write or delete gates, whitelists,
+  budgets). `"tool": true` without `"param": true` is a load error.
 
 ---
 
-## `shape`: UI layout
+## `stateKeyRule`: the identity of a store node's stored scan state
 
-`shape` arranges fields into labeled sections in the node's config panel:
+A store node (S3 and S3-compatible stores, Azure Blob Storage) keys its delta
+state, and the authority of every object URL it makes, by an endpoint key. A
+node that keeps an endpoint key from before it keyed by its connection holds it
+as a pin in its hidden `stateKey` setting, `{"key": template, "store":
+[patterns]}`: with it the node neither scans its store in full again nor makes
+new object URLs. The services file says how such a key is made, in its
+top-level `stateKeyRule` (Azure Blob Storage's, and the S3 one's
+`storeWhenEmpty`):
 
 ```jsonc
-"shape": [
-  { "section": "Pipe", "title": "Accessibility Describe", "properties": ["accessibility_describe.profile"] }
-]
+"stateKeyRule": {
+    "requires": ["parameters.accountName"],                                   // optional: no key without these
+    "key": "{parameters.accountName}/{parameters.endpointSuffix|blob.core.windows.net}",
+    "store": "{parameters.accountName}.{parameters.endpointSuffix|blob.core.windows.net}"
+}
+// S3: "storeWhenEmpty": [".amazonaws.com", ".amazonaws.com.cn"], the store when "store" fills to nothing
 ```
 
----
+In a template, `{path}` and `{path|default}` read the node's settings at
+`path` (the default when the setting is absent), and `{=field}` names a plain
+(not `"secret": true`) field of the node's connection type, which the server
+fills at a run; S3's `accessKeyId` is the only one allowed. The key then holds
+the run's connection's value, so an S3 pin keeps the old key only while the
+connection holds the access key ID the old key was made with; another ID gives
+another key, and one full scan. At each run the
+server takes a pin only when it is exactly one the rule makes: the pin's key
+is read back through `key`, and the rule over the values read must give that
+very key and those very store patterns, so a pin of an author's own making
+(another store's key, wider store patterns) gives no key, and a log line says
+so. A pin with no `store` takes
+the store the rule makes from its key, only when every way the key reads back
+through `key` makes the same store and the search ends within its bound; a key
+that reads back two ways (an Azure suffix ending in `/`) takes none, and gives
+no key. The pin then holds only while the run's
+connection is for the pin's store: its host, a port other than 80 or 443, and a
+base path; a `.suffix` pattern holds for a host under that domain, and on AWS's
+own domains only for an S3 service endpoint. Otherwise the node keys by its
+connection and scans its store in full once.
 
-## How the canvas consumes this
+The engine never reads the rule; the server reads it through
+`engLib.getServiceDefinition(type)` (`ai.modules.task.state_key`), and the bulk
+catalog payload does not carry it. A node that declares the `sync` capability
+may not carry one: the engine opens the key store every caller shares for sync
+endpoints, and a pin names an entry of it. The CI check (`test_state_key`'s
+`_state_key_rule_problems`) refuses a malformed rule, and
+`testdata/contracts/state_key_pins.json` holds the shipped stores' pins with the
+store and key each gives. Do not add a rule to a new node: a new node keys by
+its connection from the start.
 
-The visual builder (`apps/shared/src/components/canvas/`) turns these
-definitions into the editor:
+## `legacy`: no longer read
 
-- The node graph is rendered with **ReactFlow**; config panels with **RJSF**.
-- `NodeConfigPanel` renders `fields`/`shape` into the side panel, wires up custom
-  widgets (API-key, select, OAuth, …) from `canvas/components/rjsf-widgets/`, and
-  validates server-side.
-- Field defaults are resolved from the schema (`getDefaultFormState`) rather than
-  hardcoded, so `default` values in `fields`/`profiles` are what the user starts
-  with.
+A node that shipped before `propertyDefinitions`/`properties` may still carry a
+`legacy` object: the data a server once used to rewrite a `.pipe` saved against
+the old `preconfig`/`fields` format. The server no longer converts with it.
+One thing still reads part of it until the blocks are gone: the engine's
+definition loader normalizes the `when` conditions of its `dropped` entries
+when it loads a node (`services.cpp`). The model sync tool
+(`tools/sync_models`) no longer reads one at all. A pipeline now
+names its format in its root `schema` member (`"schema": 2`), and the server
+refuses one without it at validate, start and publish, so no old-format
+pipeline is rewritten. The blocks are being removed from the services files; do
+not add one to a node, and do not edit one.
 
-You do **not** register nodes anywhere central: dropping a `services*.json` (plus
-its SVG) under `nodes/src/nodes/<node>/` is enough for the build to discover it.
+## `credentials`: the node's connection type, and every place a type is pinned
 
----
+`"credentials": { "type": "<type>" }` makes the node hold no key in its
+config: in `beginGlobal` it reads the fields of the connection the caller's
+levels chose with the credential call (`self.server.credentials(type)`) and
+builds its own client. The node declares the type's form itself, in the same
+block: `"properties"` (the fields its connection holds, as any service's
+properties are written), and optionally `"label"`, `"description"` and
+`"oneOf"`. Every node that names the same type declares the same form: the
+same fields, defined the same and listed in the same order, and the same
+label, description and `"oneOf"` groups. Nothing is merged: the engine refuses
+two forms of one type that differ in any of these, naming both nodes and how
+they differ. Write the label and description out in each form: a form without
+a label takes its node's title, which differs between nodes. Two such forms
+among the folders the engine walks stop the engine's start, and with it the
+server's: the message names both folders. This is wider than before: a folder
+on disk declaring a shipped type with no label, with one more field, or with
+its fields in another order used to be merged into the type, and now stops the
+start. An operator removes or corrects the folder the message names (an
+unmarked folder an earlier install left in `nodes/` included). A node the server
+does not carry (one it knows from the node rail) is held to the form of the server's
+own nodes of its type: one whose form differs is refused, and only that node
+is unavailable. A
+field's short name is what the node reads from the fields it is handed. The
+type is pinned in several tests, and a change that misses one fails the gate.
+Change a type, or convert a node onto a new one, in one pass over:
+
+1. The node's own `"credentials"` block, and every other node's block that names
+   the same type. A type exists only while some node declares its form.
+2. `packages/ai/tests/ai/credentials/credential_types.json`: the engine-resolved
+   snapshot (sorted keys, fields expanded; a type still in the shared file that
+   lists regions gets an engine-added `region` field after its own fields);
+   `packages/ai/tests/rocketlib/test_credential_types.py` compares it with the
+   engine.
+3. `packages/ai/tests/ai/credentials/test_credential_types.py`: the forms as the
+   server reads them: fields, secret and required fields, `oneOf` groups, the
+   trim, and whether the type has scopes.
+4. `packages/server/engine-lib/test/store/tests/services.cpp`: the engine's
+   credential-type sections (a type answers its form's members only, merged
+   forms and their `oneOf` groups, a form's own rules, a shared type's regions,
+   a call's custom service). This is C++: the gate rebuilds compile-tests for
+   it.
+5. `tools/sync_models/src/sync_models.config.json` and
+   `tools/sync_models/test/test_new_providers.py`: a node on a connection takes
+   no `apikey` or endpoint from `extra_profile_fields`.
+6. The node's own side: its `services.json` (`credentials`, `test.connection`,
+   `legacy`, no `env` on any field), `nodes/test/framework/pipeline.py`
+   (its mock key goes), `nodes/test/test_c26_*_params.py` (no stored key),
+   `examples/*.pipe` and `docs/agents/context/ROCKETRIDE_PIPELINES.md` (no key
+   or endpoint in a shown config). A test that borrows a shipped node for the
+   secret it holds (`grep -rn '"provider": "<node>"'` over the engine's and
+   `packages/ai`'s tests) needs another holder once the node converts: the
+   engine's `pipeline_config.cpp` uses a fixture service of its own for this.
+7. A node whose `credentials` carries a [`when`](#credentialswhen-one-auth-mode-on-a-connection):
+   its `services.json` pins each key the `when` names (a root setting, an enum
+   listing every text), and its tests cover a pipe in each mode (the
+   connection mode asks for a connection, every other mode runs with none);
+   `services.cpp` (item 4) holds the engine's shape check of `when`
+   (`checkWhen`); and
+   `packages/ai/tests/ai/modules/mcp/test_credentials_real_definitions.py`
+   walks every shipped services file and fails on a `when` the server would
+   refuse.
+
+A field that holds the connection's own CA (the PEM certificate its server's
+chain ends in, such as `caCertificate` or `sslrootcert`) carries
+`"role": "ca"` beside its `"format": "textarea"`. The server finds a
+type's CA fields by that marker, not by name: when a connection is saved it
+refuses a CA field over 64 KB, or one that is not PEM that loads, naming the
+field; the connection helpers in `ai.common.utils.outbound` refuse one over
+64 KB again when a client is built from a row saved before the check. A
+provider's public bundle (Amazon RDS's global one is about 170 KB) is the
+operator's `RR_OUTBOUND_CA_FILE`, not a connection's field. The forms lint's
+`ca-role` rule fails a `caCertificate` or `sslrootcert` field without the
+marker, a marker on anything but a plain text field, and any other role.
+
+## `credentials.when`: one auth mode on a connection
+
+A node's `credentials` block may carry `when`, which makes the declaration
+apply only to a node whose **resolved** config (its defaults with the
+`.pipe`'s values) holds, for every listed key, one of that key's values. It
+converts one auth mode of a node onto a connection while its other modes
+keep working with none:
+
+```jsonc
+"credentials": {
+  "type": "github",
+  "when": { "authType": ["pat"], "credentialMap": [null] }
+}
+```
+
+- **Keys** are ROOT settings of the node (a leaf at the top of its
+  `properties`, not in a group or a selector's branch), and never a
+  parameter (`"param": true`): the decision is made at validate and start
+  from the node's config, and a call's value would switch modes after the
+  connection was decided. **Values** are compared for equality, nothing
+  else: no expressions, no nesting.
+- **`null`** in a list means the key is absent or empty once resolved:
+  missing, `null`, `""`, whitespace only, `[]` or `{}`. Whitespace counts as
+  empty because the resolver keeps a string as stored (only a credential
+  type's secret is trimmed) and a node reads whitespace as no value. It may
+  sit beside texts: `["x", null]` holds for `"x"` or for an empty key.
+- **A written value** is what the server decides on: nothing fills a
+  `${...}` placeholder. A Slack pipe whose `webhookUrl` is written in its
+  Incoming Webhook URL setting is in webhook mode, so `{"webhookUrl": [null]}`
+  does not apply to it; one that leaves the setting empty runs as a bot on its
+  Slack connection.
+- **A secret setting** (`"secret": true`): a `when` lists only `[null]` for
+  it (whether it is set); its text is never compared. It is set only by a
+  value in the config's tree. A `secureParameters` block an earlier engine
+  sealed is never read: the engine and the resolver skip it unopened, so a
+  setting that lived only in it is empty, and a node whose mode it chose (a
+  Slack pipe saved with its webhook URL) needs its connection until the
+  setting is entered again.
+- **A config that does not resolve** (a pipe being edited) is read as
+  stored: each key's root value, else the schema default; a key the schema
+  declares with no default and the config does not set is empty, as the
+  resolver reads it. Only a key no schema declares and the config does not
+  hold cannot be determined, and such a key never rules the node out: the
+  declaration applies unless another key's known value does, so a node that
+  may need a connection is asked for one (fail closed).
+
+Well formed: `when` is a non-empty object; each key a non-empty name of a
+root setting that is no parameter; each value a non-empty list of distinct entries, each a
+non-empty text or `null`; for a setting with an `enum`, every text is one of
+its values; a setting that never holds text (a boolean, number, integer,
+array or object) and a secret setting list only `null`. The engine checks the
+shape at load (`services.cpp`, `checkWhen`); the server checks the keys and
+values against the node's schema (`task_credentials.read_when`) when the
+catalog and the node store load (each bad declaration logged), and refuses a
+bad one where any bad `credentials` block is refused.
+
+When the declaration does not apply, the node is exactly a node whose service
+declares no credential: no connection is asked, nothing is refused at
+validate or start, it is not in the run's requirements or in Settings ›
+Agent Connections, and its `self.server.credentials(type)` call is refused
+(`credential.get: not_declared: the node does not declare this credential
+type`). One
+function decides (`task_credentials.node_credential`); the shell asks the
+server, never the services file.
+
+A node that uses `when` is pinned with the rest of its type: item 9 of the
+[checklist](#credentials-the-nodes-connection-type-and-every-place-a-type-is-pinned).
 
 ## Full example
 
-`nodes/src/nodes/accessibility_describe/services.json` is a compact, complete
-example: metadata + `lanes` (`image → text`) + three Gemini `profiles` + `fields`
-with a conditional profile selector + a one-section `shape` + `test` cases. Read
-it alongside this document.
+`nodes/src/nodes/tool_oura/services.json` is a small complete example:
+metadata + a local `propertyDefinitions` block + a flat `properties` list,
+including a `secret` field that, left empty, the node's Oura connection
+(`credentials`) stands in for.
+
+`nodes/src/nodes/store_qdrant/services.json` is the larger one: `lanes` +
+local `propertyDefinitions` that alias global `vector.*` properties under
+node-specific names + a `properties` list built around an
+enum-with-property-sets profile selector.

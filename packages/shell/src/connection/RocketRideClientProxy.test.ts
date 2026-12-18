@@ -235,6 +235,42 @@ void test('only the SSE argument is refused, not the whole pipe', async () => {
 	await assert.doesNotReject(() => client.pipe('t1'));
 });
 
+void test('a large send is one write through the root, also when the server takes streamed writes', async () => {
+	// A streamed write sends frames as events, straight to a socket a realm
+	// does not have. The mirrored login names the feature; the realm must not
+	// take that path.
+	const { transport, seen } = rootServing((m) => (m.arguments?.subcommand === 'open' ? { body: { pipeId: 7, traceId: 'trace-1' } } : { body: { name: 'done' } }));
+	const client = new RocketRideClientProxy(transport);
+	client.applyIdentity({ connected: true, accountInfo: { serverFeatures: ['stream'] } as never });
+	// Above the size of one stream frame (255 KiB), so the root's own client would stream it
+	const payload = new Uint8Array(300 * 1024).fill(65);
+
+	const result = await client.send('t1', payload);
+
+	assert.deepEqual(result, { name: 'done' });
+	assert.deepEqual(
+		seen.map((m) => m.arguments?.subcommand),
+		['open', 'write', 'close']
+	);
+	const write = seen[1];
+	assert.equal((write.arguments?.data as Uint8Array).length, payload.length);
+	assert.equal(write.arguments?.streamSeq, undefined);
+});
+
+void test('a streamed write called on a realm pipe is refused by name', async () => {
+	const { transport, seen } = rootServing((m) => (m.arguments?.subcommand === 'open' ? { body: { pipeId: 7, traceId: 'trace-1' } } : { body: {} }));
+	const client = new RocketRideClientProxy(transport);
+	const pipe = await client.pipe('t1');
+	await pipe.open();
+
+	await assert.rejects(() => pipe.writeStreamed(new Uint8Array(300 * 1024)), /only in the root realm/);
+	// No frame went out; the pipe's request was cancelled, as for any stream that fails
+	assert.deepEqual(
+		seen.map((m) => m.arguments?.subcommand),
+		['open', 'cancel']
+	);
+});
+
 void test('the credential op answers from the root, including a legitimate "none"', async () => {
 	// Null is an ANSWER (token auth holds no key), not a failure — a caller
 	// that cannot tell those apart silently takes the unauthenticated path.
@@ -281,6 +317,11 @@ void test('the shell root opens external links itself, and only safe schemes', a
 
 		await assert.rejects(() => bus.request('host.openExternal', { url: 'javascript:alert(1)' }), /Blocked external URL scheme/);
 		assert.equal(opened.length, 1);
+
+		// What is opened is the absolute URL that was checked: window.open would
+		// resolve 'https:example.com/pay' against the shell's page, as a path of it.
+		await bus.request('host.openExternal', { url: 'https:example.com/pay' });
+		assert.deepEqual(opened[1], ['https://example.com/pay', '_blank']);
 
 		// A popup blocker must surface as an error, never a silent no-op.
 		blocked = true;

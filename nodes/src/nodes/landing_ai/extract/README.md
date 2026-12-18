@@ -8,9 +8,9 @@ description: "Landing.ai Extract pulls structured fields out of parsed Markdown 
 Extracts structured fields from parsed Markdown with Landing.ai ADE
 (`client.extract`), using a JSON Schema you upload.
 
-- **Protocol:** `landing_ai_extract://`
+- **Protocol:** `rocketride.landing_ai_extract://`
 - **Lanes:** `text` (parsed Markdown) → `answers`, `documents`
-- **Config:** API Key, Extraction Schema (`.json` upload), Strict, Region
+- **Config:** Extraction Schema (`.json` upload), Strict; the key and the region are the node's Landing.ai connection's (Settings > Agent Connections)
 
 ADE Extract consumes the **Markdown produced by Parse**, not the raw document,
 so this node runs **downstream of Landing.ai Parse**:
@@ -48,7 +48,7 @@ Wire the node after Parse on the `text` lane:
 ```json
 {
   "id": "extract_1",
-  "provider": "landing_ai_extract",
+  "provider": "rocketride.landing_ai_extract",
   "config": { "schema_file": "{\"type\":\"object\",\"properties\":{\"invoice_number\":{\"type\":\"string\"},\"total\":{\"type\":\"number\"}}}" },
   "input": [{ "lane": "text", "from": "parse_1" }]
 }

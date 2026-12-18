@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "Text Output",
+	"version": "1.0.0",
 	//
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "text-output://",
+	"protocol": "rocketride.text_output://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -20,6 +21,12 @@
 	//     engine
 	//
 	"capabilities": ["network", "noremote", "nosaas"],
+	//
+	// Required:
+	//     The node is one component of a pipeline: its global and instance
+	//     factories are registered, and it is never the pipeline's endpoint
+	//
+	"register": "filter",
 	//
 	// Optional:
 	//     The node is the actual physical node to instantiate - if
@@ -59,14 +66,13 @@
 	},
 	//
 	// Optional:
-	//     Local fields definitions - these define fields only for the
-	//     current service. You may specify them here, or directly
-	//     in the shape
+	//     Local property definitions. The SMB share settings live in the
+	//     "parameters" group, which is where IEndpoint reads them. The
+	//     password is a secret stored with the pipeline beside its user
+	//     name and server; it names no environment variable, so no value
+	//     set on the server is offered for it.
 	//
-	"fields": {
-		"anonymize": {
-			"hidden": false
-		},
+	"propertyDefinitions": {
 		"text_output.server": {
 			"type": "string",
 			"title": "Server Name",
@@ -75,33 +81,35 @@
 		"text_output.username": {
 			"type": "string",
 			"title": "User Name",
-			"description": "User name used to authenticate against the SMB share. Leave the user name and password empty to connect with the engine's own credentials.",
-			"optional": true
+			"description": "User name used to authenticate against the SMB share, with its domain prefix. A user name and password are both required; the node never connects with the engine's own account."
 		},
 		"text_output.password": {
 			"type": "string",
 			"title": "Password",
-			"description": "Password for the SMB user name above.",
-			"secure": true,
-			"optional": true,
-			"maxLength": 127,
-			"ui:widget": "password"
-		},
-		"text_output.target.parameters": {
-			"object": "parameters",
-			"properties": ["storePath", "text_output.server", "text_output.username", "text_output.password", "anonymize"]
+			"description": "Password for the SMB user name above. Required.",
+			"secret": true,
+			"maxLength": 127
 		}
 	},
 	//
 	// Required:
-	//     Defines the fields (shape) of the service. Either source or target
-	//     map be specified, or both, but at least one is required
+	//     Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
+	"properties": [
+		"type",
 		{
-			"section": "Transform",
-			"title": "Text Output",
-			"properties": ["type", "text_output.target.parameters", "target.mode"]
-		}
+			"name": "parameters",
+			"properties": [
+				"storePath",
+				"text_output.server",
+				"text_output.username",
+				"text_output.password",
+				{
+					"base": "anonymize",
+					"hidden": false
+				}
+			]
+		},
+		"target.mode"
 	]
 }

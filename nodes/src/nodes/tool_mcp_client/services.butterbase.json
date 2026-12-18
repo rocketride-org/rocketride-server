@@ -1,121 +1,94 @@
 {
-	//
-	// Required:
-	//		The displayable name of this node
-	//
 	"title": "Butterbase MCP Client",
-	//
-	// Required:
-	//		The protocol is the endpoint protocol
-	//
-	"protocol": "tool_butterbase://",
-	//
-	// Required:
-	//		Class type of the node - what it does
-	//
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_butterbase://",
 	"classType": ["tool"],
-	//
-	// Required:
-	//		Capabilities are flags that change the behavior of the underlying engine
-	//
 	"capabilities": ["invoke"],
-	//
-	// Optional:
-	//		Register is either filter, endpoint or ignored if not specified
-	//
 	"register": "filter",
-	//
-	// Optional:
-	//		The node is the actual physical node to instantiate
-	//
 	"node": "python",
-	//
-	// Optional:
-	//		Reuses the generic MCP client implementation, this is a branded preset,
-	//		not a separate node (no duplicated code).
-	//
 	"path": "nodes.tool_mcp_client",
-	//
-	// Required:
-	//		The prefix map when converting URLs <=> paths (tools surface as <prefix>.<tool>)
-	//
 	"prefix": "butterbase",
-	//
-	// Optional:
-	//		The icon to display in the UI for this node (a URL renders via <img>)
-	//
 	"icon": "butterbase.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_mcp_client",
-	//
-	// Optional:
-	//		Description of this node shown in the pipeline builder
-	//
 	"description": ["Connects to the Butterbase MCP server and exposes its backend tools for agent tool-calling.", "Butterbase is an AI-optimized Backend-as-a-Service (managed database, authentication, object storage, serverless functions, RAG). The agent can create apps, evolve schemas, configure auth, deploy functions, and more, as tools named butterbase.<tool>.", "This is a branded preset of the generic MCP Client (Streamable HTTP), so it shares the same implementation. Prerequisite: enable Developer Mode on your Butterbase app so the agent can create/modify resources."],
-	//
-	// Optional:
-	//		Rendering hints for the UI: which config fields to surface on the node tile
-	//
 	"tile": ["Server: ${parameters.mcp_client.serverName}"],
-	//
-	// Optional:
-	//		As a pipe component, define what this component takes and produces.
-	//		This is a control-plane tool node (no data lanes).
-	//
 	"lanes": {},
 	//
 	// Optional:
-	//		Profile section - configuration options used by the driver itself.
-	//		The default profile pins the Butterbase Streamable HTTP endpoint.
+	//		Local property definitions. The transport is pinned to Streamable HTTP; the
+	//		API key is a required secret the account variable supplies.
 	//
-	"preconfig": {
-		"default": "butterbase",
-		"profiles": {
-			"butterbase": {
-				"title": "Butterbase MCP server",
-				"serverName": "butterbase",
-				"transport": "streamable-http",
-				"endpoint": "https://api.butterbase.ai/mcp"
-			}
-		}
-	},
-	//
-	// Optional:
-	//		Local field definitions. These define the config fields exposed in the UI.
-	//		"secure: true" fields are encrypted at rest and masked in the UI.
-	//
-	"fields": {
-		"mcp_client.bearer": {
+	"propertyDefinitions": {
+		"butterbase.transport": {
+			"type": "constant",
+			"default": "streamable-http"
+		},
+		"butterbase.bearer": {
 			"type": "string",
 			"title": "API Key",
-			"description": "Butterbase API key (bb_sk_...). Create one in the <b>Butterbase dashboard</b>: <a href='https://dashboard.butterbase.ai' target='_blank'>dashboard.butterbase.ai</a> → API Keys. Sent as an Authorization Bearer token.",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"description": "Butterbase API key (bb_sk_...). Create one in the <b>Butterbase dashboard</b>: <a href='https://dashboard.butterbase.ai' target='_blank'>dashboard.butterbase.ai</a> -> API Keys. Sent as an Authorization Bearer token. Leave it empty to use a Butterbase connection (Settings > Agent Connections) instead.",
+			"secret": true,
+			"optional": true
 		},
-		"mcp_client.endpoint": {
+		"butterbase.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The Butterbase API key (bb_sk_...) from the Butterbase dashboard's API Keys page.",
+			"secret": true,
+			"required": true
+		},
+		"butterbase.customEndpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "A Butterbase server at another address, such as a private deployment: its URL, http or https. Empty, the production server (https://api.butterbase.ai). The node sends the key only to this server, over the same scheme, and its endpoint must be there. A user name or password written in it is not used: the credential goes in its own field.",
+			"format": "url"
+		},
+		"butterbase.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your Butterbase server's own certificate, for a private deployment behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
+		"butterbase.endpoint": {
 			"type": "string",
 			"title": "Endpoint",
 			"description": "Butterbase MCP Streamable HTTP endpoint. Defaults to the production server.",
-			"default": "https://api.butterbase.ai/mcp"
+			"default": "https://api.butterbase.ai/mcp",
+			"minLength": 1
 		},
-		"mcp_client.serverName": {
+		"butterbase.serverName": {
 			"type": "string",
 			"title": "Server name",
 			"description": "Namespace prefix for the discovered tools: <serverName>.<toolName> (example: butterbase.init_app).",
-			"default": "butterbase"
+			"param": true,
+			"tool": false,
+			"default": "butterbase",
+			"minLength": 1
+		},
+		"butterbase.sessionKeepMinutes": {
+			"type": "integer",
+			"title": "Keep session (minutes)",
+			"description": "How long a caller's Butterbase MCP session stays theirs after their last request: their next request rejoins it by its Mcp-Session-Id. The server may end it sooner, and then the next request starts a new one. 0 ends the session with each request.",
+			"default": 30,
+			"minimum": 0,
+			"maximum": 10080
 		}
 	},
+	"properties": ["type", "butterbase.transport", "butterbase.bearer", "butterbase.endpoint", "butterbase.serverName", "butterbase.sessionKeepMinutes"],
 	//
-	// Required:
-	//		Defines the fields (shape) shown in the pipeline builder side panel.
+	// Optional:
+	//		The connection mode (no API key in the node): a Butterbase connection the
+	//		server holds. The node fetches it when it starts and sends its key
+	//		itself, only to the connection's server (the production server, or its
+	//		custom endpoint) on every request. A node with its own key asks for no
+	//		connection and runs as before.
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Butterbase MCP Client",
-			"properties": ["type", "mcp_client.bearer", "mcp_client.endpoint", "mcp_client.serverName"]
-		}
-	]
+	"credentials": {
+		"type": "butterbase",
+		"label": "Butterbase",
+		"description": "The Butterbase MCP server, with an API key: the production server, or a private deployment at the connection's custom endpoint. The node sends the key only to that server.",
+		"properties": ["butterbase.apikey", "butterbase.customEndpoint", "butterbase.caCertificate"],
+		"when": { "bearer": [null] }
+	}
 }

@@ -38,7 +38,8 @@ CrewAI comes as three separate nodes: `agent_crewai`, `agent_crewai_manager` and
 - **Manager (`agent_crewai_manager`):** collects the Subagent nodes wired to
   it and builds a hierarchical crew. With two or more Subagent outputs, the
   Manager's LLM combines them into the answer; if that call fails or returns
-  nothing, the answer is the outputs joined. A single output is returned as is.
+  nothing, the answer is the outputs joined. A single output is returned without
+  another LLM call, with any reasoning trace before its final answer removed.
   It stops with an error if no Subagent is connected.
 - **Subagent (`agent_crewai_subagent`):** a specialist with its own role, goal,
   backstory, LLM and tools. It is driven by the Manager, never by a question lane.
@@ -47,7 +48,7 @@ Wire the LLM to the node's `llm` connection and tools to `tool`, as for any
 agent. Wire each Subagent to the Manager's `crewai` connection:
 
 ```json
-{ "id": "subagent_1", "provider": "agent_crewai_subagent",
+{ "id": "subagent_1", "provider": "rocketride.agent_crewai_subagent",
   "control": [{ "classType": "crewai", "from": "manager_1" }] }
 ```
 

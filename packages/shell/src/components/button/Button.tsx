@@ -53,6 +53,20 @@ export interface IButtonProps {
 	 * `aria-expanded` so assistive tech knows the popup's open state.
 	 */
 	ariaExpanded?: boolean;
+	/**
+	 * Accessible name for an icon-only button (rendered as `aria-label`): a
+	 * glyph such as a close mark is not a name. Omit when the children are the
+	 * label; `title` is a tooltip, not a name.
+	 */
+	ariaLabel?: string;
+	/**
+	 * Let a long label wrap onto further lines instead of running past its
+	 * container: the button is never wider than the container and grows in
+	 * height (its size's height becomes the minimum). For a label the caller
+	 * does not choose, such as a file path. Off by default: a button label is
+	 * one line.
+	 */
+	wrap?: boolean;
 }
 
 // =============================================================================
@@ -128,6 +142,19 @@ const styles = {
 		color: 'var(--rr-fg-button)',
 	} as CSSProperties,
 
+	// Wrapping modifier: the label breaks inside the container's width (anywhere,
+	// since a path has no spaces) and the button grows downward to hold it.
+	wrap: {
+		height: 'auto',
+		maxWidth: '100%',
+		paddingTop: 3,
+		paddingBottom: 3,
+		whiteSpace: 'normal',
+		overflowWrap: 'anywhere',
+		textAlign: 'left',
+		lineHeight: 1.35,
+	} as CSSProperties,
+
 	// Disabled modifier — half opacity, no pointer interaction.
 	disabled: {
 		...commonStyles.buttonDisabled,
@@ -153,7 +180,7 @@ const VARIANT_STYLES: Record<ButtonVariant, CSSProperties> = {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export function Button({ variant = 'primary', small, mini, disabled, onClick, children, title, pressed, ariaExpanded }: IButtonProps): React.ReactElement {
+export function Button({ variant = 'primary', small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel, wrap }: IButtonProps): React.ReactElement {
 	// Compose base + variant colour + optional size (mini wins over small) +
 	// the quiet ghost-small weight + optional disabled modifier.
 	const style: CSSProperties = {
@@ -162,11 +189,13 @@ export function Button({ variant = 'primary', small, mini, disabled, onClick, ch
 		...(small ? styles.small : null),
 		...(small && variant === 'ghost' ? styles.ghostSmall : null),
 		...(mini ? styles.mini : null),
+		// The size's fixed height becomes the floor of a wrapping button
+		...(wrap ? { ...styles.wrap, minHeight: mini ? styles.mini.height : small ? styles.small.height : styles.base.height } : null),
 		...(disabled ? styles.disabled : null),
 	};
 
 	return (
-		<button type="button" style={style} onClick={onClick} disabled={disabled} title={title} aria-pressed={pressed} aria-expanded={ariaExpanded}>
+		<button type="button" style={style} onClick={onClick} disabled={disabled} title={title} aria-pressed={pressed} aria-expanded={ariaExpanded} aria-label={ariaLabel}>
 			{children}
 		</button>
 	);

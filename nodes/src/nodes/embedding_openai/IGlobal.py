@@ -24,39 +24,35 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
-from rocketlib import IGlobalBase, OPEN_MODE
-from ai.common.config import Config
-from ai.common.embedding import EmbeddingBase
+from typing import Any, Optional
+from rocketlib import IGlobalBase
+
+from .OpenAIEmbeddingWrapper import OpenAIEmbeddingWrapper
 
 
 # ----------------------------------
 # Define the IGlobal C++ will call
 # ----------------------------------
 class IGlobal(IGlobalBase):
-    embedding: EmbeddingBase | None = None
+    embedding: Optional[Any] = None
 
     # ----------------------------------
     # Common methods
     # ----------------------------------
     def beginGlobal(self):
-        # Are we in config mode or some other mode?
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            # We are going to get a call to configureService but
-            # we don't actually need to load the driver for that
-            pass
-        else:
-            # Import what we need
-            from .OpenAIEmbeddingWrapper import OpenAIEmbeddingWrapper
+        """Fetch the node's OpenAI connection and build the embedder from its key.
 
-            # Get our bag
-            bag = self.IEndpoint.endpoint.bag
+        The model is each call's: the wrapper keeps one embedder per model a call asks for.
+        """
+        bag = self.IEndpoint.endpoint.bag
 
-            # Get this nodes config
-            config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        # The node's connection: the key comes from its fields
+        creds = self.server.credentials('openai')
 
-            # Get the embedding
-            self.embedding = OpenAIEmbeddingWrapper(self.glb.logicalType, config, bag)
+        self.embedding = OpenAIEmbeddingWrapper(self.config.node.provider, self.config, bag, creds.fields['apikey'])
 
     def endGlobal(self):
-        # Destroy the embedding module
-        self.embedding = None
+        """Close the embedders' clients and let them go."""
+        embedding, self.embedding = self.embedding, None
+        if embedding is not None:
+            embedding.close()

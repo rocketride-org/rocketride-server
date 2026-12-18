@@ -30,18 +30,28 @@ Serves skills to an agent in two steps, so a long skill costs context only
 when the agent uses it. The ``load_skill`` description lists every skill's
 name and description; calling it returns that skill's instructions. Skills
 read from a folder may bundle files, which ``read_skill_file`` returns.
+
+The catalog is built once per call from the call's settings: the skills
+entered in the node, then the skills in the configured folder of the call's
+``.node-storage`` (``self.files``, the folder the File System node works in:
+the caller's own by default, another scope's when the folder begins with a
+scope word such as ``@team/skills``). A skill that cannot be used is reported
+with ``warning()`` and skipped; the others still load.
 """
 
 from __future__ import annotations
 
-from rocketlib import IInstanceBase, tool_function
+from rocketlib import IInstanceBase, tool_function, warning
 
-from .IGlobal import IGlobal, run_async
-from .skill_catalog import MAX_FILE_BYTES, SkillError, relative_file_path
+from .IGlobal import IGlobal
+from .skill_catalog import MAX_FILE_BYTES, SkillCatalog, SkillError, load_folder, relative_file_path, skills_from_config
 
 
 class IInstance(IInstanceBase):
     IGlobal: IGlobal
+
+    # This call's skill catalog, built from its settings on first use
+    _call_catalog: SkillCatalog | None = None
 
     @tool_function(
         input_schema=lambda self: {
@@ -135,10 +145,7 @@ class IInstance(IInstanceBase):
             listed = ', '.join(sorted(skill.files)) or 'none'
             raise ValueError(f'skill {skill.name!r} has no file {path!r}; its files: {listed}')
 
-        store = self.IGlobal.file_store
-        if store is None:
-            raise ValueError('the file store is not open, so skill files cannot be read')
-        data = run_async(store.read, store_path, max_size=MAX_FILE_BYTES)
+        data = self.files.read(store_path, max_size=MAX_FILE_BYTES)
         try:
             content = data.decode('utf-8')
         except UnicodeDecodeError as e:
@@ -152,15 +159,48 @@ class IInstance(IInstanceBase):
         ``read_skill_file``.
         """
         methods = super()._collect_tool_methods()
-        catalog = self.IGlobal.catalog
-        if catalog is None or not len(catalog):
+        catalog = self._catalog()
+        if not len(catalog):
             return {}
         if not catalog.names_with_files():
             methods.pop('read_skill_file', None)
         return methods
 
-    def _catalog(self):
-        catalog = self.IGlobal.catalog
-        if catalog is None:
-            raise ValueError('no skills are loaded')
+    def _catalog(self) -> SkillCatalog:
+        """This call's skill catalog, built once per call from its settings."""
+        if self._call_catalog is None:
+            self._call_catalog = self._build_catalog()
+        return self._call_catalog
+
+    def _build_catalog(self) -> SkillCatalog:
+        """Build the catalog: the skills entered in the node, then the skills in the folder."""
+        settings = self.settings
+        catalog = SkillCatalog()
+        problems: list[str] = []
+
+        skills, row_problems = skills_from_config(settings.skills or [])
+        problems.extend(row_problems)
+        for skill in skills:
+            problem = catalog.add(skill)
+            if problem:
+                problems.append(problem)
+
+        folder = str(settings.folder or '').strip()
+        if folder:
+            try:
+                folder_skills, folder_problems = load_folder(self.files, folder)
+            except Exception as e:
+                folder_skills, folder_problems = [], [f'the skills folder {folder!r} could not be read: {e}']
+            problems.extend(folder_problems)
+            for skill in folder_skills:
+                problem = catalog.add(skill)
+                if problem:
+                    problems.append(problem)
+
+        for problem in problems:
+            warning(f'tool_skills: {problem}')
+        if not len(catalog):
+            warning(
+                'tool_skills: no skills loaded, so the agent is offered no skill tools. Add a skill or set a skills folder.'
+            )
         return catalog

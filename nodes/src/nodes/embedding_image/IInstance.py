@@ -25,7 +25,7 @@ from typing import List
 from rocketlib import IInstanceBase, AVI_ACTION
 from ai.common.schema import Doc, DocMetadata
 from ai.common.image import ImageProcessor
-from ai.common.avi.descriptor import descriptor_from_payload, attach_source, attach_name
+from ai.common.avi.descriptor import description_from_payload, attach_source, attach_name
 from .IGlobal import IGlobal
 
 
@@ -50,6 +50,16 @@ class IInstance(IInstanceBase):
         super().__init__(*args, **kwargs)
         self._image_chunk_id = 0
         self._source_descriptor = None
+
+    def open(self, object):
+        """Reset the per-object buffers and counters so nothing from a previous object carries over.
+
+        Args:
+            object: The entry being opened (unused; the reset is the point).
+        """
+        self._image_chunk_id = 0
+        self._source_descriptor = None
+        self.image_data = None
 
     def writeDocuments(self, documents: List[Doc]):
         """
@@ -78,8 +88,10 @@ class IInstance(IInstanceBase):
             # This produces a Pillow Image object suitable for embedding.
             image = ImageProcessor.load_image_from_base64(doc.page_content)
 
-            # Generate embedding vectors for the image using the global embedding instance.
-            vectors = self.IGlobal.embedding.create_image_embedding(image)
+            # Generate embedding vectors for the image using the global embedding instance, one forward pass at a
+            # time on the model's shared copy (its lock: a no-op under a model server)
+            with self.IGlobal.embedding.lock:
+                vectors = self.IGlobal.embedding.create_image_embedding(image)
 
             # Assign the embedding vectors to the document as a list for serialization.
             doc.embedding = vectors if isinstance(vectors, list) else vectors.tolist()
@@ -98,7 +110,7 @@ class IInstance(IInstanceBase):
         # Handle AVI_BEGIN action
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the stream descriptor (source provenance), not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self.image_data = bytearray()
 
         # Handle AVI_WRITE action (appending chunks of the image)
@@ -113,7 +125,9 @@ class IInstance(IInstanceBase):
             # Base64 encode it
             image_str = ImageProcessor.get_base64(image)
 
-            embedding = self.IGlobal.embedding.create_image_embedding(image)
+            # One forward pass at a time on the model's shared copy (its lock: a no-op under a model server)
+            with self.IGlobal.embedding.lock:
+                embedding = self.IGlobal.embedding.create_image_embedding(image)
 
             # Create the Doc object for the image (unique chunkId per image)
             metadata = DocMetadata(

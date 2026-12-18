@@ -4,13 +4,12 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Trigger",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -27,11 +26,11 @@
     },
     {
       "id": "agent_langchain_1",
-      "provider": "agent_langchain",
+      "provider": "rocketride.agent_langchain",
       "name": "Git Agent",
       "config": {
         "instructions": [
-          "You are a git agent with access to a pre-configured repository via the ROCKETRIDE_GIT_REPO_PATH environment variable.",
+          "You are a git agent with access to a pre-configured repository: the one the git tool node's Repository path names.",
           "",
           "Carry out whatever the user asks using the available git tools. Use your judgement to decide which tools to call and in what order.",
           "",
@@ -39,9 +38,7 @@
           "- If you write or modify files, always stage and commit the changes. A commit that exists only locally is not done — push it.",
           "- When pushing, report the branch name and commit SHA only after git.push returns status='pushed'.",
           "- If the user's request is ambiguous, make a reasonable assumption and state it before proceeding."
-        ],
-        "max_waves": 30,
-        "parameters": {}
+        ]
       },
       "ui": {
         "position": {
@@ -64,17 +61,14 @@
     },
     {
       "id": "llm_gemini_1",
-      "provider": "llm_gemini",
+      "provider": "rocketride.llm_gemini",
       "name": "Gemini LLm",
       "config": {
-        "profile": "custom",
         "custom": {
-          "model": "gemini-3.1-flash-lite-preview",
           "modelTotalTokens": 1000000,
-          "outputTokens": 8192,
-          "apikey": "${ROCKETRIDE_GEMINI_KEY}"
+          "customModel": "gemini-3.1-flash-lite-preview"
         },
-        "parameters": {}
+        "model": "custom"
       },
       "ui": {
         "position": {
@@ -97,16 +91,12 @@
     },
     {
       "id": "tool_git_1",
-      "provider": "tool_git",
+      "provider": "rocketride.tool_git",
       "name": "Git",
       "config": {
-        "type": "tool_git",
-        "repoPath": "${ROCKETRIDE_GIT_REPO_PATH}",
-        "authType": "token",
-        "username": "git",
-        "token": "${ROCKETRIDE_GITHUB_TOKEN}",
-        "sshKey": "",
-        "sshPassphrase": "",
+        "type": "rocketride.tool_git",
+        "repoPath": "/path/to/your/repository",
+        "authType": "connection",
         "safeMode": true
       },
       "ui": {
@@ -130,7 +120,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {
         "laneName": "answers"
       },
@@ -161,6 +151,7 @@
     "y": -120.9,
     "zoom": 1.04
   },
+  "schema": 2,
   "version": 1,
   "docRevision": 9
 }
