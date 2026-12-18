@@ -187,6 +187,23 @@ async def test_on_execute_refuses_without_a_dev_team():
 
 
 @pytest.mark.asyncio
+async def test_on_execute_refuses_endpoints_scoped_key_without_trusted_attribution():
+    """Defense in depth: direct on_execute calls refuse endpoints-scoped keys before touching start_task."""
+    server = MagicMock()
+    server.start_task = AsyncMock()
+    account = _account_info()
+    account.endpoints = ['acme.pipe.src']
+    conn = _make_conn(account_info=account, server=server)
+    conn._trusted_attribution = None
+
+    with pytest.raises(PermissionError, match='^Command not permitted for an API key with an endpoints scope$'):
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+
+    conn.verify_team_permission.assert_not_called()
+    server.start_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_on_execute_requires_task_control_permission():
     """A PermissionError from the team permission check bubbles up after logging."""
     conn = _make_conn(account_info=_account_info())

@@ -190,6 +190,11 @@ class TaskCommands(DAPConn):
             # is billed under or whose team layer it runs with
             trusted = getattr(self, '_trusted_attribution', None)
 
+            # Defense in depth: an internal caller that re-dispatches to on_execute without
+            # going through TaskConn.on_receive still cannot run execute for a scoped key.
+            if trusted is None and getattr(info, 'endpoints', None) is not None:
+                raise PermissionError('Command not permitted for an API key with an endpoints scope')
+
             # A deployment run never names an app's pipe (R252): its artifact is the pipe
             by_reference = None
             if trusted is not None and args.get(APP_ARGUMENT) is not None:
