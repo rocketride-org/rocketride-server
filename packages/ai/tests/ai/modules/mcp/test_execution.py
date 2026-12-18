@@ -440,6 +440,261 @@ async def test_run_pipeline_with_inputs_keeps_control_on_send_timeout(fake_engin
 
 
 @pytest.mark.asyncio
+async def test_run_pipeline_with_inputs_terminates_owned_run_when_cancelled_in_anyio_scope(fake_engine):
+    """Cancellation inside an anyio task group (HTTP disconnect) terminates the run and untracks it."""
+    import anyio
+
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    in_send = asyncio.Event()
+    never = asyncio.Event()
+    raised = False
+
+    async def slow_send(token, data, objinfo=None, mimetype=None):
+        in_send.set()
+        await never.wait()
+
+    async def run():
+        nonlocal raised
+        try:
+            await handler(fake_engine, tasks, {'pipeline': {**PIPE, 'project_id': 'cancel-proj'}, 'inputs': 'hi'})
+        except asyncio.CancelledError:
+            raised = True
+            raise
+
+    fake_engine.use = _shared_use('ctrl-cancel', 'cancel-proj')
+    fake_engine.send = slow_send
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(run)
+        await in_send.wait()
+        tg.cancel_scope.cancel()
+
+    assert raised is True
+    assert fake_engine.terminated == ['ctrl-cancel']
+    assert tasks.get('ctrl-cancel') is None
+    assert execution._one_shot_runs(tasks).active == {}
+    assert execution._one_shot_runs(tasks).owned == set()
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_with_inputs_cancel_keeps_shared_run_alive_for_peer(fake_engine):
+    """Cancelling the starter while an overlapping peer is active leaves the control for the peer to terminate."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    pipe = {**PIPE, 'project_id': 'cancel-peer-proj'}
+    a_in_send = asyncio.Event()
+    b_in_send = asyncio.Event()
+    release_b = asyncio.Event()
+
+    async def staged_send(token, data, objinfo=None, mimetype=None):
+        if data == 'a':
+            a_in_send.set()
+            await asyncio.Event().wait()
+        b_in_send.set()
+        await release_b.wait()
+        return {'echo': data}
+
+    fake_engine.use = _shared_use('ctrl-cancel-peer', 'cancel-peer-proj')
+    fake_engine.send = staged_send
+
+    task_a = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a'}))
+    await a_in_send.wait()
+    task_b = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'b'}))
+    await b_in_send.wait()
+
+    task_a.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task_a
+    assert fake_engine.terminated == []
+    assert tasks.get('ctrl-cancel-peer') is not None
+
+    release_b.set()
+    res_b = await task_b
+    assert res_b['terminated'] is True
+    assert fake_engine.terminated == ['ctrl-cancel-peer']
+    assert tasks.get('ctrl-cancel-peer') is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reused', [False, True])
+async def test_run_pipeline_with_inputs_cancel_during_use_terminates_only_if_owned(fake_engine, reused):
+    """Cancellation while use() is in flight terminates the run once use() finishes iff this call started it."""
+    import anyio
+
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    in_use = asyncio.Event()
+    finish_use = asyncio.Event()
+    cancelled = False
+
+    async def slow_use(**kwargs):
+        in_use.set()
+        await finish_use.wait()
+        return {
+            'token': f'ctrl-use-{reused}',
+            'address': FAKE_ADDRESS,
+            'projectId': 'use-cancel-proj',
+            'source': 'src-fake',
+            'provider': FAKE_SOURCE_PROVIDER,
+            'reused': reused,
+        }
+
+    async def run():
+        nonlocal cancelled
+        try:
+            await handler(fake_engine, tasks, {'pipeline': {**PIPE, 'project_id': 'use-cancel-proj'}, 'inputs': 'hi'})
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    fake_engine.use = slow_use
+    finish_task = None
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(run)
+        await in_use.wait()
+        tg.cancel_scope.cancel()
+        finish_task = asyncio.get_running_loop().call_soon(finish_use.set)
+    assert finish_task is not None
+    assert cancelled is True
+    assert fake_engine.terminated == ([] if reused else [f'ctrl-use-{reused}'])
+    assert tasks.get(f'ctrl-use-{reused}') is None
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_second_cancel_during_use_cleanup_cancels_use_task(fake_engine):
+    """A second native cancel during shielded use() teardown cancels the in-flight use() task."""
+    in_use = asyncio.Event()
+    use_cancelled = False
+
+    async def slow_use(**kwargs):
+        nonlocal use_cancelled
+        in_use.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            use_cancelled = True
+            raise
+
+    fake_engine.use = slow_use
+    runs = execution._one_shot_runs(TaskRegistry())
+    task = asyncio.create_task(
+        execution._start_or_cleanup_on_cancel(fake_engine, {'pipeline': PIPE, 'inputs': 'hi'}, runs)
+    )
+    await in_use.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    assert use_cancelled is False
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)
+    assert use_cancelled is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['claimed', 'shared'])
+async def test_run_pipeline_cancel_claims_per_request_client_and_leaves_shared_open(fake_engine, mode):
+    """One-shot calls claim a per-request client up front and close it after terminate; shared clients stay open."""
+    from ai.modules.mcp import identity
+
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    in_send = asyncio.Event()
+    events = []
+
+    async def slow_send(token, data, objinfo=None, mimetype=None):
+        in_send.set()
+        await asyncio.Event().wait()
+
+    async def rec_terminate(token):
+        events.append(('terminate', token))
+        fake_engine.terminated.append(token)
+
+    async def rec_close():
+        events.append(('close',))
+        fake_engine.close_calls += 1
+
+    fake_engine.use = _shared_use(f'ctrl-{mode}', f'proj-{mode}')
+    fake_engine.send = slow_send
+    fake_engine.terminate = rec_terminate
+    fake_engine.close = rec_close
+
+    bucket = [fake_engine] if mode == 'claimed' else []
+    tok = identity.REQUEST_CLIENTS.set(bucket)
+    try:
+        task = asyncio.create_task(
+            handler(fake_engine, tasks, {'pipeline': {**PIPE, 'project_id': f'proj-{mode}'}, 'inputs': 'x'})
+        )
+        await in_send.wait()
+        assert bucket == []
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        identity.REQUEST_CLIENTS.reset(tok)
+
+    assert fake_engine.terminated == [f'ctrl-{mode}']
+    if mode == 'claimed':
+        assert events == [('terminate', f'ctrl-{mode}'), ('close',)]
+    else:
+        assert events == [('terminate', f'ctrl-{mode}')]
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_cancel_bounds_hung_terminate_and_closes_client(fake_engine, monkeypatch):
+    """A stalled terminate during cancel cleanup times out, releases the hold, and still closes a claimed client."""
+    from ai.modules.mcp import identity
+
+    monkeypatch.setattr(execution, 'CANCEL_CLEANUP_TIMEOUT_SECONDS', 0.05)
+    monkeypatch.setattr(execution, 'CANCEL_CLOSE_TIMEOUT_SECONDS', 1.0)
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    in_send = asyncio.Event()
+    in_terminate = asyncio.Event()
+
+    async def slow_send(token, data, objinfo=None, mimetype=None):
+        in_send.set()
+        await asyncio.Event().wait()
+
+    async def hung_terminate(token):
+        in_terminate.set()
+        await asyncio.Event().wait()
+
+    fake_engine.use = _shared_use('ctrl-hung', 'proj-hung')
+    fake_engine.send = slow_send
+    fake_engine.terminate = hung_terminate
+
+    bucket = [fake_engine]
+    tok = identity.REQUEST_CLIENTS.set(bucket)
+    try:
+        task = asyncio.create_task(
+            handler(fake_engine, tasks, {'pipeline': {**PIPE, 'project_id': 'proj-hung'}, 'inputs': 'x'})
+        )
+        await in_send.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2.0)
+    finally:
+        identity.REQUEST_CLIENTS.reset(tok)
+
+    assert in_terminate.is_set()
+    assert bucket == []
+    assert fake_engine.close_calls == 1
+    assert execution._one_shot_runs(tasks).active == {}
+
+
+@pytest.mark.asyncio
 async def test_run_dropper_pipe_attaching_to_one_shot_keeps_control_and_nonce(fake_engine):
     """A run_dropper_pipe attaching while a one-shot call is sending keeps the control and upload nonce alive."""
     registry = ToolRegistry()

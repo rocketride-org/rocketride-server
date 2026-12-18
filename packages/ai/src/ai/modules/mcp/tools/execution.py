@@ -30,6 +30,8 @@ import asyncio
 import weakref
 from typing import Any, Dict, Set, Tuple
 
+import anyio
+
 from .. import identity
 from ..apps import DROPPER_URI, upload_url
 from ..errors import _bad, _timeout
@@ -40,6 +42,13 @@ from ..tooling import ToolHints, ToolRegistry
 # `send_files` seam call. Chosen as a generous-but-bounded default for
 # document-processing pipelines; not user-configurable in v1.
 DEFAULT_TIMEOUT_SECONDS = 120
+
+# Wall-clock budgets for shielded teardown after cancellation (e.g. HTTP close):
+# acquiring the per-pipeline lock and terminating an abandoned one-shot run, plus
+# closing a claimed or reconnected per-request client afterward so cleanup stays
+# bounded and cannot leak a socket.
+CANCEL_CLEANUP_TIMEOUT_SECONDS = 10
+CANCEL_CLOSE_TIMEOUT_SECONDS = 5
 
 _OPTIONAL_USE_KWARGS = ('ttl', 'use_existing', 'source', 'threads', 'pipelineTraceLevel')
 
@@ -304,16 +313,96 @@ async def _no_data_ingress(client, started: Dict[str, Any]) -> Any:
     )
 
 
+def _consume_task_exception(task: asyncio.Task) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+async def _terminate_best_effort(client: Any, token: str) -> None:
+    """Terminate ``token``, suppressing errors; callers supply any shielded timeout."""
+    try:
+        await client.terminate(token)
+    except Exception:  # noqa: BLE001 - best-effort cleanup before re-raising
+        pass
+
+
+async def _start_or_cleanup_on_cancel(client: Any, args: Dict[str, Any], runs: _OneShotRuns):
+    """Run ``_start_task`` shielded from early cancellation so a started one-shot run is terminated."""
+    use_task = asyncio.create_task(_start_task(client, args, 'run_pipeline'))
+    try:
+        return await asyncio.shield(use_task)
+    except asyncio.CancelledError:
+        use_task.add_done_callback(_consume_task_exception)
+        try:
+            with anyio.move_on_after(CANCEL_CLEANUP_TIMEOUT_SECONDS, shield=True):
+                try:
+                    started, err = await use_task
+                except Exception:  # noqa: BLE001 - start failed; nothing to terminate
+                    started, err = None, None
+                token = (started or {}).get('token')
+                if not err and token and not started.get('reused') and not runs.active.get(token):
+                    await _terminate_best_effort(client, token)
+        finally:
+            if not use_task.done():
+                use_task.cancel()
+        raise
+
+
+async def _release_and_terminate_on_cancel(
+    client: Any,
+    tasks: Any,
+    runs: _OneShotRuns,
+    lock: asyncio.Lock,
+    token: str,
+) -> bool:
+    """Release a one-shot hold on cancellation; terminate only if this was the last caller on an owned run."""
+    released = False
+    with anyio.move_on_after(CANCEL_CLEANUP_TIMEOUT_SECONDS, shield=True):
+        async with lock:
+            should_terminate = runs.release(token)
+            released = True
+            if should_terminate:
+                tasks.remove(token)
+                await _terminate_best_effort(client, token)
+    return released
+
+
 async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
     if not args.get('pipeline'):
         return _bad('pipeline is required', 'pass an inline pipeline object')
 
     inputs = args.get('inputs')
+    # For one-shot calls, claim any per-request client out of handle_mcp's drain
+    # bucket before the first await. Stateless StreamableHTTP returns from
+    # handle_request before cancelling the background dispatcher task, so letting
+    # handle_mcp close the socket first would abort an in-flight use() reply or
+    # force a reconnect during cancel-time terminate().
+    bucket = identity.REQUEST_CLIENTS.get()
+    owns_client = False
+    if inputs is not None and bucket is not None and client in bucket:
+        bucket.remove(client)
+        owns_client = True
+
+    try:
+        return await _run_pipeline_body(client, tasks, args, inputs)
+    finally:
+        if owns_client:
+            with anyio.move_on_after(CANCEL_CLOSE_TIMEOUT_SECONDS, shield=True):
+                try:
+                    await client.close()
+                except Exception:  # noqa: BLE001 - best-effort close of claimed per-request client
+                    pass
+
+
+async def _run_pipeline_body(client, tasks, args: Dict[str, Any], inputs: Any) -> dict:
     runs = _one_shot_runs(tasks)
     lock = runs.lock_for(_pipeline_lock_key(args))
 
     async with lock:
-        started, err = await _start_task(client, args, 'run_pipeline')
+        if inputs is not None:
+            started, err = await _start_or_cleanup_on_cancel(client, args, runs)
+        else:
+            started, err = await _start_task(client, args, 'run_pipeline')
         if err:
             return err
 
@@ -366,10 +455,8 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
                     released = True
                     if should_terminate:
                         tasks.remove(token)
-                        try:
-                            await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
-                        except Exception:  # noqa: BLE001 - best-effort cleanup before re-raising send error
-                            pass
+                        with anyio.move_on_after(CANCEL_CLEANUP_TIMEOUT_SECONDS, shield=True):
+                            await _terminate_best_effort(client, token)
                 raise
             result_payload['result'] = result
 
@@ -384,11 +471,19 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
                     try:
                         await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
                         result_payload['terminated'] = True
+                    except asyncio.CancelledError:
+                        with anyio.move_on_after(CANCEL_CLEANUP_TIMEOUT_SECONDS, shield=True):
+                            await _terminate_best_effort(client, token)
+                        raise
                     except Exception as e:
                         result_payload['terminated'] = False
                         result_payload['terminate_error'] = (
                             f'the task {token} is still running and ends on its ttl: {e}'
                         )
+        except asyncio.CancelledError:
+            if not released:
+                released = await _release_and_terminate_on_cancel(client, tasks, runs, lock, token)
+            raise
         finally:
             if not released:
                 runs.release(token)
