@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include <limits>
+
 namespace engine::python {
 namespace py = pybind11;
 
@@ -299,6 +301,25 @@ private:
         if (m_snapshot && (val.isObject() || val.isArray()))
             return snapshotChild(val);
         return getPythonValue(val);
+    }
+
+    //-------------------------------------------------------------
+    /// @details
+    ///     Converts a Python int to an unsigned array index without
+    ///     silent 32-bit truncation, raising out of range for
+    ///     negative values or values above UINT_MAX
+    //-------------------------------------------------------------
+    static unsigned toArrayIndex(const py::int_ &index) {
+        const unsigned long long wide = PyLong_AsUnsignedLongLong(index.ptr());
+        if (wide == static_cast<unsigned long long>(-1) && PyErr_Occurred()) {
+            if (!PyErr_ExceptionMatches(PyExc_OverflowError))
+                throw py::error_already_set();
+            PyErr_Clear();
+            throw std::invalid_argument("list index out of range");
+        }
+        if (wide > std::numeric_limits<unsigned>::max())
+            throw std::invalid_argument("list index out of range");
+        return static_cast<unsigned>(wide);
     }
 
     /// snapshotChild builds one of these and marks it, so it needs the mark
@@ -582,9 +603,12 @@ public:
                     // If the parameters is not an integral, skip it
                     if (!py::isinstance<py::int_>(item)) continue;
 
-                    // If this is not it, skip it
-                    if (arrayItem.asInt() ==
-                        _cast<int>(py::cast<py::int_>(item)))
+                    int overflow = 0;
+                    const long long wide =
+                        PyLong_AsLongLongAndOverflow(item.ptr(), &overflow);
+                    if (overflow == 0 && wide == -1 && PyErr_Occurred())
+                        throw py::error_already_set();
+                    if (overflow == 0 && wide == arrayItem.asInt())
                         return true;
                 }
 
@@ -875,16 +899,18 @@ public:
     //-------------------------------------------------------------
     void insert(py::int_ index, py::object value) {
         refuseIfSnapshot();
+        // If this is neither null nor an array, it cannot be inserted into
+        if (!m_pjson->isNull() && !m_pjson->isArray())
+            throw std::invalid_argument("Value must be an an array to insert");
+
+        // Validate the index before mutating null or copying elements
+        const unsigned insertIndex = toArrayIndex(index);
+        if (insertIndex > m_pjson->size())
+            throw std::invalid_argument("list index out of range");
+
         // If the value is null, initialize it as an array
         if (m_pjson->isNull())
             m_pjson->operator=(json::Value(json::arrayValue));
-
-        // If this is an object or an array, it has a size
-        if (!m_pjson->isArray())
-            throw std::invalid_argument("Value must be an an array to insert");
-
-        // Get the index
-        unsigned insertIndex = index;
 
         // Create a value
         auto item = json::Value();
@@ -937,7 +963,7 @@ public:
                 "Value must be an array to remove by index");
 
         // Get the index
-        unsigned removeIndex = index;
+        const unsigned removeIndex = toArrayIndex(index);
 
         // AND THE INDEX MUST BE IN RANGE. Out of range, the loop copied
         // every element and the assignment put back an identical array: the
