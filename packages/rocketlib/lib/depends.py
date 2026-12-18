@@ -2576,7 +2576,7 @@ def _install_requirements_inner(requirements_path: str, constraints_path: str):
     debug(f'Installed: {requirements_path}')
 
 
-def _run_uv_install(uv_args: list[str], exe_dir: str, what: str) -> None:
+def _run_uv_install(uv_args: list[str], exe_dir: str, what: str, *, log_error: bool = True) -> None:
     """
     Run one ``uv pip install``, its output streamed to the client as progress.
 
@@ -2612,7 +2612,8 @@ def _run_uv_install(uv_args: list[str], exe_dir: str, what: str) -> None:
         # The last lines of the output, made safe to show; the full text only in the debug trace
         tail = _resolver_tail(output_text)
         debug(f'Installation failed, installer output: {output_text}')
-        error(f'Installation failed: {tail}')
+        if log_error:
+            error(f'Installation failed: {tail}')
         exc_cls = _NetworkError if _is_network_error(output_text) else RuntimeError
         raise exc_cls(f'Failed to install {what}: {tail}')
 
@@ -2867,7 +2868,7 @@ def _install_node_pins(scope_path: str, target: str) -> None:
 
     what = "the run's node packages"
     try:
-        _run_uv_install(uv_args, exe_dir, what)
+        _run_uv_install(uv_args, exe_dir, what, log_error=False)
     except RuntimeError as offline_error:
         # From the wheel cache first; what it lacks is downloaded
         if _go_online(f'{what} could not be installed from the wheel cache'):
@@ -2878,10 +2879,12 @@ def _install_node_pins(scope_path: str, target: str) -> None:
         elif isinstance(offline_error, _NetworkError) and not _is_offline():
             debug(f'  {what} failed to reach the index; trying the wheel cache offline')
             try:
-                _run_uv_install(uv_args + ['--offline'], exe_dir, what)
+                _run_uv_install(uv_args + ['--offline'], exe_dir, what, log_error=False)
             except RuntimeError:
+                error(f'Installation failed: {offline_error}')
                 raise offline_error from None
         else:
+            error(f'Installation failed: {offline_error}')
             raise
 
     # Let Python find the packages just installed

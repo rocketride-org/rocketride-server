@@ -2274,6 +2274,52 @@ class TestCacheFirst:
         assert calls == ['base-combined.txt', 'combined.txt.tmp.nodes']
 
 
+    def test_install_node_pins_defers_error_logging_until_retries_fail(self, exe_dir, monkeypatch):
+        errors = []
+        cache_dir = exe_dir / 'cache'
+        cache_dir.mkdir()
+        target = exe_dir / 'target'
+        scope = exe_dir / 'scope.txt'
+        _write(scope, 'alpha==1.0\n')
+        offline_succeeds = {'on': True}
+
+        class _FakeProc:
+            def __init__(self, rc, output):
+                self.returncode = rc
+                self.stdout = iter(output.splitlines(True))
+
+            def wait(self):
+                return self.returncode
+
+        def fake_popen(args, **kwargs):
+            if '--offline' not in args:
+                return _FakeProc(1, 'Caused by: Failed to fetch: `http://127.0.0.1:9/simple/alpha/`\n')
+            if offline_succeeds['on']:
+                return _FakeProc(0, 'Installed 1 package\n')
+            return _FakeProc(1, 'No solution found when resolving dependencies\n')
+
+        monkeypatch.setattr(depends, '_node_install_lines', lambda _s, _t: (['alpha==1.0'], ['alpha']))
+        monkeypatch.setattr(depends, '_run_cache_dir', lambda: str(cache_dir))
+        monkeypatch.setattr(depends, '_get_executable_dir', lambda: str(exe_dir))
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends, '_get_overrides_path', lambda: '')
+        monkeypatch.setattr(depends, '_override_args', lambda _e, _o: [])
+        monkeypatch.setattr(depends, '_link_mode_args', lambda: [])
+        monkeypatch.setattr(depends, '_go_online', lambda _why: False)
+        monkeypatch.setattr(depends, '_is_offline', lambda: False)
+        monkeypatch.setattr(depends, 'updateProgress', lambda _msg: None)
+        monkeypatch.setattr(depends, 'error', errors.append)
+        monkeypatch.setattr(depends.subprocess, 'Popen', fake_popen)
+
+        depends._install_node_pins(str(scope), str(target))
+        assert errors == []
+
+        offline_succeeds['on'] = False
+        with pytest.raises(RuntimeError, match="Failed to install the run's node packages"):
+            depends._install_node_pins(str(scope), str(target))
+        assert len(errors) == 1
+
+
 #: The compile itself, for the tests that run it over a stand-in for uv while a fixture records the others
 _REAL_COMPILE_CONSTRAINTS = depends._compile_constraints
 
