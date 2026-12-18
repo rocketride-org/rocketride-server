@@ -671,3 +671,19 @@ def test_the_exceptions_own_status_decides_when_it_carries_one():
         status_code = 503
 
     assert chat.is_retryable_error(_Transient('overloaded')) is True
+
+
+def test_the_sanitizer_redacts_discord_bot_tokens_and_keeps_ordinary_bot_text():
+    full_token = '.'.join(['MTEyMzQ1Njc4' + 'OTAxMjM0NTY3OA', 'GqA1bc', 'qa-r14-secret-0123456789xyz'])
+    short_token = 'MTEy' + '.' + 'Gq' + '.' + 'qav1-secret-xyz987'
+
+    assert sanitize_provider_message(f'Authorization: Bot {full_token}') == 'Authorization: Bot <redacted>'
+    assert sanitize_provider_message(f'Authorization: Bot {short_token}') == 'Authorization: Bot <redacted>'
+    assert sanitize_provider_message('Authorization: Bot') == 'Authorization: Bot'
+    assert sanitize_provider_message(f'Forbidden for Bot {full_token}') == 'Forbidden for Bot <redacted>'
+    assert sanitize_provider_message(f'Forbidden for Bot {short_token}.') == 'Forbidden for Bot <redacted>.'
+    assert sanitize_provider_message(f'Forbidden for {full_token}') == 'Forbidden for <redacted>'
+    assert sanitize_provider_message('Discord Bot: gateway error') == 'Discord Bot: gateway error'
+    assert sanitize_provider_message('Bot online and ready') == 'Bot online and ready'
+    assert sanitize_provider_message('Bot v1.2.3') == 'Bot v1.2.3'
+    assert sanitize_provider_message('Bot 12345 joined') == 'Bot 12345 joined'

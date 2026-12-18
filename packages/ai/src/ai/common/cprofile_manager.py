@@ -46,6 +46,7 @@ Usage:
 """
 
 import functools
+import heapq
 import os
 import sys
 import threading
@@ -147,9 +148,17 @@ def _thread_name() -> Optional[str]:
         return None
 
 
+# Hard cap on nodes emitted by report_tree() (excluding the synthetic <root>).
+# With min_pct=0, a dense call DAG expands exponentially into hundreds of
+# thousands of path copies (45–100+ MB JSON). 10,000 nodes is ~1.2–2 MB JSON —
+# well above default (50, 0.1) server trees (~3k nodes) while keeping response
+# size and build/serialization time bounded.
+MAX_TREE_NODES = 10_000
+
+
 def _no_tree(message: str) -> Dict[str, Any]:
     """Build the report_tree() result that carries no tree, only an error."""
-    return {'tree': None, 'functions': [], 'total_time': 0, 'total_calls': 0, 'error': message}
+    return {'tree': None, 'functions': [], 'total_time': 0, 'total_calls': 0, 'truncated': False, 'error': message}
 
 
 def _whole_calls(ncall: float) -> int:
@@ -683,7 +692,8 @@ class CProfileManager:
             Dict with 'tree' (root node), 'functions' (per-function totals,
             filtered like the tree by include_system, never pruned),
             'total_time' (how long the selected thread ran, or all threads
-            summed), and 'total_calls', or an error message if no stats data
+            summed), 'total_calls', and 'truncated' (True if the tree was
+            capped at MAX_TREE_NODES), or an error message if no stats data
             is available or the thread is unknown.
         """
         # Validate thread — unlike the knobs below, a bad one must not fall
@@ -1058,6 +1068,7 @@ class CProfileManager:
         max_depth: int,
         min_pct: float,
         total_time: Optional[float] = None,
+        max_nodes: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Transform captured yappi stats into a JSON-serializable call tree.
@@ -1076,11 +1087,13 @@ class CProfileManager:
             min_pct: Minimum cumtime percentage threshold for inclusion.
             total_time: Time the profiled threads ran — the base for min_pct
                         and the root's cumtime.  None sums the self times.
+            max_nodes: Maximum non-root tree nodes to emit (defaults to
+                       MAX_TREE_NODES).
 
         Returns:
-            Dict with 'tree', 'total_time', and 'total_calls'.
+            Dict with 'tree', 'total_time', 'total_calls', and 'truncated'.
         """
-        return CProfileManager._build_combined_tree([stats_data], max_depth, min_pct, total_time)
+        return CProfileManager._build_combined_tree([stats_data], max_depth, min_pct, total_time, max_nodes=max_nodes)
 
     @staticmethod
     def _build_combined_tree(
@@ -1088,6 +1101,7 @@ class CProfileManager:
         max_depth: int,
         min_pct: float,
         total_time: Optional[float] = None,
+        max_nodes: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Build one call tree over several threads' stats.
@@ -1103,9 +1117,11 @@ class CProfileManager:
             min_pct: Minimum cumtime percentage threshold for inclusion.
             total_time: Time the profiled threads ran — the base for min_pct
                         and the root's cumtime.  None sums the self times.
+            max_nodes: Maximum non-root tree nodes to emit (defaults to
+                       MAX_TREE_NODES).
 
         Returns:
-            Dict with 'tree', 'total_time', and 'total_calls'.
+            Dict with 'tree', 'total_time', 'total_calls', and 'truncated'.
         """
         graphs = [_CallGraph(stats_data) for stats_data in stats_sets]
 
@@ -1116,27 +1132,26 @@ class CProfileManager:
             total_time = sum(entry['tsub'] for stats_data in stats_sets for entry in stats_data)
         total_calls = sum(entry['ncall'] for stats_data in stats_sets for entry in stats_data)
         min_time = total_time * (min_pct / 100.0) if total_time > 0 else 0
+        limit = MAX_TREE_NODES if max_nodes is None else max(0, max_nodes)
 
-        # A contribution is one thread's part of a node: (graph, ncall, ttot, tsub)
-        def build_node(
+        # A contribution is one thread's part of a node: (graph, ncall, ttot, tsub).
+        # Expand best-first by max(ttot, reach) so hitting the node cap keeps the
+        # heaviest paths across all roots rather than exhausting the budget on one
+        # cold branch.  Iterative so tree building cannot hit recursion limits at
+        # max_depth up to 500.
+        heap: List[Tuple[Any, ...]] = []
+        seq = 0
+        node_count = 0
+        truncated = False
+
+        def enqueue(
             func_key: Tuple[str, int, str],
             contributions: List[Tuple[_CallGraph, float, float, float]],
             depth: int,
             ancestors: frozenset,
-        ) -> Optional[Dict[str, Any]]:
-            """
-            Recursively build a tree node for a single function.
-
-            Args:
-                func_key: (module, lineno, name) tuple.
-                contributions: Each thread's calls, cumulative and self time
-                    from the parent context — that thread's share of them.
-                depth: Current recursion depth.
-                ancestors: func_keys on the current path (cycle detection).
-
-            Returns:
-                A dict representing the node, or None if pruned.
-            """
+            parent_children: List[Dict[str, Any]],
+        ) -> bool:
+            nonlocal heap, seq, truncated
             shares = [graph.share(func_key, ncall, ttot) for graph, ncall, ttot, _ in contributions]
             ncall = sum(c[1] for c in contributions)
             ttot = sum(c[2] for c in contributions)
@@ -1144,51 +1159,25 @@ class CProfileManager:
 
             # Prune below minimum time threshold — unless real work hangs below
             reach = sum(c[0].reach.get(func_key, 0.0) * share for c, share in zip(contributions, shares))
-            if depth > 1 and max(ttot, reach) < min_time:
-                return None
+            priority = max(ttot, reach)
+            if depth > 1 and priority < min_time:
+                return False
 
-            module, lineno, name = func_key
+            if node_count >= limit:
+                truncated = True
+                return True
 
-            # Cycle detection — emit a tagged leaf instead of recursing
-            if func_key in ancestors:
-                return {
-                    'name': f'{name} [cycle]',
-                    'file': module,
-                    'line': lineno,
-                    'ncalls': _whole_calls(ncall),
-                    'tottime': round(tsub, 6),
-                    'cumtime': round(ttot, 6),
-                    'children': [],
-                }
-
-            # Each thread's callees, scaled to that thread's share
-            children: List[Dict[str, Any]] = []
-            if depth < max_depth:
-                callees: Dict[Tuple[str, int, str], List[Tuple[_CallGraph, float, float, float]]] = {}
-                for (graph, _, _, _), share in zip(contributions, shares):
-                    entry = graph.lookup.get(func_key)
-                    for child in entry['children'] if entry else ():
-                        callees.setdefault(child['key'], []).append(
-                            (graph, child['ncall'] * share, child['ttot'] * share, child['tsub'] * share)
-                        )
-                path = ancestors | {func_key}
-                for child_key, parts in callees.items():
-                    child_node = build_node(child_key, parts, depth + 1, path)
-                    if child_node is not None:
-                        children.append(child_node)
-
-                # Sort by cumulative time descending
-                children.sort(key=lambda n: n['cumtime'], reverse=True)
-
-            return {
-                'name': name,
-                'file': module,
-                'line': lineno,
-                'ncalls': _whole_calls(ncall),
-                'tottime': round(tsub, 6),
-                'cumtime': round(ttot, 6),
-                'children': children,
-            }
+            heapq.heappush(
+                heap,
+                (-priority, seq, func_key, contributions, shares, ncall, ttot, tsub, depth, ancestors, parent_children),
+            )
+            seq += 1
+            if len(heap) > 2 * limit:
+                remaining = limit - node_count
+                heap = heapq.nsmallest(remaining, heap)
+                heapq.heapify(heap)
+                truncated = True
+            return True
 
         # Root children: functions no recorded function called, with their
         # totals, and calls no recorded caller made (orphans), per thread
@@ -1212,12 +1201,73 @@ class CProfileManager:
                 reach = sum(p[0].reach.get(key, 0.0) * p[0].share(key, p[1], p[2]) for p in parts)
                 if max(ttot, reach) < min_time:
                     continue
-            node = build_node(key, parts, 0, frozenset())
-            if node is not None:
-                root_children.append(node)
+            if enqueue(key, parts, 0, frozenset(), root_children) and node_count == limit:
+                break
 
-        # Sort by cumulative time descending
-        root_children.sort(key=lambda n: n['cumtime'], reverse=True)
+        children_lists: List[List[Dict[str, Any]]] = [root_children]
+
+        while heap:
+            _, _, func_key, contributions, shares, ncall, ttot, tsub, depth, ancestors, parent_children = heapq.heappop(
+                heap
+            )
+            if node_count >= limit:
+                truncated = True
+                break
+            node_count += 1
+
+            module, lineno, name = func_key
+
+            # Cycle detection — emit a tagged leaf instead of expanding
+            if func_key in ancestors:
+                parent_children.append(
+                    {
+                        'name': f'{name} [cycle]',
+                        'file': module,
+                        'line': lineno,
+                        'ncalls': _whole_calls(ncall),
+                        'tottime': round(tsub, 6),
+                        'cumtime': round(ttot, 6),
+                        'children': [],
+                    }
+                )
+                continue
+
+            children: List[Dict[str, Any]] = []
+            parent_children.append(
+                {
+                    'name': name,
+                    'file': module,
+                    'line': lineno,
+                    'ncalls': _whole_calls(ncall),
+                    'tottime': round(tsub, 6),
+                    'cumtime': round(ttot, 6),
+                    'children': children,
+                }
+            )
+
+            if node_count == limit and (heap or truncated):
+                truncated = True
+                break
+
+            # Each thread's callees, scaled to that thread's share
+            if depth < max_depth:
+                children_lists.append(children)
+                callees: Dict[Tuple[str, int, str], List[Tuple[_CallGraph, float, float, float]]] = {}
+                for (graph, _, _, _), share in zip(contributions, shares):
+                    entry = graph.lookup.get(func_key)
+                    for child in entry['children'] if entry else ():
+                        callees.setdefault(child['key'], []).append(
+                            (graph, child['ncall'] * share, child['ttot'] * share, child['tsub'] * share)
+                        )
+                path = ancestors | {func_key}
+                for child_key, parts in callees.items():
+                    if enqueue(child_key, parts, depth + 1, path, children) and node_count == limit:
+                        break
+
+        # Sort every sibling list by cumulative time descending
+        for children in children_lists:
+            if len(children) > 1:
+                children.sort(key=lambda n: n['cumtime'], reverse=True)
 
         # Step 6: Wrap in synthetic root node
         root = {
@@ -1234,6 +1284,7 @@ class CProfileManager:
             'tree': root,
             'total_time': round(total_time, 6),
             'total_calls': total_calls,
+            'truncated': truncated,
         }
 
 
