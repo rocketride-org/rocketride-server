@@ -18,7 +18,9 @@ async function withMavenRetry(run, { task, sleep = delay } = {}) {
 			onOutput(error.message || '');
 			if (!resolutionFailed || attempt === 2) throw error;
 			const waitMs = 1000 * (attempt + 1);
-			if (task) task.output = `Maven repository resolution failed; retrying in ${waitMs / 1000}s (${attempt + 1}/2)`;
+			if (task) {
+				task.output = `Maven repository resolution failed; retrying in ${waitMs / 1000}s (${attempt + 1}/2)`;
+			}
 			await sleep(waitMs);
 		}
 	}
