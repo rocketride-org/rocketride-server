@@ -79,6 +79,7 @@ from .docker import (
     CliResult,
     DockerLauncher,
     add_directory,
+    answer_through_cancels,
     engine_version,
     is_host_only,
     refuse_an_index_offline,
@@ -667,8 +668,8 @@ class KubectlCli:
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout)
         except BaseException as e:
-            # A timeout or a cancel: the command does not go on alone (a create would leave a
-            # Job nobody removes), and its pipes are read to their end, or it is never reaped
+            # A timeout or a cancel: the command does not go on alone, and its pipes are read to
+            # their end, or it is never reaped
             if process.returncode is None:
                 try:
                     process.kill()
@@ -1892,7 +1893,10 @@ class K8sLauncher(Launcher):
         forward: Optional[asyncio.subprocess.Process] = None
         try:
             manifest = self.manifest(spec, job, len(payload), task_args)
-            await self._cli.run(['create', '-f', '-'], stdin=json.dumps(manifest).encode('utf-8'))
+            # A stop waits for the API server's answer, then the rollback deletes the Job it made
+            await answer_through_cancels(
+                self._cli.run(['create', '-f', '-'], stdin=json.dumps(manifest).encode('utf-8'))
+            )
             await self._wait_running(pod)
             process = await self._cli.attach(['attach', '-i', '-q', '-c', CONST_CONTAINER_NAME, pod.name])
             await self._send(process, payload)

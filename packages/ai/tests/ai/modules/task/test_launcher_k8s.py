@@ -2497,6 +2497,43 @@ async def test_a_stop_while_the_pod_is_pending_cancels_the_start_and_deletes_the
     assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
 
 
+async def test_a_stop_during_create_deletes_the_job_the_api_server_makes_after_it(monkeypatch):
+    """A stop while kubectl create runs: the API server makes the Job even when its kubectl is killed, and a delete
+    right after the kill can find nothing yet (#3503). The start waits for the create's answer, then deletes the Job.
+    """
+    cli = FakeKubectl()
+    cli.pod_events = [('Pending', '', '', '')]
+    reached = asyncio.Event()
+    # The cluster's Jobs, by name, and the creates the API server is still making
+    made, making = set(), []
+    original = cli.run
+
+    async def run(args, *, stdin=None, check=True, timeout=None):
+        """The fake kubectl over a fake API server that makes the Job 0.2 s after the create came, kubectl killed or not."""
+        result = await original(args, stdin=stdin, check=check, timeout=timeout)
+        if args[0] == 'create':
+            name = json.loads(stdin)['metadata']['name']
+
+            async def make():
+                """The API server's own create: a kill of kubectl does not reach it."""
+                await asyncio.sleep(0.2)
+                made.add(name)
+
+            making.append(asyncio.ensure_future(make()))
+            reached.set()
+            # kubectl answers once the API server has made the Job
+            await asyncio.shield(making[-1])
+        if args[:2] == ['delete', 'job']:
+            made.discard(args[2])
+        return result
+
+    cli.run = run
+    await _stop_while_starting(_launcher(cli), reached, monkeypatch)
+    await asyncio.gather(*making)
+    assert not made, 'the Job the API server made after the stop is left'
+    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+
+
 # ---------------------------------------------------------------------------
 # The launch line
 # ---------------------------------------------------------------------------

@@ -471,7 +471,9 @@ change, or that already ends in `-` and 8 hex, ends in 8 hex of a hash of the
 whole value, so two instances do not share one: select by the value the
 `rocketride.eas` column shows, not by the instance id. The Job's
 annotations `rocketride.task-id` and `rocketride.eas-instance` hold the values
-as they were.
+as they were. A start stopped during `kubectl create` waits for the create's
+answer, then deletes the Job: the API server makes it even when its kubectl
+is killed.
 
 ```bash
 kubectl -n rocketride-tasks get jobs,pods -l rocketride.task -L rocketride.task,rocketride.eas

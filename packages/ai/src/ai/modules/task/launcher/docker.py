@@ -51,7 +51,7 @@ import tarfile
 import time
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from rocketlib import debug, nodesSourceDir
@@ -355,6 +355,42 @@ def container_name(task_id: str) -> str:
     """
     stem = re.sub(r'[^A-Za-z0-9_.-]+', '-', task_id).strip('-_.')[:40].strip('-_.') or 'task'
     return f'rr-{stem}-{uuid.uuid4().hex[:12]}'
+
+
+async def answer_through_cancels(command: Awaitable[CliResult]) -> CliResult:
+    """
+    Run a create to its answer, even when the caller is cancelled meanwhile.
+
+    The runtime makes what a create asks for once the request has reached it,
+    its CLI killed or not: the docker daemon a container (measured on Linux),
+    the API server a Job. A removal right after the kill can find nothing yet,
+    and the thing is made after it. So a cancel waits for the answer, through
+    further cancels, and then goes on: the caller's rollback then knows
+    whether there is something to remove. The CLI's own timeout still bounds
+    the wait.
+
+    Args:
+        command: The CLI command, not started yet.
+
+    Returns:
+        Its result.
+
+    Raises:
+        asyncio.CancelledError: When cancelled, once the command has ended.
+    """
+    running = asyncio.ensure_future(command)
+    try:
+        return await asyncio.shield(running)
+    except asyncio.CancelledError:
+        while not running.done():
+            try:
+                await asyncio.wait([running])
+            except asyncio.CancelledError:
+                pass
+        # Its own error (a refusal, a timeout) is taken here, or asyncio reports it as never retrieved
+        if not running.cancelled():
+            running.exception()
+        raise
 
 
 def docker_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict[str, str]:
@@ -1642,18 +1678,8 @@ class DockerLauncher(Launcher):
             # Until the daemon answers, the container may be made: a create the CLI's timeout cut short gives
             # no id, and the rollback removes it by its name
             container_id = name
-            creating = asyncio.ensure_future(self._cli.run(args, env=self.cli_env(env), check=False))
-            try:
-                created = await asyncio.shield(creating)
-            except asyncio.CancelledError:
-                # A stop waits for the daemon's answer, through further cancels: the daemon makes the container
-                # even when the CLI is killed, after an rm -f by name has found nothing (measured on Linux)
-                while not creating.done():
-                    try:
-                        await asyncio.wait([creating])
-                    except asyncio.CancelledError:
-                        pass
-                raise
+            # A stop waits for the daemon's answer, then the rollback removes what it made
+            created = await answer_through_cancels(self._cli.run(args, env=self.cli_env(env), check=False))
             if created.returncode != 0:
                 # Refused: no container was made
                 container_id = ''
