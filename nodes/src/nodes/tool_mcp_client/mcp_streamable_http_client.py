@@ -49,6 +49,7 @@ borrows it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 import uuid
@@ -141,9 +142,10 @@ class ResponseLines:
     length, not to its length squared.
     """
 
-    def __init__(self, response: 'httpx.Response') -> None:
-        """Read ``response``'s body as it streams in."""
+    def __init__(self, response: 'httpx.Response', *, deadline: float | None = None) -> None:
+        """Read ``response``'s body as it streams in, optionally stopping at monotonic ``deadline``."""
         self._chunks: Iterator[bytes] = response.iter_bytes()
+        self._deadline = deadline
         self._buffer = bytearray()
         # Bytes at the front of the buffer already searched and known to hold no newline
         self._searched = 0
@@ -161,7 +163,9 @@ class ResponseLines:
                 return line
             self._searched = len(self._buffer)
 
-            # Step 2: otherwise the next chunk; at the end of the stream, whatever is left
+            # Step 2: otherwise the next chunk (before deadline); at the end of the stream, whatever is left
+            if self._deadline is not None and time.monotonic() >= self._deadline:
+                raise TimeoutError('Response stream timed out')
             chunk = next(self._chunks, None)
             if chunk is None:
                 line = bytes(self._buffer)
@@ -350,11 +354,17 @@ class McpStreamableHttpClient:
         if self._session_id:
             set_header(headers, 'Mcp-Session-Id', self._session_id)
 
+        if self._timeout_s <= 0:
+            raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
+        deadline = time.monotonic() + self._timeout_s
+
         # Streamed: the answer may be an SSE stream, read only until the response to this request arrives
         with self._http.stream('POST', self._endpoint, content=data, headers=headers, timeout=self._timeout_s) as resp:
             status = resp.status_code
             if not 200 <= status < 300:
-                raise McpHttpStatusError(status=status, body=_safe_read(resp))
+                with _bound_stream_deadline(resp, deadline, req_id=req_id):
+                    error_body = _safe_read(resp)
+                raise McpHttpStatusError(status=status, body=error_body)
             resp_headers = dict(resp.headers.items())
             if status == 202:
                 # Shouldn't happen for a request, but tolerate.
@@ -362,22 +372,30 @@ class McpStreamableHttpClient:
 
             ctype = (resp.headers.get('Content-Type') or '').lower()
             if 'text/event-stream' in ctype:
-                result = self._read_sse_until_response(ResponseLines(resp), req_id=req_id)
+                with _bound_stream_deadline(resp, deadline, req_id=req_id):
+                    result = self._read_sse_until_response(
+                        ResponseLines(resp, deadline=deadline), req_id=req_id, deadline=deadline
+                    )
                 return result, resp_headers
 
-            body = resp.read() or b''
+            with _bound_stream_deadline(resp, deadline, req_id=req_id):
+                body = _read_body(resp, deadline=deadline, req_id=req_id)
             result = _parse_jsonrpc_response_body(body=body, req_id=req_id)
             return result, resp_headers
 
-    def _read_sse_until_response(self, resp: ResponseLines, *, req_id: str) -> Any:  # noqa: ANN401
-        deadline = time.time() + self._timeout_s
+    def _read_sse_until_response(self, resp: ResponseLines, *, req_id: str, deadline: float | None = None) -> Any:  # noqa: ANN401
+        if deadline is None:
+            deadline = time.monotonic() + self._timeout_s
 
         event_data_lines: List[str] = []
         # Note: Streamable HTTP doesn't require named events; parse "data:" generically.
         while True:
-            if time.time() > deadline:
+            if time.monotonic() >= deadline:
                 raise TimeoutError(f'SSE stream timed out waiting for response id={req_id}')
-            raw = resp.readline()
+            try:
+                raw = resp.readline()
+            except TimeoutError:
+                raise TimeoutError(f'SSE stream timed out waiting for response id={req_id}') from None
             if not raw:
                 # Stream ended; if no response seen, error.
                 raise TimeoutError(f'SSE stream ended before response id={req_id}')
@@ -409,6 +427,80 @@ class McpStreamableHttpClient:
     def _build_headers(self) -> Dict[str, Any]:
         # Make a fresh headers dict per request.
         return dict(self._headers)
+
+
+@contextlib.contextmanager
+def _bound_stream_deadline(resp: 'httpx.Response', deadline: float, *, req_id: str) -> Iterator[None]:
+    """Clamp every read on ``resp``'s underlying network stream to the time left until ``deadline``."""
+    if getattr(resp, 'is_closed', False):
+        yield
+        return
+    extensions = getattr(resp, 'extensions', None)
+    stream = extensions.get('network_stream') if isinstance(extensions, dict) else None
+    orig_read = getattr(stream, 'read', None)
+    if orig_read is None:
+        yield
+        return
+
+    def bounded_read(max_bytes: int, timeout: float | None = None) -> bytes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
+        effective = remaining if timeout is None else min(timeout, remaining)
+        try:
+            return orig_read(max_bytes, timeout=effective)
+        except Exception as exc:
+            if isinstance(exc, TimeoutError) or type(exc).__name__ == 'ReadTimeout':
+                raise TimeoutError(f'MCP request {req_id} timed out waiting for response') from None
+            raise
+
+    had_read = 'read' in getattr(stream, '__dict__', ())
+    resp_stream = getattr(resp, 'stream', None)
+    orig_close = getattr(resp_stream, 'close', None)
+    had_close = resp_stream is not None and 'close' in getattr(resp_stream, '__dict__', ())
+    close_patched = False
+    restored = False
+
+    def restore() -> None:
+        nonlocal restored
+        if restored:
+            return
+        restored = True
+        if had_read:
+            stream.read = orig_read
+        else:
+            delattr(stream, 'read')
+        if close_patched:
+            if had_close:
+                resp_stream.close = orig_close
+            else:
+                delattr(resp_stream, 'close')
+
+    stream.read = bounded_read
+    try:
+        if orig_close is not None:
+
+            def wrapped_close() -> None:
+                restore()
+                orig_close()
+
+            resp_stream.close = wrapped_close
+            close_patched = True
+        yield
+    finally:
+        restore()
+
+
+def _read_body(resp: 'httpx.Response', *, deadline: float, req_id: str) -> bytes:
+    """Read ``resp``'s full body before monotonic ``deadline``, raising ``TimeoutError`` on expiry."""
+    if time.monotonic() >= deadline:
+        raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
+    buf = bytearray()
+    for chunk in resp.iter_bytes():
+        buf += chunk
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
+    return bytes(buf)
 
 
 def _safe_read(resp: 'httpx.Response') -> bytes:
