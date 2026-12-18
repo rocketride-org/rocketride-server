@@ -86,6 +86,26 @@ input lanes of its own, it is driven by its parent. The sub-agent's own
 helpers (its LLM and memory) point their `control` at the sub-agent, not at the
 parent. This lets you compose specialists under a coordinator.
 
+### Worked example: a manager and two specialists
+
+The [`support-triage.pipe`](/examples/agent-templates) template wires this
+pattern end to end:
+
+1. A `chat` source sends each ticket to `manager_1`, an `agent_rocketride` node.
+2. `manager_1` picks exactly one specialist, `billing_1` or `technical_1`, and
+   calls that specialist's `run_agent` tool. Each specialist is another
+   `agent_rocketride` node whose `control` points at the manager with
+   `classType: "tool"`.
+3. One `llm_anthropic` node and one `memory_internal` node are connected by
+   `control` to all three agents, so they share the model and the memory.
+4. The manager's answer leaves through a `response_answers` node.
+
+Run `rocketride validate support-triage.pipe` to check it. The template needs an
+Anthropic connection chosen for its `llm_anthropic` node before it can run, see
+[Agent templates](/examples/agent-templates). It does not add retries or
+approval steps. Those are not built into the node, so add them in your own
+code around the run.
+
 > The same `invoke`/`control` pattern applies beyond agents, any node whose
 > catalog entry declares an `invoke` field (for example `summarization` or
 > `extract_data`) is wired to its LLM the same way.

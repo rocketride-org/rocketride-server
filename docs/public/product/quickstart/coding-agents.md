@@ -62,6 +62,36 @@ To check the connection, ask the agent "Which RocketRide components can I use?" 
 
 Clients that can open a browser (Claude, Cursor, VS Code) can skip the key and sign in with OAuth instead: see [Connect a Client](/connect/mcp/http/connect). Every tool is listed on [Tools](/connect/mcp/http/tools). A pipeline that calls a model provider takes the provider key from a connection: the model node names it in its config (`"connection": "Anthropic"`), and you add a connection by that name in Settings > Agent Connections, as in [Build your first agent](/quickstart/first-agent). `list_integrations` gives each node's standard connection name (`connectionName`) and whether it finds a connection for you.
 
+## Give a pipeline a model key
+
+A pipeline that calls a model provider holds no provider key, and neither does
+your shell. The key is a connection in Settings > Agent Connections, stored
+encrypted, and you choose it for the model node. The steps are the same for
+Anthropic and OpenAI; only the model node differs:
+
+```json
+{ "id": "llm", "provider": "rocketride.llm_anthropic", "config": { "model": "claude-sonnet-4-6" } }
+```
+
+```json
+{ "id": "llm", "provider": "rocketride.llm_openai", "config": { "model": "gpt-4o-mini" } }
+```
+
+- **RocketRide Cloud**: open Settings > Agent Connections in the web app at
+  `cloud.rocketride.ai` and add an Anthropic or OpenAI connection.
+- **Over MCP** (hosted or local): keys never travel over MCP. The agent calls
+  `validate_pipeline` once, which records the model node and reports that it has
+  no connection. You add the connection and choose it for the node in Settings >
+  Agent Connections, and the agent validates again before `run_pipeline`.
+  `list_integrations` reports each provider's status and the setup steps.
+- **From code**: `client.credentials.create()` and `client.credentials.choose()`
+  in the Python SDK do what the Settings screen does (see
+  [Connections](/clients/python/credentials)).
+
+A run whose model node has no connection chosen is refused with
+`TASK_AUTH_REQUIRED`. The full walk-through, with both providers side by side,
+is [Build your first agent](/quickstart/first-agent).
+
 ## What RocketRide is
 
 RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. Designed for professional software developers and technical builders, whether solo or teams or organizations, to enable them to easily build, stage, test, publish and maintain agents and AI-enabled applications that scale in production. Leverage directly from an IDE with the VS Code extension, from the terminal with the CLI, from code with the Python or TypeScript SDK, or dynamically using the MCP server.

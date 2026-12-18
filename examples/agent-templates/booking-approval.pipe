@@ -1,0 +1,84 @@
+{
+	"components": [
+		{
+			"id": "chat_1",
+			"provider": "rocketride.chat",
+			"config": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "rocketride.chat"
+			}
+		},
+		{
+			"id": "booking_1",
+			"provider": "rocketride.agent_rocketride",
+			"config": {
+				"instructions": [
+					"You check booking requests for a clinic. Available slots are Mon 09:00, Mon 14:00, Tue 10:00 and Wed 16:00. Use the Python tool to check whether the requested slot is in that list.",
+					"You never book anything. You only check the request and propose a booking for a person to approve.",
+					"Reply with JSON only, no other text: {\"status\": \"proposed\", \"patient\": ..., \"service\": ..., \"slot\": ...} when the patient, service and slot are given and the slot is free; {\"status\": \"unavailable\", \"slot\": ..., \"free_slots\": [...]} when the slot is not in the list; {\"status\": \"missing\", \"missing\": [...]} naming the missing items when the patient, service or slot is not given."
+				],
+				"max_waves": 6
+			},
+			"input": [
+				{
+					"lane": "questions",
+					"from": "chat_1"
+				}
+			]
+		},
+		{
+			"id": "llm_1",
+			"provider": "rocketride.llm_anthropic",
+			"config": {
+				"model": "claude-haiku-4-5"
+			},
+			"control": [
+				{
+					"classType": "llm",
+					"from": "booking_1"
+				}
+			]
+		},
+		{
+			"id": "memory_1",
+			"provider": "rocketride.memory_internal",
+			"config": {},
+			"control": [
+				{
+					"classType": "memory",
+					"from": "booking_1"
+				}
+			]
+		},
+		{
+			"id": "tool_python_1",
+			"provider": "rocketride.tool_python",
+			"config": {
+				"type": "rocketride.tool_python"
+			},
+			"control": [
+				{
+					"classType": "tool",
+					"from": "booking_1"
+				}
+			]
+		},
+		{
+			"id": "response_answers_1",
+			"provider": "rocketride.response_answers",
+			"config": {
+				"laneName": "answers"
+			},
+			"input": [
+				{
+					"lane": "answers",
+					"from": "booking_1"
+				}
+			]
+		}
+	],
+	"project_id": "template-booking-approval",
+	"schema": 2,
+	"version": 1
+}

@@ -37,6 +37,13 @@ the model as `max_tokens`. Token counts for budgeting are estimated at roughly
 Questions arrive from chat and Claude's answers stream to the answers
 response.
 
+**Run it from Python**
+
+For the smallest working agent with this node, a `webhook` source, `llm_anthropic`
+and `response_answers`, with the pipeline file and the Python script, follow
+[Build your first agent](/quickstart/first-agent). Validate the file first so the
+Anthropic connection you choose is recorded for the `llm` node.
+
 **LLM for an agent**
 
 `webhook → agent_rocketride → response`, with this node connected to the
