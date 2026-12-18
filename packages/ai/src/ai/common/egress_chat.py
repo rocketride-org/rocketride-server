@@ -118,18 +118,20 @@ _HOST = re.compile(
 )
 
 #: The scheme words an Authorization header's value starts with.
-_SCHEMES = r'(?:Bearer|Basic|Token|ApiKey|Digest)'
+_SCHEMES = r'(?:Bearer|Basic|Bot|Token|ApiKey|Digest)'
 
 #: A credential after its scheme word, the scheme kept: any scheme after an Authorization label
-#: ("Authorization: Token abc", "Proxy-Authorization: Basic dXNlcjpwYXNz"), and a bearer token anywhere that is not
-#: a plain word, so "bearer token expired" reads on. "Basic" alone is an ordinary word ("the Basic plan"), so after
-#: it only a base64 pair is taken: six or more base64 characters with a digit, a "+", a "/", a "=" or a lower-case
-#: letter before an upper-case one (dXNlcjpwYXNz). The value cannot start with whitespace, so the run of whitespace
-#: before it is taken whole: "Bearer  token" is two spaces and a plain word, never one space and a value, and a long
-#: run of spaces costs one pass, not a square.
+#: ("Authorization: Token abc", "Authorization: Bot abc", "Proxy-Authorization: Basic dXNlcjpwYXNz"), a bearer token
+#: anywhere that is not a plain word (so "bearer token expired" reads on), and a Discord bot token after "Bot "
+#: (three dot-separated base64url segments, so "Bot online" and "Bot v1.2.3" read on). "Basic" alone is an ordinary
+#: word ("the Basic plan"), so after it only a base64 pair is taken: six or more base64 characters with a digit, a
+#: "+", a "/", a "=" or a lower-case letter before an upper-case one (dXNlcjpwYXNz). The value cannot start with
+#: whitespace, so the run of whitespace before it is taken whole: "Bearer  token" is two spaces and a plain word,
+#: never one space and a value, and a long run of spaces costs one pass, not a square.
 _SCHEME = re.compile(
     r'(?i:(\bauthorization["\']?\s*(?:[:=：]\s*)?' + _SCHEMES + r'))\s+[^\s\'"<>,;]+'
     r'|(?i:(\bBearer))\s+(?![A-Za-z]+(?:[\s,;\'"]|\.(?:\s|$)|$))[^\s\'"<>,;]+'
+    r'|(?i:(\bBot))\s+[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{6,}(?=[\s\'"<>,;.)]|$)'
     # Case matters in the pair's test (a lower-case letter before an upper-case one), so only the word ignores it
     r'|(?i:(\bBasic))\s+(?=[A-Za-z0-9+/]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/]{6,}={0,2}(?=[\s\'"<>,;.)]|$)'
 )
@@ -231,9 +233,10 @@ def sanitize_provider_message(text: str, keep_uuids: bool = False, keep_end: boo
       cannot show its head), and percent-encoded bytes are decoded (a key or
       URL a provider echoes from a query string);
     - a credential after its scheme word becomes ``<redacted>``, the scheme
-      kept: any scheme (Bearer, Basic, Token, ApiKey, Digest) after an
-      Authorization label (``Authorization: Token <redacted>``), and a
-      bearer token anywhere that is not a plain word (``Bearer <redacted>``);
+      kept: any scheme (Bearer, Basic, Bot, Token, ApiKey, Digest) after an
+      Authorization label (``Authorization: Token <redacted>``), a bearer
+      token anywhere that is not a plain word (``Bearer <redacted>``), and a
+      three-part Discord bot token after ``Bot `` (``Bot <redacted>``);
     - the value after a key, token, secret, password or authorization label
       becomes ``<redacted>`` (``api key``, ``apikey``, ``api_key``,
       ``x-api-key``, ``access token``, ``accesstoken``, ``access_token``,
@@ -388,13 +391,14 @@ def _scheme_placeholder(match: re.Match) -> str:
 
     Args:
         match: A match of the scheme pattern: the Authorization label and its
-            scheme word (group 1), a bare ``Bearer`` (group 2), or a bare
-            ``Basic`` before a base64 pair (group 3).
+            scheme word (group 1), a bare ``Bearer`` (group 2), a bare
+            ``Bot`` before a three-part token (group 3), or a bare ``Basic``
+            before a base64 pair (group 4).
 
     Returns:
-        The label and scheme word (or ``Bearer`` / ``Basic``), a space, then ``<redacted>``.
+        The label and scheme word (or ``Bearer`` / ``Bot`` / ``Basic``), a space, then ``<redacted>``.
     """
-    return f'{match.group(1) or match.group(2) or match.group(3)} <redacted>'
+    return f'{match.group(1) or match.group(2) or match.group(3) or match.group(4)} <redacted>'
 
 
 def _base64_placeholder(match: re.Match) -> str:
