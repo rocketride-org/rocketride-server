@@ -33,7 +33,9 @@
 // - Left nav: a SidebarMenu — one entry per registry section; sections (and
 //   host-injected RICH sections) that declare a `group` fold as children
 //   under one expandable parent (dev tools under "Rocket Builder").
-//   Selecting a section shows ONLY that section's settings.
+//   Selecting a section shows ONLY that section's settings. On a phone
+//   (below NARROW_BREAKPOINT_PX) the nav is a dropdown above the content
+//   instead, and the content takes the full width.
 // - SettingsPage (exported) is host-feedable: the cloud's SettingsProvider
 //   wraps it over useWorkspace(); VS Code feeds it mirrored stores and
 //   injects its Connections sections. Rich sections are SELF-MANAGED
@@ -75,8 +77,9 @@ import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../compon
 import type { SettingValue } from '../components/workspace/types';
 import { SidebarMenu } from '../components/sidebar-menu/SidebarMenu';
 import { Banner } from '../components/banner/Banner';
-import type { ViewMenu } from '../types/viewMenu';
+import type { ViewMenu, ViewMenuEntry } from '../types/viewMenu';
 import { buildSettingsNav } from '../components/workspace/settingsNav';
+import { NARROW_BREAKPOINT_PX, useIsCompact } from '../hooks/useIsCompact';
 import AccountProvider from './AccountProvider';
 import { useAuthUser } from '../hooks/useAuthUser';
 import { lockedAppId } from '../util/devGate';
@@ -163,6 +166,20 @@ const styles = {
 		flex: 1,
 		overflowY: 'auto',
 		padding: '4px 28px 48px 20px',
+	} as CSSProperties,
+	// Phone layout: the nav is one dropdown above the content, and the
+	// content keeps a small gutter (rich panes bring their own as well).
+	navSelectRow: {
+		padding: '12px 24px',
+		borderBottom: '1px solid var(--rr-border)',
+		flexShrink: 0,
+	} as CSSProperties,
+	navSelect: {
+		...commonStyles.inputField,
+		cursor: 'pointer',
+	} as CSSProperties,
+	contentNarrow: {
+		padding: '4px 12px 48px',
 	} as CSSProperties,
 	sectionHead: {
 		padding: '18px 0 2px 12px',
@@ -473,6 +490,30 @@ const SettingRow: React.FC<{
 function matchesSearch(entry: RegistryEntry, query: string): boolean {
 	const haystack = `${entry.key} ${labelFromKey(entry.key)} ${entry.schema.description ?? ''}`.toLowerCase();
 	return haystack.includes(query);
+}
+
+/**
+ * A nav entry's label in the phone dropdown: the label, then its count, then
+ * "needs attention" when the side nav would draw it in the error colour (an
+ * option cannot take a colour reliably, so it says so in words).
+ *
+ * @param entry - The nav entry.
+ */
+function navLabel(entry: ViewMenuEntry): string {
+	const notes: string[] = [];
+	if (entry.count !== undefined) notes.push(String(entry.count));
+	if (entry.severity === 'error') notes.push('needs attention');
+	if (notes.length === 0) return entry.label;
+	return `${entry.label} (${notes.join(', ')})`;
+}
+
+/** One nav entry as an option of the phone dropdown. */
+function navOption(entry: ViewMenuEntry): React.ReactNode {
+	return (
+		<option key={entry.id} value={entry.id} disabled={entry.disabled}>
+			{navLabel(entry)}
+		</option>
+	);
 }
 
 /** The HOST's store adapter for 'host'-scoped settings (VS Code config).
@@ -800,6 +841,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 		setSearch('');
 	}, []);
 
+	// Below a phone's width the 200px nav column would leave the content
+	// about 100px: stack them, with the nav as one dropdown (groups become
+	// option groups, a count follows its label).
+	const narrow = useIsCompact(NARROW_BREAKPOINT_PX);
+
 	const hasAny = visibleSections.length > 0 || richMatches.length > 0 || activeRich !== undefined;
 
 	// The banner app for the CURRENT view: the selected section's (or, while
@@ -833,13 +879,37 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 				{query && <span style={styles.searchCount}>{matchCount} Settings Found</span>}
 			</div>
 
+			{/* ── Phone: the nav as one dropdown above the content ── */}
+			{narrow && (
+				<nav style={styles.navSelectRow} aria-label="Settings sections">
+					<select value={query ? '' : (effectiveNav ?? '')} onChange={(e) => handleNavSelect(e.target.value)} style={styles.navSelect} aria-label="Settings section">
+						{query && (
+							<option value="" disabled>
+								Search results
+							</option>
+						)}
+						{navMenu.entries.map((entry) =>
+							entry.children ? (
+								<optgroup key={entry.id} label={entry.label}>
+									{entry.children.map(navOption)}
+								</optgroup>
+							) : (
+								navOption(entry)
+							)
+						)}
+					</select>
+				</nav>
+			)}
+
 			{/* ── Body: nav + content ─────────────────────────────── */}
 			<div style={styles.body}>
-				<nav style={styles.sidebar} aria-label="Settings sections">
-					<SidebarMenu menu={navMenu} activeId={query ? '' : (effectiveNav ?? '')} onSelect={handleNavSelect} collapsed={false} />
-				</nav>
+				{!narrow && (
+					<nav style={styles.sidebar} aria-label="Settings sections">
+						<SidebarMenu menu={navMenu} activeId={query ? '' : (effectiveNav ?? '')} onSelect={handleNavSelect} collapsed={false} />
+					</nav>
+				)}
 
-				<div style={styles.content}>
+				<div style={narrow ? { ...styles.content, ...styles.contentNarrow } : styles.content}>
 					{/* Subscribe prompt: data-driven off the section's app rows */}
 					{bannerApp && (
 						<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', margin: '16px 0 0 0', borderRadius: 10, border: '1px solid var(--rr-border)', background: 'var(--rr-bg-titleBar-inactive)' }}>

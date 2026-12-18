@@ -29,11 +29,15 @@
  * does, and finds the group registered: no app module loaded, nothing
  * registered by hand. The stylesheets its imports pull in (DataGrid's
  * Tabulator theme) load as nothing here, as a bundler would load them as CSS.
+ *
+ * Also: on a phone's width the page stacks, with its section nav as one
+ * dropdown above the content.
  */
 
 import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { test } from 'node:test';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 
 // =============================================================================
@@ -60,3 +64,45 @@ test('loading SettingsProvider, as every Settings host does, registers the Agent
 		[{ id: CONNECTIONS_LANDING_SECTION, group: 'Agent Connections', order: 25 }],
 	);
 });
+
+// =============================================================================
+// PHONE WIDTH
+// =============================================================================
+
+/** Runs `fn` with a window whose `matchMedia` matches only the phone-width query when `phone`, and nothing otherwise. */
+async function withWindow(phone: boolean, fn: () => Promise<void>): Promise<void> {
+	Object.defineProperty(globalThis, 'window', {
+		configurable: true,
+		value: { matchMedia: (query: string) => ({ matches: phone && query === '(max-width: 639.98px)' }) },
+	});
+	try {
+		await fn();
+	} finally {
+		delete (globalThis as { window?: unknown }).window;
+	}
+}
+
+/** Renders the Settings page open on a Connections section that needs attention. */
+async function renderSettings(): Promise<string> {
+	const { SettingsPage } = await import('./SettingsProvider');
+	const extraSections = [{ id: 'connections:agent', title: 'Agent', group: { id: 'connections', label: 'Connections' }, order: 20, count: 2, severity: 'error' as const, render: () => <p>agent pane</p> }];
+	return renderToStaticMarkup(<SettingsPage registry={{ sections: [], schemas: new Map(), defaults: {} }} overrides={{}} updateSetting={() => undefined} extraSections={extraSections} initialSectionId="connections:agent" />);
+}
+
+test("below a phone's width the section nav is one dropdown, with groups as option groups", () =>
+	withWindow(true, async () => {
+		const html = await renderSettings();
+
+		// No nav column (its rows are role="button"); one dropdown, its group an option group, on the open section
+		assert.doesNotMatch(html, /role="button"/);
+		assert.match(html, /<select[^>]*aria-label="Settings section"/);
+		// An error count, drawn in the error colour in the side nav, says so in words
+		assert.match(html, /<optgroup label="Connections"><option value="connections:agent" selected="">Agent \(2, needs attention\)<\/option><\/optgroup>/);
+	}));
+
+test('at 640px and wider the section nav stays a side nav', () =>
+	withWindow(false, async () => {
+		const html = await renderSettings();
+		assert.match(html, /role="button"/);
+		assert.doesNotMatch(html, /aria-label="Settings section"/);
+	}));

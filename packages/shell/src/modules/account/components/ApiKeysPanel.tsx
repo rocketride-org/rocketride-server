@@ -33,7 +33,7 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import type { CellComponent } from 'tabulator-tables';
+import type { CellComponent, Options } from 'tabulator-tables';
 import { Card } from '../../../components/card/Card';
 import { Button } from '../../../components/button/Button';
 import { Banner } from '../../../components/banner/Banner';
@@ -44,6 +44,7 @@ import { ConfirmDialog } from '../../../components/modal/ConfirmDialog';
 import { Section, LabelValue } from '../../../components/section/Section';
 import type { GridColumnDefinition } from '../../../components/data-grid/defaults';
 import { commonStyles } from '../../../themes/styles';
+import { NARROW_BREAKPOINT_PX, isBelow } from '../../../hooks/useIsCompact';
 import type { ApiKeyRecord, TeamRecord } from '../types';
 import { S, PermGrid, PermPill, ExpiryOpts, parseWireDate, relativeTime } from './shared';
 
@@ -293,6 +294,16 @@ function endpointScope(k: ApiKeyRecord): string {
 	if (k.endpoints == null) return 'all';
 	return k.endpoints.length > 0 ? k.endpoints.join(', ') : 'none';
 }
+
+/**
+ * The grid's options on a phone. Fitting every column into the card leaves
+ * each about 40px, too narrow to read a key's name, so each column gets a
+ * readable width and the grid scrolls sideways instead. The grid reads its
+ * options only when it builds (on mount and on Reset layout), so a rotation
+ * never resets the user's column choices.
+ */
+const PHONE_COLUMN_MIN_PX = 120;
+const PHONE_GRID_OPTIONS: Options = { columnDefaults: { minWidth: PHONE_COLUMN_MIN_PX } };
 
 /**
  * One endpoint pattern: an exact address `developerId.pipelineId.source`, or
@@ -547,6 +558,7 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 					}
 					columns={columns}
 					data={rows}
+					options={isBelow(NARROW_BREAKPOINT_PX) ? PHONE_GRID_OPTIONS : undefined}
 					noSearch
 					onRowClick={(row) => {
 						setError(null);
