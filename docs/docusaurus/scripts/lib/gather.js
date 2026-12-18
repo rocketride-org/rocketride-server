@@ -299,6 +299,27 @@ function variantDescription(variant, serviceDescriptions) {
 	);
 }
 
+/**
+ * Nodes whose first services*.json (alphabetically) describes one service, not
+ * the whole node: webhook's first is services.chat.json, so its catalog row
+ * read as a chat UI. These take their README summary paragraph instead.
+ */
+const NODE_DESCRIPTION_FROM_README = new Set(['webhook']);
+
+/**
+ * Catalog and llms.txt description for a node: the README summary paragraph
+ * for a node in NODE_DESCRIPTION_FROM_README, otherwise its first service's
+ * description.
+ * @param {string} name - node directory name.
+ * @param {string} readme - raw README content.
+ * @param {string} serviceDescription - first-sentence description from services*.json.
+ * @return {string} the description.
+ */
+function nodeDescription(name, readme, serviceDescription) {
+	if (!NODE_DESCRIPTION_FROM_README.has(name)) return serviceDescription;
+	return pageDescription(readme) || serviceDescription;
+}
+
 /** Canvas-style sidebar/page label for a node (override > service title > prettified name). */
 function nodeLabel(name, serviceTitle) {
 	return NODE_LABEL_OVERRIDES[name] || serviceTitle || prettifyName(name);
@@ -656,7 +677,9 @@ async function gather({ projectRoot, contentStaticDir, contentDir, staticDir, mo
 		nodeDocs.push(rel);
 		const route = `${NODES_DIR}/${name}`; // flat public route, preserved via slug
 		claim(route, srcAbs);
-		const { classType, title, description } = await readNodeMeta(nodeDir);
+		const meta = await readNodeMeta(nodeDir);
+		const { classType, title } = meta;
+		const description = nodeDescription(name, readmeContent, meta.description);
 		// Say which `provider` value a .pipe file uses, on the page and its .md twin.
 		const content = withProviderIds(readmeContent, await readProviderIds(nodeDir));
 		const cat = NODE_CATEGORIES[classType] || FALLBACK_CATEGORY;
@@ -955,6 +978,7 @@ module.exports = {
 	withProviderIds,
 	docIdFor,
 	pageDescription,
+	nodeDescription,
 	stampLastUpdate,
 	assertNoUnexpectedPlaceholders,
 	EXPECTED_PLACEHOLDERS,

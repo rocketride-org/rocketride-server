@@ -1,5 +1,7 @@
 ---
-title: Sending Data
+title: "Sending Data (Python SDK)"
+sidebar_label: Sending Data
+description: "Send data to a running pipeline from Python: one-shot sends, file uploads with progress, and chunked streaming."
 sidebar_position: 5
 ---
 

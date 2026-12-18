@@ -1,5 +1,6 @@
 ---
-title: Chat
+title: "Chat (Python SDK)"
+sidebar_label: Chat
 sidebar_position: 7
 description: "Ask a pipeline questions from Python: build a Question, send it with chat(token=..., question=...), and read the answers list."
 ---

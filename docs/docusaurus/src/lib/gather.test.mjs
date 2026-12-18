@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { pageDescription, stampLastUpdate, gather, assertNoUnexpectedPlaceholders, EXPECTED_PLACEHOLDERS, withProviderIds } = require('../../scripts/lib/gather.js');
+const { pageDescription, nodeDescription, stampLastUpdate, gather, assertNoUnexpectedPlaceholders, EXPECTED_PLACEHOLDERS, withProviderIds } = require('../../scripts/lib/gather.js');
 
 describe('pageDescription', () => {
 	it('uses the same paragraph finder as the meta description', () => {
@@ -106,6 +106,19 @@ describe('pageDescription', () => {
 
 	it('returns an empty string when the page has no leading prose', () => {
 		assert.equal(pageDescription('---\ntitle: T\n---\n\n# T\n\n```js\ncode();\n```\n'), '');
+	});
+});
+
+describe('nodeDescription', () => {
+	const readme = '# webhook\n\nA source-node directory offering HTTP intake and browser chat.\n\n## What it does\n';
+	it('uses the README summary for a node whose first service does not stand for it', () => {
+		assert.equal(nodeDescription('webhook', readme, 'A web-based chat experience.'), 'A source-node directory offering HTTP intake and browser chat.');
+	});
+	it('keeps the first service description for any other node', () => {
+		assert.equal(nodeDescription('llm_openai', '# llm_openai\n\nSummary.\n', 'From services.'), 'From services.');
+	});
+	it('falls back to the service description when the README has no summary', () => {
+		assert.equal(nodeDescription('webhook', '# webhook\n\n## What it does\n', 'From services.'), 'From services.');
 	});
 });
 

@@ -1,3 +1,7 @@
+---
+description: "Source of the docs bundled for AI coding assistants and of the RocketRide agent skills, with where to start when you use RocketRide from an agent."
+---
+
 # docs/agents/
 
 Documentation written for AI coding assistants, not people.

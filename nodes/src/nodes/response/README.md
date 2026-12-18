@@ -114,6 +114,18 @@ The `metadata` object is **what the producing node said about the stream, as it 
 
 This node filters nothing, so **a caller must not rely on any key being absent**. Identity fields - `objectId`, `chunkId`, `parent`, `permissionId`, `signature`, `nodeId` - reach a caller if a producer sends them. No producer in this repository does, and the end-to-end case asserts that on what reaches the wire, but that is a fact about today's producers rather than a guarantee of this node's: the description contract allows any key, and a filter here would be the fixed key list the contract does without.
 
+### HTTP status codes
+
+The status code comes from the HTTP door the request arrived on (`POST /webhook/<address>` or `POST /task/data/<address>`), not from this node. This node fills in the result object for each item; the door sets the status:
+
+| Status | When | Body |
+|--------|------|------|
+| `200 OK` | The request reached the pipeline and every item was sent. | `{"status": "OK", "data": {...}}` with one entry per item under `data.objects`. |
+| `400 Bad Request` | The request failed as a whole: no task address, a reserved query parameter (`teamId`, `runKind`, `auth` or `token`), an address outside the API key's endpoint scope, or another error before any result. | `{"status": "Error", "error": {"message": "..."}}` |
+| `401 Unauthorized` | No `Authorization` header, an empty one, or an API key the server rejects. | An access-denied page or text, not JSON. |
+
+A `200` does not mean every item succeeded. Each entry under `data.objects` is either this node's result object with `"status": "OK"`, or, when sending that item failed, `{"status": "Error", "error": {"message": "...", "code": "..."}}`, where `code` is the server's error code when it gave one (for example `OUT_OF_CREDITS`). An error raised inside the pipeline while an item runs is also reported in the body, not as a status code: see [What a webhook call does](/examples/webhook-pipeline#what-a-webhook-call-does). Check each entry, not only the status code.
+
 ---
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
