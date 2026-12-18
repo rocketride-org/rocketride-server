@@ -113,3 +113,24 @@ def test_the_index_metric_is_read_once():
 
     assert client.describe_index.call_count == 1
     assert store.metric == 'euclidean'
+
+
+def test_a_keyword_search_returns_the_chunks_that_contain_the_text():
+    """Pinecone filters have no text match, so the text is matched on the chunks the filter selects."""
+    from ai.common.schema import DocFilter, QuestionText
+
+    store, client = _store()
+    store.doesCollectionExist = lambda *args: True
+    index = client.Index.return_value
+    index.describe_index_stats.return_value = {'dimension': 2}
+    meta = {'objectId': 'o', 'chunkId': 0, 'nodeId': 'n', 'parent': '/', 'permissionId': 0, 'isDeleted': False}
+    index.query.return_value = {
+        'matches': [
+            {'score': 1.0, 'metadata': {**meta, 'content': 'the red fox'}},
+            {'score': 1.0, 'metadata': {**meta, 'chunkId': 1, 'content': 'a blue bird'}},
+        ]
+    }
+
+    docs = store.searchKeyword(QuestionText(text='red'), DocFilter())
+
+    assert [doc.page_content for doc in docs] == ['the red fox']
