@@ -188,7 +188,7 @@ from ai.credentials.login.lane import client_cert_problem, options_problem
 from ai.credentials.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
 from ai.common.scopes import is_scope_pattern, scope_pattern_problem, target_refusal, usable_target
 
-from ..address import in_endpoint_scope, validate_segment
+from ..address import control_in_endpoint_scope, validate_segment
 from ..task_credentials import (
     MAX_PIPELINE_KEY,
     SHORT_NAME,
@@ -2303,8 +2303,8 @@ class CredentialsCommands(DAPConn):
 
         def may_see(control: Any) -> bool:
             try:
-                return 'task.monitor' in resolve_run_permissions(info, control) and in_endpoint_scope(
-                    endpoints, control.address
+                return 'task.monitor' in resolve_run_permissions(info, control) and control_in_endpoint_scope(
+                    endpoints, control
                 )
             except Exception:  # noqa: BLE001 - a control the check cannot read is one the caller is not shown
                 return False

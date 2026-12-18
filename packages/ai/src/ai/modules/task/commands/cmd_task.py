@@ -62,7 +62,7 @@ from ai.modules.task.address import build_address
 from ai.account.models import home_team, resolve_run_permissions, run_view
 from ai.account.node_deploy import begin_rail_reads, end_rail_reads
 from ai.constants import CONST_TEARDOWN_WAIT_TIMEOUT
-from ..address import in_endpoint_scope, validate_app_id
+from ..address import control_in_endpoint_scope, validate_app_id
 from .. import node_store
 from .cmd_monitor import MonitorCommands
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
@@ -770,7 +770,7 @@ class TaskCommands(DAPConn):
                 # The credential keeps to its own scope (_credential_admits), its owner's own run included
                 if view is None or not MonitorCommands._credential_admits(self, view):
                     continue
-                if not in_endpoint_scope(endpoints, control.address):
+                if not control_in_endpoint_scope(endpoints, control):
                     continue
 
                 # Get current status for name and status string
