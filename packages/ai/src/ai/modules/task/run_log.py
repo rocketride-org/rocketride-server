@@ -60,7 +60,7 @@ import asyncio
 import tempfile
 import weakref
 from collections import deque
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from ai.constants import (
     CONST_LOG_SEGMENT_BYTES,
@@ -649,53 +649,108 @@ def _spool_dir_store_tag(name: str) -> Optional[str]:
     return None
 
 
-def _scan_spool_segment(path: str) -> Optional[Tuple[bytes, int, int, float, float, bool]]:
-    """Read a spool file up to its last complete JSON line; returns None if it has no events."""
+def _scan_segment_lines(
+    lines: Iterable[bytes],
+    chapters: Optional[List[Dict[str, Any]]] = None,
+    stream_end: float = 0.0,
+) -> Optional[Tuple[bytes, int, int, float, float, bool]]:
+    """Scan JSONL segment lines up to the last complete valid JSON object; returns None if it has no events."""
     chunks: List[bytes] = []
     first_seq: Optional[int] = None
     last_seq = 0
     start_time: Optional[float] = None
     end_time = 0.0
+    prev_end = stream_end
     has_chapter_start = False
     decoder = SegmentDecoder()
-    try:
-        with open(path, 'rb') as f:
-            for raw_line in f:
-                if not raw_line.endswith(b'\n'):
-                    break
-                stripped = raw_line.strip()
-                if not stripped:
-                    continue
-                try:
-                    msg = json.loads(stripped)
-                except (ValueError, UnicodeDecodeError):
-                    break
-                if not isinstance(msg, dict):
-                    break
-                chunks.append(raw_line)
-                if msg.get('type') == 'keyframe':
-                    decoder.seed(msg)
-                    continue
-                msg = decoder.decode(msg)
-                body = msg.get('body') if isinstance(msg.get('body'), dict) else {}
-                seq = body.get('logSeq') if isinstance(body.get('logSeq'), int) else msg.get('seq')
-                etime = (
-                    body.get('eventTime') if isinstance(body.get('eventTime'), (int, float)) else msg.get('eventTime')
-                )
-                if isinstance(seq, int) and not isinstance(seq, bool):
-                    first_seq = seq if first_seq is None else min(first_seq, seq)
-                    last_seq = max(last_seq, seq)
-                if isinstance(etime, (int, float)) and not isinstance(etime, bool):
-                    et = float(etime)
-                    start_time = et if start_time is None else min(start_time, et)
-                    end_time = max(end_time, et)
-                if msg.get('event') == 'apaevt_log_lifecycle' and body.get('action') == 'run-begin':
-                    has_chapter_start = True
-    except OSError:
-        return None
+    for raw_line in lines:
+        if not raw_line.endswith(b'\n'):
+            break
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        try:
+            msg = json.loads(stripped)
+        except (ValueError, UnicodeDecodeError):
+            break
+        if not isinstance(msg, dict):
+            break
+        chunks.append(raw_line)
+        if msg.get('type') == 'keyframe':
+            decoder.seed(msg)
+            kf_ch = msg.get('chapter') if chapters is not None and not chapters else None
+            if isinstance(kf_ch, dict):
+                bseq, btime = kf_ch.get('beginSeq'), kf_ch.get('beginTime')
+                if (
+                    isinstance(bseq, int)
+                    and not isinstance(bseq, bool)
+                    and isinstance(btime, (int, float))
+                    and not isinstance(btime, bool)
+                ):
+                    chapters.append(
+                        {
+                            'beginTime': float(btime),
+                            'beginSeq': bseq,
+                            'endTime': None,
+                            'outcome': None,
+                            'traceLevel': kf_ch.get('traceLevel'),
+                        }
+                    )
+            continue
+        msg = decoder.decode(msg)
+        body = msg.get('body') if isinstance(msg.get('body'), dict) else {}
+        seq = body.get('logSeq') if isinstance(body.get('logSeq'), int) else msg.get('seq')
+        etime = body.get('eventTime') if isinstance(body.get('eventTime'), (int, float)) else msg.get('eventTime')
+        valid_seq = isinstance(seq, int) and not isinstance(seq, bool)
+        valid_time = isinstance(etime, (int, float)) and not isinstance(etime, bool)
+        if valid_seq:
+            first_seq = seq if first_seq is None else min(first_seq, seq)
+            last_seq = max(last_seq, seq)
+        et = float(etime) if valid_time else 0.0
+        if valid_time:
+            start_time = et if start_time is None else min(start_time, et)
+            end_time = max(end_time, et)
+        if msg.get('event') == 'apaevt_log_lifecycle':
+            action = body.get('action')
+            if action == 'run-begin':
+                has_chapter_start = True
+                if chapters is not None and valid_seq and valid_time:
+                    stream_last = prev_end or et
+                    for chapter in chapters:
+                        if chapter.get('endTime') is None:
+                            chapter['endTime'] = max(min(stream_last, et), float(chapter.get('beginTime') or 0))
+                            chapter['outcome'] = 'interrupted'
+                    chapters.append(
+                        {
+                            'beginTime': et,
+                            'beginSeq': seq,
+                            'endTime': None,
+                            'outcome': None,
+                            'traceLevel': body.get('traceLevel'),
+                        }
+                    )
+            elif action == 'run-end' and chapters is not None:
+                for chapter in reversed(chapters):
+                    if chapter.get('endTime') is None:
+                        chapter['endTime'] = et if valid_time else (prev_end or end_time)
+                        chapter['outcome'] = body.get('outcome')
+                        if body.get('reason'):
+                            chapter['reason'] = body['reason']
+                        break
+        if valid_time:
+            prev_end = max(prev_end, et)
     if first_seq is None:
         return None
     return b''.join(chunks), first_seq, last_seq, start_time or 0.0, end_time, has_chapter_start
+
+
+def _scan_spool_segment(path: str) -> Optional[Tuple[bytes, int, int, float, float, bool]]:
+    """Read a spool file up to its last complete JSON line; returns None if it has no events."""
+    try:
+        with open(path, 'rb') as f:
+            return _scan_segment_lines(f)
+    except OSError:
+        return None
 
 
 def _segment_run_end(data: bytes) -> Optional[Dict[str, Any]]:
@@ -1667,6 +1722,96 @@ class RunLogWriter:
             # Background worker: backstop seal + upload drain + retention.
             self._worker = asyncio.create_task(self._worker_loop())
 
+    def _empty_control(self) -> Dict[str, Any]:
+        """Return a fresh, empty control dict for this stream."""
+        return {
+            'schemaVer': LOG_SCHEMA_VERSION,
+            'projectId': self._project_id,
+            'source': self._source,
+            'runKind': self._run_kind,
+            # The owner whose tree holds the stream (plan 7.5) and the
+            # pinned version of a pinned run's stream (C.36)
+            'owner': self._owner,
+            'version': self._version,
+            # Secret/billing provenance: which org+team context the
+            # stream's runs resolved under (B14) — auditable after an
+            # org switch changes what a re-run would resolve.
+            'orgId': self._org_id,
+            'teamId': self._team_id,
+            'startTime': None,
+            'endTime': None,
+            'lastSeq': 0,
+            'nextSegmentId': 0,
+            'horizonSeq': 0,
+            'segments': [],
+            'chapters': [],
+            'completed': True,
+        }
+
+    async def _rebuild_control(self, reason: str) -> Dict[str, Any]:
+        """Rebuild the catalog from stored segments so a corrupt control never overwrites history."""
+        ctrl_path = self._control_path()
+        directory = posixpath.dirname(ctrl_path)
+        base = posixpath.basename(ctrl_path)[: -len('.json')]
+        seg_re = re.compile(re.escape(base) + r'\.(\d{6,})\.jsonl')
+        try:
+            listing = await self._store.list_dir(directory, with_info=False)
+        except StorageNotFoundError:
+            seg_ids: List[int] = []
+        else:
+            matches = (seg_re.fullmatch(entry['name']) for entry in listing['entries'] if entry['type'] == 'file')
+            seg_ids = sorted(int(match.group(1)) for match in matches if match)
+
+        segments: List[Dict[str, Any]] = []
+        chapters: List[Dict[str, Any]] = []
+        next_seg_id = 0
+        last_seq = 0
+        start_time: Optional[float] = None
+        end_time: Optional[float] = None
+        for seg_id in seg_ids:
+            next_seg_id = max(next_seg_id, seg_id + 1)
+            try:
+                raw_seg = await self._store.read(self._segment_path(seg_id))
+            except StorageNotFoundError:
+                continue
+            raw_bytes = raw_seg.encode('utf-8') if isinstance(raw_seg, str) else bytes(raw_seg)
+            scanned = _scan_segment_lines(raw_bytes.splitlines(keepends=True), chapters, end_time or 0.0)
+            if scanned is None:
+                continue
+            _data, first_seq, seg_last_seq, seg_start, seg_end, has_chapter_start = scanned
+            segments.append(
+                {
+                    'startTime': seg_start,
+                    'endTime': seg_end,
+                    'chapterStart': has_chapter_start,
+                    'seq': first_seq,
+                    'id': seg_id,
+                    'state': 'uploaded',
+                    'bytes': len(raw_bytes),
+                }
+            )
+            last_seq = max(last_seq, seg_last_seq)
+            start_time = seg_start if start_time is None else min(start_time, seg_start)
+            end_time = seg_end if end_time is None else max(end_time, seg_end)
+
+        del chapters[:-CONST_LOG_CHAPTERS]
+        control = self._empty_control()
+        control['segments'] = segments
+        control['chapters'] = chapters
+        control['nextSegmentId'] = next_seg_id
+        control['lastSeq'] = last_seq
+        control['startTime'] = start_time
+        control['endTime'] = end_time
+        control['horizonSeq'] = segments[0]['seq'] if segments and segments[0]['id'] > 0 else 0
+        control['completed'] = not chapters or all(ch.get('endTime') is not None for ch in chapters)
+        msg = (
+            f'Run-log control for {self._stream} is unreadable ({reason}); '
+            f'rebuilt {len(segments)} segment(s), {len(chapters)} chapter(s), nextSegmentId={next_seg_id}'
+        )
+        _warn(msg)
+        self._debug(msg)
+        return control
+
     async def _load_control(self) -> Dict[str, Any]:
         """
         Load the stream's control file from the store, or initialize one.
@@ -1679,46 +1824,15 @@ class RunLogWriter:
         try:
             raw = await self._store.read(self._control_path())
         except StorageNotFoundError:
-            raw = None
+            return self._empty_control()
         # A failed read (anything but not-found) propagates: starting fresh
         # here would write an empty control over the stored history.
         try:
-            control = (
-                json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
-                if raw is not None
-                else None
-            )
-        except Exception:
-            # Unreadable control: rebuildable state, start fresh. The segment
-            # objects it listed stay in the store unlisted: nothing sweeps the
-            # store, and the fresh catalog numbers from 0 again, so its uploads
-            # replace the lowest of them and the rest are never read or removed
-            control = None
-        if control is None:
-            # First run of this stream.
-            return {
-                'schemaVer': LOG_SCHEMA_VERSION,
-                'projectId': self._project_id,
-                'source': self._source,
-                'runKind': self._run_kind,
-                # The owner whose tree holds the stream (plan 7.5) and the
-                # pinned version of a pinned run's stream (C.36)
-                'owner': self._owner,
-                'version': self._version,
-                # Secret/billing provenance: which org+team context the
-                # stream's runs resolved under (B14) — auditable after an
-                # org switch changes what a re-run would resolve.
-                'orgId': self._org_id,
-                'teamId': self._team_id,
-                'startTime': None,
-                'endTime': None,
-                'lastSeq': 0,
-                'nextSegmentId': 0,
-                'horizonSeq': 0,
-                'segments': [],
-                'chapters': [],
-                'completed': True,
-            }
+            control = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+        except (ValueError, UnicodeDecodeError) as e:
+            return await self._rebuild_control(str(e))
+        if not isinstance(control, dict):
+            return await self._rebuild_control(f'expected JSON object, got {type(control).__name__}')
 
         return self._reconcile_control(control)
 

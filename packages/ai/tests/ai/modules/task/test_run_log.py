@@ -867,6 +867,92 @@ class TestWriterControlLoad:
         with pytest.raises(StorageError, match='boom'):
             await open_writer(istore, spool_root)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('corrupt_payload', ['{"segments":[{"id":0,', 'null', '[]'])
+    async def test_corrupt_control_rebuilds_from_stored_segments(
+        self, istore, spool_root, monkeypatch, corrupt_payload
+    ):
+        for i in range(3):
+            stamp, raise_floor, _ = make_stamp()
+            writer = await open_writer(istore, spool_root, stamp, raise_floor)
+            writer.append(stamp(output_event(f'run-{i}')))
+            await writer.end_run('ok')
+
+        ctrl_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+        seg0_path = STORE_PREFIX + segment_store_path(PROJECT, SOURCE, KIND, 0)
+        before_ctrl = stored_control(await istore.read_file(ctrl_path))
+        before_last_seq = int(before_ctrl['lastSeq'])
+        before_begins = [ch['beginSeq'] for ch in before_ctrl['chapters']]
+        seg0_before = await istore.read_file(seg0_path)
+        assert [s['id'] for s in before_ctrl['segments']] == [0, 1, 2]
+
+        # A sibling pinned-version segment in the same directory must not be folded into this stream.
+        pinned_path = STORE_PREFIX + segment_store_path(PROJECT, SOURCE, KIND, 99, version=1)
+        await istore.write_file(pinned_path, 'not-part-of-dev\n')
+        await istore.write_file(ctrl_path, corrupt_payload)
+
+        warnings: list[str] = []
+        monkeypatch.setattr(run_log, '_warn', warnings.append)
+
+        stamp4, raise_floor4, _ = make_stamp()
+        writer4 = await open_writer(istore, spool_root, stamp4, raise_floor4)
+        writer4.append(stamp4(output_event('run-3')))
+        await writer4.end_run('ok')
+
+        assert await istore.read_file(seg0_path) == seg0_before
+        assert len(warnings) == 1 and STREAM in warnings[0]
+        after_ctrl = stored_control(await istore.read_file(ctrl_path))
+        assert [s['id'] for s in after_ctrl['segments']] == [0, 1, 2, 3]
+        assert after_ctrl['nextSegmentId'] == 4
+        assert [ch['beginSeq'] for ch in after_ctrl['chapters'][:3]] == before_begins
+        assert after_ctrl['chapters'][3]['beginSeq'] > before_last_seq
+        assert [ch['outcome'] for ch in after_ctrl['chapters']] == ['ok', 'ok', 'ok', 'ok']
+
+    @pytest.mark.asyncio
+    async def test_corrupt_control_propagates_list_dir_failure(self, istore, spool_root, monkeypatch):
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        writer.append(stamp(output_event('run-0')))
+        await writer.end_run('ok')
+
+        ctrl_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+        seg0_path = STORE_PREFIX + segment_store_path(PROJECT, SOURCE, KIND, 0)
+        seg0_before = await istore.read_file(seg0_path)
+        await istore.write_file(ctrl_path, '{"segments":[{"id":0,')
+
+        async def failing_list_dir(self, path='', *, with_info=True):
+            raise StorageError('list boom')
+
+        monkeypatch.setattr(FileStore, 'list_dir', failing_list_dir)
+        with pytest.raises(StorageError, match='list boom'):
+            await open_writer(istore, spool_root)
+        assert await istore.read_file(seg0_path) == seg0_before
+
+    @pytest.mark.asyncio
+    async def test_corrupt_control_recovers_chapter_from_keyframe_after_eviction(self, istore, spool_root):
+        t0, t1 = time.time() - 20.0, time.time() - 10.0
+        ctrl_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+        kf = {'type': 'keyframe', 'ver': 1, 'chapter': {'beginSeq': 2, 'beginTime': t0}}
+        end = {
+            'event': 'apaevt_log_lifecycle',
+            'body': {'action': 'run-end', 'logSeq': 9, 'eventTime': t1, 'outcome': 'ok'},
+        }
+        await istore.write_file(
+            STORE_PREFIX + segment_store_path(PROJECT, SOURCE, KIND, 1), f'{json.dumps(kf)}\n{json.dumps(end)}\n'
+        )
+        await istore.write_file(ctrl_path, '{corrupt')
+        writer = await open_writer(istore, spool_root)
+        await writer.end_run('ok')
+        ctrl = stored_control(await istore.read_file(ctrl_path))
+        assert ctrl['chapters'][0] == {
+            'beginTime': t0,
+            'beginSeq': 2,
+            'endTime': t1,
+            'outcome': 'ok',
+            'traceLevel': None,
+        }
+        assert ctrl['horizonSeq'] == 9
+
 
 # =============================================================================
 # ONE LIVE WRITER PER STREAM
