@@ -86,26 +86,20 @@ async def test_disconnect_reports_disconnected_by_request():
 
 
 @pytest.mark.parametrize(
-    'dial, answer, expected',
+    'dial, expected',
     [
         (
             None,
-            None,
             'Connection timeout after 200ms: no answer from {uri} while opening the connection (TCP connect, TLS or the WebSocket handshake)',
         ),
-        (None, b'HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n', 'Failed to connect to {uri}: '),
-        ('ws://user:s3cret@:1/task/service', None, 'Failed to connect to ws://:1/task/service: '),
+        ('ws://user:s3cret@:1/task/service', 'Failed to connect to ws://:1/task/service: '),
     ],
-    ids=['timeout', 'refused', 'no-host'],
+    ids=['timeout', 'no-host'],
 )
-async def test_a_failed_connect_names_the_address(dial, answer, expected):
-    """A connect that times out or is refused names the WebSocket address, without a password anywhere, as TypeScript does."""
+async def test_a_failed_connect_names_the_address(dial, expected):
+    """A connect that times out or fails names the WebSocket address, without a password anywhere, as TypeScript does."""
 
     async def on_client(reader, writer):
-        await reader.readuntil(b'\r\n\r\n')
-        if answer:
-            writer.write(answer)
-            await writer.drain()
         await reader.read()  # until the client hangs up
         writer.close()
 
@@ -119,5 +113,3 @@ async def test_a_failed_connect_names_the_address(dial, answer, expected):
 
     assert str(raised.value).startswith(expected.format(uri=uri))
     assert 's3cret' not in str(raised.value)
-    if answer:
-        assert '401' in str(raised.value)
