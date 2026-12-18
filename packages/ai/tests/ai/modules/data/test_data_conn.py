@@ -26,7 +26,7 @@ from rocketlib import APERR, Ec
 
 from ai.modules.data import data_conn
 from ai.modules.data.data_conn import DataConn, DataConnPipe
-from tests.thread_cpu import assert_booked_once, run_long_step
+from tests.thread_cpu import another_thread_reads_cpu, assert_booked_once, run_long_step
 
 
 # ---------------------------------------------------------------------------
@@ -2286,15 +2286,21 @@ def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics):
     assert 50.0 <= cpu < 250.0
 
 
-def test_a_long_step_weighs_in_each_snapshot_not_only_after_it_ends(fresh_metrics):
+@pytest.mark.parametrize('reader', ['another thread', 'frame edges only'])
+def test_a_long_step_weighs_in_each_snapshot_not_only_after_it_ends(fresh_metrics, monkeypatch, reader):
     """Shared-engine split: a step still running carries the CPU it used so far in every snapshot.
 
     Before, the step booked its CPU once, at its end: every snapshot while it
     ran showed it at 0, and a report split the window as if it had done no
-    work (its CPU went to the callers whose short steps had ended).
+    work (its CPU went to the callers whose short steps had ended). A thread
+    whose CPU no other thread can read still books all of it, at its end.
     """
     from ai.web.metrics.cpu import EngineCpuReader
 
+    if reader == 'frame edges only':
+        monkeypatch.setattr(data_conn._THREADS, '_clock', lambda: None)  # the worker below gets no reader
+    elif not another_thread_reads_cpu():
+        pytest.skip('no reader of another thread here')
     fresh_metrics._set_engine_reader(EngineCpuReader())
 
     def start(work):
@@ -2303,10 +2309,14 @@ def test_a_long_step_weighs_in_each_snapshot_not_only_after_it_ends(fresh_metric
         return worker.join
 
     def read():
-        return fresh_metrics._take_snapshot()['traces']['12']['timers']['cpu_thread']
+        trace = fresh_metrics._take_snapshot()['traces'].get('12', {})
+        return trace.get('timers', {}).get('cpu_thread', 0.0)
 
     running, final, own = run_long_step(start, read)
-    assert running >= 250.0, 'the snapshot taken while the step ran carried what it used so far'
+    if reader == 'another thread':
+        assert running >= 250.0, 'the snapshot taken while the step ran carried what it used so far'
+    else:
+        assert running == 0.0, 'no snapshot reads a thread whose CPU only that thread can read'
     assert_booked_once(final, own)
 
 

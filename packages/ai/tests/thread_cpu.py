@@ -79,3 +79,10 @@ def run_long_step(
 def assert_booked_once(final: float, own: float) -> None:
     """The step's CPU once: what a snapshot took while it ran plus what its end booked, to the clock's tick."""
     assert own - 20.0 <= final <= own + 40.0
+
+
+def another_thread_reads_cpu() -> bool:
+    """Whether a thread's CPU can be read from another thread here: where not, a step books it at its end only."""
+    from rocketlib import process
+
+    return process._clock_of_this_thread() is not None

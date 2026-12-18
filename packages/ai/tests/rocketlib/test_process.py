@@ -47,7 +47,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from rocketlib.filters import IGlobalBase, IInstanceBase
-from tests.thread_cpu import assert_booked_once, run_long_step
+from tests.thread_cpu import another_thread_reads_cpu, assert_booked_once, run_long_step
 
 process = importlib.import_module('rocketlib.process')
 
@@ -614,6 +614,8 @@ class TestThreadTable:
 
     def test_a_long_item_on_the_metered_pool_weighs_while_it_runs(self, meter):
         """The snapshot path: _THREADS.sample() books what a running item used so far, the end the rest."""
+        if not another_thread_reads_cpu():
+            pytest.skip('no reader of another thread here: an item books its CPU at its end only')
         meter.request.set(5)
 
         def read():
