@@ -67,8 +67,8 @@ request, the `changes` job chooses them, as the repository variable
   `apps/`. The job also runs the pick below, and its summary shows what the pick
   would run, to compare.
 - **`on`**: the pick below. A pick that fails or takes over 10 minutes, a base
-  branch that has no pick, or outputs the job cannot read run every suite and
-  `container:test`.
+  branch that has no pick, or outputs the job cannot read start the build, even
+  of a pull request with no code, and run every suite and `container:test`.
 
 The pick, `scripts/ci/select-tests.mjs`, reads the changed files through
 `scripts/ci/test-scope.json`. The map gives every tracked path an area; an area

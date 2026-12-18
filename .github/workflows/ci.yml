@@ -268,13 +268,15 @@ jobs:
             elif [ "$PICK_FROM" = base ]; then
               note="$note The pick above is what it would run."
             fi
-          # A pick this step cannot use runs everything, the node image test too: it may have been
-          # asked for with ci:full
+          # A pick this step cannot use builds and runs everything, the node image test too: it may
+          # have been asked for with ci:full, or a file in no area may need it
           elif [ "$PICK" != success ]; then
+            code=true
             tests=test
             container=true
             note="The pick failed: every suite runs."
           elif [ "$PICK_FROM" != base ]; then
+            code=true
             tests=test
             container=true
             note="The base branch has no pick: every suite runs."
@@ -283,6 +285,7 @@ jobs:
             || ! [[ "$PICK_NODES" =~ ^([a-z0-9][a-z0-9_]*(,[a-z0-9][a-z0-9_]*)*)?$ ]] \
             || ! [[ "$PICK_CONTAINER" =~ ^(true|false)$ ]] \
             || ! [[ "$PICK_BUILD" =~ ^(true|false)$ ]]; then
+            code=true
             tests=test
             container=true
             note="The pick wrote outputs this step does not read: every suite runs."
