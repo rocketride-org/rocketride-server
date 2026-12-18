@@ -1676,6 +1676,50 @@ class FileDeploymentBackend:
                     out.append({'orgId': org_id, 'projectId': project_id, 'version': int(entry.get('version', 0))})
         return out
 
+    async def fail_incomplete_deploys(self, org_id: str, actor: Dict[str, Any]) -> int:
+        """Mark pipe/node versions left explicitly ``'private'`` as ``'failed'`` and drop their partial content.
+
+        On a server without a review ladder (OSS), ``_add_version`` publishes a
+        pipe or node version ``'private'``, writes its content, and promotes it
+        to ``'ready'`` in the same request; a process killed in between leaves
+        it ``'private'`` with incomplete bytes. Run once at startup before
+        serving. Legacy rows without a ``state`` key and withdrawn versions are
+        left alone.
+        """
+        recovered = 0
+        for project_id in await self._project_ids(org_id):
+            try:
+                meta = await self._read_meta(org_id, project_id)
+            except Exception as exc:
+                error(f'deployments: incomplete-deploy recovery could not read {project_id}: {exc}')
+                continue
+            if meta is None:
+                continue
+            withdrawn = {
+                int(row.get('version') or 0) for row in meta.get('history', ()) if row.get('action') == 'withdrawn'
+            }
+            for entry in list(meta['versions']):
+                if str(entry.get('kind') or 'pipe') not in ('pipe', 'node'):
+                    continue
+                if entry.get('state') != 'private':
+                    continue
+                version = int(entry.get('version', 0))
+                if version < 1 or version in withdrawn:
+                    continue
+                try:
+                    await self.set_artifact_state(org_id, project_id, version, 'failed', actor)
+                except Exception as exc:
+                    error(f'deployments: could not fail interrupted {project_id} v{version}: {exc}')
+                    continue
+                artifact_file = str(entry.get('artifactPath') or '')
+                if artifact_file:
+                    try:
+                        await self._store.delete_tree(artifact_content_dir(artifact_file))
+                    except StorageError as exc:
+                        error(f'deployments: could not remove partial content for {project_id} v{version}: {exc}')
+                recovered += 1
+        return recovered
+
     async def history_append(
         self,
         org_id: str,
