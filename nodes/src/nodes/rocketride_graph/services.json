@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "RocketRide Graph",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "rocketride_graph://",
+	"protocol": "rocketride.rocketride_graph://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -47,7 +48,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["A RocketRide-managed graph database backed by PostgreSQL + Apache AGE. ", "Answers natural-language questions over your own provisioned RocketRide cloud ", "graph with zero setup — no host, user, or password to enter; the connection is ", "resolved automatically from your signed-in RocketRide identity. Cypher queries ", "are translated to AGE with a resource firewall, and safe reads run in read-only ", "transactions server-side."],
+	"description": ["A RocketRide-managed graph database backed by PostgreSQL + Apache AGE. ", "Answers natural-language questions over a graph in a RocketRide cloud database ", "with zero setup — no host, user, or password to enter; the node names only whose ", "database it uses (Database), and the server reaches it for the run. Cypher queries ", "are translated to AGE with a resource firewall, and safe reads run in read-only ", "transactions server-side."],
 	//
 	// Optional:
 	//	  The icon is the icon to display in the UI for this node
@@ -74,42 +75,28 @@
 		"questions": ["table", "text", "answers"]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration options used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "default",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"default": {
-				"graph": "rocketride"
-			}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions. The node reaches its database through
+	//		the graph door, which names only a scope, so every property is
+	//		stored flat: no host, user, password or connection string.
 	//
-	"fields": {
-		"rocketridegraph.graph": {
-			"type": "string",
-			"title": "Graph name",
-			"default": "rocketride",
-			"description": "Name of the AGE graph to query in your RocketRide cloud database"
-		},
+	"propertyDefinitions": {
 		"rocketridegraph.db_description": {
 			"type": "string",
 			"title": "Graph description",
 			"default": "",
+			"param": true,
 			"description": "What is this graph used for? Describe its content and purpose, this helps the LLM generate more accurate queries.",
-			"ui": {
-				"ui:widget": "textarea"
-			}
+			"format": "textarea"
+		},
+		"rocketridegraph.graph": {
+			"type": "string",
+			"title": "Graph name",
+			"default": "rocketride",
+			"minLength": 1,
+			"param": true,
+			"tool": false,
+			"description": "Name of the AGE graph to query in your RocketRide cloud database"
 		},
 		"rocketridegraph.max_attempts": {
 			"type": "integer",
@@ -117,6 +104,8 @@
 			"default": 5,
 			"minimum": 1,
 			"maximum": 20,
+			"param": true,
+			"tool": false,
 			"description": "Maximum number of times to re-ask the LLM if validation rejects the generated Cypher"
 		},
 		"rocketridegraph.max_rows": {
@@ -125,6 +114,8 @@
 			"default": 1000,
 			"minimum": 1,
 			"maximum": 25000,
+			"param": true,
+			"tool": false,
 			"description": "Row ceiling for read queries on the questions lane and get_data tool"
 		},
 		"rocketridegraph.query_timeout_ms": {
@@ -133,60 +124,47 @@
 			"default": 30000,
 			"minimum": 100,
 			"maximum": 600000,
+			"param": true,
+			"tool": false,
 			"description": "Per-query statement timeout applied inside each query's transaction"
 		},
 		"rocketridegraph.allow_execute": {
 			"type": "boolean",
 			"title": "Allow direct query execution",
 			"default": false,
-			"description": "Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or read-only safety checks. Resource limits still apply. Leave OFF unless a trusted application explicitly needs to issue Cypher directly."
+			"description": "Permit callers of the execute tool to run raw Cypher without LLM translation or read-only safety checks. Resource limits still apply. Leave OFF unless a trusted application explicitly needs to issue Cypher directly."
+		},
+		"rocketridegraph.max_execute_rows": {
+			"type": "integer",
+			"title": "Max execute rows",
+			"default": 25000,
+			"minimum": 1,
+			"maximum": 25000,
+			"param": true,
+			"tool": false,
+			"description": "Upper cap on rows returned by the execute tool. A result over the cap fails, and a write over the cap is rolled back, so nothing of it is saved."
 		},
 		"rocketridegraph.scope": {
 			"type": "string",
 			"title": "Database",
-			"default": "org",
-			"enum": [["org", "Organization"], ["team", "Team"], ["user", "Personal"]],
-			"description": "Organization (default): shared by everyone in the organization. Team: the run's team (your current dev team, or the team a deploy is billed to). Personal: your own, for runs you start yourself. Each is a separate database: switching doesn't move data, and a new one starts empty."
-		},
-		"rocketridegraph.target": {
-			"hidden": true,
-			"type": "string",
-			"title": "Team or user",
-			"default": "",
-			"description": "Another team's or user's database (admins only). Leave empty to use your own team's or your own"
-		},
-		"rocketridegraph.default": {
-			"object": "default",
-			"properties": ["rocketridegraph.db_description", "rocketridegraph.graph", "rocketridegraph.max_attempts", "rocketridegraph.max_rows", "rocketridegraph.query_timeout_ms", "rocketridegraph.allow_execute", "rocketridegraph.scope", "rocketridegraph.target"]
-		},
-		"rocketridegraph.profile": {
-			"hidden": true,
-			"type": "string",
-			"default": "default",
-			"enum": [["default", "Default"]],
-			"conditional": [
-				{
-					"value": "default",
-					"properties": ["rocketridegraph.default"]
-				}
-			]
+			"default": "@org",
+			"patternDescription": "must be @org (the default), @team, @me, @<team name> or =team/<team id>; an empty scope is read as @org",
+			"pattern": "^(|@(?![\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr])[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)(?![\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*\\.\\.?[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000@=/\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*(?:[\\x09-\\x0d\\x1c-\\x1f][\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)?|=[Tt][Ee][Aa][Mm]/[^@=./\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*)$",
+			"description": "Whose RocketRide cloud database the node uses. @org (default): the organization's, shared by everyone in it. @team: your default team's (on a team deployment run with no caller, that team's). @me: your own (refused on a team or organization deployment run with no caller). @<team name>: a team you are a member of, by name. =team/<team id>: a team by its id: your own team, or another as that team's admin or an organization admin. An empty scope is read as @org, the organization's database, as older pipelines meant it. Each is a separate database: switching doesn't move data, and a new one starts empty."
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		may be specified, or both, but at least one is required
+	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "RocketRide Graph",
-			"properties": ["rocketridegraph.profile"],
-			"ui": {
-				"ui:options": {
-					"compactDescriptions": true
-				}
-			}
-		}
+	"properties": [
+		"rocketridegraph.db_description",
+		"rocketridegraph.graph",
+		"rocketridegraph.max_attempts",
+		"rocketridegraph.max_rows",
+		"rocketridegraph.query_timeout_ms",
+		"rocketridegraph.allow_execute",
+		"rocketridegraph.max_execute_rows",
+		"rocketridegraph.scope"
 	]
 }

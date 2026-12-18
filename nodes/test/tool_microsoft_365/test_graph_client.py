@@ -48,7 +48,7 @@ if str(_NODES_SRC) not in sys.path:
 from unittest.mock import MagicMock
 
 _added = []
-for _name in ('depends', 'rocketlib', 'ai', 'ai.common', 'ai.common.utils', 'ai.common.config'):
+for _name in ('depends', 'rocketlib', 'ai', 'ai.common', 'ai.common.utils'):
     if _name not in sys.modules:
         _stub = MagicMock()
         if _name == 'depends':
@@ -83,15 +83,33 @@ def _resp(body: dict, status: int = 200, headers: dict | None = None):
     return m
 
 
+def _set_oauth_broker(monkeypatch, value):
+    """Put ``--oauth-broker=<value>`` (the server's RR_OAUTH_BROKER_URL) on the command line; None takes it off."""
+    argv = [a for a in sys.argv if not a.startswith('--oauth-broker=')]
+    monkeypatch.setattr(sys, 'argv', argv + ([f'--oauth-broker={value}'] if value else []))
+
+
 class TestHostValidation:
     def test_refresh_url_rejects_untrusted_host(self):
         with pytest.raises(ValueError, match='not a trusted OAuth broker'):
             gc.resolve_refresh_url(SVC, 'https://evil.example.com/refresh')
 
-    def test_refresh_url_accepts_builtin_and_env(self, monkeypatch):
+    def test_refresh_url_accepts_builtin_and_server_broker(self, monkeypatch):
         assert gc.resolve_refresh_url(SVC, 'https://oauth2.rocketride.ai/microsoft/refresh')
-        monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'https://broker.corp.local')
+        # The server hands its RR_OAUTH_BROKER_URL to the task as --oauth-broker
+        _set_oauth_broker(monkeypatch, 'https://broker.corp.local')
         assert gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
+
+    def test_refresh_url_accepts_schemeless_server_broker(self, monkeypatch):
+        _set_oauth_broker(monkeypatch, 'broker.corp.local')
+        assert gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
+
+    def test_refresh_url_ignores_the_broker_variable_in_the_environment(self, monkeypatch):
+        # The node reads the task's command line, never the environment
+        _set_oauth_broker(monkeypatch, None)
+        monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'https://broker.corp.local')
+        with pytest.raises(ValueError, match='operator sets RR_OAUTH_BROKER_URL on the RocketRide server'):
+            gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
 
     def test_refresh_url_rejects_http_scheme(self):
         with pytest.raises(ValueError):
@@ -108,7 +126,7 @@ class TestAppOnlyAuth:
     CFG = {'tenantId': 't1', 'clientId': 'c1', 'clientSecret': 's1', 'userPrincipalName': 'a@b.com'}
 
     def test_acquires_and_caches_token(self):
-        auth = gc.build_auth(SVC, 'service', self.CFG, ['Files.ReadWrite'])
+        auth = gc.build_auth(SVC, 'service', self.CFG)
         with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T', 'expires_in': 3600})) as u:
             assert auth.token() == 'T'
             assert auth.token() == 'T'  # cached, no second POST
@@ -118,7 +136,7 @@ class TestAppOnlyAuth:
             assert b'client_credentials' in req.data and b'.default' in req.data
 
     def test_expired_token_reacquired(self):
-        auth = gc.build_auth(SVC, 'service', self.CFG, [])
+        auth = gc.build_auth(SVC, 'service', self.CFG)
         now = 1_700_000_000.0
         with mock.patch.object(gc._time, 'time', return_value=now):
             with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T1', 'expires_in': 3600})):
@@ -130,10 +148,10 @@ class TestAppOnlyAuth:
 
     def test_missing_config_fails_loud(self):
         with pytest.raises(ValueError, match='tenantId'):
-            gc.build_auth(SVC, 'service', {'clientId': 'c', 'clientSecret': 's'}, [])
+            gc.build_auth(SVC, 'service', {'clientId': 'c', 'clientSecret': 's'})
 
     def test_token_http_error_response_is_closed(self):
-        auth = gc.build_auth(SVC, 'service', self.CFG, [])
+        auth = gc.build_auth(SVC, 'service', self.CFG)
         body = io.BytesIO(b'rejected')
         err = urllib.error.HTTPError('u', 401, 'nope', {}, body)
         with mock.patch.object(gc, '_urlopen', side_effect=err):
@@ -153,10 +171,10 @@ class TestBrokerUserAuth:
             'scope': 'Files.ReadWrite Mail.Read',
         }
         p.update(over)
-        return {'userToken': json.dumps(p)}
+        return {'userAuth': json.dumps(p)}
 
     def test_refresh_posts_refresh_token_to_broker(self):
-        auth = gc.build_auth(SVC, 'user', self._payload(), ['Files.ReadWrite'])
+        auth = gc.build_auth(SVC, 'user', self._payload())
         with mock.patch.object(
             gc, '_urlopen', return_value=_resp({'access_token': 'B', 'expiry_date': int((time.time() + 3600) * 1000)})
         ) as u:
@@ -166,13 +184,13 @@ class TestBrokerUserAuth:
             assert json.loads(req.data) == {'refresh_token': 'R'}
 
     def test_refresh_200_without_token_is_contract_violation(self):
-        auth = gc.build_auth(SVC, 'user', self._payload(), [])
+        auth = gc.build_auth(SVC, 'user', self._payload())
         with mock.patch.object(gc, '_urlopen', return_value=_resp({'ok': True})):
             with pytest.raises(ValueError, match='no access token'):
                 auth.token()
 
     def test_refresh_http_error_is_rejection(self):
-        auth = gc.build_auth(SVC, 'user', self._payload(), [])
+        auth = gc.build_auth(SVC, 'user', self._payload())
         body = io.BytesIO(b'rejected')
         err = urllib.error.HTTPError('u', 401, 'nope', {}, body)
         with mock.patch.object(gc, '_urlopen', side_effect=err):
@@ -183,11 +201,11 @@ class TestBrokerUserAuth:
     def test_expired_without_refresh_path_fails_now(self):
         cfg = self._payload(oauth_server_url=None, refresh_token=None)
         with pytest.raises(ValueError, match='expired'):
-            gc.build_auth(SVC, 'user', cfg, [])
+            gc.build_auth(SVC, 'user', cfg)
 
-    def test_missing_required_scope_fails_at_build(self):
+    def test_a_tier_the_grant_lacks_is_refused_per_call(self):
         with pytest.raises(ValueError, match='Mail.Send'):
-            gc.build_auth(SVC, 'user', self._payload(), ['Mail.Send'])
+            gc.require_token_scopes(SVC, self._payload(), ['Mail.Send'])
 
     def test_scope_report_reads_payload(self):
         granted, ok, missing = gc.token_scope_report(SVC, self._payload(), ['Files.Read'])
@@ -200,7 +218,7 @@ class TestBrokerUserAuth:
         with mock.patch.object(
             gc, '_urlopen', return_value=_resp({'access_token': 'B', 'expiry_date': int((time.time() + 3600) * 1000)})
         ) as u:
-            assert gc.build_auth(SVC, 'user', cfg, []).token() == 'B'
+            assert gc.build_auth(SVC, 'user', cfg).token() == 'B'
             assert u.call_count == 1
 
     def test_numeric_string_expiry_date_is_normalized(self):
@@ -208,13 +226,13 @@ class TestBrokerUserAuth:
         # build_auth must coerce it once so BrokerUserAuth never divides a str.
         cfg = self._payload(expiry_date=str(int((time.time() + 3600) * 1000)))
         with mock.patch.object(gc, '_urlopen') as u:
-            assert gc.build_auth(SVC, 'user', cfg, []).token() == 'A'
+            assert gc.build_auth(SVC, 'user', cfg).token() == 'A'
             assert u.call_count == 0
 
     def test_garbage_expiry_date_raises_readable_error(self):
         cfg = self._payload(expiry_date='not-a-number')
         with pytest.raises(ValueError, match='Excel.*Please disconnect and reconnect your Microsoft account'):
-            gc.build_auth(SVC, 'user', cfg, [])
+            gc.build_auth(SVC, 'user', cfg)
 
 
 class TestRedirectAuthStripping:
@@ -427,3 +445,54 @@ class TestRequest:
             with pytest.raises(ValueError, match='non-Graph URL'):
                 gc.request(SVC, self._auth(), 'GET', link)
             u.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# The operator's outbound setting: proxy and CA on every Graph request
+# ---------------------------------------------------------------------------
+
+
+def test_a_graph_request_goes_through_the_operators_proxy_and_trusts_its_ca(monkeypatch):
+    # Failing first: the client sent through an opener built at import with no proxy and urllib's own roots, so behind
+    # an operator's proxy it went direct (or failed) and never trusted the operator's CA
+    from .._operator_ca import common_names, opened_connections, operator_setting, private_ca
+
+    pem = private_ca('Graph test operator CA')
+    operator_setting(monkeypatch, proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem)
+    opened = opened_connections(monkeypatch)
+    with pytest.raises(urllib.error.URLError):
+        gc._urlopen(urllib.request.Request('https://graph.microsoft.com/v1.0/me'), timeout=5)
+    [connection] = opened
+    assert (connection['host'], connection['port']) == ('proxy.corp.example', 3128)
+    assert connection['tunnel'] == 'graph.microsoft.com'
+    assert 'Graph test operator CA' in common_names(connection['context'])
+
+
+def test_with_the_operators_proxy_set_a_non_graph_url_still_never_receives_the_bearer(monkeypatch):
+    # The host check is request()'s, before any opener: a proxy changes the route, never which hosts are allowed
+    from .._operator_ca import opened_connections, operator_setting
+
+    operator_setting(monkeypatch, proxy='http://proxy.corp.example:3128')
+    opened = opened_connections(monkeypatch)
+    auth = mock.MagicMock()
+    auth.token.return_value = 'TOK'
+    with pytest.raises(ValueError, match='non-Graph URL'):
+        gc.request(SVC, auth, 'GET', 'https://evil.example/v1.0/me')
+    assert opened == []
+
+
+def test_a_graph_request_goes_through_an_https_operator_proxy_and_a_non_graph_url_still_reaches_nothing(monkeypatch):
+    # Failing first: with an https:// operator proxy the opener went direct to Graph, and warned
+    from .._operator_ca import dialed, operator_setting
+
+    operator_setting(monkeypatch, proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw')
+    sockets = dialed(monkeypatch)
+    with pytest.raises(urllib.error.URLError):
+        gc._urlopen(urllib.request.Request('https://graph.microsoft.com/v1.0/me'), timeout=5)
+    assert sockets == [('proxy.corp.example', 8443)]
+    sockets.clear()
+    auth = mock.MagicMock()
+    auth.token.return_value = 'TOK'
+    with pytest.raises(ValueError, match='non-Graph URL'):
+        gc.request(SVC, auth, 'GET', 'https://evil.example/v1.0/me')
+    assert sockets == []

@@ -21,6 +21,7 @@ const {
 	PROJECT_ROOT,
 	BUILD_ROOT,
 	DIST_ROOT,
+	NODE_TEST_CONCURRENCY_ARGS,
 } = require('../../../scripts/lib');
 
 // Light, in-tree reference generators that deposit before gather collects them.
@@ -171,7 +172,10 @@ function makeTestAction() {
 				task.output = 'No test files found under src/';
 				return;
 			}
-			await execCommand('node', ['--test', '--test-reporter=spec', ...testFiles], { task, cwd: DOCS_DIR });
+			await execCommand('node', ['--test', ...NODE_TEST_CONCURRENCY_ARGS, '--test-reporter=spec', ...testFiles], {
+				task,
+				cwd: DOCS_DIR,
+			});
 		},
 	};
 }
@@ -325,7 +329,7 @@ module.exports = {
 		// docs:build is intentionally description-less. The aggregate `builder build`
 		// only expands to actions that carry a `description` (see the
 		// `actionObj?.description` gate in scripts/lib/registry.js `listCommands` and
-		// scripts/build.js `expandGlobalCommands`), so omitting one keeps the docs
+		// `expandGlobalCommands`), so omitting one keeps the docs
 		// site out of `builder build` — it is built on its own cadence and deployed
 		// by .github/workflows/docs.yml. CAVEAT: this overloads `description` as both
 		// "public/help-listed" and "part of aggregate build", so adding a description

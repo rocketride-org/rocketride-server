@@ -1,0 +1,529 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""
+Saving a Pinecone node checks its shape and the collection name, and calls nothing.
+
+``IValidator.validateConfig`` runs on the server's event loop, so it keeps the
+schema check (a config that does not fit is a hard ``ConfigError``) and the
+local collection-name check with its words, and no longer lists the account's
+indexes. A refused key, an unreachable service or an existing index of the
+other type is named by the store's first call instead
+(``pinecone.Store._doesCollectionExist``), in one fixed sentence that carries
+neither the key nor the SDK's text; a data-plane call that fails the same way
+later (``pinecone.Store._index``) is named in the same sentence. Every other
+failure of a call to Pinecone, a 403 included, is a sentence too: an answer
+with its status and Pinecone's own words, anything else with its kind and its
+words, both sanitized (no URL, host or key), the SDK's error as the cause.
+"""
+
+import importlib
+import socket
+import sys
+import threading
+import types
+from pathlib import Path
+from unittest.mock import MagicMock, create_autospec
+
+import httpx
+import pytest
+import rocketlib
+from rocketlib.config import ConfigError, resolveConfig
+
+import nodes.store_pinecone.IValidator as pinecone_validator
+from nodes.store_pinecone.IGlobal import IGlobal
+
+from .test_record_updates import _store_module
+
+_LOGICAL_TYPE = 'rocketride.pinecone'
+_KEY = 'pcsk-REAL-secret-key'
+
+#: The sentence a key Pinecone refuses is named in: the key is the connection's.
+_KEY_REFUSED = 'Pinecone: Pinecone refused the key: check the connection chosen for this node in Agent Connections'
+
+
+def _forbid(*_args, **_kwargs):
+    """Anything that would leave the process fails the test."""
+    raise AssertionError('validateConfig left the process')
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    """Every way out of the process raises: the Pinecone client, httpx, a socket and depends."""
+    monkeypatch.setitem(sys.modules, 'pinecone', types.SimpleNamespace(Pinecone=_forbid))
+    monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=_forbid))
+    monkeypatch.setattr(httpx.Client, 'send', _forbid)
+    monkeypatch.setattr(socket, 'create_connection', _forbid)
+    monkeypatch.setattr(socket.socket, 'connect', _forbid)
+
+
+@pytest.fixture
+def warnings(monkeypatch):
+    """The validator's warnings."""
+    captured = []
+    monkeypatch.setattr(pinecone_validator, 'warning', captured.append)
+    return captured
+
+
+def _validator(**config):
+    """The validator over a stored config, as the engine builds it in CONFIG mode: the key is the connection's, not here."""
+    instance = pinecone_validator.IValidator()
+    instance.glb = types.SimpleNamespace(
+        logicalType=_LOGICAL_TYPE, connConfig=dict(config), id='store_1', name='store_1'
+    )
+    return instance
+
+
+class _Global(IGlobal):
+    """The node's IGlobal with ``server`` settable: the engine's base makes it a read-only property."""
+
+    server = None
+
+
+def _global(apikey, scopes=('docs',)):
+    """The node's IGlobal on a default stored config, its server serving a ``pinecone`` connection with ``apikey``."""
+    from rocketlib.testing.credentials import StandInServer
+
+    glb = _Global()
+    glb.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig={}, id='store_1', name='store_1')
+    glb.server = StandInServer({'pinecone': {'apikey': apikey, 'scopes': list(scopes)}})
+    return glb
+
+
+# =============================================================================
+# The validator
+# =============================================================================
+
+
+@pytest.mark.parametrize('syntax_only', [False, True])
+def test_validate_calls_nothing_outside_the_process(no_network, warnings, syntax_only):
+    _validator().validateConfig(syntaxOnly=syntax_only)
+
+    assert warnings == []
+
+
+@pytest.mark.parametrize('config, name', [({'bogus': 1}, 'bogus'), ({'profile': 'nope'}, 'profile')])
+def test_a_config_that_does_not_fit_the_schema_is_a_hard_error(no_network, config, name):
+    with pytest.raises(ConfigError, match=name):
+        _validator(**config).validateConfig()
+
+
+def test_a_bad_collection_name_still_warns_with_its_words(no_network, warnings):
+    _validator(collection='Bad--name-').validateConfig()
+
+    assert warnings == [
+        "Collection name 'Bad--name-' is invalid: must use only lowercase letters, numbers, and hyphens; "
+        "cannot start or end with a hyphen; cannot contain consecutive hyphens ('--')"
+    ]
+
+
+@pytest.mark.parametrize('apikey', [_KEY, '   '], ids=['key', 'spaces'])
+@pytest.mark.parametrize('syntax_only', [False, True])
+def test_a_stored_key_is_refused_at_save_as_an_unknown_key(no_network, warnings, syntax_only, apikey):
+    """The key is the connection's: a saved config that still stores one, blank or not, does not fit the schema."""
+    with pytest.raises(ConfigError, match='unknown config key "apikey"'):
+        _validator(apikey=apikey).validateConfig(syntaxOnly=syntax_only)
+
+    assert warnings == []
+
+
+def test_a_collection_that_is_not_text_is_a_warning_not_an_exception(warnings):
+    """The schema types the name as text; a value past it of another type is reported, never raised."""
+    pinecone_validator.check_collection({'collection': 7})
+
+    assert warnings == ['Collection name must be text']
+
+
+def test_the_validator_imports_no_sdk_or_probe_helper():
+    """The probe's imports and helpers are gone with it."""
+    source = Path(pinecone_validator.__file__).read_text(encoding='utf-8')
+    for gone in ('from pinecone', 'import depends', 'list_indexes(', 'probe_connection', '_format_error'):
+        assert gone not in source, gone
+
+
+# =============================================================================
+# The first use
+# =============================================================================
+
+
+class _UnauthorizedException(Exception):
+    """Stands in for pinecone's 401 error."""
+
+    status = 401
+
+
+class _NewConnectionError(Exception):
+    """Stands in for urllib3's refused connection."""
+
+
+class _MaxRetryError(Exception):
+    """Stands in for urllib3's retry error, whose ``reason`` is the real cause."""
+
+    def __init__(self, reason):
+        super().__init__(f'Max retries exceeded with url https://api.pinecone.io/indexes (Caused by {reason!r})')
+        self.reason = reason
+
+
+def _store(profile='serverless-dense'):
+    """A store with its client stood in, built without the constructor."""
+    store = _store_module.Store.__new__(_store_module.Store)
+    store.client = MagicMock()
+    store.collection = 'docs'
+    store.profile = profile
+    store._index_lock = threading.Lock()
+    return store
+
+
+def test_a_refused_key_is_named_at_the_first_call_without_the_key():
+    store = _store()
+    refusal = _UnauthorizedException(f'(401) Unauthorized: Invalid API Key {_KEY}')
+    store.client.has_index.side_effect = refusal
+
+    with pytest.raises(RuntimeError) as raised:
+        store._doesCollectionExist()
+
+    assert str(raised.value) == _KEY_REFUSED
+    assert raised.value.__cause__ is refusal
+
+
+def test_an_unreachable_service_is_named_without_the_sdk_text():
+    store = _store()
+    store.client.has_index.side_effect = _MaxRetryError(_NewConnectionError('Connection refused'))
+
+    with pytest.raises(RuntimeError) as raised:
+        store._doesCollectionExist()
+
+    assert str(raised.value) == (
+        "Pinecone: could not reach Pinecone (unreachable): check this server's network access to Pinecone"
+    )
+    assert 'api.pinecone.io' not in str(raised.value)
+
+
+def test_a_refused_connection_under_urllib3_is_unreachable_not_timed_out():
+    """urllib3 2's NewConnectionError subclasses ConnectTimeoutError; a refused connection is not a timeout."""
+    from urllib3.exceptions import NameResolutionError, NewConnectionError
+
+    causes = (NewConnectionError(None, 'Connection refused'), NameResolutionError('api.pinecone.io', None, OSError()))
+    for cause in causes:
+        store = _store()
+        store.client.has_index.side_effect = _MaxRetryError(cause)
+
+        with pytest.raises(RuntimeError) as raised:
+            store._doesCollectionExist()
+
+        assert str(raised.value) == (
+            "Pinecone: could not reach Pinecone (unreachable): check this server's network access to Pinecone"
+        )
+
+
+# =============================================================================
+# The data plane, after the first call
+# =============================================================================
+
+
+class _UnauthorizedError(Exception):
+    """Stands in for pinecone 10's UnauthorizedError, which the gRPC data plane raises too."""
+
+    status_code = 401
+
+
+class _PineconeTimeoutError(TimeoutError):
+    """Stands in for pinecone 10's PineconeTimeoutError, a built-in TimeoutError."""
+
+
+def test_a_key_revoked_after_the_first_call_is_named_at_the_data_plane_call():
+    store = _store()
+    refusal = _UnauthorizedError(f'UNAUTHENTICATED: Invalid API Key {_KEY}')
+    store.client.Index.return_value.upsert.side_effect = refusal
+
+    with pytest.raises(RuntimeError) as raised:
+        store._index().upsert(vectors=[])
+
+    assert str(raised.value) == _KEY_REFUSED
+    assert raised.value.__cause__ is refusal
+    store.client.Index.assert_called_once_with('docs')
+
+
+def test_a_data_plane_timeout_in_a_store_operation_is_named_without_the_sdk_text():
+    store = _store()
+    store.doesCollectionExist = lambda *_args: True
+    store.client.Index.return_value.describe_index_stats.side_effect = _PineconeTimeoutError(
+        'deadline exceeded; request to https://docs-abc.svc.pinecone.io'
+    )
+
+    with pytest.raises(RuntimeError) as raised:
+        store.count_documents()
+
+    assert str(raised.value) == (
+        "Pinecone: could not reach Pinecone (timed out): check this server's network access to Pinecone"
+    )
+
+
+def test_opening_the_index_is_named_too():
+    """Opening an index can ask Pinecone for its host: that call is the data plane's first."""
+    store = _store()
+    store.client.Index.side_effect = _MaxRetryError(_NewConnectionError('Connection refused'))
+
+    with pytest.raises(RuntimeError, match=r'^Pinecone: could not reach Pinecone \(unreachable\)'):
+        store._index()
+
+
+class _ForbiddenError(Exception):
+    """Stands in for pinecone 10's ForbiddenError: a valid key that roles, a quota or a protection refuse."""
+
+    status_code = 403
+
+
+class _ApiError(Exception):
+    """Stands in for pinecone 10's ApiError: ``message`` is the server's words, ``body`` the parsed answer."""
+
+    def __init__(self, status_code, message, body=None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+        self.body = body
+
+
+class _PineconeValueError(ValueError):
+    """Stands in for pinecone 10's PineconeValueError, raised by the SDK's own checks before any request."""
+
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
+
+
+def _shows_nothing_secret(sentence):
+    """The sentence carries no key, host or URL."""
+    for secret in (_KEY, 'https://', 'pinecone.io', 'svc.pinecone'):
+        assert secret not in sentence, secret
+
+
+def test_a_403_is_named_with_pinecone_s_words_not_as_a_refused_key():
+    store = _store()
+    quota = _ForbiddenError('Request failed. You have reached the storage limit of your plan.')
+    store.client.Index.return_value.upsert.side_effect = quota
+
+    with pytest.raises(RuntimeError) as raised:
+        store._index().upsert(vectors=[])
+
+    assert str(raised.value) == (
+        'Pinecone: Pinecone answered with an error (HTTP 403): '
+        'Request failed. You have reached the storage limit of your plan.'
+    )
+    assert raised.value.__cause__ is quota
+
+
+def test_a_403_s_words_lose_the_url_and_the_key():
+    store = _store()
+    protected = _ApiError(
+        403,
+        'Deletion protection is enabled for index docs; disable it at https://app.pinecone.io/org/x/indexes '
+        f'(api key {_KEY})',
+    )
+    store.client.Index.return_value.delete.side_effect = protected
+
+    with pytest.raises(RuntimeError) as raised:
+        store._index().delete(filter={})
+
+    sentence = str(raised.value)
+    assert sentence.startswith(
+        'Pinecone: Pinecone answered with an error (HTTP 403): Deletion protection is enabled for index docs'
+    )
+    _shows_nothing_secret(sentence)
+    assert raised.value.__cause__ is protected
+
+
+def test_an_answer_with_no_message_reads_the_body_then_points_to_the_log():
+    store = _store()
+    store.client.has_index.side_effect = _ApiError(500, '', body={'error': {'message': 'Internal error'}})
+
+    with pytest.raises(RuntimeError) as raised:
+        store._doesCollectionExist()
+
+    assert str(raised.value) == 'Pinecone: Pinecone answered with an error (HTTP 500): Internal error'
+
+    store.client.has_index.side_effect = _ApiError(502, '')
+    with pytest.raises(RuntimeError) as raised:
+        store._doesCollectionExist()
+
+    assert str(raised.value) == 'Pinecone: Pinecone answered with an error (HTTP 502): the run log holds its message'
+
+
+def test_creating_the_index_at_its_quota_is_named_with_pinecone_s_words():
+    store = _store()
+    store.client.has_index.return_value = False
+    quota = _ForbiddenError('Request failed. You have reached the max serverless indexes allowed in project docs.')
+    store.client.create_index.side_effect = quota
+
+    with pytest.raises(RuntimeError) as raised:
+        store._createCollection(1536)
+
+    assert str(raised.value) == (
+        'Pinecone: Pinecone answered with an error (HTTP 403): '
+        'Request failed. You have reached the max serverless indexes allowed in project docs.'
+    )
+    assert raised.value.__cause__ is quota
+
+
+def test_reading_the_index_metric_is_named_too():
+    store = _store()
+    store.metric = None
+    store.client.describe_index.side_effect = _ApiError(404, 'Resource docs not found')
+
+    with pytest.raises(RuntimeError) as raised:
+        store._indexMetric()
+
+    assert str(raised.value) == 'Pinecone: Pinecone answered with an error (HTTP 404): Resource docs not found'
+
+
+def test_a_data_plane_failure_with_no_answer_is_named_with_its_kind_and_words():
+    store = _store()
+    mismatch = ValueError('vector dimension 3 does not match the index')
+    store.client.Index.return_value.query.side_effect = mismatch
+    store.client.Index.return_value.dimension = 1536
+
+    with pytest.raises(RuntimeError) as raised:
+        store._index().query(vector=[1, 2, 3], top_k=1)
+
+    assert str(raised.value) == (
+        'Pinecone: the call to Pinecone failed (ValueError): vector dimension 3 does not match the index'
+    )
+    assert raised.value.__cause__ is mismatch
+    assert store._index().dimension == 1536
+
+
+def test_a_failure_with_no_answer_loses_the_url_and_the_key():
+    store = _store()
+    refused = _PineconeValueError(f'host https://docs-abc.svc.pinecone.io is not legal for api_key={_KEY}')
+    store.client.has_index.side_effect = refused
+
+    with pytest.raises(RuntimeError) as raised:
+        store._doesCollectionExist()
+
+    sentence = str(raised.value)
+    assert sentence.startswith('Pinecone: the call to Pinecone failed (_PineconeValueError): host ')
+    _shows_nothing_secret(sentence)
+    assert raised.value.__cause__ is refused
+
+
+def test_a_failure_with_no_words_points_to_the_run_log():
+    store = _store()
+    store.client.has_index.side_effect = KeyError()
+
+    with pytest.raises(RuntimeError) as raised:
+        store._doesCollectionExist()
+
+    assert str(raised.value) == 'Pinecone: the call to Pinecone failed (KeyError): the run log holds its message'
+
+
+def test_an_index_of_the_other_type_is_reported_once(monkeypatch):
+    """The save used to warn about it; the store's first call does now, and keeps using the index."""
+    captured = []
+    monkeypatch.setattr(_store_module, 'warning', captured.append)
+    store = _store('serverless-dense')
+    store.client.has_index.return_value = True
+    store.client.describe_index.return_value = {'name': 'docs', 'spec': {'serverless': None, 'pod': {'pods': 1}}}
+
+    assert store._doesCollectionExist() is True
+    assert store._doesCollectionExist() is True
+
+    assert captured == [
+        "Collection 'docs' exists and is pod-based but you selected serverless mode. "
+        "Please select 'Pinecone Pod-Based Index' to use this collection"
+    ]
+    assert store.client.describe_index.call_count == 1
+
+
+def test_a_description_pinecone_does_not_give_never_fails_the_call(monkeypatch):
+    """The type comparison is advisory: the call that asked whether the index exists still answers."""
+    captured = []
+    monkeypatch.setattr(_store_module, 'warning', captured.append)
+    store = _store()
+    store.client.has_index.return_value = True
+    store.client.describe_index.side_effect = _UnauthorizedException('403 on describe')
+
+    assert store._doesCollectionExist() is True
+    assert captured == []
+
+
+@pytest.mark.parametrize('apikey', ['', '   '], ids=['empty', 'spaces'])
+def test_a_blank_key_is_refused_before_any_client_is_built(no_network, apikey):
+    """A start fetches the connection before it builds anything, and a blank key in it is refused, naming the connection."""
+    glb = _global(apikey)
+
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+
+    assert str(refused.value) == 'Pinecone: no API key: check the connection chosen for this node in Agent Connections'
+    assert glb.server.fetches == [('pinecone', ())]
+    assert glb.client is None
+
+
+def test_a_start_whose_config_still_stores_the_key_is_refused_before_the_connection_is_fetched():
+    """The resolver refuses the stored key at start as at save: nothing is fetched and no client is built."""
+    glb = _global(_KEY)
+    glb.glb.connConfig = {'apikey': _KEY}
+
+    with pytest.raises(ConfigError, match='unknown config key "apikey"'):
+        glb.beginGlobal()
+
+    assert glb.server.fetches == []
+    assert glb.client is None
+
+
+def test_a_failed_open_is_tried_again_and_the_index_is_kept_once_open():
+    """A failed open caches nothing; the next call opens the index, and every call after it reuses that one."""
+    store = _store()
+    store.client.Index.side_effect = [_MaxRetryError(_NewConnectionError('Connection refused')), MagicMock()]
+
+    with pytest.raises(RuntimeError):
+        store._index()
+    opened = store._index()
+
+    assert store._index() is opened
+    assert store.client.Index.call_count == 2
+
+
+def test_one_client_serves_every_store_and_each_store_s_index_closes_at_the_end(monkeypatch):
+    """The node's own IGlobal and Store on the SDK's surface: one client, one index per store, all closed at the end."""
+    grpc = pytest.importorskip('pinecone.grpc')
+
+    # The driver's requirements are installed in the engine; the check that installs them is not run here
+    monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda *_args: None))
+    driver = importlib.import_module('nodes.store_pinecone.pinecone')
+
+    # Spec'd on the installed SDK, so a close() the SDK does not have fails the test
+    client = create_autospec(grpc.PineconeGRPC, instance=True)
+    opened = []
+
+    def open_index(name):
+        index = create_autospec(grpc.GRPCIndex, instance=True)
+        opened.append((name, index))
+        return index
+
+    client.Index.side_effect = open_index
+    pinecone = MagicMock(name='Pinecone', return_value=client)
+    monkeypatch.setattr(driver, 'Pinecone', pinecone)
+    # The connection's key, untrimmed as a person may paste it, and the two collections the stores name
+    glb = _global(f' {_KEY} ', scopes=('one', 'two'))
+    glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
+    schema = rocketlib.getServiceSchema('rocketride.pinecone')
+
+    glb.beginGlobal()
+    one = glb.store_for(resolveConfig(schema, {'collection': 'one'}))
+    two = glb.store_for(resolveConfig(schema, {'collection': 'two'}))
+    for store in (one, two, one, two):
+        store._index().describe_index_stats()
+    glb.endGlobal()
+
+    pinecone.assert_called_once_with(api_key=_KEY)
+    assert isinstance(one, driver.Store) and isinstance(two, driver.Store)
+    assert one.client is client and two.client is client
+    assert not any(hasattr(store, 'apikey') for store in (one, two))
+    assert [name for name, _ in opened] == ['one', 'two']
+    for _, index in opened:
+        index.close.assert_called_once_with()
+    client.close.assert_called_once_with()
+    assert glb.client is None

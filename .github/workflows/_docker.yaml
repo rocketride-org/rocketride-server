@@ -61,12 +61,6 @@ jobs:
           name: server-artifacts-ubuntu
           path: release-assets
 
-      - name: Download node archive
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: server-artifacts-nodes
-          path: dist/nodes
-
       - name: Extract server
         run: |
           mkdir -p dist/server
@@ -161,7 +155,8 @@ jobs:
           set -u
           # -i is load-bearing: with no stdin the engine's watcher thread
           # busy-polls /dev/null and pins a core (diagnosed in saas #280).
-          docker run -d -i --name rr-smoke -p 5565:5565 "${IMAGE}@${DIGEST}"
+          # The engine refuses to listen on 0.0.0.0 without RR_APIKEY; any value will do here.
+          docker run -d -i --name rr-smoke -p 127.0.0.1:5565:5565 -e RR_APIKEY=rr-smoke "${IMAGE}@${DIGEST}"
 
           fail() {
             echo "::error::$1"
@@ -219,13 +214,16 @@ jobs:
 
       # The image that runs one pipeline task. Never `latest`: a server starts
       # tasks only from the node image of its own version, because the task
-      # protocol is not versioned.
+      # protocol is not versioned. Its wheel cache is warmed from the requirement
+      # files of the nodes the server archive seeds, which the image does not hold.
       - name: Build and push node image
         id: node
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: docker/Dockerfile.node
+          build-contexts: |
+            seed-nodes=dist/server/seed/nodes
           build-args: |
             ENGINE_BASE=ghcr.io/${{ github.repository_owner }}/rocketride-engine-base@${{ steps.base.outputs.digest }}
           push: true
@@ -236,8 +234,8 @@ jobs:
             org.opencontainers.image.revision=${{ steps.revision.outputs.sha }}
 
       # Before signing, as for the engine image: a node image whose engine is
-      # dumpable, whose shipped constraints a container rejects, or whose cache
-      # cannot install a node offline should not acquire a signature.
+      # dumpable, or whose cache cannot install a node offline, should not
+      # acquire a signature.
       - name: Check the node image
         env:
           DIGEST: ${{ steps.node.outputs.digest }}
@@ -245,7 +243,7 @@ jobs:
         run: |
           set -euo pipefail
           docker pull "${IMAGE}@${DIGEST}"
-          sh docker/test-node-image.sh "${IMAGE}@${DIGEST}"
+          sh docker/test-node-image.sh "${IMAGE}@${DIGEST}" dist/server/seed/nodes
 
       - name: Sign node image with cosign
         env:

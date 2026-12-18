@@ -20,22 +20,22 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-/** RocketRide's pipeline builder, whose checkout keeps its own call to action. */
-export const PIPE_BUILDER_APP_ID = 'rocketride.pipeBuilder';
+import { PLATFORM_APP_ID } from '../billing/platform';
 
 /**
  * Label for the button that closes the checkout modal after a grant or
  * hackathon code is redeemed. The modal is shared by every app in the store,
  * so for a store app the label names the app the user goes back to; only the
- * pipeline builder keeps RocketRide's own "Start building".
+ * platform's own checkout keeps RocketRide's "Start building", because buying
+ * a RocketRide plan is what lets a person build.
  *
  * @param appName - The app's display name, as the modal's `appName` prop.
  * @param appId - The app's id, as the modal's `appId` prop, when the host passes it.
- * @returns `Start building` for the pipeline builder, else `Continue to <name>`,
+ * @returns `Start building` for the platform app, else `Continue to <name>`,
  *   or `Continue` when the name is blank.
  */
 export const grantSuccessLabel = (appName: string | undefined, appId?: string): string => {
-	if (appId === PIPE_BUILDER_APP_ID) return 'Start building';
+	if (appId === PLATFORM_APP_ID) return 'Start building';
 	const name = appName?.trim();
 	return name ? `Continue to ${name}` : 'Continue';
 };

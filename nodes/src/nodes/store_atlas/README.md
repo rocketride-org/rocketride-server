@@ -44,17 +44,19 @@ Pipeline agents address the functions below as `<node id>.<function>`. The confi
 
 ## Configuration
 
-Provide the Atlas connection URI, database, collection, similarity, and retrieval score. The node creates the collection and its indexes when it first receives documents. Keep those index choices stable for an existing collection; this implementation checks for an index name but does not rebuild a differently shaped vector index for you.
+Provide the Atlas connection URI, database, collection, and retrieval score. The node creates the collection and its indexes when it first receives documents. Keep those index choices stable for an existing collection; this implementation checks for an index name but does not rebuild a differently shaped vector index for you.
 
 ### Connection URI, database, and collection
 
-The host must be a non-empty MongoDB SRV URI in the form `mongodb+srv://user:password@cluster.example.mongodb.net/?...`, and a non-empty API key value is required when the configuration is saved. The runtime client is constructed from the URI, including its credentials. Use this node only with an Atlas endpoint that supports the indexes it creates; a connection string for some other MongoDB deployment is not an equivalent replacement.
+The host is a MongoDB SRV URI in the form `mongodb+srv://user:password@cluster.example.mongodb.net`, optionally followed by a path and query options such as `/?retryWrites=true`. The URI carries the credentials; the node has no separate API key. Left empty, the node uses a MongoDB Atlas connection instead (see [Agent Connections](#agent-connections)). The runtime client is constructed from the URI, including its credentials. Use this node only with an Atlas endpoint that supports the indexes it creates; a connection string for some other MongoDB deployment is not an equivalent replacement.
+
+**CA certificate** (optional) is the PEM certificate of the CA behind the server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the machine's usual roots and the server's outbound CA, never instead of them, and giving one turns TLS on for a URI that does not already. A URI that turns TLS off (`tls=false` or `ssl=false`) cannot take one: remove that option, or set `tls=true`, before adding the CA. The server's outbound CA never turns TLS on for such a URI. It takes the place of a `tlsCAFile` in the URI, which the node refuses.
 
 Database names cannot contain `/`, `\\`, spaces, quotes, `$`, `*`, `<`, `>`, `:`, `|`, or `?`, and are at most 64 characters. Collection names cannot start with `system.`, cannot contain `$`, and are at most 120 characters. Correct invalid names before saving: the validation is intended to catch a doomed deployment rather than let the first ingest fail later.
 
 ### Vector indexes and similarity
 
-On first ingestion the node creates ordinary metadata indexes, a text index on `content`, and a vector search index named `vector_index`. That vector index takes its dimension from the incoming embeddings. Similarity defaults to `cosine`; `euclidean` and `dotproduct` are the other accepted values. Keep the selected metric and embedding dimension aligned with the vectors you will query; changing either after collection creation calls for a new compatible index or collection.
+On first ingestion the node creates ordinary metadata indexes, a text index on `content`, and a vector search index named `vector_index`. That vector index takes its dimension from the incoming embeddings. The similarity metric is pinned to `cosine` by the driver and is not configurable. Keep the embedding dimension aligned with the vectors you will query; changing either after collection creation calls for a new compatible index or collection.
 
 The implementation logs and continues if Atlas rejects vector-index creation, with a message that it may need to be created in Atlas. If semantic retrieval then fails while keyword retrieval works, inspect the Atlas vector index rather than changing the question text. The node also builds metadata indexes and a text index, so first ingest is doing setup work as well as writing data.
 
@@ -82,7 +84,13 @@ The name defaults to `atlas` and labels this store in tool-response messages. Pi
 
 ## Authentication
 
-Supply the MongoDB SRV URI, including its credentials, as the host value. The save-time check also requires a non-empty API key value; the runtime client is constructed from the configured URI. The node has no separate local or unauthenticated profile.
+Supply the MongoDB SRV URI, including its credentials, as the host value; it is the only credential the node takes, and the runtime client is constructed from it. The node has no separate local or unauthenticated profile.
+
+### Agent Connections
+
+With **Connection string** empty, the node holds no credential of its own: it uses the connection string a **MongoDB Atlas** connection holds (Settings > Agent Connections > Add connection > MongoDB Atlas, then choose it for the node, for yourself, your team or the workspace). The connection holds the connection string only; the database, the collection and every other setting stay the node's. The node fetches the connection when the pipeline starts and keeps its client until the pipeline ends; the user name and password go only to the cluster the string names. The connection's string is checked as the node's own is (below). A pipeline whose node has neither a connection string nor a connection fails to start with a sentence naming what to do. The node's **CA certificate** setting is used for the connection's cluster as for its own string. Every pipeline saved with a connection string runs exactly as before and asks for no connection.
+
+The node signs in only with what the URI itself holds: a user name and password (SCRAM, the default, or PLAIN), or for `authMechanism=MONGODB-AWS` an AWS key and secret as the user name and password. A URI whose `authMechanism` would sign in with what the engine holds (`MONGODB-OIDC`, `GSSAPI`, `MONGODB-X509`, or `MONGODB-AWS` without a key and secret in the URI), or whose `authMechanismProperties` names `ENVIRONMENT` or a token file, is named in a warning when it is saved and refused when the node starts. The same holds for a TLS option pymongo reads from the engine's disk (`tlsCertificateKeyFile`, `tlsCAFile`, `tlsCRLFile`; the refusal of `tlsCAFile` names the **CA certificate** setting in its place), for one that turns off the check of the cluster's certificate or name (`tlsInsecure`, `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`, unless set to `false`), and for an option part holding a second `?`. The warning and the refusal name the option and never the URI.
 
 ## Notes
 

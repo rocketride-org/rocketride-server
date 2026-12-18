@@ -2,12 +2,11 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -24,7 +23,7 @@
     },
     {
       "id": "agent_llamaindex_1",
-      "provider": "agent_llamaindex",
+      "provider": "rocketride.agent_llamaindex",
       "config": {
         "agent_description": "Explicit Redis key/value operations, using the exact key and arguments requested.",
         "instructions": [
@@ -57,11 +56,9 @@
     },
     {
       "id": "llm_gemini_1",
-      "provider": "llm_gemini",
+      "provider": "rocketride.llm_gemini",
       "config": {
-        "profile": "models-gemini-3-6-flash",
-        "apikey": "${ROCKETRIDE_GEMINI_KEY}",
-        "temperature": 0
+        "model": "models/gemini-3.6-flash"
       },
       "control": [
         {
@@ -80,7 +77,7 @@
     },
     {
       "id": "redis_1",
-      "provider": "tool_redis",
+      "provider": "rocketride.tool_redis",
       "config": {
         "host": "localhost",
         "port": 6379,
@@ -104,7 +101,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {
         "laneName": "answers"
       },
@@ -134,5 +131,6 @@
     "y": 0,
     "zoom": 1
   },
+  "schema": 2,
   "version": 1
 }

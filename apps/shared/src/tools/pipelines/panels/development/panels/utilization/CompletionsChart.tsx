@@ -232,21 +232,6 @@ export const CompletionsChart: React.FC<CompletionsChartProps> = ({ dataPoints, 
 							pointHoverBorderWidth: 2,
 							yAxisID: 'y2',
 						},
-						{
-							label: 'GPU Memory',
-							data: [],
-							backgroundColor: colors.redFill,
-							borderColor: colors.red,
-							borderWidth: 2,
-							fill: false,
-							tension: 0.4,
-							pointRadius: 0,
-							pointHoverRadius: 4,
-							pointHoverBackgroundColor: colors.red,
-							pointHoverBorderColor: colors.white,
-							pointHoverBorderWidth: 2,
-							yAxisID: 'y2',
-						},
 					],
 				},
 				options: {
@@ -430,10 +415,9 @@ export const CompletionsChart: React.FC<CompletionsChartProps> = ({ dataPoints, 
 		const failedData = filtered.map((p) => p.failedDelta);
 		const cpuPercentData = filtered.map((p) => p.cpuPercent || 0);
 		const cpuMemoryData = filtered.map((p) => (p.cpuMemoryMb || 0) / 1000);
-		const gpuMemoryData = filtered.map((p) => (p.gpuMemoryMb || 0) / 1000);
 		const showFailures = hasFailures(filtered);
 
-		const datasets: ChartDataset<'line', number[]>[] = [
+		const datasets: ChartDataset<'line', (number | null)[]>[] = [
 			{
 				label: 'Total Completions',
 				data: totalData,
@@ -475,21 +459,6 @@ export const CompletionsChart: React.FC<CompletionsChartProps> = ({ dataPoints, 
 				pointRadius: 0,
 				pointHoverRadius: 4,
 				pointHoverBackgroundColor: colors.orange,
-				pointHoverBorderColor: colors.white,
-				pointHoverBorderWidth: 2,
-				yAxisID: 'y2',
-			},
-			{
-				label: 'GPU Memory',
-				data: gpuMemoryData,
-				backgroundColor: colors.redFill,
-				borderColor: colors.red,
-				borderWidth: 2,
-				fill: false,
-				tension: 0.4,
-				pointRadius: 0,
-				pointHoverRadius: 4,
-				pointHoverBackgroundColor: colors.red,
 				pointHoverBorderColor: colors.white,
 				pointHoverBorderWidth: 2,
 				yAxisID: 'y2',

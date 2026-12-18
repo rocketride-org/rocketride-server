@@ -20,70 +20,45 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""The /apps/<appId> resolution-info endpoint (deploy smoke-test probe).
+"""The artifact serving route: ``/apps/*`` and ``/pipelines/*`` through ONE handler.
 
-A BARE app id answers with what a bundle fetch would serve THIS caller —
-the same manifest entry the shell's connect resolves, reduced to the safe
-subset plus the versioned entry URL. Tests mount ``apps_static`` on a
-minimal FastAPI app (the task_http suite's pattern) with the manifest
-resolution patched, and pin:
+Tests mount ``artifact_static`` on both prefixes and ``artifacts_session`` on
+``/artifacts/session`` (the task_http suite's minimal-FastAPI pattern) with
+the resolvers faked, and pin the three shapes per kind:
 
-  - the payload is EXACTLY the safe subset (data minimization is a
-    contract — a new field must consciously edit this test),
-  - the caller's /apps cookie is the resolution identity,
-  - invisible apps, dev-overlay-only entries and versions outside the
-    caller's servable set fall through to the static tree's 404 (the
-    endpoint is not an existence oracle, and never advertises an entry
-    URL that would 404),
-  - two-segment asset paths and versioned bundle paths are untouched.
+  - ``<id>/v<N>/<rest>`` streams the version's serving dir from the store,
+    immutable; the kind-specific dir comes from the resolver, nothing else
+    differs between an app and a pipe;
+  - ``<id>/<rest>`` answers 302 to the caller's current version, no-cache;
+  - ``<id>`` answers the resolution document (the deploy smoke-test probe),
+    EXACTLY the safe subset: a new field must consciously edit this test.
+
+Every miss is one 404 (no existence oracle), the on-disk static tree is gone,
+``/apps/session`` is gone, and the cookie ``/artifacts/session`` mints rides
+path '/'.
 """
 
 from __future__ import annotations
 
+import asyncio
+import io
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import ai.account.pipe_deploy as pipe_deploy_mod
 import ai.modules.shell.shell as shell_mod
+from ai.account import account as account_singleton
+from ai.account.store import Store
+from tests.ai.account.test_app_build import _TextBlobStore
 
 
 # =============================================================================
 # HELPERS
 # =============================================================================
-
-
-def _client(monkeypatch, tmp_path, apps, capture=None, servable=(7,)):
-    """A TestClient over apps_static with the manifest resolution faked.
-
-    Args:
-        monkeypatch: pytest fixture.
-        tmp_path:    Stands in for the static assets tree (_apps_root).
-        apps:        Manifest entries _apps_for_token should resolve.
-        capture:     Optional list collecting the tokens resolution saw.
-        servable:    Registry versions the caller may actually fetch — what
-                     _version_dirs_for reports (built AND entitled).
-
-    Returns:
-        TestClient with GET /apps/{path} wired to the real handler.
-    """
-
-    async def fake_apps_for_token(token: str) -> list:
-        """Return the canned manifest; record the identity used."""
-        if capture is not None:
-            capture.append(token)
-        return apps
-
-    async def fake_version_dirs_for(token: str, app_id: str, want: int | None = None) -> dict:
-        """The canned servable map: version -> dist dir (dir never read)."""
-        return {version: f'{app_id}/v{version}/dist' for version in servable}
-
-    monkeypatch.setattr(shell_mod, '_apps_for_token', fake_apps_for_token)
-    monkeypatch.setattr(shell_mod, '_version_dirs_for', fake_version_dirs_for)
-    monkeypatch.setattr(shell_mod, '_apps_root', str(tmp_path))
-
-    app = FastAPI()
-    app.add_api_route('/apps/{file_path:path}', shell_mod.apps_static, methods=['GET'])
-    return TestClient(app)
-
 
 # A manifest entry as the account resolvers mint it: the safe fields PLUS
 # internal facts that must never leak through the probe.
@@ -97,16 +72,89 @@ HOME = {
     'authenticated': False,
 }
 
+# The pipe pin the published-rung resolver answers with.
+PIN = SimpleNamespace(version=4, deployment=SimpleNamespace(org_id='org-1', team_id='@public', project_id='acme.doc'))
+
+
+def _client(
+    monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,), files=None, capture=None, store=None
+):
+    """A TestClient over the shell module's artifact routes with the resolvers faked.
+
+    Args:
+        monkeypatch:   pytest fixture.
+        apps:          Manifest entries _apps_for_token should resolve.
+        servable:      App registry versions the caller may fetch (what
+                       _version_dirs_for reports for kind 'app').
+        pin:           The pin resolve_pipe_version answers (None = nothing serves).
+        pipe_servable: Pipe registry versions the caller may fetch.
+        files:         {store path: bytes} the fake store serves.
+        capture:       Optional list collecting the tokens resolution saw.
+        store:         A store backend to serve from in place of ``files``.
+    """
+
+    async def fake_apps_for_token(token: str) -> list:
+        if capture is not None:
+            capture.append(token)
+        return list(apps)
+
+    async def fake_version_dirs_for(
+        token: str, kind: str, artifact_id: str, want: int | None = None, path: str | None = None
+    ) -> dict:
+        versions = servable if kind == 'app' else pipe_servable
+        return {version: f'{kind}/{artifact_id}/v{version}/dir' for version in versions}
+
+    async def fake_resolve_pipe_version(info, pipe_id):
+        return pin
+
+    async def fake_versions(org_id, project_id):
+        return [{'version': 4, 'metadata': {'manifest': {'name': 'Doc Brain', 'mode': 'free'}}}]
+
+    async def read_bytes(path: str) -> bytes:
+        if files is None or path not in files:
+            raise FileNotFoundError(path)
+        return files[path]
+
+    # The handle API over the same files: bytes as given, so both readings agree
+    async def open_read(path: str) -> dict:
+        data = await read_bytes(path)
+        return {'context': io.BytesIO(data), 'size': len(data)}
+
+    async def read_chunk(path: str, context: io.BytesIO, offset: int, length: int = 4_194_304) -> bytes:
+        context.seek(offset)
+        return context.read(length)
+
+    async def close_read(path: str, context: io.BytesIO) -> None:
+        context.close()
+
+    backend = (
+        store
+        if store is not None
+        else SimpleNamespace(read_bytes=read_bytes, open_read=open_read, read_chunk=read_chunk, close_read=close_read)
+    )
+
+    monkeypatch.setattr(shell_mod, '_apps_for_token', fake_apps_for_token)
+    monkeypatch.setattr(shell_mod, '_version_dirs_for', fake_version_dirs_for)
+    monkeypatch.setattr(pipe_deploy_mod, 'resolve_pipe_version', fake_resolve_pipe_version)
+    monkeypatch.setattr(account_singleton, 'deployments_versions', fake_versions, raising=False)
+    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(_store=backend)))
+
+    app = FastAPI()
+    app.add_api_route('/artifacts/session', shell_mod.artifacts_session, methods=['POST'])
+    for prefix in ('apps', 'pipelines'):
+        app.add_api_route(f'/{prefix}/{{file_path:path}}', shell_mod.artifact_static, methods=['GET'])
+    return TestClient(app)
+
 
 # =============================================================================
-# TESTS
+# RESOLUTION — the bare id
 # =============================================================================
 
 
-def test_bare_app_id_answers_the_resolution_document(monkeypatch, tmp_path):
+def test_bare_app_id_answers_the_resolution_document(monkeypatch):
     """The probe: what a bundle fetch would serve, and nothing more."""
     seen: list = []
-    client = _client(monkeypatch, tmp_path, [HOME], capture=seen)
+    client = _client(monkeypatch, capture=seen)
 
     # Cookies belong on the client instance (per-request cookies are
     # deprecated in starlette's TestClient).
@@ -128,52 +176,291 @@ def test_bare_app_id_answers_the_resolution_document(monkeypatch, tmp_path):
     assert seen == ['tok-1']
 
 
-def test_anonymous_resolution_uses_the_empty_identity(monkeypatch, tmp_path):
-    """No /apps cookie resolves as anonymous — the public set."""
+def test_bare_pipe_id_answers_the_same_shape(monkeypatch):
+    """The pipe probe: the published-rung resolver's version, the version's serving root as entry."""
+    client = _client(monkeypatch)
+    resp = client.get('/pipelines/acme.doc')
+
+    assert resp.status_code == 200
+    assert resp.json() == {
+        'pipeId': 'acme.doc',
+        'name': 'Doc Brain',
+        'version': '',
+        'registryVersion': 4,
+        'entry': '/pipelines/acme.doc/v4/',
+    }
+    assert resp.headers['cache-control'] == 'no-cache, must-revalidate'
+
+
+def test_anonymous_resolution_uses_the_empty_identity(monkeypatch):
+    """No cookie resolves as anonymous — the public set."""
     seen: list = []
-    client = _client(monkeypatch, tmp_path, [HOME], capture=seen)
+    client = _client(monkeypatch, capture=seen)
 
     assert client.get('/apps/rocketride.home').status_code == 200
     assert seen == ['']
 
 
-def test_invisible_app_is_the_same_404_as_before(monkeypatch, tmp_path):
-    """An app the caller cannot see falls through to the static tree's 404
-    — the endpoint must not be an existence oracle for private apps.
-    """
-    client = _client(monkeypatch, tmp_path, [])
-    assert client.get('/apps/ghost.app').status_code == 404
+@pytest.mark.parametrize('url', ['/apps/ghost.app', '/pipelines/ghost.pipe', '/apps/rocketride.home/v7'])
+def test_invisible_or_versionless_ids_are_the_one_404(monkeypatch, url):
+    """An artifact the caller cannot see, or a version with no file, is the same 404 as any miss."""
+    client = _client(monkeypatch, apps=[], pin=None)
+    assert client.get(url).status_code == 404
 
 
-def test_entry_only_row_is_not_resolvable(monkeypatch, tmp_path):
-    """A visible entry WITHOUT a registryVersion (entry-only row) has
-    nothing versioned to serve — the probe must say 404, not invent a URL.
-    """
+def test_entry_only_row_is_not_resolvable(monkeypatch):
+    """A visible entry WITHOUT a registryVersion (dev-overlay-only) has nothing versioned to serve."""
     overlay = {'id': 'me.dev', 'name': 'Dev', 'entry': 'http://localhost:3100/remoteEntry.js'}
-    client = _client(monkeypatch, tmp_path, [overlay])
+    client = _client(monkeypatch, apps=[overlay])
     assert client.get('/apps/me.dev').status_code == 404
 
 
-def test_unservable_version_is_not_resolvable(monkeypatch, tmp_path):
-    """A registryVersion the caller cannot actually fetch — unbuilt, failed
-    or unentitled, so absent from the servable map _serve_versioned uses —
-    must not be advertised: the probe 404s instead of handing back an entry
-    URL that would itself 404.
-    """
-    client = _client(monkeypatch, tmp_path, [HOME], servable=())
+def test_unservable_version_is_not_resolvable(monkeypatch):
+    """A version the caller cannot actually fetch is never advertised, for either kind."""
+    client = _client(monkeypatch, servable=(), pipe_servable=())
     assert client.get('/apps/rocketride.home').status_code == 404
+    assert client.get('/pipelines/acme.doc').status_code == 404
 
 
-def test_asset_paths_are_untouched(monkeypatch, tmp_path):
-    """Two-segment paths still serve the static assets tree, resolution or
-    not — the new branch handles ONLY the bare id.
+# =============================================================================
+# VERSIONED — canonical, immutable, both kinds through one handler
+# =============================================================================
+
+
+def test_versioned_app_file_streams_from_the_versions_dir(monkeypatch):
+    client = _client(monkeypatch, files={'app/rocketride.home/v7/dir/remoteEntry.js': b'export {}'})
+    resp = client.get('/apps/rocketride.home/v7/remoteEntry.js')
+
+    assert resp.status_code == 200 and resp.content == b'export {}'
+    assert resp.headers['cache-control'] == 'private, max-age=3600, immutable'
+    assert resp.headers['content-type'].startswith('text/javascript') or 'javascript' in resp.headers['content-type']
+
+
+def test_versioned_pipe_file_streams_from_the_pipes_dir(monkeypatch):
+    """The kind-specific dir is the resolver's; the handler is the same."""
+    client = _client(monkeypatch, files={'pipe/acme.doc/v4/dir/docs/README.md': b'# Doc Brain'})
+    resp = client.get('/pipelines/acme.doc/v4/docs/README.md')
+
+    assert resp.status_code == 200 and resp.content == b'# Doc Brain'
+    assert resp.headers['cache-control'] == 'private, max-age=3600, immutable'
+
+
+def test_versioned_miss_is_the_one_404(monkeypatch):
+    """Unentitled version, absent file and traversal alike."""
+    client = _client(monkeypatch, files={'app/rocketride.home/v7/dir/remoteEntry.js': b'x'})
+    assert client.get('/apps/rocketride.home/v9/remoteEntry.js').status_code == 404
+    assert client.get('/apps/rocketride.home/v7/missing.js').status_code == 404
+    assert client.get('/apps/rocketride.home/v7/..%5Cremote.js').status_code == 404
+    assert client.get('/pipelines/acme.doc/v4/docs/README.md').status_code == 404
+
+
+#: A pipe's binary store file: a PNG header, then every byte value
+PNG_BYTES = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' + bytes(range(256))
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        PNG_BYTES,
+        '# Café über straße\n'.encode('utf-8'),
+        '# Doc Brain — 文档\n'.encode('utf-8'),
+    ],
+    ids=['binary', 'latin-1 range text', 'text above U+00FF'],
+)
+def test_a_pipes_store_file_is_served_as_its_writer_stored_it_on_a_text_backend(monkeypatch, payload):
+    """A pipe's store/ files have one writer, the file store's raw write: on a backend whose
+    read_file decodes UTF-8 and whose read_bytes is the Latin-1 pair (Azure's), the route reads
+    them raw and serves them byte-identical, where read_bytes would 404 or alter them.
     """
-    icon_dir = tmp_path / 'rocketride.home'
-    icon_dir.mkdir()
-    (icon_dir / 'icon.svg').write_text('<svg/>', encoding='utf-8')
-    client = _client(monkeypatch, tmp_path, [HOME])
+    backend = _TextBlobStore()
+    asyncio.run(backend.write_object('pipe/acme.doc/v4/dir/store/icon.png', payload))
+    client = _client(monkeypatch, store=backend)
 
-    resp = client.get('/apps/rocketride.home/icon.svg')
+    resp = client.get('/pipelines/acme.doc/v4/store/icon.png')
 
     assert resp.status_code == 200
-    assert resp.text == '<svg/>'
+    assert resp.content == payload
+
+
+def test_an_apps_dist_file_is_still_read_through_read_bytes_on_a_text_backend(monkeypatch):
+    """An app's dist/ tree has one writer, write_bytes: the route keeps reading it through read_bytes,
+    so the non-ASCII bytes the build wrote come back whole, not the UTF-8 pairs the backend holds.
+    """
+    payload = 'export const title = "Café — Doc Brain";\n'.encode('utf-8')
+    backend = _TextBlobStore()
+    asyncio.run(backend.write_bytes('app/rocketride.home/v7/dir/remoteEntry.js', payload))
+    # What the backend holds is the Latin-1 pair encoding, so a raw read would not be the file
+    assert backend.blobs['app/rocketride.home/v7/dir/remoteEntry.js'] != payload
+    client = _client(monkeypatch, store=backend)
+
+    resp = client.get('/apps/rocketride.home/v7/remoteEntry.js')
+
+    assert resp.status_code == 200
+    assert resp.content == payload
+
+
+# =============================================================================
+# UNVERSIONED — 302 to the caller's current version
+# =============================================================================
+
+
+def test_unversioned_app_path_redirects_to_the_current_version(monkeypatch):
+    client = _client(monkeypatch)
+    resp = client.get('/apps/rocketride.home/icon.svg', follow_redirects=False)
+
+    assert resp.status_code == 302
+    assert resp.headers['location'] == '/apps/rocketride.home/v7/icon.svg'
+    assert resp.headers['cache-control'] == 'no-cache'
+
+
+def test_unversioned_pipe_path_redirects_to_the_current_version(monkeypatch):
+    client = _client(monkeypatch)
+    resp = client.get('/pipelines/acme.doc/images/flow.png', follow_redirects=False)
+
+    assert resp.status_code == 302
+    assert resp.headers['location'] == '/pipelines/acme.doc/v4/images/flow.png'
+    assert resp.headers['cache-control'] == 'no-cache'
+
+
+def test_unversioned_redirect_re_encodes_the_decoded_segments(monkeypatch):
+    """The request path arrives decoded; the Location names the same file, encoded again (a space, a '#')."""
+    client = _client(monkeypatch)
+    resp = client.get('/pipelines/acme.doc/images/flow%20a%23b.png', follow_redirects=False)
+
+    assert resp.status_code == 302
+    assert resp.headers['location'] == '/pipelines/acme.doc/v4/images/flow%20a%23b.png'
+
+
+def test_unversioned_path_of_an_unresolvable_artifact_is_404_not_a_disk_read(monkeypatch):
+    """The on-disk static tree is gone: nothing serves unversioned, and there is no root to probe."""
+    client = _client(monkeypatch, apps=[], pin=None)
+    assert client.get('/apps/rocketride.home/icon.svg', follow_redirects=False).status_code == 404
+    assert not hasattr(shell_mod, '_apps_root')
+
+
+# =============================================================================
+# THE COOKIE — /artifacts/session, path '/'
+# =============================================================================
+
+
+def test_artifacts_session_mints_the_cookie_on_the_root_path(monkeypatch):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(shell_mod, '_authenticated', AsyncMock(return_value=SimpleNamespace(userId='u1')))
+
+    resp = client.post('/artifacts/session', headers={'Authorization': 'Bearer tok-1'})
+
+    assert resp.status_code == 200 and resp.json() == {'ok': True}
+    cookie = resp.headers['set-cookie']
+    assert cookie.startswith(f'{shell_mod._APP_COOKIE}=tok-1;') and 'Path=/;' in cookie and 'HttpOnly' in cookie
+
+
+def test_artifacts_session_refuses_an_invalid_token(monkeypatch):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(shell_mod, '_authenticated', AsyncMock(return_value=None))
+
+    assert client.post('/artifacts/session', headers={'Authorization': 'Bearer bad'}).status_code == 401
+    assert client.post('/artifacts/session').json() == {'ok': False}
+
+
+def test_apps_session_is_gone(monkeypatch):
+    """The old mint point no longer exists: a POST finds no handler (the GET
+    catch-all owns the path, so the router answers 405) and a GET resolves
+    'session' as an id nobody can see.
+    """
+    client = _client(monkeypatch, apps=[])
+    assert client.post('/apps/session', headers={'Authorization': 'Bearer tok'}).status_code == 405
+    assert client.get('/apps/session').status_code == 404
+    assert not hasattr(shell_mod, 'apps_session') and not hasattr(shell_mod, 'apps_static')
+
+
+# =============================================================================
+# R303 — an app's pipes folder, beside its bundle on disk, is never served
+# =============================================================================
+
+#: A platform app's pipe: on disk in seed/apps/<id>.source/, and in a seeded version's source/ tree
+SOURCE_PIPE = b'{"pipeline": {"schema": 2, "project_id": "home-pipe", "components": []}}'
+
+#: What the fake shell build's SPA document holds
+SHELL_INDEX = b'<html>shell</html>'
+
+
+def _source_folder_client(tmp_path, monkeypatch):
+    """The artifact routes plus the shell route over an engine whose seed tree holds the app's .source folder.
+
+    On disk the engine has ``static/shell`` (served) and, beside ``static``,
+    ``seed/apps`` (read by the seed only). The store holds the seeded
+    version's dist/ and, beside it, the source/ tree the seed writes the pipe
+    into; only ``rocketride.home`` has a registry version, as on a real
+    engine (no row is named ``*.source``).
+    """
+    static = tmp_path / 'static'
+    seed = tmp_path / 'seed'
+    (static / 'shell').mkdir(parents=True)
+    (static / 'shell' / 'index.html').write_bytes(SHELL_INDEX)
+    (seed / 'apps' / 'rocketride.home').mkdir(parents=True)
+    (seed / 'apps' / 'rocketride.home' / 'remoteEntry.js').write_bytes(b'export {}')
+    (seed / 'apps' / 'rocketride.home.source').mkdir(parents=True)
+    (seed / 'apps' / 'rocketride.home.source' / 'SQL.pipe').write_bytes(SOURCE_PIPE)
+    monkeypatch.setattr(shell_mod, '_root_dir', str(tmp_path))
+    monkeypatch.setattr(shell_mod, '_shell_root', str(static / 'shell'))
+
+    client = _client(
+        monkeypatch,
+        files={
+            'app/rocketride.home/v7/dir/remoteEntry.js': b'export {}',
+            'app/rocketride.home/v7/source/SQL.pipe': SOURCE_PIPE,
+        },
+    )
+
+    async def registered_only(token, kind, artifact_id, want=None, path=None):
+        return {7: f'app/{artifact_id}/v7/dir'} if (kind, artifact_id) == ('app', 'rocketride.home') else {}
+
+    monkeypatch.setattr(shell_mod, '_version_dirs_for', registered_only)
+    client.app.add_api_route('/shell/{file_path:path}', shell_mod.shell_static, methods=['GET'])
+    return client
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        # The folder named as if it were an app, versioned, unversioned and bare
+        '/apps/rocketride.home.source/SQL.pipe',
+        '/apps/rocketride.home.source/v7/SQL.pipe',
+        '/apps/rocketride.home.source',
+        # Walking out of the version's dist/ into its source/ tree, or to the folder on disk
+        '/apps/rocketride.home/v7/%2e%2e/source/SQL.pipe',
+        '/apps/rocketride.home/v7/..%2Fsource%2FSQL.pipe',
+        '/apps/rocketride.home/v7/%2e%2e/%2e%2e/rocketride.home.source/SQL.pipe',
+        '/apps/rocketride.home/%2e%2e/rocketride.home.source/SQL.pipe',
+        '/apps/%2e%2e/rocketride.home.source/SQL.pipe',
+    ],
+)
+def test_the_apps_route_never_serves_an_apps_pipes(tmp_path, monkeypatch, url):
+    """The pipes folder beside the bundle (and a version's source/ tree) is the one 404, whatever the spelling."""
+    client = _source_folder_client(tmp_path, monkeypatch)
+
+    resp = client.get(url, follow_redirects=False)
+
+    assert resp.status_code == 404
+    assert SOURCE_PIPE not in resp.content
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        '/shell/%2e%2e/apps/rocketride.home.source/SQL.pipe',
+        '/shell/..%2Fapps%2Frocketride.home.source%2FSQL.pipe',
+        # Out of static/ altogether, into the seed tree beside it
+        '/shell/%2e%2e/%2e%2e/seed/apps/rocketride.home.source/SQL.pipe',
+        '/shell/..%2F..%2Fseed%2Fapps%2Frocketride.home.source%2FSQL.pipe',
+        '/shell/%2e%2e/%2e%2e/seed/apps/rocketride.home/remoteEntry.js',
+    ],
+)
+def test_the_shell_route_never_walks_out_to_an_apps_pipes(tmp_path, monkeypatch, url):
+    """The one route that reads the static tree on disk keeps a walk out of shell/, to the seed tree too, to the SPA document."""
+    client = _source_folder_client(tmp_path, monkeypatch)
+
+    resp = client.get(url, follow_redirects=False)
+
+    assert resp.content == SHELL_INDEX
+    assert SOURCE_PIPE not in resp.content

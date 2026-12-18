@@ -32,13 +32,14 @@ import math
 import re
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 from contextvars import copy_context
 from typing import AbstractSet, Any, Dict, List, Optional, Tuple
 
 import jmespath
 
 from rocketlib import debug, error
+from ai.common.egress_chat import sanitize_provider_message
 
 from ai.common.agent import AgentBase, AgentContext
 from ai.common.schema import Question
@@ -861,7 +862,7 @@ def _format_value(
     try:
         return agent_base.call_llm(context, q)
     except Exception as exc:
-        debug(f'rocketride wave format LLM fallback failed: {exc}')
+        debug(f'rocketride wave format LLM fallback failed: {type(exc).__name__}')
         # Last resort: return the raw value rather than crashing
         return raw
 
@@ -1224,7 +1225,7 @@ def _store_and_preview(
     try:
         context.memory.put(key, result)
     except Exception as exc:
-        error(f'rocketride wave memory.put key={key!r} failed: {exc}')
+        error(f'rocketride wave memory.put key={key!r} failed: {type(exc).__name__}')
         raise
 
     entry = {'tool': tool, 'key': key, 'summary': _describe(result)}
@@ -1277,6 +1278,7 @@ def _execute_wave_calls(
     *,
     agent_base: AgentBase,
     context: AgentContext,
+    process: Any,
     wave_name: str = 'wave-0',
     state: Optional[RunState] = None,
     timeout: Optional[float] = None,
@@ -1397,7 +1399,11 @@ def _execute_wave_calls(
             try:
                 outcome = _store_and_preview(tool, key, raw, context, None)
             except Exception as exc:
-                outcome = {'tool': tool, 'key': key, 'error': f'{type(exc).__name__}: {exc}'}
+                outcome = {
+                    'tool': tool,
+                    'key': key,
+                    'error': f'{type(exc).__name__}: {sanitize_provider_message(str(exc), keep_end=True)}',
+                }
             else:
                 if seen_results is not None and not _is_check_call(tool, asked, check_tool, check_args):
                     # A check that passes again is news, not a repeat.
@@ -1421,7 +1427,7 @@ def _execute_wave_calls(
                 try:
                     context.memory.clear(key)
                 except Exception as exc:
-                    error(f'rocketride wave could not clear timed-out key={key!r}: {exc}')
+                    error(f'rocketride wave could not clear timed-out key={key!r}: {type(exc).__name__}')
             return _gave_up(idx, timed_out) if late else None
         publish = getattr(context.memory, 'publish', None) if stores else None
         if publish is not None:
@@ -1505,8 +1511,8 @@ def _execute_wave_calls(
             return _Unstored(agent_base.call_tool(context, tool, args))
 
         except Exception as exc:
-            err_msg = f'{type(exc).__name__}: {exc}'
-            error(f'rocketride wave execute tool={tool!r} error={err_msg}')
+            err_msg = f'{type(exc).__name__}: {sanitize_provider_message(str(exc), keep_end=True)}'
+            error(f'rocketride wave execute tool={tool!r} error={type(exc).__name__}')
             # Return an error dict rather than propagating — the LLM sees the
             # error in the next prompt and can decide how to recover.
             return {'tool': tool, 'key': key, 'error': err_msg}
@@ -1550,7 +1556,7 @@ def _execute_wave_calls(
         return [_gave_up(idx, why) for idx in range(len(tagged))]
 
     # Not a `with` block: its exit waits for every thread, including a stuck one.
-    pool = ThreadPoolExecutor(max_workers=n)
+    pool = process.new_executor(max_workers=n)
     abandoned = []  # futures given up on; a running one still holds its worker
     future_to_idx = {}
     finished = False
@@ -1608,7 +1614,9 @@ def _execute_wave_calls(
                 except Exception as exc:
                     # future.result() should not raise since _run_one catches all
                     # exceptions internally, but handle defensively just in case.
-                    results[idx] = _gave_up(idx, f'{type(exc).__name__}: {exc}')
+                    results[idx] = _gave_up(
+                        idx, f'{type(exc).__name__}: {sanitize_provider_message(str(exc), keep_end=True)}'
+                    )
 
             now = time.monotonic()
             for future in list(pending):
@@ -1644,6 +1652,7 @@ def execute_wave(
     *,
     agent_base: AgentBase,
     context: AgentContext,
+    process: Any,
     wave_name: str = 'wave-0',
     state: Optional[RunState] = None,
     timeout: Optional[float] = None,
@@ -1661,6 +1670,7 @@ def execute_wave(
         agent_base: The driver instance — used to call ``call_tool`` for
             tool invocation through the AgentBase host adapter.
         context: The current agent run context (carries the host channels).
+        process: The node global's ``self.process``, which makes the wave's thread pool.
         wave_name: Name prefix for generated memory keys (e.g. ``"wave-0"``).
         state: This run's state, for duplicate-result and repeated-call notes.
         timeout: Seconds each call may take; None for the default, 0 for no limit.
@@ -1674,6 +1684,7 @@ def execute_wave(
         wave,
         agent_base=agent_base,
         context=context,
+        process=process,
         wave_name=wave_name,
         state=state,
         timeout=timeout,

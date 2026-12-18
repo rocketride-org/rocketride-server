@@ -95,6 +95,8 @@ Both variants are steered the same way: by default you add **Instructions**,
 and turning on **Advanced Mode** swaps them for direct prompt fields. The
 field-level details:
 
+Every setting of the agent and the subagent is a per-call parameter: a pipeline can expose any of them in its `parameters` map, and each call then runs with its own values on the same running node, which keeps nothing of them between calls. A caller may set them; an LLM may not, through a tool call.
+
 ### Description (Subagent)
 
 The most important field on a sub-agent. The orchestrating Deep Agent reads
@@ -174,7 +176,7 @@ Connect one or more Deep Agent Subagent nodes to the `deepagent` invoke channel 
 3. The orchestrator builds a `deepagents.middleware.subagents.SubAgent` record per descriptor, wiring each sub-agent's LLM and tools to its own channels, and passes them to `create_deep_agent(subagents=...)`.
 4. The orchestrator's LLM gains a `task(description, subagent_type)` tool it calls to delegate work. Each sub-agent runs in its own `AgentContext` that inherits the run metadata, so SSE events route back to the same logical run.
 
-Give each sub-agent its own LLM, tools, and a clear `description`: the description is the only signal the orchestrator uses to choose a delegate. A Subagent can be connected to multiple orchestrators simultaneously; each orchestrator independently includes it in its own hierarchical run. A `describe` failure on one node is logged and skipped, not fatal to the run.
+Give each sub-agent its own LLM, tools, and a clear `description`: the description is the only signal the orchestrator uses to choose a delegate. A Subagent can be connected to multiple orchestrators simultaneously; each orchestrator independently includes it in its own hierarchical run. A connected Subagent that fails to describe itself, or whose own channels cannot be wired (no LLM connected to it, for example), fails the run with an error naming that Subagent's node id: the orchestrator never runs short of a delegate it was given.
 
 ### Observability
 

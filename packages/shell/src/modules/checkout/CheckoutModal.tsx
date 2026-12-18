@@ -20,6 +20,8 @@ import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-
 import { commonStyles } from '../../themes/styles';
 import { PlanPicker, planAmount } from './PlanPicker';
 import { grantSuccessLabel } from './successLabel';
+import { postTrialPrice, trialDaysOf, trialSentence } from './trial';
+import { Banner } from '../../components/banner/Banner';
 import type { CheckoutModalProps, CheckoutPlan, PromoValidation } from './types';
 
 // =============================================================================
@@ -161,6 +163,11 @@ const S = {
 	planRecapNow: {
 		color: 'var(--rr-text-primary)',
 		fontWeight: 700,
+	} as CSSProperties,
+
+	/** Spacing around the trial Banner above the payment form. */
+	trialNote: {
+		margin: '12px 0',
 	} as CSSProperties,
 
 	renewNote: {
@@ -343,13 +350,20 @@ interface PaymentFormProps {
 	onSuccess: () => void;
 	onError: (msg: string) => void;
 	onBack: () => void;
+	/**
+	 * What the client secret belongs to: a PaymentIntent (a paid start) or a
+	 * SetupIntent (a trial: the card is saved, nothing is charged yet).
+	 */
+	intentType: 'payment' | 'setup';
+	/** The trial length in days; 0 when the plan starts paid. */
+	trialDays: number;
 }
 
 /**
  * Stripe Elements payment form shown after the user has selected a plan.
  * Must be rendered inside an ``<Elements>`` provider with a valid ``clientSecret``.
  */
-const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, onConfirmPending, onSuccess, onError, onBack }) => {
+const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, onConfirmPending, onSuccess, onError, onBack, intentType, trialDays }) => {
 	const stripe = useStripe();
 	const elements = useElements();
 	const [submitting, setSubmitting] = useState(false);
@@ -362,12 +376,11 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, 
 
 			setSubmitting(true);
 			try {
-				// Step 1: Confirm the Stripe payment
-				const { error } = await stripe.confirmPayment({
-					elements,
-					confirmParams: { return_url: window.location.origin },
-					redirect: 'if_required',
-				});
+				// Step 1: Confirm with Stripe. A trial hands back a SetupIntent
+				// secret (the card is saved, nothing is charged), and a payment
+				// confirm would be refused for it; a paid start confirms the payment.
+				const confirmArgs = { elements, confirmParams: { return_url: window.location.origin }, redirect: 'if_required' as const };
+				const { error } = intentType === 'setup' ? await stripe.confirmSetup(confirmArgs) : await stripe.confirmPayment(confirmArgs);
 
 				if (error) {
 					onError(error.message ?? 'Payment failed. Please try again.');
@@ -389,12 +402,17 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, 
 				setSubmitting(false);
 			}
 		},
-		[stripe, elements, subscriptionId, plan, onConfirmPending, onSuccess, onError]
+		[stripe, elements, subscriptionId, plan, intentType, onConfirmPending, onSuccess, onError]
 	);
+
+	// A trial charges nothing today: the form says what it costs after, and when.
+	const isTrial = intentType === 'setup' && trialDays > 0;
 
 	// Discounted first-payment display when a discount code is applied
 	const discounted = promo ? discountedCents(plan, promo) : null;
 	const payLabel = discounted !== null ? formatCents(discounted, plan.currency) : planAmount(plan);
+	// The trial notice states the price the code leaves after the trial; a code that lowers nothing (a grant) leaves the list price.
+	const afterTrial = postTrialPrice(`${planAmount(plan)}${intervalSuffix(plan)}`, discounted !== null && discounted < (plan.amountCents || 0) ? `${payLabel}${intervalSuffix(plan)}` : null, promo?.duration);
 
 	// Stripe accepts `wallets.link: 'never'` at runtime, but stripe-js@5's
 	// PaymentWalletsOption omits the `link` key — widen the local option type
@@ -423,10 +441,17 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, 
 				</span>
 			</div>
 
+			{/* The trial, plainly: how long it is free, the price after, the card, the way out */}
+			{isTrial && (
+				<div style={S.trialNote}>
+					<Banner variant="info">{trialSentence(trialDays, afterTrial)}.</Banner>
+				</div>
+			)}
+
 			<form onSubmit={handleSubmit}>
 				<PaymentElement options={{ wallets: walletsOption }} />
 				<button type="submit" disabled={!stripe || submitting} style={S.submitBtn(!stripe || submitting)}>
-					{submitting ? 'Processing\u2026' : `Subscribe: ${payLabel}`}
+					{submitting ? 'Processing\u2026' : isTrial ? `Start ${trialDays}-day free trial` : `Subscribe: ${payLabel}`}
 				</button>
 			</form>
 
@@ -476,6 +501,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
 	const [clientSecret, setClientSecret] = useState<string | null>(null);
 	const [subscriptionId, setSubscriptionId] = useState<string>('');
+	// What the secret belongs to (a trial hands back a SetupIntent), and the trial's length.
+	const [intent, setIntent] = useState<{ type: 'payment' | 'setup'; trialDays: number }>({ type: 'payment', trialDays: 0 });
 	const [loadingSecret, setLoadingSecret] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -532,6 +559,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 				onSuccess();
 				return;
 			}
+			// Set with the secret, so the form never confirms a secret as the wrong kind.
+			setIntent({ type: res.intentType === 'setup' ? 'setup' : 'payment', trialDays: trialDaysOf(res.trialDays) });
 			setClientSecret(res.clientSecret);
 			setSubscriptionId(res.subscriptionId);
 		} catch (err: any) {
@@ -687,6 +716,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 								onSuccess={onSuccess}
 								onError={setError}
 								onBack={handleBack}
+								intentType={intent.type}
+								trialDays={intent.trialDays}
 							/>
 						</Elements>
 

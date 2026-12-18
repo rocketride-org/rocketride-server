@@ -31,8 +31,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .deployment_backend import artifact_content_dir
 
-# Audience rungs, least specific first: a more specific binding wins.
-RUNG_RANK = {'public': 0, 'team': 1, 'user': 2}
+# Audience rungs, least specific first: a more specific binding wins. The
+# ladder of plan 3.2 read from its far end (the store, the org, a team, me).
+RUNG_RANK = {'public': 0, 'org': 1, 'team': 2, 'user': 3}
 
 
 def metadata_of(entry: Dict[str, Any]) -> Dict[str, Any]:
@@ -116,7 +117,7 @@ def precedence_sorted(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     Publish rows ordered so the scope-walk WINNER of each app id lands last.
 
-    MORE-SPECIFIC audience wins (user > team > public); on a same-rung tie
+    MORE-SPECIFIC audience wins (user > team > org > public); on a same-rung tie
     the LOWEST org id wins — the same rule _home_org_of uses, so a stray
     duplicate public row can never let a higher-UUID org displace a lower
     one (the seeded platform org, at the minimum UUID, always holds its
@@ -152,6 +153,71 @@ def holds_required_permissions(row: Dict[str, Any], sys_perms: Any) -> bool:
     return not required or 'sys.admin' in sys_perms or all(p in sys_perms for p in required)
 
 
+#: The listing mode whose app is served only to a subscriber. ``paywall``
+#: apps open free and check their paid features themselves, inside the app.
+MODE_SUBSCRIPTION = 'subscription'
+
+#: The manifest category of the dev tools (explorer, monitor, playground,
+#: profiler, sql). One of the platform's own dev tools is served only with a
+#: subscription, whatever its mode: the account layer answers whether the
+#: org's plan includes the dev tools (``AccountBase.has_subscription`` with
+#: the dev tool's name). Another publisher's app may carry the category too:
+#: it follows its own mode like any app.
+CATEGORY_DEV_TOOL = 'devTool'
+
+
+def is_dev_tool(categories: Any) -> bool:
+    """
+    Whether a manifest's categories mark the app as a dev tool.
+
+    Args:
+        categories: The manifest's ``categories`` as stored (a list of
+            strings, or anything else when it is missing or malformed).
+
+    Returns:
+        True when the list holds ``CATEGORY_DEV_TOOL``.
+    """
+    return isinstance(categories, list) and CATEGORY_DEV_TOOL in categories
+
+
+def needs_subscription(row: Dict[str, Any], caller_org: str, platform_org: str = '') -> bool:
+    """
+    Whether a publish row serves its app to ``caller_org`` only with a subscription.
+
+    THE rule for "unsubscribed", read by both doors that act on it: the
+    inventory (``app_deploy.resolve_app_pins`` marks such an internal pin
+    ``unsubscribed`` until the account layer finds the subscription) and the
+    bundle serving gate (``app_deploy.entitled_serving`` withholds the
+    version's bytes). An app needs a subscription when its listing mode is
+    ``subscription``, or it is one of the platform's own dev tools
+    (``is_dev_tool``, published by ``platform_org``), and the caller's org is
+    not the org that published it: nobody subscribes to their own app. Any
+    other ``free`` or ``paywall`` app never does; what a paywall app charges
+    for is checked by the app itself.
+
+    The dev-tool rule is the platform's alone. Another publisher may tag an
+    app ``devTool`` to list it among the tools; that app needs no platform
+    plan and follows its own mode. The publisher is the row's org, which the
+    registry records; it is not read from the app's name.
+
+    Args:
+        row: One publish row (its ``snapshot.mode``, ``snapshot.categories``
+            and publisher ``orgId``).
+        caller_org: The caller's org id ('' for an anonymous caller, who is
+            in nobody's org).
+        platform_org: The org the platform's own seeds are registered under
+            (``AccountBase.platform_org_id``). '' applies no dev-tool rule.
+
+    Returns:
+        True when the app is a subscription app, or a platform dev tool, of another organization.
+    """
+    snapshot = row.get('snapshot') or {}
+    publisher = str(row.get('orgId') or '')
+    own_dev_tool = bool(platform_org) and publisher == str(platform_org) and is_dev_tool(snapshot.get('categories'))
+    gated = (snapshot.get('mode') or 'free') == MODE_SUBSCRIPTION or own_dev_tool
+    return gated and publisher != str(caller_org or '')
+
+
 async def public_winners(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
     """
     Each app's winning public binding, as the store walk resolves it for an anonymous caller.
@@ -159,9 +225,11 @@ async def public_winners(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
     The public rung is listed under ``''`` (every org) on a SaaS server and
     ``'local'`` otherwise; both store editions return only public rows for
     the public audience. A binding competes only when it serves
-    (``serving_block_of``) and requires no permissions; among those, the
-    precedence winner (``precedence_sorted``) is each app's. The public page
-    map and the ``plans:``/``app:`` page data sources both read the rung
+    (``serving_block_of``); among those, the precedence winner
+    (``precedence_sorted``) is each app's. A winner that requires
+    permissions, which an anonymous caller never holds, hides its app: no
+    losing row takes its place, exactly as the catalog drops it. The public
+    page map and the ``plans:``/``app:`` page data sources both read the rung
     through here, so they can never disagree about which version serves.
 
     Args:
@@ -174,15 +242,43 @@ async def public_winners(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
     Raises:
         Exception: the account layer could not list the public bindings.
     """
+    org, winners = await public_sellers(acct)
+    # Only then the permission gate: anonymous holds no permissions.
+    return org, {app_id: row for app_id, row in winners.items() if holds_required_permissions(row, set())}
+
+
+async def public_sellers(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
+    """
+    Each app's winning public binding, whoever may open the app.
+
+    ``public_winners`` before its permission gate: the same rung, the same
+    serving check (enabled, approved, built) and the same precedence. Only
+    the ``plans:`` page data source reads it. An app's required permissions
+    say who may OPEN it; they were never what kept its prices from the
+    public: the prices of a publicly listed, approved app are on sale, and
+    any visitor is already handed them by the app's id. So a page may show
+    the plans of an app only staff can open (RocketRide's own plans are sold
+    by one), while the app itself, its name and its description stay hidden
+    (``public_winners``).
+
+    Args:
+        acct: The account layer to read.
+
+    Returns:
+        ``(org, winners)``, as ``public_winners`` returns them.
+
+    Raises:
+        Exception: the account layer could not list the public bindings.
+    """
     org = 'local'
     if 'saas' in getattr(acct, 'capabilities', ()):
         org = ''
     review_ladder = getattr(acct, 'review_ladder', True)
     winners: Dict[str, Dict[str, Any]] = {}
     for row in precedence_sorted(await acct.publish_list(org, 'app', [{'type': 'public', 'id': ''}])):
-        # Rows that do not serve an anonymous caller never compete; the
-        # precedence winner among the rest lands last.
-        if serving_block_of(row, review_ladder) or not holds_required_permissions(row, set()):
+        # Rows that do not serve never compete; the precedence winner among
+        # the rest lands last.
+        if serving_block_of(row, review_ladder):
             continue
         winners[str(row.get('appId') or '')] = row
     return org, winners

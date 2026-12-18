@@ -38,10 +38,9 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from ai.common.config import Config
 from rocketlib import IInstanceBase
 
-from .graph_client import GraphService, token_scope_report
+from .graph_client import GraphService, require_token_scopes, token_scope_report
 
 
 class MicrosoftToolInstanceBase(IInstanceBase):
@@ -52,12 +51,34 @@ class MicrosoftToolInstanceBase(IInstanceBase):
     # -----------------------------------------------------------------------
 
     def _auth(self):
-        """Return the shared Graph auth credential handle."""
+        """
+        Return the control's Graph auth, once the control's tier is known to be granted.
+
+        A user grant must carry the scopes of the control's tier; the check runs
+        once per binding, on the call's first Graph request.
+        """
+        if not self.__dict__.get('_graph_scopes_checked'):
+            settings = self.settings
+            if settings['authType'] == 'user':
+                require_token_scopes(self.SERVICE, settings, self._access().scopes)
+            self.__dict__['_graph_scopes_checked'] = True
         return self.IGlobal.auth
 
     def _access(self):
-        """Return the node's access descriptor (tier, scopes, flags)."""
-        return self.IGlobal.access
+        """
+        Return the control's access descriptor (tier, scopes, flags), which every call is held to.
+
+        The tier and the gate flags are the node's settings, resolved once in
+        ``beginGlobal``: a call's settings never widen them, and a call that
+        still sends one is refused when its settings are built.
+
+        Raises:
+            RuntimeError: The control has not started, so it holds no access level.
+        """
+        access = self.IGlobal.access
+        if access is None:
+            raise RuntimeError('The Microsoft 365 node has not started, so it holds no access level')
+        return access
 
     # -----------------------------------------------------------------------
     # Shared argument validators (string/int validators come from
@@ -87,12 +108,16 @@ class MicrosoftToolInstanceBase(IInstanceBase):
         being swallowed — this tool exists precisely for the broken cases.
         """
         access = self._access()
+        # The call's settings first, outside the diagnostics' catch-all below: a call that sends a setting the
+        # node does not take (the access tier, a gate) is refused here, never answered at the control's tier
+        cfg = self.settings
+        # The diagnostic reports a missing scope below rather than refusing on it
+        auth = self.IGlobal.auth
         out: dict = {
-            'connection_ok': self._auth() is not None,
+            'connection_ok': auth is not None,
             'access': getattr(access, 'tier', None),
             'requiredScopes': list(getattr(access, 'scopes', []) or []),
         }
-        auth = self._auth()
         if probe is not None and auth is not None:
             try:
                 probe(auth)
@@ -100,11 +125,11 @@ class MicrosoftToolInstanceBase(IInstanceBase):
                 out['connection_ok'] = False
                 out['error'] = str(exc)[:200]
         try:
-            cfg = Config.getNodeConfig(self.IGlobal.glb.logicalType, self.IGlobal.glb.connConfig)
-            auth_type = (cfg.get('authType') or 'service').strip()
+            # The resolved config for this call (read above): the active authType branch flattened in
+            auth_type = cfg['authType']
             out['authType'] = auth_type
             if auth_type == 'user':
-                token_str = str(cfg.get('userToken') or '').strip()
+                token_str = str(cfg.get('userAuth') or '').strip()
                 if token_str:
                     try:
                         _granted, covered, missing = token_scope_report(self.SERVICE, cfg, out['requiredScopes'])

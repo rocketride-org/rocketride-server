@@ -21,18 +21,53 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Gemini binding for the ChatLLM.
+
+The node's IGlobal fetches its ``gemini`` connection when the pipeline starts
+and hands the key to this chat, which talks to the Gemini API with google-genai.
+"""
+
 from typing import Any, Dict
 from ai.common.chat import ChatBase
-from ai.common.config import Config
+from ai.common.utils import close_async_client
 from ai.common.llm_adapter import debug_usage_failure, report_llm_tokens
+
 from google import genai
 
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere.
+#: The client arguments here are added to the ones :func:`_http_options` builds from the outbound setting
+#: (a test adds its transport here); a node never reads a proxy, CA bundle or .netrc from the environment
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {},
+    'async_client_args': {},
+}
 
-def _report_gemini_usage(response: Any, model: str) -> None:
+
+def _http_options() -> dict:
+    """
+    The SDK's options for one client: the API by name, and both its clients' trust and proxy from the outbound setting.
+
+    The sync client is an httpx one: ``trust_env`` off and ``verify`` True, as before, with the operator's
+    CA as a context beside certifi's roots and the proxy when the install names them. The async path is the
+    SDK's aiohttp session when aiohttp is installed, else an httpx one: ``ssl`` is the CA context aiohttp
+    verifies with (certifi's roots, as before, with the operator's CA beside them; without one the SDK builds
+    it from SSL_CERT_FILE / SSL_CERT_DIR), and ``proxy`` the operator's proxy URL, a string both take.
+    """
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils.outbound import aiohttp_kwargs, httpx_kwargs
+
+    sync = {**httpx_kwargs(verify=True), **HTTP_OPTIONS['client_args']}
+    asynchronous = {**httpx_kwargs(verify=True), **aiohttp_kwargs(), **HTTP_OPTIONS['async_client_args']}
+    return {**HTTP_OPTIONS, 'client_args': sync, 'async_client_args': asynchronous}
+
+
+def _report_gemini_usage(response: Any, model: str, provider: str = 'gemini') -> None:
     """Report a ``generate_content`` response's usage on the four token counters.
 
     This node overrides ``_chat`` and sets no ``_llm``, so it never reaches
-    ``LangChainAdapter`` — without this the provider bills zero. Gemini counts
+    ``LangChainAdapter`` — without this its tokens go uncounted. Gemini counts
     ``prompt_token_count`` with the cached prefix included, so the cache is subtracted
     back out to keep the counters disjoint; ``thoughts_token_count`` is reasoning, which
     Google bills at the output rate.
@@ -53,7 +88,7 @@ def _report_gemini_usage(response: Any, model: str) -> None:
     except Exception as exc:
         debug_usage_failure(exc)
         return
-    report_llm_tokens(fresh_input, output, model=model, cache_read_tokens=cache_read)
+    report_llm_tokens(fresh_input, output, model=model, provider=provider, cache_read_tokens=cache_read)
 
 
 class GeminiNoTextError(Exception):
@@ -66,7 +101,7 @@ class GeminiNoTextError(Exception):
 
 class Chat(ChatBase):
     """
-    Google GenAI chat class supporting both Gemini Developer API and Vertex AI.
+    Google GenAI chat on the Gemini Developer API.
 
     This class provides a standardized interface for interacting with Google's Gemini
     models through the genai library. It inherits from ChatBase and implements
@@ -74,69 +109,28 @@ class Chat(ChatBase):
 
     Attributes:
         _client (genai.Client): The Google GenAI client instance for API communication
-
-    Example:
-        >>> chat = Chat(provider='gemini', connConfig={'apikey': 'your-api-key'}, bag={})
-        >>> response = chat._chat('Hello, how are you?')
     """
 
     _client: genai.Client
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the Gemini chat bot.
 
         Args:
-            provider (str): The provider identifier (e.g., "gemini")
-            connConfig (Dict[str, Any]): Connection configuration containing API credentials
-                Expected keys:
-                - apikey: Google GenAI API key
-            bag (Dict[str, Any]): Shared state bag for storing chat instance
-
-        Raises:
-            KeyError: If required configuration keys are missing
-            ValueError: If API key is invalid or empty
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag (read-only; the chat lives on the IGlobal).
+            apikey: The key of the node's Gemini connection, fetched by the IGlobal.
         """
         super().__init__(provider, connConfig, bag)
 
-        # Retrieve and validate configuration
-        config = Config.getNodeConfig(provider, connConfig)
-        api_key = config.get('apikey')
+        self._client = genai.Client(api_key=apikey, vertexai=False, http_options=_http_options())
 
-        # The C++ engine derives the profile sub-key as the segment after the first underscore
-        # of the profile name (e.g. "gemini-2_5-pro" → stored as "5-pro"). Try that fallback.
-        # IJson.get() requires a default argument — always pass one.
-        if not api_key and hasattr(connConfig, 'get'):
-            _profile = connConfig.get('profile', None) or ''
-            if _profile and '_' in _profile:
-                _sub = connConfig.get(_profile.split('_', 1)[1], None)
-                if _sub and hasattr(_sub, 'get'):
-                    api_key = _sub.get('apikey', None) or ''
-
-        if not api_key:
-            raise ValueError('Please enter your Gemini API key.')
-
-        self._modelTotalTokens = config.get('modelTotalTokens', 8192)
-
-        # Initialize the Google GenAI client — key format validation is delegated to the library
-        self._client = genai.Client(api_key=api_key)
-
-        # Store chat instance in shared bag for access by other components
-        bag['chat'] = self
-
-        """
-        Note: For future refactor, we can consolidate Vertex AI support.
-        The google-genai library supports Vertex AI through the same client:
-        
-        client = genai.Client(
-            vertexai=True, 
-            project='your-project-id', 
-            location='us-central1'
-        )
-        
-        This would allow us to remove the separate Vertex Node implementation
-        and use a unified interface for both Developer API and Vertex AI.
-        """
+    def close(self) -> None:
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
+        self._client.close()
+        close_async_client(self._client.aio)
 
     def getTokens(self, value: str | None) -> int:
         """
@@ -187,16 +181,20 @@ class Chat(ChatBase):
             AttributeError: If the model is not properly configured
 
         Note:
-            This method assumes self._model is set by the parent class.
+            The model and the output limit are the call's (self.call), sent per request.
             The model should be a valid Gemini model identifier (e.g., 'gemini-pro').
         """
-        # Generate content using the configured model
-        response = self._client.models.generate_content(model=self._model, contents=prompt)
+        # Generate content on the call's model, capped at the call's output limit
+        call = self.call
+        model = call.model
+        response = self._client.models.generate_content(
+            model=model, contents=prompt, config={'max_output_tokens': call.output_tokens}
+        )
 
         # Before the text check, deliberately: a response that carried no text
         # still burned tokens, and a safety block is exactly the run somebody
         # will be asking about when they look at the bill.
-        _report_gemini_usage(response, self._model)
+        _report_gemini_usage(response, model, self.usage_provider)
 
         # `.text` is None (not '') when the candidate carried no text parts:
         # safety-blocked, the token budget spent before any visible text (a

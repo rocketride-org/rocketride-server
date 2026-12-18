@@ -8,14 +8,16 @@ This guide walks you through setting up a local development environment for the 
 | ----------------- | ------------- | -------------------------------------------------------------- |
 | **Node.js**       | 18+           | Runtime for the build system and TypeScript clients            |
 | **pnpm**          | 8+            | Package manager (`npm install -g pnpm`)                        |
-| **Python**        | 3.10+         | Required for pipeline nodes, AI modules, and the Python SDK    |
+| **Python**        | 3.10+         | Required for the Python SDK and the MCP client                 |
 | **C++ toolchain** | C++17-capable | Required only when building the engine from source (see below) |
 | **Git**           | 2.x           | Source control                                                 |
+
+> Pipeline nodes and the AI modules run on the engine's own embedded Python 3.12, not on a Python you install.
 
 ### C++ toolchain details (engine builds only)
 
 - **macOS** -- Xcode Command Line Tools (`xcode-select --install`)
-- **Linux** -- clang 16-18 with libc++ (the engine does not build with clang >= 19; GCC is not supported) -- provisioned by `server:setup-tools`
+- **Linux** -- clang 16-18 with libc++ (the engine does not build with clang >= 19; GCC is not supported) -- provisioned by `engine:setup-tools`
 - **Windows** -- Visual Studio 2019+ with the "Desktop development with C++" workload
 
 > Most contributors do **not** need the C++ toolchain. The builder downloads a pre-built engine binary by default.
@@ -145,7 +147,9 @@ For VS Code extension development details, see [VS Code extension docs](../docus
 ```
 
 For information on writing and running node-level tests, see
-[Node Testing](nodes/testing.md).
+[Node Testing](nodes/testing.md). To test how the engine runs tasks — as child
+processes, containers or Kubernetes Jobs — see
+[Testing the Task Runtimes](engine/task-runtimes.md).
 
 ## Further Reading
 

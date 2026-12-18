@@ -4,7 +4,7 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Chat",
       "config": {},
       "ui": {
@@ -22,10 +22,9 @@
     },
     {
       "id": "agent_1",
-      "provider": "agent_crewai",
+      "provider": "rocketride.agent_crewai",
       "name": "CrewAI",
       "config": {
-        "advanced_mode": false,
         "agent_description": "",
         "instructions": [
           "Call the run_pipe tool once, then return its result."
@@ -52,16 +51,11 @@
     },
     {
       "id": "agent_1_llm",
-      "provider": "llm_openai_api",
+      "provider": "rocketride.llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
-        "profile": "custom",
-        "custom": {
-          "model": "${ROCKETRIDE_OLLAMA_MODEL}",
-          "base_url": "${ROCKETRIDE_OLLAMA_BASE_URL}",
-          "apikey": "ollama",
-          "modelTotalTokens": 32768
-        }
+        "model": "llama3.1",
+        "modelTotalTokens": 32768
       },
       "ui": {
         "position": {
@@ -84,14 +78,11 @@
     },
     {
       "id": "pipe_tool_1",
-      "provider": "tool_pipe",
+      "provider": "rocketride.tool_pipe",
       "name": "Pipeline Tool",
       "config": {
-        "profile": "default",
-        "default": {
-          "tool_description": "Runs a sub-pipeline.",
-          "return_type": "answers"
-        }
+        "return_type": "answers",
+        "tool_description": "Runs a sub-pipeline."
       },
       "ui": {
         "position": {
@@ -120,7 +111,7 @@
     },
     {
       "id": "sub_a",
-      "provider": "prompt",
+      "provider": "rocketride.prompt",
       "name": "Prompt",
       "config": {
         "instructions": [
@@ -148,16 +139,11 @@
     },
     {
       "id": "sub_llm",
-      "provider": "llm_openai_api",
+      "provider": "rocketride.llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
-        "profile": "custom",
-        "custom": {
-          "model": "${ROCKETRIDE_OLLAMA_MODEL}",
-          "base_url": "${ROCKETRIDE_OLLAMA_BASE_URL}",
-          "apikey": "ollama",
-          "modelTotalTokens": 32768
-        }
+        "model": "llama3.1",
+        "modelTotalTokens": 32768
       },
       "ui": {
         "position": {
@@ -180,7 +166,7 @@
     },
     {
       "id": "sub_resp",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {},
       "ui": {
@@ -204,7 +190,7 @@
     },
     {
       "id": "response_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {},
       "ui": {
@@ -233,6 +219,7 @@
     10,
     10
   ],
+  "schema": 2,
   "version": 1,
   "docRevision": 62
 }

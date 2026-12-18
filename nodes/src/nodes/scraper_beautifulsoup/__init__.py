@@ -20,18 +20,3 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 # =============================================================================
-
-"""Web scraper node (BeautifulSoup): a run-once source and a set of agent tools."""
-
-from os.path import dirname, join, realpath
-
-from depends import depends
-
-requirements = join(dirname(realpath(__file__)), 'requirements.txt')
-depends(requirements)
-
-from .IEndpoint import IEndpoint  # noqa: E402
-from .IGlobal import IGlobal  # noqa: E402
-from .IInstance import IInstance  # noqa: E402
-
-__all__ = ['IEndpoint', 'IGlobal', 'IInstance']

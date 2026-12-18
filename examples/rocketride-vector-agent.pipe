@@ -2,17 +2,16 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       }
     },
     {
       "id": "agent_1",
-      "provider": "agent_rocketride",
+      "provider": "rocketride.agent_rocketride",
       "config": {
         "instructions": [
           "You answer questions about a document knowledge base kept in the team's RocketRide vector store, attached to you as tools.",
@@ -20,8 +19,7 @@
           "The write tools (upsert, delete, soft_delete, restore) are offered only when the store's 'Allow writes through tools' setting is on. If a tool you need is not available, say so plainly and stop; do not invent a workaround.",
           "Answer briefly and quote the exact object ids and paths you saw."
         ],
-        "max_waves": 6,
-        "parameters": {}
+        "max_waves": 6
       },
       "input": [
         {
@@ -32,13 +30,9 @@
     },
     {
       "id": "llm_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "config": {
-        "profile": "claude-haiku-4-5",
-        "claude-haiku-4-5": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-        },
-        "parameters": {}
+        "model": "claude-haiku-4-5"
       },
       "control": [
         {
@@ -49,10 +43,8 @@
     },
     {
       "id": "memory_1",
-      "provider": "memory_internal",
-      "config": {
-        "type": "memory_internal"
-      },
+      "provider": "rocketride.memory_internal",
+      "config": {},
       "control": [
         {
           "classType": "memory",
@@ -62,21 +54,11 @@
     },
     {
       "id": "rrvector_1",
-      "provider": "rocketride_vector",
+      "provider": "rocketride.rocketride_vector",
       "config": {
-        "profile": "cloud",
-        "cloud": {
-          "collection": "knowledge_base",
-          "expose_tools": true,
-          "allow_write": false
-        },
-        "embedding": {
-          "provider": "embedding_transformer",
-          "embedding_transformer": {
-            "profile": "miniLM"
-          }
-        },
-        "parameters": {}
+        "collection": "knowledge_base",
+        "expose_tools": true,
+        "allow_write": false
       },
       "control": [
         {
@@ -87,7 +69,7 @@
     },
     {
       "id": "response_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {
         "laneName": "answers"
       },
@@ -105,5 +87,6 @@
     "y": 0,
     "zoom": 1
   },
+  "schema": 2,
   "version": 1
 }

@@ -8,6 +8,7 @@ Pure logic, no server or live API needed:
 
 from __future__ import annotations
 
+import base64
 import importlib
 import importlib.util
 import sys
@@ -54,7 +55,7 @@ def _install_google_auth_stubs() -> tuple[list[str], list[tuple[Any, str, Any]]]
     """Make ``google.auth`` and ``google.oauth2.service_account`` patchable.
 
     CI's engine pytest process does not install per-node requirements, so
-    google-auth is often missing. ``ROCKETRIDE_MOCK`` also ships ``google.oauth2``
+    google-auth is often missing. ``RR_MOCK`` also ships ``google.oauth2``
     without ``google.auth``, so ``import google.auth`` fails even when oauth2
     is present.
 
@@ -210,6 +211,47 @@ def test_get_gcp_credentials_adc_failure():
     with patch('google.auth.default', side_effect=Exception('Failed to find ADC')):
         with pytest.raises(GCPAuthError, match='Failed to acquire Application Default Credentials'):
             get_gcp_credentials(config)
+
+
+@pytest.mark.parametrize('flag', ['--hosted', '--shared-host'])
+def test_adc_is_refused_on_a_hosted_engine_or_the_engines_own_host(monkeypatch, flag):
+    # The host's own Google Cloud identity is the platform's there, never a pipe's: refused before
+    # google-auth is asked, by the task's flags, never an environment variable
+    monkeypatch.setattr(sys, 'argv', [*sys.argv, flag])
+    with patch('google.auth.default') as mock_default:
+        with pytest.raises(GCPAuthError, match="engine host's own Google Cloud identity"):
+            get_gcp_credentials({'authType': 'adc'})
+    mock_default.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        'null',
+        'data:application/json;base64,' + base64.b64encode(b'null').decode(),
+        '[]',
+        '"a string"',
+        '42',
+    ],
+    ids=['null', 'null-data-url', 'array', 'string', 'number'],
+)
+def test_a_service_account_key_that_is_not_an_object_never_falls_through_to_adc(key):
+    # authType service_account with a key of JSON null used to parse to None and run on the ambient identity
+    with patch('google.auth.default') as mock_default:
+        with pytest.raises(GCPAuthError, match='not a JSON object'):
+            get_gcp_credentials({'authType': 'service_account', 'serviceAccountKey': key})
+    mock_default.assert_not_called()
+
+
+def test_adc_is_refused_in_the_hosted_engines_server_process(monkeypatch):
+    # A node's validator runs in the server, whose own arguments carry --saas, not --hosted
+    import gcp_auth
+
+    monkeypatch.setattr(gcp_auth, 'engine_args', lambda: ['--saas'])
+    with patch('google.auth.default') as mock_default:
+        with pytest.raises(GCPAuthError, match="engine host's own Google Cloud identity"):
+            get_gcp_credentials({'authType': 'adc'})
+    mock_default.assert_not_called()
 
 
 def test_get_gcp_credentials_service_account_missing_key():

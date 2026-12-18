@@ -1,0 +1,2 @@
+# The one opencv wheel the engine installs; depends.py excludes the other three
+opencv-contrib-python==4.13.0.92

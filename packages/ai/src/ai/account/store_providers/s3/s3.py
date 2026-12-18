@@ -3,9 +3,20 @@
 import asyncio
 from fnmatch import fnmatch
 import json
+import uuid
 from typing import Optional
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
-from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, STORE_MAX_RETRY_ATTEMPTS
+from ...store import (
+    PROBE_TIMEOUT_SECONDS,
+    call_within,
+    STORE_MAX_RETRY_ATTEMPTS,
+    IStore,
+    StorageError,
+    StorageNotFoundError,
+    StoreUnavailable,
+    VersionMismatchError,
+    store_display_name,
+)
 
 # botocore raises its OWN exception types for transport failures, and none of
 # them inherit from the builtin `ConnectionError` or `TimeoutError`:
@@ -51,6 +62,14 @@ except ImportError:  # pragma: no cover - boto3 not installed; S3 is unusable an
 TRANSIENT_ERRORS: tuple = (ConnectionError, TimeoutError) + _BOTO_TRANSIENT
 
 
+class _Attempts:
+    """What one call of a conditional put knows across its retries: whether an earlier attempt may have landed."""
+
+    def __init__(self) -> None:
+        """No attempt has failed in transit yet."""
+        self.maybe_landed = False
+
+
 class S3Store(IStore):
     """
     AWS S3 storage implementation.
@@ -64,6 +83,9 @@ class S3Store(IStore):
 
     class _RaceConditionError(Exception):
         """Internal exception to trigger retry on race condition (file deleted externally)."""
+
+    class _ConditionalConflictError(Exception):
+        """Internal exception to trigger a retry: S3 answered a conditional write 409 ConditionalRequestConflict."""
 
     # =========================================================================
     # Initialization
@@ -79,7 +101,9 @@ class S3Store(IStore):
         path_part = url[len('s3://') :]
         parts = path_part.split('/', 1)
         self._bucket = parts[0]
-        self._prefix = parts[1] if len(parts) > 1 else ''
+        # A trailing '/' names the same prefix (``s3://bucket/tenant/`` is ``s3://bucket/tenant``); kept, every key
+        # would normalise to one that no longer starts with ``<prefix>/`` and be refused as a path traversal
+        self._prefix = parts[1].rstrip('/') if len(parts) > 1 else ''
 
         # Parse credentials
         self._access_key_id = None
@@ -104,6 +128,101 @@ class S3Store(IStore):
     # =========================================================================
     # Public Methods (IStore Interface Implementation)
     # =========================================================================
+
+    async def probe(self) -> None:
+        """
+        Check that the bucket exists and this server may use it: write, read back and delete one object.
+
+        The requests are the store's own run-time ones, under the store's own prefix: ``PutObject`` of a small
+        object named ``.store-probe-<random>``, ``GetObject`` of it (its bytes must come back unchanged), and
+        ``DeleteObject``. An identity with exactly the object permissions the store uses on its prefix passes; one
+        that may read or list but not write is refused here, not at the first write. Nothing at bucket or account
+        level (``HeadBucket``, ``ListAllMyBuckets``, ``CreateBucket``) is asked. The requests go on a client of
+        their own with 5 s to connect, 5 s to read and one attempt each, on a thread of their own, and the whole
+        probe is held to ``PROBE_TIMEOUT_SECONDS`` (``call_within``: a call still blocked then does not hold the
+        start). An object whose read or delete failed is deleted once more, as far as the identity may.
+
+        The answer is classed by S3's error code:
+        - ``NoSuchBucket`` (or a 404) on the write: the bucket is missing; refused as missing.
+        - anything else (``AccessDenied``, a key S3 does not know, a signature it refuses, an expired token, no
+          credentials, a transport failure, other bytes read back, no answer in time): refused, the reason naming
+          the request that failed (``could not write a test object (<key>): AccessDenied: ...``).
+
+        Raises:
+            StoreUnavailable: The bucket does not exist, or could not be written, read or deleted.
+        """
+        what = f'The store bucket {store_display_name(self._bucket)}'
+        key = self._get_key(f'.store-probe-{uuid.uuid4().hex}')
+        body = b'rocketride store probe'
+        # The request in progress, so a failure names it
+        step = {'name': f'write a test object ({key})', 'first': True}
+
+        def round_trip() -> None:
+            """Write the test object, read it back and delete it, on a client of the probe's own.
+
+            Runs on a worker thread (``call_within``). ``step`` names the request
+            in progress, for the refusal. A failure after the write deletes the
+            object once more before raising.
+
+            Raises:
+                Exception: What the failed request raised (the SDK's error, or the connection's).
+                StorageError: The object read back held other bytes than were written.
+            """
+            from botocore.config import Config
+
+            # The probe's own client: short timeouts and one attempt, so a wrong store is refused promptly
+            config = Config(connect_timeout=5, read_timeout=5, retries={'mode': 'standard', 'total_max_attempts': 1})
+            client = self._new_client(config)
+
+            # Write: the request a missing bucket or a read-only identity fails
+            client.put_object(Bucket=self._bucket, Key=key, Body=body)
+            step.update(name='read the test object back', first=False)
+            try:
+                # Read it back: the bytes must be the ones written, or the store does not keep what it is given
+                read = client.get_object(Bucket=self._bucket, Key=key)['Body'].read()
+                if bytes(read) != body:
+                    raise StorageError(f'it held {len(read)} bytes, not the {len(body)} written')
+
+                # Delete: the store deletes files at run time, and the probe leaves nothing behind
+                step['name'] = 'delete the test object'
+                client.delete_object(Bucket=self._bucket, Key=key)
+            except Exception:
+                # The object may still be there: one more delete, whose own failure the first failure outranks
+                try:
+                    client.delete_object(Bucket=self._bucket, Key=key)
+                except Exception:  # noqa: BLE001 - the probe's refusal names the first failure
+                    pass
+                raise
+
+        try:
+            await call_within(round_trip, PROBE_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise StoreUnavailable(
+                what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
+            ) from None
+        except Exception as e:  # noqa: BLE001 - every failure is classed below
+            response = getattr(e, 'response', None)
+            error = response.get('Error', {}) if isinstance(response, dict) else {}
+            code = str(error.get('Code') or '')
+
+            # Only the first request tells a missing bucket: a 404 later is the object, not the bucket
+            if step['first'] and code in ('404', 'NoSuchBucket', 'NotFound'):
+                raise StoreUnavailable(what, missing=True) from None
+
+            # The reason is S3's code and message, or the error's own type and text
+            if code:
+                message = str(error.get('Message') or '').strip()
+                detail = f'{code}: {message}' if message else code
+            else:
+                detail = f'{type(e).__name__}: {e}'
+            reason = f'could not {step["name"]}: {detail}'
+
+            # The SDK can quote the bucket value whole (a ParamValidationError for a name it refuses); a URL that
+            # carries credentials before the bucket name would put them in the sentence, so the bucket is written
+            # there as the sentence names it
+            if self._bucket:
+                reason = reason.replace(self._bucket, store_display_name(self._bucket))
+            raise StoreUnavailable(what, missing=False, reason=reason) from None
 
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
@@ -326,6 +445,175 @@ class S3Store(IStore):
                 ) from e
             raise StorageError(f'Failed to write file {filename} to S3: {e}') from e
 
+    async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
+        """
+        Create an object holding ``data`` only when none has the key, atomically.
+
+        One conditional ``PutObject`` with ``If-None-Match: *`` (S3 conditional
+        writes): S3 stores the object only when no object has the key and
+        answers 412 PreconditionFailed otherwise; of racing conditional writes
+        the first to finish wins and every other gets 412. A 409
+        ConditionalRequestConflict (a conflicting operation on the key during
+        the write) is retried, as the S3 API says to. An S3-compatible endpoint
+        holds the guarantee only when it implements conditional writes.
+
+        A transient failure is retried, and the attempt that failed may have
+        landed: a 412 to a LATER attempt of this same call is then read back
+        (``_retried_own_write``), and exactly this call's bytes in place are
+        this call's create. A 412 to the first attempt is always another
+        writer's object, whatever it holds: of two callers with equal bytes,
+        one creates and the other gets False.
+
+        Returns:
+            True when this call created the object; False when one was already there.
+
+        Raises:
+            StorageError: If the write fails for any other reason.
+        """
+        return await self._write_bytes_if_absent(filename, data, _Attempts())
+
+    @retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception_type(TRANSIENT_ERRORS + (_ConditionalConflictError,)),
+        reraise=True,
+    )
+    async def _write_bytes_if_absent(self, filename: str, data: bytes, attempts: '_Attempts') -> bool:
+        """One attempt of ``write_bytes_if_absent`` (the retry runs it again with the same ``attempts`` note)."""
+        try:
+            # 1. The conditional put: S3 itself decides between racing writers
+            client = self._get_client()
+            key = self._get_key(filename)
+            try:
+                await asyncio.to_thread(
+                    client.put_object, Bucket=self._bucket, Key=key, Body=bytes(data), IfNoneMatch='*'
+                )
+            except Exception as e:
+                # 2. 412: an object has the key and is left as it is, unless an earlier attempt of THIS call may
+                #    have put it there; 409: try again; a transport failure: try again, noting it may have landed
+                status, code = self._error_status(e)
+                if status == 412 or code == 'PreconditionFailed':
+                    return attempts.maybe_landed and await self._retried_own_write(key, data) is not None
+                if status == 409 or code == 'ConditionalRequestConflict':
+                    raise self._ConditionalConflictError(f'Conditional write of {filename} conflicted') from e
+                if isinstance(e, TRANSIENT_ERRORS):
+                    attempts.maybe_landed = True
+                raise
+            return True
+
+        except TRANSIENT_ERRORS + (self._ConditionalConflictError,):
+            # Let tenacity handle retries
+            raise
+        except StorageError:
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to create file {filename} in S3: {e}') from e
+
+    async def write_object_if_version(self, filename: str, data: bytes, expected_version: str) -> str:
+        """
+        Replace the object with ``data`` only while its ETag is ``expected_version``; an absent key is a mismatch.
+
+        One conditional ``PutObject`` with ``If-Match`` (S3 conditional
+        writes): S3 stores the bytes only when the object's ETag still matches
+        and answers 412 PreconditionFailed otherwise, and 404 NoSuchKey when no
+        object has the key; both are a mismatch, and nothing is written. Unlike
+        ``write_file_atomic`` there is no existence check first and no
+        recreate. A 409 ConditionalRequestConflict is retried, as the S3 API
+        says to. A transient failure is retried like this store's other
+        writes, and the attempt that failed may have landed: the retry then
+        finds the new ETag and is refused. Only then, a 412 to a LATER attempt
+        of this same call, is the object read back (``_retried_own_write``):
+        exactly this call's bytes in place are this call's write, and their
+        ETag is answered. A 412 to the first attempt is always a mismatch,
+        whatever the object holds. An S3-compatible endpoint holds the
+        guarantee only when it implements conditional writes.
+
+        Returns:
+            The new ETag, without its quotes (as ``read_file_with_metadata`` answers it).
+
+        Raises:
+            VersionMismatchError: If the key is absent or at another ETag; nothing was written.
+            StorageError: If the write fails for any other reason.
+        """
+        return await self._write_object_if_version(filename, data, expected_version, _Attempts())
+
+    @retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception_type(TRANSIENT_ERRORS + (_ConditionalConflictError,)),
+        reraise=True,
+    )
+    async def _write_object_if_version(
+        self, filename: str, data: bytes, expected_version: str, attempts: '_Attempts'
+    ) -> str:
+        """One attempt of ``write_object_if_version`` (the retry runs it again with the same ``attempts`` note)."""
+        try:
+            # 1. The conditional put: S3 itself decides between racing writers
+            client = self._get_client()
+            key = self._get_key(filename)
+            try:
+                response = await asyncio.to_thread(
+                    client.put_object, Bucket=self._bucket, Key=key, Body=bytes(data), IfMatch=expected_version
+                )
+            except Exception as e:
+                # 2. Another ETag, or no object at all: refused, nothing written; 409: try again
+                # From S3's parsed answer only (status and code), never from the message text, which can hold a
+                # key that merely contains '404' (the text match _is_no_such_key_error falls back to)
+                status, code = self._error_status(e)
+                if status == 412 or code == 'PreconditionFailed':
+                    # An earlier attempt of THIS call that failed in transit may have landed: its bytes are its write
+                    own = await self._retried_own_write(key, data) if attempts.maybe_landed else None
+                    if own is not None:
+                        return own
+                    raise VersionMismatchError(filename=filename, expected_version=expected_version) from e
+                if status == 404 or code in ('NoSuchKey', 'NotFound'):
+                    raise VersionMismatchError(filename=filename, expected_version=expected_version) from e
+                if status == 409 or code == 'ConditionalRequestConflict':
+                    raise self._ConditionalConflictError(f'Conditional write of {filename} conflicted') from e
+                if isinstance(e, TRANSIENT_ERRORS):
+                    attempts.maybe_landed = True
+                raise
+            return str(response.get('ETag', '')).strip('"')
+
+        except TRANSIENT_ERRORS + (self._ConditionalConflictError,):
+            # Let tenacity handle retries
+            raise
+        except StorageError:
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to write file {filename} to S3: {e}') from e
+
+    async def _retried_own_write(self, key: str, data: bytes) -> Optional[str]:
+        """
+        After a refused retry of a conditional put: the object's ETag when it holds exactly ``data``, else None.
+
+        Called only when an earlier attempt of the same call failed in transit
+        (``_Attempts.maybe_landed``) and a later one was refused with 412: that
+        refusal may be over this call's own first attempt. The object holding
+        exactly the bytes this call sent is this call's write. A failed read is
+        None (the refusal stands).
+        """
+        try:
+
+            def _read() -> tuple:
+                response = self._get_client().get_object(Bucket=self._bucket, Key=key)
+                return response['Body'].read(), str(response.get('ETag', '')).strip('"')
+
+            stored, etag = await asyncio.to_thread(_read)
+        except Exception:
+            return None
+        return etag if stored == bytes(data) else None
+
+    @staticmethod
+    def _error_status(e: Exception) -> tuple:
+        """The HTTP status and error code S3 answered with (a botocore ClientError's response), or (None, '')."""
+        # A ClientError carries S3's answer as parsed fields; any other exception carries none
+        response = getattr(e, 'response', None)
+        if not isinstance(response, dict):
+            return None, ''
+        status = (response.get('ResponseMetadata') or {}).get('HTTPStatusCode')
+        return status, str((response.get('Error') or {}).get('Code') or '')
+
     @retry(
         stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential(multiplier=1, min=1),
@@ -336,7 +624,12 @@ class S3Store(IStore):
         """
         Delete file from S3 with optional ETag check.
 
-        Uses S3's conditional delete with If-Match header for atomicity.
+        NOT atomic: the check is a ``HeadObject`` whose ETag is compared with
+        ``expected_version``, followed by an unconditional ``DeleteObject``.
+        A writer that replaces the object between the two requests has its
+        object deleted although the check passed; that window is the round
+        trip between them. A version that no longer matches at the check is
+        refused (``VersionMismatchError``) and nothing is deleted.
         """
         try:
             client = self._get_client()
@@ -622,6 +915,39 @@ class S3Store(IStore):
                     pass
             raise StorageError(f'Failed to finalize upload for {filename}: {e}') from e
 
+    async def discard_write(self, filename: str, context) -> None:
+        """
+        Drop the upload uncommitted: the object keeps the content it had before the open.
+
+        Below the first 5 MB nothing has reached S3 (the bytes wait in the
+        buffer), so dropping the buffer is all. Past it a multipart upload was
+        started: it is aborted, so its parts are never completed into the
+        object and stop being stored.
+
+        Args:
+            filename: Relative path to the file.
+            context: The context from ``open_write``.
+
+        Raises:
+            StorageError: If the abort fails. The object is untouched either way; the parts
+                then stay until the bucket's rule for incomplete multipart uploads removes them.
+        """
+        context['buffer'].clear()
+        upload_id = context.get('upload_id')
+        if upload_id is None:
+            return
+        try:
+            await asyncio.to_thread(
+                self._get_client().abort_multipart_upload,
+                Bucket=self._bucket,
+                Key=context['key'],
+                UploadId=upload_id,
+            )
+        except Exception as e:
+            raise StorageError(f'Failed to abort the upload of {filename}: {e}') from e
+        context['upload_id'] = None
+        context['parts'] = []
+
     async def open_read(self, filename: str) -> dict:
         """Get file size via head_object for ranged reads."""
         try:
@@ -635,8 +961,14 @@ class S3Store(IStore):
                 raise StorageNotFoundError(f'File not found: {filename}')
             raise StorageError(f'Failed to open {filename} for reading: {e}') from e
 
+    @retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception_type(TRANSIENT_ERRORS),
+        reraise=True,
+    )
     async def read_chunk(self, filename: str, context, offset: int, length: int = 4_194_304) -> bytes:
-        """Read a range of bytes from S3."""
+        """Read a range of bytes from S3, retried on a transient failure as read_bytes is (a ranged read is idempotent)."""
         try:
             client = self._get_client()
             end = offset + length - 1
@@ -646,6 +978,9 @@ class S3Store(IStore):
                 return response['Body'].read()
 
             return await asyncio.to_thread(_read_range)
+        except TRANSIENT_ERRORS:
+            # Let these bubble up for retry
+            raise
         except Exception as e:
             # Empty response at EOF
             error_str = str(e)
@@ -742,30 +1077,40 @@ class S3Store(IStore):
     def _get_client(self):
         """Get or create S3 client."""
         if self._s3_client is None:
-            try:
-                import boto3
-
-                if self._access_key_id and self._secret_access_key:
-                    self._s3_client = boto3.client(
-                        's3',
-                        aws_access_key_id=self._access_key_id,
-                        aws_secret_access_key=self._secret_access_key,
-                        region_name=self._region,
-                        endpoint_url=self._endpoint,
-                    )
-                else:
-                    self._s3_client = boto3.client(
-                        's3',
-                        region_name=self._region,
-                        endpoint_url=self._endpoint,
-                    )
-
-            except ImportError:
-                raise StorageError('boto3 library not installed. Install with: pip install boto3')
-            except Exception as e:
-                raise StorageError(f'Failed to create S3 client: {e}') from e
-
+            self._s3_client = self._new_client()
         return self._s3_client
+
+    def _new_client(self, config=None):
+        """
+        A new S3 client with this store's credentials, region and endpoint.
+
+        Args:
+            config: A botocore ``Config`` for this client (the probe's short timeouts), or None for the defaults.
+
+        Returns:
+            The client.
+
+        Raises:
+            StorageError: boto3 is not installed, or the client could not be made.
+        """
+        try:
+            import boto3
+
+            extra = {'config': config} if config is not None else {}
+            if self._access_key_id and self._secret_access_key:
+                return boto3.client(
+                    's3',
+                    aws_access_key_id=self._access_key_id,
+                    aws_secret_access_key=self._secret_access_key,
+                    region_name=self._region,
+                    endpoint_url=self._endpoint,
+                    **extra,
+                )
+            return boto3.client('s3', region_name=self._region, endpoint_url=self._endpoint, **extra)
+        except ImportError:
+            raise StorageError('boto3 library not installed. Install with: pip install boto3')
+        except Exception as e:
+            raise StorageError(f'Failed to create S3 client: {e}') from e
 
     def _get_key(self, path: str) -> str:
         """Convert relative path to S3 key."""

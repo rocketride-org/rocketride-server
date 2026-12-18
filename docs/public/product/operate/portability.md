@@ -18,7 +18,7 @@ write it by hand, generate it from code, keep it in git and compare versions
 with `rocketride diff`. The same format is used on RocketRide Cloud, on an
 engine you host, and on the local engine the VS Code extension starts. Moving
 between them means changing the address your client connects to
-(`ROCKETRIDE_URI`), setting the nodes' keys again on the new engine, and
+(`ROCKETRIDE_URI`), choosing the connections again on the new engine, and
 replacing any node that works on only one side (see below). The format can
 change between releases: before you move a pipeline to an engine on another
 release, check the breaking changes in the
@@ -39,20 +39,17 @@ RocketRide Cloud adds things a self-hosted engine does not have:
 - Developer-id registration for publishing apps, which is Cloud only. A
   self-hosted server registers nothing.
 
-The Cloud database nodes (`rocketride_sql`, `rocketride_vector`,
-`rocketride_graph`) need a RocketRide cloud database. They run on RocketRide
-Cloud, and on a self-hosted engine only if it has a database broker. On an
-engine without one the run fails at start with a message that says so, so
-switch them to nodes you configure with your own database connection:
-`db_postgres` for SQL, PostgreSQL (pgvector) for vectors, `graph_neo4j` for
-graphs. Other pipelines need none of these to run.
+The Cloud database nodes also run on a self-hosted server, but your data stays
+where it was written. Without a database broker, the server keeps SQL and vector
+data in local SQLite files and refuses `rocketride_graph`
+([Self-hosted servers](/operate/cloud-databases#self-hosted-servers)).
 
 ## What Cloud refuses
 
 RocketRide Cloud refuses to start a pipeline that contains:
 
-- One of these nodes: Local File System, Local Text Output, Text Output, the
-  audio Player or Remote Processing.
+- One of these nodes: Local File System, Local Text Output, Text Output or
+  the audio Player.
 - An MCP client node that uses the `stdio` transport. Use `streamable-http` or
   `sse` instead.
 
@@ -65,10 +62,10 @@ RocketRide Cloud refuses to start a pipeline that contains:
    `uri` your code passes to the client, which takes precedence over the
    variable. A client given an `env` map reads only that map, not the process
    environment, so set `ROCKETRIDE_URI` in the map or pass the new `uri`.
-4. Set your model, store and database keys on the new engine: in each node's
-   key field (`apikey` on a model node), or as a `${ROCKETRIDE_*}` placeholder
-   there. Those placeholders are filled from the engine's environment or from
-   values your client sends.
+4. Add your model, store and database keys as connections in Settings > Agent
+   Connections on the new engine and choose them for the nodes that use them.
+   Nothing fills a `${ROCKETRIDE_*}` placeholder: write any other value in
+   the node's setting.
 5. Copy out any data you kept in Cloud databases. The export pipeline runs on
    Cloud, so connect a client to Cloud for this step (or do it before step 3).
    [Export](/operate/cloud-databases#export) has the steps and limits (vector

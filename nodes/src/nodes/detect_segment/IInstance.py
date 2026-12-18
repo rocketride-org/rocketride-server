@@ -22,6 +22,15 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Instance handler for the Segmentation node.
+
+The mask threshold and the inference edge are this call's (``self.settings``):
+one control, whose IGlobal holds the loaded model, serves calls that segment
+at different thresholds and resolutions. The instance passes both to every
+``Segmenter.segment`` of the call.
+"""
+
 import colorsys
 import json
 import time
@@ -29,7 +38,7 @@ import time
 from rocketlib import IInstanceBase, AVI_ACTION, debug, warning
 
 from ai.common.image import ImageProcessor
-from ai.common.avi.descriptor import descriptor_from_payload, forward_enriched_image
+from ai.common.avi.descriptor import description_from_payload, forward_enriched_image, index_after_forwarded
 
 from .IGlobal import IGlobal
 
@@ -72,6 +81,15 @@ class IInstance(IInstanceBase):
         super().__init__(*args, **kwargs)
         self._image_data = None
         self._source_descriptor = None  # stream descriptor parsed on the image BEGIN
+
+    def open(self, object):
+        """Reset the per-object buffers and counters so nothing from a previous object carries over.
+
+        Args:
+            object: The entry being opened (unused; the reset is the point).
+        """
+        self._image_data = None
+        self._source_descriptor = None
 
     def _annotate_instances(self, image, instances):
         """Overlay translucent per-instance colored masks + bbox + label on a copy of ``image``.
@@ -199,7 +217,15 @@ class IInstance(IInstanceBase):
 
         if self.instance.hasListener('image'):
             image_bytes = ImageProcessor.get_bytes(annotated, fmt='JPEG')
-            forward_enriched_image(self.instance, self._source_descriptor, 'image/jpeg', image_bytes)
+            forward_enriched_image(
+                self.instance,
+                self._source_descriptor,
+                'image/jpeg',
+                image_bytes,
+                # The engine forwards the inbound stream on (only END is suppressed), so
+                # this one is the stream AFTER it on this lane, not the lane's first
+                stream_index=index_after_forwarded(self, 'image', self._source_descriptor),
+            )
 
     def writeImage(self, action: int, mimeType: str, buffer: bytes):
         """Accumulate an inbound image stream and run segmentation on END.
@@ -220,7 +246,7 @@ class IInstance(IInstanceBase):
         """
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor (provenance), not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self._image_data = bytearray()
         elif action == AVI_ACTION.WRITE:
             self._image_data += buffer
@@ -228,8 +254,12 @@ class IInstance(IInstanceBase):
             try:
                 image = ImageProcessor.load_image_from_bytes(self._image_data)
                 t0 = time.perf_counter()
+                # The threshold and the inference edge are this call's
+                settings = self.settings
                 with self.IGlobal.device_lock:
-                    result = self.IGlobal.segmenter.segment(image)
+                    result = self.IGlobal.segmenter.segment(
+                        image, threshold=settings.threshold, max_edge=settings.maxEdge
+                    )
                 debug(f'segment: infer={(time.perf_counter() - t0) * 1000:.0f}ms')
                 self._emit(image, result)
             except Exception as exc:

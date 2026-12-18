@@ -59,7 +59,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		},
 	},
 	'chat-view': {
-		direct: ['--rr-bg-default', '--rr-bg-paper', '--rr-bg-scrollbar-thumb', '--rr-bg-widget', '--rr-border', '--rr-border-focus', '--rr-border-input', '--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-font-family', '--rr-font-family-widget', '--rr-font-mono', '--rr-font-size-widget', '--rr-text-caption', '--rr-text-disabled', '--rr-text-link', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-default', '--rr-bg-paper', '--rr-bg-scrollbar-thumb', '--rr-bg-widget', '--rr-border', '--rr-border-focus', '--rr-border-input', '--rr-brand', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-fg-button', '--rr-font-family', '--rr-font-family-widget', '--rr-font-mono', '--rr-font-size-widget', '--rr-text-caption', '--rr-text-disabled', '--rr-text-link', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {
 			cardFlat: ['--rr-bg-paper', '--rr-border'],
 			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary'],
@@ -105,7 +105,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		},
 	},
 	'drop-zone': {
-		direct: ['--rr-border-hover', '--rr-brand', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-list-active', '--rr-bg-paper', '--rr-border-focus', '--rr-border-hover', '--rr-brand', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {},
 	},
 	'empty-state': {
@@ -113,7 +113,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		commonStyles: {},
 	},
 	'explorer': {
-		direct: ['--rr-accent', '--rr-bg-input', '--rr-bg-list-active', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-bg-toolbar-hover', '--rr-border', '--rr-brand', '--rr-color-error', '--rr-color-success', '--rr-color-warning', '--rr-fg-list-active', '--rr-font-family', '--rr-scm-added', '--rr-scm-deleted', '--rr-scm-modified', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-accent', '--rr-bg-list-active', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-bg-toolbar-hover', '--rr-border', '--rr-brand', '--rr-color-error', '--rr-color-success', '--rr-color-warning', '--rr-fg-list-active', '--rr-font-family', '--rr-scm-added', '--rr-scm-deleted', '--rr-scm-modified', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {
 			labelUppercase: ['--rr-text-secondary'],
 			paneHeaderButton: ['--rr-text-secondary'],

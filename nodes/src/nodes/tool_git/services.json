@@ -1,130 +1,30 @@
 {
-	//
-	// Required:
-	//		The displayable name of this node
-	//
 	"title": "Git",
-	//
-	// Required:
-	//		The protocol is the endpoint protocol
-	//
-	"protocol": "tool_git://",
-	//
-	// Required:
-	//		Class type of the node: what it does. "tool" makes the node
-	//		invocable by an agent via the control-plane tool channel.
-	//
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_git://",
 	"classType": ["tool"],
-	//
-	// Required:
-	//		Capabilities are flags that change the behavior of the underlying
-	//		engine. "invoke" lets agents call this node's tools.
-	//
 	"capabilities": ["invoke"],
-	//
-	// Optional:
-	//		Register is either filter, endpoint or ignored if not specified.
-	//		If the type is specified, a factory is registered of that given
-	//		type.
-	//
 	"register": "filter",
-	//
-	// Optional:
-	//		The node is the actual physical node to instantiate, if not
-	//		specified, the protocol will be used.
-	//
 	"node": "python",
-	//
-	// Optional:
-	//		The path is the executable/script code: it is node dependent
-	//		and is optional for most nodes. For Python nodes this is the
-	//		import path to the package containing IGlobal/IInstance.
-	//
 	"path": "nodes.tool_git",
-	//
-	// Required:
-	//		The prefix mapped (added/removed) when converting URLs <=> paths.
-	//		Also used as the namespace for the node's tool names (clone,
-	//		status, …).
-	//
 	"prefix": "git",
-	//
-	// Optional:
-	//		Icon shown in the canvas / palette. Resolved against
-	//		packages/shared/src/assets/nodes/.
-	//
 	"icon": "git.svg",
-	//
-	// Optional:
-	//		Link rendered behind the node's docs button.
-	//
 	"documentation": "https://docs.rocketride.ai/nodes/tool_git",
-	//
-	// Optional:
-	//		Description shown in the node palette and node info pane.
-	//		Each array entry is concatenated with no separator, keep
-	//		trailing spaces to avoid words running together.
-	//
-	"description": ["Exposes local Git repository operations as agent tools. ", "Covers clone, init, status, log, show, diff, blame, stage, commit, stash, branch management, pull, push, and code search. ", "Runs entirely in-process without requiring a host git installation. ", "Supports secure authentication via personal access tokens and SSH keys."],
-	//
-	// Optional:
-	//		Canvas tile template: supports ${parameters.<field>}
-	//		interpolation. Rendered on the node card in the editor.
-	//
+	"description": ["Exposes local Git repository operations as agent tools. ", "Covers clone, init, status, log, show, diff, blame, stage, commit, stash, branch management, pull, push, and code search. ", "A cloned or new repository is one request's working tree, deleted when the request ends: the agent pushes what it wants to keep. ", "Runs entirely in-process without requiring a host git installation. ", "Supports secure authentication via personal access tokens and SSH keys."],
 	"tile": ["Git: ${parameters.git.repoPath || 'not configured'}"],
-	//
-	// Optional:
-	//		Defines what lanes this node consumes/produces. tool_git is
-	//		invoke-only (agents call its tools via the control plane), so
-	//		it has no pipe lanes.
-	//
 	"lanes": {},
 	//
 	// Optional:
-	//		Profile section: configuration options used by the driver
-	//		itself. The values under "default" are merged into any
-	//		user-supplied profile unless that profile is "absolute".
+	//		Local property definitions. The authentication type is the selector; each
+	//		branch carries its own credentials (secrets the account variables supply),
+	//		so switching the type keeps the other branch's values.
 	//
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Git",
-				"repoPath": "",
-				"authType": "none",
-				"username": "",
-				"token": "",
-				"sshKey": "",
-				"sshPassphrase": "",
-				"safeMode": true,
-				"readOnlyMode": true
-			}
-		}
-	},
-	//
-	// Optional:
-	//		Local field definitions: schema rendered as the node's
-	//		config form. Field names are namespaced with the node's
-	//		"prefix" (git.<field>). Fields marked "secure": true are
-	//		stored encrypted and never echoed back to the UI.
-	//
-	"fields": {
+	"propertyDefinitions": {
 		"git.repoPath": {
 			"type": "string",
 			"title": "Repository Path",
-			"description": "Local path to an existing repository, or a remote URL (https://, git@, ssh://). A remote URL is cloned into a temporary directory at pipeline start and cleaned up on exit. Leave blank to let the agent call clone or init at runtime.",
+			"description": "Local path to an existing repository, opened in place, or a remote URL (https://, git@, ssh://). A remote URL is cloned by each request that needs it into a temporary folder of the request's own, deleted when the request ends: the agent pushes what it wants to keep. Leave blank to let the agent call clone or init, which work in the same per-request folder.",
 			"default": ""
-		},
-		"git.authType": {
-			"type": "string",
-			"title": "Authentication Type",
-			"description": "How to authenticate with remote repositories.",
-			"default": "none",
-			"enum": [
-				["none", "None (public repos / no remote ops)"],
-				["token", "Token / HTTPS (username + token)"],
-				["ssh", "SSH key"]
-			]
 		},
 		"git.username": {
 			"type": "string",
@@ -133,40 +33,49 @@
 			"default": "",
 			"optional": true
 		},
+		"git.connectionUrl": {
+			"type": "string",
+			"title": "Server URL",
+			"description": "The Git server's URL, http or https: its host, and optionally the path every repository stays under (https://github.com, or https://github.com/acme to reach acme's repositories only). The token is given only to repositories there, over the same scheme. A user name or password written in it is not used: the credential goes in its own field.",
+			"format": "url",
+			"required": true
+		},
+		"git.connectionUsername": {
+			"type": "string",
+			"title": "User name",
+			"description": "The user name sent with the token. Empty, git."
+		},
+		"git.connectionToken": {
+			"type": "string",
+			"title": "Token",
+			"description": "The personal access token or password the Git server issued.",
+			"secret": true,
+			"required": true
+		},
 		"git.token": {
 			"type": "string",
 			"title": "Token / Password",
-			"description": "Personal access token or password for HTTPS authentication. Leave empty when using SSH.",
-			"default": "",
-			"secure": true,
-			"optional": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"description": "Personal access token or password for HTTPS authentication.",
+			"secret": true,
+			"required": true
 		},
 		"git.sshKey": {
 			"type": "string",
 			"title": "SSH Private Key",
-			"description": "PEM-encoded SSH private key content (starts with -----BEGIN ...). Used when Auth Type is SSH.",
-			"default": "",
-			"secure": true,
-			"optional": true,
-			"ui": {
-				"ui:widget": "textarea"
-			}
+			"description": "PEM-encoded SSH private key content (starts with -----BEGIN ...).",
+			"secret": true,
+			"required": true
 		},
 		"git.sshPassphrase": {
 			"type": "string",
 			"title": "SSH Key Passphrase",
 			"description": "Passphrase for the SSH private key, if encrypted. Leave empty for unencrypted keys.",
-			"default": "",
-			"secure": true,
-			"optional": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"secret": true,
+			"optional": true
 		},
 		"git.safeMode": {
+			"param": true,
+			"tool": false,
 			"type": "boolean",
 			"title": "Safe Mode",
 			"description": "Block destructive operations: force-push and force branch deletion. Normal branch deletion is allowed only when the branch is fully merged into HEAD; deleting an unmerged branch requires force=true (which is blocked in safe mode). Recommended for agent use.",
@@ -177,6 +86,8 @@
 			]
 		},
 		"git.readOnlyMode": {
+			"param": true,
+			"tool": false,
 			"type": "boolean",
 			"title": "Read-Only Mode",
 			"description": "Block ALL write operations (clone, init, write_file, stage, commit, stash push/pop/drop, branch create/delete, checkout, merge, fetch, pull, push). Read-only tools (status, log, show, diff, blame, file_at, branch_list, grep, ls_files, stash list) remain available. Strictly stronger than Safe Mode. Recommended when the agent only needs to inspect a repository.",
@@ -187,16 +98,49 @@
 			]
 		}
 	},
-	//
-	// Required:
-	//		Defines the fields (shape) of the service, which fields appear
-	//		in which section of the config dialog, and in what order.
-	//
-	"shape": [
+	"properties": [
+		"type",
+		"git.repoPath",
 		{
-			"section": "Pipe",
-			"title": "Git",
-			"properties": ["type", "git.repoPath", "git.authType", "git.username", "git.token", "git.sshKey", "git.sshPassphrase", "git.safeMode", "git.readOnlyMode"]
-		}
-	]
+			"name": "authType",
+			"type": "string",
+			"title": "Authentication Type",
+			"description": "How to authenticate with remote repositories. With a Git connection the user name and token are the connection's (Settings > Agent Connections), given only to repositories on its server and port, over its scheme (http or https), under its path; a configured remote URL must be there, and SSH is not used.",
+			"default": "none",
+			"enum": {
+				"none": {
+					"title": "None (public repos / no remote ops)"
+				},
+				"token": {
+					"title": "Token / HTTPS (username + token)",
+					"properties": ["git.username", "git.token"]
+				},
+				"ssh": {
+					"title": "SSH key",
+					"properties": ["git.sshKey", "git.sshPassphrase"]
+				},
+				"connection": {
+					"title": "Git connection (Settings > Agent Connections)"
+				}
+			}
+		},
+		"git.safeMode",
+		"git.readOnlyMode"
+	],
+	//
+	// Optional:
+	//		The connection mode (authType "connection" only): a Git connection the
+	//		server holds. The node fetches it when it starts and gives its user name
+	//		and token to libgit2 only for a URL on the connection's server and port,
+	//		over its scheme (http or https), under its path (ai.common.utils.ConnectionOrigin),
+	//		checked in libgit2's own credential call; SSH is not used. Every other
+	//		authType, the default included, asks for no connection and runs as before.
+	//
+	"credentials": {
+		"type": "git",
+		"label": "Git server",
+		"description": "A Git server reached over HTTP or HTTPS: its URL (the host, and optionally the path every repository stays under, such as an organization), a user name and a token. The Git tool gives the token only to repositories on that server and port, over the same scheme, under that path.",
+		"properties": ["git.connectionUrl", "git.connectionUsername", "git.connectionToken"],
+		"when": { "authType": ["connection"] }
+	}
 }

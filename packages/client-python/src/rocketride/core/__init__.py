@@ -73,6 +73,9 @@ from .exceptions import (
     PipeException,
     ExecutionException,
     ValidationException,
+    MissingCredential,
+    CONNECTIONS_LANDING_SECTION,
+    agent_connections_section,
 )
 
 __all__ = [
@@ -94,6 +97,9 @@ __all__ = [
     'DAPBase',
     'DAPClient',
     'DAPException',
+    'MissingCredential',
+    'CONNECTIONS_LANDING_SECTION',
+    'agent_connections_section',
     'TransportBase',
     'TransportWebSocket',
 ]

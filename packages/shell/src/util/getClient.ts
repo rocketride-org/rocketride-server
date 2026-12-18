@@ -28,6 +28,11 @@ import { ConnectionManager } from '../connection/connection';
  * Convenience wrapper for call sites that need the client outside of a
  * React component. Prefer `ConnectionManager.getInstance().getClient()` for
  * new code.
+ *
+ * This is the shared client itself, not an app's view of it: it sees no React
+ * scope, so a `use()` or spec `submit()` made through it carries no `appId`.
+ * An app running its own pipeline takes the client from `useShellConnection()`
+ * or `useClient()`, which stamp the app's id, or passes `appId` itself.
  */
 export function getClient() {
 	return ConnectionManager.getInstance().getClient();

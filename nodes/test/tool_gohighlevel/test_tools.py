@@ -81,7 +81,13 @@ _TOOL_ARGS = (
     Path(__file__).resolve().parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'tool_args.py'
 )
 _MISSING = object()
-_SCAFFOLD = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils', 'ai.common.config', 'tool_gohighlevel')
+#: The engine modules _install_scaffolding stands in
+_SCAFFOLD = ('rocketlib', 'ai', 'ai.common', 'ai.common.config', 'ai.common.utils')
+
+
+def _scaffolded(name: str) -> bool:
+    """A name this file stands in: the engine stubs, and the node package alias with every module built under it."""
+    return name in _SCAFFOLD or name == 'tool_gohighlevel' or name.startswith('tool_gohighlevel.')
 
 
 def _tool_function(**meta):
@@ -123,7 +129,7 @@ def _install_scaffolding() -> None:
     sys.modules['tool_gohighlevel'] = package
 
 
-_ORIGINAL = {name: sys.modules.get(name, _MISSING) for name in _SCAFFOLD}
+_ORIGINAL = {name: module for name, module in sys.modules.items() if _scaffolded(name)}
 try:
     _install_scaffolding()
     from tool_gohighlevel import gohighlevel_client as ghl  # noqa: E402
@@ -131,18 +137,17 @@ try:
     from tool_gohighlevel.IInstance import IInstance  # noqa: E402
     from tool_gohighlevel.tool_groups import ALL_GROUPS  # noqa: E402
 finally:
-    # The node submodules these imports created (tool_gohighlevel.gohighlevel_client,
-    # .IGlobal, .IInstance, .tool_groups, .tools.*) are removed along with the scaffold:
-    # they were built against the stubs installed above, and the offline suite imports the
-    # same names in the same pytest session, so leaving them cached would hand it whatever
-    # this file installed, with the outcome depending on collection order. The references
-    # this module holds keep the objects alive.
-    for _name in [key for key in sys.modules if key == 'tool_gohighlevel' or key.startswith('tool_gohighlevel.')]:
+    # The names this file stood in hold again what they held before: the stubs go, and so
+    # do the node submodules these imports created (tool_gohighlevel.gohighlevel_client,
+    # .IGlobal, .IInstance, .tool_groups, .tools.*), built against the stubs; a
+    # tool_gohighlevel module another test file had already loaded is left alone (removing
+    # it would hand that file's later importers a new copy). A real module the imports
+    # loaded for the first time stays cached, as any import leaves it. The references this
+    # module holds keep its own objects alive.
+    for _name in [key for key in sys.modules if _scaffolded(key) and key not in _ORIGINAL]:
         sys.modules.pop(_name, None)
     for _name, _module in _ORIGINAL.items():
-        if _module is _MISSING:
-            sys.modules.pop(_name, None)
-        else:
+        if sys.modules.get(_name, _MISSING) is not _module:
             sys.modules[_name] = _module
 
 
@@ -173,15 +178,21 @@ UID = uuid.uuid4().hex[:8]
 
 
 # ---------------------------------------------------------------------------
-# Rate-limit pacing
+# The session, and rate-limit pacing
+#
+# The session this suite hands the node is the one IGlobal builds: GoHighLevel's own host
+# with the token in its headers, plus the pacing below.
 #
 # Measured on this credential: x-ratelimit-max 25 with
 # x-ratelimit-interval-milliseconds 10000, and a deliberately fired burst put the 429
 # on request 26. That is 2.5 requests per second, so every request the suite makes is
-# spaced 0.5s apart, serially. The pacer wraps the ``requests`` module reference inside
-# the client rather than the client functions themselves, so retries, redirects and the
-# raw request tool are all paced too and nothing in the node changes behaviour.
+# spaced 0.5s apart, serially. The pacing lives in the session's ``request``, the one
+# method the client sends through, so retries, redirects and the raw request tool are
+# all paced too and nothing in the node changes behaviour.
 # ---------------------------------------------------------------------------
+
+#: GoHighLevel's one API host.
+GHL_API = 'https://services.leadconnectorhq.com'
 
 MIN_INTERVAL = 0.5
 
@@ -189,44 +200,43 @@ MIN_INTERVAL = 0.5
 LAST_HEADERS: dict = {}
 
 
-class _PacedRequests:
-    """The ``requests`` module, with a floor on the interval between requests."""
+class _Pacer:
+    """A floor on the interval between requests, and their count, shared by every session of the suite."""
 
-    def __init__(self, real, min_interval: float):
-        self._real = real
+    def __init__(self, min_interval: float):
         self._min_interval = min_interval
         self._last = 0.0
         self.count = 0
 
-    def request(self, method, url, **kwargs):
+    def wait(self) -> None:
+        """Sleep until the next request may go."""
         wait = self._min_interval - (time.monotonic() - self._last)
         if wait > 0:
             time.sleep(wait)
-        response = self._real.request(method, url, **kwargs)
+
+    def sent(self, response) -> None:
+        """Record a request that went, and its answer's headers."""
         self._last = time.monotonic()
         self.count += 1
         LAST_HEADERS.clear()
         LAST_HEADERS.update(response.headers)
+
+
+PACER = _Pacer(MIN_INTERVAL)
+
+
+class _LiveSession(requests.Session):
+    """The node's session for this suite: the token in its headers, every request paced."""
+
+    def __init__(self, token: str):
+        super().__init__()
+        self.headers['Authorization'] = f'Bearer {token}'
+
+    def request(self, method, url, **kwargs):
+        PACER.wait()
+        response = super().request(method, url, **kwargs)
+        PACER.sent(response)
         return response
-
-    def __getattr__(self, name):
-        return getattr(self._real, name)
-
-
-PACER = _PacedRequests(requests, MIN_INTERVAL)
-
-
-@pytest.fixture(scope='session', autouse=True)
-def _pace_requests():
-    """Install the pacer for this suite and put the real ``requests`` reference back after.
-
-    Assigning ``ghl.requests`` at import time would leave the pacer inside the client module
-    for the rest of the pytest session, and the offline suite imports the same module objects.
-    """
-    original = ghl.requests
-    ghl.requests = PACER
-    yield
-    ghl.requests = original
 
 
 # ---------------------------------------------------------------------------
@@ -291,8 +301,11 @@ def _node(token: str = '', location: str = '', read_only: bool = False) -> IInst
     """A node instance wired to the live sub-account, with every tool group published."""
     instance = IInstance()
     state = IGlobal()
-    state.token = token or TOKEN
+    # The token goes in the session's headers, as IGlobal puts it
+    state.session = _LiveSession(token or TOKEN)
+    state.base_url = GHL_API
     state.location_id = location or LOCATION
+    # The write gate and the tool surface are the control's, as IGlobal reads them from its config
     state.read_only = read_only
     state.tool_groups = ALL_GROUPS
     state.allow_raw_request = True
@@ -1019,13 +1032,13 @@ class TestErrors:
     def test_missing_location_is_a_403_that_blames_the_token(self):
         """The vendor message says the token has no access; the guidance says the parameter is missing."""
         with pytest.raises(ghl.GoHighLevelAPIError) as excinfo:
-            ghl.call(TOKEN, 'GET', '/contacts/')
+            ghl.call(_LiveSession(TOKEN), 'GET', '/contacts/', base_url=GHL_API)
         assert excinfo.value.status_code == 403
         assert 'locationId is missing or mismatched' in str(excinfo.value)
 
     def test_unknown_path_is_a_404_with_an_empty_body(self):
         with pytest.raises(ghl.GoHighLevelAPIError) as excinfo:
-            ghl.call(TOKEN, 'GET', '/no-such-resource-here')
+            ghl.call(_LiveSession(TOKEN), 'GET', '/no-such-resource-here', base_url=GHL_API)
         assert excinfo.value.status_code == 404
 
     def test_contact_create_with_nothing_is_refused_before_the_request(self, node):

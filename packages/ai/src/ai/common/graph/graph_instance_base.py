@@ -31,6 +31,15 @@ validation and repair-on-error, and the pipeline lane handlers.
 
 A concrete node implements ``_db_display_name()`` and ``_db_dialect()`` and
 inherits the rest. See ``nodes/src/nodes/graph_falkordb/IInstance.py``.
+
+On a node that supplies a session, every IGlobal hook that reaches the
+database is handed this instance's session (``_graph_session``): the IGlobal's
+own driver (``driver_session``), or the instance's door on a node served by
+one (``rocketride_graph``). A node that supplies none (``graph_neo4j``,
+``graph_falkordb``) has hooks that take no ``session``, and the base calls
+them without one (``_session_args``). A door node also names its refusals
+(``_refusal``), so a refusal reaches the user as its sentence: an ``error`` in
+a tool's result, an error on the wired lanes.
 """
 
 from __future__ import annotations
@@ -38,19 +47,36 @@ from __future__ import annotations
 import json
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from rocketlib import IInstanceBase, error, tool_function, warning
 from rocketlib.types import IInvokeLLM
 
 from ai.common.schema import Answer, Question, QuestionType
 from ai.common.table import Table
-from ai.common.utils import normalize_tool_input, parse_bool, require_str
+from ai.common.utils import json_number, normalize_tool_input, parse_bool, require_str
 
 from .cypher_safety import is_cypher_safe
-from .graph_global_base import DEFAULT_MAX_EXECUTE_ROWS, GraphGlobalBase
+from .graph_global_base import (
+    DEFAULT_MAX_EXECUTE_ROWS,
+    GraphGlobalBase,
+    allow_execute,
+    graph_description,
+    max_validation_attempts,
+)
 
 DEFAULT_ROW_LIMIT = 250
+
+# What a QuestionType member the schema does not have compares as: equal to no question's type.
+_NO_MEMBER = object()
+
+# What the caller gets for a question failure whose text the node did not write; the cause goes to
+# the log only, since an exception's text can carry the LLM's reply or a driver's internals
+_QUESTION_FAILED = 'Failed to answer the question'
+
+
+class _QuestionFailed(RuntimeError):
+    """A question failure with a message this module wrote for the caller, raised when no lane can carry it."""
 
 
 class GraphInstanceBase(IInstanceBase, ABC):
@@ -77,6 +103,54 @@ class GraphInstanceBase(IInstanceBase, ABC):
     def _query_language(self) -> str:
         """Query language name for the LLM prompt. Override for non-Cypher engines."""
         return 'Cypher'
+
+    # ------------------------------------------------------------------
+    # The session the IGlobal's hooks run on, and the refusals of a door
+    # ------------------------------------------------------------------
+
+    def _graph_session(self) -> Any:
+        """Return the session this instance's database calls run on.
+
+        The default is the IGlobal's own driver (``driver_session``), which
+        every binding of the control shares. A node served by a door overrides
+        this with the instance's door, which belongs to this binding alone.
+
+        Returns:
+            Any: What the IGlobal's query hooks receive as ``session``.
+        """
+        return self.IGlobal.driver_session()
+
+    def _session_args(self) -> Dict[str, Any]:
+        """Return the ``session`` keyword this instance's hook calls carry, or none.
+
+        A node that supplies a session (its IGlobal overrides
+        ``driver_session``, or its instance overrides ``_graph_session``) is
+        handed it on every hook. A node that supplies none has hooks that take
+        no ``session``, so they are called without one, as they always were.
+
+        Returns:
+            Dict[str, Any]: ``{'session': ...}``, or empty for a node that supplies no session.
+        """
+        if type(self)._graph_session is not GraphInstanceBase._graph_session or self.IGlobal.uses_driver_session():
+            return {'session': self._graph_session()}
+        return {}
+
+    def _refusal(self, exc: BaseException) -> Optional[str]:
+        """Return the sentence of a refusal the user must see, or None for any other failure.
+
+        A refusal (a scope, an authorization, a limit, a door the server does
+        not serve) is an answer, not a fault: the tools return it as their
+        ``error`` and the lanes emit it, where any other failure keeps its
+        path (raised, or logged by the lane handler). A driver node has no
+        refusals, so the default names none.
+
+        Args:
+            exc: The exception a database call raised.
+
+        Returns:
+            Optional[str]: The sentence, or None when ``exc`` is no refusal.
+        """
+        return None
 
     # ------------------------------------------------------------------
     # Tool methods — dispatched by IInstanceBase.invoke() via @tool_function
@@ -127,7 +201,7 @@ class GraphInstanceBase(IInstanceBase, ABC):
 
         # Clamp to the driver's own row ceiling so truncation is computed against
         # the limit actually enforced, not a larger number the caller asked for.
-        limit = min(self._clamp_limit(args.get('limit')), self.IGlobal.read_row_cap)
+        limit = min(self._clamp_limit(args.get('limit')), self.IGlobal.read_row_cap(self.settings))
 
         generated = self.get_query({'question': question, 'limit': limit})
         if not generated.get('valid'):
@@ -136,8 +210,9 @@ class GraphInstanceBase(IInstanceBase, ABC):
         query = generated['query']
         try:
             # Ask for one row past the limit so a full page reads as truncated.
-            rows = self.IGlobal._run_query(query, limit=limit)
+            rows = self.IGlobal._run_query(query, limit=limit, **self._session_args(), settings=self.settings)
         except Exception as e:
+            # A refusal's message is its sentence, so it reads as one here too
             return {'valid': False, 'error': str(e), 'query': query, 'rows': []}
 
         # Enforce the limit here too: the LLM is told to add a LIMIT clause, but a
@@ -173,8 +248,14 @@ class GraphInstanceBase(IInstanceBase, ABC):
         ),
     )
     def get_schema(self, args):
-        """Return the reflected graph schema."""
-        schema = self.IGlobal.graph_schema or {}
+        """Return the reflected graph schema, or a refusal's sentence as ``error``."""
+        try:
+            schema = self.IGlobal.schema_for(self.settings, **self._session_args()) or {}
+        except Exception as e:
+            refusal = self._refusal(e)
+            if refusal is None:
+                raise
+            return {'error': refusal, 'labels': [], 'nodes': {}, 'relationships': []}
         nodes = schema.get('nodes', {})
         return {
             'labels': list(nodes.keys()),
@@ -212,7 +293,15 @@ class GraphInstanceBase(IInstanceBase, ABC):
         question = require_str(args, 'question', tool_name='get_query')
 
         limit = self._clamp_limit(args.get('limit'))
-        result = self._buildQuery(question, limit=limit)
+        try:
+            result = self._buildQuery(question, limit=limit)
+        except Exception as e:
+            # A refusal (the schema lookup comes first, so no LLM call was made) is
+            # this call's answer; any other failure keeps its path
+            refusal = self._refusal(e)
+            if refusal is None:
+                raise
+            return {'error': refusal, 'valid': False}
 
         query = result.get('query', '')
         if not parse_bool(result.get('isValid', False)) or not query:
@@ -269,7 +358,7 @@ class GraphInstanceBase(IInstanceBase, ABC):
         """
         args = normalize_tool_input(args, tool_name='execute')
         # A disabled node reports that first, whatever the arguments are.
-        if not self.IGlobal.allow_execute:
+        if not allow_execute(self.settings):
             raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
 
         key = 'sql' if 'query' not in args and 'sql' in args else 'query'
@@ -282,10 +371,12 @@ class GraphInstanceBase(IInstanceBase, ABC):
         if (args.get('row_mode') or 'object') != 'object':
             raise ValueError('execute: graph nodes return row objects, so "row_mode" must be \'object\'')
 
+        # Every failure raises here, a refusal included: execute reports its
+        # errors by raising, and a refusal's message is its sentence
         if params:
-            result = self.IGlobal._run_query_raw(query, params=params)
+            result = self.IGlobal._run_query_raw(query, params=params, **self._session_args(), settings=self.settings)
         else:
-            result = self.IGlobal._run_query_raw(query)
+            result = self.IGlobal._run_query_raw(query, **self._session_args(), settings=self.settings)
         out = {
             'rows': [self._sanitize_row(row) for row in result.get('rows', [])],
             'affected_rows': result.get('affected_rows', 0),
@@ -371,10 +462,10 @@ class GraphInstanceBase(IInstanceBase, ABC):
         """Convert a graph value (node, edge, temporal, primitive) to JSON-safe data."""
         if val is None or isinstance(val, (str, int, float, bool)):
             return val
-        # Numeric-but-not-native (Decimal, numpy scalars) -> JSON number, matching
-        # db_instance_base so the same value serialises the same across node types.
-        if hasattr(val, '__float__'):
-            return float(val)
+        # Numeric-but-not-native (Decimal, numpy scalars): exact, the database tools' own rule (json_number), so the
+        # same value serialises the same across node types; never rounded through a float, never inf
+        if hasattr(val, '__float__') or hasattr(val, '__index__'):
+            return json_number(val)
         if isinstance(val, dict):
             return {str(k): cls._sanitize_value(v) for k, v in val.items()}
         if isinstance(val, (list, tuple)):
@@ -406,7 +497,10 @@ class GraphInstanceBase(IInstanceBase, ABC):
         last_error: Optional[str] = None
         result: Dict = {}
 
-        for attempt in range(self.IGlobal.max_validation_attempts):
+        # The retry budget is this call's: each attempt is an LLM round trip
+        attempts = max_validation_attempts(self.settings)
+
+        for attempt in range(attempts):
             result = self._buildQueryOnce(
                 question_text,
                 limit=limit,
@@ -420,19 +514,15 @@ class GraphInstanceBase(IInstanceBase, ABC):
             if not parse_bool(result.get('isValid', False)) or not query or not is_cypher_safe(query):
                 return result
 
-            ok, explain_error = self.IGlobal._validate_query(query)
+            ok, explain_error = self.IGlobal._validate_query(query, **self._session_args(), settings=self.settings)
             if ok:
                 return result
 
-            warning(
-                f'Query validation attempt {attempt + 1}/{self.IGlobal.max_validation_attempts} failed: {explain_error}'
-            )
+            warning(f'Query validation attempt {attempt + 1}/{attempts} failed: {explain_error}')
             previous_query = query
             last_error = explain_error
 
-        warning(
-            f'Query validation failed after {self.IGlobal.max_validation_attempts} attempt(s); rejecting the query.'
-        )
+        warning(f'Query validation failed after {attempts} attempt(s); rejecting the query.')
         # Every EXPLAIN attempt failed. Force isValid false so callers do not run
         # a query the database already rejected; keep the last query for context
         # and the error so callers can tell this apart from a non-graph question.
@@ -454,10 +544,12 @@ class GraphInstanceBase(IInstanceBase, ABC):
         question: Question = Question(type=QuestionType.QUESTION, role='You are a technical assistant.')
         question.addQuestion(question_text)
 
-        if self.IGlobal.db_description:
-            question.addContext(f'Graph description: {self.IGlobal.db_description}')
+        description = graph_description(self.settings)
+        if description:
+            question.addContext(f'Graph description: {description}')
 
-        question.addContext(self._describe_schema(self.IGlobal.graph_schema))
+        # The schema is read before the LLM is asked, so a refused door costs no LLM call
+        question.addContext(self._describe_schema(self.IGlobal.schema_for(self.settings, **self._session_args())))
         question.expectJson = True
 
         question.addInstruction(
@@ -561,7 +653,13 @@ class GraphInstanceBase(IInstanceBase, ABC):
     # ------------------------------------------------------------------
 
     def writeQuestions(self, question: Question) -> None:
-        """Answer a question off the questions lane: translate, execute, emit."""
+        """Answer a question off the questions lane: translate, execute, emit.
+
+        A ``DIALECT`` question emits the engine's dialect and an ``EXECUTE``
+        question runs its text as a raw statement, when the schema's
+        ``QuestionType`` has those members; every other question takes the
+        natural-language path.
+        """
         question_text = question.questions[0].text if question.questions else None
 
         if not question_text:
@@ -572,16 +670,22 @@ class GraphInstanceBase(IInstanceBase, ABC):
 
         # DIALECT and EXECUTE are also exposed as tool functions. They stay on the
         # lane for SDK callers that already send these QuestionTypes to db_neo4j.
-        if question.type == QuestionType.DIALECT:
+        # A QuestionType without the member matches nothing here, so its questions
+        # take the natural-language path rather than failing on the lookup.
+        if question.type == getattr(QuestionType, 'DIALECT', _NO_MEMBER):
             if 'answers' in lanes:
                 answer = Answer()
                 answer.setAnswer(json.dumps({'dialect': self._db_dialect()}))
                 self.instance.writeAnswers(answer)
             return
 
-        if question.type == QuestionType.EXECUTE:
+        if question.type == getattr(QuestionType, 'EXECUTE', _NO_MEMBER):
             self._answerExecute(question_text, lanes)
             return
+
+        # The lanes this question's answer has already reached: a failure after
+        # them goes only to the others, never after a real answer on the same lane
+        written: Set[str] = set()
 
         try:
             generated = self._buildQuery(question_text)
@@ -591,39 +695,77 @@ class GraphInstanceBase(IInstanceBase, ABC):
             # The EXPLAIN repair loop gave up: `query` still holds the broken Cypher,
             # not an answer. Emit the error instead of printing it as a prose answer.
             if generated.get('error'):
-                self._emitError(generated['error'], lanes)
+                self._emitError(generated['error'], lanes, written)
                 return
             # The LLM claimed a valid query but it carries a write/admin clause: same
             # rule — surface the rejection, never emit the unsafe query as prose.
             if is_valid and query and not is_cypher_safe(query):
-                self._emitError('Generated query contains write or admin clauses', lanes)
+                self._emitError('Generated query contains write or admin clauses', lanes, written)
                 return
 
             executed = is_valid and bool(query)
             # When the LLM decides it isn't a graph question, `query` holds its prose answer.
-            result = self.IGlobal._run_query(query) if executed else query
+            result = (
+                self.IGlobal._run_query(query, **self._session_args(), settings=self.settings) if executed else query
+            )
 
-            self._emit(result, lanes, executed=executed)
+            self._emit(result, lanes, executed=executed, written=written)
 
         except Exception as e:
-            error(f'Error handling question: {e}')
+            # A rejection above already failed the question with its own message
+            if isinstance(e, _QuestionFailed):
+                raise
 
-    def _emitError(self, message: str, lanes) -> None:
-        """Emit a validation/safety error to the wired lanes, never a broken query as prose."""
+            # The failure goes to the wired lanes the answer has not reached yet
+            unwritten = [lane for lane in lanes if lane not in written]
+
+            # A refusal is the answer the wired lanes get, in its own sentence
+            refusal = self._refusal(e)
+            if refusal is not None:
+                self._emitError(refusal, unwritten)
+                return
+
+            # Any other failure: the cause goes to the log, and the caller learns the
+            # question failed, on the lanes or (with none left to carry it) by the raise
+            error(f'Error handling question: {e}')
+            self._emitError(_QUESTION_FAILED, unwritten)
+
+    def _emitError(self, message: str, lanes, written: Optional[Set[str]] = None) -> None:
+        """
+        Emit a validation/safety error to the wired lanes, never a broken query as prose.
+
+        Args:
+            message: The sentence the caller reads.
+            lanes: The wired output lanes.
+            written: When given, each lane is added to it once its write returned, so a
+                failure of a later write is not reported again on a lane this message reached.
+
+        Raises:
+            _QuestionFailed: Neither the text nor the answers lane is wired, so no
+                lane carries the error; the question fails with ``message`` instead
+                of completing with no output.
+        """
+        # A table carries no error: with no text or answers lane the object itself fails
+        if 'text' not in lanes and 'answers' not in lanes:
+            raise _QuestionFailed(message)
+        # Each lane is recorded once its write has gone out, as an answer's lanes are (_emit)
+        written = written if written is not None else set()
         if 'text' in lanes:
             self.instance.writeText(message)
+            written.add('text')
         if 'answers' in lanes:
             answer = Answer()
             answer.setAnswer(json.dumps({'error': message}))
             self.instance.writeAnswers(answer)
+            written.add('answers')
 
     def _answerExecute(self, statement: str, lanes) -> None:
         """Run a raw statement from the EXECUTE lane path and emit the result."""
-        if not self.IGlobal.allow_execute:
+        if not allow_execute(self.settings):
             warning('QuestionType.EXECUTE is disabled for this node (set allow_execute=true to enable).')
             return
         try:
-            result = self.IGlobal._run_query_raw(statement)
+            result = self.IGlobal._run_query_raw(statement, **self._session_args(), settings=self.settings)
             rows = result.get('rows', [])
             affected = result.get('affected_rows', 0)
             markdown = self._formatResultAsMarkdown(rows) if rows else None
@@ -646,15 +788,29 @@ class GraphInstanceBase(IInstanceBase, ABC):
         except Exception as e:
             error(f'Error handling execute question: {e}')
 
-    def _emit(self, result: Any, lanes, *, executed: bool) -> None:
-        """Write a query result to whichever of the text/table/answers lanes are wired."""
+    def _emit(self, result: Any, lanes, *, executed: bool, written: Optional[Set[str]] = None) -> None:
+        """Write a query result to whichever of the text/table/answers lanes are wired.
+
+        Args:
+            result: The query's rows, or the LLM's prose answer.
+            lanes: The wired output lanes.
+            executed: Whether ``result`` is rows of an executed query.
+            written: When given, each lane is added to it once its write returned,
+                so a caller that sees a later write fail knows which lanes already
+                carry the answer.
+        """
+        # Each lane is recorded once its write has gone out
+        written = written if written is not None else set()
         if 'text' in lanes:
             self.instance.writeText(str(result))
+            written.add('text')
 
         if 'table' in lanes and executed and result:
             self.instance.writeTable(self._formatResultAsMarkdown(result))
+            written.add('table')
 
         if 'answers' in lanes:
             answer = Answer()
             answer.setAnswer(self._formatResultAsMarkdown(result) if executed and result else str(result))
             self.instance.writeAnswers(answer)
+            written.add('answers')

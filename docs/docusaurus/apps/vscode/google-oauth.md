@@ -63,6 +63,13 @@ generated form schema names dotted `services.json` field ids (for example
 `google.userToken`) by their last component. The `parameters.*` locations some
 widgets also read are legacy and are never written by this flow.
 
+The token is a value written in the node's config and stored with the
+pipeline. No account variable or `${...}` placeholder carries it: nothing
+fills a placeholder in a pipeline, so "Login with
+Google" on the node is the way a node signs in as a person. A node that should
+run as a service account instead (Google Sheets) takes a Google Sheets
+connection (`authType: "connection"`), chosen in Settings > Agent Connections.
+
 ## Scopes and access tiers
 
 The granted scopes are fixed at consent time. Raising a node's access tier
@@ -87,4 +94,6 @@ editing the `.pipe` by hand.
 The saved token carries an `oauth_server_url` pointing at the broker's
 `/refresh` endpoint. At runtime the engine only honors that URL when it is
 `https` and its host is a known broker host; self-hosted deployments can add
-their own broker host with the `RR_OAUTH_BROKER_URL` environment variable.
+their own broker host by setting `RR_OAUTH_BROKER_URL` on the RocketRide
+server, which hands it to each task it starts; the node reads it from there,
+never from the engine's environment.

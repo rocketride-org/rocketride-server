@@ -115,7 +115,7 @@ const StatusBar: React.FC<StatusBarProps> = ({ appName, isConnected, isAuthentic
 	// disconnected: an anonymous session has no socket to be "down".
 	const state: ConnectionState = !isAuthenticated ? 'signedOut' : isConnected ? 'connected' : 'disconnected';
 	return (
-		<div style={styles.bar}>
+		<div data-rr-tour="status-bar" style={styles.bar}>
 			<div style={styles.left}>
 				<span style={{ cursor: 'pointer' }} onClick={onToggleBottomPanel}>{appName}</span>
 				<span style={styles.dot(state)} />

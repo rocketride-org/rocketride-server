@@ -50,7 +50,106 @@ Usage:
         # Handle any other RocketRide errors
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
+
+from typing_extensions import NotRequired, TypedDict
+
+#: The Settings section of the Agent Connections group's landing: where a
+#: ``TASK_AUTH_REQUIRED`` refusal sends a person when it names no agent. The
+#: server's ``CONNECTIONS_LANDING_SECTION``, the same value, so the section an
+#: ``authUrl`` names is the one the Settings page lists.
+CONNECTIONS_LANDING_SECTION = 'agent-connections:agents'
+
+#: An agent's section is this prefix and its key (the server's ``CONNECTIONS_AGENT_SECTION``).
+_CONNECTIONS_AGENT_SECTION = 'agent-connections:agent:'
+
+
+def agent_connections_section(pipeline_key: str) -> str:
+    """
+    The Settings section of an agent's Agent Connections page: where a ``TASK_AUTH_REQUIRED`` refusal sends a person for its ``pipelineKey``.
+
+    The key is escaped as ``encodeURIComponent`` escapes it, as the server
+    writes it into ``authUrl``.
+
+    Args:
+        pipeline_key: The agent's key (a refusal's ``pipelineKey``).
+
+    Returns:
+        The section id, such as ``agent-connections:agent:dev%3AdocBrain``.
+    """
+    return _CONNECTIONS_AGENT_SECTION + quote(pipeline_key, safe="!~*'()")
+
+
+class MissingCredential(TypedDict):
+    """
+    One node a run cannot start for want of a connection: one entry of a ``TASK_AUTH_REQUIRED`` refusal's ``missing``.
+
+    Attributes:
+        node: The node's component id in the pipeline.
+        type: The credential type the node declares (a provider, such as ``qdrant``).
+        reason: Why it cannot run, in words a person reads.
+        scopes: The scope names and targets the node needs. Beside
+            ``credentialId``: what that connection is missing. Without it:
+            everything the node needs, read from the pipeline, never
+            anything of a connection. A per-call node's can hold
+            ``/per-call``: a marker for any target its connection lists,
+            never a name to allow (``allow`` refuses it); for a connection
+            the person can view that lists no target it is the whole list,
+            and the connection must list a target, or another be chosen.
+        credentialId: For a connection that does not allow enough: that
+            connection's id. Absent when the connection chosen for the node
+            is not one the person can view (their credentials ``list`` does
+            not show it, or the run is another person's), and on every
+            other reason.
+        text: The node's sentence, as the refusal's message words it (the
+            node id, its type and what it lacks, such as
+            ``"db_1" (postgres: ...)``). Absent from an older server.
+    """
+
+    node: str
+    type: str
+    reason: str
+    scopes: NotRequired[List[str]]
+    credentialId: NotRequired[str]
+    text: NotRequired[str]
+
+
+def _missing_in(value: Any) -> Tuple[MissingCredential, ...]:
+    """
+    The ``missing`` entries of a packet: each with a string ``node``, ``type`` and ``reason``, copied.
+
+    Args:
+        value: The packet's ``missing`` (anything).
+
+    Returns:
+        The entries, in the server's order, with only the fields the type
+        declares; none for anything that is not a list.
+    """
+    # Step 1: only a list lists nodes
+    if not isinstance(value, (list, tuple)):
+        return ()
+
+    # Step 2: each well-formed entry, its optional fields kept only when they have their type
+    entries: List[MissingCredential] = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        node, kind, reason = raw.get('node'), raw.get('type'), raw.get('reason')
+        if not (isinstance(node, str) and isinstance(kind, str) and isinstance(reason, str)):
+            continue
+        entry: MissingCredential = {'node': node, 'type': kind, 'reason': reason}
+        scopes = raw.get('scopes')
+        if isinstance(scopes, (list, tuple)):
+            entry['scopes'] = [scope for scope in scopes if isinstance(scope, str)]
+        credential_id = raw.get('credentialId')
+        if isinstance(credential_id, str):
+            entry['credentialId'] = credential_id
+        text = raw.get('text')
+        if isinstance(text, str):
+            entry['text'] = text
+        entries.append(entry)
+    return tuple(entries)
 
 
 class DAPException(Exception):
@@ -94,7 +193,7 @@ class DAPException(Exception):
                        and may include additional context like 'file', 'line', etc.
         """
         # Extract error message for the base exception
-        error_message = dap_result.get('message', 'Unknown DAP error')
+        error_message = dap_result.get('message') or 'Unknown DAP error'
         super().__init__(error_message)
 
         # Store complete DAP result for detailed error analysis
@@ -110,8 +209,11 @@ class DAPException(Exception):
         Machine-readable error code sent by the server, or None.
 
         Task failures carry one (``TASK_NOT_REGISTERED``, ``TASK_AMBIGUOUS``,
-        ``TASK_COMPLETED``, ``TASK_STOPPED``); classify on it rather than on
-        the message text, which is written for people.
+        ``TASK_COMPLETED``, ``TASK_STOPPED``; ``TASK_AUTH_REQUIRED`` when
+        nodes have no connection to use, listed in ``missing``, with
+        ``authUrl`` and ``pipelineKey``);
+        classify on it rather than on the message text, which is written for
+        people.
         """
         code = self.dap_result.get('code')
         return code if isinstance(code, str) else None
@@ -126,6 +228,77 @@ class DAPException(Exception):
         """
         hint = self.dap_result.get('hint')
         return hint if isinstance(hint, str) else None
+
+    @property
+    def missing(self) -> Tuple[MissingCredential, ...]:
+        """
+        The nodes a ``TASK_AUTH_REQUIRED`` refusal names, so a caller asks for them all at once.
+
+        Every node of the pipeline that has no connection it may use, one
+        entry each (:class:`MissingCredential`). Empty for any other failure,
+        or a server that predates the field.
+        """
+        return _missing_in(self.dap_result.get('missing'))
+
+    @property
+    def authUrl(self) -> Optional[str]:
+        """
+        Where a person chooses the connections a ``TASK_AUTH_REQUIRED`` refusal names, or None.
+
+        The cloud's Settings, at the agent's Agent Connections page. None on
+        a server with no public web origin (OSS, desktop): open Settings ›
+        Agent Connections there instead.
+        """
+        url = self.dap_result.get('authUrl')
+        return url if isinstance(url, str) and url else None
+
+    @property
+    def pipelineKey(self) -> Optional[str]:
+        """
+        The agent (pipeline) a ``TASK_AUTH_REQUIRED`` refusal is about, or None.
+
+        Its key as its connections are kept: the ``key`` of its
+        ``AgentConnections`` entry (``client.credentials``).
+        """
+        key = self.dap_result.get('pipelineKey')
+        return key if isinstance(key, str) and key else None
+
+    @property
+    def field(self) -> Optional[str]:
+        """
+        The argument a ``TASK_INVALID_ARGUMENT`` refusal names, by its name (``name``, ``scopes``, a node's id), or None.
+
+        Never a value: it says which input to show the refusal at, as a form
+        does for a connection name another connection of the type already has.
+        """
+        field = self.dap_result.get('field')
+        return field if isinstance(field, str) and field else None
+
+    @property
+    def requires(self) -> Optional[str]:
+        """
+        The argument that answers a ``TASK_INVALID_ARGUMENT`` refusal, when one does, or None.
+
+        ``secretFields`` when a connection update changes where its key goes,
+        or how safely, without the key. A form keys on this, never on the
+        message text.
+        """
+        requires = self.dap_result.get('requires')
+        return requires if isinstance(requires, str) and requires else None
+
+    @property
+    def fields(self) -> Optional[List[str]]:
+        """
+        Every argument a ``TASK_INVALID_ARGUMENT`` refusal names, when it names several, or None.
+
+        Each field a connection update moved without the key; ``field`` is
+        the first. A form marks them all at once.
+        """
+        fields = self.dap_result.get('fields')
+        if not isinstance(fields, list):
+            return None
+        named = [name for name in fields if isinstance(name, str) and name]
+        return named or None
 
 
 class RocketRideException(DAPException):

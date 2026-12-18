@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,71 +24,44 @@
 """
 Crustdata tool node - global (shared) state.
 
-Reads the Crustdata API key and default page size from the node config.
-Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP client, built from the key of the node's Crustdata
+connection. The default page size is each call's setting. Tool logic lives on
+IInstance via @tool_function.
 """
 
 from __future__ import annotations
 
-import os
+from typing import Optional
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, error, warning
+import httpx
+
+from rocketlib import IGlobalBase
+
+#: Crustdata's API.
+CRUSTDATA_API_URL = 'https://api.crustdata.com'
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_crustdata."""
+    """Global state for tool_crustdata: the HTTP client on the key of the node's ``crustdata`` connection."""
 
-    apikey: str = ''
-    default_limit: int = 10
+    client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Fetch the node's Crustdata connection and build the control's HTTP client from its key."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        apikey = str(cfg.get('apikey') or os.environ.get('CRUSTDATA_API_KEY', '')).strip()
-
-        if not apikey:
-            error('tool_crustdata: apikey is required — set it in node config or CRUSTDATA_API_KEY env var')
-            raise ValueError('tool_crustdata: apikey is required')
-
-        self.apikey = apikey
-        self.default_limit = _coerce_limit(cfg.get('defaultLimit', 10))
-
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = str(cfg.get('apikey') or os.environ.get('CRUSTDATA_API_KEY', '')).strip()
-            if not apikey:
-                warning('apikey is required')
-            raw_limit = cfg.get('defaultLimit')
-            if raw_limit is not None and not isinstance(raw_limit, bool):
-                try:
-                    int(raw_limit)
-                except (TypeError, ValueError):
-                    warning(f'defaultLimit {raw_limit!r} is not a valid integer; will fall back to 10')
-        except Exception as e:
-            warning(str(e))
+        creds = self.server.credentials('crustdata')
+        self.client = httpx.Client(
+            **httpx_kwargs(),
+            cookies=no_cookies(),
+            base_url=CRUSTDATA_API_URL,
+            headers={'authorization': f'Bearer {creds.fields["apikey"]}'},
+        )
 
     def endGlobal(self) -> None:
-        self.apikey = ''
-
-
-def _coerce_limit(raw_limit: object, *, default: int = 10) -> int:
-    """Clamp a config value to [1, 1000], falling back to ``default`` on any bad input.
-
-    ``Config.getNodeConfig`` returns whatever is in the (user-editable) pipe
-    file verbatim -- the field's declared ``"type": "integer"`` in
-    services.json constrains the UI form, not a hand-edited file or an SDK
-    caller, so a non-numeric value here must degrade gracefully rather than
-    raise out of beginGlobal.
-    """
-    if raw_limit is None or isinstance(raw_limit, bool):
-        raw_limit = default
-    try:
-        value = int(raw_limit)
-    except (TypeError, ValueError):
-        value = default
-    return max(1, min(1000, value))
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

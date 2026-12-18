@@ -71,7 +71,8 @@ Rendered responses are cached per (path, UA class) under a byte budget and
 dropped on every aggregate swap; a crawler response bound to a data source is
 also dropped when that source is invalidated, and expires after
 ``data_sources.TTL_SECONDS``. Such a response is ``public`` with a
-``max-age`` of what is left of that time, so no cache keeps it longer than
+``max-age`` of what is left of that time when it is sent (whole seconds,
+rounded down), so no cache keeps it longer than
 this server would and the TTL bounds staleness end to end. A render overtaken
 by a swap or an invalidation is served ``private, no-cache``. Snapshot
 bytes, immutable per version, are cached by store path under their own byte
@@ -110,7 +111,7 @@ from .head import feed_links, inject_head, social_tags
 from .not_found_page import NOT_FOUND_HTML
 from .settings import app_url
 from .shell import CACHE_CONTROL, capture_candidate, shell_document_path, shell_static
-from .template import TemplateError, render
+from .template import RenderBudgetError, TemplateError, render
 
 _T = TypeVar('_T')
 
@@ -126,10 +127,10 @@ FALLBACK_PATH = '/{public_page_path:path}'
 # manifest data that can change, and an unbounded 301 is cached indefinitely.
 _REDIRECT_CACHE_CONTROL = 'public, max-age=86400'
 
-# Rod's plan section 7: public, max-age=3600, and every page response carries
+# Page caching: public, max-age=3600, and every page response carries
 # Vary: User-Agent. CloudFront ignores Vary by default: if a shared cache is ever
 # put in front, make snapshots private or key that cache on User-Agent, or it
-# serves crawler pages to people (D7). Today the engine serves them directly.
+# serves crawler pages to people. Today the engine serves them directly.
 _SNAPSHOT_CACHE_CONTROL = 'public, max-age=3600'
 
 
@@ -420,7 +421,8 @@ _snapshot_cache = _FifoCache(_SNAPSHOT_CACHE_MAX_BYTES)
 
 # Store paths of snapshots that can never render: over MAX_SNAPSHOT_BYTES, or a
 # template the engine refuses. A version's build output never changes, so each
-# is warned about once and never read again, across swaps too.
+# is warned about once and never read again, across swaps too. A render that
+# ran past its budget with bound data is not one of them: other data may fit.
 _UNUSABLE_SNAPSHOTS_MAX = 1024
 _unusable_snapshots = _FifoCache(_UNUSABLE_SNAPSHOTS_MAX, _UNUSABLE_SNAPSHOTS_MAX)
 
@@ -721,7 +723,12 @@ async def _crawler_snapshot(page: Page, context: Dict[str, Any], *, where: str =
     snapshot. A fallback is cacheable when it is final for the page's version: no
     snapshot, a malformed snapshot path or no production version, a snapshot
     over ``MAX_SNAPSHOT_BYTES``, or a template the engine refuses (the last
-    two are remembered by store path and warned about once). A storage
+    two are remembered by store path and warned about once). A render that
+    ran past its budget on a page that binds data is cacheable too, but not
+    remembered: the bound data spent the budget with the snapshot, so the
+    fallback lasts as long as any response bound to that data (its TTL, or
+    until a source is invalidated) and the snapshot is rendered again, and a
+    refusal warned about again, after that. A storage
     failure (a snapshot the store does not have yet, or no snapshot within
     ``_SNAPSHOT_READ_SECONDS``, included) falls back uncached, and is warned
     about at most once per store path per ``_STORAGE_WARNING_INTERVAL``; for
@@ -760,7 +767,10 @@ async def _crawler_snapshot(page: Page, context: Dict[str, Any], *, where: str =
         # The read remembered it as unusable and warned (_read_finished).
         return None, True
     except TemplateError as exc:
-        _unusable_snapshots.put(path, True, 1)
+        # Final for the version, except a budget the page's bound data helped
+        # spend: that refusal must not outlast the data.
+        if not (isinstance(exc, RenderBudgetError) and page.data):
+            _unusable_snapshots.put(path, True, 1)
         _warn_fallback(page, exc, where)
         return None, True
     except StorageError:
@@ -1060,7 +1070,8 @@ async def _render_page(request: Request, path: str, page: Page, aggregate: publi
     render that falls back uncacheably is served, not cached; one that a swap
     or a data-source invalidation overtook is served ``private, no-cache``,
     not cached. A crawler response bound to data is ``public``, with a
-    ``max-age`` of what is left of its TTL.
+    ``max-age`` of what is left of its TTL when the response is built, in
+    whole seconds rounded down.
 
     Returns:
         The page's response.
@@ -1083,11 +1094,13 @@ async def _render_page(request: Request, path: str, page: Page, aggregate: publi
             _render_cache.put(key, cached, len(cached.body))
     headers = dict(cached.headers)
     if cached.sources and headers['Cache-Control'] == _SNAPSHOT_CACHE_CONTROL:
-        # No cache may keep bound data longer than this server would. min()
-        # caps it at the TTL: (now + TTL) - now can come out a hair over it in
-        # floating point, and ceil would round that up a whole second.
-        max_age = math.ceil(min(cached.expires - now, data_sources.TTL_SECONDS))
-        headers['Cache-Control'] = f'public, max-age={max_age}'
+        # No cache may keep bound data longer than this server would: what is
+        # left of the entry's lifetime by the clock now (the render took
+        # time), in whole seconds rounded down, and none once a render
+        # outlasted the TTL. min() caps it at the TTL: (now + TTL) - now can
+        # come out a hair over it in floating point.
+        left = min(cached.expires - monotonic(), data_sources.TTL_SECONDS)
+        headers['Cache-Control'] = f'public, max-age={max(0, math.floor(left))}'
     return HTMLResponse(cached.body, headers=headers)
 
 

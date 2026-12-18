@@ -10,7 +10,7 @@ import sys
 
 # validate.py is pure and stdlib-only, so it imports directly from the node dir
 # with nothing stubbed into sys.modules — no core-module stub leaks into later
-# test modules (see nodes/test/_sys_modules_guard.py, #1640).
+# test modules (see nodes/test/_sys_modules_watch.py).
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src', 'nodes', 'schema_validate'))
 from validate import NODE_OP, default_config, validate_fact, validate_payload  # noqa: E402
 

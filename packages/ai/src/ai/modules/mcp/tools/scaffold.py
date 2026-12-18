@@ -4,9 +4,10 @@
 The literals here follow the tree rather than the docs, because the documented
 contract is wrong in three places:
 
-- ``preconfig`` is marked optional in README-node-schema.md, but
-  ``Config.getNodeConfig`` raises without it and nearly every ``IGlobal`` calls
-  that at load, so a node without it hard-fails.
+- A service definition must declare ``propertyDefinitions`` and ``properties``
+  (the property model): the engine refuses the old ``fields``/``shape`` format
+  at load, and ``IGlobalBase.config`` resolves the node's config against the
+  schema built from them.
 - ``depends()`` is documented as running in ``__init__.py``. The real nodes call
   it from ``IGlobal.beginGlobal``, and third-party imports must follow it.
 - The "Adding a New Node" example shows a plain class with a ``process()``
@@ -15,11 +16,17 @@ contract is wrong in three places:
 Two the docs omit: a ``services.json`` without ``protocol`` is not registered as
 a service at all, and ``register`` must be ``filter`` or ``endpoint`` or the node
 loads but can never be instantiated.
+
+The package contract: the engine imports ``<path>.IGlobal`` and
+``<path>.IInstance`` as submodules, so ``__init__.py`` is empty.
 """
 
+import json
 import keyword
 import re
 from typing import Any, Dict
+
+from ai.account.node_deploy import PLATFORM_NAMESPACE
 
 from ..errors import _bad
 from ..tooling import ToolHints, ToolRegistry
@@ -39,58 +46,40 @@ _LANE_HANDLERS = {
 
 _NAME_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 
+# Every templated value is a JSON literal (json.dumps), so a quote, a brace or a backslash in it stays inside its
+# string and can never change the document's structure.
 _SERVICES_JSON = """{{
-\t"title": "{title}",
-\t"protocol": "{name}://",
-\t"classType": ["{class_type}"],
+\t"title": {title},
+\t"protocol": {protocol},
+\t"classType": [{class_type}],
 \t"capabilities": [],
 \t"register": "filter",
 \t"node": "python",
-\t"path": "nodes.{name}",
-\t"prefix": "{name}",
+\t"path": {path},
 \t"description": ["TODO: describe what this node does."],
 \t"documentation": "https://docs.rocketride.ai",
 \t"lanes": {{
-\t\t"{lane_in}": ["{lane_out}"]
+\t\t{lane_in}: [{lane_out}]
 \t}},
-\t"preconfig": {{
-\t\t"default": "default",
-\t\t"profiles": {{
-\t\t\t"default": {{}}
-\t\t}}
-\t}},
-\t"fields": {{}},
-\t"shape": []
+\t"propertyDefinitions": {{}},
+\t"properties": []
 }}
 """
 
-_INIT_PY = """from .IGlobal import IGlobal
-from .IInstance import IInstance
-
-__all__ = [
-    'IGlobal',
-    'IInstance',
-]
-"""
+_INIT_PY = '# Empty by contract: the engine loads nodes.{name}.IGlobal and .IInstance as submodules.\n'
 
 _REQUIREMENTS = '# One pinned dependency per line, installed by depends() in IGlobal.beginGlobal.\n'
 
 _IGLOBAL_PY = '''import os
 
-from rocketlib import IGlobalBase, OPEN_MODE
-
-from ai.common.config import Config
+from rocketlib import IGlobalBase
 
 
 class IGlobal(IGlobalBase):
     """Per-pipeline state for the {name} node."""
 
     def beginGlobal(self):
-        """Install dependencies and resolve config once per pipeline run."""
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            # Config mode only asks for the schema, so the driver is not needed.
-            return
-
+        """Install dependencies once per pipeline run; self.config is the resolved config."""
         from depends import depends  # type: ignore
 
         # depends() runs here rather than in __init__.py, and any third-party
@@ -98,11 +87,12 @@ class IGlobal(IGlobalBase):
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
-        self.config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        # Read settings from self.config: the defaults in services.json with the
+        # pipeline's values applied, by property name (self.config.limit once
+        # "limit" is declared in propertyDefinitions and listed in properties).
 
     def endGlobal(self):
         """Release whatever beginGlobal acquired."""
-        self.config = None
 '''
 
 _IINSTANCE_PY = '''from rocketlib import IInstanceBase
@@ -192,18 +182,25 @@ async def _scaffold_node(client, tasks, args: Dict[str, Any]) -> dict:
         return err
 
     # Validate against the live catalog so the allowed sets follow the engine
-    # rather than a list here that drifts as nodes are added.
+    # rather than a list here that drifts as nodes are added. An empty catalog
+    # (an engine that has loaded no node yet) checks nothing, so the node is
+    # refused rather than written with values nothing has checked.
     catalog = (services or {}).get('services') or {}
     known_types = _class_types(catalog)
-    if known_types and class_type not in known_types:
+    known_lanes = _lane_names(catalog)
+    if not known_types or not known_lanes:
+        return _bad(
+            'the engine reported no components, so class_type and the lanes cannot be checked',
+            'try again once the engine has loaded its nodes (list_components shows them)',
+        )
+    if class_type not in known_types:
         return _bad(
             f'unknown class_type {class_type!r}',
             f'call list_components, or use one in service today: {", ".join(sorted(known_types))}',
         )
 
-    known_lanes = _lane_names(catalog)
     for label, lane in (('lane_in', lane_in), ('lane_out', lane_out)):
-        if known_lanes and lane not in known_lanes:
+        if lane not in known_lanes:
             return _bad(
                 f'unknown {label} {lane!r}',
                 f'lanes in service today: {", ".join(sorted(known_lanes))}',
@@ -211,11 +208,18 @@ async def _scaffold_node(client, tasks, args: Dict[str, Any]) -> dict:
 
     handler, arg = _LANE_HANDLERS[lane_in]
     title = name.replace('_', ' ').title()
+    # A node in the engine's own nodes/ folder stands beside the ones the platform ships, under their namespace
+    provider = f'{PLATFORM_NAMESPACE}.{name}'
 
     files = {
-        f'nodes/{name}/__init__.py': _INIT_PY,
+        f'nodes/{name}/__init__.py': _INIT_PY.format(name=name),
         f'nodes/{name}/services.json': _SERVICES_JSON.format(
-            title=title, name=name, class_type=class_type, lane_in=lane_in, lane_out=lane_out
+            title=json.dumps(title),
+            protocol=json.dumps(f'{provider}://'),
+            class_type=json.dumps(class_type),
+            path=json.dumps(f'nodes.{name}'),
+            lane_in=json.dumps(lane_in),
+            lane_out=json.dumps(lane_out),
         ),
         f'nodes/{name}/IGlobal.py': _IGLOBAL_PY.format(name=name),
         f'nodes/{name}/IInstance.py': _IINSTANCE_PY.format(
@@ -227,13 +231,13 @@ async def _scaffold_node(client, tasks, args: Dict[str, Any]) -> dict:
     return {
         'ok': True,
         'name': name,
-        'provider': name,
+        'provider': provider,
         'files': files,
         'next_steps': [
             "Write these paths relative to the folder that holds the engine's nodes/ (nodes/src in a source tree).",
             'A node written there runs only on that engine: RocketRide Cloud loads none, '
             'and store review rejects pipelines that use one, so an app for the store stays on catalog nodes.',
-            f'Reference the node in a .pipe as "provider": "{name}", since the provider is the protocol.',
+            f'Reference the node in a .pipe as "provider": "{provider}", since the provider is the protocol.',
             'Restart the engine: node manifests are read once at startup.',
         ],
     }

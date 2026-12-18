@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -27,133 +25,185 @@
 Guild.ai tool node - global (shared) state.
 
 Reads the Guild API endpoint, trigger API key, workspace coordinates, and run
-options from the node config. Tool logic lives on IInstance via @tool_function;
-the pipeline lane handlers live there too (dual node).
+options from the resolved node config; with neither key half set, the key,
+endpoint and CA come from the node's Guild connection, held on the instance. Tool logic lives on IInstance via
+@tool_function; the pipeline lane handlers live there too (dual node).
 """
 
 from __future__ import annotations
 
-import os
-import threading
+import urllib.parse
+from typing import Any
 
-from ai.common.config import Config
-from ai.common.utils import config_int, parse_bool
-from rocketlib import IGlobalBase, OPEN_MODE, warning
+from ai.common.utils.outbound import MAX_CONNECTION_CA, ca_problem
+from rocketlib import IGlobalBase
 
-# Pipeline env vars must be ROCKETRIDE_-prefixed (only those are substituted,
-# and the node-test framework maps ROCKETRIDE_<PROVIDER>_<ATTR> -> config).
-GUILD_URL_ENV = 'ROCKETRIDE_GUILD_URL'
-GUILD_KEY_ID_ENV = 'ROCKETRIDE_GUILD_KEY_ID'
-GUILD_KEY_SECRET_ENV = 'ROCKETRIDE_GUILD_KEY_SECRET'
-GUILD_OWNER_ENV = 'ROCKETRIDE_GUILD_OWNER'
-GUILD_WORKSPACE_ENV = 'ROCKETRIDE_GUILD_WORKSPACE'
-GUILD_AGENT_ENV = 'ROCKETRIDE_GUILD_AGENT'
+from . import guild_client
 
 DEFAULT_BASE_URL = 'https://app.guild.ai'
-DEFAULT_TIMEOUT = 300
+
+#: The credential type a node with neither key half asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'guild'
+
+
+def _endpoint_of(base_url: str) -> tuple:
+    """
+    The endpoint a base URL names, for comparing two spellings: scheme and host in any case, the default port as
+    none, the path without its trailing slash; empty is Guild Cloud.
+    """
+    url = (base_url or '').strip() or DEFAULT_BASE_URL
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return (url,)
+    scheme = parts.scheme.lower()
+    if port == {'https': 443, 'http': 80}.get(scheme):
+        port = None
+    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
+
+
+#: The session cap when the configuration gives none (the schema's default).
 DEFAULT_MAX_SESSIONS = 10
+
+#: The highest session cap the node accepts (the schema's maximum).
+MAX_SESSIONS = 1000
+
+
+def read_max_sessions(value: Any) -> int:
+    """
+    The per-request session cap from the node's ``maxSessions`` setting.
+
+    Args:
+        value: The configured value; absent or None is the schema's default.
+
+    Returns:
+        The cap, from 1 to ``MAX_SESSIONS``.
+
+    Raises:
+        ValueError: The value is not a whole number in that range; the message names the setting, not the value.
+    """
+    if value is None:
+        return DEFAULT_MAX_SESSIONS
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_SESSIONS:
+        raise ValueError(f'tool_guild: maxSessions must be a whole number from 1 to {MAX_SESSIONS}')
+    return value
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_guild."""
+    """Global state for tool_guild: one caller's HTTP session to Guild, built once and closed in endGlobal."""
 
     base_url: str = DEFAULT_BASE_URL
-    key_id: str = ''
-    key_secret: str = ''
     owner: str = ''
     workspace: str = ''
-    default_agent: str = ''
-    result_mode: str = 'wait'
-    timeout: int = DEFAULT_TIMEOUT
-    max_sessions: int = DEFAULT_MAX_SESSIONS
+    #: Whether every request verifies the server's TLS certificate (the node's setting)
     verify_tls: bool = True
+    #: How many Guild sessions one request may start (the node's setting); a call cannot raise it
+    max_sessions: int = DEFAULT_MAX_SESSIONS
+    #: The caller's one ``requests.Session``, carrying the trigger key as Basic auth
+    http: Any = None
 
     def beginGlobal(self) -> None:
-        # Opened only to render the config UI — never touch the network or read
-        # secrets here (the contract/test harness opens nodes in CONFIG mode).
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        # The resolved config: the key halves, owner and workspace required by the
+        # schema, the TLS switch and the session cap (agent, resultMode and timeout are
+        # per call), no process-env fallback (the key halves are written in the
+        # node's settings or come from its Guild connection)
+        cfg = self.config
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        # NOTE: deliberately NOT validated via validate_public_url — Guild offers
+        # NOTE: deliberately NOT validated via validate_public_url - Guild offers
         # enterprise / self-hosted deployments which may sit on a private host,
         # which that SSRF guard rejects. The host only ever comes from config;
         # agent-supplied values are confined to path segments by
         # guild_client.safe_segment.
-        base_url = str(cfg.get('baseUrl') or '').strip() or os.environ.get(GUILD_URL_ENV, '').strip()
-        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip('/')
+        self.base_url = cfg.baseUrl.strip().rstrip('/')
 
-        self.key_id = str(cfg.get('apiKeyId') or '').strip() or os.environ.get(GUILD_KEY_ID_ENV, '').strip()
-        self.key_secret = str(cfg.get('apiKeySecret') or '').strip() or os.environ.get(GUILD_KEY_SECRET_ENV, '').strip()
-        self.owner = str(cfg.get('owner') or '').strip() or os.environ.get(GUILD_OWNER_ENV, '').strip()
-        self.workspace = str(cfg.get('workspace') or '').strip() or os.environ.get(GUILD_WORKSPACE_ENV, '').strip()
-        self.default_agent = str(cfg.get('agent') or '').strip() or os.environ.get(GUILD_AGENT_ENV, '').strip()
+        # Decided on the values as stored, so every stored configuration starts as it did: both halves absent or
+        # empty is the connection mode; one absent or empty half was the schema's refusal before the connection
+        # existed, and still fails the start; a whitespace-only half passed the schema, so it still starts, and
+        # each call fails by name (guild_client.call), as it always did
+        raw_id, raw_secret = str(cfg.apiKeyId or ''), str(cfg.apiKeySecret or '')
+        key_id, key_secret = raw_id.strip(), raw_secret.strip()
+        ca_pem = ''
+        if not raw_id and not raw_secret:
+            # Neither key half in the node: the key, endpoint and CA of its Guild connection, held on this instance
+            key_id, key_secret, self.base_url, ca_pem = self._fetch_connection(self.base_url)
+        elif not raw_id or not raw_secret:
+            raise ValueError(
+                'tool_guild: set both the API Key ID and the API Key Secret, or leave both empty to use a Guild '
+                'connection'
+            )
+        # Required by the schema, but a whitespace-only value passes `required` and would
+        # build /api/workspaces//...: refuse it here, naming the field.
+        self.owner = cfg.owner.strip()
+        if not self.owner:
+            raise ValueError('tool_guild: owner must not be blank')
+        self.workspace = cfg.workspace.strip()
+        if not self.workspace:
+            raise ValueError('tool_guild: workspace must not be blank')
 
-        self.result_mode = 'start' if str(cfg.get('resultMode') or 'wait').strip().lower() == 'start' else 'wait'
-        # config_int treats a non-numeric or <= 0 value as "unspecified" and
-        # returns the default, then clamps — a slider left at 0 means "use the
-        # default", not "5 seconds".
-        self.timeout = config_int(cfg, 'timeout', DEFAULT_TIMEOUT, min_value=5, max_value=3600)
-        self.max_sessions = config_int(cfg, 'maxSessions', DEFAULT_MAX_SESSIONS, min_value=1, max_value=1000)
-        self.verify_tls = parse_bool(cfg.get('verifyTls'), True)
+        # TLS verification is the node's setting, not a param: a call cannot turn it off. Fail safe:
+        # only an explicit false turns it off; an absent or None value (a config the schema's default
+        # did not fill) verifies
+        self.verify_tls = cfg.verifyTls is not False
 
         # Guild bills per automation (100/month on the free tier), so the node
-        # caps how many sessions one pipeline run may start. Shared across every
-        # instance of this node in the run, hence the lock.
-        self._session_lock = threading.Lock()
-        self._sessions_started = 0
+        # caps how many sessions one request may start. The cap is the node's
+        # setting, not a param: a call cannot raise it and spend more of the
+        # key's automations. The count is the instance's, so one caller's
+        # requests never exhaust another's. An absent or None cap is the
+        # schema's default; anything else outside 1..MAX_SESSIONS fails the start
+        self.max_sessions = read_max_sessions(cfg.get('maxSessions'))
 
-    def claim_session_slot(self) -> None:
-        """Reserve one session against the per-run budget, or raise."""
-        lock = getattr(self, '_session_lock', None)
-        if lock is None:
-            return
-        with lock:
-            if self._sessions_started >= self.max_sessions:
-                raise ValueError(
-                    f'Guild session budget exhausted: this pipeline run has already started '
-                    f'{self._sessions_started} session(s), the configured maximum. Raise "Max sessions '
-                    'per run" if this is expected — each session is a billed Guild automation.'
-                )
-            self._sessions_started += 1
+        # One HTTP session for every call this caller makes, with the key as Basic
+        # auth, trusting a connection's own CA beside the usual roots
+        self.http = guild_client.open_http_session(key_id, key_secret, ca_pem)
 
-    def validateConfig(self) -> None:
-        # Config-only checks (no network) so this is safe to run during canvas
-        # config rendering. Catches the misconfigs that would otherwise only
-        # surface at runtime.
+    def _fetch_connection(self, node_base_url: str) -> tuple:
+        """
+        The Guild connection's key, endpoint and CA, fetched from the server for this control.
+
+        The key goes only to the connection's endpoint (Guild Cloud when it names none). A base URL set on the node
+        beside a connection is refused rather than either one silently deciding where the key goes; the node's
+        default (Guild Cloud) is no setting of its own. The two are compared as the endpoint each names.
+
+        Args:
+            node_base_url: The node's base URL as resolved, stripped (its default when unset).
+
+        Returns:
+            ``(key_id, key_secret, base_url, ca_pem)``.
+
+        Raises:
+            ValueError: A node base URL beside the connection, no connection to be had (the server's words, and what
+                to do), a connection whose key is incomplete, or one whose CA is over the connection-CA limit. Never
+                quotes the key or the CA.
+        """
+        if _endpoint_of(node_base_url) != _endpoint_of(DEFAULT_BASE_URL):
+            raise ValueError(
+                "tool_guild runs on a Guild connection, so its endpoint is the connection's; clear the node's Guild "
+                'Base URL (or set it back to https://app.guild.ai), and set a custom endpoint on the connection'
+            )
         try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-            def _value(key: str, env: str) -> str:
-                return str(cfg.get(key) or '').strip() or os.environ.get(env, '').strip()
-
-            key_id = _value('apiKeyId', GUILD_KEY_ID_ENV)
-            key_secret = _value('apiKeySecret', GUILD_KEY_SECRET_ENV)
-            if bool(key_id) != bool(key_secret):
-                warning(
-                    'Guild: only half of the API key is set — Guild authenticates with HTTP Basic '
-                    'and needs both the API Key ID and the API Key Secret.'
-                )
-            if not _value('owner', GUILD_OWNER_ENV):
-                warning(
-                    'Guild: Workspace owner is empty — sessions are started at /api/workspaces/<owner>/<workspace>.'
-                )
-            if not _value('workspace', GUILD_WORKSPACE_ENV):
-                warning('Guild: Workspace is empty — set the workspace name as it appears in the Guild app URL.')
-            if not _value('agent', GUILD_AGENT_ENV):
-                warning(
-                    'Guild: no Agent configured — the pipeline step needs one. An agent calling '
-                    '<node-id>.run_agent can still pass an agent per call.'
-                )
-            if str(cfg.get('resultMode') or 'wait').strip().lower() == 'start':
-                warning(
-                    'Guild: Result mode "start" returns a session id without waiting. The pipeline step '
-                    'always waits regardless — a session id is of no use to downstream nodes.'
-                )
+            fields = self.server.credentials(CONNECTION_TYPE).fields
         except Exception as e:
-            warning(str(e))
+            raise ValueError(
+                f'tool_guild has no API key of its own, and no Guild connection could be had ({e}); set its API key, '
+                'or choose a connection for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        key_id = str(fields.get('keyId') or '').strip()
+        key_secret = str(fields.get('keySecret') or '').strip()
+        if not key_id or not key_secret:
+            raise ValueError("tool_guild: the Guild connection's API key is incomplete (its id or its secret is empty)")
+        base_url = (str(fields.get('endpoint') or '').strip() or DEFAULT_BASE_URL).rstrip('/')
+        ca_pem = str(fields.get('caCertificate') or '')
+        # The session's trust bundle (guild_client.SystemTrustAdapter) loads the CA without the bound every other
+        # connection client applies, and a connection saved before the save-time check can hold a larger one: refuse
+        # it here, in the same words, before any trust is built from it
+        if len(ca_pem) > MAX_CONNECTION_CA:
+            raise ValueError(ca_problem(ca_pem, 'caCertificate'))
+        return key_id, key_secret, base_url, ca_pem
 
     def endGlobal(self) -> None:
-        self.key_id = ''
-        self.key_secret = ''
+        """Close the caller's HTTP session."""
+        http, self.http = self.http, None
+        if http is not None:
+            http.close()

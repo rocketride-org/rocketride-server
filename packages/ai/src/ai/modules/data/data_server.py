@@ -19,7 +19,7 @@ Designed for integration with a FastAPI application and built on top of the ai.w
 
 import threading
 import time
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 import hashlib
 import hmac
 from fastapi import WebSocket
@@ -27,15 +27,24 @@ from dataclasses import dataclass
 import engLib
 from hosting import is_hosted
 from starlette.websockets import WebSocketState
-from rocketlib import IEndpointBase
+from rocketlib import IEndpointBase, setNodeChannel
 from ai.common.dap import DAPBase, TransportWebSocket
-from ai.account.base import OutOfCreditsError
-from ai.constants import CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_CHECK_TIMEOUT
+from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
+from ai.constants import (
+    CONST_CHANNEL_CHUNK,
+    CONST_CHANNEL_HANDLER_TIMEOUT,
+    CONST_SPEND_ALLOW_SECONDS,
+    CONST_SPEND_CHECK_TIMEOUT,
+)
 from .channel import ChannelError, ChannelUnavailable, task_channel
+from .caller_context import pending_caller
 from .data_conn import DataConn
 
 if TYPE_CHECKING:
     from ai.web import WebServer
+
+#: Seconds a node's door waits for EaaS's answer: past the longest a handler runs there, so EaaS answers first.
+CONST_NODE_REQUEST_TIMEOUT = CONST_CHANNEL_HANDLER_TIMEOUT + 5.0
 
 # Close code for a refused connection; before accept the client sees HTTP 403
 CONST_DATA_REFUSED = 1008
@@ -114,9 +123,14 @@ class DataServer(DAPBase):
         # Hold the server reference for lazy target lookup.
         self._server = server
 
-        # A hosted task asks EaaS for credit before every getPipe()
-        if is_hosted():
-            engLib.setPipeGate(require_credit)
+        # A hosted task asks EaaS for credit before every getPipe(); any other
+        # sets no gate. Either way the engine's one call is made here, at its
+        # start, so node code can never set the gate after
+        engLib.setPipeGate(require_credit if is_hosted() else None)
+
+        # A node's doors (self.state, self.files, self.database, self.vector and self.graph) ask EaaS over
+        # this channel, which decides whose state, files and databases those are
+        setNodeChannel(node_request, CONST_CHANNEL_CHUNK)
 
         # Only the token's hash is known here; None fails closed
         self._token_sha256 = token_sha256
@@ -277,24 +291,92 @@ class DataServer(DAPBase):
             self._on_closed(channel_id)
 
 
-# Until when the last "allowed" answer stands, so a job asks once per window, not per object
+# Until when the last "allowed" answer stands for a binding WITHOUT a caller (a
+# scan source's own getPipe), so a job asks once per window, not per object
 _allowed_until = 0.0
+
+# The same, per PAYING UNIT for the bindings the data path opens (plan P9):
+# (orgId, address, controlId). EaaS checks the limit of the org the binding's
+# control pays from, which the caller's orgId alone does not name, so
+# the control is part of the key; the address keeps a paid pipe of identical
+# content on the same engine apart (the subscription gate). An allow for one
+# control never answers for another
+_allowed_units: Dict[tuple, float] = {}
 
 # One question at a time: the threads that open pipes together wait for its answer
 _asking = threading.Lock()
 
 
 def require_credit() -> None:
-    """Engine pipe gate: raise OutOfCreditsError if this task's org may not open a pipe."""
+    """
+    Engine pipe gate: refuse the binding being opened when its paying unit may not open a pipe.
+
+    Raises:
+        OutOfCreditsError: The paying unit is out of credit.
+        SubscriptionRequiredError: The caller has no subscription to the
+            subscription-priced publication the binding serves (plan 8.4).
+        RuntimeError: Nobody answered the check.
+    """
     global _allowed_until
+    caller = pending_caller()
+    unit = (
+        (str(caller.get('orgId') or ''), str(caller.get('address') or ''), str(caller.get('controlId') or ''))
+        if caller
+        else None
+    )
     with _asking:
-        if time.monotonic() < _allowed_until:
+        # Step 1: a recent allow for the same paying unit answers without asking
+        now = time.monotonic()
+        allowed_until = _allowed_units.get(unit, 0.0) if unit is not None else _allowed_until
+        if now < allowed_until:
             return
+        # Step 2: ask EaaS, naming the caller so the answer is about THEIR
+        # paying unit (plan 8.3), not the engine starter's; the binding's
+        # request id lets EaaS find the control it recorded for the binding
+        named = ('userId', 'orgId', 'address', 'rung', 'correlationId')
+        arguments = {'caller': {k: caller.get(k) for k in named}} if caller else None
         try:
-            reply = task_channel.request_sync('spend.check', timeout=CONST_SPEND_CHECK_TIMEOUT)
+            reply = task_channel.request_sync('spend.check', arguments, timeout=CONST_SPEND_CHECK_TIMEOUT)
         except (ChannelUnavailable, ChannelError) as e:
             # No answer, no pipe
             raise RuntimeError(f'No credit check answered: {getattr(e, "message", e)}') from None
         if reply.body.get('refusal'):
+            # The answer names which refusal it is; credit is the unnamed one
+            if reply.body.get('code') == SubscriptionRequiredError.code:
+                raise SubscriptionRequiredError(reply.body['refusal'], address=unit[1] if unit else '')
             raise OutOfCreditsError(reply.body['refusal'])
-        _allowed_until = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
+        # Step 3: remember the allow for this unit only, and forget every allow whose window has
+        # passed: the key names a control, so without this the table would keep one entry per control
+        # the engine ever served
+        if unit is not None:
+            now = time.monotonic()
+            for expired in [key for key, until in _allowed_units.items() if until <= now]:
+                del _allowed_units[expired]
+            _allowed_units[unit] = now + CONST_SPEND_ALLOW_SECONDS
+        else:
+            _allowed_until = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
+
+
+def node_request(command: str, arguments: Dict[str, Any], data: Optional[bytes]) -> Tuple[Dict[str, Any], Any]:
+    """
+    One request of a node's door, over the task channel: ``self.state``, ``self.files``, ``self.database``,
+    ``self.vector`` and ``self.graph`` alike.
+
+    The node's door already put the binding and its own key, path or statement in ``arguments``; EaaS
+    decides whose state, files and databases they are. The wait is a little past the longest EaaS lets a
+    handler run, so EaaS's own answer (a statement's ``timeout``, with its kind) arrives before this gives up.
+
+    Args:
+        command: The channel command (``state.get``, ``fs_open``, ``db.read``, ``vec.search`` ...).
+        arguments: The request arguments.
+        data: A binary payload of at most one channel chunk.
+
+    Returns:
+        ``(body, data)`` as EaaS answered.
+
+    Raises:
+        ChannelUnavailable: No channel, or it closed during the request.
+        ChannelError: EaaS refused, with its reason.
+    """
+    reply = task_channel.request_sync(command, arguments, data=data, timeout=CONST_NODE_REQUEST_TIMEOUT)
+    return reply.body, reply.data

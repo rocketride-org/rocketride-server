@@ -9,7 +9,7 @@
   "components": [
     {
       "id": "parse_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "ui": {
         "position": {
@@ -32,7 +32,7 @@
     },
     {
       "id": "audio_player_1",
-      "provider": "audio_player",
+      "provider": "rocketride.audio_player",
       "config": {},
       "ui": {
         "position": {
@@ -55,12 +55,11 @@
     },
     {
       "id": "dropper_1",
-      "provider": "dropper",
+      "provider": "rocketride.dropper",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "dropper"
+        "type": "rocketride.dropper"
       },
       "ui": {
         "position": {
@@ -77,12 +76,9 @@
     },
     {
       "id": "audio_tts_1",
-      "provider": "audio_tts",
+      "provider": "rocketride.audio_tts",
       "config": {
-        "profile": "kokoro",
-        "kokoro": {
-          "kokoro_voice": "am_fenrir"
-        }
+        "kokoro_voice": "am_fenrir"
       },
       "ui": {
         "position": {
@@ -105,6 +101,7 @@
     }
   ],
   "project_id": "d3ec9e98-4011-4074-8a4d-d280394fe22a",
+  "schema": 2,
   "version": 1,
   "docRevision": 206,
   "source": "dropper_1"

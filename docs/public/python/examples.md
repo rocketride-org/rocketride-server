@@ -37,7 +37,7 @@ import asyncio
 from rocketride import RocketRideClient
 
 
-my_pipeline_config = {'components': []}  # your pipeline dict, e.g. json.load(open('pipeline.pipe'))
+my_pipeline_config = {'components': [], 'schema': 2}  # your pipeline dict, e.g. json.load(open('pipeline.pipe'))
 
 
 async def main():
@@ -55,7 +55,7 @@ asyncio.run(main())
 
 ## 3. Long-lived app: persist mode, callbacks, and status handling
 
-Lifecycle callbacks are awaited, so pass `async` functions:
+Lifecycle callbacks may be plain or `async` functions; these examples use `async`:
 
 ```python
 import asyncio
@@ -90,14 +90,20 @@ async def main():
         on_event=on_event,
     )
     await client.connect()
-    # Later: use(), send_files(), etc. If the connection drops, the client
-    # retries forever (linear backoff) — except on auth failure.
+    try:
+        # The app's work goes here: use(), send_files(), etc. If the connection
+        # drops meanwhile, the client retries (linear backoff), except on auth
+        # failure. This example just stays connected for a minute.
+        await asyncio.sleep(60)
+    finally:
+        # Ends the connection and its retries, so the program can exit
+        await client.disconnect()
 
 
 asyncio.run(main())
 ```
 
-## 4. Upload multiple files and poll until pipeline completes
+## 4. Upload multiple files and read the run's counts
 
 ```python
 import asyncio
@@ -119,12 +125,17 @@ async def main():
         else:
             print('Failed', r['filepath'], r.get('error'))
 
-    while True:
-        status = await client.get_task_status(token)
-        print(f'Progress: {status.get("completedCount", 0)}/{status.get("totalCount", 0)}')
-        if status.get('completed'):
-            break
-        await asyncio.sleep(2)
+    # upload_results is the answer for each file: read failures from it, as above.
+    # The run's own counts say what the pipeline processed, and are not a second
+    # copy of it: a file that could not be read after its pipe opened is a failed
+    # upload here and may not be counted as failed there. Do not wait for
+    # status['completed'] either: a pipeline whose source takes uploads keeps
+    # running for the next one, and reads completed only after it is terminated
+    # (or stops on its idle ttl).
+    failed = [r for r in upload_results if r['action'] != 'complete']
+    print(f'Uploaded: {len(upload_results) - len(failed)}, failed: {len(failed)}')
+    status = await client.get_task_status(token)
+    print(f'The run processed {status.get("completedCount", 0)} object(s) so far')
     await client.terminate(token)
     await client.disconnect()
 
@@ -202,7 +213,7 @@ async def main():
     await client.connect()
     services = await client.get_services()
     print('Available:', list(services['services'].keys()))
-    ocr = await client.get_service('ocr')  # raises if the service is unknown
+    ocr = await client.get_service('rocketride.ocr')  # raises if the service is unknown
     print('OCR definition sections:', list(ocr.keys()))
     my_token = 'existing-task-token'  # token from an earlier client.use() call
     req = client.build_request('rrext_ping', token=my_token)

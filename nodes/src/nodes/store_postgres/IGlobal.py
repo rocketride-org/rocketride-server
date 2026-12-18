@@ -25,105 +25,94 @@
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
 import os
-import re
-from typing import Any, Dict
 
+from typing import Any, Dict, Mapping
+
+from ai.common.database.tls import libpq_connect_args, libpq_hosts, pem_file
 from ai.common.store import StoreGlobalBase
-from rocketlib import warning
 
-# Valid unquoted PostgreSQL identifier: letter/underscore start, alphanumeric/underscore body, max 63 chars
-VALID_TABLE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,62}$')
+# How long the login may take, in seconds
+CONNECT_TIMEOUT = 60
+
+
+class Login:
+    """What the caller's connection says to log in with; each store opens its own session with it.
+
+    A store's session is its own, as it was before the proxy: a search's
+    ``SET LOCAL`` and its query stay on one connection, which the store's own
+    lock keeps to itself.
+    """
+
+    def __init__(self, params: Dict[str, Any]) -> None:
+        """Hold the login ``params`` psycopg2 takes; nothing is read from them anywhere else."""
+        self._params = params
+
+    def connect(self) -> Any:
+        """Open a session: reads hold no transaction between calls, and the vector type is registered on it."""
+        import psycopg2
+
+        from pgvector.psycopg2 import register_vector
+
+        connection = psycopg2.connect(**self._params)
+        connection.autocommit = True
+        register_vector(connection)
+        return connection
 
 
 class IGlobal(StoreGlobalBase):
-    serverName: str = 'postgres'
-    credential_fields = ('password',)
+    """The PostgreSQL login of one caller, from the node's ``postgres`` connection, and the stores on it."""
 
-    def _open_store(self, logical_type: str, conn_config: Dict[str, Any], bag: Dict[str, Any]):
-        """Return the driver's Store, imported lazily so config mode never loads the driver."""
+    serverName: str = 'postgres'
+
+    CREDENTIAL_TYPE = 'postgres'
+
+    # Its connection lists the databases it may open, and the node names one
+    CREDENTIAL_CONFIG_TARGETS = ('database',)
+
+    def _build_client(self, creds: Any) -> Any:
+        """Take the login from the connection: its server, its user and its TLS settings, on the node's database."""
+        fields = creds.fields
+        params: Dict[str, Any] = {
+            'user': fields['user'],
+            'password': fields['password'],
+            # Trimmed, as the store reads it, so the session opens the database the node names
+            'dbname': (self.config['database'] or '').strip(),
+            'connect_timeout': CONNECT_TIMEOUT,
+        }
+        # The field holds up to eight hosts, each with its own port where it differs: libpq
+        # reads a port only from its own keyword, so the hosts and the ports go as two lists
+        params.update(libpq_hosts(fields['host'], fields['port']))
+        # Its TLS settings, and the libpq fallbacks pinned, as every node on a postgres connection reads them
+        try:
+            params.update(libpq_connect_args(fields, self._pem_file))
+        except BaseException:
+            # A start that fails here never reaches endGlobal: the files written so far go now
+            self._remove_pem_files()
+            raise
+        return Login(params)
+
+    def _pem_file(self, pem: str) -> str:
+        """Write a certificate or key the connection holds to a file for libpq; endGlobal removes it."""
+        path = pem_file(pem, prefix='rr-pgvector-')
+        self.__dict__.setdefault('_pem_files', []).append(path)
+        return path
+
+    def endGlobal(self) -> None:
+        """Close the stores and the login (the base does), then remove the certificate files written for it."""
+        super().endGlobal()
+        self._remove_pem_files()
+
+    def _remove_pem_files(self) -> None:
+        """Remove the certificate and key files written for the login."""
+        for path in self.__dict__.pop('_pem_files', []):
+            try:
+                os.remove(path)
+            except OSError:
+                # A file already gone is gone; nothing else can be done with it
+                pass
+
+    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
+        """Return the driver's Store on a session of its own, opened with the caller's login."""
         from .postgres import Store
 
-        return Store(logical_type, conn_config, bag)
-
-    def _sub_key(self) -> str:
-        """Return the transform sub-key: host/port/collection."""
-        return f'{self.store.host}/{self.store.port}/{self.store.collection}'
-
-    def _probe_connection(self, config: Dict[str, Any]) -> None:
-        """
-        Validate PostgreSQL vector store config with fast, read-only probes.
-
-        - Enforce safe unquoted identifier for table (collection)
-        - Connect with short timeout; run SELECT 1
-        - Verify pgvector availability via pg_extension/pg_type
-        - Surface raw provider errors without truncation
-        """
-        try:
-            host = (config.get('host') or '').strip()
-            port = config.get('port')
-            user = config.get('user')
-            password = config.get('password')
-            database = (config.get('database') or 'postgres').strip()
-            # Support legacy key 'collection' if UI still sends it
-            table = ((config.get('table') or config.get('collection')) or '').strip()
-
-            # Table name validation: unquoted identifier rules, total ≤63 chars
-            if not VALID_TABLE.fullmatch(table or ''):
-                warning(
-                    'Table name must be ≤63 chars; start with letter/underscore; only letters, digits, underscore; no spaces or special characters (- . / \\ \' " ` ( ) [ ] { } , ; : * + = | & # @ % ^ ! ? ~ $)'
-                )
-                return
-
-            # Load deps on demand
-            from depends import depends  # type: ignore
-
-            requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
-            depends(requirements)
-
-            import psycopg2  # type: ignore
-
-            conn = None
-            try:
-                # Connect quickly; surface auth/host/db errors
-                conn = psycopg2.connect(
-                    dbname=database,
-                    user=user,
-                    password=password,
-                    host=host,
-                    port=port,
-                    connect_timeout=3,
-                )
-                with conn.cursor() as cur:
-                    # Minimal probe
-                    cur.execute('SELECT 1')
-                    # Explicit type check - surfaces provider error if pgvector is not installed
-                    cur.execute('SELECT NULL::vector')
-                    cur.fetchone()
-            finally:
-                try:
-                    if conn is not None:
-                        conn.close()
-                except Exception:
-                    pass
-        except Exception as e:
-            warning(_format_error(e))
-
-
-def _format_error(e: Exception) -> str:
-    """Concise error string for psycopg2 exceptions.
-
-    psycopg2 errors carry SQL fragment + caret context on subsequent lines
-    that are noisy in an LLM transcript, so we keep only the first line of
-    the message. Anything else (including the case where ``psycopg2`` is
-    not installed) falls back to ``str(e).strip()``.
-    """
-    try:
-        from psycopg2 import OperationalError, ProgrammingError  # type: ignore
-        import socket
-
-        if isinstance(e, (OperationalError, ProgrammingError, socket.timeout)):
-            msg = str(e).strip()
-            return msg.splitlines()[0] if msg else msg
-    except Exception:
-        pass
-    return str(e).strip()
+        return Store(logical_type, config, bag, client)

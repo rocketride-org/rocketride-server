@@ -147,7 +147,26 @@ public:
     void infoFmt(TextView fmt, Args &&...args) noexcept {
         auto infoMsg = _fmt(fmt, std::forward<Args>(args)...);
         auto val = json::parse(infoMsg);
-        ASSERTD_MSG(val, "Failed to parse info object format", infoMsg);
+
+        // A VALUE THE CALLER FORMATTED IN DECIDES WHETHER THIS IS JSON, and
+        // those values are file names and service keys: one quote, brace or
+        // backslash in a name and the text is not JSON any more. This was an
+        // ASSERTD, which checks in release builds too, so such a name ended
+        // the engine and every task in it while the engine was trying to
+        // LOG. It is reported and the task goes on.
+        //
+        // Not silently, though: a message that cannot be read is a fault in
+        // the caller's format or in what it formatted, and the warning
+        // carries the text so it can be found. Both callers in this
+        // repository now build their object instead, which is what makes
+        // this branch unreachable from them rather than merely survivable
+        if (!val) {
+            warning(APERR(Ec::InvalidJson,
+                          "A monitor message could not be read as json:",
+                          infoMsg));
+            return;
+        }
+
         info(*val);
     }
 

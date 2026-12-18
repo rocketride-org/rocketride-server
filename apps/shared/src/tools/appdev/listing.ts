@@ -29,10 +29,11 @@
  * projections read the draft out of a parsed package.json object and write
  * it back in, so every host (VSCode over native files, web over the store
  * VFS) shares one round-trip contract. The caller owns the read/parse and
- * serialize/write halves.
+ * serialize/write halves. The form helpers at the end let a form that stays
+ * mounted save only what it changed and pick up a file changed under it.
  */
 
-import type { BillingPlan, ListingDraft } from './types';
+import type { BillingPlan, ListingDraft, ListingPatch } from './types';
 
 /** A parsed package.json object carrying an appManifest block. */
 export interface PackageJsonLike {
@@ -71,31 +72,35 @@ export function projectListing(pkg: PackageJsonLike): ListingDraft {
 }
 
 /**
- * Writes the draft back into the parsed package.json's appManifest — name,
- * description, mode, billing.plans, and the packaging fields (icon, readme,
- * include, typecheck). Plan metadata rides along verbatim; other billing
- * keys are preserved. Empty values DELETE their key (an empty plan list
- * removes billing.plans and an emptied billing block entirely; '' icon or
- * readme and an empty include list drop the manifest key) so the manifest
- * never accumulates dead fields. Packaging fields are only touched when the
- * draft carries them (the STORE tab's save omits them; the PACKAGE tab's
- * save owns them).
+ * Writes the fields a save CARRIES back into the parsed package.json's
+ * appManifest — name, description, mode, billing.plans, and the packaging
+ * fields (icon, readme, include, typecheck). A field absent from the patch
+ * is left as it is, so each pane persists only what it owns (the STORE tab:
+ * mode + plans; the PACKAGE tab: the rest) and a Store save can never write
+ * a stale name over a Package save. Plan metadata rides along verbatim;
+ * other billing keys are preserved. Empty values DELETE their key (an empty
+ * plan list removes billing.plans and an emptied billing block entirely; ''
+ * icon or readme and an empty include list drop the manifest key) so the
+ * manifest never accumulates dead fields. The twin of the SDK's
+ * saveAppListing, which the VS Code host uses on the same manifest.
  *
  * @param pkg - The parsed package.json object (mutated in place).
- * @param listing - The draft to persist.
+ * @param listing - The fields to persist.
  */
-export function applyListing(pkg: PackageJsonLike, listing: ListingDraft): void {
+export function applyListing(pkg: PackageJsonLike, listing: ListingPatch): void {
 	if (!pkg.appManifest) pkg.appManifest = {};
 	const manifest = pkg.appManifest as Record<string, unknown>;
-	manifest.name = listing.name;
-	manifest.description = listing.description;
-	manifest.mode = listing.mode;
-	const billing = manifest.billing as Record<string, unknown> | undefined;
-	if (listing.plans.length > 0) {
-		manifest.billing = { ...(billing ?? {}), plans: listing.plans };
-	} else if (billing) {
-		delete billing.plans;
-		if (Object.keys(billing).length === 0) delete manifest.billing;
+	if (listing.name !== undefined) manifest.name = listing.name;
+	if (listing.description !== undefined) manifest.description = listing.description;
+	if (listing.mode !== undefined) manifest.mode = listing.mode;
+	if (listing.plans !== undefined) {
+		const billing = manifest.billing as Record<string, unknown> | undefined;
+		if (listing.plans.length > 0) {
+			manifest.billing = { ...(billing ?? {}), plans: listing.plans };
+		} else if (billing) {
+			delete billing.plans;
+			if (Object.keys(billing).length === 0) delete manifest.billing;
+		}
 	}
 	if (listing.icon !== undefined) {
 		if (listing.icon) manifest.icon = listing.icon;
@@ -115,4 +120,71 @@ export function applyListing(pkg: PackageJsonLike, listing: ListingDraft): void 
 		if (listing.typecheck) delete manifest.typecheck;
 		else manifest.typecheck = false;
 	}
+}
+
+// =============================================================================
+// FORM DRAFTS — what a form changed, and a draft carried onto a fresh read
+// =============================================================================
+
+/** A listing field a form edits and saves (every field a patch may carry). */
+export type ListingField = keyof ListingPatch;
+
+/**
+ * The compare form of one field, defaults applied, so an absent value and its
+ * default (no include list and [], no typecheck flag and true) read as equal.
+ *
+ * @param d - The listing.
+ * @param field - The field to read.
+ * @returns A stable JSON string for equality comparison.
+ */
+function fieldValue(d: ListingDraft, field: ListingField): string {
+	switch (field) {
+		case 'mode':
+			return JSON.stringify(d.mode ?? 'free');
+		case 'plans':
+			return JSON.stringify(d.plans ?? []);
+		case 'include':
+			return JSON.stringify(d.include ?? []);
+		case 'typecheck':
+			return JSON.stringify(d.typecheck !== false);
+		default:
+			return JSON.stringify(d[field] ?? '');
+	}
+}
+
+/**
+ * The fields of `fields` whose draft value differs from the value the draft
+ * started from, carrying the draft's values: the patch a form saves. A field
+ * the user did not touch is absent, so the writer leaves it as it is on disk,
+ * even when the file changed after the form loaded it.
+ *
+ * @param base - The saved listing the draft started from.
+ * @param draft - The form's draft.
+ * @param fields - The fields the form owns.
+ * @returns The changed fields only (empty when the form is clean).
+ */
+export function changedListingFields(base: ListingDraft, draft: ListingDraft, fields: readonly ListingField[]): ListingPatch {
+	const patch: Record<string, unknown> = {};
+	for (const field of fields) {
+		if (fieldValue(draft, field) !== fieldValue(base, field)) patch[field] = draft[field];
+	}
+	return patch as ListingPatch;
+}
+
+/**
+ * Carries a form's edits onto a fresh read of the listing: every field the
+ * user changed (of `fields`) keeps the draft's value, and every other field
+ * takes the fresh value. A clean draft therefore comes back as the fresh read
+ * itself, exactly what a new load would show. A fresh read of another app (a
+ * different appId), or no draft yet, is taken as it is.
+ *
+ * @param base - The saved listing the draft started from, or null before the first load.
+ * @param draft - The form's draft, or null before the first load.
+ * @param fresh - The listing just read from disk.
+ * @param fields - The fields the form owns.
+ * @returns The draft to show over the fresh baseline.
+ */
+export function rebaseListingDraft(base: ListingDraft | null, draft: ListingDraft | null, fresh: ListingDraft, fields: readonly ListingField[]): ListingDraft {
+	if (!base || !draft || base.appId !== fresh.appId) return fresh;
+	return { ...fresh, ...changedListingFields(base, draft, fields) };
 }

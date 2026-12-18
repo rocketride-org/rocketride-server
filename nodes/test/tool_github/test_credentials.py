@@ -19,8 +19,8 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 
-from ._fake_github import FakeGitHub, app, app_config, claims, dispatch, real_node
-from ._stubs import scoped_stubs
+from ._fake_github import CONNECTION_TOKEN, FakeGitHub, app, app_config, claims, dispatch, install, real_node
+from ._stubs import conn_config, flat_config, scoped_stubs
 
 SENTINEL = 'ghp_sentinel_never_echo_2592pr3'
 
@@ -28,21 +28,39 @@ SENTINEL = 'ghp_sentinel_never_echo_2592pr3'
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     return fake
 
 
 def _begin_error(cfg) -> str:
-    """The message beginGlobal raises for ``cfg``."""
-    with scoped_stubs(cfg):
-        from tool_github.IGlobal import IGlobal
+    """The message the node's readers raise for ``cfg`` (a call's options, then the control's auth), on the flat config.
 
-        glb = IGlobal()
-        glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
-        glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig={})
+    Past the schema on purpose: it stores a credentialMap as the form's rows, so the
+    object, JSON-text, bad-key and bad-value cases here are the node's own checks.
+    """
+    with scoped_stubs(cfg):
+        from tool_github import node_config
+
+        view = flat_config(cfg)
         with pytest.raises(ValueError) as error:
-            glb.beginGlobal()
+            node_config.read_options(view)
+            node_config.read_auth(view)
         return str(error.value)
+
+
+def _validate_warnings(cfg) -> list[str]:
+    """The warnings the package validator emits for ``cfg``, on the same flat config."""
+    with scoped_stubs(cfg):
+        from rocketlib import warning
+        from tool_github.IValidator import IValidator
+
+        validator = IValidator()
+        # The views the resolver would serve, handed in directly (see _begin_error): the
+        # restricted one for the auth, the full one for the options (params)
+        validator._config_restricted = flat_config(cfg)
+        validator._config_view = flat_config(cfg)
+        validator.validateConfig()
+        return [str(call.args[0]) for call in warning.call_args_list]
 
 
 # ---------------------------------------------------------------------------
@@ -52,10 +70,10 @@ def _begin_error(cfg) -> str:
 MAP = {'acme/payments': 'tok-exact', 'acme/*': 'tok-owner', '*': 'tok-default'}
 
 
-@pytest.mark.parametrize('form', ['object', 'json-text'])
-def test_map_precedence_exact_then_owner_then_default(github, form):
-    raw = MAP if form == 'object' else json.dumps(MAP)
-    with real_node({'credentialMap': raw}) as inst:
+def test_map_precedence_exact_then_owner_then_default(github):
+    # Stored as the form's rows (the schema's array leaf); the test stubs store the terse
+    # object form that way. A whole map as JSON text is not storable in the property model.
+    with real_node({'credentialMap': MAP}) as inst:
         glb = inst.IGlobal
         assert glb.get_token('acme/payments') == 'tok-exact'
         assert glb.get_token('acme/web') == 'tok-owner'
@@ -69,10 +87,8 @@ def test_map_precedence_exact_then_owner_then_default(github, form):
 ROWS = [{'credentialRepository': key, 'credentialValue': value} for key, value in MAP.items()]
 
 
-@pytest.mark.parametrize('form', ['rows', 'rows-json-text'])
-def test_map_rows_from_the_canvas_form_match_like_the_object(github, form):
-    raw = ROWS if form == 'rows' else json.dumps(ROWS)
-    with real_node({'credentialMap': raw}) as inst:
+def test_map_rows_from_the_canvas_form_match_like_the_object(github):
+    with real_node({'credentialMap': ROWS}) as inst:
         glb = inst.IGlobal
         assert glb.get_token('acme/payments') == 'tok-exact'
         assert glb.get_token('acme/web') == 'tok-owner'
@@ -270,20 +286,37 @@ def test_map_that_is_not_an_object_fails_at_start(raw):
     assert SENTINEL not in message
 
 
-@pytest.mark.parametrize(
-    ('raw', 'expected'),
-    [
-        ('${ROCKETRIDE_GITHUB_MAP}', 'credentialMap is set to ${ROCKETRIDE_GITHUB_MAP}, but no variable'),
-        ({'acme/*': '${ROCKETRIDE_ACME_TOKEN}'}, 'entry for owner acme is set to ${ROCKETRIDE_ACME_TOKEN}, but no'),
-        ({'acme/*': {'appId': '1', 'privateKey': '${ROCKETRIDE_KEY}'}}, 'entry for owner acme: privateKey is set to'),
-        ({'*': 'pre-${ROCKETRIDE_TOKEN}'}, 'default entry uses the placeholder ${ROCKETRIDE_TOKEN}, but no'),
-        ({'acme/*': '<REDACTED>'}, 'does not start with ROCKETRIDE_'),
-    ],
-)
-def test_unfilled_placeholders_fail_at_start_naming_the_variable(raw, expected):
+#: What a credentialMap value holding <REDACTED> is refused with, after the entry it sits in
+HOLDS = "holds <REDACTED> in place of a credential; write the credential itself in the node's Credential map setting"
+
+
+def _read_map(raw):
+    """The CredentialMap the node reads from ``raw``."""
+    with scoped_stubs({'credentialMap': raw}):
+        from tool_github import node_config
+
+        return node_config.read_credential_map(raw)
+
+
+@pytest.mark.parametrize('raw', ['<REDACTED>', {'acme/*': '<REDACTED>'}])
+def test_redacted_fails_at_start_naming_the_entry_and_the_setting(raw):
+    where = 'credentialMap' if isinstance(raw, str) else 'the credentialMap entry for owner acme'
     message = _begin_error({'credentialMap': raw})
-    assert expected in message
-    assert 'user-owned run' in message or 'ROCKETRIDE_<name>' in message
+    assert message == f'tool_github: {where} {HOLDS}'
+
+
+@pytest.mark.parametrize('form', ['object', 'json-text'])
+@pytest.mark.parametrize('token', ['${ROCKETRIDE_ACME_TOKEN}', 'pre-${ROCKETRIDE_TOKEN}', '${ROCKETRIDE_A', '${}'])
+def test_a_token_holding_dollar_brace_is_a_token_as_written(form, token):
+    # Nothing fills a ${...} and nothing refuses one: GitHub's own reply is what the author sees
+    credential_map = {'acme/*': token, '*': 'literal-token'}
+    raw = credential_map if form == 'object' else json.dumps(credential_map)
+    try:
+        read = _read_map(raw)
+    except ValueError as refused:
+        pytest.fail(f'the map was refused: {refused}')
+    assert read.match('acme/api').token('acme/api') == token
+    assert read.match('beta/web').token('beta/web') == 'literal-token'
 
 
 @pytest.mark.parametrize(
@@ -330,77 +363,38 @@ def test_with_a_map_an_incomplete_node_credential_still_fails_at_start():
 
 def _begin_and_warning(cfg) -> tuple[str, list[str]]:
     """The beginGlobal error and the validateConfig warnings for ``cfg``."""
-    message = _begin_error(cfg)
-    with scoped_stubs(cfg):
-        from tool_github.IGlobal import IGlobal, warning
-
-        glb = IGlobal()
-        glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig={})
-        glb.validateConfig()
-        warnings = [str(call.args[0]) for call in warning.call_args_list]
-    return message, warnings
+    return _begin_error(cfg), _validate_warnings(cfg)
 
 
-INCOMPLETE = 'has a "${" that does not start a complete ${ROCKETRIDE_<name>} placeholder'
-
-
-@pytest.mark.parametrize('form', ['object', 'json-text'])
-@pytest.mark.parametrize('after', ['token', 'pem'])
-def test_an_unterminated_placeholder_never_prints_what_follows(rsa_private_key_pem, form, after):
-    following = {'*': SENTINEL} if after == 'token' else {'beta/*': app(rsa_private_key_pem, '1', '5')}
-    credential_map = {'acme/*': '${ROCKETRIDE_A', **following}
-    raw = credential_map if form == 'object' else json.dumps(credential_map)
-    message, warnings = _begin_and_warning({'credentialMap': raw})
+def test_a_token_with_a_space_is_refused_as_any_such_token_without_the_value():
+    message, warnings = _begin_and_warning({'credentialMap': {'*': '${not a name}', 'x/y': SENTINEL}})
     assert (
         message
-        == f'tool_github: the credentialMap entry for owner acme {INCOMPLETE} (only ROCKETRIDE_ variables resolve); check the braces and the variable name'
+        == 'tool_github: the credentialMap default entry must be a non-empty token without spaces or line breaks'
     )
     assert warnings == [message]
-    body = rsa_private_key_pem.split('\n')[1]
-    for text in (message, *warnings):
-        assert SENTINEL not in text
-        assert body not in text
-        assert 'BEGIN' not in text
+    assert SENTINEL not in message and 'not a name' not in message
 
 
-@pytest.mark.parametrize(
-    'value', ['${ROCKETRIDE_A', '${not a name}', '${ROCKETRIDE-X}', '${}', f'{SENTINEL}${{', '${ghp_secret_look}']
-)
-def test_any_other_dollar_brace_is_refused_without_the_value(value):
-    message, warnings = _begin_and_warning({'credentialMap': {'*': value, 'x/y': SENTINEL}})
-    assert message.startswith(f'tool_github: the credentialMap default entry {INCOMPLETE}')
-    assert warnings == [message]
-    assert SENTINEL not in message
-    assert 'ghp_secret_look' not in message
-
-
-def test_an_unterminated_placeholder_in_an_app_field_is_refused(rsa_private_key_pem):
-    entry = {'appId': '${ROCKETRIDE_APP', 'privateKey': rsa_private_key_pem}
+def test_a_private_key_holding_dollar_brace_is_read_as_its_text_and_never_printed():
+    # Not a PEM: refused as any malformed key is, naming the entry, never the text
+    entry = {'appId': '1', 'privateKey': '${ROCKETRIDE_KEY}'}
     message, _ = _begin_and_warning({'credentialMap': {'acme/api': entry}})
-    assert message.startswith(f'tool_github: the credentialMap entry for acme/api: appId {INCOMPLETE}')
-    assert 'BEGIN' not in message
+    assert message.startswith('tool_github: the credentialMap entry for acme/api: ')
+    assert 'placeholder' not in message and 'ROCKETRIDE_KEY' not in message
 
 
-def test_a_whole_map_text_that_is_not_json_names_only_a_line_and_column():
-    message, warnings = _begin_and_warning({'credentialMap': '${ROCKETRIDE_A {"*": "' + SENTINEL + '"}'})
+@pytest.mark.parametrize('raw', ['${ROCKETRIDE_GITHUB_MAP}', '${ROCKETRIDE_A {"*": "' + SENTINEL + '"}'])
+def test_a_whole_map_text_that_is_not_json_names_only_a_line_and_column(raw):
+    message, warnings = _begin_and_warning({'credentialMap': raw})
     assert message == 'tool_github: credentialMap is not valid JSON (line 1, column 1)'
     assert warnings == [message]
 
 
-def test_placeholders_inside_a_map_given_as_json_text_say_they_are_not_resolved():
-    # The variable held the whole map; its own placeholders were never scanned again.
-    raw = json.dumps({'acme/*': '${ROCKETRIDE_PAYMENTS}', '*': 'literal-token'})
-    message, _ = _begin_and_warning({'credentialMap': raw})
-    assert message.startswith(
-        'tool_github: the credentialMap entry for owner acme still holds the placeholder ${ROCKETRIDE_PAYMENTS}. '
-        'Placeholders inside a credentialMap given as JSON text'
-    )
-    assert 'literal-token' not in message
-
-
 @pytest.mark.parametrize('token', [f'{SENTINEL}\nsecond-half', f'{SENTINEL} second-half', f'{SENTINEL}\tsecond-half'])
 def test_a_node_token_with_inner_whitespace_fails_at_start_without_the_token(token):
-    message, warnings = _begin_and_warning({'token': token})
+    # The PAT branch's token is read beside a map only (without one the node holds none)
+    message, warnings = _begin_and_warning({'token': token, 'credentialMap': {'acme/api': 'ghp_map'}})
     assert message == 'tool_github: token must not contain spaces or line breaks'
     assert warnings == [message]
     assert SENTINEL not in message
@@ -446,22 +440,30 @@ def test_keys_that_differ_only_in_case_fail_at_start():
     assert message == 'tool_github: the credentialMap entry for owner acme appears twice (keys are not case sensitive)'
 
 
-@pytest.mark.parametrize('raw', ['', '   ', {}, None, '{}'])
-def test_an_empty_map_means_the_node_credential(github, raw):
-    assert _begin_error({'credentialMap': raw}) == 'tool_github: token is required'
-    with real_node({'credentialMap': raw, 'token': 'ghp_node'}) as inst:
+@pytest.mark.parametrize('raw', ['', '   ', {}, [], None])
+def test_an_empty_map_means_the_nodes_connection(github, raw):
+    # Empty as the service's credentials "when" reads a null: the node fetches its connection's
+    # token, and reads none of its own
+    with scoped_stubs({'credentialMap': raw}):
+        from tool_github import node_config
+
+        assert node_config.read_auth(flat_config({'credentialMap': raw})) == {'authType': 'pat', 'connection': True}
+    # Only the forms the schema stores reach the node through the resolver: an absent
+    # map or an empty one (the text forms are the parser's own case above).
+    stored = None if isinstance(raw, str) and raw else raw
+    with real_node({'credentialMap': stored, 'token': 'ghp_node'}) as inst:
         assert inst.IGlobal.credential_map is None
-        assert inst.IGlobal.get_token('a/b') == 'ghp_node'
+        assert inst.IGlobal.on_connection is True
+        assert inst.IGlobal.get_token('a/b') == CONNECTION_TOKEN
+
+
+def test_a_map_that_parses_to_no_rows_still_needs_the_node_token():
+    # Not empty as the server reads it (JSON text of an empty object), so no connection: as before
+    assert _begin_error({'credentialMap': '{}'}) == 'tool_github: token is required'
 
 
 def test_validate_config_warns_with_the_start_message_without_raising():
-    with scoped_stubs({'credentialMap': {'acme': SENTINEL}}):
-        from tool_github.IGlobal import IGlobal, warning
-
-        glb = IGlobal()
-        glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig={})
-        glb.validateConfig()
-        messages = [call.args[0] for call in warning.call_args_list]
+    messages = _validate_warnings({'credentialMap': {'acme': SENTINEL}})
     assert len(messages) == 1
     assert messages[0].startswith('tool_github: credentialMap key 1 is not a repository (owner/repo)')
 
@@ -533,7 +535,7 @@ def test_installation_lookup_failures_name_the_repository_never_the_jwt(
     monkeypatch, github, rsa_private_key_pem, failure, expected
 ):
     if failure == 'transport':
-        monkeypatch.setattr(requests, 'request', Mock(side_effect=requests.ConnectionError('dns down')))
+        install(monkeypatch, Mock(side_effect=requests.ConnectionError('dns down')))
     elif failure == 'body':
         github.routes[('GET', '/repos/acme/api/installation')] = None
         github.installations['acme/api'] = 'not-an-id'
@@ -599,7 +601,7 @@ def test_map_app_entries_find_installations_with_their_own_app(github, rsa_priva
 @pytest.mark.parametrize('line_breaks', ['escaped', 'raw'])
 def test_map_app_entries_given_as_json_text_work_like_objects(github, rsa_private_key_pem, line_breaks):
     # The canvas form edits every value as text, so an App entry arrives as its JSON text. A
-    # placeholder resolved into it puts the PEM's line breaks in the string as they are.
+    # value pasted into it may hold the PEM's line breaks in the string as they are.
     github.installations = {'beta/web': 22}
     text = json.dumps(app(rsa_private_key_pem, '222'))
     if line_breaks == 'raw':
@@ -633,25 +635,30 @@ def test_services_json_lets_the_canvas_edit_the_map_as_rows_with_a_masked_creden
     # A free-form map of strings renders in the canvas with the form library's bare defaults
     # (a "newKey Key" label, an unlabeled value, an icon-less remove button): the canvas has
     # templates for lists but none for additional properties. Rows of two named columns use
-    # the canvas's list templates and its masked API key widget, like tool_http_request's
-    # default headers.
+    # the canvas's list templates and its secret widget, like tool_http_request's default
+    # headers; the map is declared in the property model beside the auth selector.
+    import importlib.util
     from pathlib import Path
 
-    text = (Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github' / 'services.json').read_text(
-        encoding='utf-8'
-    )
-    services = json.loads('\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//')))
-    field = services['fields']['github.credentialMap']
+    here = Path(__file__).resolve()
+    spec = importlib.util.spec_from_file_location('_github_discovery', here.parents[1] / 'framework' / 'discovery.py')
+    discovery = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(discovery)
+    services = discovery._parse_service_json(str(here.parents[2] / 'src' / 'nodes' / 'tool_github' / 'services.json'))
+    definitions = services['propertyDefinitions']
+    field = definitions['github.credentialMap']
     assert field['type'] == 'array'
     assert field['items'] == {'type': 'object', 'properties': ['github.credentialRepository', 'github.credentialValue']}
     assert field['default'] == []
-    assert field['secure'] is True
-    assert services['fields']['github.credentialRepository']['type'] == 'string'
-    value = services['fields']['github.credentialValue']
+    assert field['secret'] is True
+    assert definitions['github.credentialRepository']['type'] == 'string'
+    value = definitions['github.credentialValue']
     assert value['type'] == 'string'
-    assert value['secure'] is True
-    assert value['ui'] == {'ui:widget': 'ApiKeyWidget'}
-    assert services['preconfig']['profiles']['default']['credentialMap'] == []
+    assert value['secret'] is True
+    assert 'github.credentialMap' in services['properties']
+    # The node's own credential is optional once a map serves the calls: the node checks it
+    assert 'required' not in definitions['github.token']
+    assert 'required' not in definitions['github.appId']
 
 
 # ---------------------------------------------------------------------------
@@ -743,20 +750,20 @@ def test_tokens_are_cached_and_refreshed_per_installation(rsa_private_key_pem):
 
         glb = IGlobal()
         glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
-        glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig={})
+        glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
         glb.beginGlobal()
         installations = {'acme/api': '11', 'beta/web': '22'}
         expiries = {'11': [2000.0, 5000.0], '22': [3000.0]}
         minted = []
 
-        def mint(app_id, pem, installation):
+        def mint(app_id, pem, installation, session=None):
             minted.append(installation)
             return f'tok-{installation}-{len(minted)}', expiries[installation].pop(0)
 
         with (
             patch(
                 'tool_github.credentials.github_client.find_repo_installation',
-                side_effect=lambda a, p, r: installations[r],
+                side_effect=lambda a, p, r, session=None: installations[r],
             ),
             patch('tool_github.credentials.github_client.mint_installation_token', side_effect=mint),
             patch('tool_github.credentials.time.time') as clock,
@@ -784,12 +791,12 @@ def test_two_refreshes_keep_every_token_a_secret(rsa_private_key_pem):
 
         glb = IGlobal()
         glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
-        glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig={})
+        glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
         glb.beginGlobal()
         expiries = iter([2000.0, 3000.0, 4000.0])
         minted = []
 
-        def mint(app_id, pem, installation):
+        def mint(app_id, pem, installation, session=None):
             minted.append(f'tok-{len(minted) + 1}')
             return minted[-1], next(expiries)
 
@@ -840,6 +847,7 @@ def test_secrets_cover_every_credential_and_minted_token(github, rsa_private_key
     assert '' not in secrets
 
 
+@pytest.mark.full
 def test_dropping_one_installations_token_does_not_wait_for_another_slots_mint(github, rsa_private_key_pem):
     github.installations = {'acme/api': 11, 'beta/api': 22}
     with real_node(app_config(rsa_private_key_pem)) as inst:
@@ -894,5 +902,5 @@ def test_invalid_default_repository_is_refused_at_start_without_echoing_it(githu
 
 def test_default_repository_is_stripped_and_used_for_routing(github):
     with real_node({'credentialMap': {'acme/api': 'tok-exact'}, 'defaultRepo': ' acme/api '}) as inst:
-        assert inst.IGlobal.default_repo == 'acme/api'
-        assert inst.IGlobal.get_token(inst.IGlobal.default_repo) == 'tok-exact'
+        assert inst._options().default_repo == 'acme/api'
+        assert inst.IGlobal.get_token(inst._options().default_repo) == 'tok-exact'

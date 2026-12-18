@@ -26,8 +26,10 @@
 import React, { useState, useMemo, type CSSProperties } from 'react';
 import { commonStyles } from '../../../themes/styles';
 import { Modal } from '../../../components/modal/Modal';
+import { Banner } from '../../../components/banner/Banner';
 import { PlanPicker, planAmount } from '../../checkout/PlanPicker';
 import type { CheckoutPlan } from '../../checkout/types';
+import { owedNotice } from '../../account/components/billingReads';
 
 // =============================================================================
 // STYLES
@@ -57,6 +59,11 @@ const S = {
 		fontWeight: 600,
 	} as CSSProperties,
 
+	/** Spacing above the Banner saying part of the purchase pays for tokens already used. */
+	owed: {
+		marginTop: 8,
+	} as CSSProperties,
+
 	/** Error message. */
 	error: {
 		marginTop: 8,
@@ -72,6 +79,20 @@ const S = {
 // PROPS
 // =============================================================================
 
+/**
+ * The purchase status of a pack paid on Stripe's Checkout page instead of with
+ * a card on file: the page has been opened, and the tokens arrive when Stripe
+ * confirms the payment.
+ */
+export const TOPUP_OPENED_CHECKOUT = 'opened_checkout';
+
+/**
+ * How the server's refusal of a card-on-file purchase begins when the org has
+ * no card on file (the SaaS extension's own sentence). The purchase then goes
+ * to Stripe's Checkout page.
+ */
+export const NO_CARD_ON_FILE = 'No payment method on file';
+
 /** Props for the TopUpModal component. */
 export interface TopUpModalProps {
 	/** All plans from app_prices -- the modal filters to kind='topup'. */
@@ -80,6 +101,25 @@ export interface TopUpModalProps {
 	onPurchase: (plan: CheckoutPlan) => Promise<{ status: string; clientSecret?: string }>;
 	/** Called when the modal is dismissed. */
 	onClose: () => void;
+	/** Tokens already used past the balance; the purchase pays for them first. Absent or 0 = none. */
+	owedTokens?: number;
+}
+
+// =============================================================================
+// HELPERS
+// =============================================================================
+
+/**
+ * The tokens a top-up pack grants, read from its plan metadata
+ * (`credits.initial.tokens`), or null when the pack does not say.
+ *
+ * @param plan - The selected pack.
+ * @returns The token count, or null.
+ */
+function packTokens(plan: CheckoutPlan | null): number | null {
+	const credits = (plan?.metadata as { credits?: { initial?: Record<string, unknown> } } | null | undefined)?.credits;
+	const tokens = credits?.initial?.tokens;
+	return typeof tokens === 'number' ? tokens : null;
 }
 
 // =============================================================================
@@ -87,7 +127,7 @@ export interface TopUpModalProps {
 // =============================================================================
 
 /** Modal dialog for purchasing token top-up packs. */
-export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClose }) => {
+export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClose, owedTokens = 0 }) => {
 	const [selectedPlan, setSelectedPlan] = useState<CheckoutPlan | null>(null);
 	const [purchasing, setPurchasing] = useState(false);
 	const [success, setSuccess] = useState(false);
@@ -98,6 +138,9 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 		() => plans.filter((p) => p.metadata?.kind === 'topup' && p.isActive !== false),
 		[plans],
 	);
+
+	// Tokens the selected pack grants (null when it does not say).
+	const granted = packTokens(selectedPlan);
 
 	/** Handle purchase confirmation. */
 	const handleConfirm = async () => {
@@ -110,6 +153,9 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 				setSuccess(true);
 				// Auto-close after a brief success display
 				setTimeout(() => onClose(), 1500);
+			} else if (result.status === TOPUP_OPENED_CHECKOUT) {
+				// Paid on Stripe's page: nothing more to do here.
+				onClose();
 			} else if (result.status === 'requires_action') {
 				// 3DS required -- for now show a message; full inline handling is future work
 				setError('Your card requires additional verification. Please try using the Stripe billing portal.');
@@ -176,6 +222,13 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 						selectedPlan={selectedPlan}
 						onSelectPlan={setSelectedPlan}
 					/>
+
+					{/* Tokens already used past the balance come off this purchase first. */}
+					{owedTokens > 0 && (
+						<div style={S.owed}>
+							<Banner variant="info">{owedNotice(owedTokens, granted)}</Banner>
+						</div>
+					)}
 
 					{/* Error banner */}
 					{error && <div style={S.error}>{error}</div>}

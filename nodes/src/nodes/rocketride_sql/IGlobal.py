@@ -21,94 +21,43 @@
 # SOFTWARE.
 # =============================================================================
 
-from typing import Any, Dict
+"""RocketRide SQL global state: the node's settings, and nothing else.
 
-from rocketlib import warning
+The node reaches its database through the database door (``self.database`` on its instance), which the server
+serves: the gateway holds the connection, the credential and the reflected schema. Every caller whose resolved
+configuration is the same shares this IGlobal, and @me or @team reaches a different database for each caller, so nothing
+here may belong to a database: no engine, no DSN, no schema. It holds only what the configuration determines.
+"""
 
-from ai.common.config import Config
-from ai.common.database import DatabaseGlobalBase
-from ai.common.rocketride_db import (
-    DsnNotDelivered,
-    db_target,
-    parse_dsn_fields,
-    resolve_rocketride_dsn,
-    to_sqlalchemy_url,
-)
+from typing import Any, Mapping
+
+from rocketlib import IGlobalBase
+
+from ai.common.database.db_global_base import DEFAULT_MAX_EXECUTE_ROWS, execute_settings
 
 
-class IGlobal(DatabaseGlobalBase):
-    """RocketRide cloud SQL global state.
+class IGlobal(IGlobalBase):
+    """RocketRide SQL settings: the raw-SQL gate, its row cap, the retry count, the description and the table."""
 
-    Identical to the generic PostgreSQL node in every respect except one: it
-    takes **no** connection config. Instead of reading host/user/password, it
-    reads the DSN the task engine delivered for its ``scope`` / ``target``
-    (see ``ai.common.rocketride_db``). Everything else — schema reflection,
-    EXPLAIN validation, the structured query surface, and the raw EXECUTE
-    path — is inherited unchanged from the base.
-    """
+    # The settings DatabaseInstanceBase reads off its IGlobal, read from the configuration in beginGlobal
+    allow_execute: bool = False
+    max_execute_rows: int = DEFAULT_MAX_EXECUTE_ROWS
+    max_validation_attempts: int = 5
+    db_description: str = ''
+    table: str = ''
 
-    # PgBouncer already pools, capping each tenant database at 3 server connections per pooler.
-    POOL_SIZE = 2
-    MAX_OVERFLOW = 2
+    def beginGlobal(self) -> None:
+        """Read the node's settings from its configuration; nothing is connected or reflected."""
+        self.read_settings(self.config)
 
-    # Cache the resolved DSN between the paired _connection_params /
-    # _build_connection_url calls the base makes in beginGlobal and
-    # validateConfig, so both come from a single resolution.
-    _dsn: str = ''
+    def read_settings(self, config: Mapping[str, Any]) -> None:
+        """Read the node's settings from a resolved configuration.
 
-    def validateConfig(self):
-        """Save-time probe. Outside a task no DSN is delivered (the server
-        process has no run identity), so only the static checks run and
-        connectivity is checked when the pipeline runs. Inside a task the
-        base's SELECT 1 probe runs against the delivered DSN.
+        Args:
+            config: The node's configuration (the resolver's view: defaults applied, ``max_attempts`` bounded to
+                [1, 20] by the schema).
         """
-        try:
-            config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            resolve_rocketride_dsn(*db_target(config))
-        except DsnNotDelivered:
-            return
-        except ValueError as e:
-            warning(str(e))
-            return
-        super().validateConfig()
-
-    def _connection_params(self, config: Dict[str, Any]) -> Dict[str, str]:
-        """Read the delivered cloud DSN and expose the pieces the base needs.
-
-        There are no host/user/password fields; the DSN is the one the task
-        engine delivered for this node's ``scope`` / ``target``. Read it once
-        here, cache it for ``_build_connection_url``, and parse out
-        ``database`` so the base's schema-reflection messaging names the real
-        tenant database. ``table`` remains the one structured, user-facing
-        target field.
-        """
-        self._dsn = resolve_rocketride_dsn(*db_target(config))
-        fields = parse_dsn_fields(self._dsn)
-        return {
-            'host': fields['host'],
-            'user': fields['user'],
-            'password': fields['password'],
-            'database': fields['database'] or 'rocketride',
-            'table': config.get('table', 'table').strip(),
-        }
-
-    def _build_connection_url(self, params: Dict[str, str]) -> str:
-        """Return the SQLAlchemy engine URL for the per-tenant cloud DSN.
-
-        The DSN was read and cached in ``_connection_params``, which the base
-        always calls first. Re-reading here would need the node's scope.
-        """
-        if not self._dsn:
-            raise RuntimeError('_connection_params must run before _build_connection_url')
-        return to_sqlalchemy_url(self._dsn)
-
-    def _max_validation_attempts(self, config: Dict[str, Any]) -> int:
-        """Return the EXPLAIN-validation retry count from config (default 5)."""
-        try:
-            return int(config.get('max_attempts', 5))
-        except (ValueError, TypeError):
-            return 5
-
-    def _db_description(self, config: Dict[str, Any]) -> str:
-        """Return the user-provided database description (empty string if unset)."""
-        return config.get('db_description', '')
+        self.allow_execute, self.max_execute_rows = execute_settings(config)
+        self.max_validation_attempts = max(1, int(config['max_attempts']))
+        self.db_description = (config['db_description'] or '').strip()
+        self.table = (config['table'] or '').strip()

@@ -34,6 +34,6 @@ interface Props {
 
 export const MarkdownViewer: React.FC<Props> = ({ content }) => (
 	<div style={viewerStyles.prose}>
-		<MarkdownRenderer content={content} />
+		<MarkdownRenderer content={content} untrusted />
 	</div>
 );

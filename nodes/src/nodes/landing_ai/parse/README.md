@@ -8,10 +8,10 @@ description: "Landing.ai Parse converts PDFs, images and spreadsheets into Markd
 Parses documents with Landing.ai ADE (`client.parse`), emitting Markdown text
 and tables.
 
-- **Protocol:** `landing_ai_parse://`
+- **Protocol:** `rocketride.landing_ai_parse://`
 - **Lanes:** `tags` → `text` (Markdown), `table`
 - **Inputs:** PDF, images, spreadsheets (XLSX/CSV)
-- **Config:** API Key, Model (`dpt-2-latest`), Region
+- **Config:** Model (`dpt-2-latest`); the key and the region are the node's Landing.ai connection's (Settings > Agent Connections)
 
 The document arrives on the `tags` lane as a byte stream (handled by the
 tag-stream state machine in `IInstance.py`) and is passed to the ADE SDK as a
@@ -33,7 +33,7 @@ source node that matches how your files arrive.
 ```json
 {
   "id": "parse_1",
-  "provider": "landing_ai_parse",
+  "provider": "rocketride.landing_ai_parse",
   "config": {},
   "input": [{ "lane": "tags", "from": "source_1" }]
 }

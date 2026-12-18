@@ -34,15 +34,17 @@ state that truthfully, you have not earned the run — do the missing step inste
 1. **Start**: `run_pipeline` with the **inline** pipeline object (there is no filepath mode).
    One-shot text input? Pass `inputs` (a string) — the `result` comes back inline in the same
    call and that run is finished (don't poll it). Otherwise you get
-   `{task_token, projectId, source}`. **Keep `projectId` + `source`** — they key the run-log
+   `{address, projectId, source}`. **Keep `projectId` + `source`** — they key the run-log
    tools if debugging is needed. Reuse a long-lived pipeline with `use_existing: true` (avoids
    "Pipeline is already running"); to force a fresh start, `terminate` then re-run. Two instances
-   of one pipe at once need their own unguessable `tk_` token each, through the SDK's `use()` or
-   `rocketride start --token` (`run_pipeline` has no token parameter).
+   of one pipe at once need their own pipeline id each (`token` in the SDK's `use()`, or
+   `rocketride start --token <id>`), which gives each its own address `developerId.<id>.source`
+   (`run_pipeline` has no such parameter).
 2. **Push input** — pick the tool by the **source** node:
    - Raw text/data → `send_data` (`input` is a **string** — serialize JSON). Result inline.
    - **Files from the host** → start with `run_dropper_pipe` instead: it returns an
-     `upload_url` (multipart-POST the files to it) and a `dropper_url` (browser drag-drop page
+     `upload_url` (a one-time, credential-free link — multipart-POST the files to it with no
+     header; the response carries the next link) and a `dropper_url` (browser drag-drop page
      to hand the user). `send_files` reads paths on the engine host and exists only on a
      local (loopback-bound) engine.
    - `chat` source → **no MCP chat tool exists**; use the SDK fallback below.
@@ -73,7 +75,10 @@ state that truthfully, you have not earned the run — do the missing step inste
 **NEVER block the async event loop** (the #1 runtime failure). No `input()`, `time.sleep`,
 `requests.get`, `readFileSync` inside the async flow — they freeze the websocket keepalive and the
 connection drops (~60s) with `Connection closed` / `Connection closed unexpectedly`. Use async
-equivalents. Secrets stay in `${ROCKETRIDE_*}` env vars (loaded from `.env`), never in code.
+equivalents. The client's own `ROCKETRIDE_URI` / `ROCKETRIDE_APIKEY` come from the environment
+(or `.env`), never from code; a pipeline's keys are the connections chosen for its nodes
+(Settings > Agent Connections), or the node's own key setting for a node with no connection,
+never a `${...}` placeholder (nothing fills one).
 
 ## Gate D — after a successful run (optional, menu)
 > Run succeeded. Result: <summary>. What next? (save to cloud / publish as an app / nothing / debug)
@@ -91,11 +96,12 @@ Saving / publishing is billable / public — treat like an irreversible action (
 | "I'll fetch the output with get_run_result" | No such tool exists. Results come inline from `run_pipeline(inputs)`/`send_data`; run evidence is the `log_*` tools. |
 | "I'll poll once and report 'in progress'" | Poll in a loop to completion; report the final result, not a snapshot. |
 | "I'll read input() for the question" | Blocking I/O kills the event loop. Use async input / pass the question in. |
-| "I'll hardcode the key to test quickly" | `${ROCKETRIDE_*}` always. |
+| "I'll hardcode the key to test quickly" | The key is the connection chosen for the node; only a node with no connection takes it in its own setting. No `${...}` placeholder. |
 | "It failed; I'll retry silently a few times" | Report the failure and ask / hand to debugging; don't burn money on silent retries. |
 | "Save to cloud since they'll probably want it" | Gate D is a choice. Don't publish/bill without an explicit yes. |
 
 ## Supporting files
 - **deep docs** — for exact SDK semantics (use/send/chat/get_task_status, async patterns), fetch
-  ONE page: `../rocketride-building-pipelines/tools/fetch-doc.py /clients/python.md` (Python SDK)
-  or `… /clients/typescript/pipelines.md` (TypeScript `use()` and running pipelines). Never `llms-full.txt`.
+  ONE page: `../rocketride-building-pipelines/tools/fetch-doc.py /clients/python/reference.md` (every
+  Python SDK method with its signature) or `… /clients/typescript/pipelines.md` (TypeScript `use()` and
+  running pipelines). Never `llms-full.txt`.

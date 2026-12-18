@@ -33,6 +33,10 @@
 import type { RocketRideClient } from './client.js';
 import type { ConnectResult } from './types/client.js';
 import type { OrgDetail, DeleteOrgPrecheck, ApiKeyRecord, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, CreateKeyParams, InviteMemberParams, InvitedMember, TeamMemberParams } from './types/account.js';
+import { CommandException } from './exceptions/index.js';
+
+/** The refusal of every stored-environment call; the server words it the same way. */
+const STORED_ENV_REMOVED = 'Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).';
 
 // =============================================================================
 // ACCOUNT API CLASS
@@ -72,9 +76,20 @@ export class AccountApi {
 	}
 
 	/**
-	 * Sets the user's DEV team — the team dev-mode runs bill to and whose environment layer applies.
+	 * Sets the user's TEAM ORDER in the active organization: the teams `@team` resolution walks.
+	 * The first team that publishes a name answers for it; the first team overall is the HOME
+	 * team — dev-mode runs bill to it. Teams left out follow in membership order.
 	 *
-	 * @param teamId - The team ID to set as default.
+	 * @param order - Team IDs, the home team first (it must carry `task.control`).
+	 */
+	async setTeamOrder(order: string[]): Promise<void> {
+		await this.client.call('rrext_account_me', { subcommand: 'set_team_order', teamOrder: [...order] });
+	}
+
+	/**
+	 * Makes a team the user's HOME team: moves it to the front of their team order.
+	 *
+	 * @param teamId - The team ID to put first.
 	 */
 	async setDevTeam(teamId: string): Promise<void> {
 		await this.client.call('rrext_account_me', { subcommand: 'set_dev_team', teamId });
@@ -196,7 +211,7 @@ export class AccountApi {
 	/**
 	 * Creates a new API key and returns the raw key string.
 	 *
-	 * @param params - Key creation parameters (name, permissions, expiresAt).
+	 * @param params - Key creation parameters (name, permissions, expiresAt, teamId, endpoints).
 	 * @returns Object containing the raw key string.
 	 */
 	async createKey(params: CreateKeyParams): Promise<{ key: string }> {
@@ -361,66 +376,52 @@ export class AccountApi {
 	}
 
 	// =========================================================================
-	// ENVIRONMENT SECRETS
+	// STORED ENVIRONMENT VARIABLES (removed)
 	// =========================================================================
 
 	/**
-	 * Returns the available ROCKETRIDE_* key names from the merged environment.
-	 * Does not return values — only key names for use in dropdowns.
+	 * Refused: stored environment variables have been removed.
 	 *
-	 * @returns Array of key names (e.g. ['ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_OPENAI_KEY']).
+	 * Nothing reads stored variables, so there are no names to list. Rejects
+	 * with a {@link CommandException} carrying that sentence, without sending
+	 * anything to the server.
+	 *
+	 * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+	 * @returns Never resolves; always rejects.
 	 */
 	async getEnvironmentKeys(): Promise<string[]> {
-		const body = await this.client.call<{ keys: string[] }>('rrext_account_me', { subcommand: 'env_keys' });
-		return body.keys ?? [];
+		throw new CommandException({ message: STORED_ENV_REMOVED });
 	}
 
 	/**
-	 * Lists the environment names stored at a scope (org, team, or user).
+	 * Refused: stored environment variables have been removed.
 	 *
-	 * Values are write-only: every name maps to a mask, never to the stored
-	 * value. Pass the dict back to `setEnv` unchanged to keep the values it masks.
+	 * Nothing reads stored variables, so there is nothing to list at any
+	 * scope. Rejects with a {@link CommandException} carrying that sentence,
+	 * without sending anything to the server.
 	 *
-	 * @param scope   - One of 'org', 'team', 'user'.
-	 * @param scopeId - For org: orgId. For team: teamId. For user: omit (uses current user).
-	 * @returns Dict of stored names to the mask.
+	 * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+	 * @param scope   - One of 'org', 'team', 'user' (unused).
+	 * @param scopeId - For org: orgId. For team: teamId (unused).
+	 * @returns Never resolves; always rejects.
 	 */
 	async getEnv(scope: 'org' | 'team' | 'user', scopeId?: string): Promise<Record<string, string>> {
-		const command = scope === 'org' ? 'rrext_account_org' : scope === 'team' ? 'rrext_account_teams' : 'rrext_account_me';
-		const args: Record<string, unknown> = { subcommand: 'get_env' };
-		if (scope === 'org' && scopeId) args.orgId = scopeId;
-		if (scope === 'team' && scopeId) args.teamId = scopeId;
-		const body = await this.client.call<{ env: Record<string, string> }>(command, args);
-		return body.env ?? {};
+		throw new CommandException({ message: STORED_ENV_REMOVED });
 	}
 
 	/**
-	 * Merges environment changes into a scope (org, team, or user).
+	 * Refused: stored environment variables have been removed.
 	 *
-	 * A name with a value is set, a name with `null` is deleted, and a name
-	 * whose value is the mask from `getEnv` keeps its stored value. Names not
-	 * in `env` are left as they are. A name outside `ROCKETRIDE_*` rejects the
-	 * whole write, and so does a name given a new value with whitespace, `=`,
-	 * `#`, a quote or NUL in it; a stored name can always be kept or deleted.
-	 * A server too old to merge rejects the write too.
+	 * Nothing reads stored variables, so nothing is stored at any scope.
+	 * Rejects with a {@link CommandException} carrying that sentence,
+	 * without sending anything to the server.
 	 *
-	 * @param scope   - One of 'org', 'team', 'user'.
-	 * @param env     - Names to set, delete (`null`) or keep (mask).
-	 * @param scopeId - For org: orgId. For team: teamId. For user: omit.
+	 * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+	 * @param scope   - One of 'org', 'team', 'user' (unused).
+	 * @param env     - Names and values (unused).
+	 * @param scopeId - For org: orgId. For team: teamId (unused).
 	 */
 	async setEnv(scope: 'org' | 'team' | 'user', env: Record<string, string | null>, scopeId?: string): Promise<void> {
-		const command = scope === 'org' ? 'rrext_account_org' : scope === 'team' ? 'rrext_account_teams' : 'rrext_account_me';
-		// update_env merges; a server with only the old full-replacement set_env
-		// refuses it as unknown instead of wiping the names it was not sent.
-		const set: Record<string, string> = {};
-		const del: string[] = [];
-		for (const [name, value] of Object.entries(env)) {
-			if (value === null) del.push(name);
-			else set[name] = value;
-		}
-		const args: Record<string, unknown> = { subcommand: 'update_env', env: set, delete: del };
-		if (scope === 'org' && scopeId) args.orgId = scopeId;
-		if (scope === 'team' && scopeId) args.teamId = scopeId;
-		await this.client.call(command, args);
+		throw new CommandException({ message: STORED_ENV_REMOVED });
 	}
 }

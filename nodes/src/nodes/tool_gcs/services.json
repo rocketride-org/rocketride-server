@@ -1,6 +1,7 @@
 {
 	"title": "Google Cloud Storage",
-	"protocol": "tool_gcs://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_gcs://",
 	"classType": ["tool"],
 	"capabilities": ["noremote", "invoke"],
 	"register": "filter",
@@ -12,61 +13,77 @@
 	"documentation": "https://docs.rocketride.ai/nodes/tool_gcs",
 	"invoke": {},
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"maxDownloadBytes": 52428800
-			}
-		}
-	},
-	"fields": {
+	//
+	// Optional:
+	//		Local property definitions. The node holds no key: it reads Cloud
+	//		Storage through a Google Cloud Storage connection (see "credentials").
+	//
+	"propertyDefinitions": {
+		"google_storage.serviceAccountKey": {
+			"type": "string",
+			"title": "Service account key",
+			"description": "The JSON key file of a Google Cloud service account that may read the buckets listed: its whole text, as Google downloads it. The node signs in with it for a short-lived read-only token when the pipeline starts.",
+			"format": "textarea",
+			"secret": true,
+			"required": true
+		},
+		"google_storage.customEndpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
+			"format": "url"
+		},
+		"google_storage.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the Custom endpoint's own certificate, for a private Cloud Storage endpoint or an emulator behind a private CA or with a self-signed certificate, used only with a Custom endpoint: with none the connection reaches the provider's usual endpoint and this is not used. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
+		"google_storage.scopes": {
+			"type": "array",
+			"title": "Buckets",
+			"description": "The buckets this connection may read. With none listed it reaches none. A name may be a pattern: * for any run of characters, ? for one, [abc] or [a-z] for one of those, [!x] for one that is not; * alone is every bucket in the account.",
+			"item": { "name": "bucket", "type": "string", "title": "Bucket" },
+			"default": []
+		},
 		"gcs.bucketName": {
 			"type": "string",
 			"title": "Bucket Name",
-			"description": "The Google Cloud Storage bucket name."
+			"description": "The Google Cloud Storage bucket name, per call. It must be one of the buckets the node's Google Cloud Storage connection lists.",
+			"param": true,
+			"tool": false,
+			"default": ""
 		},
 		"gcs.prefix": {
 			"type": "string",
 			"title": "Path Prefix",
-			"description": "Optional path prefix inside the bucket."
+			"description": "Optional path prefix inside the bucket.",
+			"param": true,
+			"tool": false,
+			"default": ""
 		},
 		"gcs.maxDownloadBytes": {
 			"type": "integer",
 			"title": "Max Download Bytes",
+			"param": true,
+			"tool": false,
 			"default": 52428800,
 			"minimum": 1,
 			"description": "Reject downloads larger than this many bytes (default 50 MiB). Protects server disk from oversized objects."
-		},
-		"gcs.default": {
-			"object": "default",
-			"properties": [
-				"gcp.authType",
-				"gcp.serviceAccountKey",
-				"gcp.projectId",
-				"gcs.bucketName",
-				"gcs.prefix",
-				"gcs.maxDownloadBytes"
-			]
-		},
-		"gcs.profile": {
-			"hidden": true,
-			"type": "string",
-			"default": "default",
-			"enum": [["default", "Default"]],
-			"conditional": [
-				{
-					"value": "default",
-					"properties": ["gcs.default"]
-				}
-			]
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Google Cloud Storage",
-			"properties": ["gcs.profile"]
-		}
-	]
+	"properties": ["type", "gcp.projectId", "gcs.bucketName", "gcs.prefix", "gcs.maxDownloadBytes"],
+	//
+	// Optional:
+	//     The fields of this node's own google_storage connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('google_storage')
+	//
+	"credentials": {
+		"type": "google_storage",
+		"label": "Google Cloud Storage",
+		"description": "Google Cloud Storage through its JSON API, read only: a service account's key, which the node signs in with for a read-only token, and the buckets the connection may read.",
+		"properties": ["google_storage.serviceAccountKey", "google_storage.customEndpoint", "google_storage.caCertificate", "google_storage.scopes"],
+		"scopes": [{ "field": "bucketName", "perCall": true }]
+	}
 }

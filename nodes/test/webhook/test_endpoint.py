@@ -40,7 +40,7 @@ def _make_endpoint():
     ep = IEndpoint.__new__(IEndpoint)
     ep.target = MagicMock(name='target-endpoint')
     ep.endpoint = MagicMock(name='endpoint')
-    ep.endpoint.logicalType = 'webhook'
+    ep.endpoint.logicalType = 'rocketride.webhook'
     return ep
 
 
@@ -99,6 +99,7 @@ def test_run_does_not_call_use_data_when_shared_server_is_used():
     shared.use.assert_not_called()
 
 
+@pytest.mark.full
 def test_run_blocks_until_shutdown_event_is_set():
     """_run() must not return until self._shutdown_event is set."""
     ep = _make_endpoint()
@@ -236,7 +237,7 @@ def test_run_raises_named_error_when_no_shared_server():
 def test_run_guard_error_names_the_logical_type():
     """A dropper pipeline should say "dropper", not a generic "webhook"."""
     ep = _make_endpoint()
-    ep.endpoint.logicalType = 'dropper'
+    ep.endpoint.logicalType = 'rocketride.dropper'
 
     with patch('ai.node.shared_web_server', None):
         with pytest.raises(RuntimeError, match='dropper'):

@@ -22,40 +22,34 @@
 // =============================================================================
 
 // =============================================================================
-// DEV TOOL PINS — the ONE toolbar list, for every host and every chrome
+// DEV TOOL PINS — the sidebar's ONE module list, for every host and chrome
 // =============================================================================
 //
-// One ordered array in the APP's prefs partition (its own workspace file,
-// so it follows the person across browsers and machines — never
-// localStorage, which is per-browser and silently diverges from the file
-// everything else is read from, and never global.json, which is for what
-// the SHELL is rather than for what an app's toolbar holds).
+// One ordered array of strings in the APP's prefs partition (its own
+// workspace file, so it follows the person across browsers and machines).
+// It says which modules the sidebar has and in what order; nothing else
+// decides either.
 //
-// The list is BOTH facts at once:
+//   [ "builtin.explorer", "builtin.agent", "rocketride.sql", "builtin.toolStore" ]
 //
-//   - the ORDER of the toolbar buttons, top to bottom, and
-//   - WHICH dev tools exist for this person — so it is also the map of what
-//     actually needs loading (the store entries; builtins are in the bundle).
+// `builtin.<id>` names a module the host bundle carries (a builtin tool, or a
+// chrome container such as Files, whose container id is `explorer`); a bare id
+// names a catalog module by its app id. An id a host does not draw is kept:
+// the two hosts share one list, and a catalog module the server does not list
+// this session waits in its place.
 //
-// It replaced two keys that disagreed: `devToolPins` held the tool set,
-// `sidebarTabOrder` held the strip order, and the workbench rail kept a
-// THIRD order of its own in localStorage. Three writers, one concept.
-//
-//   [ "builtin.toolStore", "rocketride.sql", "builtin.apps", … ]
-//
-// `builtin.<id>` names something the host bundle already carries (a builtin
-// tool, or a chrome container like Explorer); a bare id names a store tool
-// by its app id. Builtin ids keep their declared casing — the container id
-// round-trips exactly rather than being lowercased and guessed back.
-//
-// An id no chrome declares is kept, not dropped: a tool the server has not
-// listed yet (or a container another app owns) must survive a reorder here
-// and reappear where it was.
+// ONE reader and ONE writer. {@link readModuleList} answers the list: the
+// stored one with Files put at the top and Modules at the bottom when they
+// are missing, or {@link DEFAULT_MODULE_LIST} while the list is empty or
+// absent. {@link writeModuleList} applies one edit to the list as read and
+// stores the result, only once the workspace file has loaded: until then the
+// bag reads as empty whatever the file holds, and a write then would replace
+// the person's real list. The edits ({@link addModule}, {@link removeModule},
+// {@link moveModule}) are pure functions of the list.
 //
 // LEAF MODULE — no imports. The VS Code EXTENSION HOST program compiles this
 // too (DevToolStore), and that program has neither the DOM lib nor React, so
-// nothing here may reach the shell's barrel. The realm-facing hook lives in
-// useDevToolPins.ts beside it.
+// nothing here may reach the shell's barrel.
 // =============================================================================
 
 /**
@@ -67,7 +61,7 @@
  * arrangement has no business reordering another's.
  */
 export interface SidebarPrefsMap {
-	/** The one ordered toolbar list (see this file's header). */
+	/** The one ordered module list (see this file's header). */
 	devToolPins?: string[];
 	/**
 	 * The selected sidebar container id — which toolbar button is active.
@@ -79,11 +73,27 @@ export interface SidebarPrefsMap {
 	sidebarActiveView?: string;
 }
 
-/** Prefs key: the one ordered toolbar list. */
+/** Prefs key: the one ordered module list. */
 export const DEV_TOOL_PINS_KEY = 'devToolPins';
 
 /** Marks an entry the host bundle carries (builtin tool or chrome container). */
 export const BUILTIN_PIN_PREFIX = 'builtin.';
+
+/** Files: the Explorer container. A list that lacks it gets it at the top. */
+export const FILES_MODULE = `${BUILTIN_PIN_PREFIX}explorer`;
+
+/** Modules: the catalog container (`toolStore`). It cannot be removed, and a list that lacks it gets it at the bottom. */
+export const MODULES_MODULE = `${BUILTIN_PIN_PREFIX}toolStore`;
+
+/** The list a workspace gets, and saves, while its list is empty or absent. */
+export const DEFAULT_MODULE_LIST: readonly string[] = [
+	FILES_MODULE,
+	`${BUILTIN_PIN_PREFIX}agent`,
+	`${BUILTIN_PIN_PREFIX}apps`,
+	`${BUILTIN_PIN_PREFIX}pipelines`,
+	`${BUILTIN_PIN_PREFIX}nodes`,
+	MODULES_MODULE,
+];
 
 /**
  * The pin id for a chrome container id.
@@ -120,14 +130,152 @@ export function isStoreToolPin(pinId: string): boolean {
 }
 
 /**
- * Reads the list out of a prefs bag, tolerating anything that is not one.
+ * The stored list as it is: its strings, in order, nothing added. Anything
+ * that is not a list (which no writer produces) reads as an empty one.
  *
- * @param prefs - A shell-partition prefs snapshot.
- * @returns The pins, or an empty list.
+ * @param prefs - The app partition's prefs snapshot.
+ * @returns The stored entries.
  */
-export function readDevToolPins(prefs: Record<string, unknown> | undefined): string[] {
+function storedModuleList(prefs: Record<string, unknown> | undefined): string[] {
 	const raw = prefs?.[DEV_TOOL_PINS_KEY];
 	return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string') : [];
+}
+
+/**
+ * A list made whole: each entry once (its first place kept), Files at the top
+ * when it is missing and Modules at the bottom when it is missing.
+ *
+ * @param list - The list.
+ * @returns The whole list.
+ */
+function completeModuleList(list: readonly string[]): string[] {
+	const once = list.filter((id, i) => list.indexOf(id) === i);
+	const withFiles = once.includes(FILES_MODULE) ? once : [FILES_MODULE, ...once];
+	return withFiles.includes(MODULES_MODULE) ? withFiles : [...withFiles, MODULES_MODULE];
+}
+
+/**
+ * THE reader: the sidebar's module list. While the stored list is empty or
+ * absent this is {@link DEFAULT_MODULE_LIST}; otherwise it is the stored list
+ * with Files at the top and Modules at the bottom when they are missing.
+ * Nothing else is ever added here: a catalog module enters only through
+ * {@link addModule}, when the person installs it.
+ *
+ * @param prefs - The app partition's prefs snapshot. Before the workspace
+ *                file has loaded it is empty and reads as the default.
+ * @returns The list.
+ */
+export function readModuleList(prefs: Record<string, unknown> | undefined): string[] {
+	const stored = storedModuleList(prefs);
+	return stored.length === 0 ? [...DEFAULT_MODULE_LIST] : completeModuleList(stored);
+}
+
+/** The prefs bag the writer stores the list in: a realm's PrefsStore satisfies it, and the extension host adapts its WorkspaceStore. */
+export interface ModuleListStore {
+	/** Settles once the bag holds the workspace file's own values (never rejects). */
+	readonly ready: Promise<void>;
+	/** The bag's current values. */
+	snapshot(): Record<string, unknown>;
+	/** Stores one key. */
+	set(key: string, value: unknown): void;
+}
+
+/** One change to the list: the new list given the list as read, or null for no change. */
+export type ModuleListEdit = (list: readonly string[]) => readonly string[] | null;
+
+/**
+ * THE writer: applies one edit to the list as read and stores the result,
+ * made whole (Files and Modules in it, each entry once). It waits for the
+ * workspace file to load and reads the list only then, so an edit made
+ * before the load applies to the stored list and never replaces it with one
+ * built from the empty bag. Nothing is stored when the result is the list
+ * already stored.
+ *
+ * @param store - The app partition's prefs bag.
+ * @param edit - The change.
+ * @returns Settles once the edit has been applied.
+ */
+export function writeModuleList(store: ModuleListStore, edit: ModuleListEdit): Promise<void> {
+	return store.ready.then(() => {
+		const next = edit(readModuleList(store.snapshot()));
+		if (next === null) return;
+		const whole = completeModuleList(next);
+		const stored = storedModuleList(store.snapshot());
+		if (whole.length === stored.length && whole.every((id, i) => id === stored[i])) return;
+		store.set(DEV_TOOL_PINS_KEY, whole);
+	});
+}
+
+/**
+ * Saves the list as read: the default while the stored list is empty or
+ * absent, Files and Modules put in when they are missing. A host calls it
+ * once the workspace is open; it is the writer with no change of its own.
+ *
+ * @param store - The app partition's prefs bag.
+ * @returns Settles once the list has been saved.
+ */
+export function saveModuleList(store: ModuleListStore): Promise<void> {
+	return writeModuleList(store, (list) => list);
+}
+
+/**
+ * Adds a module at the end of the list: a catalog module the person installs,
+ * or a built-in they enable.
+ *
+ * @param pinId - The module's list entry.
+ * @returns The edit (no change when the list holds it already).
+ */
+export function addModule(pinId: string): ModuleListEdit {
+	return (list) => (list.includes(pinId) ? null : [...list, pinId]);
+}
+
+/**
+ * Removes a module from the list. Modules itself cannot be removed.
+ *
+ * @param pinId - The module's list entry.
+ * @returns The edit (no change for Modules, or a module the list lacks).
+ */
+export function removeModule(pinId: string): ModuleListEdit {
+	return (list) => (pinId === MODULES_MODULE || !list.includes(pinId) ? null : list.filter((id) => id !== pinId));
+}
+
+/**
+ * Moves one module beside another: a drag on any chrome. Every other entry,
+ * a hidden module included, keeps its place.
+ *
+ * @param pinId - The dragged module's list entry.
+ * @param targetId - The entry it was dropped on.
+ * @param after - True to land after the target, false before it.
+ * @returns The edit (no change when either entry is not in the list).
+ */
+export function moveModule(pinId: string, targetId: string, after: boolean): ModuleListEdit {
+	return (list) => {
+		if (pinId === targetId || !list.includes(pinId) || !list.includes(targetId)) return null;
+		const rest = list.filter((id) => id !== pinId);
+		const at = rest.indexOf(targetId) + (after ? 1 : 0);
+		return [...rest.slice(0, at), pinId, ...rest.slice(at)];
+	};
+}
+
+/**
+ * Offers a built-in module that a setting controls (Source Control): the
+ * first time its setting shows it, it is added at the end unless the list
+ * holds it already. `offeredKey` records that the offer was made, so a
+ * module the person removes afterwards is not added again. The record is one
+ * true/false fact per such module, kept beside the list; it names no other
+ * module and no order.
+ *
+ * @param store - The app partition's prefs bag.
+ * @param pinId - The module's list entry.
+ * @param offeredKey - The prefs key that records the offer.
+ * @returns Settles once the offer has been made, or found made already.
+ */
+export function offerModule(store: ModuleListStore, pinId: string, offeredKey: string): Promise<void> {
+	return store.ready.then(() => {
+		if (store.snapshot()[offeredKey] === true) return undefined;
+		store.set(offeredKey, true);
+		return writeModuleList(store, addModule(pinId));
+	});
 }
 
 /**
@@ -138,63 +286,4 @@ export function readDevToolPins(prefs: Record<string, unknown> | undefined): str
  */
 export function storeToolIds(pins: readonly string[]): string[] {
 	return pins.filter(isStoreToolPin);
-}
-
-/**
- * Orders declared containers by the pin list.
- *
- * Containers the list names come first, in its order; anything it does not
- * name keeps its declared position after them — a chrome that grows a new
- * container shows it without the person having to re-drag anything.
- *
- * @param items - The declared containers, in their default order.
- * @param pins - The pin list.
- * @returns The items, ordered.
- */
-export function orderByPins<T extends { id: string }>(items: readonly T[], pins: readonly string[]): T[] {
-	if (pins.length === 0) return [...items];
-	const rank = new Map(pins.map((pinId, i) => [containerIdOf(pinId), i]));
-	return items
-		.map((item, declared) => ({ item, declared, rank: rank.get(item.id) }))
-		.sort((a, b) => {
-			if (a.rank !== undefined && b.rank !== undefined) return a.rank - b.rank;
-			if (a.rank !== undefined) return -1;
-			if (b.rank !== undefined) return 1;
-			return a.declared - b.declared;
-		})
-		.map(({ item }) => item);
-}
-
-/**
- * Folds a chrome's new container order back into the full pin list.
- *
- * Only the containers THIS chrome declares were draggable, so every other
- * entry (a store tool the server has not listed, a container belonging to a
- * different app) is preserved at its existing index rather than dropped.
- *
- * @param orderedContainerIds - The chrome's containers, in their new order.
- * @param pins - The current pin list.
- * @returns The list to persist.
- */
-export function applyContainerOrder(orderedContainerIds: readonly string[], pins: readonly string[]): string[] {
-	const moved = orderedContainerIds.map(pinIdOf);
-	const movedSet = new Set(moved);
-	const out: string[] = [];
-	let next = 0;
-	// Walk the existing list, substituting the reordered ids in sequence at
-	// the slots they already occupied; untouched entries keep their place.
-	for (const pinId of pins) {
-		if (movedSet.has(pinId)) {
-			const replacement = moved[next++];
-			if (replacement !== undefined) out.push(replacement);
-			continue;
-		}
-		out.push(pinId);
-	}
-	// Anything newly named (a container the list had never seen) appends.
-	for (; next < moved.length; next++) {
-		const pinId = moved[next]!;
-		if (!out.includes(pinId)) out.push(pinId);
-	}
-	return out;
 }

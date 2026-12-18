@@ -33,9 +33,13 @@ The transport recognizes and parses various message types:
 - MET: Metrics data in JSON ('>MET*json_data')
 - SVC: Service status ('>SVC*1_or_0')
 - JOB: Job status ('>JOB*status_message')
-- DBG: Debug commands ('>DBG*operation*id*total_pipes*pipe_id')
+- DBG: Pipeline trace ('>DBG*operation*pipeId*componentId*traceId*trace')
 - DUMP: Crash dump written ('>DUMP*file_name')
-- EXIT: Process exit ('>EXIT*exit_code_hex*exit_message')
+- EXIT: Process exit ('>EXIT*exit_code_hex*exit_message'), believed only when the
+  process really exits; the exit code is the operating system's
+- CUT: A piece of one node line the engine's output sink cut ('>CUT*1*text' for a
+  piece the sink ended, the line going on in the next piece of the stream;
+  '>CUT*0*text' for the last piece), output as a line with a ``cut`` member
 
 Usage Patterns:
     For background subprocess monitoring:
@@ -91,9 +95,15 @@ Usage Patterns:
 
 import json
 import asyncio
-from typing import Dict, Any, Optional
-from ai.constants import CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT
+from typing import Callable, Dict, Any, Optional
+from rocketride.core.redaction import traced
+from ai.constants import CONST_EXIT_FRAME_WAIT_SECONDS, CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT
 from . import TransportBase
+
+#: The frame the engine's output sink writes each piece of a node line it cut in: the sink ended the line itself, at
+#: its longest line or after its partial wait (engLib/monitor/OutputSink.hpp). A '>' that starts a node line is
+#: escaped by the sink, so no node text can write it
+CUT_TAG = '>CUT*'
 
 
 class TransportStdio(TransportBase):
@@ -147,6 +157,31 @@ class TransportStdio(TransportBase):
         ```
     """
 
+    # Where an exit line's code is read, when not from the process (set_exit_source); set on the
+    # class, so a transport built without __init__ reads the process
+    _exit_source: Optional[Any] = None
+    # An exit line whose code the exit source did not have in time, kept for settle_exit(); set on
+    # the class, so a transport built without __init__ keeps none
+    _held_exit: Optional[str] = None
+
+    #: The teardown this transport is running, or None between closes. Declared on the class as
+    #: well as set in ``__init__`` so a subclass that skips the parent init -- the doubles for the
+    #: message parser do -- reads None rather than raising when ``disconnect()`` is called on it.
+    _drain_task: Optional[asyncio.Task] = None
+
+    #: The task that ASKED for the teardown in flight, or None between closes. The teardown may not
+    #: wait for it: a stream task whose stream closed reports that through ``_transport_disconnected``,
+    #: the owner's own teardown runs on that call and reaches ``disconnect()``, so that task is parked
+    #: on the teardown it asked for. Declared on the class as well, like ``_drain_task``, so a double
+    #: that skips this init reads None instead of raising.
+    _drain_asked_by: Optional[asyncio.Task] = None
+
+    #: Whether THIS close has already reported itself (the state reset and ``on_disconnected``).
+    #: The tail can be reached twice -- once by the body, once by the ``finally`` that covers a
+    #: cancellation -- and the owner's run-end chain must not be run twice. Declared on the class
+    #: as well, like the fields above, so a double that skips ``__init__`` reads False.
+    _close_reported: bool = False
+
     def __init__(self, subprocess: Optional[asyncio.subprocess.Process] = None) -> None:
         """
         Initialize the stdio transport.
@@ -161,8 +196,51 @@ class TransportStdio(TransportBase):
         """
         super().__init__()
         self._process = subprocess
+        self._drain_task: Optional[asyncio.Task] = None
+        self._drain_asked_by: Optional[asyncio.Task] = None
         self._stdout_task: Optional[asyncio.Task] = None
         self._stderr_task: Optional[asyncio.Task] = None
+        # The exit line being judged, while it waits for the process's real exit (_exit_frame)
+        self._exit_judging: Optional[asyncio.Task] = None
+        # What masks every line this transport logs (set_scrub); None logs lines as they are
+        self._scrub: Optional[Callable[[str], str]] = None
+
+    def set_scrub(self, scrub: Optional[Callable[[str], str]]) -> None:
+        """
+        Mask every line this transport logs (its debug and protocol lines, the disconnect reason) with ``scrub``.
+
+        The engine's lines are logged here before the server reads them as events: a malformed line, an
+        unknown control line, a received event at the protocol level and the exit message all quote what the
+        engine printed, which may be a credential a fetch handed out.
+
+        Args:
+            scrub: Text in, masked text out; None logs lines as they are.
+        """
+        self._scrub = scrub
+
+    def _scrubbed(self, text: Any) -> Any:
+        """``text`` through the scrub; a scrub that fails withholds the line rather than logging it unmasked."""
+        scrub = getattr(self, '_scrub', None)
+        if scrub is None or not isinstance(text, str):
+            return text
+        try:
+            return scrub(text)
+        except Exception:
+            return '<withheld: the text could not be masked>'
+
+    def _debug_message(self, message: str) -> None:
+        """A debug line, masked (:meth:`set_scrub`)."""
+        if self._on_caller_debug_message:
+            super()._debug_message(self._scrubbed(message))
+
+    def _debug_protocol(self, message: str) -> None:
+        """A protocol line, masked (:meth:`set_scrub`)."""
+        if self._on_caller_debug_protocol:
+            super()._debug_protocol(self._scrubbed(message))
+
+    async def _transport_disconnected(self, reason: Optional[str] = None, has_error: bool = False) -> None:
+        """The disconnect, its reason masked (:meth:`set_scrub`): it quotes the exit message."""
+        await super()._transport_disconnected(self._scrubbed(reason), has_error)
 
     async def connect(self, timeout: Optional[float] = None) -> None:
         """
@@ -313,16 +391,30 @@ class TransportStdio(TransportBase):
             self._stdout_task = None
             self._stderr_task = None
 
-    async def disconnect(self) -> None:
+    def disconnect(self) -> asyncio.Task:
         """
-        Disconnect and terminate subprocess monitoring.
+        Initiate a graceful disconnect and return the Task.
 
-        This method gracefully stops subprocess monitoring, cancels any
-        background stream tasks, and cleans up resources. It can be called
-        to terminate subprocess monitoring early.
+        The base declares this return, and documents the two shapes callers use:
 
-        The method is safe to call multiple times - subsequent calls will
-        be ignored if already disconnected.
+            transport.disconnect()          # fire-and-forget
+            await transport.disconnect()    # wait for the whole teardown
+
+        This transport was an ``async def`` returning None, which made the first shape a
+        coroutine nobody awaited: the subprocess was never terminated, the stream tasks were
+        never cancelled, and the only sign was an un-awaited-coroutine warning. A client that
+        holds this transport through the base reaches it by that declaration
+        (``ConnectionMixin._internal_disconnect``), so the declaration is what has to be true.
+
+        ``_draining`` is set synchronously, before any suspension, so it reads True from the moment
+        the close begins rather than once the task happens to be scheduled. It is the flag and not
+        an accessor because this base has none: the reader of that flag is the client package's own
+        drain logic, which is where an accessor for it belongs.
+
+        Safe to call more than once, which the base also asks for, and this is what makes that
+        true: a second call while the first teardown is still running returns THAT task rather
+        than starting another, so two callers cannot terminate the same subprocess twice and
+        either of them can await the one teardown that is happening.
 
         Connection lifecycle callbacks will be triggered:
         - on_disconnected: Called with graceful disconnection reason
@@ -340,29 +432,93 @@ class TransportStdio(TransportBase):
             After disconnection, the transport cannot be used for communication
             until a new subprocess is accepted via accept() or connect().
             The on_disconnected callback will be triggered.
-        """
-        if not self._connected:
-            return
 
+        Returns:
+            asyncio.Task: the teardown, already running.
+        """
+        self._draining = True
+        if self._drain_task is None or self._drain_task.done():
+            # Who asked, read here because this half runs in the CALLER's task: the teardown below
+            # must neither wait for that task nor cancel it (see ``_do_disconnect``). Recorded only
+            # when a teardown is started, so a second caller joining the one in flight is not
+            # mistaken for the one it is waiting on.
+            self._drain_asked_by = asyncio.current_task()
+            self._drain_task = asyncio.create_task(self._do_disconnect())
+        return self._drain_task
+
+    async def _report_close(self, reason: str, has_error: bool) -> None:
+        """
+        Reset the transport's state and report the close, once per close.
+
+        This is the part a cancellation must never skip: until ``_transport_disconnected`` runs,
+        the owner has not been told the run ended -- no ``on_disconnected``, so no terminal state,
+        no final status and no run-log close -- and the transport still claims to be connected.
+
+        Args:
+            reason: What to tell the owner the close was.
+            has_error: Whether the close is being reported as a failure.
+        """
+        if self._close_reported:
+            return
+        # Set BEFORE the await, so a second caller arriving while the report is in flight does not
+        # start a second one
+        self._close_reported = True
+        self._connected = False
+        self._process = None
+        self._stdout_task = None
+        self._stderr_task = None
+        self._debug_message(
+            f'Disconnected stdio transport: {reason}' if has_error else 'Successfully disconnected stdio transport'
+        )
+        await self._transport_disconnected(reason, has_error=has_error)
+
+    def _close_report_read(self, finish: Any) -> None:
+        """Read the shielded report's outcome, so a failure is logged rather than left unretrieved."""
+        if finish.cancelled():
+            return
+        error = finish.exception()
+        if error is not None:
+            self._debug_message(f'The close report failed after a cancellation: {error}')
+
+    async def _do_disconnect(self) -> None:
+        """
+        Stop monitoring, cancel the stream tasks, terminate the subprocess, and report it.
+
+        The body ``disconnect()`` runs as a task. A transport that is already disconnected has
+        nothing to do here, so a close that arrives twice is not an error.
+
+        The task that asked for the close is left strictly alone, which is what keeps this from
+        deadlocking; ``_drain_asked_by`` says why.
+        """
         try:
+            if not self._connected:
+                return
+
+            # This close has not reported itself yet; the previous one's flag says nothing about it
+            self._close_reported = False
             self._debug_message('Disconnecting stdio transport')
 
-            # Cancel monitoring tasks
-            if self._stderr_task and not self._stderr_task.done():
-                self._stderr_task.cancel()
+            # Cancel monitoring tasks -- except the one that asked for this close, which is
+            # neither cancelled nor waited for. Waiting for it is a two-way wait: it is parked on
+            # this task, and awaiting a task makes the waiter its canceller, so the cancel below
+            # travels back into THIS task (it shows as state 'cancelling') and the pair never
+            # moves. Cancelling it is worse than the wait: the owner's teardown is running on that
+            # task -- the stream closed, it called ``_transport_disconnected``, and the chain from
+            # there writes the run's terminal state, sends the final status and closes the run log
+            # -- so a cancel would trade a stuck close for a run that never properly ends. It needs
+            # neither: it has already left its read loop, and this teardown is what it waits for.
+            for label, stream_task in (('stderr', self._stderr_task), ('stdout', self._stdout_task)):
+                if stream_task is None or stream_task.done():
+                    continue
+                if stream_task is self._drain_asked_by:
+                    self._debug_message(f'Left the {label} monitoring task alone: it asked for this close')
+                    continue
+                stream_task.cancel()
                 try:
-                    await self._stderr_task
+                    await stream_task
                 except asyncio.CancelledError:
                     pass
-                self._debug_message('Cancelled stderr monitoring task')
-
-            if self._stdout_task and not self._stdout_task.done():
-                self._stdout_task.cancel()
-                try:
-                    await self._stdout_task
-                except asyncio.CancelledError:
-                    pass
-                self._debug_message('Cancelled stdout monitoring task')
+                self._debug_message(f'Cancelled {label} monitoring task')
 
             # Terminate subprocess if still running
             if self._process and self._process.returncode is None:
@@ -375,27 +531,31 @@ class TransportStdio(TransportBase):
                     self._process.kill()
                     await self._process.wait()
 
-            self._connected = False
-            self._process = None
-            self._stdout_task = None
-            self._stderr_task = None
-            self._debug_message('Successfully disconnected stdio transport')
-
-            # Trigger on_disconnected callback (gracefully)
-            await self._transport_disconnected('Disconnected by request', has_error=False)
+            await self._report_close('Disconnected by request', has_error=False)
 
         except Exception as e:
             # Log error but don't re-raise to ensure cleanup completes
             self._debug_message(f'Error during stdio disconnect: {e}')
+            await self._report_close(f'Disconnect error: {e}', has_error=True)
 
-            # Still mark as disconnected even if cleanup failed
-            self._connected = False
-            self._process = None
-            self._stdout_task = None
-            self._stderr_task = None
+        finally:
+            # Whatever happened, including the early return above, the identity goes: a stale one
+            # would have the NEXT close skip a task that is not waiting for it at all.
+            self._drain_asked_by = None
 
-            # Trigger on_disconnected callback (error)
-            await self._transport_disconnected(f'Disconnect error: {e}', has_error=True)
+            # A cancellation reaches this task through its own callers: `disconnect()` hands back
+            # THIS task and a caller awaits it bare, so cancelling that caller cancels the future
+            # it is parked on, which is this task. `CancelledError` is a BaseException, so neither
+            # branch above catches it and the tail would be skipped -- leaving the transport
+            # claiming to be connected and the owner never told the run ended. So the tail runs
+            # here instead, in a task of its own behind `shield`, which the cancellation cannot
+            # reach; the cancellation is NOT swallowed and goes on to the caller, whose own
+            # semantics are unchanged. `_connected` still True with nothing reported is precisely
+            # the state of a body that began and did not finish.
+            if self._connected and not self._close_reported:
+                finish = asyncio.ensure_future(self._report_close('Disconnected while closing', has_error=True))
+                finish.add_done_callback(self._close_report_read)
+                await asyncio.shield(finish)
 
     async def send(self, message: Dict[str, Any]) -> None:
         """
@@ -444,8 +604,10 @@ class TransportStdio(TransportBase):
             raise ConnectionError('Subprocess stdin not available for sending commands')
 
         try:
-            # Log outgoing message for protocol debugging
-            self._debug_protocol(f'SEND: {message}')
+            # Log outgoing message for protocol debugging (a credential.get reply's body withheld, then masked):
+            # built only while the protocol level is on (_debug_protocol_on)
+            if self._debug_protocol_on():
+                self._debug_protocol(traced('SEND', message))
 
             # Serialize message to JSON with newline delimiter
             json_content = json.dumps(message, separators=(',', ':'))
@@ -480,6 +642,7 @@ class TransportStdio(TransportBase):
         """
         # Setup for termination handling
         exc = None
+        cancelled = False
 
         try:
             self._debug_message(f'Starting to read {stream_name} stream')
@@ -498,8 +661,19 @@ class TransportStdio(TransportBase):
                     break
 
                 try:
-                    # Decode and process the message
-                    data_str = line.decode('utf-8').strip()
+                    # Decode and process the message. Only the line end is
+                    # stripped: a frame starts in column 0, as the engine's
+                    # monitor writes every one. An indented '>' line (the
+                    # log's continuation of a multi-line message) is output.
+                    # A piece of a node line the sink cut loses only the
+                    # newline the sink ended it with: the node's line goes on
+                    # in the next piece, and a value the cut split is read
+                    # across the two, its blanks included
+                    data_str = line.decode('utf-8')
+                    if data_str.startswith(CUT_TAG) and data_str.endswith('\n'):
+                        data_str = data_str[:-1]
+                    else:
+                        data_str = data_str.rstrip()
                     await self._process_message(stream_name, data_str)
 
                 except UnicodeDecodeError:
@@ -514,6 +688,7 @@ class TransportStdio(TransportBase):
 
         except asyncio.CancelledError:
             # Output a trace message
+            cancelled = True
             self._debug_message(f'{stream_name} reading cancelled')
 
         except Exception as e:
@@ -526,6 +701,25 @@ class TransportStdio(TransportBase):
         finally:
             # Only stdout generates shutdown sequence to avoid duplicates
             if stream_name == 'stdout':
+                # An exit line read on the way is judged before the end of the
+                # stream ends the run: an engine can exit right behind
+                # its exit line (on Linux a crash's abort() follows its crash
+                # frame at once), and ending the run first would drop the
+                # exit the line reported, leaving only the operating system's
+                # signal. The judge is bounded by CONST_EXIT_FRAME_WAIT_SECONDS.
+                # Not when the reader was cancelled: that is disconnect(),
+                # which terminates the process only once this reader is done,
+                # so the judge would wait out its bound on a process nobody
+                # has stopped yet
+                judging = self._exit_judging
+                if not cancelled and judging is not None and not judging.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(judging), CONST_EXIT_FRAME_WAIT_SECONDS + 1)
+                    except (asyncio.TimeoutError, asyncio.CancelledError):
+                        self._debug_message('The end of stdout did not wait longer for its exit line to be judged')
+                    except Exception as e:
+                        self._debug_message(f'Judging the exit line failed: {e}')
+
                 self._debug_message('Generating shutdown sequence for stdout')
 
                 try:
@@ -543,6 +737,133 @@ class TransportStdio(TransportBase):
             else:
                 # Output a trace message
                 self._debug_message(f'Finished reading {stream_name} stream')
+
+    def set_exit_source(self, source: Any) -> None:
+        """
+        Read an exit line's code from ``source`` (its ``wait()`` and ``returncode``), not from the process.
+
+        For a process that carries another's stdio: ``kubectl attach`` carries
+        a pod's and returns 0 whatever the pod did, so the pod's own code is
+        the one its exit line is judged by.
+
+        Args:
+            source: What ends with the task and knows its code, such as its launch.
+        """
+        self._exit_source = source
+
+    async def _real_exit_code(self) -> Optional[int]:
+        """
+        The process's return code, once it exits within CONST_EXIT_FRAME_WAIT_SECONDS.
+
+        The return code is read rather than the wait's result: asyncio's wait
+        also waits for the process's pipes to close, which a child process
+        that inherited them can hold open after the process itself exited.
+        An exit source (set_exit_source) is read in place of the process.
+
+        Returns:
+            Optional[int]: The return code from the operating system, or None
+            while the process is still running (or no process is known).
+        """
+        process = self._exit_source or self._process
+        if process is None:
+            return None
+        if process.returncode is None:
+            try:
+                await asyncio.wait_for(process.wait(), timeout=CONST_EXIT_FRAME_WAIT_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+        return process.returncode
+
+    async def _exit_frame(self, channel: str, message: str) -> None:
+        """
+        Handle an exit line: '>EXIT*exit_code_hex*exit_message[*place]'.
+
+        Code running inside the process (a node) can print any line, so the
+        line claims the process is ending and proves nothing. A genuine one
+        is the engine's last line before it exits, so the process is given
+        CONST_EXIT_FRAME_WAIT_SECONDS to do so. When it exits, the outcome is
+        the operating system's return code: the exit code and whether the
+        exit is an error come from it, never from the text. The text gives
+        the exit message, and its Crash code marks a crash only when the
+        return code is a failure. A process still running after the bound
+        did not send the line: it is reported (``apaevt_exit_ignored``) and
+        changes nothing. With an exit source whose code comes late (a pod's
+        comes with the cluster's watch), a line whose process has ended was
+        that process's last one: it is kept, and settle_exit() reports it
+        with the code.
+
+        Args:
+            channel: The stream that carried the line ('stdout' or 'stderr').
+            message: The line.
+        """
+        # Step 1: whether the process really ended, and how, from the operating system
+        exit_code = await self._real_exit_code()
+        if exit_code is None:
+            if self._exit_source is not None and self._process is not None and self._process.returncode is not None:
+                self._debug_message(f'Kept an exit line on {channel}: its code is not known yet')
+                self._held_exit = message
+                return
+            self._debug_message(f'Ignored an exit line on {channel}: the process is still running')
+            await self._transport_receive(
+                {'type': 'event', 'event': 'apaevt_exit_ignored', 'body': {'channel': channel}}
+            )
+            return
+
+        # Steps 2 and 3: the exit, with the operating system's code
+        exit_message = await self._report_exit(message, exit_code)
+
+        # Step 4: the process is gone; on_disconnected ends the run
+        await self._transport_disconnected(
+            f'Process exited: {exit_message} (code: {exit_code})', has_error=(exit_code != 0)
+        )
+
+    async def settle_exit(self) -> None:
+        """
+        Report the exit line _exit_frame kept for its code, once the run has ended.
+
+        The line's process had ended when it was judged, so the line was its
+        last one; only the exit source's code was late. The code is read once,
+        without waiting: the caller has waited for the task's end. A code still
+        unknown reports nothing, and the run ends as one without an exit line.
+        """
+        message, self._held_exit = self._held_exit, None
+        if message is None or self._exit_source is None or self._exit_source.returncode is None:
+            return
+        await self._report_exit(message, self._exit_source.returncode)
+
+    async def _report_exit(self, message: str, exit_code: int) -> str:
+        """
+        Report an exit line as the exit, with the operating system's ``exit_code``.
+
+        Args:
+            message: The line.
+            exit_code: The return code of the process, or of its exit source.
+
+        Returns:
+            str: The exit message the line gave.
+        """
+        # Step 2: the text names the exit, and a crash the engine's handlers caught
+        parts = message.split('*', 3)
+        exit_message = parts[2] if len(parts) >= 3 else 'Incomplete exit message'
+        crash = len(parts) == 4 and parts[1] == 'Crash' and exit_code != 0
+
+        # Step 3: the exit, with the operating system's code
+        await self._transport_receive(
+            {
+                'type': 'event',
+                'event': 'apaevt_exit',
+                'body': {'exitCode': exit_code, 'message': exit_message, 'crash': crash},
+            }
+        )
+        if crash:
+            await self._transport_receive(
+                {
+                    'type': 'event',
+                    'event': 'output',
+                    'body': {'category': 'console', 'output': f'Unexpected termination: {exit_message}\n'},
+                }
+            )
+        return exit_message
 
     async def _process_message(self, channel: str, message: Optional[str]) -> None:
         """
@@ -564,12 +885,13 @@ class TransportStdio(TransportBase):
         - '>MET*json_data' - Metrics data in JSON
         - '>SVC*1_or_0' - Service status
         - '>JOB*status_message' - Job status
-        - '>DBG*operation*id*total_pipes*pipe_id' - Debug commands
+        - '>DBG*operation*pipeId*componentId*traceId*trace' - Pipeline trace
         - '>DL*json_data' - pip install info
         - '>USR**json' - User data for prompting
-        - '>SSE*json' - Real-time node-to-UI message (pipe_id + message + optional data)
+        - '>SSE*json' - Real-time node-to-UI message (pipe_id + traceId + type + optional data)
         - '>DUMP*file_name' - Crash dump written
-        - '>EXIT*exit_code_hex*exit_message' - Process exit (code Crash: the engine caught a crash)
+        - '>EXIT*exit_code_hex*exit_message' - Process exit (code Crash: the engine caught a crash), see _exit_frame
+        - '>CUT*1*text' / '>CUT*0*text' - A piece of a node line the engine's output sink cut, and its last piece
         """
         if message is None:
             return
@@ -711,7 +1033,8 @@ class TransportStdio(TransportBase):
                             'body': {'category': 'console', 'output': f'Incomplete DL message: {message}\n'},
                         }
                     )
-            except (json.JSONDecodeError, IndexError) as e:
+            # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
+            except (json.JSONDecodeError, RecursionError, IndexError) as e:
                 self._debug_message(f'Malformed DL message: {message}, error: {e}')
                 await self._transport_receive(
                     {
@@ -733,7 +1056,8 @@ class TransportStdio(TransportBase):
                 await self._transport_receive(
                     {'type': 'event', 'event': 'apaevt_status_user', 'body': {'notes': value}}
                 )
-            except (json.JSONDecodeError, IndexError) as e:
+            # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
+            except (json.JSONDecodeError, RecursionError, IndexError) as e:
                 self._debug_message(f'Malformed USR message: {message}, error: {e}')
                 await self._transport_receive(
                     {
@@ -761,7 +1085,8 @@ class TransportStdio(TransportBase):
                             'body': {'category': 'console', 'output': f'Incomplete MET message: {message}\n'},
                         }
                     )
-            except (json.JSONDecodeError, IndexError) as e:
+            # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
+            except (json.JSONDecodeError, RecursionError, IndexError) as e:
                 self._debug_message(f'Malformed MET message: {message}, error: {e}')
                 await self._transport_receive(
                     {
@@ -789,7 +1114,8 @@ class TransportStdio(TransportBase):
                             'body': {'category': 'console', 'output': f'Incomplete INF message: {message}\n'},
                         }
                     )
-            except (json.JSONDecodeError, IndexError) as e:
+            # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
+            except (json.JSONDecodeError, RecursionError, IndexError) as e:
                 self._debug_message(f'Malformed INF message: {message}, error: {e}')
                 await self._transport_receive(
                     {
@@ -855,10 +1181,15 @@ class TransportStdio(TransportBase):
                     {'type': 'event', 'event': 'apaevt_status_message', 'body': {'message': 'Malformed job message'}}
                 )
 
-        # Parse debug command messages: '>DBG*operation*id*total_pipes*pipe_id'
+        # Parse pipeline trace messages:
+        # '>DBG*operation*pipeId*componentId*traceId*trace'
+        # (ints hex). pipeId is the reusable pipe SLOT; traceId identifies the
+        # request tree that produced the line (every pipe of one tree shares it).
+        # No engine-wide pipe count rides the line: a holder of a shared engine
+        # must not learn it.
         elif message.startswith('>DBG*'):
             try:
-                _, op, id, total_pipes, pipe_id, trace_str = message.split('*', 5)
+                _, op, pipe_id, component_id, trace_id, trace_str = message.split('*', 5)
 
                 # Attempt to get the data trace
                 trace = {}
@@ -874,9 +1205,9 @@ class TransportStdio(TransportBase):
                         'event': 'apaevt_trace',
                         'body': {
                             'op': op.lower(),
-                            'id': int(id, 16),
-                            'total_pipes': int(total_pipes, 16),
-                            'pipe_id': pipe_id,
+                            'pipeId': int(pipe_id, 16),
+                            'componentId': component_id,
+                            'traceId': int(trace_id, 16),
                             'trace': trace,
                         },
                     }
@@ -891,78 +1222,19 @@ class TransportStdio(TransportBase):
                     }
                 )
 
-        # Parse exit status messages: '>EXIT*exit_code_hex*exit_message'
+        # Parse exit status messages: '>EXIT*exit_code_hex*exit_message'.
+        # The line is a claim, not the exit: _exit_frame believes it only
+        # when the process really exits. It waits for that on a task of its
+        # own, so the stream goes on being read: a forged line repeated every
+        # few seconds would otherwise stall the reader until the engine's
+        # output pipe filled and every holder's work blocked. One exit line is
+        # judged at a time; another arriving meanwhile is a repeat or a
+        # forgery, and the one in flight already settles the exit
         elif message.startswith('>EXIT*'):
-            try:
-                parts = message.split('*', 3)
-                if len(parts) == 4:
-                    _, s_exitCode, exitMessage, _ = parts
-                    try:
-                        exitCode = int(s_exitCode, 16)
-                    except ValueError:
-                        exitCode = 1
-                    crash = s_exitCode == 'Crash'
-                    await self._transport_receive(
-                        {
-                            'type': 'event',
-                            'event': 'apaevt_exit',
-                            'body': {'exitCode': exitCode, 'message': exitMessage, 'crash': crash},
-                        }
-                    )
-                    if crash:
-                        await self._transport_receive(
-                            {
-                                'type': 'event',
-                                'event': 'output',
-                                'body': {'category': 'console', 'output': f'Unexpected termination: {exitMessage}\n'},
-                            }
-                        )
-
-                    # TRIGGER ON_DISCONNECTED CALLBACK (process exit)
-                    await self._transport_disconnected(
-                        f'Process exited: {exitMessage} (code: {exitCode})', has_error=(exitCode != 0)
-                    )
-
-                elif len(parts) == 3:
-                    _, s_exitCode, exitMessage = parts
-                    try:
-                        exitCode = int(s_exitCode, 16)
-                    except ValueError:
-                        exitCode = 1
-                    await self._transport_receive(
-                        {
-                            'type': 'event',
-                            'event': 'apaevt_exit',
-                            'body': {'exitCode': exitCode, 'message': exitMessage},
-                        }
-                    )
-
-                    # TRIGGER ON_DISCONNECTED CALLBACK (process exit)
-                    await self._transport_disconnected(
-                        f'Process exited with code: {exitCode}', has_error=(exitCode != 0)
-                    )
-
-                else:
-                    await self._transport_receive(
-                        {
-                            'type': 'event',
-                            'event': 'apaevt_exit',
-                            'body': {'exitCode': 1, 'message': 'Incomplete exit message'},
-                        }
-                    )
-
-                    # TRIGGER ON_DISCONNECTED CALLBACK (malformed exit)
-                    await self._transport_disconnected('Process exited with incomplete exit message', has_error=True)
-            except IndexError:
-                await self._transport_receive(
-                    {
-                        'type': 'event',
-                        'event': 'apaevt_exit',
-                        'body': {'exitCode': 1, 'message': 'Malformed exit message'},
-                    }
-                )
-                # TRIGGER ON_DISCONNECTED CALLBACK (malformed exit)
-                await self._transport_disconnected('Process exited with malformed exit message', has_error=True)
+            if self._exit_judging is None or self._exit_judging.done():
+                self._exit_judging = asyncio.create_task(self._exit_frame(channel, message))
+            else:
+                self._debug_message(f'Ignored an exit line on {channel}: one is already being judged')
 
         # Parse crash dump notices: '>DUMP*file_name' (the name may hold '*')
         elif message.startswith('>DUMP*'):
@@ -974,7 +1246,7 @@ class TransportStdio(TransportBase):
                 }
             )
 
-        # Parse SSE messages: '>SSE*{"pipe_id": N, "message": "...", "data": {...}}'
+        # Parse SSE messages: '>SSE*{"pipeId": N, "traceId": N, "type": "...", "data": {...}}'
         elif message.startswith('>SSE*'):
             try:
                 parts = message.split('*', 1)
@@ -988,6 +1260,28 @@ class TransportStdio(TransportBase):
                 )
             except Exception as e:
                 self._debug_message(f'Malformed SSE message: {message}, error: {e}')
+
+        # Parse the pieces of a node line the engine's output sink cut:
+        # '>CUT*1*text' is a piece the sink ended itself (at its longest line,
+        # or after its partial wait), the node's line going on in the next
+        # piece of this stream; '>CUT*0*text' is the last piece, which the
+        # node's own newline ended. Each is output as a line of its own, as the
+        # engine cut it; the 'cut' member tells the server's masking which
+        # pieces belong together (credential_scrub.mask_event takes it off
+        # before anything keeps or sends the event). A form of the frame this
+        # reader does not know is output as a plain line
+        elif message.startswith(CUT_TAG):
+            category = 'stderr' if channel == 'stderr' else 'console'
+            parts = message.split('*', 2)
+            if len(parts) == 3 and parts[1] in ('0', '1'):
+                # The last piece ends where the node ended its line, so it is
+                # stripped as a plain line is; a piece that goes on keeps its blanks
+                goes_on = parts[1] == '1'
+                text = parts[2] if goes_on else parts[2].rstrip()
+                body = {'category': category, 'output': f'{text}\n', 'cut': goes_on}
+            else:
+                body = {'category': category, 'output': f'{message.rstrip()}\n'}
+            await self._transport_receive({'type': 'event', 'event': 'output', 'body': body})
 
         # Handle unknown control messages starting with '>'
         elif message.startswith('>'):

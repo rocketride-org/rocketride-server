@@ -37,7 +37,7 @@ RocketRide API key (`rr_...`) as a bearer token instead:
 Authorization: Bearer rr_...
 ```
 
-Task-scoped keys (`tk_`/`pk_`) are never accepted on this endpoint. Setup steps
+No other credential is accepted on this endpoint. Setup steps
 for each client are on [Connect a client](/connect/mcp/http/connect).
 
 ## Connect from a coding agent
@@ -50,8 +50,12 @@ RocketRide components can I use?" to check: it should call `list_components`.
 Then ask it to build an agent, for example: "Build a RocketRide pipeline with an agent
 that answers support tickets with Claude, then validate it and run it." The agent
 writes the `.pipe` file, checks it with `validate_pipeline` and runs it with
-`run_pipeline`. Running it needs an Anthropic API key for the model node; the agent
-can call `list_integrations` to check whether the key is set up and get the setup steps.
+`run_pipeline`. Running it needs an Anthropic connection in Settings > Agent Connections, chosen for the model node; the agent can call `list_integrations` to check it and get the setup steps.
+For a new pipeline the first `validate_pipeline` records the model node and reports
+that it has no connection; after you choose one in Settings, the agent validates
+again before it calls `run_pipeline`.
+To start from a tested agent instead, see
+[Agent Templates](/examples/agent-templates).
 
 ## What you can do
 
@@ -96,7 +100,7 @@ Two things to know when working with the tools:
   on the engine host, so only a loopback-bound local engine offers it — see
   its [reference entry](/connect/mcp/http/tools#send_files).)
 - **Credential names, never values** — integration-readiness tools report which
-  environment variables are configured; the values never transit MCP.
+  connection a node needs and whether you have one; a secret never transits MCP.
 - **Audience-enforced OAuth** — tokens must be minted for this resource;
   task-scoped keys and PKCE codes are rejected outright.
 - **Per-caller identity** — every request acts as the account behind the

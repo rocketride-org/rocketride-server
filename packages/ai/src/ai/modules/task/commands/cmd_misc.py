@@ -47,12 +47,39 @@ Architecture:
 import time
 from typing import TYPE_CHECKING, Dict, Any, List, Optional, Tuple
 from rocketride import EVENT_TYPE
-from rocketlib import getServiceDefinition, validatePipeline
-from ai.common.config import Config
+from rocketlib import validatePipeline
 from ai.common.dap import DAPConn, TransportBase
+from ai.common.node_config import resolve_node_config
+from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
-from ai.account.models import resolve_run_permissions
-from ..pipeline import MultipleSourcesError, resolve_implied_source, resolve_pipeline_env, substituted_env
+from ai.account.models import RUN_VIEW_OWN, home_team, run_view
+from ..address import SEGMENT_PATTERN, in_endpoint_scope
+from ..component_checks import (
+    NO_SOURCE_NODE_RULES,
+    no_source_problem,
+    chain_depth_problems,
+    component_problems,
+    node_rule_problems,
+    reached_ids,
+    start_sources,
+)
+from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
+from ..task_credentials import (
+    CredentialCheck,
+    app_key_for,
+    check_credentials,
+    pipeline_key_for,
+    pipeline_requirements,
+    record_requirements,
+)
+from ..types import SessionChanged, TaskError, session_standing, standing_holds
+from ..pipeline import (
+    format_marker_problem,
+    engine_env_macro_errors,
+    non_finite_number_errors,
+    resolve_implied_source,
+    without_notes,
+)
 from .. import node_store, services_catalog
 from .cmd_monitor import owner_key, owner_wildcard_key
 
@@ -64,137 +91,113 @@ if TYPE_CHECKING:
 # Root keys where the validator writes its own diagnostics
 _DIAGNOSTICS = ('errors', 'warnings')
 
-# Added when no source resolves, the case where start refuses the pipeline
-_NO_SOURCE_WARNING = 'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when starting; without one it will not start.'
+# The only reply keys a pipe named by app reference is answered with: what validate found, never the pipe
+_DIAGNOSTICS_ONLY = ('errors', 'warnings')
 
 
-def _submitted_ids(resolved: Any, submitted: Any) -> Dict[str, Any]:
-    """Map validated component ids to the ids the caller sent.
+# What a by-reference reply says of a credential error: the component, never the check's own text, which may
+# quote what the publisher's pipe holds (a scope's bucket or host)
+_CREDENTIALS_VALUE_FREE = '{component}: its credentials declaration is not valid for this caller'
 
-    ``resolved`` and ``submitted`` are the same list of components after and
-    before :func:`resolve_pipeline_env`, which keeps their order.
+
+def _diagnostics_only(data: Dict[str, Any], credential_errors: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
-    if not isinstance(resolved, list) or not isinstance(submitted, list):
-        return {}
-    ids = {}
-    for after, before in zip(resolved, submitted):
-        if isinstance(after, dict) and isinstance(before, dict) and isinstance(after.get('id'), str):
-            ids[after['id']] = before.get('id')
-    return ids
-
-
-def _template_message(substituted: Dict[str, str], kind: str) -> str:
-    """Describe validation using submitted references, independent of value formatting."""
-    references = ', '.join('${' + name + '}' for name in sorted(substituted))
-    return f'Pipeline validation {kind} for config with template references: {references}'
-
-
-def _restored_diagnostics(
-    data: Dict[str, Any],
-    substituted: Dict[str, str],
-    ids: Dict[str, Any],
-    submitted_pass: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Keep diagnostic counts, numeric codes and submitted component ids.
-
-    Node messages may transform or quote only part of a configured value.
-    Use fixed text when substitution occurred so every format follows the
-    same template-reference contract. The exception is a message that
-    ``submitted_pass``, the validator's result for the submitted config,
-    gives too: it is built from the caller's own text, so it holds no
-    resolved value. The wiring errors keep their text this way unless a
-    reference sits in an id, provider, lane or class they name.
-    """
-    restored = {}
-    for kind in _DIAGNOSTICS:
-        if kind not in data:
-            continue
-        own = {
-            entry['message']
-            for entry in (submitted_pass or {}).get(kind) or []
-            if isinstance(entry, dict) and isinstance(entry.get('message'), str)
-        }
-        restored[kind] = []
-        for entry in data[kind]:
-            message = entry.get('message')
-            if not isinstance(message, str) or message not in own:
-                message = _template_message(substituted, 'error' if kind == 'errors' else 'warning')
-            diagnostic = {'message': message}
-            if type(entry.get('ccode')) is int:
-                diagnostic['ccode'] = entry['ccode']
-            if isinstance(entry.get('id'), str) and entry['id'] in ids:
-                diagnostic['id'] = ids[entry['id']]
-            restored[kind].append(diagnostic)
-    return restored
-
-
-def _can_validate_echo(pipeline: Dict[str, Any]) -> bool:
-    """Check structural types before sending a submitted config through the native pass."""
-    if type(pipeline.get('version', 1)) is not int or not isinstance(pipeline.get('components'), list):
-        return False
-    if 'source' in pipeline and not isinstance(pipeline['source'], str):
-        return False
-    for component in pipeline['components']:
-        if not isinstance(component, dict):
-            return False
-        if not all(isinstance(component.get(key), str) for key in ('id', 'provider')):
-            return False
-        config = component.get('config')
-        if not isinstance(config, dict):
-            return False
-        if any(key in config and not isinstance(config[key], str) for key in ('profile', 'type')):
-            return False
-        sections = []
-        if 'parameters' in config:
-            sections.append(config['parameters'])
-        profile = config.get('profile')
-        if profile in config:
-            sections.append(config[profile])
-        for section in sections:
-            if not isinstance(section, dict):
-                return False
-            if 'secureParameters' in section:
-                parameters = section['secureParameters']
-                if not isinstance(parameters, dict) or not isinstance(parameters.get('token'), str):
-                    return False
-                fields = parameters.get('secure')
-                if not isinstance(fields, list) or not all(isinstance(field, str) for field in fields):
-                    return False
-        for key, fields in (('input', ('lane', 'from')), ('control', ('classType', 'from'))):
-            if key not in component:
-                continue
-            if not isinstance(component[key], list):
-                return False
-            for link in component[key]:
-                if not isinstance(link, dict) or not all(isinstance(link.get(field), str) for field in fields):
-                    return False
-    return True
-
-
-# Component-level keys that are not node configuration. The engine validates and
-# consumes these itself, so a profile does not discard them and an author must not be
-# told to move them inside one.
-_STRUCTURAL_CONFIG_KEYS = frozenset({'profile', 'parameters', 'secureParameters', 'name'})
-
-
-def _service_profile_names(provider: str) -> frozenset:
-    """Return every profile name the service declares, or an empty set.
-
-    A config saved by an editor carries one sub-object per profile, so an unselected
-    profile's own block would otherwise read as a key the resolver threw away.
+    A by-reference reply: the diagnostics only, each entry that could quote the pipe rebuilt value-free.
 
     Args:
-        provider: Component provider, e.g. 'llm_openai'.
+        data: The reply as built.
+        credential_errors: The credential check's error entries, as added to ``data['errors']``.
 
     Returns:
-        The declared profile names. Empty when the service or its preconfig is
-        unavailable, which leaves the caller reporting the key rather than hiding it.
+        Only ``errors`` and ``warnings`` of ``data``. Every credential
+        error names its component and says its credentials declaration is not
+        valid for this caller. The caller's bindings report (``credentials``)
+        is not among them.
     """
-    try:
-        service = getServiceDefinition(provider) or node_store.served(provider)
-        return frozenset((service or {}).get('preconfig', {}).get('profiles', {}) or {})
-    except Exception:
-        return frozenset()
+    kept = {key: data[key] for key in _DIAGNOSTICS_ONLY if key in data}
+    rebuilt: Dict[int, Dict[str, Any]] = {}
+    for entry in credential_errors:
+        component = entry.get('id')
+        message = (
+            _CREDENTIALS_VALUE_FREE.format(component=component)
+            if component
+            else 'a credentials declaration is not valid for this caller'
+        )
+        rebuilt[id(entry)] = {**({'id': component} if component else {}), 'message': message}
+    if 'errors' in kept:
+        kept['errors'] = [rebuilt.get(id(entry), entry) for entry in kept['errors']]
+    return kept
+
+
+# Added when no source resolves, the case where start refuses the pipeline
+#: With no source, validate also checks no node rule (they are checked from a source), and says so in the same warning
+_NO_SOURCE_WARNING = (
+    'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when '
+    f'starting; without one it will not start. {NO_SOURCE_NODE_RULES}'
+)
+
+#: What validate adds to publish's own refusal of a pipeline nothing can enter: validate only warns, publish refuses
+_PUBLISH_REFUSES = 'Publish refuses this pipeline.'
+
+
+def _no_source_warning(pipeline: Dict[str, Any]) -> str:
+    """
+    The warning for a pipeline validate resolved no source for.
+
+    Validate warns and never refuses here: it also runs on a pipeline still being drawn. When the pipeline is one
+    nothing can enter (no named or marked source and no source node, ``component_checks.no_source_problem``),
+    publish refuses it, so the warning is publish's own sentence, followed by the fact that publish refuses it: an
+    author who validates is told what the next door will say, in its words. A pipeline that holds a source node
+    but names none still starts when the start names it, and publish takes it: it keeps the plain warning.
+
+    Args:
+        pipeline: The flat pipeline validate read.
+
+    Returns:
+        The warning's message, ending in the note that node rules were not checked.
+    """
+    refused = no_source_problem(pipeline)
+    if refused is None:
+        return _NO_SOURCE_WARNING
+    return f'{refused}. {_PUBLISH_REFUSES} {NO_SOURCE_NODE_RULES}'
+
+
+def _session_identity(info: Any) -> Tuple[str, str]:
+    """
+    Whose a session is, as validation reads it: ``(user id, org id)``.
+
+    The same reading is taken when a validation begins and again when it
+    checks the connection still has that session, so requirements read for
+    one person are never recorded for another.
+
+    Args:
+        info: The connection's ``_account_info``, or None.
+
+    Returns:
+        The person's and their org's ids; '' for one the session lacks.
+    """
+    if not info:
+        return '', ''
+    org = getattr(info, 'organization', None)
+    org_id = (org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')) if org else ''
+    return str(getattr(info, 'userId', '') or ''), str(org_id or '')
+
+
+def _ladder_team(info: Any) -> str:
+    """
+    The team level of the ladder a session's run reads its connection choices from.
+
+    As ``cmd_task`` sets a dev run's environment team: the person's home
+    team, else their dev team. Read when a validation begins and again each
+    time it checks the session is still the one it began for.
+
+    Args:
+        info: The connection's ``_account_info``, or None.
+
+    Returns:
+        The team id, or '' for none.
+    """
+    return (home_team(info) or getattr(info, 'devTeam', '') or '') if info else ''
 
 
 class MiscCommands(DAPConn):
@@ -206,7 +209,7 @@ class MiscCommands(DAPConn):
     definitions, schemas, and other configuration information.
 
     Key Features:
-    - Service definition retrieval (single or all services)
+    - Service retrieval: the list of the nodes a caller is served, or one node
     - DAP-compliant request/response handling
     - Access to connector schemas and UI configuration
 
@@ -239,48 +242,60 @@ class MiscCommands(DAPConn):
 
     async def on_rrext_services(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Handle DAP 'rrext_services' command to retrieve service definitions.
+        Handle DAP 'rrext_services' command: the list of the nodes the caller is served, or one node.
 
-        Serves the cached service catalog (see ``services_catalog``): the
-        bulk call returns each service's SUMMARY — display fields plus the
-        deduplicated ``icons`` table (each summary's ``icon`` field is an
-        id into it) — which is everything a client needs to render the
-        canvas. The single-service call returns the FULL entry with the
-        configuration schema, fetched by the configure panel on demand.
+        Two forms (see ``services_catalog``). With no argument: the SUMMARY
+        of every node the rail serves the caller, built from the rail's
+        rows alone — display fields, ``credentials`` or ``secrets``, and an
+        ``icon`` id into the deduplicated ``icons`` table — everything a
+        client needs to render the canvas. With ``service``: that one node's
+        FULL entry with its configuration schema, as the rail serves it to
+        the caller, fetched by the configure panel on demand. No form
+        returns several nodes' full entries.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
                 - arguments (Dict[str, Any], optional):
-                    - service (str, optional): Name of specific service to retrieve
+                    - service (str, optional): Name of the one node to retrieve
 
         Returns:
             Dict[str, Any]: DAP response containing:
-                - body: If service specified, that service's full entry
-                  (config schema included); otherwise
+                - body: If service specified, that node's full entry
+                  (config schema included) with ``sha256``, the digest of
+                  the version answered; otherwise
                   ``{'services': {name: summary}, 'icons': {id: svg}, 'version': N}``.
 
         Raises:
-            Exception: If the specified service is not found
+            TaskError: TASK_INVALID_ARGUMENT for ``definitions``, the bulk form, which is removed.
+            ValueError: The node is unknown, or not served to the caller.
 
         Usage Examples:
-        - Get all summaries: { "command": "rrext_services" }
-        - Get one full entry: { "command": "rrext_services", "arguments": { "service": "ocr" } }
+        - Get the list: { "command": "rrext_services" }
+        - Get one full entry: { "command": "rrext_services", "arguments": { "service": "rocketride.ocr" } }
         """
         try:
             # Extract optional service name from request arguments
-            args = request.get('arguments', {})
+            args = request.get('arguments', {}) or {}
             service = args.get('service', None)
 
+            if 'definitions' in args:
+                # Every node's full entry at once is no question a client can ask: the list, or one node
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    'definitions is removed: ask for the list of nodes (no argument) or one node by its service name',
+                    field='definitions',
+                )
             if service:
-                # Retrieve the full cached entry (config schema included)
-                schema = await services_catalog.get_service(service)
+                # The one node's full entry (config schema included), as the rail serves it to the caller, with
+                # the digest of the version it is (``sha256``), which a client that keeps definitions records
+                schema = await services_catalog.get_served(service, self._account_info)
 
                 # Validate the service exists
                 if not schema:
                     raise ValueError(f"Service '{service}' not found. Please check the service name and try again.")
             else:
-                # The cached summary view: display fields + inline icons
-                schema = await services_catalog.get_summary()
+                # The list: each served node's summary and the icon table, from the rail's rows alone
+                schema = await services_catalog.get_summary(self._account_info)
 
             # Return successful response with service definition(s)
             return self.build_response(request, body=schema)
@@ -298,15 +313,17 @@ class MiscCommands(DAPConn):
 
         Validates pipeline structure using rocketlib's validatePipeline function.
 
-        Before validation, ``${ROCKETRIDE_*}`` environment variable references
-        are resolved using the same merged environment as pipeline execution,
-        so that fields containing variable references validate correctly.
-        The reply returns the config as submitted: when anything was
-        substituted, its config comes from a second pass over the caller's
-        own config when its structural types permit it. Diagnostics use fixed
-        messages listing the submitted references, with numeric codes and
-        submitted component ids retained. For a whole pipeline, a message the
-        second pass gives too keeps its text.
+        The pipeline is checked as written: nothing in it is filled from any
+        environment, and a ``${...}`` in it is text like any other.
+        A whole pipeline without its format marker (the root ``schema: 2``)
+        is refused before anything reads it; the single-component form is
+        not a pipeline and carries none. The reply returns the config as
+        submitted, never the engine's echo of it, which carries the secrets
+        sealed in a block. A pipe named by app reference was not sent by the
+        caller, so its reply carries the diagnostics only (``errors``,
+        ``warnings``), and its credential errors name components and
+        settings, never a value. Diagnostics are reported as the validators
+        give them.
 
         Source resolution follows the same logic as execute:
         1. Explicit ``source`` argument (if provided)
@@ -329,6 +346,12 @@ class MiscCommands(DAPConn):
                       editor sends on save, passed through unwrapped so the
                       engine's single-component validator runs.
                     - source (str, optional): Override source component ID
+                    - app (Dict[str, Any], optional): ``{appId, pipe,
+                      version}`` in place of ``pipeline``: an app's own pipe,
+                      loaded as a by-reference run loads it (R252,
+                      ``app_pipe.resolve_app_pipe``, its refusals included);
+                      its connections are checked, and its requirements
+                      recorded, under ``app:<appId>/<project_id>``
 
         Returns:
             Dict[str, Any]: DAP response containing:
@@ -338,15 +361,36 @@ class MiscCommands(DAPConn):
         Usage Example:
         { "command": "rrext_validate", "arguments": { "pipeline": { "components": [], ... }, "source": "chat_1" } }
         """
-        substituted: Dict[str, str] = {}
         try:
-            from ai.account import account
-
             args = request.get('arguments', {})
             pipeline = args.get('pipeline', {})
+
+            # Whose session this validation is, read before the first await:
+            # the credential checks and the requirements below are that
+            # identity's or not made at all. The ladder's team is the one a
+            # run of theirs reads (cmd_task: their home team, else the dev team)
+            info = getattr(self, '_account_info', None)
+            identity = _session_identity(info)
+            ladder_team = _ladder_team(info)
+            # And what the session may do (R324): a refresh that takes a right away is a change, a plain one is not
+            standing = session_standing(info)
+
+            # An app's own pipe, named by reference (R252): loaded exactly as
+            # a run loads it, from a version the server serves the caller,
+            # and its requirements kept under the app's key, the org's. The
+            # load awaits the registry and the store, and was entitled to the
+            # session above: one replaced meanwhile is refused, the pipe
+            # neither returned nor its requirements recorded
+            app_key, app_org = '', ''
+            by_reference = args.get(APP_ARGUMENT) is not None
+            if by_reference:
+                pipeline, ref = await resolve_app_pipe(self, args)
+                if not self._validating_still(identity, ladder_team, standing):
+                    raise SessionChanged("The session changed while the app's pipe was loaded: validate it again")
+                app_key, app_org = app_key_for(ref.app_id, ref.project_id), ref.org_id
             # Accept the wrapped .pipe file form too — the config is
             # whatever sits under its 'pipeline' key; everything below
-            # (env resolution, source inference) walks the flat config.
+            # (source inference included) walks the flat config.
             if isinstance(pipeline.get('pipeline'), dict):
                 pipeline = pipeline['pipeline']
 
@@ -357,31 +401,23 @@ class MiscCommands(DAPConn):
             if isinstance(pipeline.get('pipeline'), dict):
                 pipeline = pipeline['pipeline']
 
-            # Build merged environment for variable resolution (same as execute)
-            merged_env: Dict[str, str] = {}
-            if hasattr(self, '_account_info') and self._account_info:
-                # Determine org and team IDs from account info
-                org_id = ''
-                # The dev team's environment layer — one of devTeam's two
-                # legitimate jobs (billing being the other).
-                team_id = getattr(self._account_info, 'devTeam', '') or ''
-                org = getattr(self._account_info, 'organization', None)
-                if org:
-                    org_id = org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')
+            # A note is no node: everything below reads the pipeline without its
+            # notes. The reply's pipeline is the caller's own, notes and all
+            written = pipeline
+            pipeline = without_notes(pipeline)
 
-                # Layer org → team → user secrets on top
-                merged_env.update(
-                    await account.get_merged_env(
-                        user_id=self._account_info.userId,
-                        org_id=org_id,
-                        team_id=team_id,
-                    )
-                )
+            # The nodes it names, seeded and published, as the rail serves them to the caller: every lookup below
+            # sees their definitions
+            node_store.use(await node_store.resolve(self._account_info, pipeline))
 
-            # Resolve ${ROCKETRIDE_*} variables before validation
-            substituted = substituted_env(pipeline, merged_env)
-            submitted = pipeline
-            pipeline = resolve_pipeline_env(pipeline, merged_env)
+            # A whole pipeline carries its format marker, or nothing reads it; an app's
+            # pipe is a registry version, whose refusal says to publish again. The
+            # single-component form is no pipeline and carries none. The source
+            # checked is the one the request names, as a run of it would use
+            if 'components' in pipeline or 'component' not in pipeline:
+                problem = format_marker_problem(pipeline, version=by_reference, source=args.get('source'))
+                if problem is not None:
+                    raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
             # The node config panel validates one component at a time and sends
             # {version, component} — the IComponentValidatePayload shape the
@@ -398,21 +434,15 @@ class MiscCommands(DAPConn):
                 data = validatePipeline(
                     {k: v for k, v in pipeline.items() if k not in _DIAGNOSTICS}, node_store.custom()
                 )
-                # When anything was substituted, the reply is rebuilt from the
-                # caller's own input so it returns the config as submitted: the
-                # echoed component comes from a second pass over it (the
-                # full-pipeline form is structural and runs no node code), and
-                # only the errors and warnings come from the resolved pass,
-                # with fixed messages listing the submitted references.
-                if substituted:
-                    original = submitted['component']
-                    echo = {'version': submitted.get('version', 1), 'components': [original]}
-                    echoed = original
-                    if _can_validate_echo(echo):
-                        echoed = validatePipeline({'pipeline': echo}, node_store.custom())['pipeline']['components'][0]
-                    ids = _submitted_ids([pipeline['component']], [original])
-                    root = {k: v for k, v in submitted.items() if k not in _DIAGNOSTICS}
-                    data = {**root, 'component': echoed, **_restored_diagnostics(data, substituted, ids)}
+                components = [pipeline['component']]
+                # The reply's component is the one the caller sent, never the
+                # engine's echo of it (the echo is the engine's working copy:
+                # it adds a source's mode and type, and an older engine moved
+                # secrets out of it, so a caller that stored the echo would not
+                # hold what it sent). The caller sent it, so answering it back
+                # repeats nothing it did not already hold.
+                if isinstance(data, dict) and 'component' in data:
+                    data = {**data, 'component': pipeline['component']}
             else:
                 # Resolve source: explicit arg > pipeline field > implied from components
                 source = args.get('source', None) or pipeline.get('source', None)
@@ -433,68 +463,306 @@ class MiscCommands(DAPConn):
                 # Same envelope pipe_Validate (modules/pipe) builds — the version
                 # rides INSIDE the wrapped config (see the FILE-form note above).
                 data = validatePipeline({'pipeline': inner}, node_store.custom())
-                # Rebuilt from the caller's own input, as above. A message the
-                # second pass gives too keeps its text, so the wiring errors
-                # still name the ids, providers and lanes that are wrong.
-                if substituted:
-                    echo = {**submitted, 'version': submitted.get('version', 1)}
-                    echo_source = args.get('source', None) or submitted.get('source', None)
-                    if not echo_source and _can_validate_echo(echo):
-                        echo_source = resolve_implied_source(submitted)
-                    if echo_source:
-                        echo['source'] = echo_source
-                    second = (
-                        validatePipeline({'pipeline': echo}, node_store.custom())
-                        if _can_validate_echo(echo)
-                        else {'pipeline': echo}
-                    )
-                    ids = _submitted_ids(pipeline.get('components'), submitted.get('components'))
-                    data = {'pipeline': second['pipeline'], **_restored_diagnostics(data, substituted, ids, second)}
+                components = pipeline.get('components') or []
+                # The reply's pipeline is the one handed to the engine, as the
+                # caller wrote it, never the engine's echo, for the reason the
+                # single-component form gives
+                if isinstance(data, dict) and 'pipeline' in data:
+                    sent = {**written, 'version': written.get('version', 1)}
+                    if source:
+                        sent['source'] = source
+                    data = {**data, 'pipeline': sent}
 
                 # Start refuses a pipeline with no resolvable source. This is a
                 # warning, not an error: validate also runs on partial pipelines
                 # while editing, and a source can still be passed when starting.
                 if no_source:
-                    data['warnings'] = [*(data.get('warnings') or []), {'message': _NO_SOURCE_WARNING}]
+                    data['warnings'] = [*(data.get('warnings') or []), {'message': _no_source_warning(pipeline)}]
+
+            # What a start refuses in each component (an id its address cannot
+            # hold, a config its node's schema refuses), by the check publish runs
+            # too, on the engine's own errors list. A missing or unknown provider
+            # is the engine's structural error, already on that list.
+            config_errors = component_problems(components, structural=False)
+            # The parameters map (plan 5.4 item 3): the same rules the start
+            # and publish doors enforce, on the same errors list
+            if 'components' in pipeline:
+                config_errors = config_errors + validate_parameters(pipeline)
+                # A node's own rules (a reserved value), for the nodes the source reaches: the ones a start from it
+                # would call. No source, no node rules (the warning above says so)
+                if not no_source:
+                    config_errors = config_errors + node_rule_problems(components, reached_ids(pipeline, [source]))
+                # A component the source's lanes reach deeper than the engine calls: every object reaching it fails,
+                # and publish refuses it from any of its sources. With no source resolved, an address naming a
+                # source node still starts it, so it is measured from those nodes, as publish measures it
+                measured = [source] if source else start_sources(pipeline)
+                config_errors = config_errors + chain_depth_problems(pipeline, measured)
+            if config_errors:
+                data = dict(data)
+                data['errors'] = list(data.get('errors') or []) + config_errors
+            # Both payload forms are checked as one pipeline, the single
+            # component moved into the list (and only there, so a check that
+            # walks the whole pipeline names it once, by its id)
+            as_pipeline = (
+                pipeline
+                if 'components' in pipeline
+                else {
+                    **{key: value for key, value in pipeline.items() if key != 'component'},
+                    'components': [pipeline.get('component') or {}],
+                }
+            )
+            # Every engine refuses the engine's $ENV[...] macro at every start (task_engine.hosted_refusal), so
+            # validate says so too, each named as written. A NaN or an infinity is no JSON (the CLI's reader, the
+            # TypeScript client and the engine's reader refuse it), so validate names each where it sits too, as
+            # publish refuses it. The numbers are those of the document as written, its notes included: the
+            # notes are saved and published with it
+            numbered = written if 'components' in pipeline else as_pipeline
+            field_errors = engine_env_macro_errors(as_pipeline) + non_finite_number_errors(numbered)
+            if field_errors:
+                data = dict(data)
+                data['errors'] = list(data.get('errors') or []) + field_errors
+
+            # Credentials (spec §6), from the .pipe as written: V1 to V3, then
+            # the person's connection for each node (V4) and what it allows.
+            # Added to the reply after the last await below
+            credentials = await self._credential_check(pipeline, identity, ladder_team, key=app_key, standing=standing)
+
+            # What the pipeline's credentialed nodes need, recorded for the
+            # Agent Connections screens under the key its dev run reads its
+            # choices under; the single-component form names no pipeline
+            if 'components' in pipeline:
+                await self._record_validated_requirements(pipeline, identity, key=app_key, served_org=app_org)
+
+            # The last await is behind: the credential findings were read from
+            # the validating person's keyring, under their home team, so a
+            # session that is no longer that person, org and team is answered
+            # the .pipe's own checks only, never what that keyring held
+            if not self._validating_still(identity, ladder_team, standing):
+                credentials = await self._credential_check(pipeline, None, unchecked='session_changed')
+            if credentials.errors:
+                data = dict(data)
+                data['errors'] = list(data.get('errors') or []) + credentials.errors
+            if credentials.warnings:
+                data = dict(data)
+                data['warnings'] = list(data.get('warnings') or []) + credentials.warnings
+            # Each credentialed node's binding, for this caller: bound (with
+            # the connection and its level), unbound (and why), short of
+            # scopes, or not looked up (and why). A keyring lookup only, the
+            # one above, which a start makes too; no secret is opened (R344
+            # group 4a). Beside the errors, which are what they were; a
+            # pipeline with no credentialed node is answered as it always was.
+            # A connection is named in them only where the caller's own list
+            # shows it: check_credentials judges that by levels_seen, the list's
+            # own reach (a dev team the caller administers included), the one rule
+            if credentials.bindings:
+                data = dict(data)
+                data['credentials'] = credentials.bindings
+
+            # An app's own pipe (R252) goes back only to the session it was
+            # loaded for: one replaced during any await since the load (the
+            # keyring, the requirements) is refused here,
+            # after the last await, so the reply never carries the pipe to it
+            if app_key and not self._validating_still(identity, ladder_team, standing):
+                raise SessionChanged("The session changed while the app's pipe was validated: validate it again")
+
+            # A pipe named by app reference is the publisher's, loaded here
+            # from the app's version: the caller never held it, so the reply
+            # is an allow-list (errors and warnings; nothing else from the root),
+            # and every credential error in it names components and settings
+            # only, never a value the pipe holds
+            if by_reference:
+                data = _diagnostics_only(data, credentials.errors)
 
             # Return the results
             return self.build_response(request, body=data)
 
-        except Exception as e:
-            message = _template_message(substituted, 'failed') if substituted else str(e)
-            if substituted and isinstance(e, MultipleSourcesError):
-                message = 'Pipeline has multiple source components, please specify one explicitly. ' + message
-            self.debug_message(f'Pipeline validation failed: {message}')
-            if substituted:
-                raise RuntimeError(message) from None
+        except SessionChanged:
+            # The session-change refusal's instruction (validate it again) is
+            # the caller's to read: it is raised as it is (R314)
+            self.debug_message('Pipeline validation refused: the session changed')
             raise
+
+        except Exception as e:
+            self.debug_message(f'Pipeline validation failed: {e}')
+            raise
+
+    def _validating_still(
+        self, identity: Optional[Tuple[str, str]], team_id: str, standing: Optional[Tuple[Any, ...]] = None
+    ) -> bool:
+        """
+        Whether the connection's session is still the one a validation began for: the same person, org and home team.
+
+        A refresh of the same person's session can move their home team
+        (their team order), and the ladder's team level is that team, so the
+        team is compared too, read as the validation read it at its start.
+        So are the session's rights when the validation took them (R324): a
+        refresh that took one away is not the session the keyring was read
+        for, while a plain refresh still is.
+
+        Args:
+            identity: ``(user id, org id)`` the validation began for.
+            team_id: The ladder's team it began with (:func:`_ladder_team`).
+            standing: ``session_standing`` as the validation began, or None
+                when the rights are not compared.
+
+        Returns:
+            True while all of them are unchanged.
+        """
+        info = getattr(self, '_account_info', None)
+        if standing is not None and not standing_holds(self, standing):
+            return False
+        return _session_identity(info) == identity and _ladder_team(info) == team_id
+
+    async def _credential_check(
+        self,
+        submitted: Dict[str, Any],
+        identity: Optional[Tuple[str, str]],
+        team_id: str = '',
+        *,
+        key: str = '',
+        unchecked: Optional[str] = None,
+        standing: Optional[Tuple[Any, ...]] = None,
+    ) -> CredentialCheck:
+        """
+        A validation's credential checks, for the person validating (``task_credentials.check_credentials``).
+
+        Both payload forms are checked from the ``.pipe`` alone (rule 6, V1
+        to V3). The person's connections (V4, and what each allows) are read
+        only for a full pipeline that names its ``project_id`` (the key its
+        dev run reads its choices under), and only while the session is still the person, org
+        and home team the validation began for, asked before and after each
+        keyring lookup: a session that changed since, the last lookup's
+        answer included, is not answered about that keyring.
+
+        Args:
+            submitted: The pipeline as submitted, or the single-component form.
+            identity: ``(user id, org id)`` of the session the validation
+                began for; None for the ``.pipe``'s own checks alone, no keyring read.
+            team_id: That person's home team, the ladder's team level.
+            key: The key an app's own pipe (``app``, R252) reads its
+                choices under (``task_credentials.app_key_for``); '' for a
+                pipeline the call sent, whose dev key is derived here.
+            unchecked: Why no keyring is read at all, for the bindings
+                (``session_changed``), when the caller knows it.
+            standing: The session's ``session_standing`` as the validation
+                began (R324): a session that lost a right since is not
+                answered about the keyring either. None compares no rights.
+
+        Returns:
+            The errors (``{id, message}``), the warnings (``{message}``), and
+            each credentialed node's binding (R344 group 4a).
+        """
+        full = 'components' in submitted
+        components = submitted.get('components') if full else [submitted.get('component') or {}]
+        user_id, org_id = identity or ('', '')
+        project_id = submitted.get('project_id')
+        if not key and full and isinstance(project_id, str) and SEGMENT_PATTERN.fullmatch(project_id):
+            key = pipeline_key_for(project_id)
+
+        def current() -> bool:
+            """Whether the connection's session is still the person, org and home team the validation began for."""
+            return self._validating_still(identity, team_id, standing)
+
+        return await check_credentials(
+            components if isinstance(components, list) else [],
+            org_id=org_id,
+            user_id=user_id,
+            team_id=team_id,
+            key=key,
+            current=current,
+            single=not full,
+            unchecked=unchecked,
+            # The validating person: a connection their own list does not show is named by its level alone
+            told=getattr(self, '_account_info', None),
+        )
+
+    async def _record_validated_requirements(
+        self, pipeline: Dict[str, Any], identity: Tuple[str, str], *, key: str = '', served_org: str = ''
+    ) -> None:
+        """
+        Record a validated dev pipeline's credential requirements in the keyring.
+
+        Only for a signed-in caller with an org, and a pipeline that names
+        its ``project_id``: the key is the one its dev run reads its choices
+        under (``task_credentials.pipeline_key_for``). They are recorded for
+        the caller, who alone is shown them (``rrext_credentials``
+        ``agents``): a dev pipeline is one person's unpublished work. The
+        caller is the identity the validation began for; a connection that
+        signed in as another person or org since (``task_conn`` replaces
+        ``_account_info`` while a request waits) records nothing, for
+        either. The requirements are read from the ``.pipe`` alone: a scope
+        field is a literal (rule 6). Never raises: a validation does not fail
+        over what the connections screens list.
+
+        An app's own pipe (``app``, R252) passes its ``key``
+        (``task_credentials.app_key_for``): its rows are the org's, a function
+        of the app versions actually served (``served_requirements``), so the
+        validation writes none of its own and asks for that recompute once per
+        key per process, as a run of it does (R76 gap 1, R301).
+
+        Args:
+            pipeline: The pipeline as submitted.
+            identity: ``(user id, org id)`` of the session the validation
+                began for (:func:`_session_identity`).
+            key: The app pipe's key; '' for a pipeline the call sent (its dev key).
+            served_org: The org that publishes the app pipe (``AppPipeRef.org_id``):
+                another org's public app is recomputed from what ITS publisher
+                serves, as a run of it is; '' for the caller's own.
+        """
+        try:
+            user_id, org_id = identity
+            project_id = pipeline.get('project_id')
+            if (
+                not org_id
+                or not user_id
+                or not isinstance(project_id, str)
+                or not SEGMENT_PATTERN.fullmatch(project_id)
+            ):
+                return
+            # The validation began for that identity: recorded for it while
+            # the session is still its own, never for the one now in place
+            if _session_identity(getattr(self, '_account_info', None)) != identity:
+                self.debug_message('The requirements of a validated pipeline were not recorded: the session changed')
+                return
+            await record_requirements(
+                org_id,
+                key or pipeline_key_for(project_id),
+                pipeline_requirements(pipeline),
+                user_id,
+                served_org=served_org if key else '',
+            )
+        except Exception as e:
+            self.debug_message(f'The requirements of a validated pipeline were not recorded: {type(e).__name__}')
 
     async def on_rrext_resolve_config(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Handle DAP 'rrext_resolve_config' to resolve a component config as a node sees it.
 
-        Runs the config through the same ``Config.getNodeConfig`` a node calls at
-        load, so an author can see what the node actually receives rather than
-        what the .pipe appears to say. This has to happen engine-side: the
-        service catalog does not carry ``preconfig``, so profile resolution
-        cannot be reproduced from ``rrext_services``.
+        Runs the config through ``rocketlib.resolveConfig`` on the engine-resolved
+        schema, the same pass ``IGlobalBase.config`` runs at start, so an author
+        sees what the node actually receives rather than what the .pipe appears
+        to say: defaults applied, the active selector branch flattened, keys
+        under an unselected branch left out.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
                 - arguments (Dict[str, Any]):
-                    - provider (str): Component provider, e.g. 'llm_openai'.
+                    - provider (str): Component provider, e.g. 'rocketride.llm_openai'.
                     - config (Dict[str, Any], optional): The component's config block.
 
         Returns:
             Dict[str, Any]: DAP response whose body carries:
                 - provider (str): The provider that was resolved.
-                - profile (str): The profile that applied, named or default.
-                - resolved (Dict[str, Any]): What the node receives.
-                - dropped (List[str]): Top-level config keys the resolver discarded.
+                - resolved (Dict[str, Any]): What the node receives, by short key.
+                - paths (Dict[str, str]): Each resolved key's dotted schema path,
+                  which is where the value is stored in the config tree.
+                - params (List[Dict[str, Any]]): The node's ``params`` descriptors.
+                - paramKeys (List[str]): Resolved keys that are per-call parameters.
 
         Raises:
             ValueError: If provider is missing or config is not an object.
-            Exception: If the service is unknown or has no preconfig section.
+            ConfigError: If the service is unknown or the config does not fit its
+                schema (unknown key, stale selector value, type/range violation).
         """
         try:
             args = request.get('arguments', {})
@@ -510,33 +778,19 @@ class MiscCommands(DAPConn):
             if not isinstance(config, dict):
                 raise ValueError('config must be an object')
 
-            resolved = Config.getNodeConfig(provider, config, node_store.served(provider))
-            profile = config.get('profile')
+            # The node as the rail serves it to the caller (the engine answers for one it has itself)
+            node_store.use(await node_store.resolve(self._account_info, {'components': [{'provider': provider}]}))
+            view = resolve_node_config(provider, config)
 
-            # Report the keys the resolver discarded rather than leaving the author
-            # to infer it from an absence. With a profile set, getNodeConfig reads
-            # the user layer only from the sub-object named after that profile, so
-            # sibling top-level keys never reach the node (#1839).
-            dropped = []
-            if profile:
-                # Every sibling of the selected profile is discarded, so the value is
-                # not worth comparing: one that happens to match the profile's own is
-                # still a line the resolver never read.
-                #
-                # Two kinds of sibling are not user config and must not be reported.
-                # The structural keys below belong to the component, not the node, and
-                # the engine consumes them on its own path (pipeline_config.cpp Rule 5
-                # and Rule 6); telling an author to move them inside the profile would
-                # break the component. An unselected profile's own sub-object is the
-                # other: an editor-saved config keeps one per profile.
-                profiles = _service_profile_names(provider)
-                dropped = [k for k in config if k != profile and k not in _STRUCTURAL_CONFIG_KEYS and k not in profiles]
-
+            # The view plus the schema facts an author cannot read off the values:
+            # where each key lives in the stored tree, and which keys a caller can
+            # set per call.
             body = {
                 'provider': provider,
-                'profile': profile or 'default',
-                'resolved': resolved,
-                'dropped': dropped,
+                'resolved': view.to_dict(),
+                'paths': {key: view.path_of(key) for key in view},
+                'params': view.params,
+                'paramKeys': sorted(view.param_keys),
             }
             return self.build_response(request, body=body)
 
@@ -562,13 +816,14 @@ class MiscCommands(DAPConn):
                 - body.tasks: List of task details with status and metrics
         """
         try:
-            # Require monitor permission
-            self.verify_permission('task.monitor')
+            # The credential's own scope: task.monitor, or task.data for the
+            # caller's own runs alone
+            monitor = self._monitor_credential()
 
             current_time = time.time()
 
-            # Snapshot the caller-visible server state (permission + tk_ scoping)
-            task_controls, conn_items = self._scoped_state()
+            # Snapshot the caller-visible server state (permission scoping)
+            task_controls, conn_items = self._scoped_state(own_only=not monitor)
 
             # Materialize the connection and task row lists via the shared builders
             connections = self._build_connection_rows(task_controls, conn_items, current_time)
@@ -602,8 +857,7 @@ class MiscCommands(DAPConn):
         Handle DAP 'rrext_list_connections' command: a paginated view of the
         caller's active connections following the platform list-API
         convention. Same permission gate and caller scoping as
-        on_rrext_dashboard — connections are filtered to the caller's userId
-        (and to the single owning connection under tk_ task-token auth).
+        on_rrext_dashboard — connections are filtered to the caller's userId.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
@@ -623,15 +877,15 @@ class MiscCommands(DAPConn):
                   shape as the dashboard's connections list
         """
         try:
-            # Require monitor permission (same gate as the dashboard snapshot)
-            self.verify_permission('task.monitor')
+            # The credential's own scope (same gate as the dashboard snapshot)
+            monitor = self._monitor_credential()
 
             # Extract the list-convention arguments
             args = request.get('arguments', {}) or {}
             current_time = time.time()
 
-            # Snapshot the caller-visible server state (permission + tk_ scoping)
-            task_controls, conn_items = self._scoped_state()
+            # Snapshot the caller-visible server state (permission scoping)
+            task_controls, conn_items = self._scoped_state(own_only=not monitor)
 
             # Materialize the full row set, then apply search / filters /
             # sort / paging via the shared in-memory paginator
@@ -660,8 +914,8 @@ class MiscCommands(DAPConn):
         Handle DAP 'rrext_list_tasks' command: a paginated view of the
         caller's tasks following the platform list-API convention. Same
         permission gate and caller scoping as on_rrext_dashboard — tasks are
-        limited to those resolve_task_permissions grants the caller (own,
-        teammate, org admin; only the owning task under tk_ token auth).
+        limited to those the caller sees (``run_view``: own, the team view's,
+        an org admin's).
 
         Args:
             request (Dict[str, Any]): DAP request containing:
@@ -681,15 +935,15 @@ class MiscCommands(DAPConn):
                   shape as the dashboard's tasks list
         """
         try:
-            # Require monitor permission (same gate as the dashboard snapshot)
-            self.verify_permission('task.monitor')
+            # The credential's own scope (same gate as the dashboard snapshot)
+            monitor = self._monitor_credential()
 
             # Extract the list-convention arguments
             args = request.get('arguments', {}) or {}
             current_time = time.time()
 
-            # Snapshot the caller-visible server state (permission + tk_ scoping)
-            task_controls, _conn_items = self._scoped_state()
+            # Snapshot the caller-visible server state (permission scoping)
+            task_controls, _conn_items = self._scoped_state(own_only=not monitor)
 
             # Materialize the full row set, then apply search / filters /
             # sort / paging via the shared in-memory paginator
@@ -716,15 +970,41 @@ class MiscCommands(DAPConn):
     # CALLER SCOPING + ROW BUILDERS (shared by dashboard and list commands)
     # =========================================================================
 
-    def _scoped_state(self) -> Tuple[List[Any], List[Tuple[int, Any]]]:
+    def _monitor_credential(self) -> bool:
+        """
+        The credential's own scope for the dashboard and the lists, beside ``run_view``.
+
+        ``verify_permission`` is the union over the person's teams, so it
+        never decides which runs are seen, only what the key may carry: with
+        ``task.monitor`` every run the person sees, with ``task.data`` alone
+        only their own runs (a data key that opened its own run still sees
+        it, as live delivery does).
+
+        Returns:
+            bool: True for ``task.monitor``; False for ``task.data`` alone.
+
+        Raises:
+            PermissionError: The credential holds neither.
+        """
+        try:
+            self.verify_permission('task.monitor')
+            return True
+        except PermissionError:
+            self.verify_permission('task.data')
+            return False
+
+    def _scoped_state(self, own_only: bool = False) -> Tuple[List[Any], List[Tuple[int, Any]]]:
         """
         Snapshot the server state visible to the calling account.
 
         Applies the shared caller scoping used by on_rrext_dashboard and the
-        rrext_list_* commands: tasks the caller may monitor (own, teammate,
-        org admin — via resolve_task_permissions) and connections owned by
-        the caller's userId. Task-scoped tokens (tk_) narrow both lists to
-        the single owning task/connection.
+        rrext_list_* commands: the tasks the caller sees (``run_view``: own,
+        the team view's, an org admin's) and connections owned by the
+        caller's userId.
+
+        Args:
+            own_only: Only the caller's own runs (a credential holding
+                ``task.data`` and not ``task.monitor``, ``_monitor_credential``).
 
         Returns:
             Tuple[List[Any], List[Tuple[int, Any]]]:
@@ -733,21 +1013,24 @@ class MiscCommands(DAPConn):
         server = self._server
         caller_user_id = self._account_info.userId
 
-        # Snapshot tasks the caller may see (run-scoped: user-owned runs are
-        # owner-only; team-owned runs need permissions on the run's team)
-        task_controls = [c for c in server._task_control.values() if resolve_run_permissions(self._account_info, c)]
-        # Connections are user-scoped (not task-scoped), so filter by userId
+        # Snapshot the tasks the caller sees, by THE one rule (run_view): their
+        # own runs, the runs of a team they hold the team view of, and as an
+        # org admin every run of the org; a key with an endpoints scope sees
+        # only the runs inside it
+        endpoints = getattr(self._account_info, 'endpoints', None)
+        task_controls = [
+            c
+            for c in server._task_control.values()
+            if (view := run_view(self._account_info, c)) is not None
+            and (not own_only or view == RUN_VIEW_OWN)
+            and in_endpoint_scope(endpoints, c.address)
+        ]
+        # Connections are user-scoped, so filter by userId
         conn_items = [
             (cid, conn)
             for cid, conn in server._connections.items()
             if hasattr(conn, '_account_info') and conn._account_info and conn._account_info.userId == caller_user_id
         ]
-
-        # Task-scoped tokens (tk_) can only see their own task
-        caller_auth = self._account_info.auth if hasattr(self._account_info, 'auth') else ''
-        if caller_auth.startswith('tk_'):
-            task_controls = [c for c in task_controls if c.token == caller_auth]
-            conn_items = [(cid, conn) for cid, conn in conn_items if cid == self._connection_id]
 
         return task_controls, conn_items
 
@@ -783,27 +1066,30 @@ class MiscCommands(DAPConn):
             if control.task is None:
                 continue
             try:
-                status = control.task.get_status()
+                status = control.status_view()
             except Exception as e:
                 # Control torn down between snapshot and row build — skip it, the
                 # same defensive stance _build_task_rows takes, so one dead task
                 # never fails the whole connections/dashboard response.
                 self.debug_message(f'Error reading task status for connection map "{control.id}": {e}')
                 continue
-            task_name = getattr(status, 'name', None) or control.source
+            task_name = status.get('name') or control.source
             # Monitor keys are owner-scoped — build from the control's owner
             # (once per control; they do not vary per connection).
-            project_key = owner_key(control.run_kind, control.owner_id, control.project_id, control.source)
+            project_key = owner_key(
+                control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
+            )
             project_wildcard_key = owner_wildcard_key(control.run_kind, control.owner_id, control.project_id)
-            pipe_prefix = f'{project_key}.'
             for cid, conn in conn_items:
                 if not hasattr(conn, '_monitors'):
                     continue
+                # A pipe-scoped key matches by ADDRESS EQUALITY of its prefix
+                # (everything before the last dot), never by startswith.
                 if (
                     project_key in conn._monitors
                     or project_wildcard_key in conn._monitors
                     or '*' in conn._monitors
-                    or any(k.startswith(pipe_prefix) for k in conn._monitors)
+                    or any(k.rsplit('.', 1)[0] == project_key for k in conn._monitors)
                 ):
                     conn_tasks.setdefault(cid, []).append(task_name)
 
@@ -815,12 +1101,12 @@ class MiscCommands(DAPConn):
             if control.task is None:
                 continue
             try:
-                status = control.task.get_status()
+                status = control.status_view()
             except Exception as e:
                 # Control torn down mid-snapshot — skip it (matches _build_task_rows).
                 self.debug_message(f'Error reading task status for project map "{control.id}": {e}')
                 continue
-            task_name = getattr(status, 'name', None) or control.source
+            task_name = status.get('name') or control.source
             # Use the task_name prefix (before the dot) as project label
             name_parts = task_name.split('.', 1)
             project_names.setdefault(control.project_id, name_parts[0])
@@ -894,10 +1180,12 @@ class MiscCommands(DAPConn):
         tasks = []
         for control in task_controls:
             try:
-                task_status = control.task.get_status()
-                start = getattr(task_status, 'startTime', 0) or 0
-                end = getattr(task_status, 'endTime', 0) or 0
-                completed = getattr(task_status, 'completed', False)
+                # The control's own view: on a shared engine its own counts,
+                # its own name and no engine totals (plan 7.5)
+                task_status = control.status_view()
+                start = task_status.get('startTime', 0) or 0
+                end = task_status.get('endTime', 0) or 0
+                completed = task_status.get('completed', False)
                 if completed and start > 0 and end > 0:
                     elapsed = end - start
                 elif start > 0:
@@ -905,14 +1193,13 @@ class MiscCommands(DAPConn):
                 else:
                     elapsed = 0
 
-                # Convert Pydantic metrics model to plain dict for JSON serialization
-                metrics_raw = getattr(task_status, 'metrics', None)
-                metrics_dict = metrics_raw.model_dump() if hasattr(metrics_raw, 'model_dump') else metrics_raw
-
                 tasks.append(
                     {
                         'id': control.id,
-                        'name': getattr(task_status, 'name', control.source),
+                        'name': task_status.get('name', control.source),
+                        # The control's address: what a front end hands to
+                        # tool()/interfaces to reach this run (plan 3.6)
+                        'address': control.address,
                         'projectId': control.project_id,
                         'source': control.source,
                         # Run classification stamp: dashboards and sidebars
@@ -923,18 +1210,24 @@ class MiscCommands(DAPConn):
                         'startTime': start,
                         'elapsedTime': elapsed,
                         'completed': completed,
-                        'status': getattr(task_status, 'status', None) if not completed else None,
-                        'exitCode': getattr(task_status, 'exitCode', None) if completed else None,
+                        'status': task_status.get('status') if not completed else None,
+                        'exitCode': task_status.get('exitCode') if completed else None,
                         'endTime': end if completed else None,
-                        'connections': control.task.get_connection_count(),
-                        'state': getattr(task_status, 'state', 0),
-                        'idleTime': getattr(control.task, '_idle_time', 0),
-                        'ttl': getattr(control.task, '_ttl', 0),
-                        'metrics': metrics_dict,
-                        'totalCount': getattr(task_status, 'totalCount', 0),
-                        'completedCount': getattr(task_status, 'completedCount', 0),
-                        'rateCount': getattr(task_status, 'rateCount', 0),
-                        'rateSize': getattr(task_status, 'rateSize', 0),
+                        'state': task_status.get('state', 0),
+                        # The CONTROL's idle time: each holder ages on its own
+                        'idleTime': int(control.idle_seconds()),
+                        # Its engine: 'running', 'starting' or 'stopped' (a
+                        # dormant control reads 'stopped'), the same value the
+                        # status body carries as engine.availability (plan 7.5)
+                        'engineState': control.engine_state,
+                        'ttl': getattr(control, 'ttl', 0),
+                        'metrics': task_status.get('metrics'),
+                        'totalCount': task_status.get('totalCount', 0),
+                        'completedCount': task_status.get('completedCount', 0),
+                        'rateCount': task_status.get('rateCount', 0),
+                        'rateSize': task_status.get('rateSize', 0),
+                        # The requests not answered yet (this control's own on a shared engine)
+                        'requestsInFlight': task_status.get('requestsInFlight', 0),
                     }
                 )
             except Exception as e:
@@ -978,18 +1271,21 @@ class MiscCommands(DAPConn):
             return 'Task monitor'
 
         # Strip the 'p.' prefix and split the owner-scoped key layout
-        # p.{runKind}.{ownerId}.{projectId}.{source} — the leading runKind
-        # segment (added with @me run identity) shifts every field right by
-        # one, so projectId is parts[2] and source parts[3], NOT parts[1]/[2].
+        # p.{runKind}.{ownerId}.{projectId}.{source}[:{version}] — the leading
+        # runKind segment (added with @me run identity) shifts every field
+        # right by one, so projectId is parts[2] and source parts[3], NOT
+        # parts[1]/[2]. A pinned run's source carries ':<version>' (C.36),
+        # and a pipe-scoped key one more '.<pipeId>' after it.
         parts = key[2:].split('.', 3)
         if len(parts) < 3:
             return 'Task monitor'
         project_id = parts[2]
-        project_label = project_names.get(project_id, project_id[:8])
+        project_label = project_names.get(project_id, project_id)
 
         if len(parts) == 3 or parts[3] == '*':
             return f'{project_label}.*'
 
-        source = parts[3]
+        source, _, version = parts[3].split('.', 1)[0].partition(':')
         source_label = source_names.get(f'{project_id}.{source}', source)
-        return f'{project_label}.{source_label}'
+        pinned = f' v{version}' if version.isdigit() else ''
+        return f'{project_label}.{source_label}{pinned}'

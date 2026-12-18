@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,91 +24,130 @@
 """
 Slack tool node - global (shared) state.
 
-Reads the bot token or incoming-webhook URL from the node config and builds
-the shared SlackClient. Exactly one of the two auth modes must be configured.
+The resolved node config's incoming-webhook URL chooses the auth mode and
+builds the shared SlackClient in it:
+
+* webhook mode (a webhook URL is set): the client posts through the webhook,
+  on an httpx client of the node's own built as bot mode's is (no proxy or
+  certificate setting from the environment, no cookies); the node uses no
+  connection.
+* bot mode (no webhook URL): the node holds no token. Its service declares a
+  ``slack`` credential that applies only when no webhook URL is set
+  (``"when": {"webhookUrl": [null]}``), and the node fetches its bot token
+  when the pipeline starts.
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
+from typing import Optional
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, warning
+import httpx
 
-# Pipeline env vars must be ROCKETRIDE_-prefixed (only those are substituted,
-# and the node-test framework maps ROCKETRIDE_<PROVIDER>_<ATTR> -> config).
-SLACK_TOKEN_ENV = 'ROCKETRIDE_SLACK_TOKEN'
-SLACK_WEBHOOK_URL_ENV = 'ROCKETRIDE_SLACK_WEBHOOK_URL'
+from rocketlib import IGlobalBase, NoConnectionError
+
+#: Slack's Web API
+SLACK_API_BASE = 'https://slack.com/api'
 
 
-def _resolve_auth(cfg: dict) -> tuple[str, str]:
-    """Resolve ``(token, webhook_url)`` from config with env fallback.
+#: What a bot-mode node with no connection says. The server chose its connection from the stored
+#: config, where the webhook URL read as set, so it gave none; the node reads it empty: a value an
+#: older engine saved EMPTY and encrypted (the server never decrypts; saving the pipe again leaves an
+#: empty value unencrypted). Choosing a connection does not fix it, so the sentence names the setting
+#: and both remedies.
+_SAVED_EMPTY = (
+    'tool_slack: the Incoming Webhook URL setting (webhookUrl) is saved empty, so this pipe was given no '
+    'connection: save the pipe again to run as a bot on a Slack connection, or write a webhook URL in that setting'
+)
 
-    Explicit node config wins; the ``ROCKETRIDE_SLACK_*`` env vars are only
-    consulted when neither config field is set, so a stray env var can never
-    conflict with an explicitly configured mode.
+#: The code of the server's refusal of a credential the node's stored config does not declare
+_NOT_DECLARED = 'not_declared'
+
+
+def _resolve_webhook_url(cfg: Mapping) -> str:
+    """Return the webhook URL from the resolved config, or ``''`` for bot mode.
+
+    The URL reaches the node through its config (written in its Incoming Webhook URL
+    setting); there is no process-env fallback.
     """
-    token = str(cfg.get('token') or '').strip()
-    webhook_url = str(cfg.get('webhookUrl') or '').strip()
-    if not token and not webhook_url:
-        token = os.environ.get(SLACK_TOKEN_ENV, '').strip()
-        webhook_url = os.environ.get(SLACK_WEBHOOK_URL_ENV, '').strip()
-    return token, webhook_url
-
-
-def _auth_config_error(token: str, webhook_url: str) -> str | None:
-    """Return a config error message, or None when exactly one mode is set."""
-    if token and webhook_url:
-        return 'configure either a bot token or a webhook URL, not both'
-    if not token and not webhook_url:
-        return f'a bot token or webhook URL is required — set one in the node config or via {SLACK_TOKEN_ENV}/{SLACK_WEBHOOK_URL_ENV}'
-    return None
+    return str(cfg.get('webhookUrl') or '').strip()
 
 
 class IGlobal(IGlobalBase):
     """Global state for tool_slack."""
 
     _slack = None
+    _web: Optional[httpx.Client] = None
+    _hook: Optional[httpx.Client] = None
 
     def _ensure_dependencies(self) -> None:
-        """Install the real SDK unless the test runner has injected mocks."""
-        if os.environ.get('ROCKETRIDE_MOCK'):
-            return
-
+        """Declare the packages this node's requirements name (the node reads no environment variable)."""
         from depends import depends
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """
+        Build the shared SlackClient: on the webhook URL, else on the bot token of the node's connection.
+
+        Raises:
+            ValueError: The webhook URL is not valid.
+            NoConnectionError: Bot mode, and the node has no connection: its webhook URL read as set
+                where the connection was decided, so the server refused the fetch as not declared
+                (:data:`_SAVED_EMPTY` says what to do).
+        """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         self._ensure_dependencies()
-
         from .slack_client import SlackClient
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        token, webhook_url = _resolve_auth(cfg)
+        webhook_url = _resolve_webhook_url(self.config)
+        web = None
+        hook = None
+        if webhook_url:
+            # The webhook URL is the secret (its path is the token): it is posted through the node's own
+            # client, which reads no proxy or certificate setting from the environment and keeps no cookie
+            hook = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
+        else:
+            try:
+                creds = self.server.credentials('slack')
+            except Exception as e:
+                # The server refuses a fetch its stored config does not declare with the code not_declared:
+                # the webhook URL read as set there. Any other refusal is the connection's own and passes as is
+                if isinstance(e, NoConnectionError) or getattr(e, 'code', '') == _NOT_DECLARED:
+                    raise NoConnectionError(_SAVED_EMPTY) from e
+                raise
+            web = httpx.Client(
+                **httpx_kwargs(),
+                cookies=no_cookies(),
+                base_url=SLACK_API_BASE,
+                headers={'Authorization': f'Bearer {creds.fields["token"]}'},
+            )
         try:
             self._slack = SlackClient(
-                self.glb.logicalType,
-                {'token': token, 'webhookUrl': webhook_url},
+                self.config.node.provider,
+                {'webhookUrl': webhook_url},
                 self.IEndpoint.endpoint.bag,
+                web=web,
+                hook=hook,
             )
         except ValueError as e:
+            for client in (web, hook):
+                if client is not None:
+                    client.close()
             raise ValueError(f'tool_slack: {e}') from e
-
-    def validateConfig(self) -> None:
-        """Check config presence/format ONLY — never makes a live API call."""
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            token, webhook_url = _resolve_auth(cfg)
-            problem = _auth_config_error(token, webhook_url)
-            if problem:
-                warning(problem)
-        except Exception as e:
-            warning(str(e))
+        self._web = web
+        self._hook = hook
 
     def endGlobal(self) -> None:
+        """Let the client go, and close the mode's HTTP client (the connection's, or the webhook's)."""
+        web, self._web = self._web, None
+        hook, self._hook = self._hook, None
         self._slack = None
+        for client in (web, hook):
+            if client is not None:
+                client.close()

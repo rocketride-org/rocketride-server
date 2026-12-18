@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any, Dict
 
 from rocketlib import AVI_ACTION, Entry, IInstanceBase, tool_function
@@ -53,6 +54,22 @@ from .IGlobal import IGlobal
 # n8n's default webhook payload limit (N8N_PAYLOAD_SIZE_MAX). Guard binary input
 # against it with a clear error rather than a confusing 413 from n8n.
 _MAX_BINARY_BYTES = 16 * 1024 * 1024
+
+
+def _over_limit(subject: str) -> str:
+    """
+    Say that ``subject`` is over n8n's payload limit, and what to do about it.
+
+    The cap is this node's own constant, so raising n8n's setting would not
+    clear it: the only remedy named is smaller files.
+
+    Args:
+        subject: What is too large, e.g. ``'image input'``.
+
+    Returns:
+        The sentence, naming the limit in MB and the remedy.
+    """
+    return f'{subject} exceeds {_MAX_BINARY_BYTES // (1024 * 1024)} MB (n8n default payload limit). Send smaller files.'
 
 
 def _doc_metadata(doc) -> Dict[str, Any]:
@@ -78,6 +95,18 @@ class IInstance(IInstanceBase):
 
     IGlobal: IGlobal
 
+    # This call's run options, read from its settings and the control on first use (see _run_options)
+    _call_options: SimpleNamespace | None = None
+
+    # True while the object holds lane input no flush has sent. open() sets it, so an
+    # object's first flush triggers the workflow even when no input arrived, as the
+    # node always did
+    _unflushed: bool = True
+
+    # Why input since the last flush was refused, or '' when none was. A refused file leaves the
+    # workflow's input incomplete, so the next flush runs no workflow on what remains of it
+    _refusal: str = ''
+
     def beginInstance(self) -> None:
         """Reset the preflight flag and create the lane input buffers."""
         self._preflight_done = False
@@ -85,20 +114,47 @@ class IInstance(IInstanceBase):
         self._documents: list = []
         self._binary: list = []
         self._avi_buffers: dict = {}
+        self._refusal = ''
 
     # =======================================================================
     # Shared helpers
     # =======================================================================
 
+    def _run_options(self) -> SimpleNamespace:
+        """
+        This call's run options: the default workflow, the result mode and its timeouts,
+        the payload mode, TLS verification and the read-only gate.
+
+        The control holds the instance URL, the credentials and TLS verification
+        (the node's setting, which a call cannot turn off); the rest are each
+        call's settings. Only the selected result mode's timeout is in the view;
+        the other keeps its schema default.
+
+        Returns:
+            The options, read once per call from its settings and the control.
+        """
+        if self._call_options is None:
+            settings = self.settings
+            self._call_options = SimpleNamespace(
+                default_workflow=str(settings.workflow or '').strip(),
+                mode=settings.mode,
+                payload_mode=settings.payloadMode,
+                sync_timeout=settings.get('syncTimeout', 30),
+                async_timeout=settings.get('asyncTimeout', 120),
+                verify_tls=self.IGlobal.verify_tls,
+                read_only=settings.readOnly,
+            )
+        return self._call_options
+
     def _preflight_once(self) -> None:
         """Probe reachability once per instance (deploy-aware error on failure)."""
         if not self._preflight_done:
-            n8n_client.preflight(self.IGlobal.base_url, verify=self.IGlobal.verify_tls)
+            n8n_client.preflight(self.IGlobal.http, self.IGlobal.base_url, verify_tls=self._run_options().verify_tls)
             self._preflight_done = True
 
     def _require_write(self) -> None:
         """Raise ValueError when the node is configured read-only."""
-        if self.IGlobal.read_only:
+        if self._run_options().read_only:
             raise ValueError('This operation is blocked: the node is in read-only mode.')
 
     @staticmethod
@@ -151,14 +207,14 @@ class IInstance(IInstanceBase):
         path = self._safe_path(workflow)
         self._preflight_once()
 
-        is_async = g.mode == 'async'
+        is_async = self._run_options().mode == 'async'
         correlation_id = ''
         started_after = ''
         if is_async:
             if not g.api_key:
                 raise ValueError(
-                    'Async mode polls executions via the n8n public API — set the API key in the '
-                    'node config or the ROCKETRIDE_N8N_KEY env var (or switch Result mode to sync).'
+                    "Async mode polls executions via the n8n public API — set the node's "
+                    'API Key (X-N8N-API-KEY), or switch Result mode to sync.'
                 )
             # The correlation id rides in the payload, so the webhook node's recorded
             # input contains it — that's how we find OUR execution when polling.
@@ -168,14 +224,15 @@ class IInstance(IInstanceBase):
             started_after = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
 
         body = n8n_client.trigger_webhook(
+            g.http,
             g.base_url,
             path,
             payload,
             files=files,
             auth=g.webhook_auth,
             test_mode=test_mode,
-            verify=g.verify_tls,
-            timeout=g.sync_timeout,
+            verify_tls=self._run_options().verify_tls,
+            timeout=self._run_options().sync_timeout,
         )
 
         if not n8n_client.is_started_ack(body):
@@ -183,15 +240,18 @@ class IInstance(IInstanceBase):
             return {'success': True, 'started': True, 'result': body}
 
         if is_async:
-            workflow_id = n8n_client.find_workflow_id_by_path(g.base_url, g.api_key, path, verify=g.verify_tls)
+            workflow_id = n8n_client.find_workflow_id_by_path(
+                g.http, g.base_url, g.api_key, path, verify_tls=self._run_options().verify_tls
+            )
             execution = n8n_client.wait_for_execution(
+                g.http,
                 g.base_url,
                 g.api_key,
                 workflow_id,
                 correlation_id=correlation_id,
                 started_after=started_after,
-                timeout=g.async_timeout,
-                verify=g.verify_tls,
+                timeout=self._run_options().async_timeout,
+                verify_tls=self._run_options().verify_tls,
             )
             return {'success': True, 'started': True, 'result': execution}
 
@@ -243,7 +303,7 @@ class IInstance(IInstanceBase):
     def trigger_workflow(self, args):
         """Trigger an n8n workflow via its webhook."""
         args = normalize_tool_input(args, tool_name='tool_n8n')
-        workflow = (args.get('workflow') or self.IGlobal.default_workflow or '').strip()
+        workflow = (args.get('workflow') or self._run_options().default_workflow or '').strip()
         payload = args.get('payload') if isinstance(args.get('payload'), dict) else {}
         try:
             out = self._run_webhook(workflow, payload, test_mode=bool(args.get('test_mode')))
@@ -274,7 +334,15 @@ class IInstance(IInstanceBase):
             'limit': max(1, min(int(args.get('limit') or 50), 250)),
         }
         try:
-            data = n8n_client.call(g.base_url, g.api_key, 'GET', '/workflows', params=params, verify=g.verify_tls)
+            data = n8n_client.call(
+                g.http,
+                g.base_url,
+                g.api_key,
+                'GET',
+                '/workflows',
+                params=params,
+                verify_tls=self._run_options().verify_tls,
+            )
         except ValueError as exc:
             return {'success': False, 'workflows': [], 'error': str(exc)}
         items = data.get('data', []) if isinstance(data, dict) else (data or [])
@@ -294,7 +362,9 @@ class IInstance(IInstanceBase):
         g = self.IGlobal
         try:
             wid = require_str(args, 'id', tool_name='get_workflow')
-            data = n8n_client.call(g.base_url, g.api_key, 'GET', f'/workflows/{wid}', verify=g.verify_tls)
+            data = n8n_client.call(
+                g.http, g.base_url, g.api_key, 'GET', f'/workflows/{wid}', verify_tls=self._run_options().verify_tls
+            )
         except ValueError as exc:
             return {'success': False, 'workflow': None, 'error': str(exc)}
         return {'success': True, 'workflow': n8n_client.clean_workflow(data)}
@@ -325,7 +395,15 @@ class IInstance(IInstanceBase):
             'limit': max(1, min(int(args.get('limit') or 20), 250)),
         }
         try:
-            data = n8n_client.call(g.base_url, g.api_key, 'GET', '/executions', params=params, verify=g.verify_tls)
+            data = n8n_client.call(
+                g.http,
+                g.base_url,
+                g.api_key,
+                'GET',
+                '/executions',
+                params=params,
+                verify_tls=self._run_options().verify_tls,
+            )
         except ValueError as exc:
             return {'success': False, 'executions': [], 'error': str(exc)}
         items = data.get('data', []) if isinstance(data, dict) else (data or [])
@@ -352,12 +430,13 @@ class IInstance(IInstanceBase):
         try:
             eid = require_str(args, 'id', tool_name='get_execution')
             data = n8n_client.call(
+                g.http,
                 g.base_url,
                 g.api_key,
                 'GET',
                 f'/executions/{eid}',
                 params={'includeData': include_data},
-                verify=g.verify_tls,
+                verify_tls=self._run_options().verify_tls,
             )
         except ValueError as exc:
             return {'success': False, 'execution': None, 'error': str(exc)}
@@ -404,7 +483,14 @@ class IInstance(IInstanceBase):
         try:
             self._require_write()
             wid = require_str(args, 'id', tool_name=tool_name)
-            n8n_client.call(g.base_url, g.api_key, 'POST', f'/workflows/{wid}/{verb}', verify=g.verify_tls)
+            n8n_client.call(
+                g.http,
+                g.base_url,
+                g.api_key,
+                'POST',
+                f'/workflows/{wid}/{verb}',
+                verify_tls=self._run_options().verify_tls,
+            )
         except ValueError as exc:
             return {'success': False, 'error': str(exc)}
         return {'success': True, 'id': wid, 'active': active}
@@ -415,10 +501,15 @@ class IInstance(IInstanceBase):
 
     def open(self, object: Entry):
         """Reset the per-object input accumulators."""
+        # Nothing collected or in flight yet for the new object
         self._text_parts = []
         self._documents = []
         self._binary = []
         self._avi_buffers = {}
+        self._refusal = ''
+
+        # The object's first flush is owed, even if no input arrives
+        self._unflushed = True
 
     # The engine forwards a handler's raw input unless preventDefault() raises, so each handler ends with it.
 
@@ -428,8 +519,10 @@ class IInstance(IInstanceBase):
         Args:
             text: A chunk of text from the text lane.
         """
+        # Keep non-empty text for the next flush, which owes the workflow a run for it
         if text:
             self._text_parts.append(text)
+            self._unflushed = True
         return self.preventDefault()
 
     def writeDocuments(self, documents):
@@ -438,8 +531,10 @@ class IInstance(IInstanceBase):
         Args:
             documents: The documents from the documents lane.
         """
+        # Every document is input, and owes a flush
         for doc in documents or []:
             self._documents.append({'content': getattr(doc, 'page_content', '') or '', 'metadata': _doc_metadata(doc)})
+            self._unflushed = True
         return self.preventDefault()
 
     def writeQuestions(self, question):
@@ -448,10 +543,12 @@ class IInstance(IInstanceBase):
         Args:
             question: The question from the questions lane.
         """
+        # The question's prompt text is the input; non-empty text owes a flush
         getter = getattr(question, 'getPrompt', None)
         value = (getter() if callable(getter) else str(question)) or ''
         if value:
             self._text_parts.append(value)
+            self._unflushed = True
         return self.preventDefault()
 
     def writeImage(self, action, mimeType, buffer=b''):
@@ -488,24 +585,63 @@ class IInstance(IInstanceBase):
         return self.preventDefault()
 
     def _avi(self, kind: str, action, mimeType: str, buffer: bytes) -> None:
-        """Reassemble a chunked binary lane into one complete (mime, bytes) item."""
+        """
+        Reassemble a chunked binary lane into one complete (mime, bytes) item.
+
+        A stream that grows past n8n's payload limit is refused at the chunk
+        that crosses it: its bytes are dropped and the slot keeps only the
+        refusal's message (so the stream's later chunks gather nothing). Its
+        END queues nothing and records the refusal for the batch the stream
+        ends in, so the flush after that END runs no workflow (see ``flush``);
+        a flush while the stream is still arriving is not affected by it.
+
+        Args:
+            kind: The media lane, ``'image'``, ``'audio'`` or ``'video'``.
+            action: AVI_ACTION.BEGIN, WRITE or END.
+            mimeType: MIME type of the stream.
+            buffer: The chunk's bytes (WRITE only).
+
+        Raises:
+            ValueError: The chunk takes the stream past ``_MAX_BINARY_BYTES``.
+        """
         if action == AVI_ACTION.BEGIN:
+            # A new stream on the lane starts an empty buffer
             self._avi_buffers[kind] = {'mime': mimeType or 'application/octet-stream', 'buf': bytearray()}
         elif action == AVI_ACTION.WRITE:
             slot = self._avi_buffers.setdefault(
                 kind, {'mime': mimeType or 'application/octet-stream', 'buf': bytearray()}
             )
-            if buffer:
-                slot['buf'] += buffer
-                if len(slot['buf']) > _MAX_BINARY_BYTES:
-                    raise ValueError(
-                        f'tool_n8n: {kind} input exceeds {_MAX_BINARY_BYTES // (1024 * 1024)} MB (n8n default '
-                        'payload limit). Raise N8N_PAYLOAD_SIZE_MAX on n8n, or send smaller files.'
-                    )
+
+            # A refused stream was answered at the chunk that crossed the limit: the rest of it is not kept
+            if slot.get('refused') or not buffer:
+                return
+
+            # A chunk that takes the stream past what n8n accepts refuses the stream: its bytes are dropped
+            # (memory never holds more than the limit) and the slot keeps the message. The batch is not
+            # touched here: a stream still arriving belongs to the batch it ends in, which END marks
+            if len(slot['buf']) + len(buffer) > _MAX_BINARY_BYTES:
+                message = _over_limit(f'{kind} input')
+                slot['buf'] = bytearray()
+                slot['refused'] = message
+                raise ValueError(f'tool_n8n: {message}')
+
+            # Otherwise the chunk joins the stream
+            slot['buf'] += buffer
         elif action == AVI_ACTION.END:
             slot = self._avi_buffers.pop(kind, None)
-            if slot is not None:
-                self._binary.append({'kind': kind, 'mime': slot['mime'], 'data': bytes(slot['buf'])})
+            if slot is None:
+                return
+
+            # A refused stream ends in this batch: the batch lacks a file it was sent, so its flush is owed
+            # and refuses rather than running the workflow on what is left
+            if slot.get('refused'):
+                self._refusal = self._refusal or slot['refused']
+                self._unflushed = True
+                return
+
+            # A completed stream is input, and owes a flush
+            self._binary.append({'kind': kind, 'mime': slot['mime'], 'data': bytes(slot['buf'])})
+            self._unflushed = True
 
     def _build_payload(self) -> Dict[str, Any]:
         """Assemble the n8n request body from accumulated lane input.
@@ -515,7 +651,7 @@ class IInstance(IInstanceBase):
         flattens everything to ``{"data": "<text>"}`` for back-compat.
         """
         text = ''.join(self._text_parts)
-        if self.IGlobal.payload_mode == 'structured':
+        if self._run_options().payload_mode == 'structured':
             return {'text': text, 'documents': self._documents}
         return {'data': text + ''.join(d.get('content', '') for d in self._documents)}
 
@@ -545,25 +681,82 @@ class IInstance(IInstanceBase):
                 lane = name
                 break
         if lane and self.instance.hasListener(lane):
+            # Imported here, not at module scope: `ai.common.avi` pulls its frame
+            # extractor in its package __init__, which imports rocketlib's own names, and
+            # this node is loaded against a stubbed rocketlib by its tests
+            from ai.common.avi.descriptor import description_to_payload, next_stream_index
+
             writer = getattr(self.instance, 'write' + lane.capitalize())
-            writer(AVI_ACTION.BEGIN, mime)
+            # THE WHOLE DESCRIPTOR: this sent the BEGIN with no payload at all, and the
+            # engine built one from the object being read. With that gone, a receiver got
+            # no metadata for anything a workflow returned. Everything it needs is here
+            # before the first byte - the bytes are complete in `data` - so the size is
+            # declared rather than omitted, and `origin` is `generated`: these bytes come
+            # out of a workflow run, they are not extracted from the object
+            writer(
+                AVI_ACTION.BEGIN,
+                mime,
+                description_to_payload(
+                    size=len(data),
+                    source_mime=mime,
+                    origin='generated',
+                    stream_index=next_stream_index(self, lane),
+                ),
+            )
             writer(AVI_ACTION.WRITE, mime, data)
             writer(AVI_ACTION.END, mime)
         elif self.instance.hasListener('text'):
             self.instance.writeText(f'[binary {mime or "application/octet-stream"}, {len(data)} bytes]')
 
-    def closing(self):
-        """Trigger the configured workflow with the accumulated input and emit the result."""
-        g = self.IGlobal
-        workflow = g.default_workflow
+    def flush(self):
+        """Trigger the configured workflow with the input accumulated since the last flush and emit the result.
+
+        A flush may run more than once per object: each one sends only what
+        arrived after the previous one, and one with nothing new triggers
+        nothing and emits nothing. A binary stream still arriving is not part of
+        a flush: it completes into the next one.
+
+        A batch that lost a file to the size limit, or whose files together
+        exceed it, runs no workflow: the workflow would otherwise run on input
+        missing a file it was sent, or n8n would refuse the request. The batch
+        is dropped and the flush raises.
+
+        Raises:
+            ValueError: The batch had a refused file or its files exceed
+                ``_MAX_BINARY_BYTES`` together; or no workflow is configured.
+        """
+        # Nothing arrived since the last flush: the workflow already ran on it
+        if not self._unflushed:
+            return
+
+        # A refused file, or files over n8n's limit together, leave nothing this batch can send
+        refusal = self._refusal
+        if not refusal and sum(len(item['data']) for item in self._binary) > _MAX_BINARY_BYTES:
+            refusal = _over_limit("one request's binary input")
+
+        # Build the request from what was gathered, then start the next batch
+        # empty, so the same input never triggers the workflow twice
+        binary = bool(self._binary)
+        request = None if refusal else (self._build_multipart() if binary else self._build_payload())
+        self._text_parts, self._documents, self._binary = [], [], []
+        self._refusal = ''
+        self._unflushed = False
+
+        # The dropped batch is reported, not sent in part
+        if refusal:
+            raise ValueError(f'tool_n8n: the workflow was not triggered: {refusal}')
+
+        # A pipeline step without a workflow is misconfigured, input or not
+        workflow = self._run_options().default_workflow
         if not workflow:
             raise ValueError('tool_n8n pipeline step: no workflow configured — set the Workflow (webhook path) field.')
 
-        if self._binary:
-            fields, files = self._build_multipart()
+        # Binary input goes as a multipart upload, everything else as one JSON body
+        if binary:
+            fields, files = request
             result = self._run_webhook(workflow, fields, test_mode=False, files=files)
         else:
-            result = self._run_webhook(workflow, self._build_payload(), test_mode=False)
+            result = self._run_webhook(workflow, request, test_mode=False)
 
         # `result['result']` is the workflow's response (sync) or the polled
         # execution (async); None when n8n only acked (no Respond-to-Webhook node).
@@ -577,6 +770,7 @@ class IInstance(IInstanceBase):
             value if isinstance(value, str) else json.dumps(value if value is not None else result, ensure_ascii=False)
         )
 
+        # The result goes to each connected lane, in its shape
         if self.instance.hasListener('text'):
             self.instance.writeText(text)
         if self.instance.hasListener('answers'):

@@ -2,13 +2,12 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Ask a question",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -21,26 +20,18 @@
     },
     {
       "id": "graph_falkordb_1",
-      "provider": "graph_falkordb",
+      "provider": "rocketride.graph_falkordb",
       "name": "FalkorDB",
       "config": {
-        "profile": "default",
-        "default": {
-          "host": "${ROCKETRIDE_FALKORDB_HOST}",
-          "port": 6379,
-          "username": "${ROCKETRIDE_FALKORDB_USER}",
-          "password": "${ROCKETRIDE_FALKORDB_PASSWORD}",
-          "tls": false,
-          "graph": "smoke",
-          "db_description": "Social graph: Person nodes connected by KNOWS relationships, and Person-[:LIVES_IN]->City.",
-          "allow_writes": false,
-          "allow_execute": false,
-          "max_attempts": 5,
-          "max_rows": 250,
-          "max_execute_rows": 25000,
-          "query_timeout_ms": 30000
-        },
-        "parameters": {}
+        "graph": "smoke",
+        "db_description": "Social graph: Person nodes connected by KNOWS relationships, and Person-[:LIVES_IN]->City.",
+        "allow_execute": false,
+        "allow_writes": false,
+        "max_attempts": 5,
+        "max_execute_rows": 25000,
+        "max_rows": 250,
+        "profile": "connection",
+        "query_timeout_ms": 30000
       },
       "input": [
         {
@@ -59,15 +50,9 @@
     },
     {
       "id": "llm_anthropic_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-        },
-        "parameters": {}
-      },
+      "config": {"model": "claude-sonnet-4-6"},
       "control": [
         {
           "classType": "llm",
@@ -85,7 +70,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {
         "laneName": "answers"
@@ -107,7 +92,7 @@
     },
     {
       "id": "response_table_1",
-      "provider": "response_table",
+      "provider": "rocketride.response_table",
       "name": "Return Table",
       "config": {
         "laneName": "table"
@@ -128,6 +113,7 @@
       }
     }
   ],
+  "schema": 2,
   "version": 1,
   "isLocked": false,
   "project_id": "747c6165-57ab-4e84-95a8-a1d0267005a3"

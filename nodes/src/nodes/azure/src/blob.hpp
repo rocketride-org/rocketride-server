@@ -30,13 +30,14 @@
 
 // The azure SDK, which used to come in through the engLib PCH
 #include <azure/storage/blobs.hpp>
+#include <azure/core/http/policies/policy.hpp>
 
 namespace engine::store::filter::azure {
 //-------------------------------------------------------------------------
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "azure"_itv;
+_const auto Type = "rocketride.azure"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details
@@ -55,14 +56,112 @@ APUTIL_DEFINE_ENUM(PATH_PROCESSING_TYPE, 0, 3, NONE = _begin, CONTAINER_ONLY,
 // Define our configuration info
 //-------------------------------------------------------------------------
 struct BlobConfig {
-    _const auto DefaultEndpointSuffix = "blob.core.windows.net"_tv;
+    /// The label this node's object paths start with, as in
+    /// /<account>/<container>/path. Not a credential and never sent: the
+    /// storage account, its endpoint and key are the azure_blob
+    /// connection's, which the proxy signs with
+    Text account;
 
-    Text accountName;
-    Text accountKey;
-    Text endpointSuffix = DefaultEndpointSuffix;
+    /// The containers this node reaches: its credential scope, which the
+    /// connection must allow. Every path names one of them first
     std::vector<Text> containers;
+
     bool deleted = false;
-    bool hasWildcardContainer = false;
+
+    /// The id of the node the credential names (its label's account part):
+    /// with the account label, the endpoint's key. Empty before the server
+    /// resolved a credential (a save-time validation)
+    Text credentialNode;
+
+    /// The old endpoint key a converted node keeps (O14/A9), as the server
+    /// passed it: the old account name, "/", its endpoint suffix. Empty when
+    /// the node was never converted, or its connection is for another account
+    Text stateKey;
+
+    //---------------------------------------------------------------------
+    /// @details
+    ///		Whether a container is one of the account's system containers:
+    ///		$root (the account's default), $web (a static website) and
+    ///		$logs (the service's own logs). The node read them before E5;
+    ///		a connection allows them by name like any other, and the proxy
+    ///		judges them as the SDK sends them, $web or %24web (R344 group 6,
+    ///		replacing R334's refusal)
+    ///	@param[in]	container
+    ///		The container's name
+    //---------------------------------------------------------------------
+    static bool isSystemContainer(TextView container) noexcept {
+        return container == "$root" || container == "$web" ||
+               container == "$logs";
+    }
+
+    //---------------------------------------------------------------------
+    /// @details
+    ///		Why an account label is not in the storage account's form (3 to
+    ///		24 lowercase letters and digits), or empty when it is
+    ///	@param[in]	account
+    ///		The label
+    //---------------------------------------------------------------------
+    static Text accountProblem(TextView account) noexcept {
+        if (account.size() < 3 || account.size() > 24)
+            return "The account label must be 3 to 24 characters";
+        for (auto chr : account)
+            if (!((chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9')))
+                return "The account label can only contain lowercase a-z or "
+                       "a number";
+        return {};
+    }
+
+    //---------------------------------------------------------------------
+    /// @details
+    ///		Why a container name is not one Azure takes (3 to 63 lowercase
+    ///		letters, digits and single hyphens, starting and ending with a
+    ///		letter or digit, or a system container's), or empty when it is
+    ///	@param[in]	container
+    ///		The container's name
+    //---------------------------------------------------------------------
+    static Text containerProblem(TextView container) noexcept {
+        const auto lowerCaseOrNum = [](char chr) {
+            return (chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9');
+        };
+
+        if (isSystemContainer(container)) return {};
+
+        if (container.size() < 3)
+            return "Container name must be at least 3 characters";
+        if (container.size() > 63)
+            return "Container name must be at most 63 characters";
+
+        // Name must start or end with a lowercase letter or a number
+        if (!lowerCaseOrNum(container.front()) ||
+            !lowerCaseOrNum(container.back()))
+            return "Container name must start and end with a lowercase "
+                   "letter or number";
+
+        // Only lowercase letters, numbers or a '-' followed by a letter or a
+        // number
+        for (size_t i = 0; i < container.size(); ++i) {
+            if (lowerCaseOrNum(container[i])) continue;
+            if (container[i] != '-')
+                return "Container name can only contain lowercase a-z, a "
+                       "hyphen or a number";
+            if (i + 1 >= container.size() || !lowerCaseOrNum(container[i + 1]))
+                return "Container name can only contain a hyphen followed by "
+                       "letter or number";
+        }
+        return {};
+    }
+
+    //---------------------------------------------------------------------
+    /// @details
+    ///		Whether a container is one this node lists
+    ///	@param[in]	container
+    ///		The container's name
+    //---------------------------------------------------------------------
+    bool lists(TextView container) const noexcept {
+        for (const auto &listed : containers)
+            if (TextView{listed} == container) return true;
+        return false;
+    }
 
     //---------------------------------------------------------------------
     /// @details
@@ -75,55 +174,110 @@ struct BlobConfig {
     //---------------------------------------------------------------------
     static Error __fromJson(IServiceConfig &serviceConfig,
                             BlobConfig &blobConfig) noexcept {
-        if (auto ccode = serviceConfig.parameters.lookupAssign(
-                             "accountName", blobConfig.accountName) ||
-                         serviceConfig.parameters.lookupAssign(
-                             "accountKey", blobConfig.accountKey) ||
-                         serviceConfig.parameters.lookupAssign(
-                             "endpointSuffix", blobConfig.endpointSuffix))
-            return ccode;
-
-        if (!blobConfig.accountName)
-            return APERR(Ec::InvalidParam, "Missing required account name");
-        if (!blobConfig.accountKey)
-            return APERR(Ec::InvalidParam, "Missing required account key");
-
-        if (serviceConfig.serviceMode == SERVICE_MODE::SOURCE) {
-            for (const auto &include : serviceConfig.serviceConfig["include"]) {
-                Text path;
-                // Get the include path
-                if (auto ccode = include.lookupAssign("path", path))
-                    return ccode;
-                if (!path.empty()) {
-                    Path includePath{path};
-                    Text firstSegment = includePath[0];
-                    // A wildcard container segment has no concrete container to
-                    // validate; Selections::resolve() strips it and
-                    // scanObjects() scans all containers for the account.
-                    if (ap::globber::containsWildcard(firstSegment)) {
-                        blobConfig.hasWildcardContainer = true;
-                        continue;
-                    }
-                    Path container{includePath[0]};
-                    blobConfig.containers.push_back(container.gen());
-                }
-            }
-        } else if (serviceConfig.serviceMode == SERVICE_MODE::TARGET) {
-            if (!serviceConfig.storePath.empty()) {
-                // path[0] is a container's name
-                Path container{serviceConfig.storePath.front()};
-                blobConfig.containers.push_back(container.gen());
-            }
-        }
+        blobConfig = {};
 
         auto res =
             serviceConfig.serviceConfig.lookupCheck<bool>("deleted", false);
         if (res.hasCcode()) return res.ccode();
         blobConfig.deleted = res.value();
 
-        if (!blobConfig.deleted && !blobConfig.hasWildcardContainer &&
-            blobConfig.containers.empty())
-            return APERR(Ec::InvalidParam, "Missing required container name");
+        // Step 1: the account label, which the paths start with
+        if (auto ccode = serviceConfig.parameters.lookupAssign(
+                "account", blobConfig.account))
+            return ccode;
+        if (!blobConfig.account)
+            return APERR(Ec::InvalidParam,
+                         "Missing the account label this node's paths start "
+                         "with");
+        if (auto problem = accountProblem(blobConfig.account); !problem.empty())
+            return APERR(Ec::InvalidParam, problem);
+
+        // The node the credential names, for the endpoint's key
+        const json::Value &service = serviceConfig.serviceConfig;
+        const auto &credential = service[egress::CredentialKey];
+        if (credential.isObject() && credential["node"].isString())
+            blobConfig.credentialNode = credential["node"].asString();
+
+        // The old endpoint key, when the server passed one: a string, or nothing
+        const auto &pinned = service["stateKey"];
+        if (!pinned.isNull()) {
+            if (!pinned.isString())
+                return APERR(Ec::InvalidParam,
+                             "stateKey is not the endpoint key the server "
+                             "passes: remove it from the node's config");
+            blobConfig.stateKey = pinned.asString();
+        }
+
+        // Step 2: the containers, each a name Azure takes (no path, pattern,
+        // dot segment or escape: none is a container a connection allows)
+        const auto &listed = service["containers"];
+        if (!listed.isNull() && !listed.isArray())
+            return APERR(Ec::InvalidParam, "containers is not a list");
+        for (const auto &item : listed) {
+            if (!item.isString())
+                return APERR(Ec::InvalidParam,
+                             "containers holds a value that is not a name");
+            Text container = item.asString();
+            if (auto problem = containerProblem(container); !problem.empty())
+                return APERR(Ec::InvalidParam, problem, container);
+            if (!blobConfig.lists(container))
+                blobConfig.containers.push_back(_mv(container));
+        }
+
+        // A deleted resource is never reached: nothing more to check
+        if (blobConfig.deleted) return {};
+
+        // A target's store path names the container it writes: with none
+        // listed, that one is named, so the person knows what to add (a pipe
+        // converted from one that wrote with no include paths lists none)
+        if (blobConfig.containers.empty() &&
+            serviceConfig.serviceMode == SERVICE_MODE::TARGET &&
+            !serviceConfig.storePath.empty()) {
+            const Text container = Path{serviceConfig.storePath.front()}[0];
+            return APERR(
+                Ec::InvalidParam,
+                _ts("The store path writes into the container '", container,
+                    "', which containers does not list: list it "
+                    "there, and in the node's Azure Blob Storage "
+                    "connection in Settings > Agent Connections"));
+        }
+        if (blobConfig.containers.empty())
+            return APERR(Ec::InvalidParam,
+                         "Missing the containers this node reaches (its "
+                         "connection must allow each)");
+
+        // Step 3: every path starts with a container the node lists, so no
+        // request leaves for one its connection was never asked to allow
+        const auto checkPath = localfcn(TextView path)->Error {
+            if (path.empty()) return {};
+            Path within{path};
+            Text container = within[0];
+            if (ap::globber::containsWildcard(container))
+                return APERR(
+                    Ec::InvalidParam,
+                    "A path names its container, not a pattern:", path);
+            if (!blobConfig.lists(container))
+                return APERR(Ec::InvalidParam, "The path", path,
+                             "starts with the container", container,
+                             "which containers does not list");
+            return {};
+        };
+        if (serviceConfig.serviceMode == SERVICE_MODE::SOURCE) {
+            for (const auto &item : service["include"]) {
+                // A path string (the server's form) or {path} (older pipes)
+                const auto include = ap::file::Selections::selectionItem(item);
+                Text path;
+                if (auto ccode = include.lookupAssign("path", path))
+                    return ccode;
+                if (auto ccode = checkPath(path)) return ccode;
+            }
+        } else if (serviceConfig.serviceMode == SERVICE_MODE::TARGET) {
+            // storePath[0] is the container written to
+            if (!serviceConfig.storePath.empty()) {
+                Path container{serviceConfig.storePath.front()};
+                if (auto ccode = checkPath(container.gen())) return ccode;
+            }
+        }
 
         // Done
         return {};
@@ -142,7 +296,45 @@ struct BlobClient {
     std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
         m_blobContainerClient;
     std::shared_ptr<Azure::Storage::Blobs::BlockBlobClient> m_blobBlockClient;
+
+    //-----------------------------------------------------------------
+    /// The connection's own CA beside the engine's roots, as a HANDLE
+    /// every client built from it keeps a copy of. Not a slot that is
+    /// cleared: a rebuild takes a new handle, and the old file lives
+    /// while any client built from it does
+    //-----------------------------------------------------------------
+    std::shared_ptr<egress::TrustBundle> m_trust;
 };
+
+//-------------------------------------------------------------------------
+/// @details
+///		A CLIENT THAT OWNS THE TRUST FILE it verifies against. The SDK
+///		reads the CA file when a transfer needs it rather than at build,
+///		and the bundle's destructor unlinks it, so the file has to
+///		outlive the last holder of THIS client - a container client handed
+///		to an instance, say, which goes on being used after the endpoint
+///		is reopened.
+///
+///		An aliasing shared_ptr does it: every copy keeps the pair alive,
+///		so the file goes when the last user of this client does, and a
+///		later build cannot delete it underneath one still in use
+///	@param[in]	client
+///		The client, freshly made; ownership passes here
+///	@param[in]	trust
+///		The bundle to tie to it, null when the connection names no CA
+//-------------------------------------------------------------------------
+template <class Client>
+inline std::shared_ptr<Client> ownTrust(
+    Client *client, std::shared_ptr<egress::TrustBundle> trust) noexcept {
+    std::shared_ptr<Client> held{client};
+    if (!trust) return held;
+
+    auto pair = std::make_shared<
+        std::pair<std::shared_ptr<Client>,
+                  std::shared_ptr<egress::TrustBundle>>>(_mv(held),
+                                                         _mv(trust));
+    return std::shared_ptr<Client>(pair, pair->first.get());
+}
 
 class IFilterInstance;
 
@@ -198,6 +390,26 @@ public:
     }
 
     //-----------------------------------------------------------------
+    /// The trust bundle this endpoint's clients were built with, to tie
+    /// to a client an instance builds for itself (a block blob client)
+    //-----------------------------------------------------------------
+    const std::shared_ptr<egress::TrustBundle> &getTrust() const noexcept {
+        return m_client.m_trust;
+    }
+
+    //-----------------------------------------------------------------
+    /// Whether a failed request says the blob itself is gone (and only
+    /// that is a deletion): a 404 from the storage account, not the
+    /// proxy, whose error code is BlobNotFound, or that carries no code
+    /// while its container is there. A missing container (a deleted,
+    /// renamed or mistyped one: ContainerNotFound) is an error, or every
+    /// blob in it would read as deleted
+    //-----------------------------------------------------------------
+    bool blobGone(
+        const Azure::Core::RequestFailedException &failure,
+        const Azure::Storage::Blobs::BlobContainerClient &container) noexcept;
+
+    //-----------------------------------------------------------------
     /// Request Policies
     //-----------------------------------------------------------------
     ErrorOr<const Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>
@@ -217,6 +429,14 @@ public:
 
 private:
     inline void setupSslOptions() noexcept(false);
+
+    //-----------------------------------------------------------------
+    /// The Blob client's options, from the connection's own fields: its
+    /// CA certificate when it names one, and whether to verify at all
+    //-----------------------------------------------------------------
+    static ErrorOr<Azure::Storage::Blobs::BlobClientOptions> clientOptions(
+        const json::Value &fields,
+        const Opt<egress::TrustBundle> &trust) noexcept;
 
     //-----------------------------------------------------------------
     /// Update client and return path info
@@ -243,6 +463,14 @@ private:
     std::unordered_map<Text,
                        Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>
         m_accessPolicies;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Whether each container is there, by its URL, as blobGone found
+    ///		it: asked once per container for the endpoint's life, and only
+    ///		when a 404 carried no error code
+    //-----------------------------------------------------------------
+    std::unordered_map<std::string, bool> m_containerThere;
 };
 
 //-------------------------------------------------------------------------

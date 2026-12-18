@@ -61,24 +61,58 @@ export interface ServiceInputLane {
 }
 
 /**
- * A service SUMMARY as returned per-entry by the bulk `rrext_services`
- * call: the display fields a client needs to render the canvas / node
- * palette. The node's icon is referenced by id into the response's
- * deduplicated {@link ServicesResponse.icons} table. Configuration
- * schema is NOT included — fetch the full {@link ServiceDefinition} via
- * `getService()` when the user opens the configure panel.
+ * The credential a node runs on: its resolved `credentials` block. A node
+ * with one takes its key from a connection of that credential type, chosen
+ * for the node per pipeline, never from its own config.
+ */
+export interface ServiceCredentials {
+	/** The credential type a connection must be of (e.g. "postgres"). */
+	type: string;
+	/** The type's display name. */
+	label?: string;
+	/**
+	 * What a connection of the type must allow for this node, as the node
+	 * authored it: fixed scope names and `{ field: ... }` entries naming the
+	 * config setting whose value is the target.
+	 */
+	scopes?: Array<string | Record<string, unknown>>;
+}
+
+/**
+ * One setting of a node's own config that holds a secret (a property
+ * flagged `"secret": true`), described by where it is written, never by a
+ * value.
+ */
+export interface ServiceSecretField {
+	/** Where the setting sits in the node's config (the property's resolved `path`). */
+	path: string;
+	/** The setting's title; its name when it has none. */
+	title: string;
+	/** Whether the node needs it. False for a setting inside each row of a list. */
+	required: boolean;
+}
+
+/**
+ * A service SUMMARY as returned per-entry by the list form of
+ * `rrext_services` (`getServices()`): the display fields a client needs to
+ * render the canvas / node palette. The node's icon is referenced by id
+ * into the response's deduplicated {@link ServicesResponse.icons} table.
+ * Configuration schema is NOT included — fetch the full
+ * {@link ServiceDefinition} via `getService()` when the user opens the
+ * configure panel. `credentials` and `secrets` say, for the whole catalog
+ * from the list alone, which nodes need a credential and of which type.
  *
  * @example
  * ```typescript
  * const { services } = await client.getServices();
- * const ocr = services['ocr'];
+ * const ocr = services['rocketride.ocr'];
  * console.log(ocr.title, ocr.classType);
  * ```
  */
 export interface ServiceSummary {
 	/** Human-readable display name. */
 	title: string;
-	/** Protocol URI scheme (e.g. "filesys://", "agent_rocketride://"). */
+	/** Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://"). */
 	protocol: string;
 	/** URL prefix used for default URL mapping. */
 	prefix: string;
@@ -98,6 +132,12 @@ export interface ServiceSummary {
 	input?: ServiceInputLane[];
 	/** Control-plane invoke slot definitions. */
 	invoke?: Record<string, ServiceInvokeSlot>;
+	/**
+	 * How work reaches a source: every unit of work arrives as a caller's
+	 * request, it listens on an outside channel, or it reads a store on its
+	 * own. Declared by sources only; a source that declares none is a scan.
+	 */
+	sourceKind?: 'request' | 'listener' | 'scan';
 	/** Tile/card rendering hint for the pipeline editor. */
 	tile?: Record<string, unknown>;
 	/**
@@ -109,15 +149,95 @@ export interface ServiceSummary {
 	icon?: string;
 	/** External documentation URL. */
 	documentation?: string;
+	/** The credential the node runs on. Present only on a node with a `credentials` block. */
+	credentials?: ServiceCredentials;
+	/**
+	 * The settings of the node's own config that hold a secret. Present only
+	 * on a node with no `credentials` block that has such settings.
+	 */
+	secrets?: ServiceSecretField[];
+	/**
+	 * The digest of the node version the server serves this caller: for a
+	 * node the rail serves, its publish row's digest; for a node the engine
+	 * serves itself, a digest of its full definition, so an edited definition
+	 * gives another digest. A client that keeps definitions (the workspace
+	 * catalog sync) asks again only for a node whose digest changed. A server
+	 * that predates it sends none.
+	 */
+	sha256?: string;
+}
+
+/**
+ * One resolved configuration property of a service, as the engine emits
+ * it in the full definition's `properties`. Besides the authored members
+ * (`type`, `title`, `enum`, a group's `properties`, ...) every leaf
+ * carries its `path`.
+ */
+export interface ServiceProperty {
+	/** The property's (short) name. */
+	name: string;
+	/**
+	 * The dotted key the leaf's value is stored under in a node's config
+	 * (e.g. `access`, `service.customerId`). A property referenced by the
+	 * identical specifier in every branch of a selector is hoisted to the
+	 * parent path; otherwise a branch property is at `parent.branch.leaf`.
+	 * Absent on a grouped subsection, whose children carry the dotted path.
+	 */
+	path?: string;
+	/** The remaining authored members, passed through by the engine. */
+	[member: string]: unknown;
+}
+
+/**
+ * The value space of a pipeline parameter. `param` is legal only on
+ * plain-field and enum-selector scalars, so a parameter value is always
+ * one of these.
+ */
+export type ServiceParamValue = string | number | boolean;
+
+/**
+ * The self-contained descriptor of one pipeline parameter: a property the
+ * node flagged `"param": true`. Copied from the resolved leaf, so a value
+ * is validated from the descriptor alone.
+ */
+export interface ServiceParamDescriptor {
+	/** The target leaf's `path` (the `configKey` of a `parameters` map entry). */
+	field: string;
+	/** The leaf's type (`string`, `integer`, `number`, `boolean`, ...). */
+	type: string | null;
+	/** Display title. */
+	title: string | null;
+	/** Description. */
+	description: string | null;
+	/** The leaf's default; `null` when the node declares none. */
+	default: ServiceParamValue | null;
+	/** Allowed values, when the leaf is an enum. */
+	enum?: ServiceParamValue[];
+	/** Lower bound, when the leaf declares one. */
+	minimum?: number;
+	/** Upper bound, when the leaf declares one. */
+	maximum?: number;
 }
 
 /**
  * A FULL service definition, returned by the single-service
  * `rrext_services` call (`getService()`). Extends the summary with the
- * dynamic configuration section keys (e.g. "Pipe", "Source", "Global")
- * that each hold a {@link ServiceSection} with `schema` and `ui`.
+ * resolved configuration schema: the `properties` tree and the `params`
+ * descriptors.
  */
 export interface ServiceDefinition extends ServiceSummary {
+	/** The resolved configuration properties, every leaf with its `path`. */
+	properties?: ServiceProperty[];
+	/** Descriptors of the `param`-flagged properties, in schema order. */
+	params?: ServiceParamDescriptor[];
+	/**
+	 * On `getService(name)`'s answer: the digest of the version this answer
+	 * is, which can be newer than the list's when a node was published
+	 * between the two requests. It describes the answer and is not part of
+	 * the definition; the workspace catalog sync records it and writes the
+	 * definition without it. A server that predates it sends none.
+	 */
+	sha256?: string;
 	/** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
 	[section: string]: unknown;
 }
@@ -127,7 +247,7 @@ export interface ServiceDefinition extends ServiceSummary {
  * service summaries, the deduplicated icon table, and a version field.
  */
 export interface ServicesResponse {
-	/** Map of logical type name (e.g. "ocr", "filesys") to its summary. */
+	/** Map of full node name (e.g. "rocketride.ocr", "rocketride.filesys") to its summary. */
 	services: Record<string, ServiceSummary>;
 	/**
 	 * Deduplicated icon table: icon id -> raw SVG text. Many nodes share
@@ -155,6 +275,72 @@ export interface ValidationError {
 }
 
 /**
+ * Why a node's credential is not bound, or was not looked up.
+ *
+ * Not bound: `none_chosen` (a connection of the type is open to the caller,
+ * none is chosen for the node), `no_connection_of_type` (none of the type is
+ * open to them), `disabled` (the chosen connection is disabled or was
+ * deleted), `chosen_unusable` (the chosen one moved level, changed type, or
+ * names an address its type no longer takes), `no_keyring` (the server keeps
+ * no connections), `connection_mismatch` (the chosen connection is for another
+ * account than the node's config names: it comes with `level` and `connection`),
+ * `lists_no_target` (a per-call node's chosen connection lists no target of
+ * its own to choose from per call: it comes with `level` and `connection`).
+ * Not looked up: `no_project_id`, `single_component`,
+ * `signed_out`, `keyring_silent`, `session_changed`,
+ * `pipeline_key_too_long`, `node_error` (the node's own credential settings
+ * are refused in `errors`).
+ */
+export type CredentialBindingReason =
+	| 'none_chosen'
+	| 'no_connection_of_type'
+	| 'disabled'
+	| 'chosen_unusable'
+	| 'no_keyring'
+	| 'connection_mismatch'
+	| 'lists_no_target'
+	| 'no_project_id'
+	| 'single_component'
+	| 'signed_out'
+	| 'keyring_silent'
+	| 'session_changed'
+	| 'pipeline_key_too_long'
+	| 'node_error';
+
+/**
+ * Whether one node that needs a credential has one bound for the caller, as
+ * `validate()` found it: the lookup a start makes, stopped before any secret
+ * is opened.
+ */
+export interface CredentialBinding {
+	/** The node's id. */
+	id: string;
+	/** The node's provider. */
+	provider: string;
+	/** The credential type it needs. */
+	type: string;
+	/**
+	 * `bound`: a connection is chosen and allows what the node asks for.
+	 * `insufficient`: one is chosen but does not allow all the node needs
+	 * (`missing`); a connection the caller cannot view that lists no target
+	 * for a per-call node is reported so too. `unbound`: none is usable
+	 * (`reason`; `lists_no_target` only for a connection the caller can
+	 * view). `unchecked`: not looked up (`reason`).
+	 */
+	status: 'bound' | 'unbound' | 'insufficient' | 'unchecked';
+	/** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+	level?: 'user' | 'team' | 'org';
+	/** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`), except at a team the caller's own `list` does not reach (a dev team read for a key with no home team): then `level` alone. */
+	connection?: { id: string; name: string };
+	/** What the node still needs: what its connection lacks when the connection is named (`connection` present), otherwise everything the node needs. Present when insufficient. */
+	missing?: string[];
+	/** Why: present when unbound or unchecked. */
+	reason?: CredentialBindingReason;
+	/** A sentence saying why: present with `reason`. */
+	message?: string;
+}
+
+/**
  * Result of a pipeline validation via `validate()`.
  *
  * The engine checks required fields and component references, then the
@@ -166,6 +352,12 @@ export interface ValidationResult {
 	errors: ValidationError[];
 	/** Validation warnings — pipeline may still execute. */
 	warnings: ValidationError[];
+	/**
+	 * Each node that needs a credential, bound or not for the caller, in the
+	 * pipeline's order: present when any node needs one. The errors say the
+	 * same of each unbound node, word for word.
+	 */
+	credentials?: CredentialBinding[];
 	/** Additional fields from the engine response. */
 	[key: string]: unknown;
 }
@@ -244,4 +436,7 @@ export enum PROTOCOL_CAPS {
 
 	/** Driver is experimental */
 	EXPERIMENTAL = 1 << 16,
+
+	/** Retired: the server sets it on no node and reads it nowhere (engines share by shape) */
+	MULTITENANT = 1 << 17,
 }

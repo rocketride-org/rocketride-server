@@ -41,7 +41,7 @@ def make_mp3(frames=50):
     return b'ID3\x04\x00\x00\x00\x00\x00\x00' + frame * frames
 
 
-def _box(kind, body):
+def _box(kind, body=b''):
     return (8 + len(body)).to_bytes(4, 'big') + kind + body
 
 
@@ -130,7 +130,10 @@ def receipt(mime='video/mp4', status='done', job='speak:G1', url='https://x/v.mp
 
 def build(settings, driver):
     inst = IInstanceMod.IInstance()
-    inst.IGlobal = types.SimpleNamespace(settings=settings, driver=driver)
+    inst.IGlobal = types.SimpleNamespace(driver=driver, account='acct')
+    # The call's settings and its view of the driver (built with those settings)
+    inst._settings_map = settings
+    inst._call_driver = driver
     inst.instance = FakeInstance()
     return inst
 
@@ -215,7 +218,15 @@ def test_talking_head_video():
     assert json.loads(calls[0][2])['size'] == len(calls[1][2]) == len(mp4)
     kind, _, desc, mime, data, kw = FORWARDS[0]
     assert (kind, desc, mime, data) == ('Video', None, 'video/mp4', mp4)
-    assert kw == {'duration': 3.042, 'width': 960, 'height': 960, 'name': 'speak-G1.mp4'}
+    # `stream_index` rides with them now: the producer states its stream's number on the
+    # lane, where the engine used to number it from a counter of its own
+    assert kw == {
+        'duration': 3.042,
+        'width': 960,
+        'height': 960,
+        'name': 'speak-G1.mp4',
+        'stream_index': 0,
+    }
     texts = inst.instance.of('writeText')
     assert len(texts) == 1
     out = json.loads(texts[0][0])
@@ -940,7 +951,7 @@ def http(monkeypatch):
         state['calls'].append((url, kw))
         return state['resp']
 
-    req.get = get
+    req.session_get = get
     monkeypatch.setitem(sys.modules, 'requests', req)
     return state
 
@@ -1017,10 +1028,6 @@ def test_live_receipt_has_no_warnings_when_every_turn_is_confirmed():
     run(inst, 'Hello there. How are you?')
     receipt = json.loads(inst.instance.of('writeText')[0][0])
     assert receipt['status'] == 'done' and 'warnings' not in receipt
-
-
-def _box(kind, body=b''):
-    return (8 + len(body)).to_bytes(4, 'big') + kind + body
 
 
 @pytest.mark.parametrize(

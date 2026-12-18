@@ -9,7 +9,6 @@ import pytest
 from redis.exceptions import (
     ConnectionError,
 )
-from nodes.tool_redis import IInstance
 from nodes.tool_redis.redis_client import (
     MAX_KEY_BYTES,
     MAX_RESULT_BYTES,
@@ -18,7 +17,7 @@ from nodes.tool_redis.redis_client import (
     Settings,
     bounded_result,
 )
-from ._fixtures import client as client, fake_store as fake_store, store as store
+from ._fixtures import tool_for
 
 
 @pytest.mark.parametrize(
@@ -216,8 +215,7 @@ def test_ascii_escaped_result_limit(fake_store):
         bounded_result({'value': 'x' * MAX_RESULT_BYTES})
     assert err.value.code == 'result_too_large'
     value = 'é' * (MAX_VALUE_BYTES // 2)
-    tool = IInstance.__new__(IInstance)
-    tool.IGlobal = type('Global', (), {'store': fake_store})()
+    tool = tool_for(fake_store)
     result = tool.redis_set({'key': 'k', 'value': value})
     assert result['error_code'] == 'result_too_large'
     assert 'read back' in result['error'] and 'SCAN' not in result['error']

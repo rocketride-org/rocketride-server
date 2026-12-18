@@ -21,52 +21,59 @@
 # SOFTWARE.
 # =============================================================================
 
-from rocketlib import IGlobalBase, debug, warning
+import httpx
+from rocketlib import IGlobalBase, debug
 
-from ..landing_ai_base import ensure_dependencies, get_node_config, load_schema_from_data_url, validate_credentials
+from ..landing_ai_base import api_base, ensure_dependencies
 
 
 class IGlobal(IGlobalBase):
-    """Global configuration for the Landing.ai Extract node."""
+    """
+    Global configuration for the Landing.ai Extract node.
+
+    The node fetches its key when the pipeline starts.
+    """
 
     def __init__(self):
         """Declare instance attributes; heavy initialization happens in beginGlobal."""
         super().__init__()
-        self.extractor = None
+        self._extractor = None
+        self._http_client = None
 
     def beginGlobal(self):
-        """Install dependencies and build the shared extractor instance."""
+        """
+        Fetch the node's Landing.ai connection, install the dependencies and build the shared extractor from its key.
+        """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
         debug('Landing.ai Extract Global: starting global initialization')
+
+        # Asked first, so a node with no connection is refused before anything is installed
+        creds = self.server.credentials('landing_ai')
+        base_url = api_base(creds.fields.get('region'))
 
         ensure_dependencies()
 
         from .extract import Extractor
 
-        self.extractor = Extractor(self.glb.logicalType, self.glb.connConfig)
+        # One httpx client, shared by every extraction's ADE client
+        self._http_client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
+
+        self._extractor = Extractor(
+            self.config.node.provider, self.config, creds.fields['apikey'], base_url, self._http_client
+        )
         debug('Landing.ai Extract Global: extractor initialized')
 
-    def validateConfig(self):
-        """Validate config + credentials with a live ADE call (warn-only, like the LLM nodes)."""
-        try:
-            ensure_dependencies()
-            config = get_node_config(self.glb.logicalType, self.glb.connConfig)
-
-            err = validate_credentials(config)
-            if err:
-                warning(f'Landing.ai Extract: {err}')
-
-            schema_file = config.get('schema_file', '')
-            if not schema_file:
-                warning('Landing.ai Extract: no extraction schema uploaded')
-            else:
-                try:
-                    load_schema_from_data_url(schema_file)
-                except ValueError as e:
-                    warning(f'Landing.ai Extract: {e}')
-        except Exception as e:  # noqa: BLE001 — warn-only; never block canvas editing
-            warning(f'Landing.ai Extract: {e}')
+    def extractor(self):
+        """The shared client (an accessor: instances read IGlobal through methods)."""
+        return self._extractor
 
     def endGlobal(self):
-        """Clean up resources when global configuration is being destroyed."""
+        """Release the extractor and close the httpx client its extractions sent through."""
         debug('Landing.ai Extract Global: cleanup')
-        self.extractor = None
+        self._extractor = None
+        http_client, self._http_client = self._http_client, None
+        if http_client is not None:
+            http_client.close()

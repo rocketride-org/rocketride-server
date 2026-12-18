@@ -19,7 +19,8 @@
 import type * as vscode from 'vscode';
 import type { ConnectionManager } from '../../connection/connection';
 import type { DevToolStore } from '../DevToolStore';
-// Deep import on purpose — ext-host-safe .ts leaf (see busHost.ts).
+// A deep shared spec on purpose: the tools/core barrel carries React-bearing
+// types the extension host's no-DOM compile must not see.
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import { getLogger } from '../../shared/util/output';
 
@@ -45,6 +46,17 @@ export interface ToolRowDTO {
 	moduleId?: string;
 	/** Registry version resolving the remote entry URL. */
 	registryVersion?: number;
+}
+
+/**
+ * The row for a pinned id that no list carries and the cache never saw: bare,
+ * its id as its name, so the user can unpin it.
+ *
+ * @param id - The pinned app id.
+ * @returns The bare row.
+ */
+function unresolvedRow(id: string): ToolRowDTO {
+	return { id, name: id };
 }
 
 /** The account-app shape the rows read (SDK payload subset). */
@@ -117,7 +129,7 @@ export class ToolRows {
 	 *  source, and the fallback when a fresh compose fails. */
 	cachedRows(): ToolRowDTO[] {
 		const cached = this.readToolMeta();
-		return (this.devTools?.getAll() ?? []).map((id): ToolRowDTO => cached[id] ?? { id, name: id });
+		return (this.devTools?.getAll() ?? []).map((id) => cached[id] ?? unresolvedRow(id));
 	}
 
 	/**
@@ -127,7 +139,7 @@ export class ToolRows {
 	 * be on the user's desktop, and without this fallback its tab renders
 	 * bare (raw id, no icon) and its sidebar half cannot mount (no
 	 * moduleId). A pinned id NEITHER list carries still rows up by id so the
-	 * user can unpin it.
+	 * user can unpin it ({@link unresolvedRow}).
 	 */
 	async buildToolRows(): Promise<ToolRowDTO[]> {
 		const pinned = this.devTools?.getAll() ?? [];
@@ -152,7 +164,7 @@ export class ToolRows {
 			// In NEITHER list (disconnected, or genuinely gone): the
 			// last-known row keeps the tab stable; a never-seen id still
 			// rows up bare so the user can unpin it.
-			if (!row) return cached[id] ?? { id, name: id };
+			if (!row) return cached[id] ?? unresolvedRow(id);
 			const iconUrl = this.resolveIconUrl(row.icon, base);
 			return {
 				id,

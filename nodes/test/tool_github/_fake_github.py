@@ -11,6 +11,9 @@ lookups and token mints itself and every other call from ``routes``, recording e
 request with the bearer it carried. ``real_node`` builds the node's real IGlobal and
 IInstance from a config, so map parsing, installation lookups, token caches and the
 redaction wrapper all run as in the engine. Every credential here is a fake.
+
+A PAT node with no credentialMap takes its token from its GitHub connection: ``real_node``
+gives it a stand-in server whose credential call serves ``CONNECTION_TOKEN``.
 """
 
 from __future__ import annotations
@@ -23,10 +26,16 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import requests
 
-from ._stubs import scoped_stubs
+from rocketlib.testing.credentials import StandInServer
+
+from ._stubs import conn_config, scoped_stubs
+
+#: The personal access token a PAT node's GitHub connection holds in these tests
+CONNECTION_TOKEN = 'ghp_fake_connection_token'
 
 RATE_HEADERS = {
     'X-RateLimit-Remaining': '4999',
@@ -55,8 +64,22 @@ class Call:
     body: dict | None
 
 
+def install(monkeypatch, send) -> None:
+    """Put ``send`` where the node's requests actually go: ``requests.Session.request``.
+
+    The node sends through a session now -- the control's own, or one the shared helper builds for
+    a call with no control -- so a double on the module-level ``requests.request`` intercepts
+    nothing. Patching the class reaches both, since the helper's session is a subclass of it, and
+    it keeps each double's own signature: the bound ``self`` is dropped here rather than in every
+    one of them.
+    """
+    import requests
+
+    monkeypatch.setattr(requests.Session, 'request', lambda _self, method, url, **kwargs: send(method, url, **kwargs))
+
+
 class FakeGitHub:
-    """``requests.request`` for tests: installation lookups, token mints and routed answers."""
+    """What the node's session answers in tests: installation lookups, token mints, routed answers."""
 
     def __init__(self) -> None:
         self.installations: dict[str, int] = {}
@@ -70,7 +93,7 @@ class FakeGitHub:
         # Seconds each token request takes, so concurrent calls overlap.
         self.mint_delay = 0.0
 
-    def __call__(self, method, url, headers=None, params=None, json=None, timeout=None, stream=False):
+    def __call__(self, method, url, headers=None, params=None, json=None, timeout=None, stream=False, auth=None):
         path = url.removeprefix('https://api.github.com')
         bearer = (headers or {}).get('Authorization', '').removeprefix('Bearer ')
         call = Call(method, path, bearer, params, json)
@@ -113,20 +136,46 @@ class FakeGitHub:
         return [call for call in self.calls if call.path == path][-1].bearer
 
 
+def connection_server():
+    """``self.server`` as the engine gives a PAT node its GitHub connection: the credential call serves its token."""
+    return StandInServer({'github': {'pat': CONNECTION_TOKEN}})
+
+
+@contextmanager
+def connected(iglobal_class):
+    """``self.server`` of ``iglobal_class`` serves the node's GitHub connection.
+
+    ``server`` is a property of the engine's base class: the node's own class shadows it.
+    """
+    with patch.object(iglobal_class, 'server', connection_server(), create=True):
+        yield
+
+
 @contextmanager
 def real_node(cfg: dict):
-    """The node's real IGlobal (beginGlobal on ``cfg``) under a real IInstance."""
+    """The node's real IGlobal (beginGlobal on ``cfg``) under a real IInstance.
+
+    A PAT node with no credentialMap gets its connection (``CONNECTION_TOKEN``); every
+    other node asks for none (``self.server`` refuses then).
+    """
     with scoped_stubs(cfg):
         from tool_github.IGlobal import IGlobal
         from tool_github.IInstance import IInstance
 
+        def no_connection(*args, **kwargs):
+            raise AssertionError('the node asked for a connection its configuration does not use')
+
         glb = IGlobal()
         glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
-        glb.glb = SimpleNamespace(logicalType='tool_github', connConfig={})
-        glb.beginGlobal()
-        inst = IInstance()
-        inst.IGlobal = glb
-        yield inst
+        glb.glb = SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
+        on_connection = glb.config.authType == 'pat' and not glb.config.get('credentialMap')
+        server = connection_server() if on_connection else SimpleNamespace(credentials=no_connection)
+        # ``server`` is a property of the engine's base class: the node's own class shadows it
+        with patch.object(IGlobal, 'server', server, create=True):
+            glb.beginGlobal()
+            inst = IInstance()
+            inst.IGlobal = glb
+            yield inst
 
 
 def dispatch(inst, tool: str, args: dict):

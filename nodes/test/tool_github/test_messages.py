@@ -6,8 +6,8 @@
 """No message text the node supplies contains '*': the engine splits error text on it.
 
 The engine writes an error as ``code*message*location`` (engLib/monitor/App.hpp) and the
-shell splits it with ``split('*')``, so an asterisk in a message cuts it short in the UI
-(the rule in ai/common/config.py, checked by test_credential_resolved.py). Two scans:
+shell splits it with ``split('*')``, so an asterisk in a message cuts it short in the UI.
+Two scans:
 
 - every string literal the node's source passes to an exception, a failure result, a
   warning or a walk stop, or assigns to a result's ``message``, and every module-level
@@ -21,15 +21,12 @@ Neither is the caller's input that two legacy messages repeat (``file_get`` and
 """
 
 import ast
-import json
-import types
 from pathlib import Path
 
 import pytest
-import requests
 
-from ._fake_github import FakeGitHub, app, app_config, dispatch, real_node
-from ._stubs import scoped_stubs
+from ._fake_github import FakeGitHub, app, app_config, dispatch, install, real_node
+from ._stubs import flat_config, scoped_stubs
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github'
 MESSAGE_CALLS = {
@@ -98,21 +95,26 @@ def test_no_message_literal_in_the_node_contains_an_asterisk():
 
 
 def _start_error(cfg):
+    """The start error and the validator's warnings for ``cfg``, on the flat config (see _stubs.FlatConfig)."""
     with scoped_stubs(cfg):
-        from tool_github.IGlobal import IGlobal, warning
+        from rocketlib import warning
+        from tool_github import node_config
+        from tool_github.IValidator import IValidator
 
-        glb = IGlobal()
-        glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
-        glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig={})
+        view = flat_config(cfg)
         with pytest.raises(ValueError) as error:
-            glb.beginGlobal()
-        glb.validateConfig()
+            node_config.read_options(view)
+            node_config.read_auth(view)
+        validator = IValidator()
+        # The restricted view for the auth, the full one for the options (params)
+        validator._config_restricted = view
+        validator._config_view = view
+        validator.validateConfig()
         return [str(error.value), *(str(call.args[0]) for call in warning.call_args_list)]
 
 
 START_CONFIGS = [
     {'authType': '*', 'token': 'x'},
-    {'token': 'x', 'tools': ['*', 'repo_tree*', 'no_such_tool']},
     {'credentialMap': ['*']},
     {'credentialMap': '["*"]'},
     {'credentialMap': {'*/x': 'tok'}},
@@ -127,13 +129,11 @@ START_CONFIGS = [
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'not a pem'}}},
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'x', '*': 1}}},
     {'credentialMap': {'*': {'appId': '1', 'privateKey': 'x', 'installationId': '1*2'}}},
-    {'credentialMap': {'acme/*': '${ROCKETRIDE_A'}},
-    {'credentialMap': {'acme/*': '${ROCKETRIDE_MISSING}'}},
-    {'credentialMap': json.dumps({'acme/*': '${ROCKETRIDE_MISSING}'})},
     {'credentialMap': {'acme/*': '<REDACTED>'}},
     {'credentialMap': '${ROCKETRIDE_MAP}'},
     {'credentialMap': '{"acme/*": '},
-    {'token': 'a*b c'},
+    # The node's token is read beside a map only
+    {'token': 'a*b c', 'credentialMap': {'acme/api': 'tok'}},
 ]
 
 
@@ -146,7 +146,7 @@ def test_no_start_error_or_warning_contains_an_asterisk(cfg):
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     return fake
 
 

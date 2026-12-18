@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Web Scraper source endpoint (``scraper_beautifulsoup_source://``).
+Web Scraper source endpoint (``rocketride.scraper_beautifulsoup_source://``).
 
 A finite, self-driving source: it needs no input, so it works as the entry
 point of a scheduled deployment (a scheduled fire only starts the task).
@@ -95,7 +95,7 @@ class IEndpoint(IEndpointBase):
         specs = self._load_specs()
         self._specs = {s.name: s for s in specs}
         self._columns = row_columns(specs)
-        self._fetcher = build_fetcher(self._params())
+        self._fetcher = build_fetcher(self._params(), process=self.process)
         for spec in specs:
             # A non-zero return means the engine wants the scan stopped.
             if scanCallback({'name': spec.name, 'size': len(spec.urls)}):
@@ -118,13 +118,14 @@ class IEndpoint(IEndpointBase):
                 raise ValueError(f'Web Scraper source: unknown source {name!r}')
 
             params = self._params()
-            fetcher = getattr(self, '_fetcher', None) or build_fetcher(params)
+            fetcher = getattr(self, '_fetcher', None) or build_fetcher(params, process=self.process)
             max_body = config_int(params, 'maxBodyChars', DEFAULT_MAX_BODY_CHARS, min_value=200)
             result = run_source(spec, fetcher, max_body_chars=max_body)
 
             for err in result.errors:
                 warning(f'Web Scraper [{spec.name}] {err}')
-            if not result.rows and result.errors:
+            # One error per failed URL; a URL that answered with no items has none.
+            if result.errors and len(result.errors) >= len(spec.urls):
                 raise RuntimeError(f'Web Scraper [{spec.name}]: every URL failed ({len(result.errors)} errors)')
 
             if result.rows:

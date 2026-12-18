@@ -31,11 +31,11 @@ import { SidebarChrome, ToolPanel } from 'shared/tools/core/chrome/SidebarChrome
 import { ToolHostProvider, useArmedToolPeers } from 'shared/tools/core';
 import { useToolStrip } from 'shared/tools/core/chrome/useToolStrip';
 import type { BuiltinToolServices } from 'shared/tools/core';
-import { ConnectionManager, SidebarFooter, SidebarFooterExtras, realmPrefsHub, createSidebarBusPeer, createWorkspaceFs } from 'shell';
-import { appPartition } from 'shell/src/workspace/workspaceStore';
-import { applyContainerOrder, containerIdOf, readDevToolPins, DEV_TOOL_PINS_KEY } from 'shell/src/workspace/devToolPins';
+import { ConnectionManager, SidebarFooter, SidebarFooterExtras, realmPrefsHub, createSidebarBusPeer, createWorkspaceFs, appPartition, containerIdOf, moveModule, pinIdOf, readModuleList, saveModuleList, writeModuleList } from 'shell';
+import type { AuthUser, ModuleListEdit } from 'shell';
 import { registerBuiltinTools } from 'shared/tools/builtins';
 import { pushSourceDiagnostics } from 'shared/tools/pipelines/diagnostics';
+import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import type { ConnectionInfo, SidebarMode, ToolTab } from 'shared/tools/core/chrome/types';
 import { useMessaging } from '../hooks/useMessaging';
 import { DevToolSidebarMount } from './DevToolSidebarMount';
@@ -43,9 +43,11 @@ import type { DevToolHostInfo } from './DevToolSidebarMount';
 import type { SidebarHostToWebview, SidebarWebviewToHost } from './messages';
 
 import { buildFooterMenuItems } from './footerMenu';
-import { isAppSubscribed } from 'shared/utils/subscriptionGate';
+import { holdsPlatformPlan } from '../../../shared/util/subscriptionGate';
 import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
 import { attachBusRealm } from '../hooks/busRealm';
+import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
+import { sidebarViewOf } from '../developerGateViews';
 
 // A TOOL IS AN APP: the builtin tools register once per realm; this host's
 // sidebar renders them by iterating the registry.
@@ -55,11 +57,34 @@ registerBuiltinTools();
 // per realm lifetime — request('client.*') reaches the broker, the mirror
 // feed re-emits root state locally (busRealm.ts).
 
+// =============================================================================
+// STYLES
+// =============================================================================
+
+const styles: Record<string, React.CSSProperties> = {
+	// The developer-id gate in place of the chrome: the page, then the
+	// footer (sign-in/out, org switch) pinned beneath it, as SidebarChrome
+	// lays out its own column
+	gated: {
+		display: 'flex',
+		flexDirection: 'column',
+		height: '100vh',
+		fontFamily: 'var(--rr-font-family, system-ui, sans-serif)',
+		fontSize: 13,
+		color: 'var(--rr-text-primary)',
+		overflow: 'hidden',
+	},
+};
 
 const SidebarViewWebview: React.FC = () => {
 	// Attach this realm to the shell bus FIRST (idempotent; failure-isolated
 	// inside) — mirror state and brokered client.* ops ride it.
 	attachBusRealm();
+
+	// ── Developer-id gate: while the connected account loads, or a SaaS
+	// organization has no developer id, its element replaces the tools; the
+	// footer stays (sidebarViewOf) ──────────────────────────────────────────
+	const developerGate = useDeveloperIdGate();
 
 	// ── Dev connection state ────────────────────────────────────────────────
 	const [connection, setConnection] = useState<ConnectionInfo>({ state: 'disconnected' });
@@ -68,6 +93,10 @@ const SidebarViewWebview: React.FC = () => {
 
 	// ── Subscription state ─────────────────────────────────────────────────
 	const [subscribed, setSubscribed] = useState(true);
+	// The mirrored account (the sign-in reply): this realm has no shell identity
+	// context, so SidebarChrome takes it as a prop for its dev-tool lock. Null
+	// while there is none; a server that sells no plans sends no platformPlan.
+	const [account, setAccount] = useState<AuthUser | null>(null);
 
 	// ── Deploy connection state ─────────────────────────────────────────────
 	const [deployConnectionState, setDeployConnectionState] = useState('disconnected');
@@ -77,14 +106,13 @@ const SidebarViewWebview: React.FC = () => {
 	// Entries, tasks, and the MY APPS list live in the TOOLS now (shared
 	// tools/pipelines, tools/appdev) — this webview only provides services.
 
-	// The one toolbar list: order AND which builtins are enabled.
-	const [pins, setPins] = useState<string[]>([]);
+	// The one module list, as its reader answers it: order AND which builtins are enabled.
+	const [pins, setPins] = useState<string[]>(() => readModuleList(undefined));
 
 	// ── Pinned dev tools (icon tabs on the mode strip) + the catalog ───────
 	const [tools, setTools] = useState<ToolTab[]>([]);
-	// Persisted strip order (modes + tool tabs); seeded from the host, set
-	// optimistically on drag.
-	const [tabOrder, setTabOrder] = useState<string[]>([]);
+	// The strip order: the module list as container ids.
+	const tabOrder = useMemo(() => pins.map(containerIdOf), [pins]);
 	const [devToolHost, setDevToolHost] = useState<DevToolHostInfo | null>(null);
 	const [sidebarMode, setSidebarMode] = useState<SidebarMode>('apps');
 	// The editor's fronted tool document (host-tracked). undefined = no
@@ -156,6 +184,18 @@ const SidebarViewWebview: React.FC = () => {
 	// its toolbar arrangement is one piece of state shared between them.
 	const shellPrefs = useMemo(() => prefsHub.partition(appPartition(PIPE_BUILDER_APP_ID)), [prefsHub]);
 	useEffect(() => prefsHub.dispose, [prefsHub]);
+	// Every change to the module list goes through its one writer, which waits
+	// for the partition's first snapshot: before it the mirror is EMPTY
+	// whatever the workspace file holds, and a write then would replace the
+	// workspace's own list
+	const editPins = useCallback((edit: ModuleListEdit) => {
+		void writeModuleList(shellPrefs, edit);
+	}, [shellPrefs]);
+	// The list as read is saved once the file has loaded: an empty or absent
+	// list becomes the default, as Rocket Builder saves it
+	useEffect(() => {
+		void saveModuleList(shellPrefs);
+	}, [shellPrefs]);
 	useEffect(() => {
 		// The strip prefs ride the shell partition. The mode is seeded ONCE —
 		// a user selection made before the first snapshot landed must not be
@@ -167,9 +207,8 @@ const SidebarViewWebview: React.FC = () => {
 				sidebarModeSeededRef.current = true;
 				setSidebarMode(mode as SidebarMode);
 			}
-			// ONE list for the toolbar: order AND tool set (workspace/devToolPins).
-			setTabOrder(readDevToolPins(snap).map(containerIdOf));
-			setPins(readDevToolPins(snap));
+			// ONE list for the toolbar: order AND module set (workspace/devToolPins).
+			setPins(readModuleList(snap));
 		};
 		apply();
 		return shellPrefs.subscribe(apply);
@@ -183,7 +222,11 @@ const SidebarViewWebview: React.FC = () => {
 		const cm = ConnectionManager.getInstance();
 		// Seed from the CURRENT state first — on() does not replay events, and
 		// the mirror replay may have fired before these listeners attached.
-		const applyAccount = (): void => setSubscribed(isAppSubscribed(cm.getAccountInfo(), PIPE_BUILDER_APP_ID));
+		const applyAccount = (): void => {
+			const info = cm.getAccountInfo();
+			setSubscribed(holdsPlatformPlan(info));
+			setAccount(info ?? null);
+		};
 		const applyDevToolHost = (): void => setDevToolHost(cm.isConnected() ? { engineHttpUrl: (cm.getHttpUrl() || 'http://localhost:5565').replace(/\/$/, '') } : null);
 		applyAccount();
 		applyDevToolHost();
@@ -234,7 +277,7 @@ const SidebarViewWebview: React.FC = () => {
 				setUserName(a.userName || undefined);
 				setUserEmail(a.userEmail || undefined);
 			}),
-			// Subscription gate — the shared predicate over the mirrored account.
+			// Subscription gate and the chrome's dev-tool lock — both over the mirrored account.
 			cm.on('shell:accountUpdate', applyAccount),
 			// devToolSidebar mount facts: the MF entry URL only, derived from
 			// the mirrored engine base; no token ever crosses into this realm.
@@ -281,14 +324,15 @@ const SidebarViewWebview: React.FC = () => {
 		ConnectionManager.getInstance().emitOp('host.pipeline.openFile', { fsPath: path } as never);
 	}, []);
 
-	const onSourceAction = useCallback((action: string, filePath: string, sourceId: string, projectId?: string) => {
+	const onSourceAction = useCallback((action: string, filePath: string, sourceId: string, projectId?: string, run?: TaskRunRef) => {
 		const cm = ConnectionManager.getInstance();
 		switch (action) {
 			case 'run':
 				cm.emitOp('host.pipeline.runFile', { fsPath: filePath, sourceId } as never);
 				break;
 			case 'stop':
-				if (projectId) cm.emitOp('host.pipeline.stopSource', { projectId, sourceId } as never);
+				// The run the row names goes with the Stop: the host ends that one
+				if (projectId) cm.emitOp('host.pipeline.stopSource', { projectId, sourceId, ...(run ? { run } : {}) } as never);
 				break;
 		}
 	}, []);
@@ -297,8 +341,8 @@ const SidebarViewWebview: React.FC = () => {
 		sendMessage({ type: 'sidebar:command', command: 'rocketride.sidebar.documentation.open' });
 	}, [sendMessage]);
 
-	const onOpenUnknownTask = useCallback((projectId: string, sourceId: string, displayName: string) => {
-		ConnectionManager.getInstance().emitOp('host.pipeline.openStatus', { projectId, sourceId, displayName } as never);
+	const onOpenUnknownTask = useCallback((projectId: string, sourceId: string, displayName: string, run?: TaskRunRef) => {
+		ConnectionManager.getInstance().emitOp('host.pipeline.openStatus', { projectId, sourceId, displayName, ...(run ? { run } : {}) } as never);
 	}, []);
 
 	/** The tools' generic page surface, mapped onto this host's pages. Keys
@@ -328,8 +372,7 @@ const SidebarViewWebview: React.FC = () => {
 		pipelineAction: onSourceAction,
 		newPipeline: () => sendRef.current({ type: 'sidebar:command', command: 'rocketride.sidebar.files.createFile' }),
 		openUnknownTask: onOpenUnknownTask,
-		isSubscribed: subscribed,
-	}), [workspaceFs, openPage, onOpenFile, onSourceAction, onOpenUnknownTask, subscribed]);
+	}), [workspaceFs, openPage, onOpenFile, onSourceAction, onOpenUnknownTask]);
 
 
 	// Shared builtin-strip glue: items (with per-tool scoped prefs), store
@@ -344,10 +387,7 @@ const SidebarViewWebview: React.FC = () => {
 		services: toolServices,
 		prefsHub,
 		pins,
-		onPinsChange: (next: string[]) => {
-			setPins(next);              // optimistic; the mirror confirms
-			shellPrefs.set(DEV_TOOL_PINS_KEY, next);
-		},
+		onPinsEdit: editPins,
 		revealTool,
 	});
 
@@ -366,7 +406,7 @@ const SidebarViewWebview: React.FC = () => {
 		ConnectionManager.getInstance().emitOp('host.devtools.remove', { appId: toolId } as never);
 	}, []);
 
-	/** Dev Tools panel RESET → ext host re-fetches the app registry and
+	/** Modules panel RESET → ext host re-fetches the app registry and
 	 *  reloads every loaded tool (stale frame panels + this webview). */
 	// emitOp on purpose: the RESET reboots THIS webview's own page mid-flight,
 	// so a request would die with its caller.
@@ -379,13 +419,11 @@ const SidebarViewWebview: React.FC = () => {
 		ConnectionManager.getInstance().emitOp('host.devtools.readme', { appId: toolId } as never);
 	}, []);
 
-	/** Drag-reorder → apply optimistically, persist into the one toolbar list.
-	 *  Entries this chrome never declared keep their slot. */
-	const onReorderTabs = useCallback((orderedIds: string[]) => {
-		setTabOrder(orderedIds);
-		const current = readDevToolPins(shellPrefs.snapshot());
-		shellPrefs.set(DEV_TOOL_PINS_KEY, applyContainerOrder(orderedIds, current));
-	}, []);
+	/** A strip drag → the dragged tab's module moves beside the target's in
+	 *  the one module list; every other entry keeps its place. */
+	const onMoveTab = useCallback((dragId: string, targetId: string, after: boolean) => {
+		editPins(moveModule(pinIdOf(dragId), pinIdOf(targetId), after));
+	}, [editPins]);
 
 	// Arm this realm's sidebar-side peers before any frame traffic arrives.
 	useArmedToolPeers(useMemo(() => tools.map((t) => t.id), [tools]), sidebarPeers);
@@ -450,7 +488,7 @@ const SidebarViewWebview: React.FC = () => {
 			setSidebarMode(mode);
 			shellPrefs.set('sidebarMode', mode);
 		},
-		[deactivateReplacedTab, announceBuiltinSelected]
+		[deactivateReplacedTab, announceBuiltinSelected, shellPrefs]
 	);
 
 	// ── Footer ──────────────────────────────────────────────────────────────
@@ -480,6 +518,9 @@ const SidebarViewWebview: React.FC = () => {
 		[connection.state, developmentMode, devProgressMessage, devProgressLog, deployConnectionState, deployTargetMode, deployProgressMessage, deployProgressLog, cloudConnected, subscribed, runCommand]
 	);
 
+	/** A locked dev tool's "Choose a plan": this realm has no checkout, so it opens Settings at Account > Billing, as the footer's Subscribe does. */
+	const onChoosePlan = useCallback(() => runCommand('rocketride.page.settings.open', ['account:billing']), [runCommand]);
+
 	const footerSlot = <SidebarFooter collapsed={false} userName={userName} userEmail={userEmail} onOpenDocs={onOpenDocs} menuItems={footerMenuItems} extras={<SidebarFooterExtras onOpenDocs={onOpenDocs} />} />;
 
 	// ── Render ───────────────────────────────────────────────────────────────
@@ -488,9 +529,20 @@ const SidebarViewWebview: React.FC = () => {
 	// host-specific top nav. The "Home" button is a SaaS-shell concept owned by the
 	// web host (rocket-ui), intentionally absent from shared / this extension.
 
+	// The account loading, or no developer id (SaaS): the gate's element, with
+	// the footer still there to sign out or switch organization
+	if (sidebarViewOf(developerGate !== null) === 'gate-with-footer') {
+		return (
+			<div style={styles.gated}>
+				{developerGate}
+				{footerSlot}
+			</div>
+		);
+	}
+
 	return (
 		<ToolHostProvider value={toolServices}>
-			<SidebarChrome items={builtinItems} footerSlot={footerSlot} sidebarMode={sidebarMode} onSidebarModeChange={onSidebarModeChange} toolTabs={{ tools, onOpenTool, onFocusTool, onShowTool, onRemoveTool, onRefreshTools, renderToolPanel, builtins: builtinStoreRows, onToggleBuiltin: toggleBuiltin }} tabOrder={tabOrder} onReorderTabs={onReorderTabs} />
+			<SidebarChrome items={builtinItems} footerSlot={footerSlot} sidebarMode={sidebarMode} onSidebarModeChange={onSidebarModeChange} toolTabs={{ tools, onOpenTool, onFocusTool, onShowTool, onRemoveTool, onRefreshTools, renderToolPanel, builtins: builtinStoreRows, onToggleBuiltin: toggleBuiltin }} tabOrder={tabOrder} onMoveTab={onMoveTab} account={account} onChoosePlan={onChoosePlan} />
 		</ToolHostProvider>
 	);
 };

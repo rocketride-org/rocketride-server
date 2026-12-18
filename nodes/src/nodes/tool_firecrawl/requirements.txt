@@ -1,1 +1,2 @@
-firecrawl-py
+# Firecrawl: HTTPS calls to the Firecrawl v2 API (firecrawl-py is no longer used).
+httpx
