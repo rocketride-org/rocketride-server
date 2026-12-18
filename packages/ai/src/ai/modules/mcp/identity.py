@@ -22,6 +22,9 @@ MCP_ORIGIN: ContextVar[Optional[str]] = ContextVar('mcp_origin', default=None)
 # non-loopback requests. None outside handle_mcp (e.g. in-memory Client), where
 # ToolRegistry falls back to its static ``local_engine`` flag.
 LOCAL_REQUEST: ContextVar[Optional[bool]] = ContextVar('mcp_local_request', default=None)
+# True while handling a request whose authenticated API key carries an
+# ``endpoints`` scope (``AccountInfo.endpoints is not None``).
+ENDPOINTS_SCOPED: ContextVar[bool] = ContextVar('mcp_endpoints_scoped', default=False)
 
 
 def credential_from_scope(scope: Any) -> Optional[str]:
@@ -38,3 +41,11 @@ def credential_from_scope(scope: Any) -> Optional[str]:
     if not isinstance(state, dict):
         return None
     return state.get('mcp_credential')
+
+
+def account_from_scope(scope: Any) -> Any:
+    """Extract the authenticated account object from an ASGI scope, or None."""
+    state = scope.get('state') if isinstance(scope, dict) else None
+    if not isinstance(state, dict):
+        return None
+    return state.get('account')
