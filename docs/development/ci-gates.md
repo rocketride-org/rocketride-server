@@ -42,14 +42,15 @@ The `changes` job (`dorny/paths-filter`) computes these booleans:
 
 | Filter | Paths |
 | --- | --- |
-| `code` | `packages/**`, `nodes/**`, `apps/**`, `scripts/**`, `builder`, `builder.cmd`, `.github/workflows/**`, `package.json`, `docker/**` |
+| `code` | every file a suite of `builder test` reads, but the docs and `deploy/`: `packages/**`, `nodes/**`, `apps/**`, `scripts/**`, `builder`, `builder.cmd`, `.github/workflows/**`, `package.json`, `docker/**`, `testdata/**`, `tests/**`, `examples/**`, `pipelines/**`, `tools/contract_checks/**`, `patches/**`, `pyproject.toml`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `tsconfig*.json`, `eslint.config.mjs`, `.gitattributes`, `.gitignore`, `.env.template`, `.config` |
 | `container` | `docker/**`, `nodes/scripts/tasks.js`, `nodes/scripts/container-checks.js`, the `requirement*.txt` and `overrides.txt` files under `nodes/` and `packages/ai/`, `packages/rocketlib/lib/depends.py`, `packages/server/scripts/tasks.js`, `.github/workflows/_build.yaml`, the task launchers `packages/ai/src/ai/modules/task/launcher/**` |
 | `cpp` | `packages/server/**`, the C/C++ sources and `CMakeLists.txt` files under `nodes/`, `packages/vcpkg/**`, the C++ build scripts (`scripts/build.js`, `scripts/compiler.js`, `scripts/compiler-unix.js`, `scripts/compiler-unix.sh`, `scripts/lib/cmake.js`, `scripts/lib/toolchain.js`, `nodes/scripts/node-build.js`, `nodes/scripts/tasks.js`), `packages/ai/src/ai/modules/task/task_engine.py`, `.github/workflows/_sanitize.yaml`, `scripts/ci/**` |
 
 `code == false` skips `build` (a `build-skip` job reports success under the same
 check names so branch protection stays satisfied) and skips `shell-contract`.
 `container == true` adds the node image test to the Linux build (outside pull
-requests it always runs). `cpp == true` lets a PR with the `ci:sanitize` label
+requests it always runs; with `CI_TEST_SCOPE` set to `on`, the pick below
+decides it instead). `cpp == true` lets a PR with the `ci:sanitize` label
 run `sanitize`.
 
 `helm-changes` is a separate filter on `deploy/helm/**` gating `helm-lint`.
@@ -72,17 +73,24 @@ The pick, `scripts/ci/select-tests.mjs`, reads the changed files through
 `scripts/ci/test-scope.json`. The map gives every tracked path an area; an area
 names the suites that read it and the areas above it (`usedBy`), and a changed
 file runs its area's suites and those of every area above. A change to the
-engine runs every suite, one to `packages/ai` the ai, node and client suites,
-and one to a node that node's tests (`nodes:test --nodes=<node>`), the tests of
-the nodes that import it or whose tests use it, and the suites whose tests run
-it. Every suite runs for a build or CI file, a file in no area, the label
-`ci:full`, and a pull request into `main`, `stage` or `release/*`.
+engine or to the `ai` module runs the engine, ai, node and client suites (the
+engine's tests import `ai`), and one to a node that node's tests
+(`nodes:test --nodes=<node>`), the tests of the nodes that import it or whose
+tests use it, and the suites whose tests run it. Whatever its area, a file a
+suite's tests read runs that suite too: a test that names a file or folder by
+its path (a glob included) or imports a module the map's `reads.modules` lists.
+The ai tests check every node's services files and Python, so every node change
+runs `ai:test` as well. Every suite runs for a build or CI file, a file in no
+area, the label `ci:full`, and a pull request into `main`, `stage` or
+`release/*`.
 `container:test` runs when a file of the node image changed (the map's
 `container` list, the same files as the `container` filter above; a test of the
 script keeps the two equal), or with `ci:full`.
 
 The script and its map are taken from the base branch (`HEAD^1` of the merge
-commit), so a pull request that changes them cannot narrow its own run. The
+commit), so a pull request that changes them cannot narrow its own run; the
+pull request's own copy never runs in that job. A base branch without them has
+no pick. The
 labels are read when the job runs: to run every suite, add `ci:full`, then
 **Re-run all jobs** (a re-run keeps the event it started from, with the labels
 it had then). `ci:full` widens a run that has tests; a pull request into a
@@ -93,8 +101,14 @@ node scripts/ci/select-tests.mjs --base origin/develop   # what your branch woul
 node scripts/ci/select-tests.mjs --check-map             # tracked files in no area (they run every suite)
 ```
 
-`eslint-scripts` runs the script's tests and `--check-map`: a new top-level file
-or folder needs an area in the map.
+`eslint-scripts` runs the script's tests. They fail when a tracked file is in
+no area of the map (a new top-level file or folder, a new package under
+`packages/`, `apps/` or `tools/`), and when a file a suite reads is not in the
+`code` filter.
+
+A file in the docs or under `deploy/` builds nothing on a pull request that
+changes nothing else, though some tests read them (the ai tests check the
+pipelines written in the docs); those tests run on the push to `develop`.
 
 ---
 
@@ -156,7 +170,7 @@ macOS ARM64), each doing `./builder build`, then `./builder engine:test` when
 it compiled the engine (the three C++ test programs compile in one build, and `aptest`,
 `engtest`, `nodetest` and the Java suites of the engine's jars and the parse node's jar
 run before the engine's bundle is uploaded for the engine cache),
-then `./builder test --verbose`, or on a pull request the suites the `changes` job chose ([Which test suites a pull request runs](#which-test-suites-a-pull-request-runs)) (plus `--sequential` when the repo variable `CI_TEST_SEQUENTIAL` is `true`), with a 90-minute timeout (150 on Ubuntu, which also runs `container:test`). The test step boots a local engine on `:5565` and
+then `./builder test --verbose`, or on a pull request the suites the `changes` job chose ([Which test suites a pull request runs](#which-test-suites-a-pull-request-runs)) (plus `--sequential` when the repo variable `CI_TEST_SEQUENTIAL` is `true`), with a 150-minute timeout (360 on Ubuntu, which also runs `container:test` and the live database tests). The test step boots a local engine on `:5565` and
 connects a test client, so both sides need a matching `ROCKETRIDE_APIKEY` — CI
 uses the literal `MYAPIKEY`, the same placeholder as `.env.template`. Ubuntu also
 starts moto (S3), Azurite, and Postgres (pgvector on `:55432`, Apache AGE 1.5.0 on

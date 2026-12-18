@@ -553,8 +553,9 @@ when it is in the node's folder under `nodes/test` (`nodes/test/chunker/...`), o
 names, as do the static checks in `tests/`. `--nodes=all` is the same as no `--nodes`. A name that is no
 folder of `nodes/src/nodes` is refused before anything is built.
 
-CI gives `--nodes` the nodes a pull request changes, with every node whose tests use one of them
-(`scripts/ci/select-tests.mjs`). A test file that belongs to one node but runs another (puts it in a
+Once the repository variable `CI_TEST_SCOPE` is `on`, CI gives `--nodes` the nodes a pull request changes,
+with every node whose tests use one of them (`scripts/ci/select-tests.mjs`;
+[Which test suites a pull request runs](../ci-gates.md#which-test-suites-a-pull-request-runs)). A test file that belongs to one node but runs another (puts it in a
 pipeline, opens it by protocol, imports it) is found that way, so put such a test where it belongs: with
 the node it tests.
 

@@ -388,11 +388,12 @@ jobs:
       # downloads it instead of compiling. Skipped when this engine was itself
       # downloaded (no CMake cache): it passed before it was published.
       #
-      # An engine this job compiled is ALWAYS tested here, whatever the `test`
-      # and `test_targets` inputs say (a pull request without the ci:test label,
-      # a release build, a run narrowed to the TypeScript suites). Do not put
-      # either input back in this condition: an engine that was compiled and not
-      # tested is never published, so every later build compiles it again.
+      # An engine this job compiled is ALWAYS tested here, whatever the `test`,
+      # `test_targets` and `test_nodes` inputs say (a pull request without the
+      # ci:test label, a release build, a run narrowed to some suites or to
+      # none). Do not put any of them back in this condition: an engine that was
+      # compiled and not tested is never published, so every later build
+      # compiles it again.
       - name: Pack the compiled engine, then run its C++ and Java tests
         if: inputs.codeql == false && hashFiles('build/CMakeCache.txt') != ''
         env:
@@ -465,7 +466,7 @@ jobs:
           # --nodes only with the node suite, which alone takes it
           node_suite=' (test|nodes:test) '
           if [[ -n "$TEST_NODES" && "$TEST_NODES" != all && " ${args[*]} " =~ $node_suite ]]; then
-            if [[ ! "$TEST_NODES" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]]; then
+            if [[ ! "$TEST_NODES" =~ ^[a-z0-9][a-z0-9_]*(,[a-z0-9][a-z0-9_]*)*$ ]]; then
               echo "::error::test_nodes: '$TEST_NODES' is not a list of node folder names"
               exit 1
             fi
@@ -488,10 +489,9 @@ jobs:
       - name: Test rocketride_graph on AGE 1.6.0 / Linux
         if: >-
           matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test &&
-          (inputs.test_targets == 'test' ||
-          (contains(format(' {0} ', inputs.test_targets), ' nodes:test ') &&
+          (inputs.test_targets == 'test' || contains(format(' {0} ', inputs.test_targets), ' nodes:test ')) &&
           (inputs.test_nodes == '' || inputs.test_nodes == 'all' ||
-          contains(format(',{0},', inputs.test_nodes), ',rocketride_graph,'))))
+          contains(format(',{0},', inputs.test_nodes), ',rocketride_graph,'))
         run: RR_NODES="$PWD/nodes/src/nodes" RR_TEST_AGE_DSN="$RR_TEST_AGE_1_6_DSN" ./dist/server/engine -m pytest nodes/test/test_rocketride_graph_live.py -v
 
       # The test servers' side of a failure. Printed rather than uploaded:

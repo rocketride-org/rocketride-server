@@ -27,6 +27,13 @@
  * (or name) it, and a node the test framework puts into every node's pipeline
  * runs every node's tests.
  *
+ * Whatever its area, a file a suite's tests read runs that suite: a test that
+ * names a file or folder of the checkout by its path (a glob included), or
+ * imports a module the map's `reads.modules` names. The ai tests check every
+ * node's services files and Python that way, so every node change runs
+ * ai:test. With --base, a changed node's protocols there count too: a test may
+ * still use the one the pull request renamed.
+ *
  * container:test (the node image) runs when a file the image is made of
  * changed (the map's `container`), and in a full run that was asked for: the
  * label, the base branch or the event. A full run caused by a changed file
@@ -137,6 +144,15 @@ const NOT_NODE_NAMES = new Set(['all', 'none']);
 const isNodeName = (name) => NODE_NAME_RE.test(name) && !NOT_NODE_NAMES.has(name);
 const FROM_IMPORT_RE = /^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+([^\n#]+)/gm;
 const IMPORT_RE = /^[ \t]*import[ \t]+([\w., \t]+)/gm;
+// How a test names a file of the checkout it reads: a quoted path whose first part is an entry of the
+// checkout's top folder ('nodes/src/nodes/*/services*.json', "docs/README.md", '.config'), or a path
+// joined from quoted parts (REPO / 'nodes' / 'src' / 'nodes', os.path.join(ROOT, 'packages', 'ai')).
+// A lone top-level folder ('docs', or ROOT / 'packages' / name) says nothing of which of its files
+// it reads, and counts for nothing.
+const QUOTED_RE = /['"`]([^'"`\s]{1,300})['"`]/g;
+const JOINED_RE = /['"]([\w.-]+)['"]((?:\s*[/,]\s*['"][^'"\n]+['"])+)/g;
+const JOINED_PART_RE = /['"]([^'"\n]+)['"]/g;
+const MODULE_IMPORT_RE = /^[ \t]*(?:from|import)[ \t]+([A-Za-z_]\w*)/gm;
 
 // =============================================================================
 // Globs
@@ -209,6 +225,8 @@ export function loadMap(file = DEFAULT_MAP) {
 		}
 	}
 	checkSuites('nodes.suites', raw.nodes.suites);
+	checkSuites('reads.suites', Object.keys(raw.reads?.suites ?? {}));
+	checkSuites('reads.scans', Object.keys(raw.reads?.scans ?? {}));
 	checkSuites('nodes.references', Object.keys(raw.nodes.references.suites));
 	if (!suites.has('nodes:test')) problems.push('the suites list has no nodes:test');
 	if (problems.length) throw new Error(`bad map ${file}:\n  ${problems.join('\n  ')}`);
@@ -250,13 +268,20 @@ function walk(root, dir, keep = () => true) {
 }
 
 const isText = (file) => TEXT_EXTENSIONS.has(path.extname(file).toLowerCase());
+/** The files of a suite's tests the reads scan looks in: code, not the data they read. */
+const isTestSource = (file) => /\.(?:py|ts|tsx|js|mjs|cjs)$/.test(file);
 const readText = (root, file) => readFileSync(path.join(root, file), 'utf8');
 
 /** What select() reads from the checkout, built on first use. */
 export class Tree {
-	constructor(root, map) {
+	/**
+	 * `base` is the commit the pull request goes into (a git ref of `root`), when there is one: the
+	 * protocols a node had there count among its names too.
+	 */
+	constructor(root, map, { base = null } = {}) {
 		this.root = root;
 		this.map = map;
+		this.base = base;
 		this.cache = new Map();
 	}
 
@@ -289,11 +314,79 @@ export class Tree {
 		if (names) return names;
 		const found = new Set([node]);
 		const dir = `${this.map.nodes.sources}/${node}`;
-		for (const file of walk(this.root, dir, (rel) => /\/services[^/]*\.json$/.test(rel))) {
+		const isServices = (rel) => /\/services[^/]*\.json$/.test(rel);
+		for (const file of walk(this.root, dir, isServices)) {
 			for (const match of readText(this.root, file).matchAll(PROTOCOL_RE)) found.add(match[1]);
+		}
+		// A protocol the pull request removes or renames: tests may still use the old one
+		if (this.base) {
+			const listed = git(this.root, ['ls-tree', '-r', '-z', '--name-only', this.base, '--', `${dir}/`]);
+			for (const file of splitList(listed).filter(isServices)) {
+				const text = git(this.root, ['show', `${this.base}:${file}`]);
+				for (const match of text.matchAll(PROTOCOL_RE)) found.add(match[1]);
+			}
 		}
 		this.cache.get('names').set(node, found);
 		return found;
+	}
+
+	/**
+	 * suite -> [{ re, test }]: the files of the checkout each suite's tests read, whatever area they
+	 * are in. A test names a file or a folder by its path, quoted or joined from quoted parts (a folder
+	 * counts for every file in it, a glob for the files it matches), or imports a module `reads.modules`
+	 * names; `reads.scans` lists what tests read without naming it (a walk over the whole checkout).
+	 */
+	reads() {
+		return this.once('reads', () => {
+			const { suites = {}, modules = {}, scans = {} } = this.map.reads ?? {};
+			let entries;
+			try {
+				entries = readdirSync(this.root, { withFileTypes: true }).filter((e) => !SKIP_DIRS.has(e.name));
+			} catch {
+				entries = [];
+			}
+			const top = new Set(entries.map((entry) => entry.name));
+			const topFiles = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name));
+			const pathOf = (ref) => {
+				const clean = ref.replace(/^\.\//, '').replace(/\/+$/, '');
+				const first = clean.split('/')[0];
+				if (!top.has(first)) return null;
+				return clean.includes('/') || topFiles.has(clean) ? clean : null;
+			};
+			const result = new Map();
+			for (const [suite, dirs] of Object.entries(suites)) {
+				const patterns = new Map((scans[suite] ?? []).map((glob) => [glob, 'reads.scans']));
+				const add = (ref, test) => {
+					const found = pathOf(ref);
+					if (found && !patterns.has(found)) patterns.set(found, test);
+				};
+				for (const test of dirs.flatMap((dir) => walk(this.root, dir, isTestSource))) {
+					const text = readText(this.root, test);
+					for (const [, ref] of text.matchAll(QUOTED_RE)) add(ref, test);
+					for (const [, first, rest] of text.matchAll(JOINED_RE)) {
+						add([first, ...[...rest.matchAll(JOINED_PART_RE)].map((part) => part[1])].join('/'), test);
+					}
+					for (const [, module] of text.matchAll(MODULE_IMPORT_RE)) {
+						if (Object.hasOwn(modules, module)) add(modules[module], test);
+					}
+				}
+				const reads = [];
+				for (const [ref, test] of patterns) {
+					if (!/[*?{]/.test(ref)) {
+						reads.push({ re: new RegExp(`^${escapeRe(ref)}(?:/|$)`), test });
+						continue;
+					}
+					// Text that only looks like a glob (a template's `${...}`) is no path
+					try {
+						reads.push({ re: globToRegExp(ref), test });
+					} catch {
+						// skipped
+					}
+				}
+				result.set(suite, reads);
+			}
+			return result;
+		});
 	}
 
 	/** node -> the nodes whose Python imports it (`nodes.<node>`, `from nodes import <node>`, `from ...<node>`). */
@@ -465,12 +558,12 @@ function nodeOf(file, kind, map, tree) {
 /**
  * The selection for a list of changed files.
  *
- * Returns { full, fullReason, test, targets, nodes, container, reasons, files }:
- * `targets` lists the suites (every suite when full), `nodes` is 'all' or a
- * sorted list of node names (empty: only the tests and checks that belong to
- * no node),
- * `reasons` maps a suite to why it runs, `files` gives each changed file its
- * area.
+ * Returns { full, fullReason, test, targets, nodes, container, containerFiles,
+ * reasons, files }: `targets` lists the suites (every suite when full), `nodes`
+ * is 'all' or a sorted list of node names (empty: only the tests and checks
+ * that belong to no node), `containerFiles` the changed files of the node
+ * image, `reasons` maps a suite to why it runs, and `files` gives each changed
+ * file its area.
  */
 export function select({ files, labels = [], baseBranch = '', event = 'pull_request', map, tree }) {
 	const result = {
@@ -528,6 +621,20 @@ export function select({ files, labels = [], baseBranch = '', event = 'pull_requ
 		if (hit.area.full) {
 			goFull(`${file} (${hit.area.name})`);
 			continue;
+		}
+		// Whatever its area, a file that a suite's tests read by name or import runs that suite
+		for (const [suite, list] of tree.reads()) {
+			const read = list.find(({ re }) => re.test(file));
+			if (!read) continue;
+			const text = `${file}, read by ${read.test}`;
+			if (suite !== 'nodes:test') {
+				why(suite, text);
+				continue;
+			}
+			// A node test that reads it runs with its node; a test of no node runs on every list
+			const owner = nodeOf(read.test, 'tests', map, tree);
+			if (owner) nodes.add(owner);
+			nodesWhy(text);
 		}
 		if (hit.node && hit.area.node === 'tests') {
 			if (!testedNodes.has(hit.node)) testedNodes.set(hit.node, file);
@@ -707,7 +814,7 @@ export function renderSummary(selection) {
 		lines.push(`- ${code(file)} → ${area ? `${area}${node ? ` ${node}` : ''}` : '**no area: every suite**'}`);
 	}
 	if (selection.files.length > FILES_SHOWN) lines.push(`- and ${selection.files.length - FILES_SHOWN} more`);
-	lines.push('', '</details>', '', 'The label `ci:full` runs every suite.', '');
+	lines.push('', '</details>', '', 'The label `ci:full` runs every suite: add it, then re-run all jobs.', '');
 	return lines.join('\n');
 }
 
@@ -744,7 +851,7 @@ const splitList = (text) =>
 		.map((line) => line.trim())
 		.filter(Boolean);
 
-/** Labels as GitHub gives them (`toJSON(...labels.*.name)`) or as a comma-separated list. */
+/** Labels as a JSON array (`gh api ... --jq '[.labels[].name]'`) or as a comma-separated list. */
 export function parseLabels(text) {
 	if (!text) return [];
 	const trimmed = text.trim();
@@ -786,7 +893,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
 	try {
 		const root = values.root;
 		const map = loadMap(values.map ?? DEFAULT_MAP);
-		const tree = new Tree(root, map);
+		// With --base, the protocols a changed node had there count too
+		const tree = new Tree(root, map, { base: values.base ?? null });
 
 		if (values['check-map']) {
 			const missing = unmapped(splitList(git(root, ['ls-files', '-z'])), map, tree);

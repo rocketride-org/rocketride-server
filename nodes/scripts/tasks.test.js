@@ -431,7 +431,7 @@ test('nodes:test-full leaves the doors tests out of a run the caller selects', (
 	}
 });
 
-test('nodes:test --nodes names node folders, all or none, and reaches pytest as --only-nodes', () => {
+test('nodes:test --nodes takes node folders, all or none, and turns them into pytest --only-nodes arguments', () => {
 	const known = new Set(['chunker', 'parse', 'llm_openai']);
 	assert.deepStrictEqual(nodeSelectionArgs(undefined, known), []);
 	assert.deepStrictEqual(nodeSelectionArgs('all', known), []);

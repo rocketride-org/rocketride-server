@@ -100,6 +100,34 @@ after(() => rmSync(root, { recursive: true, force: true }));
 /** The selection for these changed files, over the fixture. */
 const pick = (files, options = {}) => select({ files: [].concat(files), map, tree: new Tree(root, map), ...options });
 
+/** Run `fn` with these files added to the fixture; they are removed after. */
+const withFiles = (files, fn) => {
+	try {
+		for (const [file, text] of Object.entries(files)) {
+			mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+			writeFileSync(path.join(root, file), text);
+		}
+		return fn();
+	} finally {
+		for (const file of Object.keys(files)) rmSync(path.join(root, file), { force: true });
+	}
+};
+
+/** The globs of one dorny/paths-filter filter of ci.yml, by its name. */
+const ciFilter = (name) => {
+	const lines = readFileSync(path.join(DEFAULT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').split(/\r?\n/);
+	const starts = lines.flatMap((line, i) => (new RegExp(`^\\s+${name}:\\s*$`).test(line) ? [i] : []));
+	assert.equal(starts.length, 1, `ci.yml has one \`${name}:\` filter`);
+	const globs = [];
+	for (const line of lines.slice(starts[0] + 1)) {
+		const glob = /^\s+- '([^']+)'\s*$/.exec(line)?.[1];
+		if (!glob) break;
+		globs.push(glob);
+	}
+	assert.ok(globs.length > 0, `the ${name} filter lists files`);
+	return globs;
+};
+
 describe('globToRegExp', () => {
 	it('keeps * inside one folder and lets ** cross folders', () => {
 		assert.ok(globToRegExp('*.md').test('README.md'));
@@ -246,6 +274,48 @@ describe('select: nodes', () => {
 		assert.match(reasons, /imported by tool_beta → imported by tool_gamma/);
 	});
 
+	it('reads `import nodes.<node>` and `from nodes import <node>` as imports too', () => {
+		const files = {
+			'nodes/src/nodes/tool_dotted/IGlobal.py': 'import os, nodes.lonely.client\n',
+			'nodes/src/nodes/tool_named_import/IGlobal.py': 'from nodes import (lonely, core)\n',
+		};
+		withFiles(files, () => {
+			assert.deepEqual(pick('nodes/src/nodes/lonely/IGlobal.py').nodes, [
+				'lonely',
+				'tool_dotted',
+				'tool_named_import',
+			]);
+		});
+	});
+
+	// A pull request that renames a protocol: the tests that still use the old one must run
+	it('counts the protocols a changed node had on the base', () => {
+		const dir = mkdtempSync(path.join(os.tmpdir(), 'select-tests-git-'));
+		try {
+			for (const [file, text] of Object.entries(FIXTURE)) {
+				mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+				writeFileSync(path.join(dir, file), text);
+			}
+			const run = (...args) =>
+				execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: dir });
+			run('init', '-q');
+			run('add', '-A');
+			run('commit', '-qm', 'base');
+			writeFileSync(
+				path.join(dir, 'nodes/src/nodes/webhook/services.chat.json'),
+				'{ "protocol": "rocketride.talk://" }\n'
+			);
+			const files = ['nodes/src/nodes/webhook/services.chat.json'];
+			// test_chat.py runs rocketride.chat, the protocol before the rename
+			const onBase = select({ files, map, tree: new Tree(dir, map, { base: 'HEAD' }) });
+			assert.match(onBase.reasons.get('ai:test').join('\n'), /run in packages\/ai\/tests\/test_chat\.py/);
+			const withoutBase = select({ files, map, tree: new Tree(dir, map) });
+			assert.equal(withoutBase.targets.includes('ai:test'), false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it('runs a suite whose tests name the node by a protocol of its own', () => {
 		const s = pick('nodes/src/nodes/webhook/services.chat.json');
 		assert.deepEqual(s.targets, ['nodes:test', 'docs:test', 'ai:test']);
@@ -263,7 +333,7 @@ describe('select: nodes', () => {
 		const s = pick(['nodes/src/nodes/tool_listed/IGlobal.py', 'nodes/src/nodes/tool_listed/services.json']);
 		assert.deepEqual(s.targets, ['nodes:test', 'docs:test', 'ai:test']);
 		assert.match(
-			s.reasons.get('ai:test')[0],
+			s.reasons.get('ai:test').join('\n'),
 			/services\.json → node tool_listed, named in packages\/ai\/tests\/test_registry\.py/
 		);
 	});
@@ -365,6 +435,60 @@ describe('select: nodes', () => {
 		const s = pick('nodes/src/nodes/plain/requirements.txt');
 		assert.equal(s.container, true);
 		assert.deepEqual(s.nodes, ['plain']);
+	});
+});
+
+describe('select: what the tests read', () => {
+	it('runs a suite whose tests scan a folder, for every file in it', () => {
+		const files = {
+			'packages/client-python/tests/test_scan.py':
+				"for spec in (REPO / 'nodes' / 'src' / 'nodes').glob('*/services*.json'):\n    pass\n",
+		};
+		withFiles(files, () => {
+			const s = pick('nodes/src/nodes/plain/IGlobal.py');
+			assert.ok(s.targets.includes('client-python:test'));
+			assert.match(
+				s.reasons.get('client-python:test')[0],
+				/^nodes\/src\/nodes\/plain\/IGlobal\.py, read by packages\/client-python\/tests\/test_scan\.py$/
+			);
+		});
+		assert.deepEqual(pick('nodes/src/nodes/plain/IGlobal.py').targets, ['nodes:test', 'docs:test']);
+	});
+
+	it('reads a quoted glob as the files it matches, and a lone top-level folder as nothing', () => {
+		const files = {
+			'packages/client-typescript/tests/docs.test.ts': "const PAGES = 'docs/**/*.md';\n",
+			'packages/client-mcp/tests/test_any.py': "ROOT = os.path.join(REPO, 'docs', name)\nOTHER = 'docs'\n",
+			// A path counts when its first part is in the checkout's top folder
+			'docs/guide/x.md': '',
+		};
+		withFiles(files, () => {
+			assert.deepEqual(pick('docs/guide/x.md').targets, ['docs:test', 'client-typescript:test']);
+			assert.deepEqual(pick('docs/guide/x.png').targets, ['docs:test']);
+		});
+	});
+
+	it('runs a suite whose tests import a module of reads.modules', () => {
+		withFiles({ 'packages/rocketlib/tests/test_frames.py': 'from ai.common.avi import descriptor\n' }, () => {
+			assert.ok(pick('packages/ai/src/ai/common/avi/descriptor.py').targets.includes('server:test'));
+		});
+		assert.equal(pick('packages/ai/src/ai/common/avi/descriptor.py').targets.includes('server:test'), false);
+	});
+
+	it("runs the map's scans: ai:test reads every .pipe file", () => {
+		assert.deepEqual(pick('packages/n8n-nodes/examples/flow.pipe').targets, ['ai:test']);
+		assert.match(pick('packages/n8n-nodes/examples/flow.pipe').reasons.get('ai:test')[0], /read by reads\.scans$/);
+	});
+
+	it('runs the node whose test reads the file, and only the checks for a test of no node', () => {
+		const files = {
+			'nodes/test/lonely/test_helpers.py': "HELPER = REPO / 'packages' / 'ai' / 'tests' / 'helper.py'\n",
+		};
+		withFiles(files, () => {
+			const s = pick('packages/ai/tests/helper.py');
+			assert.deepEqual(s.targets, ['nodes:test', 'ai:test']);
+			assert.deepEqual(s.nodes, ['lonely']);
+		});
 	});
 });
 
@@ -495,17 +619,54 @@ describe('the real checkout', () => {
 
 	// ci.yml decides container:test with its `container` filter until the pick does: both must list the same files
 	it("lists the node image's files as ci.yml's container filter does", () => {
-		const lines = readFileSync(path.join(DEFAULT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').split(/\r?\n/);
-		const starts = lines.flatMap((line, i) => (/^\s+container:\s*$/.test(line) ? [i] : []));
-		assert.equal(starts.length, 1, 'ci.yml has one `container:` filter');
-		const globs = [];
-		for (const line of lines.slice(starts[0] + 1)) {
-			const glob = /^\s+- '([^']+)'\s*$/.exec(line)?.[1];
-			if (!glob) break;
-			globs.push(glob);
+		assert.deepEqual([...map.container].sort(), ciFilter('container').sort());
+	});
+
+	// ci.yml's `code` filter decides whether the build runs at all: a file a suite reads must be in it, or a
+	// pull request that changes only that file runs no test. The docs (docs-schemas.yml checks a docs-only
+	// pull request) and deploy/ (helm-lint) are left out on purpose.
+	it("has every file a suite of `builder test` reads in ci.yml's code filter, but the docs and deploy/", (t) => {
+		let files;
+		try {
+			files = execFileSync('git', ['ls-files', '-z'], { cwd: DEFAULT_ROOT, encoding: 'utf8' })
+				.split('\0')
+				.filter(Boolean);
+		} catch {
+			t.skip('not a git checkout');
+			return;
 		}
-		assert.ok(globs.length > 0, 'the filter lists files');
-		assert.deepEqual([...map.container].sort(), globs.sort());
+		const code = ciFilter('code').map(globToRegExp);
+		const exempt = ['docs/**', '*.md', 'deploy/**'].map(globToRegExp);
+		const tree = new Tree(DEFAULT_ROOT, map);
+		const missing = files.filter((file) => {
+			if (code.some((re) => re.test(file)) || exempt.some((re) => re.test(file))) return false;
+			const s = select({ files: [file], map, tree });
+			return s.full || s.targets.length > 0;
+		});
+		assert.deepEqual(missing, []);
+	});
+
+	// The ai tests check every node's services files and Python: a node change that skips ai:test turns develop red
+	it("runs ai:test for every node's Python and services files", () => {
+		const tree = new Tree(DEFAULT_ROOT, map);
+		const sources = map.nodes.sources;
+		for (const node of tree.nodes()) {
+			for (const file of [`${sources}/${node}/IGlobal.py`, `${sources}/${node}/services.json`]) {
+				assert.ok(select({ files: [file], map, tree }).targets.includes('ai:test'), file);
+			}
+		}
+	});
+
+	// The widgets bundle shared and shell code: their build script names those folders, and the widget tests run on it
+	it('runs mcp-widgets:test for the shared and shell code the widgets bundle', () => {
+		const tree = new Tree(DEFAULT_ROOT, map);
+		for (const file of [
+			'apps/shared/src/x.tsx',
+			'packages/shell/src/x.ts',
+			'packages/shell/public/themes/x.json',
+		]) {
+			assert.ok(select({ files: [file], map, tree }).targets.includes('mcp-widgets:test'), file);
+		}
 	});
 
 	// A new way to write a node's name must not make the pick read no node at all: it would narrow the tests
