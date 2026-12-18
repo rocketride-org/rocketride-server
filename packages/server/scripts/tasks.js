@@ -77,6 +77,7 @@ const {
 	whenNot,
 	fingerprint,
 	cachedContentHash,
+	contentHash,
 	taskDebug,
 	STATE_FILE,
 	getBuildBaseEnv,
@@ -230,6 +231,235 @@ async function engineSignature(task) {
 	}
 
 	return crypto.createHash('sha256').update(parts.join('\n')).digest('hex');
+}
+
+// =============================================================================
+// Engine Digest
+// =============================================================================
+
+// Where a compile records, file by file, what it was made from. Under dist/server,
+// and registered as an engine file of its own, so every platform's bundle carries it
+// (the rest of symbols/ is there only off Windows, and only when dump_syms ran)
+const ENGINE_DIGEST_NAME = path.join('symbols', 'digest.json');
+const ENGINE_DIGEST_DIST = path.join(DIST_DIR, ENGINE_DIGEST_NAME);
+// The same record as the compile wrote it, before anything was compiled
+const ENGINE_DIGEST_BUILD = path.join(BUILD_ROOT, 'engine-digest.json');
+
+// How many differing files one report names, and how many lines of git's account per folder
+const DIGEST_REPORT_FILES = 25;
+const DIGEST_REPORT_GIT_LINES = 5;
+
+/**
+ * Every input of the engine signature, read file by file: the record a compile
+ * writes beside its engine (symbols/digest.json).
+ *
+ * The signature says only that something among the inputs differs; this says
+ * which file. Each file goes by the name of its input and its path under it
+ * (`server/engine-lib/...`, `java/...`, `node/hash/...`), never by a path of
+ * this machine, and each hash is of the file's text with CR removed, as the
+ * signature reads it: the record means the same on every platform and in a
+ * tree that holds this one as a submodule.
+ *
+ * Nothing is taken from the fingerprint cache: every file is read. The
+ * signature it returns is computed from what was read, in the order
+ * engineSignature uses, so the two agree unless a file changed without its
+ * size or time changing.
+ *
+ * @returns {Promise<{signature: string, inputs: Object, files: Object, dirs: Object}>}
+ *   `dirs` maps each input's name to its folder here, for reports; it is not written.
+ */
+async function engineDigest() {
+	const crypto = require('crypto');
+	const fs = require('fs');
+	const files = {};
+	const dirs = {};
+	const parts = [];
+
+	const tree = async (key, dir, exclude) => {
+		const perFile = {};
+		const digest = await contentHash(dir, { exclude, perFile });
+		for (const [rel, hash] of Object.entries(perFile)) files[`${key}/${rel}`] = hash;
+		dirs[key] = dir;
+		return digest;
+	};
+
+	for (const dir of ENGINE_INPUT_DIRS) {
+		parts.push(`server/${dir}=${await tree(`server/${dir}`, path.join(SERVER_DIR, dir), ENGINE_INPUT_EXCLUDE)}`);
+	}
+	for (const file of ENGINE_INPUT_FILES) {
+		const text = fs.readFileSync(path.join(SERVER_DIR, file), 'utf8').replace(/\r/g, '');
+		const hash = crypto.createHash('sha256').update(text).digest('hex');
+		files[`server/${file}`] = hash;
+		parts.push(`server/${file}=${hash}`);
+	}
+	dirs.server = SERVER_DIR;
+	parts.push(`java=${await tree('java', JAVA_DIR, ['target'])}`);
+	const rootPackage = (await readJson(path.join(PROJECT_ROOT, 'package.json'))) ?? {};
+	const inputs = { jdk: String(rootPackage.java?.jdkVersion || '17'), vcpkg: String(await vcpkg.getVcpkgVersion()) };
+	parts.push(`jdk=${inputs.jdk}`);
+	parts.push(`vcpkg=${inputs.vcpkg}`);
+
+	const { CPP_NODE_DIRS } = require('../../../nodes/scripts/tasks');
+	for (const { name, dir } of CPP_NODE_DIRS) {
+		parts.push(`node/${name}=${await tree(`node/${name}`, dir, ['target'])}`);
+	}
+
+	// The record is no input of its own: it would change the signature it records
+	for (const [key, dir] of Object.entries(dirs)) {
+		// `server` is only where the two lone files are: the folder itself is no input
+		if (key === 'server') continue;
+		for (const record of [ENGINE_DIGEST_DIST, ENGINE_DIGEST_BUILD]) {
+			const rel = path.relative(dir, record);
+			if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
+				throw new Error(`The engine digest ${record} lies inside the signature input ${dir}`);
+			}
+		}
+	}
+
+	return { signature: crypto.createHash('sha256').update(parts.join('\n')).digest('hex'), inputs, files, dirs };
+}
+
+/**
+ * What differs between two engine digests, in words: the signatures, the
+ * inputs that are no file, then each file added, removed or changed with both
+ * hashes, and what git says of each folder a differing file is in.
+ *
+ * @param {Object} recorded - The digest that was written
+ * @param {Object} current - The digest of the sources as they are (engineDigest)
+ * @returns {string[]} The lines, empty when the two agree
+ */
+function digestDifferences(recorded, current) {
+	const lines = [];
+	if (recorded.signature !== current.signature) {
+		lines.push(`signature recorded ${recorded.signature}`, `signature now      ${current.signature}`);
+	}
+	for (const key of new Set([...Object.keys(recorded.inputs ?? {}), ...Object.keys(current.inputs ?? {})])) {
+		const was = recorded.inputs?.[key];
+		const now = current.inputs?.[key];
+		if (was !== now) lines.push(`input ${key}: recorded ${was ?? '(none)'}, now ${now ?? '(none)'}`);
+	}
+
+	const changed = [];
+	for (const name of new Set([...Object.keys(recorded.files ?? {}), ...Object.keys(current.files ?? {})])) {
+		const was = recorded.files?.[name];
+		const now = current.files?.[name];
+		if (was === now) continue;
+		changed.push({
+			name,
+			line: `${was ? (now ? 'changed' : 'removed') : 'added  '} ${name}  ${was ?? '-'} -> ${now ?? '-'}`,
+		});
+	}
+	changed.sort((a, b) => (a.name < b.name ? -1 : 1));
+	if (changed.length) lines.push(`${changed.length} file(s) differ:`);
+	for (const { line } of changed.slice(0, DIGEST_REPORT_FILES)) lines.push(`  ${line}`);
+	if (changed.length > DIGEST_REPORT_FILES) lines.push(`  ... and ${changed.length - DIGEST_REPORT_FILES} more`);
+
+	// git as a second witness: the hashes are read from disk, never from git
+	const { execFileSync } = require('child_process');
+	const keys = [
+		...new Set(
+			changed.map(({ name }) => Object.keys(current.dirs ?? {}).find((key) => name.startsWith(`${key}/`)))
+		),
+	];
+	for (const key of keys.filter(Boolean).sort()) {
+		for (const args of [
+			['status', '--short', '--ignored', '--', '.'],
+			['diff', '--stat', '--', '.'],
+		]) {
+			let out;
+			try {
+				out = execFileSync('git', ['-C', current.dirs[key], ...args], {
+					encoding: 'utf8',
+					stdio: ['ignore', 'pipe', 'pipe'],
+				})
+					.split('\n')
+					.filter((line) => line.trim());
+			} catch (err) {
+				out = [`not available (${String(err.message).split('\n')[0]})`];
+			}
+			if (!out.length) out = ['nothing'];
+			for (const line of out.slice(0, DIGEST_REPORT_GIT_LINES))
+				lines.push(`  git ${args[0]} ${key}: ${line.trimEnd()}`);
+			if (out.length > DIGEST_REPORT_GIT_LINES) {
+				lines.push(`  git ${args[0]} ${key}: ... and ${out.length - DIGEST_REPORT_GIT_LINES} more lines`);
+			}
+		}
+	}
+
+	return lines;
+}
+
+/**
+ * Fails unless the engine's sources are, file by file, what a digest recorded.
+ *
+ * @param {Object} recorded - The digest to hold the sources to
+ * @param {string} when - What was just done, for the message ("after the compile")
+ * @returns {Promise<Object>} The digest of the sources as they are
+ */
+async function requireEngineDigest(recorded, when) {
+	const current = await engineDigest();
+	const lines = digestDifferences(recorded, current);
+	if (lines.length) {
+		throw new Error(
+			`The engine's sources are not what was recorded ${when}. The engine signature covers them, ` +
+				'so an engine built or packed now would go by a signature its sources do not have.\n' +
+				lines.join('\n')
+		);
+	}
+	return current;
+}
+
+/** The digest beside the engine in dist/server, or null when that engine carries none. */
+async function readEngineDigest() {
+	return (await exists(ENGINE_DIGEST_DIST)) ? await readJson(ENGINE_DIGEST_DIST) : null;
+}
+
+/**
+ * Says why the engine in dist/server no longer fits these sources, when it does not.
+ *
+ * Called where the signature just computed is not the one the engine here was
+ * built or downloaded under. The digest beside the engine names the files; the
+ * signature alone would only lead to a silent compile.
+ *
+ * A downloaded engine in CI is the case that must not go on: the job fetched an
+ * engine for its checkout and set up no compiler, so sources that differ now
+ * were changed by the job itself. It fails here, with the files. Anywhere else
+ * (a developer who edited a C++ file) the files are printed and the build
+ * compiles, as it always did.
+ *
+ * @param {string} signature - The signature of the sources as they are
+ * @param {Object} task - Task to report on
+ */
+async function explainStaleEngine(signature, task) {
+	const held = await getState('server.buildHash');
+	if (!held || held === signature) return;
+	const downloaded = (await getState('server.downloadHash')) === held;
+	const origin = downloaded ? 'downloaded' : 'compiled';
+	const what = `The ${origin} engine in dist/server is of signature ${held.slice(0, 16)}`;
+
+	const recorded = await readEngineDigest();
+	let lines;
+	if (!recorded) {
+		lines = [
+			`it carries no ${ENGINE_DIGEST_NAME} (made by an older builder), so the files that differ cannot be named`,
+		];
+	} else if (recorded.signature !== held) {
+		lines = [
+			`its ${ENGINE_DIGEST_NAME} records another signature, ${recorded.signature.slice(0, 16)}: not compared`,
+		];
+	} else {
+		lines = digestDifferences(recorded, await engineDigest());
+		if (!lines.length) lines = ['no file differs from its digest: the signature moved for another reason'];
+	}
+
+	const message = `${what}; these sources give ${signature.slice(0, 16)}.\n${lines.join('\n')}`;
+	if (downloaded && process.env.CI) {
+		throw new Error(
+			`${message}\nThis run downloaded its engine and is not set up to compile one. A step of the run ` +
+				'changed the sources the engine signature covers; that step has to stop writing there.'
+		);
+	}
+	for (const line of message.split('\n')) task.output = line;
 }
 
 /**
@@ -729,6 +959,10 @@ function makeFetchAction(options = {}) {
 				return;
 			}
 
+			// An engine is here, and the sources no longer give its signature: say which
+			// files moved before anything is fetched or compiled in its place
+			await explainStaleEngine(signature, task);
+
 			// A non-Release request always compiles, so dist/server's engine is
 			// unmarked before any later step can fail
 			if (cmakeConfig !== 'Release') {
@@ -764,8 +998,21 @@ function makeFetchAction(options = {}) {
 			task.output = `Downloaded ${distFilename}`;
 
 			task.output = `Extracting ${distFilename}...`;
+			// The record of the engine this replaces is not this bundle's: an older bundle carries none
+			await removeFile(ENGINE_DIGEST_DIST);
 			await extractArchive(distPath, DIST_DIR);
 			task.output = `Extracted ${distFilename}`;
+
+			// The bundle says, file by file, what it was compiled from: these sources, or it is refused
+			const bundled = await readEngineDigest();
+			if (!bundled) {
+				task.output =
+					`${distFilename} carries no ${ENGINE_DIGEST_NAME} ` + '(an older builder packed it): not checked';
+			} else {
+				task.output = `Checking these sources against ${ENGINE_DIGEST_NAME}...`;
+				await requireEngineDigest(bundled, `in ${distFilename}`);
+				task.output = `Sources match ${ENGINE_DIGEST_NAME} (${Object.keys(bundled.files ?? {}).length} files)`;
+			}
 
 			// The cache's archives are named by signature, so drop the ones this replaced
 			const keep = path.basename(distPath);
@@ -1165,6 +1412,26 @@ function makeCompileEngineAction(options = {}) {
 
 			if (!ctx.engineSignature) ctx.engineSignature = await engineSignature(task);
 
+			// What this compile is made from, file by file, before anything is compiled. The
+			// signature it will be recorded and cached under has to be the one these files give
+			task.output = 'Recording the engine digest...';
+			const digest = await engineDigest();
+			if (digest.signature !== ctx.engineSignature) {
+				throw new Error(
+					'The engine sources changed after their signature was computed: ' +
+						`signature ${ctx.engineSignature}, sources now ${digest.signature}. ` +
+						'Nothing was compiled. Run the build again; if it repeats, a step before the compile writes ' +
+						'into the engine or C++ node sources'
+				);
+			}
+			await mkdir(BUILD_ROOT);
+			await writeJson(ENGINE_DIGEST_BUILD, {
+				signature: digest.signature,
+				inputs: digest.inputs,
+				files: digest.files,
+			});
+			task.output = `Engine digest recorded (${Object.keys(digest.files).length} files)`;
+
 			const env = vcpkg.getVcpkgEnv(await getBuildBaseEnv(task));
 
 			if (options.force) {
@@ -1247,6 +1514,12 @@ function makeCompileEngineAction(options = {}) {
 					}
 				}
 			}
+
+			// The compile must not have written into what it was made from: the same
+			// files, read again. Only then does the record go beside the engine
+			task.output = 'Checking the engine digest after the compile...';
+			await requireEngineDigest(digest, 'before the compile');
+			await syncFile(ENGINE_DIGEST_BUILD, ENGINE_DIGEST_DIST, packed);
 
 			// Save the signature after successful compilation
 			await setState('server.buildHash', ctx.engineSignature);
@@ -1967,6 +2240,24 @@ function makeEnginePackageAction(options = {}) {
 				throw new Error('The engine bundle has no files listed — rebuild with engine:build --force');
 			}
 
+			// Held once more to the record the compile wrote, right before it is packed: the
+			// tests ran in between, and the bundle is cached under this record's signature
+			const recorded = await readEngineDigest();
+			if (!recorded) {
+				throw new Error(
+					`The engine in dist/server has no ${ENGINE_DIGEST_NAME}: it was compiled by a builder that ` +
+						'wrote none. Rebuild with engine:build --force'
+				);
+			}
+			if (recorded.signature !== signature) {
+				throw new Error(
+					`${ENGINE_DIGEST_NAME} records signature ${recorded.signature}, the engine is recorded as ` +
+						`${signature}. Rebuild with engine:build --force`
+				);
+			}
+			task.output = 'Checking the engine digest before packing...';
+			await requireEngineDigest(recorded, 'by the compile');
+
 			const { manifestFilename, distFilename } = engineBundleInfo(signature, options);
 			await mkdir(ENGINE_UNTESTED_DIR);
 
@@ -2254,3 +2545,6 @@ module.exports = [serverModule, engineModule];
 
 module.exports.VCPKG_DIRS = VCPKG_DIRS;
 module.exports.engineSignature = engineSignature;
+// The file-by-file record behind the signature, and the report of two that differ
+module.exports.engineDigest = engineDigest;
+module.exports.digestDifferences = digestDifferences;
