@@ -719,3 +719,21 @@ async def test_many_reads_of_one_file_at_once_all_answer_promptly():
         assert time.monotonic() - started < 5.0
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_read_file_with_metadata_maps_unlinked_after_exists_to_not_found(tmp_path, monkeypatch):
+    """If a file vanishes while waiting for its shared lock, read_file_with_metadata raises StorageNotFoundError."""
+    istore = FilesystemStore(f'filesystem://{tmp_path}')
+    await istore.write_object('lock.json', b'{"token": "a"}')
+    target = tmp_path / 'lock.json'
+    real_acquire = istore._acquire_lock
+
+    async def unlink_while_waiting(lock_fd, shared=False, filename=''):
+        await real_acquire(lock_fd, shared=shared, filename=filename)
+        if target.exists():
+            target.unlink()
+
+    monkeypatch.setattr(istore, '_acquire_lock', unlink_while_waiting)
+    with pytest.raises(StorageNotFoundError):
+        await istore.read_file_with_metadata('lock.json')

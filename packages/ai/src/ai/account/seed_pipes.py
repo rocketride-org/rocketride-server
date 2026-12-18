@@ -60,7 +60,14 @@ from rocketlib import debug, warning
 from ai.common.node_packages import content_digest
 
 from .seed_apps import _tree_files, seed_manifest_entries, seed_root
-from .seed_nodes import bind_seed_public, mint_seed_version, newest_seed, seed_build_current
+from .seed_nodes import (
+    bind_seed_public,
+    mint_seed_version,
+    newest_seed,
+    seed_build_current,
+    seed_lock,
+    seed_public_current,
+)
 
 # The artifact kind of a pipeline on the rail.
 KIND = 'pipe'
@@ -284,29 +291,40 @@ async def seed_manifest_pipe(account: Any, org_id: str, entry: Dict[str, Any], a
         warning(f'[seed_pipes] no pipeline folder at {_local_pipe_root(folder)}: {pipe_name} is not seeded (rebuild)')
         return False
 
-    # Step 2: what the rail holds
-    try:
-        rows = await account.deployments_versions(org_id, pipe_name)
-    except Exception as exc:
-        raise RuntimeError(f'{pipe_name}: version lookup failed, refusing to seed') from exc
+    async def _load_rows() -> List[Dict[str, Any]]:
+        try:
+            return await account.deployments_versions(org_id, pipe_name)
+        except Exception as exc:
+            raise RuntimeError(f'{pipe_name}: version lookup failed, refusing to seed') from exc
+
+    # Fast path (no lock): already current and bound on steady-state starts
+    rows = await _load_rows()
     seed = newest_seed(rows)
-
     if seed is not None and seed_build_current(seed, digest):
-        # The version is there: a pointer that is not on it is bound to it
-        version = int(seed.get('version', 1))
-        if not await bind_seed_public(account, org_id, KIND, pipe_name, rows, version, _snapshot_of(seed), actor):
+        if await seed_public_current(account, org_id, KIND, pipe_name, rows, int(seed.get('version', 1))):
             return False
-        debug(f'[seed_pipes] restored the public binding of {pipe_name} v{version}')
+
+    async with seed_lock(org_id, KIND, pipe_name):
+        # Step 2: re-read under the lock so a concurrent seeder's version or binding is observed
+        rows = await _load_rows()
+        seed = newest_seed(rows)
+
+        if seed is not None and seed_build_current(seed, digest):
+            # The version is there: a pointer that is not on it is bound to it
+            version = int(seed.get('version', 1))
+            if not await bind_seed_public(account, org_id, KIND, pipe_name, rows, version, _snapshot_of(seed), actor):
+                return False
+            debug(f'[seed_pipes] restored the public binding of {pipe_name} v{version}')
+            return True
+
+        # Step 3: mint the version
+        registered = await seed_pipe(account, org_id, entry, actor, files, digest)
+        version = int(registered.get('version', 1))
+
+        # Step 4: bind the public audience, unless it serves a deliberate deploy
+        if not await bind_seed_public(account, org_id, KIND, pipe_name, rows, version, _snapshot_of(registered), actor):
+            debug(f'[seed_pipes] {pipe_name}: the public binding serves a direct deploy and is left alone')
         return True
-
-    # Step 3: mint the version
-    registered = await seed_pipe(account, org_id, entry, actor, files, digest)
-    version = int(registered.get('version', 1))
-
-    # Step 4: bind the public audience, unless it serves a deliberate deploy
-    if not await bind_seed_public(account, org_id, KIND, pipe_name, rows, version, _snapshot_of(registered), actor):
-        debug(f'[seed_pipes] {pipe_name}: the public binding serves a direct deploy and is left alone')
-    return True
 
 
 # =============================================================================
