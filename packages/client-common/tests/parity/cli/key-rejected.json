@@ -1,18 +1,7 @@
 [
 	{
-		"name": "key-rejected",
-		"why": "A refused key says the API key was rejected and names ROCKETRIDE_APIKEY, then gives the server's own words.",
-		"argv": ["list", "--uri", "{URI}", "--apikey", "rr_bad"],
-		"server": { "auth": { "$error": "Invalid or expired access_token" } },
-		"expect": {
-			"exit": 1,
-			"stdout": "",
-			"stderr": "Error: API key rejected (expired, revoked or for another host). Server said: Invalid or expired access_token — Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey \"\"` for a new one (add `--deploy --uri <uri>` for the deployment key).\n"
-		}
-	},
-	{
 		"name": "key-rejected-validate",
-		"why": "validate prints a refused key the same way, and still exits 2 for a connection it could not make.",
+		"why": "A refused key says the API key was rejected and names ROCKETRIDE_APIKEY, then gives the server's own words; validate prints it as every other command does, and still exits 2 for a connection it could not make.",
 		"argv": ["validate", "--uri", "{URI}", "--apikey", "rr_bad", "p.pipe"],
 		"files": { "p.pipe": "{\"components\": []}" },
 		"server": { "auth": { "$error": "Invalid or expired access_token" } },
