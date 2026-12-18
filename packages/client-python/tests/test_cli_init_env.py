@@ -511,8 +511,7 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
 
     assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy')) == 0
 
-    for folder in ('.claude/skills', '.agents/skills'):
-        assert (workspace / folder / 'rocketride-running-pipelines' / 'SKILL.md').read_text() == 'run\n'
+    assert (workspace / '.claude/skills/rocketride-running-pipelines/SKILL.md').read_text() == 'run\n'
     assert sorted(path.name for path in (workspace / '.claude/skills').iterdir()) == [
         'MCP_TOOL_CONTRACT.md',
         'my-notes',

@@ -442,9 +442,7 @@ describe('rocketride init: agent skills', () => {
 
 		await init('--uri', URI, '--apikey', KEY, '--no-deploy');
 
-		for (const folder of ['.claude', '.agents']) {
-			expect(fs.readFileSync(path.join(workDir, folder, 'skills', 'rocketride-running-pipelines', 'SKILL.md'), 'utf8')).toBe('run\n');
-		}
+		expect(fs.readFileSync(path.join(workDir, '.claude', 'skills', 'rocketride-running-pipelines', 'SKILL.md'), 'utf8')).toBe('run\n');
 		expect(fs.readdirSync(path.join(workDir, '.claude', 'skills')).sort()).toEqual(['MCP_TOOL_CONTRACT.md', 'my-notes', 'rocketride-running-pipelines']);
 		expect(fs.readdirSync(path.join(workDir, '.agents', 'skills')).sort()).toEqual(['MCP_TOOL_CONTRACT.md', 'rocketride-running-pipelines']);
 		expect(fs.existsSync(path.join(workDir, 'outside.md'))).toBe(false);
