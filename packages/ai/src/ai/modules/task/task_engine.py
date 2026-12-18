@@ -3281,6 +3281,13 @@ class TaskEngine(DAPBase):
                 # A reply that cannot be read (a stream, a file): answer now, not at the task's timeout
                 self.debug_message(f'Channel request {message.get("command")} failed: {e}')
                 response = client.build_error(message, 'internal error')
+        # Release the slot before awaiting _send so a peer gating on
+        # CONST_CHANNEL_MAX_INFLIGHT cannot receive the reply while _send yields
+        # (e.g. drain under backpressure) and race its own reply; the task's
+        # done_callback remains as fallback if cancelled before reaching here.
+        current = asyncio.current_task()
+        if current is not None:
+            client._handlers.discard(current)
         try:
             await client._send(response)
         except Exception as e:
