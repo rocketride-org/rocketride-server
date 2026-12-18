@@ -1034,6 +1034,41 @@ def test_a_persistently_failing_row_does_not_block_other_rows_or_the_carrier(mon
     asyncio.run(run())
 
 
+def test_failing_fresh_rows_do_not_starve_existing_retries(monkeypatch):
+    """A failing fresh row on every flush must not stop an existing retry from counting down and succeeding."""
+    monkeypatch.setattr(task_metrics, 'error', lambda _msg: None)
+    monkeypatch.setattr(task_metrics, 'warning', lambda _msg: None)
+
+    written: list[str] = []
+    a_fails = {'on': True}
+
+    async def post(**row):
+        org = row['org_id']
+        if org.startswith('org-bad-'):
+            raise RuntimeError('fresh failure')
+        if org == 'org-a' and a_fails['on']:
+            raise RuntimeError('transient')
+        written.append(org)
+        return True
+
+    async def run():
+        sink = task_metrics.UsageSink(post=post)
+        sink.post(_usage(1, billing=_attribution(org='org-a')), {'tokens': 1.0})
+        await sink.flush()
+        assert written == []
+
+        a_fails['on'] = False
+        for i in range(4):
+            sink.post(_usage(10 + i, billing=_attribution(org=f'org-bad-{i}')), {'tokens': 1.0})
+            await sink.flush()
+
+        sink.post(_usage(99, billing=_attribution(org='org-a')), {'tokens': 2.0})
+        await sink.flush()
+
+    asyncio.run(run())
+    assert written == ['org-a', 'org-a']
+
+
 def test_usage_unwritten_at_the_engines_end_is_carried_on_and_written_later(fake_psutil, monkeypatch):
     """R308, review #6: the ledger is down when the engine ends; its usage is handed to the carrier, which writes it once up.
 

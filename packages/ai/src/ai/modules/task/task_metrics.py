@@ -772,21 +772,29 @@ class UsageSink:
                     return False
             return True
 
+        # Snapshot existing retries before fresh writes run so a brand-new failure is not
+        # retried in the same flush, and a failing fresh row does not starve existing retries.
+        prior_retries = set(self._retry)
+        fresh_failed = False
+
         # Step 1: unanswered writes that have not failed yet (e.g. adopted before an attempt)
         for increment_id, pending in list(self._unconfirmed.items()):
             if increment_id in self._retry:
                 continue
             if not await self._write(post, increment_id, pending):
-                return
+                fresh_failed = True
+                break
 
         # Step 2: open entries for rows with no unanswered write
-        if not await _drain_pending():
-            return
+        if not fresh_failed and not await _drain_pending():
+            fresh_failed = True
 
         # Step 3: previously failed writes whose per-increment backoff has elapsed,
         # lowest backoff first so a chronically failing row does not starve a transient one
         due = []
         for increment_id in list(self._unconfirmed):
+            if increment_id not in prior_retries:
+                continue
             state = self._retry.get(increment_id)
             if state is None:
                 continue
