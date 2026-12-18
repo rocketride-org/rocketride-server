@@ -36,6 +36,7 @@ if _sys.path and (_sys.path[0].endswith('ai') or _sys.path[0].endswith('ai\\') o
 import argparse
 import asyncio
 import os
+import re
 import tempfile
 from typing import Any, Dict
 
@@ -155,6 +156,9 @@ def _require_writable_task_data(path: str = CONST_TASK_DATA_PATH) -> None:
         )
 
 
+_STORE_URL_TOKEN = re.compile(r'[^\s"\'<>()\[\]{},]+')
+
+
 async def _require_store() -> None:
     """Refuse to serve when the store RR_STORE_URL names is missing or cannot be reached.
 
@@ -170,8 +174,18 @@ async def _require_store() -> None:
     Raises:
         SystemExit: The store is missing, cannot be reached, or cannot be opened; the message says what to do.
     """
-    from ai.account.store import Store, StoreUnavailable
+    from ai.account.store import Store, StoreUnavailable, store_display_url
     from ai.web.access_log import redact_text
+
+    def redact(text: str) -> str:
+        """Mask userinfo in store URLs even when the secret holds ``/``, ``?`` or ``#`` before ``@``."""
+
+        def mask_token(match: re.Match) -> str:
+            word = match.group(0)
+            return store_display_url(word) if '://' in word else word
+
+        # Mask userinfo before redact_text so a '?' or sensitive query parameter inside a secret cannot hide the '@'
+        return redact_text(_STORE_URL_TOKEN.sub(mask_token, text))
 
     reach = (
         "Check the server's credentials and network for it (RR_STORE_SECRET_KEY, or the server's own cloud "
@@ -180,18 +194,18 @@ async def _require_store() -> None:
     try:
         store = Store.instance()
     except Exception as e:  # noqa: BLE001 - any failure to open the store refuses the start, named
-        raise SystemExit(redact_text(f'The store RR_STORE_URL names could not be opened: {e}. {reach}')) from None
+        raise SystemExit(redact(f'The store RR_STORE_URL names could not be opened: {e}. {reach}')) from None
     try:
         await store.raw_store().probe()
     except StoreUnavailable as e:
         if e.missing:
             raise SystemExit(
-                redact_text(
+                redact(
                     f'{e.what} (RR_STORE_URL) does not exist. The server never creates its store: create it, '
                     'or point RR_STORE_URL at one that exists, then start the server again.'
                 )
             ) from None
-        raise SystemExit(redact_text(f'{e.what} (RR_STORE_URL) could not be reached: {e.reason}. {reach}')) from None
+        raise SystemExit(redact(f'{e.what} (RR_STORE_URL) could not be reached: {e.reason}. {reach}')) from None
 
 
 def _normalize_modelserver(address: str) -> str:
