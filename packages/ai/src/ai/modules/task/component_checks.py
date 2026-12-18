@@ -52,6 +52,25 @@ from .pipeline import (
 from .types import TaskError
 
 
+def _unused_github_pat_problem(provider: str, config: Dict[str, Any]) -> Optional[str]:
+    """Refuse a stored ``tool_github`` ``pat.token`` when no non-empty ``credentialMap`` is set."""
+    if provider not in ('tool_github', 'rocketride.tool_github'):
+        return None
+    if config.get('authType', 'pat') != 'pat':
+        return None
+    cred_map = config.get('credentialMap')
+    if isinstance(cred_map, list) and len(cred_map) > 0:
+        return None
+    pat = config.get('pat')
+    token = pat.get('token') if isinstance(pat, dict) else None
+    if isinstance(token, str) and token:
+        return (
+            f'{provider}: pat.token cannot be stored without a non-empty credentialMap; '
+            'remove it and choose a GitHub connection in Settings > Agent Connections'
+        )
+    return None
+
+
 def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]]:
     """
     One ``{id, message}`` entry per component problem a start refuses, in the pipeline's order.
@@ -110,6 +129,10 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
             resolveConfig(schema, config, provider=provider)
         except ConfigError as error:
             problems.append({'id': component_id or provider, 'message': f'{provider}: {error}'})
+            continue
+        pat_problem = _unused_github_pat_problem(provider, config)
+        if pat_problem:
+            problems.append({'id': component_id or provider, 'message': pat_problem})
     return problems
 
 

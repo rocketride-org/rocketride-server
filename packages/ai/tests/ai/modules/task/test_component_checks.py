@@ -770,3 +770,49 @@ def test_a_number_json_cannot_hold_inside_a_note_still_refuses_the_pipe():
     problem = publish_problem(pipeline)
 
     assert problem is not None and 'annotation_1: config.width' in problem, problem
+
+
+@pytest.mark.parametrize(
+    'extra',
+    [
+        {},
+        {'credentialMap': None},
+        {'credentialMap': []},
+    ],
+)
+@pytest.mark.parametrize('include_auth_type', [True, False])
+def test_tool_github_pat_token_without_credential_map_is_refused(extra, include_auth_type):
+    """A stored tool_github pat.token without a non-empty credentialMap is refused without echoing its value."""
+    from ai.modules.task.component_checks import component_problems, publish_problem
+
+    sentinel = 'dummy-pat-sentinel-value'
+    config = {'pat': {'token': sentinel}, **extra}
+    if include_auth_type:
+        config['authType'] = 'pat'
+    comp = {'id': 'gh_1', 'provider': 'rocketride.tool_github', 'config': config}
+
+    problems = component_problems([comp], structural=False)
+    assert any(p.get('id') == 'gh_1' and 'pat.token' in p.get('message', '') for p in problems), problems
+    assert all(sentinel not in p.get('message', '') for p in problems)
+
+    pub = publish_problem({'schema': 2, 'source': 'webhook_1', 'components': [dict(_HOOK), comp]})
+    assert pub is not None and 'pat.token' in pub and sentinel not in pub, pub
+
+
+def test_tool_github_pat_token_allowed_when_empty_or_with_credential_map():
+    """Empty pat.token and pat.token alongside a non-empty credentialMap are still accepted."""
+    from ai.modules.task.component_checks import component_problems
+
+    empty_cfg = {'id': 'gh_1', 'provider': 'rocketride.tool_github', 'config': {'authType': 'pat', 'pat': {'token': ''}}}
+    assert component_problems([empty_cfg], structural=False) == []
+
+    mapped_cfg = {
+        'id': 'gh_1',
+        'provider': 'rocketride.tool_github',
+        'config': {
+            'authType': 'pat',
+            'pat': {'token': 'dummy-fallback-value'},
+            'credentialMap': [{'credentialRepository': 'acme/repo', 'credentialValue': 'dummy-row-value'}],
+        },
+    }
+    assert component_problems([mapped_cfg], structural=False) == []
