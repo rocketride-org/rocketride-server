@@ -12,6 +12,7 @@ that process's counts to its own.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import os
@@ -368,7 +369,9 @@ def test_install_loop_hands_back_the_files_that_need_their_own_folder(two_compon
 
     unresolved = cli._install_all_requirements(cli.SCANNED_TREES, install_all=False, verbose=False)
 
-    assert unresolved == [two_components['own_node']]
+    own = two_components['own_node']
+    # Each with the digest of the bytes the engine refused, for its process of its own
+    assert unresolved == {own: hashlib.sha256(own.read_bytes()).hexdigest()}
     assert installed == [two_components['ok_node']]
     out, err = capsys.readouterr()
     assert f'[own-folder] {two_components["own_node"]}: ' in out
@@ -409,6 +412,8 @@ def test_run_checks_a_refused_file_in_a_process_of_its_own_and_adds_its_counts(t
     assert Path(command[1]) == cli._ENTRY_SCRIPT and cli._ENTRY_SCRIPT.is_file()
     assert command[2:4] == ['--verbose', '--pattern=t/']
     assert command[command.index('--own-folder') + 1] == str(two_components['own_node'])
+    refused = hashlib.sha256(two_components['own_node'].read_bytes()).hexdigest()
+    assert command[command.index('--refused-digest') + 1] == refused
     # 1 check of its own, and the other process's 3 passed, 1 skipped, 1 failed
     assert '4 passed, 1 skipped, 1 failed (6 checks total)' in out
     assert code == 1
@@ -632,6 +637,44 @@ def test_own_folder_process_judges_the_markers_of_the_file_as_it_read_it(
     assert 'is marked not to be installed' not in err
     assert f'[install-failed] {own}: RuntimeError: the file changed or went away during its install' in err
     assert json.loads(counts_file.read_text(encoding='utf-8')) == {'passed': 0, 'skipped': 1, 'failed': 0}
+    assert code == 0
+
+
+@pytest.mark.parametrize('since', ['unchanged', 'changed', 'marked'])
+def test_own_folder_process_installs_only_the_file_the_engine_refused_in_its_run(
+    two_components, monkeypatch, tmp_path, capsys, since
+):
+    """
+    A file changed after its run's refusal is not installed, nor its markers judged: it could resolve, into shared packages.
+
+    With the digest of the refused bytes the process installs the file only while it holds them.
+    """
+    own = two_components['own_node']
+    refused = hashlib.sha256(own.read_bytes()).hexdigest()
+    if since == 'changed':
+        own.write_text('ccownfolderpkg==2.0\n', encoding='utf-8')
+    elif since == 'marked':
+        own.write_text('ccownfolderpkg  # contract-check: disable\n', encoding='utf-8')
+    installed = []
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: installed.append((path, shared)))
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+    counts_file = tmp_path / 'counts.json'
+
+    code = cli.main(['--own-folder', str(own), '--counts-file', str(counts_file), '--refused-digest', refused])
+
+    err = capsys.readouterr().err
+    counts = json.loads(counts_file.read_text(encoding='utf-8'))
+    if since == 'unchanged':
+        assert installed == [(str(own), False)]
+        assert counts == {'passed': 1, 'skipped': 0, 'failed': 0}
+    else:
+        assert installed == []
+        assert 'is marked not to be installed' not in err
+        assert (
+            f'[install-failed] {own}: RuntimeError: the file changed after the engine refused it in the run '
+            'that handed it on'
+        ) in err
+        assert counts == {'passed': 0, 'skipped': 1, 'failed': 0}
     assert code == 0
 
 
@@ -968,6 +1011,36 @@ def test_a_file_that_changes_during_the_runs_install_is_an_install_failure(two_c
     assert f'[install-failed] {ok}: RuntimeError: the file changed or went away during its install' in err
     assert f'[install-failed] {two_components["own_node"]}' not in err
     # As any install failure of the run: the run goes on, and checks what the engine's packages hold
+    assert '2 passed, 0 skipped, 0 failed' in out
+    assert code == 0
+
+
+@pytest.mark.parametrize('change', ['marked', 'went-away'])
+def test_a_refused_file_that_changes_during_its_install_is_not_handed_on(two_components, monkeypatch, capsys, change):
+    """The engine refused the file as it read it: one changed or gone meanwhile is an install failure, not a process."""
+    own = two_components['own_node']
+    fake, installed = _refuse({own})
+
+    def depends(path: str, shared: bool = True) -> None:
+        if Path(path) == own:
+            if change == 'went-away':
+                own.unlink()
+            else:
+                own.write_text(own.read_text(encoding='utf-8') + '# contract-check: disable\n', encoding='utf-8')
+        fake(path, shared)
+
+    def never(command, check):
+        raise AssertionError('no process is started for a file that changed')
+
+    monkeypatch.setattr(cli, 'depends', depends)
+    monkeypatch.setattr(cli.subprocess, 'run', never)
+
+    code = cli.main([])
+
+    out, err = capsys.readouterr()
+    assert f'[install-failed] {own}: RuntimeError: the file changed or went away during its install' in err
+    assert f'[own-folder] {own}' not in out
+    # As after any install failure of the run: its components are checked against the engine's packages
     assert '2 passed, 0 skipped, 0 failed' in out
     assert code == 0
 

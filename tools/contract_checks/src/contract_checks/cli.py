@@ -373,6 +373,8 @@ def _build_parser() -> argparse.ArgumentParser:
     # With --own-folder: the components that run handed on with FILE, as a JSON object of
     # tree/component to {"packages": [the packages selected there], "contract": its digest}
     parser.add_argument('--components-file', metavar='FILE', help=argparse.SUPPRESS)
+    # With --own-folder: the sha256 of the bytes of FILE the engine refused in that run
+    parser.add_argument('--refused-digest', metavar='SHA256', help=argparse.SUPPRESS)
     return parser
 
 
@@ -403,6 +405,7 @@ def _check_in_own_process(
     argv: list[str],
     allowed_modules: Optional[set[str]] = None,
     components: Optional[dict[str, dict]] = None,
+    refused_digest: Optional[str] = None,
 ) -> tuple[int, int, int]:
     """
     Check the components of one requirements file in an engine process of its own, with its own folder.
@@ -421,6 +424,8 @@ def _check_in_own_process(
                          contract it selected them from (:func:`_contract_digest`). The
                          process checks those packages and no others, and refuses to start
                          when a component no longer holds the file or its contract changed.
+        refused_digest:  The sha256 of the bytes of the file the engine refused in this run, if
+                         given: the process installs the file only while it holds them.
 
     Returns:
         ``(passed, skipped, failed)``. A process that ends with a code other
@@ -448,6 +453,8 @@ def _check_in_own_process(
                 components_file = Path(folder) / 'components.json'
                 components_file.write_text(json.dumps(components), encoding='utf-8')
                 command += ['--components-file', str(components_file)]
+            if refused_digest is not None:
+                command += ['--refused-digest', refused_digest]
             # The rows printed so far come before the other process's
             sys.stdout.flush()
             sys.stderr.flush()
@@ -464,6 +471,14 @@ def _check_in_own_process(
         ending = f'could not be started: {type(e).__name__}: {e}'
     _emit(str(requirements_file), '', 'fail', f'the process that checks it in its own folder {ending}', False)
     return 0, 0, 1
+
+
+def _still_admitted(path: Path, admitted_bytes: bytes) -> bool:
+    """Whether ``path`` still holds the bytes the run admitted it with; False when it is gone or unreadable."""
+    try:
+        return path.read_bytes() == admitted_bytes
+    except OSError:
+        return False
 
 
 def _scanned_requirements(trees) -> dict[Path, list[Path]]:
@@ -494,7 +509,7 @@ def _install_all_requirements(
     verbose: bool,
     scan: Optional[dict[Path, list[Path]]] = None,
     admitted: Optional[set[Path]] = None,
-) -> list[Path]:
+) -> dict[Path, str]:
     """
     Walk every ``requirement*.txt`` under each scanned tree and install via
     ``depends()``, honouring ``# contract-check: skip-install`` markers
@@ -529,9 +544,10 @@ def _install_all_requirements(
                      came of it: the record of what this run installs.
 
     Returns:
-        The files that do not resolve under the engine's versions, in the order found.
+        The files that do not resolve under the engine's versions, in the order found, each with
+        the sha256 of the bytes the engine refused.
     """
-    unresolved: list[Path] = []
+    unresolved: dict[Path, str] = {}
     for req in _scanned_requirements(trees) if scan is None else scan:
         # `disable` is checked FIRST and is strictly stronger than
         # `skip-install` — disabled files are never installed by the
@@ -581,8 +597,16 @@ def _install_all_requirements(
             if not req.is_file() or req.read_bytes() != admitted_bytes:
                 raise RuntimeError('the file changed or went away during its install')
         except DoesNotResolve as e:
+            # The refusal is of the file as the engine read it: one that no longer holds the admitted bytes
+            # (a marker written meanwhile) is no file to hand on, as after an install
+            if not _still_admitted(req, admitted_bytes):
+                print(
+                    f'[install-failed] {req}: RuntimeError: the file changed or went away during its install',
+                    file=sys.stderr,
+                )
+                continue
             print(f"[own-folder] {req}: does not resolve under the engine's versions: {e}")
-            unresolved.append(req)
+            unresolved[req] = hashlib.sha256(admitted_bytes).hexdigest()
         except Exception as e:
             # Don't abort the run — a single failing file shouldn't
             # cost coverage of every other file. Make the failure
@@ -656,7 +680,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     # The files the run installs, and the folders each applies to: one scan for the install,
     # for the file a process of its own takes, and for the components that hold a file
     scan = _scanned_requirements(trees)
-    unresolved: list[Path] = []
+    unresolved: dict[Path, str] = {}
     # The files the run let through to an install: the guard below reads this record, not the markers again
     admitted: set[Path] = set()
     # The components (tree/component) the process of its own checks
@@ -684,8 +708,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         if only not in scan:
             print(f'error: {only} is not a requirements file the run installs (see --tree)', file=sys.stderr)
             return 2
-        if requirements_file_disabled(only, admitted_bytes)[0] or (
-            requirements_file_skipped(only, admitted_bytes)[0] and not args.install_all
+        # Its run handed on the file the engine refused there: one changed since is neither judged nor
+        # installed here, whatever it holds now (a marker takes effect on the next run)
+        changed_since_refused = (
+            args.refused_digest is not None and hashlib.sha256(admitted_bytes).hexdigest() != args.refused_digest
+        )
+        if not changed_since_refused and (
+            requirements_file_disabled(only, admitted_bytes)[0]
+            or (requirements_file_skipped(only, admitted_bytes)[0] and not args.install_all)
         ):
             print(
                 f'error: {only} is marked not to be installed (disable, or skip-install without --install-all)',
@@ -729,6 +759,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 return 2
             owners = set(handed)
         try:
+            if changed_since_refused:
+                raise RuntimeError('the file changed after the engine refused it in the run that handed it on')
             depends(str(only), shared=False)
             if not only.is_file() or only.read_bytes() != admitted_bytes:
                 raise RuntimeError('the file changed or went away during its install')
@@ -882,7 +914,9 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     run_argv = list(sys.argv[1:] if argv is None else argv)
     for req, components in hand_on.items():
-        own_passed, own_skipped, own_failed = _check_in_own_process(req, run_argv, allowed_modules, components)
+        own_passed, own_skipped, own_failed = _check_in_own_process(
+            req, run_argv, allowed_modules, components, unresolved[req]
+        )
         passed += own_passed
         skipped += own_skipped
         failed += own_failed
