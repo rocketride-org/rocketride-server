@@ -51,6 +51,7 @@ Architecture:
 - Proxies to engine subprocesses via the same path as cmd_data.py
 """
 
+import asyncio
 from typing import TYPE_CHECKING, Dict, Any, Optional
 from ai.common.dap import DAPConn, TransportBase
 from .engine_access import engine_for, wait_running
@@ -368,7 +369,8 @@ class CProfileCommands(DAPConn):
         max_depth = args.get('max_depth', 50)
         min_pct = args.get('min_pct', 0.1)
         include_system = args.get('include_system', True)
-        result = profiler.report_tree(
+        result = await asyncio.to_thread(
+            profiler.report_tree,
             max_depth=max_depth,
             min_pct=min_pct,
             include_system=include_system,

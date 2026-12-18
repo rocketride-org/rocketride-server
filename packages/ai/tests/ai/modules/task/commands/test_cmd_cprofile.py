@@ -40,6 +40,8 @@ Same harness conventions as the sibling suites: __init__ bypassed via
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -354,3 +356,37 @@ async def test_direct_report_tree_forwards_the_thread(monkeypatch, arguments, ex
     await CProfileCommands.on_rrext_cprofile_report_tree(conn, {'arguments': arguments})
 
     assert report_tree.call_args.kwargs['thread'] == expected
+
+
+@pytest.mark.asyncio
+async def test_direct_report_tree_runs_off_event_loop(monkeypatch):
+    """Direct report_tree() runs in a worker thread so the event loop stays responsive."""
+    loop_tid = threading.get_ident()
+    worker_tid = None
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_report_tree(**kwargs):
+        nonlocal worker_tid
+        worker_tid = threading.get_ident()
+        entered.set()
+        assert release.wait(timeout=5.0), 'test timed out waiting to release worker'
+        return {'tree': None, 'truncated': False}
+
+    monkeypatch.setattr(cmd_cprofile.profiler, 'report_tree', slow_report_tree)
+    conn = _make_conn(account_info=_account_info(sys_permissions=['sys.admin']))
+
+    task = asyncio.create_task(
+        CProfileCommands.on_rrext_cprofile_report_tree(conn, {'arguments': {'max_depth': 500, 'min_pct': 0}})
+    )
+    ticks = 0
+    while not entered.is_set() and ticks < 500:
+        await asyncio.sleep(0.005)
+        ticks += 1
+
+    assert entered.is_set(), 'report_tree did not start without blocking the event loop'
+    assert worker_tid != loop_tid
+    release.set()
+
+    response = await task
+    assert response['body'] == {'tree': None, 'truncated': False}
