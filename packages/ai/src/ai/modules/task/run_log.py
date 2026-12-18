@@ -47,9 +47,11 @@
 #   * No tokens in paths or log content — identity is projectId.source.runKind.
 # =============================================================================
 
+import copy
 import os
 import re
 import json
+import hashlib
 import posixpath
 import stat
 import time
@@ -58,7 +60,7 @@ import asyncio
 import tempfile
 import weakref
 from collections import deque
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from ai.constants import (
     CONST_LOG_SEGMENT_BYTES,
@@ -80,9 +82,10 @@ from ai.constants import (
     CONST_LOG_KF_OPEN_CEILING,
 )
 
+from rocketride._json_numbers import dumps_json
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
-from ai.account.store import StorageNotFoundError
+from ai.account.store import StorageError, StorageNotFoundError, Store
 from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
 from .task_home import _is_link_status, _server_running
 
@@ -126,6 +129,20 @@ def default_spool_root() -> str:
     return os.environ.get(_SPOOL_ROOT_ENV) or tempfile.gettempdir()
 
 
+def _store_tag() -> Optional[str]:
+    """Short fingerprint of the active store URL, so shared-temp servers never salvage another store's spool."""
+    try:
+        url = os.environ.get('RR_STORE_URL') or Store._get_default_storage_url()
+        url = Store._expand_url_path(url)
+    except Exception:
+        return None
+    if url.lower().startswith('filesystem://'):
+        url = 'filesystem://' + _same_path_key(url[len('filesystem://') :])
+    else:
+        url = url.rstrip('/')
+    return hashlib.sha256(url.encode('utf-8')).hexdigest()[:12]
+
+
 def process_spool_dir(spool_root: Optional[str] = None) -> str:
     """
     This server process's own spool folder under the spool root, made on first use.
@@ -152,7 +169,9 @@ def process_spool_dir(spool_root: Optional[str] = None) -> str:
     if made is not None and made[0] == pid:
         return made[1]
     os.makedirs(root, exist_ok=True)
-    path = tempfile.mkdtemp(prefix=f'{_SPOOL_DIR_PREFIX}{pid}-', dir=root)
+    tag = _store_tag()
+    prefix = f'{_SPOOL_DIR_PREFIX}{pid}-s{tag}-' if tag else f'{_SPOOL_DIR_PREFIX}{pid}-'
+    path = tempfile.mkdtemp(prefix=prefix, dir=root)
     _PROCESS_SPOOL_DIRS[root] = (pid, path)
     return path
 
@@ -214,6 +233,9 @@ def segment_store_path(
 # folder of its own); anchored so the sweep can NEVER touch anything but
 # run-log spool files in the shared temp dir.
 _SPOOL_FILE_RE = re.compile(r'^[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*\.(?:dev|deploy)(?:\.v\d{6})?\.\d{6}\.jsonl$')
+_SPOOL_PARTS_RE = re.compile(
+    r'^([A-Za-z0-9_\-]+)\.([A-Za-z0-9_\-]+)\.([A-Za-z0-9_\-]+)\.(dev|deploy)(?:\.v(\d{6}))?\.(\d{6})\.jsonl$'
+)
 
 
 def spool_path(spool_dir: str, scope_id: str, stream: str, segment_id: int) -> str:
@@ -429,6 +451,13 @@ def live_writer(
 # =============================================================================
 
 
+def _warn(message: str) -> None:
+    """Emit a warning to the server log."""
+    from rocketlib import warning
+
+    warning(message)
+
+
 async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS, *, deadline: Optional[float] = None) -> int:
     """
     Complete every live run's recording when the server is stopped properly.
@@ -493,24 +522,34 @@ async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS, *, d
             # close the chapter in front of them. It gets half the bound: an
             # engine whose teardown never reaches its end_run is sealed after
             # that, as a run still active is
-            if writer.is_ending:
+            stored: Optional[bool] = None
+            if writer.is_ending and not writer.has_pending_flush:
                 try:
-                    return await asyncio.wait_for(asyncio.shield(writer.wait_ended()), timeout / 2)
+                    stored = await asyncio.wait_for(asyncio.shield(writer.wait_ended()), timeout / 2)
                 except asyncio.TimeoutError:
                     pass
             # end_run takes the writer's lock, so an end already in flight is
-            # waited for here, and finds the writer closed
-            return await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
-        except Exception:
+            # waited for here, and finds the writer closed (or retries a pending flush)
+            if stored is None or writer.has_pending_flush:
+                stored = await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
+            if not stored:
+                if writer.has_pending_flush:
+                    await writer._tear_down()
+                detail = getattr(writer, '_last_store_error', None) or 'store write failed'
+                _warn(f'Run-log seal at shutdown failed for {writer._stream} (spool kept on disk): {detail}')
+            return stored
+        except Exception as e:
+            _warn(f'Run-log seal at shutdown failed for {writer._stream} (spool kept on disk): {e}')
             return False
 
     # The late ones are cancelled with a sliver of the bound left, and the
     # stop waits for their cancellation no longer than that: a cancelled
     # write's thread may outlive its task, and is abandoned to the exit
     grace = min(_STOP_CANCEL_GRACE_SECONDS, timeout / 10)
-    ending = [asyncio.ensure_future(end(writer)) for writer in registered]
+    ending = {asyncio.ensure_future(end(writer)): writer for writer in registered}
     done, late = await asyncio.wait(ending, timeout=timeout - grace)
     for task in late:
+        _warn(f'Run-log seal at shutdown timed out for {ending[task]._stream} (spool kept on disk)')
         task.cancel()
     if late:
         await asyncio.wait(late, timeout=grace)
@@ -531,84 +570,398 @@ _STOP_SEAL_FLOOR_SECONDS = 2.0
 # =============================================================================
 
 
-def sweep_spool_root(spool_root: Optional[str] = None) -> None:
-    """
-    Delete the spool folders of server processes that are gone, at supervisor startup.
-
-    Recovery is store-side only (the spool is ephemeral in K8s and its
-    contents are unrecoverable state), so what a server process that is gone
-    left is deleted, never salvaged. This prevents disk leaks on long-lived
-    dev machines where — unlike K8s — the filesystem survives restarts.
-
-    The spool root is the SHARED system temp dir by default, and other
-    servers may be running on the machine, so only this is ever touched:
-
-    * a real folder named ``rocketride-log-spool-{pid}-{random}``
-      (``process_spool_dir``) whose pid is no running process's; a running
-      server's folder is left whole, as is a link of that name and, on
-      POSIX, a folder another account owns. A folder named with this
-      process's own pid that is not the one this process made is a dead
-      predecessor's: a restarted container usually gets the same pid back
-      and keeps its temp dir, so that pid proves nothing about the folder;
-    * a file lying directly in the root under the spool file naming
-      (``_SPOOL_FILE_RE``: the layout of a server that has no folder of its
-      own), once it has been unmodified for ``_FLAT_SPOOL_STALE_SECONDS``.
-      Nothing names such a file's server, and a running one appends to its
-      active segment and retries its unsent ones, so a recent file is left.
-
-    A pid is judged in this server's own process namespace: a server running
-    in another container or on another host looks gone, so a spool root must
-    never be shared between containers or hosts.
-
-    Args:
-        spool_root: Override root (tests); defaults to default_spool_root().
-    """
-    # The root may not exist yet (a custom RR_LOG_SPOOL_ROOT): made, so the
-    # writers find it; one that cannot be listed has nothing to sweep
-    root = spool_root or default_spool_root()
-    os.makedirs(root, exist_ok=True)
+def _iter_dead_spool_dirs(root: str) -> List[Tuple[str, str, os.stat_result]]:
+    """Return ``(name, path, lstat)`` for real spool folders in ``root`` owned by this user whose process is gone."""
     try:
         names = os.listdir(root)
     except OSError:
-        names = []
-    # One clock reading for every flat file's age, and the folders this
-    # process made itself: of the folders named with its pid, only those are its own
-    now = time.time()
+        return []
     pid_now = os.getpid()
     own = {_same_path_key(path) for pid, path in _PROCESS_SPOOL_DIRS.values() if pid == pid_now}
+    dead: List[Tuple[str, str, os.stat_result]] = []
     for name in names:
+        if not name.startswith(_SPOOL_DIR_PREFIX):
+            continue
         path = os.path.join(root, name)
         try:
             status = os.lstat(path)
         except OSError:
             continue
-        if name.startswith(_SPOOL_DIR_PREFIX):
-            # A server's folder: removed only when it is a real folder of this
-            # account's whose server process is gone
-            if not stat.S_ISDIR(status.st_mode) or _is_link_status(status):
+        if not stat.S_ISDIR(status.st_mode) or _is_link_status(status):
+            continue
+        if hasattr(os, 'getuid') and status.st_uid != os.getuid():
+            continue
+        pid = _spool_dir_pid(name)
+        if pid is None:
+            continue
+        # This pid's folder is this process's only when it made it; any other server's while that one runs
+        if pid == pid_now:
+            if _same_path_key(path) in own:
                 continue
-            if hasattr(os, 'getuid') and status.st_uid != os.getuid():
-                continue
-            pid = _spool_dir_pid(name)
-            if pid is None:
-                continue
-            # This pid's folder is this process's only when it made it; any other server's while that one runs
-            if pid == pid_now:
-                if _same_path_key(path) in own:
-                    continue
-            elif _server_running(pid):
-                continue
-            shutil.rmtree(path, ignore_errors=True)
-        elif _SPOOL_FILE_RE.match(name) and stat.S_ISREG(status.st_mode):
-            # A file in the root itself: its server is unknown, so only its age decides
-            if now - status.st_mtime >= _FLAT_SPOOL_STALE_SECONDS:
-                _try_remove(path)
+        elif _server_running(pid):
+            continue
+        dead.append((name, path, status))
+    dead.sort(key=lambda item: item[2].st_mtime)
+    return dead
 
-    # Legacy cleanup: the previous layout nested everything under a
-    # dedicated subdirectory — remove it wholesale if it still exists.
+
+def _sweep_flat_and_legacy(root: str, now: float) -> None:
+    """Remove stale flat spool files (older than ``_FLAT_SPOOL_STALE_SECONDS``) and the legacy subdir."""
+    try:
+        names = os.listdir(root)
+    except OSError:
+        names = []
+    for name in names:
+        if not _SPOOL_FILE_RE.match(name):
+            continue
+        path = os.path.join(root, name)
+        try:
+            status = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(status.st_mode) and now - status.st_mtime >= _FLAT_SPOOL_STALE_SECONDS:
+            _try_remove(path)
     legacy = os.path.join(root, 'rocketride-runlog-spool')
     if os.path.isdir(legacy):
         shutil.rmtree(legacy, ignore_errors=True)
+
+
+def sweep_spool_root(spool_root: Optional[str] = None) -> None:
+    """
+    Delete the spool folders of server processes that are gone, plus stale flat spool files.
+
+    Args:
+        spool_root: Override root (tests); defaults to default_spool_root().
+    """
+    root = spool_root or default_spool_root()
+    os.makedirs(root, exist_ok=True)
+    for _name, path, _status in _iter_dead_spool_dirs(root):
+        shutil.rmtree(path, ignore_errors=True)
+    _sweep_flat_and_legacy(root, time.time())
+
+
+def _spool_dir_store_tag(name: str) -> Optional[str]:
+    """Extract the 12-hex store tag from ``rocketride-log-spool-{pid}-s{tag}-{random}``, or None."""
+    parts = name[len(_SPOOL_DIR_PREFIX) :].split('-', 2)
+    if len(parts) == 3 and len(parts[1]) == 13 and parts[1].startswith('s'):
+        tag = parts[1][1:]
+        if all(c in '0123456789abcdef' for c in tag):
+            return tag
+    return None
+
+
+def _scan_segment_lines(
+    lines: Iterable[bytes],
+    chapters: Optional[List[Dict[str, Any]]] = None,
+    stream_end: float = 0.0,
+) -> Optional[Tuple[bytes, int, int, float, float, bool]]:
+    """Scan JSONL segment lines up to the last complete valid JSON object; returns None if it has no events."""
+    chunks: List[bytes] = []
+    first_seq: Optional[int] = None
+    last_seq = 0
+    start_time: Optional[float] = None
+    end_time = 0.0
+    prev_end = stream_end
+    has_chapter_start = False
+    decoder = SegmentDecoder()
+    for raw_line in lines:
+        if not raw_line.endswith(b'\n'):
+            break
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        try:
+            msg = json.loads(stripped)
+        except (ValueError, UnicodeDecodeError):
+            break
+        if not isinstance(msg, dict):
+            break
+        chunks.append(raw_line)
+        if msg.get('type') == 'keyframe':
+            decoder.seed(msg)
+            kf_ch = msg.get('chapter') if chapters is not None and not chapters else None
+            if isinstance(kf_ch, dict):
+                bseq, btime = kf_ch.get('beginSeq'), kf_ch.get('beginTime')
+                if (
+                    isinstance(bseq, int)
+                    and not isinstance(bseq, bool)
+                    and isinstance(btime, (int, float))
+                    and not isinstance(btime, bool)
+                ):
+                    chapters.append(
+                        {
+                            'beginTime': float(btime),
+                            'beginSeq': bseq,
+                            'endTime': None,
+                            'outcome': None,
+                            'traceLevel': kf_ch.get('traceLevel'),
+                        }
+                    )
+            continue
+        msg = decoder.decode(msg)
+        body = msg.get('body') if isinstance(msg.get('body'), dict) else {}
+        seq = body.get('logSeq') if isinstance(body.get('logSeq'), int) else msg.get('seq')
+        etime = body.get('eventTime') if isinstance(body.get('eventTime'), (int, float)) else msg.get('eventTime')
+        valid_seq = isinstance(seq, int) and not isinstance(seq, bool)
+        valid_time = isinstance(etime, (int, float)) and not isinstance(etime, bool)
+        if valid_seq:
+            first_seq = seq if first_seq is None else min(first_seq, seq)
+            last_seq = max(last_seq, seq)
+        et = float(etime) if valid_time else 0.0
+        if valid_time:
+            start_time = et if start_time is None else min(start_time, et)
+            end_time = max(end_time, et)
+        if msg.get('event') == 'apaevt_log_lifecycle':
+            action = body.get('action')
+            if action == 'run-begin':
+                has_chapter_start = True
+                if chapters is not None and valid_seq and valid_time:
+                    stream_last = prev_end or et
+                    for chapter in chapters:
+                        if chapter.get('endTime') is None:
+                            chapter['endTime'] = max(min(stream_last, et), float(chapter.get('beginTime') or 0))
+                            chapter['outcome'] = 'interrupted'
+                    chapters.append(
+                        {
+                            'beginTime': et,
+                            'beginSeq': seq,
+                            'endTime': None,
+                            'outcome': None,
+                            'traceLevel': body.get('traceLevel'),
+                        }
+                    )
+            elif action == 'run-end' and chapters is not None:
+                for chapter in reversed(chapters):
+                    if chapter.get('endTime') is None:
+                        chapter['endTime'] = et if valid_time else (prev_end or end_time)
+                        chapter['outcome'] = body.get('outcome')
+                        if body.get('reason'):
+                            chapter['reason'] = body['reason']
+                        break
+        if valid_time:
+            prev_end = max(prev_end, et)
+    if first_seq is None:
+        return None
+    return b''.join(chunks), first_seq, last_seq, start_time or 0.0, end_time, has_chapter_start
+
+
+def _scan_spool_segment(path: str) -> Optional[Tuple[bytes, int, int, float, float, bool]]:
+    """Read a spool file up to its last complete JSON line; returns None if it has no events."""
+    try:
+        with open(path, 'rb') as f:
+            return _scan_segment_lines(f)
+    except OSError:
+        return None
+
+
+def _segment_run_end(data: bytes) -> Optional[Dict[str, Any]]:
+    """Return the body of a trailing ``run-end`` lifecycle event in ``data``, or None."""
+    tail = data.rstrip(b'\r\n')
+    if not tail:
+        return None
+    try:
+        msg = json.loads(tail.rsplit(b'\n', 1)[-1])
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if isinstance(msg, dict) and msg.get('event') == 'apaevt_log_lifecycle':
+        body = msg.get('body')
+        if isinstance(body, dict) and body.get('action') == 'run-end':
+            return body
+    return None
+
+
+async def _salvage_stream(
+    owner: str,
+    ident: str,
+    project_id: str,
+    source: str,
+    run_kind: str,
+    version: Optional[int],
+    files: List[Tuple[int, str]],
+    store_factory: Optional[Callable[[str], 'FileStore']],
+) -> bool:
+    """Upload one stream's dead-process spool segments and advance its control file."""
+    try:
+        scope_prefix, scope_id = scope_paths(owner)
+    except ValueError:
+        for _seg_id, path in files:
+            _try_remove(path)
+        return True
+    stream = stream_name(project_id, source, run_kind, version)
+    key = writer_key(scope_id, stream)
+    async with stream_lock(key):
+        if WRITERS.get(key) is not None:
+            return False
+        try:
+            if store_factory is not None:
+                file_store = store_factory(ident)
+            else:
+                from ai.account import RequestContext
+
+                file_store = Store.file_store(RequestContext.internal('run-log-recovery'), client_id=ident)
+            ctrl_path = scope_prefix + control_store_path(project_id, source, run_kind, version)
+            raw = await file_store.read(ctrl_path)
+        except StorageNotFoundError:
+            for _seg_id, path in files:
+                _try_remove(path)
+            return True
+        except Exception:
+            return False
+        try:
+            control = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+        except Exception:
+            for _seg_id, path in files:
+                _try_remove(path)
+            return True
+        if not isinstance(control, dict):
+            return True
+
+        segments: List[Dict[str, Any]] = control.setdefault('segments', [])
+        by_id = {int(s['id']): s for s in segments}
+        for seg_id, path in sorted(files):
+            existing = by_id.get(seg_id)
+            next_seg_id = int(control.get('nextSegmentId', 0))
+            if existing is not None and existing.get('state') == 'uploaded':
+                _try_remove(path)
+                continue
+            if existing is None and seg_id < next_seg_id:
+                _try_remove(path)
+                continue
+            scanned = _scan_spool_segment(path)
+            if scanned is None:
+                _try_remove(path)
+                continue
+            data, first_seq, last_seq, start_time, end_time, has_chapter_start = scanned
+            seg_path = scope_prefix + segment_store_path(project_id, source, run_kind, seg_id, version)
+            try:
+                await file_store.put_bytes(seg_path, data)
+            except Exception:
+                return False
+            if existing is not None:
+                existing['state'] = 'uploaded'
+                existing['bytes'] = len(data)
+            else:
+                entry = {
+                    'startTime': start_time,
+                    'endTime': end_time,
+                    'chapterStart': has_chapter_start,
+                    'seq': first_seq,
+                    'id': seg_id,
+                    'state': 'uploaded',
+                    'bytes': len(data),
+                }
+                segments.append(entry)
+                by_id[seg_id] = entry
+                segments.sort(key=lambda s: int(s.get('id', 0)))
+            control['nextSegmentId'] = max(next_seg_id, seg_id + 1)
+            control['lastSeq'] = max(int(control.get('lastSeq') or 0), last_seq)
+            control['endTime'] = max(float(control.get('endTime') or 0), end_time)
+            if control.get('startTime') is None:
+                control['startTime'] = start_time
+            active = control.get('active')
+            if isinstance(active, dict) and int(active.get('id', -1)) == seg_id:
+                control.pop('active', None)
+            run_end = _segment_run_end(data)
+            if run_end is not None:
+                chapters = control.get('chapters', [])
+                for chapter in reversed(chapters):
+                    if chapter.get('endTime') is None and int(chapter.get('beginSeq') or 0) <= last_seq:
+                        chapter['endTime'] = run_end.get('eventTime') or end_time
+                        if run_end.get('outcome') is not None:
+                            chapter['outcome'] = run_end['outcome']
+                        if run_end.get('reason'):
+                            chapter['reason'] = run_end['reason']
+                        break
+                if chapters and all(ch.get('endTime') is not None for ch in chapters):
+                    control['completed'] = True
+            try:
+                await file_store.put_bytes(
+                    ctrl_path, dumps_json(control, separators=(',', ':'), default=str).encode('utf-8')
+                )
+            except Exception:
+                return False
+            _try_remove(path)
+    return True
+
+
+def _spool_dir_mtime(path: str, fallback: float) -> float:
+    """Newest ``st_mtime`` inside ``path`` (recursively), falling back to ``fallback``."""
+    newest = fallback
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        estat = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if estat.st_mtime > newest:
+                        newest = estat.st_mtime
+                    if stat.S_ISDIR(estat.st_mode) and not _is_link_status(estat):
+                        stack.append(entry.path)
+        except OSError:
+            continue
+    return newest
+
+
+async def recover_spool_root(
+    spool_root: Optional[str] = None,
+    *,
+    store_factory: Optional[Callable[[str], 'FileStore']] = None,
+) -> None:
+    """
+    Salvage dead-process spool folders belonging to this store into durable storage, then sweep leftovers.
+
+    Dead folders tagged for a different store (shared temp dir) are left untouched until stale so
+    their own server can recover them on restart.
+    """
+    root = spool_root or default_spool_root()
+    os.makedirs(root, exist_ok=True)
+    now = time.time()
+    my_tag = _store_tag()
+    for name, path, status in _iter_dead_spool_dirs(root):
+        folder_tag = _spool_dir_store_tag(name)
+        if folder_tag is None:
+            shutil.rmtree(path, ignore_errors=True)
+            continue
+        if folder_tag != my_tag:
+            if now - _spool_dir_mtime(path, status.st_mtime) >= _FLAT_SPOOL_STALE_SECONDS:
+                shutil.rmtree(path, ignore_errors=True)
+            continue
+        grouped: Dict[Tuple[str, str, str, str, str, Optional[int]], List[Tuple[int, str]]] = {}
+        try:
+            entries = os.listdir(path)
+        except OSError:
+            continue
+        for fname in entries:
+            m = _SPOOL_PARTS_RE.match(fname)
+            if not m:
+                continue
+            fpath = os.path.join(path, fname)
+            try:
+                fstat = os.lstat(fpath)
+            except OSError:
+                continue
+            if not stat.S_ISREG(fstat.st_mode) or _is_link_status(fstat):
+                continue
+            scope_id, project_id, source, run_kind, ver_str, seg_str = m.groups()
+            kind, _, ident = scope_id.partition('-')
+            if kind not in ('user', 'team', 'org') or not ident:
+                continue
+            version = int(ver_str) if ver_str else None
+            grouped.setdefault((f'={kind}/{ident}', ident, project_id, source, run_kind, version), []).append(
+                (int(seg_str), fpath)
+            )
+        for (owner, ident, project_id, source, run_kind, version), files in grouped.items():
+            await _salvage_stream(owner, ident, project_id, source, run_kind, version, files, store_factory)
+        try:
+            os.rmdir(path)
+        except OSError:
+            if now - _spool_dir_mtime(path, status.st_mtime) >= _FLAT_SPOOL_STALE_SECONDS:
+                shutil.rmtree(path, ignore_errors=True)
+    _sweep_flat_and_legacy(root, now)
 
 
 def _same_path_key(path: str) -> str:
@@ -719,7 +1072,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
     Returns:
         The original message if within the cap, else a truncated copy.
     """
-    line = json.dumps(message, separators=(',', ':'), default=str)
+    line = dumps_json(message, separators=(',', ':'), default=str)
     if len(line) <= max_bytes:
         return message
 
@@ -758,7 +1111,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
             if isinstance(body.get(name), str):
                 body[name] = _cut_message(body[name], sealed)
     clipped['__truncated'] = True
-    if isinstance(body, dict) and len(json.dumps(clipped, separators=(',', ':'), default=str)) > max_bytes:
+    if isinstance(body, dict) and len(dumps_json(clipped, separators=(',', ':'), default=str)) > max_bytes:
         if status:
             # A status is a reader's whole snapshot: it keeps its counts and state, losing its largest fields only
             _shrink_status(clipped, max_bytes, sealed)
@@ -793,7 +1146,7 @@ def _shrink_status(clipped: Dict[str, Any], max_bytes: int, sealed: bool) -> Non
 
     def size(value: Any) -> int:
         """The serialized length of ``value``, as the line will hold it."""
-        return len(json.dumps(value, separators=(',', ':'), default=str))
+        return len(dumps_json(value, separators=(',', ':'), default=str))
 
     # Every text field at most as long as a status message, the identity's short ones untouched by it
     for name, value in list(body.items()):
@@ -883,7 +1236,7 @@ def _bound_messages(messages: List[Any], budget: int, sealed: bool) -> List[Any]
         # Each message at its capped length, counted as the line will hold it (escapes included)
         if isinstance(item, str):
             item = _cut_message(item, sealed)
-        size = len(json.dumps(item, separators=(',', ':'), default=str)) + 1
+        size = len(dumps_json(item, separators=(',', ':'), default=str)) + 1
         if kept and used + size > budget:
             break
         kept.append(item)
@@ -1011,6 +1364,11 @@ class RunLogWriter:
         self._ended = asyncio.Event()
         # Whether the run that ended is durable: its tail and final catalog in the store
         self._durable = False
+        # Closed, but its final upload or catalog write failed: kept registered with
+        # its worker alive so reads see its spool and the worker retries once the store recovers.
+        self._pending_flush = False
+        self._pending_since: Optional[float] = None
+        self._last_store_error: Optional[str] = None
 
         # Identity-derived names/paths. STORAGE scope is the OWNER's tree,
         # NOT the ledger team's: a team-owned deploy lives in the team tree
@@ -1093,6 +1451,11 @@ class RunLogWriter:
     def is_live(self) -> bool:
         """Whether this writer is open (between ``open`` and ``end_run``)."""
         return self._open
+
+    @property
+    def has_pending_flush(self) -> bool:
+        """Whether this writer closed with an undrained upload or unpersisted control."""
+        return self._pending_flush
 
     @property
     def is_opening(self) -> bool:
@@ -1204,19 +1567,20 @@ class RunLogWriter:
         # Announce the open BEFORE anything awaits: from here a joining engine
         # finds this writer in the registry and waits for it
         key = self.key
+        prev = WRITERS.get(key)
         self._opening = True
         self._opened.clear()
         WRITERS[key] = self
         try:
-            await self._open_stream(trigger, user, pipeline_hash, trace_level)
+            await self._open_stream(trigger, user, pipeline_hash, trace_level, prev)
         except BaseException:
-            self._abandon_open(key)
+            self._abandon_open(key, prev)
             raise
         finally:
             self._opening = False
             self._opened.set()
 
-    def _abandon_open(self, key: str) -> None:
+    def _abandon_open(self, key: str, prev: Optional['RunLogWriter'] = None) -> None:
         """
         Undo a failed or cancelled ``open``: nothing it set up survives, and the writer reports not open.
 
@@ -1227,10 +1591,14 @@ class RunLogWriter:
 
         Args:
             key: This writer's registry key.
+            prev: Previous registered writer to restore if it still holds a pending flush or is still ending.
         """
         self._open = False
         if WRITERS.get(key) is self:
-            WRITERS.pop(key, None)
+            if prev is not None and prev is not self and (prev.has_pending_flush or not prev._ended.is_set()):
+                WRITERS[key] = prev
+            else:
+                WRITERS.pop(key, None)
         worker = self._worker
         if worker is not None:
             worker.cancel()
@@ -1243,7 +1611,14 @@ class RunLogWriter:
                 pass
             self._active_file = None
 
-    async def _open_stream(self, trigger: str, user: str, pipeline_hash: str, trace_level: str) -> None:
+    async def _open_stream(
+        self,
+        trigger: str,
+        user: str,
+        pipeline_hash: str,
+        trace_level: str,
+        prev: Optional['RunLogWriter'] = None,
+    ) -> None:
         """The body of ``open``: storage recovery, the floor, the run-begin marker, the worker."""
         async with self._lock:
             # Ensure the spool root exists (a custom RR_LOG_SPOOL_ROOT may
@@ -1251,7 +1626,18 @@ class RunLogWriter:
             os.makedirs(self._spool_root, exist_ok=True)
 
             # ---- Load or initialize the control file -----------------------
-            self._control = await self._load_control()
+            # Adopt an unpersisted predecessor in the same spool root instead of
+            # reading a stale stored catalog that would reuse segment ids and logSeqs.
+            adopting = (
+                prev is not None
+                and prev is not self
+                and prev.has_pending_flush
+                and prev._spool_root == self._spool_root
+            )
+            if adopting:
+                self._control = self._reconcile_control(copy.deepcopy(prev._control), prev._upload_queue)
+            else:
+                self._control = await self._load_control()
 
             # Retention counts stored bytes: a segment listed without its
             # size is measured now, before this run's first seal needs it
@@ -1328,9 +1714,104 @@ class RunLogWriter:
             # The stream's live writer (delete coordination + L5 live-tail
             # composition): registered at the start of open, confirmed here
             WRITERS[writer_key(self._scope_id, self._stream)] = self
+            if adopting:
+                prev._pending_flush = False
+                if prev._worker is not None:
+                    prev._worker.cancel()
+                    prev._worker = None
 
             # Background worker: backstop seal + upload drain + retention.
             self._worker = asyncio.create_task(self._worker_loop())
+
+    def _empty_control(self) -> Dict[str, Any]:
+        """Return a fresh, empty control dict for this stream."""
+        return {
+            'schemaVer': LOG_SCHEMA_VERSION,
+            'projectId': self._project_id,
+            'source': self._source,
+            'runKind': self._run_kind,
+            # The owner whose tree holds the stream (plan 7.5) and the
+            # pinned version of a pinned run's stream (C.36)
+            'owner': self._owner,
+            'version': self._version,
+            # Secret/billing provenance: which org+team context the
+            # stream's runs resolved under (B14) — auditable after an
+            # org switch changes what a re-run would resolve.
+            'orgId': self._org_id,
+            'teamId': self._team_id,
+            'startTime': None,
+            'endTime': None,
+            'lastSeq': 0,
+            'nextSegmentId': 0,
+            'horizonSeq': 0,
+            'segments': [],
+            'chapters': [],
+            'completed': True,
+        }
+
+    async def _rebuild_control(self, reason: str) -> Dict[str, Any]:
+        """Rebuild the catalog from stored segments so a corrupt control never overwrites history."""
+        ctrl_path = self._control_path()
+        directory = posixpath.dirname(ctrl_path)
+        base = posixpath.basename(ctrl_path)[: -len('.json')]
+        seg_re = re.compile(re.escape(base) + r'\.(\d{6,})\.jsonl')
+        try:
+            listing = await self._store.list_dir(directory, with_info=False)
+        except StorageNotFoundError:
+            seg_ids: List[int] = []
+        else:
+            matches = (seg_re.fullmatch(entry['name']) for entry in listing['entries'] if entry['type'] == 'file')
+            seg_ids = sorted(int(match.group(1)) for match in matches if match)
+
+        segments: List[Dict[str, Any]] = []
+        chapters: List[Dict[str, Any]] = []
+        next_seg_id = 0
+        last_seq = 0
+        start_time: Optional[float] = None
+        end_time: Optional[float] = None
+        for seg_id in seg_ids:
+            next_seg_id = max(next_seg_id, seg_id + 1)
+            try:
+                raw_seg = await self._store.read(self._segment_path(seg_id))
+            except StorageNotFoundError:
+                continue
+            raw_bytes = raw_seg.encode('utf-8') if isinstance(raw_seg, str) else bytes(raw_seg)
+            scanned = _scan_segment_lines(raw_bytes.splitlines(keepends=True), chapters, end_time or 0.0)
+            if scanned is None:
+                continue
+            _data, first_seq, seg_last_seq, seg_start, seg_end, has_chapter_start = scanned
+            segments.append(
+                {
+                    'startTime': seg_start,
+                    'endTime': seg_end,
+                    'chapterStart': has_chapter_start,
+                    'seq': first_seq,
+                    'id': seg_id,
+                    'state': 'uploaded',
+                    'bytes': len(raw_bytes),
+                }
+            )
+            last_seq = max(last_seq, seg_last_seq)
+            start_time = seg_start if start_time is None else min(start_time, seg_start)
+            end_time = seg_end if end_time is None else max(end_time, seg_end)
+
+        del chapters[:-CONST_LOG_CHAPTERS]
+        control = self._empty_control()
+        control['segments'] = segments
+        control['chapters'] = chapters
+        control['nextSegmentId'] = next_seg_id
+        control['lastSeq'] = last_seq
+        control['startTime'] = start_time
+        control['endTime'] = end_time
+        control['horizonSeq'] = segments[0]['seq'] if segments and segments[0]['id'] > 0 else 0
+        control['completed'] = not chapters or all(ch.get('endTime') is not None for ch in chapters)
+        msg = (
+            f'Run-log control for {self._stream} is unreadable ({reason}); '
+            f'rebuilt {len(segments)} segment(s), {len(chapters)} chapter(s), nextSegmentId={next_seg_id}'
+        )
+        _warn(msg)
+        self._debug(msg)
+        return control
 
     async def _load_control(self) -> Dict[str, Any]:
         """
@@ -1344,47 +1825,20 @@ class RunLogWriter:
         try:
             raw = await self._store.read(self._control_path())
         except StorageNotFoundError:
-            raw = None
+            return self._empty_control()
         # A failed read (anything but not-found) propagates: starting fresh
         # here would write an empty control over the stored history.
         try:
-            control = (
-                json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
-                if raw is not None
-                else None
-            )
-        except Exception:
-            # Unreadable control: rebuildable state, start fresh. The segment
-            # objects it listed stay in the store unlisted: nothing sweeps the
-            # store, and the fresh catalog numbers from 0 again, so its uploads
-            # replace the lowest of them and the rest are never read or removed
-            control = None
-        if control is None:
-            # First run of this stream.
-            return {
-                'schemaVer': LOG_SCHEMA_VERSION,
-                'projectId': self._project_id,
-                'source': self._source,
-                'runKind': self._run_kind,
-                # The owner whose tree holds the stream (plan 7.5) and the
-                # pinned version of a pinned run's stream (C.36)
-                'owner': self._owner,
-                'version': self._version,
-                # Secret/billing provenance: which org+team context the
-                # stream's runs resolved under (B14) — auditable after an
-                # org switch changes what a re-run would resolve.
-                'orgId': self._org_id,
-                'teamId': self._team_id,
-                'startTime': None,
-                'endTime': None,
-                'lastSeq': 0,
-                'nextSegmentId': 0,
-                'horizonSeq': 0,
-                'segments': [],
-                'chapters': [],
-                'completed': True,
-            }
+            control = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+        except (ValueError, UnicodeDecodeError) as e:
+            return await self._rebuild_control(str(e))
+        if not isinstance(control, dict):
+            return await self._rebuild_control(f'expected JSON object, got {type(control).__name__}')
 
+        return self._reconcile_control(control)
+
+    def _reconcile_control(self, control: Dict[str, Any], extra_queued: Optional[List[int]] = None) -> Dict[str, Any]:
+        """Keep uploaded entries and spooled entries whose local file still exists; queue them for upload."""
         # One rule for same-process reopen AND cross-container recovery:
         # trust the filesystem. 'uploaded' entries are always kept (the
         # ordering invariant guarantees the object landed). 'spooled'
@@ -1407,6 +1861,10 @@ class RunLogWriter:
         control['segments'] = kept
         if lost:
             self._debug(f'run-log {self._stream}: dropped {lost} spooled segment(s) lost with a previous process')
+        if extra_queued:
+            for seg_id in extra_queued:
+                if seg_id not in self._upload_queue and os.path.exists(self._spool_path(seg_id)):
+                    self._upload_queue.append(seg_id)
 
         active = control.get('active')
         if active is not None:
@@ -1582,7 +2040,7 @@ class RunLogWriter:
         if self._active_bytes == 0:
             # The keyframe is the state built from sealed records: stamped as one, so it is read the same way
             line = (
-                json.dumps({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str)
+                dumps_json({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str)
                 + '\n'
             )
             self._active_file.write(line)
@@ -1604,7 +2062,7 @@ class RunLogWriter:
         # The codec may have rebuilt the record (a status delta): the stamp rides the line as written
         if isinstance(message, dict) and message.get(SEAL_STAMP) != SEAL_VERSION:
             message = {**message, SEAL_STAMP: SEAL_VERSION}
-        line = json.dumps(message, separators=(',', ':'), default=str) + '\n'
+        line = dumps_json(message, separators=(',', ':'), default=str) + '\n'
         self._active_file.write(line)
         self._active_bytes += len(line)
 
@@ -1965,6 +2423,7 @@ class RunLogWriter:
                     await self._store.put_bytes(self._segment_path(seg_id), data)
                 except Exception as e:
                     # Leave it queued — reads still serve from the spool copy.
+                    self._last_store_error = str(e)
                     self._debug(f'run-log {self._stream}: upload of segment {seg_id} failed (will retry): {e}')
                     return False
                 # Evicted while the upload was awaited (retention on an append,
@@ -2015,20 +2474,50 @@ class RunLogWriter:
             return True
         return False
 
+    async def _flush_pending(self) -> bool:
+        """Drain queued uploads and persist the control file; return True when both succeed."""
+        drained = await self._drain_uploads()
+        published = await self._write_control()
+        # A drain stopped by a catalog write that failed: the catalog, stored now,
+        # lists what it uploaded; finishing the drain lets the spool copies go.
+        if published and not drained:
+            drained = await self._drain_uploads()
+        return drained and published
+
     async def _worker_loop(self) -> None:
         """Background worker: backstop seal, upload drain, control flush."""
         try:
-            while self._open:
+            while self._open or self._pending_flush:
                 await asyncio.sleep(_WORKER_INTERVAL_SECONDS)
                 async with self._lock:
+                    if not self._open and not self._pending_flush:
+                        return
+                    if self._pending_flush:
+                        current = WRITERS.get(self.key)
+                        if current is not self and not (current is not None and current.is_opening):
+                            return
+                        if (
+                            self._pending_since is not None
+                            and time.monotonic() - self._pending_since >= history_seconds(self._run_kind)
+                        ):
+                            return
                     if not self._maybe_backstop_seal() and self._active_file is not None:
                         self._active_file.flush()
-                    await self._drain_uploads()
-                    await self._write_control()
+                    flushed = await self._flush_pending()
+                    if self._pending_flush and flushed:
+                        self._durable = True
+                        return
         except asyncio.CancelledError:
             return
         except Exception as e:
             self._debug(f'run-log {self._stream}: worker error: {e}')
+        finally:
+            if self._worker is asyncio.current_task():
+                self._worker = None
+            if not self._open and self._pending_flush:
+                self._pending_flush = False
+                if WRITERS.get(self.key) is self:
+                    WRITERS.pop(self.key, None)
 
     # =========================================================================
     # RUN END / CLOSE
@@ -2065,12 +2554,40 @@ class RunLogWriter:
         # cancel, the writer is closed and deregistered without its last
         # upload, and its stream's next open closes the chapter as interrupted
         closed = False
+        finished = False
         try:
             async with self._lock:
                 if not self._open:
+                    if self._pending_flush:
+                        closed = True
+                        self._last_store_error = None
+                        if await self._flush_pending():
+                            self._durable = True
+                            self._pending_flush = False
+                        finished = True
                     return self._durable
                 closed = True
                 self._durable = await self._close_run(outcome, exit_message, reason)
+                finished = True
+                current = WRITERS.get(self.key)
+                if (
+                    not self._durable
+                    and self._worker is not None
+                    and not self._worker.done()
+                    and (current is self or (current is not None and current.is_opening))
+                ):
+                    self._pending_flush = True
+                    self._pending_since = time.monotonic()
+                    self._stamp = None
+                    self._raise_seq_floor = None
+                    self._debug = lambda _msg: None
+                    self._kf_prev_status = None
+                    self._kf_open.clear()
+                    self._kf_docs.clear()
+                    self._kf_closed.clear()
+                    self._kf_console.clear()
+                    self._kf_by_pipe.clear()
+                    self._kf_chapter = None
         finally:
             if closed:
                 # A close that failed before it closed the writer (writing the
@@ -2080,7 +2597,12 @@ class RunLogWriter:
                 if self._open:
                     self._open = False
                     self._close_spool_handle()
-                await self._tear_down()
+                if finished and self._pending_flush:
+                    # Keep the writer registered and its worker alive to retry;
+                    # signal _ended so wait_ended() callers do not block on recovery.
+                    self._ended.set()
+                else:
+                    await self._tear_down()
         return self._durable
 
     async def _close_run(self, outcome: str, exit_message: str, reason: 'str | None') -> bool:
@@ -2118,16 +2640,9 @@ class RunLogWriter:
         # Seal (closes the handle, records the 'spooled' control entry,
         # queues the upload) and push it to the store NOW — the reader
         # serves the finished run from durable segments, no active tail.
+        self._last_store_error = None
         self._seal_active()
-        drained = await self._drain_uploads()
-        published = await self._write_control()
-        # A drain stopped by a catalog write that failed: the final catalog,
-        # stored now, lists what it uploaded; finishing the drain lets the
-        # spool copies go. A transient catalog failure never leaves a stored
-        # segment listed as only spooled
-        if published and not drained:
-            drained = await self._drain_uploads()
-        return drained and published
+        return await self._flush_pending()
 
     def _close_spool_handle(self) -> None:
         """Close the active spool file's handle, leaving the file on disk."""
@@ -2141,6 +2656,7 @@ class RunLogWriter:
 
     async def _tear_down(self) -> None:
         """Stop the closed writer's worker and drop its registration (``end_run``, after the lock)."""
+        self._pending_flush = False
         if self._worker:
             self._worker.cancel()
             try:
@@ -2160,7 +2676,7 @@ class RunLogWriter:
     # CONTROL FILE
     # =========================================================================
 
-    async def _write_control(self) -> bool:
+    async def _write_control(self, control: Optional[Dict[str, Any]] = None) -> bool:
         """
         Persist the control file to the store (single-writer, whole-object).
 
@@ -2173,25 +2689,27 @@ class RunLogWriter:
         # Runs force-seal at end_run, so after a run finishes there is no
         # active descriptor — only mid-run state lives here, and only that
         # mid-run tail dies with the container (accepted crash-loss window).
+        target = self._control if control is None else control
         if self._active_path is not None:
-            self._control['active'] = {
-                'id': int(self._control.get('nextSegmentId', 0)),
+            target['active'] = {
+                'id': int(target.get('nextSegmentId', 0)),
                 'startTime': self._active_start_time,
-                'endTime': self._control.get('endTime'),
+                'endTime': target.get('endTime'),
                 'chapterStart': self._active_has_chapter_start,
                 'seq': self._active_start_seq,
             }
         else:
-            self._control.pop('active', None)
+            target.pop('active', None)
 
         try:
             # One request: cancelled (a bounded stop), it leaves the stored control as it was
             await self._store.put_bytes(
                 self._control_path(),
-                json.dumps(self._control, separators=(',', ':'), default=str).encode('utf-8'),
+                dumps_json(target, separators=(',', ':'), default=str).encode('utf-8'),
             )
             return True
         except Exception as e:
+            self._last_store_error = str(e)
             self._debug(f'run-log {self._stream}: control write failed: {e}')
             return False
 
@@ -2282,7 +2800,7 @@ class RunLogReader:
             FileNotFoundError: If the stream has no control (never logged).
         """
         writer = WRITERS.get(writer_key(self._scope_id, self._stream))
-        if writer is not None and writer.is_live:
+        if writer is not None and (writer.is_live or writer.has_pending_flush):
             return writer._control
         # No live writer (or one still opening, whose catalog is not loaded
         # yet): the persisted copy is the stream's history
@@ -2766,7 +3284,7 @@ class RunLogReader:
             # catalog (its open waits for this lock), and one closed has stored
             # its last, so only a live writer's catalog is newer than the store's
             writer = WRITERS.get(key)
-            if writer is not None and writer.is_live:
+            if writer is not None and (writer.is_live or writer.has_pending_flush):
                 return await self._delete_locked(writer._control, before_time, delete_all, writer)
             control = await self._load_control()
             return await self._delete_locked(control, before_time, delete_all, None)
@@ -2787,49 +3305,100 @@ class RunLogReader:
         elif before_time is not None:
             to_drop = [seg for seg in segments if (seg.get('endTime') or 0) < before_time]
 
+        async def _persist_control(state: Optional[Dict[str, Any]] = None) -> None:
+            if writer is not None:
+                if not await writer._write_control(state):
+                    detail = writer._last_store_error or 'control write failed'
+                    raise StorageError(f'Failed to write run-log control for {self._stream}: {detail}')
+                return
+            await self._store.put_bytes(
+                self._control_path(),
+                dumps_json(control if state is None else state, separators=(',', ':'), default=str).encode('utf-8'),
+            )
+
+        def _apply_dropped(
+            target: Dict[str, Any], dropped_segs: List[Dict[str, Any]], chapter_cutoff: Optional[float]
+        ) -> None:
+            dropped_ids = {int(seg['id']) for seg in dropped_segs}
+            for seg in dropped_segs:
+                target['horizonSeq'] = max(int(target.get('horizonSeq', 0)), int(seg.get('seq') or 0))
+            target['segments'] = [seg for seg in target.get('segments', []) if int(seg['id']) not in dropped_ids]
+            # The horizon is the first seq still held, as retention sets it
+            # (RunLogWriter._apply_retention): a read from inside the dropped range
+            # is told where the kept events begin
+            if dropped_segs and target['segments']:
+                first_held = int(target['segments'][0].get('seq') or 0)
+                target['horizonSeq'] = max(int(target.get('horizonSeq', 0)), first_held)
+            if chapter_cutoff is not None:
+                target['chapters'] = [
+                    ch for ch in target.get('chapters', []) if (ch.get('endTime') or time.time()) >= chapter_cutoff
+                ]
+            target['startTime'] = target['segments'][0].get('startTime') if target['segments'] else None
+
+        # Delete uploaded store objects (and the control file for delete_all) before
+        # dropping local spools or tearing down a pending-flush writer, so a store
+        # refusal leaves both the catalog and unuploaded spool data intact.
+        dropped: List[Dict[str, Any]] = []
+        first_error: Optional[Exception] = None
         for seg in to_drop:
+            if seg.get('state') != 'uploaded':
+                continue
             seg_id = int(seg['id'])
-            if seg.get('state') == 'uploaded':
-                try:
-                    await self._store.delete(self._segment_path(seg_id))
-                except Exception:
-                    pass
+            try:
+                await self._store.delete(self._segment_path(seg_id))
+            except StorageNotFoundError:
+                pass
+            except Exception as exc:
+                _warn(f'Run-log delete of {self._stream} failed removing segment {seg_id}: {exc}')
+                first_error = exc
+                break
             LEASES.delete(self._spool_path(seg_id))
-            control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), int(seg.get('seq') or 0))
+            dropped.append(seg)
 
-        control['segments'] = [seg for seg in segments if seg not in to_drop]
-        # The horizon is the first seq still held, as retention sets it
-        # (RunLogWriter._apply_retention): a read from inside the dropped range
-        # is told where the kept events begin
-        if to_drop and control['segments']:
-            first_held = int(control['segments'][0].get('seq') or 0)
-            control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), first_held)
-
-        if delete_all:
-            control['chapters'] = []
-            control['startTime'] = None
+        if first_error is None and delete_all:
             try:
                 await self._store.delete(self._control_path())
-            except Exception:
+            except StorageNotFoundError:
                 pass
+            except Exception as exc:
+                _warn(f'Run-log delete of {self._stream} failed removing control file: {exc}')
+                first_error = exc
+
+        if first_error is not None:
+            if dropped:
+                _apply_dropped(control, dropped, max((seg.get('endTime') or 0) for seg in dropped))
+                try:
+                    await _persist_control()
+                except Exception as exc:
+                    _warn(f'Run-log delete of {self._stream} failed updating control file after partial delete: {exc}')
+            raise first_error
+
+        if delete_all:
+            for seg in to_drop:
+                if seg.get('state') != 'uploaded':
+                    LEASES.delete(self._spool_path(int(seg['id'])))
+            _apply_dropped(control, to_drop, None)
+            control['chapters'] = []
+            control['startTime'] = None
+            if writer is not None and writer.has_pending_flush:
+                writer._upload_queue.clear()
+                await writer._tear_down()
             # A live writer keeps running: its next control write recreates a
             # fresh-but-empty ledger for the ongoing run.
         else:
-            cutoff = before_time or 0
-            control['chapters'] = [
-                ch for ch in control.get('chapters', []) if (ch.get('endTime') or time.time()) >= cutoff
-            ]
-            control['startTime'] = control['segments'][0].get('startTime') if control['segments'] else None
-            if writer is not None:
-                await writer._write_control()
-            else:
-                try:
-                    await self._store.put_bytes(
-                        self._control_path(),
-                        json.dumps(control, separators=(',', ':'), default=str).encode('utf-8'),
-                    )
-                except Exception:
-                    pass
+            candidate = dict(control)
+            _apply_dropped(candidate, to_drop, before_time or 0)
+            try:
+                await _persist_control(candidate)
+            except Exception as exc:
+                _warn(f'Run-log delete of {self._stream} failed writing control file: {exc}')
+                if dropped:
+                    _apply_dropped(control, dropped, max((seg.get('endTime') or 0) for seg in dropped))
+                raise
+            _apply_dropped(control, to_drop, before_time or 0)
+            for seg in to_drop:
+                if seg.get('state') != 'uploaded':
+                    LEASES.delete(self._spool_path(int(seg['id'])))
 
         return {'deletedSegments': len(to_drop)}
 
