@@ -309,7 +309,7 @@ def test_run_checks_a_refused_file_in_a_process_of_its_own_and_adds_its_counts(t
         assert check is False
         started.append(command)
         components = Path(command[command.index('--components-file') + 1])
-        assert json.loads(components.read_text(encoding='utf-8')) == {'t/own_node': ['ccownfolderpkg']}
+        assert json.loads(components.read_text(encoding='utf-8')) == _handed({'t/own_node': ['ccownfolderpkg']})
         counts = Path(command[command.index('--counts-file') + 1])
         counts.write_text(json.dumps({'passed': 3, 'skipped': 1, 'failed': 1}), encoding='utf-8')
         return subprocess.CompletedProcess(command, 1)
@@ -427,6 +427,71 @@ def test_own_folder_process_that_cannot_install_its_file_reports_its_packages_as
     assert f'{row}: ccownfolderpkg: its requirements file could not be installed' in out
     assert json.loads(counts_file.read_text(encoding='utf-8')) == counts
     assert code == exit_code
+
+
+@pytest.mark.parametrize('change', ['went-away', 'changed'])
+def test_own_folder_process_whose_file_changes_during_its_install_reports_its_packages_as_not_installed(
+    two_components, monkeypatch, tmp_path, capsys, change
+):
+    """
+    A file that goes away or changes while it installs is an ``[install-failed]`` row: none of its packages is checked.
+
+    The engine skips a file it cannot find, so a finished install says nothing on its own about what was installed.
+    """
+    own = two_components['own_node']
+    constrained: list[str] = []
+
+    def fake(path: str, shared: bool = True) -> None:
+        if change == 'went-away':
+            own.unlink()
+        else:
+            own.write_text('ccownfolderpkg==2.0\n', encoding='utf-8')
+
+    monkeypatch.setattr(cli, 'depends', fake)
+    monkeypatch.setattr(cli, 'use_constraints_of', constrained.append)
+    counts_file = tmp_path / 'counts.json'
+
+    code = cli.main(['--verbose', '--own-folder', str(own), '--counts-file', str(counts_file)])
+
+    out, err = capsys.readouterr()
+    assert f'[install-failed] {own}: RuntimeError: the file changed or went away during its install' in err
+    assert '[SKIP] t/own_node/ccownfolderpkg: ccownfolderpkg: its requirements file could not be installed' in out
+    assert json.loads(counts_file.read_text(encoding='utf-8')) == {'passed': 0, 'skipped': 1, 'failed': 0}
+    assert constrained == []
+    assert code == 0
+
+
+def _marked_disable_once_read(path: Path, marks: list[Path]):
+    """A requirements_file_disabled that finds no marker, and puts one in the file just after it read it."""
+
+    def disabled(read: Path):
+        if read == path:
+            marks.append(read)
+            path.write_text(path.read_text(encoding='utf-8') + '# contract-check: disable\n', encoding='utf-8')
+        return False, None
+
+    return disabled
+
+
+def test_own_folder_process_installs_its_file_as_it_read_it_before_the_markers(
+    two_components, monkeypatch, tmp_path, capsys
+):
+    """The file gains a ``disable`` marker after the process judged the markers: it is not installed as admitted."""
+    own = two_components['own_node']
+    marks = []
+    monkeypatch.setattr(cli, 'requirements_file_disabled', _marked_disable_once_read(own, marks))
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: None)
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+    counts_file = tmp_path / 'counts.json'
+
+    code = cli.main(['--own-folder', str(own), '--counts-file', str(counts_file)])
+
+    assert marks == [own]
+    assert f'[install-failed] {own}: RuntimeError: the file changed or went away during its install' in (
+        capsys.readouterr().err
+    )
+    assert json.loads(counts_file.read_text(encoding='utf-8')) == {'passed': 0, 'skipped': 1, 'failed': 0}
+    assert code == 0
 
 
 @pytest.mark.parametrize(
@@ -551,6 +616,23 @@ def test_own_folder_process_checks_the_selection_it_was_handed(two_components, m
 
     assert json.loads(counts.read_text(encoding='utf-8')) == {'passed': 1, 'skipped': 0, 'failed': 0}
     assert code == 0
+
+
+def _handed(selection):
+    """A ``--components-file`` object: each component named, its packages, its contract's digest as it stands."""
+    (tree,) = cli.SCANNED_TREES
+    return {
+        name: {
+            'packages': packages,
+            'contract': cli._contract_digest(cli.extract_component(tree, tree.root / name.split('/', 1)[1])),
+        }
+        for name, packages in selection.items()
+    }
+
+
+def _packages(handed):
+    """The packages of each component in a ``--components-file`` object."""
+    return {name: given['packages'] for name, given in handed.items()}
 
 
 def _counted_run(runs):
@@ -701,6 +783,67 @@ def test_a_file_a_tree_names_that_fails_to_install_leaves_the_others_installed(
     assert '2 passed, 0 skipped, 0 failed' in out
 
 
+@pytest.mark.parametrize('change', ['went-away', 'changed'])
+def test_a_file_that_changes_during_the_runs_install_is_an_install_failure(two_components, monkeypatch, capsys, change):
+    """The run takes no normal return of the installer as its file installed either: a file gone or changed is a failure."""
+    ok = two_components['ok_node']
+    fake, installed = _refuse(set())
+
+    def depends(path: str, shared: bool = True) -> None:
+        fake(path, shared)
+        if Path(path) == ok:
+            if change == 'went-away':
+                ok.unlink()
+            else:
+                ok.write_text('ccownfolderpkg==2.0\n', encoding='utf-8')
+
+    monkeypatch.setattr(cli, 'depends', depends)
+
+    code = cli.main([])
+
+    out, err = capsys.readouterr()
+    assert installed == [ok, two_components['own_node']]
+    assert f'[install-failed] {ok}: RuntimeError: the file changed or went away during its install' in err
+    assert f'[install-failed] {two_components["own_node"]}' not in err
+    # As any install failure of the run: the run goes on, and checks what the engine's packages hold
+    assert '2 passed, 0 skipped, 0 failed' in out
+    assert code == 0
+
+
+def test_the_run_installs_a_file_as_it_read_it_before_the_markers(two_components, monkeypatch, capsys):
+    """The file gains a ``disable`` marker after the run judged the markers: it is not installed as admitted."""
+    ok = two_components['ok_node']
+    marks = []
+    monkeypatch.setattr(cli, 'requirements_file_disabled', _marked_disable_once_read(ok, marks))
+    fake, installed = _refuse(set())
+    monkeypatch.setattr(cli, 'depends', fake)
+
+    cli.main([])
+
+    assert marks == [ok]
+    assert installed == [ok, two_components['own_node']]
+    assert f'[install-failed] {ok}: RuntimeError: the file changed or went away during its install' in (
+        capsys.readouterr().err
+    )
+
+
+def test_a_file_gone_before_the_run_reads_it_is_an_install_failure(two_components, monkeypatch, capsys):
+    """A file the scan found and the run can no longer read is one ``[install-failed]`` row: the others still install."""
+    gone = two_components['ok_node'].parent / 'requirements-gone.txt'
+    scanned = cli._scanned_requirements
+    monkeypatch.setattr(cli, '_scanned_requirements', lambda trees: {**scanned(trees), gone: [gone.parent]})
+    fake, installed = _refuse(set())
+    monkeypatch.setattr(cli, 'depends', fake)
+
+    code = cli.main([])
+
+    out, err = capsys.readouterr()
+    assert f'[install-failed] {gone}: FileNotFoundError: ' in err
+    assert installed == [two_components['ok_node'], two_components['own_node']]
+    assert '2 passed, 0 skipped, 0 failed' in out
+    assert code == 0
+
+
 def test_the_client_python_tree_names_what_its_pyproject_declares_for_run_time():
     """The client's packages come from a file with pyproject's dependencies and [otel] extra alone: no test-only one."""
     (tree,) = [tree for tree in SCANNED_TREES if tree.name == 'client-python']
@@ -783,8 +926,8 @@ def test_run_hands_on_the_components_it_selected_with_a_file_they_hold(two_compo
     cli.main([])
     cli.main(['--pattern=t/own_node'])
     assert handed == [
-        {'t/ok_node': ['ccownfolderpkg'], 't/own_node': ['ccownfolderpkg']},
-        {'t/own_node': ['ccownfolderpkg']},
+        _handed({'t/ok_node': ['ccownfolderpkg'], 't/own_node': ['ccownfolderpkg']}),
+        _handed({'t/own_node': ['ccownfolderpkg']}),
     ]
 
 
@@ -797,7 +940,7 @@ def test_own_folder_process_checks_the_components_its_run_handed_on_and_no_other
     monkeypatch.setattr(cli, 'depends', lambda path, shared=True: None)
     monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
     components, counts = tmp_path / 'components.json', tmp_path / 'counts.json'
-    components.write_text(json.dumps({'t/own_node': ['ccownfolderpkg']}), encoding='utf-8')
+    components.write_text(json.dumps(_handed({'t/own_node': ['ccownfolderpkg']})), encoding='utf-8')
 
     code = cli.main(
         ['--verbose', '--own-folder', str(shared), '--counts-file', str(counts), '--components-file', str(components)]
@@ -822,7 +965,7 @@ def test_own_folder_process_refuses_a_component_handed_on_that_no_longer_holds_i
     installed = []
     monkeypatch.setattr(cli, 'depends', lambda path, shared=True: installed.append(path))
     components, counts = tmp_path / 'components.json', tmp_path / 'counts.json'
-    components.write_text(json.dumps(handed), encoding='utf-8')
+    components.write_text(json.dumps(_handed(handed)), encoding='utf-8')
 
     code = cli.main(
         [
@@ -857,7 +1000,7 @@ def test_own_folder_process_checks_the_packages_its_run_selected_in_a_component(
     monkeypatch.setattr(cli, 'depends', lambda path, shared=True: None)
     monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
     components, counts = tmp_path / 'components.json', tmp_path / 'counts.json'
-    components.write_text(json.dumps({'t/own_node': ['ccotherpkg']}), encoding='utf-8')
+    components.write_text(json.dumps(_handed({'t/own_node': ['ccotherpkg']})), encoding='utf-8')
     own = str(two_components['own_node'])
 
     code = cli.main(
@@ -871,24 +1014,118 @@ def test_own_folder_process_checks_the_packages_its_run_selected_in_a_component(
     assert code == 0
 
 
-def test_own_folder_process_refuses_a_package_handed_on_that_its_component_no_longer_imports(
-    two_components, monkeypatch, tmp_path, capsys
+@pytest.mark.parametrize(
+    'before, after',
+    [
+        ('import ccownfolderpkg\nimport ccotherpkg\n', 'import ccownfolderpkg\n'),
+        ('from ccownfolderpkg import old_api\n', 'from ccownfolderpkg import new_api\n'),
+    ],
+    ids=['package-dropped', 'symbol-changed'],
+)
+def test_own_folder_process_refuses_a_component_whose_contract_changed_after_its_run_selected(
+    two_components, monkeypatch, tmp_path, capsys, before, after
 ):
     """The sources changed after the run selected: the process does not check other work, or none, in its place."""
+    source = two_components['own_node'].parent / 'node.py'
+    source.write_text(before, encoding='utf-8')
+    handed = _handed({'t/own_node': ['ccownfolderpkg']})
+    source.write_text(after, encoding='utf-8')
     installed = []
     monkeypatch.setattr(cli, 'depends', lambda path, shared=True: installed.append(path))
     components, counts = tmp_path / 'components.json', tmp_path / 'counts.json'
-    components.write_text(json.dumps({'t/own_node': ['ccownfolderpkg', 'ccotherpkg']}), encoding='utf-8')
+    components.write_text(json.dumps(handed), encoding='utf-8')
     own = str(two_components['own_node'])
 
     code = cli.main(['--own-folder', own, '--counts-file', str(counts), '--components-file', str(components)])
 
-    assert f'error: t/own_node/ccotherpkg no longer imported, which the run handed on with {own}' in (
+    assert f'error: the contract of t/own_node changed after the run that handed on {own} selected its checks' in (
         capsys.readouterr().err
     )
     assert installed == []
     assert not counts.exists()
     assert code == 2
+
+
+def test_own_folder_process_checks_the_contract_it_admitted_though_the_sources_change_during_its_install(
+    two_components, monkeypatch, tmp_path, capsys
+):
+    """The process reads each handed contract once, before its install: a change of the sources after it is not read."""
+    _with_second_package(two_components, tmp_path)
+    source = two_components['own_node'].parent / 'node.py'
+    handed = _handed({'t/own_node': ['ccownfolderpkg']})
+    monkeypatch.setattr(
+        cli, 'depends', lambda path, shared=True: source.write_text('import ccotherpkg\n', encoding='utf-8')
+    )
+    monkeypatch.setattr(cli, 'use_constraints_of', lambda path: None)
+    components, counts = tmp_path / 'components.json', tmp_path / 'counts.json'
+    components.write_text(json.dumps(handed), encoding='utf-8')
+    own = str(two_components['own_node'])
+
+    code = cli.main(
+        ['--verbose', '--own-folder', own, '--counts-file', str(counts), '--components-file', str(components)]
+    )
+
+    out = capsys.readouterr().out
+    assert '[OK  ] t/own_node/ccownfolderpkg' in out
+    assert json.loads(counts.read_text(encoding='utf-8')) == {'passed': 1, 'skipped': 0, 'failed': 0}
+    assert code == 0
+
+
+@pytest.mark.parametrize(
+    'given',
+    ['not json', json.dumps(['t/own_node']), json.dumps({'t/own_node': ['ccownfolderpkg']})],
+    ids=['not-json', 'components-only', 'packages-only'],
+)
+def test_own_folder_process_refuses_a_components_file_that_is_not_a_runs_selection(
+    two_components, monkeypatch, tmp_path, capsys, given
+):
+    """A components file without each component's packages and contract digest is refused before any install."""
+    installed = []
+    monkeypatch.setattr(cli, 'depends', lambda path, shared=True: installed.append(path))
+    components, counts = tmp_path / 'components.json', tmp_path / 'counts.json'
+    components.write_text(given, encoding='utf-8')
+    own = str(two_components['own_node'])
+
+    code = cli.main(['--own-folder', own, '--counts-file', str(counts), '--components-file', str(components)])
+
+    assert f'error: {components} is not a selection handed on by a run: ' in capsys.readouterr().err
+    assert installed == []
+    assert not counts.exists()
+    assert code == 2
+
+
+# Every component of the scanned trees, digested in a process started as the run starts its processes of their own
+_DIGESTS = """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from contract_checks import cli
+
+lines = [str(hash('contract-checks'))] + [
+    f'{tree.name}/{component_dir.name} {cli._contract_digest(cli.extract_component(tree, component_dir))}'
+    for tree in cli.SCANNED_TREES
+    for component_dir in cli.iter_components(tree)
+]
+Path(sys.argv[2]).write_text('\\n'.join(lines), encoding='utf-8')
+"""
+
+
+def test_a_contract_has_the_same_digest_in_another_process(tmp_path):
+    """Two processes started as the run starts its own, each hashing strings its own way, digest every component alike."""
+    script = tmp_path / 'digests.py'
+    script.write_text(_DIGESTS, encoding='utf-8')
+    source = str(Path(cli.__file__).resolve().parents[1])
+    written = [tmp_path / 'digests-1.txt', tmp_path / 'digests-2.txt']
+    # Side by side: each reads every component of the scanned trees
+    processes = [subprocess.Popen([sys.executable, str(script), source, str(path)]) for path in written]
+
+    assert [process.wait(timeout=600) for process in processes] == [0, 0]
+    (hash_one, *one), (hash_two, *two) = (path.read_text(encoding='utf-8').splitlines() for path in written)
+    # A digest that took anything from the string hashing would differ between the two
+    assert hash_one != hash_two
+    assert len(one) > 100
+    assert one == two
 
 
 def test_run_hands_on_the_packages_it_selected_in_each_component(two_components, monkeypatch, tmp_path):
@@ -909,7 +1146,14 @@ def test_run_hands_on_the_packages_it_selected_in_each_component(two_components,
 
     cli.main([])
     cli.main(['--package=ccotherpkg'])
-    assert handed == [{'t/own_node': ['ccownfolderpkg', 'ccotherpkg']}, {'t/own_node': ['ccotherpkg']}]
+    assert [_packages(given) for given in handed] == [
+        {'t/own_node': ['ccownfolderpkg', 'ccotherpkg']},
+        {'t/own_node': ['ccotherpkg']},
+    ]
+    assert handed == [
+        _handed({'t/own_node': ['ccownfolderpkg', 'ccotherpkg']}),
+        _handed({'t/own_node': ['ccotherpkg']}),
+    ]
 
 
 @pytest.mark.parametrize('marker', ['disable', 'skip-install'])
