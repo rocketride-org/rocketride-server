@@ -4398,7 +4398,7 @@ export class RocketRideClient extends DAPClient {
 	 * `<audio>`, and `<iframe>` elements for native browser streaming.
 	 *
 	 * @param path - Relative path within the account store (a leading `/` or `\` is refused before anything is sent)
-	 * @param expiresIn - URL validity in seconds (default 3600)
+	 * @param expiresIn - URL validity in seconds (1 to 3600, default 3600)
 	 * @param downloadName - If set, the URL forces a browser download with this
 	 *   filename (`Content-Disposition: attachment`). This is the only reliable
 	 *   way to control the download filename for cross-origin cloud URLs, where

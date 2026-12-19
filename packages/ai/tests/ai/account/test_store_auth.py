@@ -1025,6 +1025,26 @@ class TestSignedFetchUrls:
         assert self._claim(url)['v'] == FETCH_CLAIM_VERSION
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_expires', [0, -10, True, False, 60.5, '60'])
+    async def test_get_url_rejects_non_positive_or_non_int_expires_in(self, store, bad_expires):
+        """Non-positive or non-int expires_in is rejected by FileStore.get_url."""
+        fs = _fs(store, _account())
+        with pytest.raises(ValueError, match='positive integer'):
+            await fs.get_url('reports/q1.csv', expires_in=bad_expires)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('expires_in', [1, 3600])
+    async def test_get_url_accepts_boundary_expires_in(self, store, expires_in):
+        """Boundary lifetimes 1s and 3600s mint valid claims matching the requested window."""
+        import time
+
+        fs = _fs(store, _account())
+        before = int(time.time())
+        url = await fs.get_url('reports/q1.csv', expires_in=expires_in)
+        exp = self._claim(url)['exp']
+        assert before + expires_in <= exp <= int(time.time()) + expires_in
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ('label', 'claim'),
         [
