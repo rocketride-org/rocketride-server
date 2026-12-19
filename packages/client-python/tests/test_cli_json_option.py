@@ -135,11 +135,26 @@ class TestBareJson:
         assert args.json == '-'
         assert args.path == 'docs'
 
-    def test_arguments_after_args_stay_the_pipelines(self):
-        args = cli_main.setup_parser().parse_args(['start', '--pipeline', 'p.pipe', '--args', 'a', '--json'])
+    def test_trailing_cli_flags_after_args_are_parsed_not_swallowed(self):
+        parser = cli_main.setup_parser()
+        args = parser.parse_args(
+            ['start', '--pipeline', 'p.pipe', '--args', 'a', 'b', '--threads', '64', '--token', 'ov_1', '--json']
+        )
+        assert args.json == '-'
+        assert args.threads == 64
+        assert args.token == 'ov_1'
+        assert args.pipeline_args == ['a', 'b']
 
-        assert args.json is None
-        assert args.pipeline_args == ['a', '--json']
+        upload = parser.parse_args(
+            ['upload', 'sample.txt', '--pipeline', 'p.pipe', '--args', 'a', '--json', '--args', 'b']
+        )
+        assert upload.json == '-'
+        assert upload.pipeline_args == ['a', 'b']
+        assert upload.files == ['sample.txt']
+
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(['start', '--pipeline', 'p.pipe', '--args'])
+        assert exc.value.code == 2
 
     def test_the_diff_format_flag_is_untouched(self):
         args = cli_main.setup_parser().parse_args(['diff', '--json', 'old.pipe', 'new.pipe'])

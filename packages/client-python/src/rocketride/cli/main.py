@@ -105,7 +105,7 @@ class _Parser(argparse.ArgumentParser):
             _JSON_FLAG in action.option_strings and action.nargs == argparse.OPTIONAL for action in self._actions
         )
         if args is not None and shared_json:
-            # Everything after a REMAINDER option (start/upload --args) belongs to the pipeline
+            # Everything after a REMAINDER option belongs to another command, not this CLI
             remainder = {
                 flag for action in self._actions if action.nargs == argparse.REMAINDER for flag in action.option_strings
             }
@@ -315,7 +315,7 @@ def setup_parser() -> argparse.ArgumentParser:
         '--threads', type=positive_count, default=4, help='Number of threads (default: %(default)s)'
     )
     start_parser.add_argument(
-        '--args', dest='pipeline_args', nargs=argparse.REMAINDER, help='Additional pipeline arguments'
+        '--args', dest='pipeline_args', action='extend', nargs='+', help='Additional pipeline arguments'
     )
 
     # ── stop ─────────────────────────────────────────────────────────────
@@ -352,7 +352,7 @@ def setup_parser() -> argparse.ArgumentParser:
         help='Maximum number of concurrent file uploads (default: %(default)s)',
     )
     upload_parser.add_argument(
-        '--args', dest='pipeline_args', nargs=argparse.REMAINDER, help='Additional pipeline arguments'
+        '--args', dest='pipeline_args', action='extend', nargs='+', help='Additional pipeline arguments'
     )
 
     # ── validate ─────────────────────────────────────────────────────────
