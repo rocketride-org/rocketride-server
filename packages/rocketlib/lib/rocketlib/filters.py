@@ -1067,7 +1067,7 @@ def _avi_declared_size(payload: Any) -> Optional[int]:
         return None
     try:
         data = json.loads(bytes(payload).decode('utf-8'))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None
