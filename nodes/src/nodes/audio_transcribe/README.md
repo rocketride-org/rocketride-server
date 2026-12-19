@@ -19,16 +19,16 @@ stamped with the timestamp of its first segment. Pick it when a pipeline
 needs spoken content as text, rather than local playback or speech synthesis.
 Transcription runs through `ai.common.models.Whisper`: it routes to the model
 server when the engine is started with `--modelserver`, otherwise it runs
-locally via `faster-whisper`; no API key is required either way. When a
-`documents` listener is attached, it also writes one document per merged
-sentence; the declared lanes remain the `text` outputs below.
+locally via `faster-whisper`; no API key is required either way. On the
+`documents` lane it writes one document per merged sentence, with its
+timestamp.
 
 ## Lanes
 
 | Lane in | Lane out | Description |
 | --- | --- | --- |
-| `audio` | `text` | Transcribe the audio stream into merged text sentences. |
-| `video` | `text` | Transcribe audio decoded from the video stream into merged text sentences. |
+| `audio` | `text`, `documents` | Transcribe the audio stream into merged text sentences. |
+| `video` | `text`, `documents` | Transcribe audio decoded from the video stream into merged text sentences. |
 
 ## Profiles
 

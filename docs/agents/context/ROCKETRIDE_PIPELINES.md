@@ -299,7 +299,7 @@ your source lane and produces the target lane (e.g. `frame_grabber`: video → i
 | `questions` | `qdrant` (search mode) | `documents`, `answers`, `questions` |
 | `questions` | `llm_openai` | `answers` |
 | `image` | `ocr` | `text`, `table` |
-| `audio` | `audio_transcribe` | `text` |
+| `audio` | `audio_transcribe` | `text`, `documents` |
 | `tags` | `llamaparse` / `landing_ai_parse` / `reducto` | `text`, `table` (Pattern 16) |
 | `text`, `answers` | `audio_tts` / `tts_openai` / `tts_elevenlabs` | `audio` (Pattern 17) |
 | `video` | `twelvelabs` | `text` (Pattern 19) |
