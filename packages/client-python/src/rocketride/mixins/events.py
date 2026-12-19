@@ -45,8 +45,8 @@ Usage:
     # Create client with event handling
     client = RocketRideClient("ws://localhost:8080", "your_api_key", on_event=handle_upload_progress)
 
-    # Subscribe to specific event types
-    await client.set_events(token, ['apaevt_status_upload', 'apaevt_status_processing'])
+    # Subscribe to specific event categories
+    await client.set_events(token, ['SUMMARY', 'TASK'])
 """
 
 import asyncio
@@ -583,30 +583,28 @@ class EventMixin(DAPClient):
         Raises:
             RuntimeError: If event subscription fails
 
-        Available Event Types:
-            - 'apaevt_status_upload': File upload progress and completion
-            - 'apaevt_status_processing': Pipeline processing updates
-            - 'apaevt_status_completion': Operation completion events
-            - 'apaevt_status_error': Error and warning notifications
-            - 'apaevt_status_pipeline': Pipeline lifecycle events
+        Available Event Types (EVENT_TYPE names, case-insensitive):
+            - 'SUMMARY': Periodic consolidated status updates
+            - 'DETAIL': Real-time detailed processing events
+            - 'TASK': Pipeline lifecycle events (begin, end, restart, running)
+            - 'FLOW': Pipeline execution flow and trace events
+            - 'OUTPUT': Standard output and logging messages
+            - 'SSE': Server-sent events from streaming nodes
+            - 'DEBUGGER': Debug protocol events
+            - 'BILLING': Billing events
+            - 'DEPLOY': Deploy rail events
+            - 'ALL': All standard event categories (excludes OPS)
+            - 'NONE': Unsubscribe from all events
 
         Example:
-            # Subscribe to upload and processing events
-            await client.set_events(token, [
-                'apaevt_status_upload',
-                'apaevt_status_processing'
-            ])
+            # Subscribe to status summaries and task lifecycle events
+            await client.set_events(token, ['SUMMARY', 'TASK'])
 
             # Now upload files and receive progress events
             results = await client.send_files(files, token)
 
-            # Subscribe to all status events
-            await client.set_events(token, [
-                'apaevt_status_upload',
-                'apaevt_status_processing',
-                'apaevt_status_completion',
-                'apaevt_status_error'
-            ])
+            # Subscribe to summaries, flow traces, and SSE
+            await client.set_events(token, ['SUMMARY', 'FLOW', 'SSE'])
         """
         # Build event subscription args
         validated = self._validate_monitor_types(event_types, 'event_types')

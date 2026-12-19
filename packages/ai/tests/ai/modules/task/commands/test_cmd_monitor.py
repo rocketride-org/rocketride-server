@@ -952,18 +952,37 @@ async def test_on_rrext_monitor_with_int_types():
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_monitor_with_unknown_string_in_list_is_ignored():
-    """An unknown name in the string list is silently skipped (warning printed)."""
+async def test_on_rrext_monitor_rejects_unknown_string_in_list_and_preserves_subscription():
+    """An unknown name in types raises TASK_INVALID_ARGUMENT and leaves any existing monitor untouched."""
+    from ai.modules.task.types import TaskError
+
     server = MagicMock()
     server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
     conn.get_token_slot = MagicMock(return_value=ADDRESS)
+    key = 'p.dev.user-1.proj-1.src-1'
+    conn._monitors[key] = EVENT_TYPE.TASK | EVENT_TYPE.SUMMARY
 
-    request = {'arguments': {'types': ['SUMMARY', 'NOPE_NOT_AN_EVENT']}}
-    await MonitorCommands.on_rrext_monitor(conn, request)
-    monitor_value = conn._monitors.get('p.dev.user-1.proj-1.src-1')
-    assert monitor_value & EVENT_TYPE.SUMMARY
+    for bad_types in (
+        ['SUMMARY', 'NOPE_NOT_AN_EVENT'],
+        ['apaevt_status_upload', 'apaevt_status_error'],
+        'TASK',
+        '²',
+        True,
+        [123],
+        4096,
+        -1,
+    ):
+        with pytest.raises(TaskError) as raised:
+            await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': bad_types}})
+        assert raised.value.code == TaskError.INVALID_ARGUMENT
+        assert raised.value.field == 'types'
+        assert conn._monitors[key] == (EVENT_TYPE.TASK | EVENT_TYPE.SUMMARY)
+
+    # Explicit empty list still unsubscribes cleanly
+    await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': []}})
+    assert key not in conn._monitors
 
 
 @pytest.mark.asyncio
