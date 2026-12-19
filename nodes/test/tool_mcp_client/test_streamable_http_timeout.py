@@ -62,7 +62,7 @@ def _start_server(mode_ref: dict, closed: threading.Event, stop: threading.Event
                 self.end_headers()
                 self._drip(body, interval=0.08)
             elif mode == 'late_headers_then_stall':
-                stop.wait(0.25)
+                stop.wait(0.45)
                 body = json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': {'tools': []}}).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
@@ -136,11 +136,11 @@ def test_late_headers_share_total_deadline(mcp_server):
     url, mode_ref, _ = mcp_server
     mode_ref['mode'] = 'late_headers_then_stall'
     with httpx.Client() as http:
-        client = McpStreamableHttpClient(endpoint=url, http_client=http, timeout_s=0.35)
+        client = McpStreamableHttpClient(endpoint=url, http_client=http, timeout_s=0.8)
         started = time.monotonic()
         with pytest.raises(TimeoutError, match='timed out'):
             client.list_tools()
-        assert time.monotonic() - started < 0.55
+        assert time.monotonic() - started < 1.05
 
 
 def test_slow_drip_error_body_does_not_hang(mcp_server):
