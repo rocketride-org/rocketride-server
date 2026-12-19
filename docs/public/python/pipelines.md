@@ -242,8 +242,9 @@ starting it and returns errors and warnings — cheap insurance before `use()`.
 
 ## Stop with `terminate()`
 
-`terminate(token)` stops the pipeline and frees server resources. Long-lived tasks
-without a `ttl` run until terminated.
+`terminate(token)` stops the pipeline and frees server resources. A task started
+without `ttl` stops after 15 minutes idle (the server default, 900 s); pass
+`ttl=0` for a task that runs until you terminate it.
 
 ## Discover services
 
