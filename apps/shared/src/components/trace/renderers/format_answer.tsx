@@ -30,12 +30,30 @@ export interface AnswerFields {
 	answer?: string | Record<string, unknown> | unknown[];
 	expectJson?: boolean;
 	tokens?: TokenUsage;
+	/** Set instead of `answer` when the model call or agent run failed. */
+	error?: { code?: string; message?: string };
 }
 
-/** Short summary string for the collapsed row — first line of the answer. */
+/** The codes an answer's error can have (AnswerError in the client). */
+const ANSWER_ERROR_CODES: ReadonlySet<string> = new Set(['tools_unsupported', 'invalid_request', 'provider_error']);
+
+/**
+ * Whether an `answers` entry is a failed model call or agent run: `{ error: { code, message } }`
+ * with a string message and a known code. A JSON answer that only has an `error` field is not one.
+ */
+export function isAnswerErrorEntry(v: unknown): v is { error: { code: string; message: string } } {
+	const e = v !== null && typeof v === 'object' ? (v as { error?: unknown }).error : undefined;
+	if (e === null || typeof e !== 'object') return false;
+	const { code, message } = e as Record<string, unknown>;
+	return typeof message === 'string' && typeof code === 'string' && ANSWER_ERROR_CODES.has(code);
+}
+
+/** Short summary string for the collapsed row — first line of the answer, or the failure. */
 export function summaryAnswerFields(a: AnswerFields | null | undefined): string {
-	if (!a?.answer) return '';
-	const s = typeof a.answer === 'string' ? a.answer : JSON.stringify(a.answer);
+	let s: string;
+	if (a?.error) s = `Failed: ${a.error.message ?? a.error.code ?? ''}`;
+	else if (!a?.answer) return '';
+	else s = typeof a.answer === 'string' ? a.answer : JSON.stringify(a.answer);
 	return s.length > 60 ? s.slice(0, 60) + '\u2026' : s;
 }
 
@@ -66,6 +84,15 @@ export function renderAnswerFields(a: AnswerFields | null | undefined): ReactEle
 
 	return (
 		<div>
+			{a.error && (
+				<div style={RS.section}>
+					<div style={RS.label}>Error{a.error.code ? ` (${a.error.code})` : ''}</div>
+					<div style={RS.sectionContent}>
+						<div style={{ ...RS.textBlock, borderLeft: '3px solid var(--rr-color-error)' }}>{a.error.message}</div>
+					</div>
+				</div>
+			)}
+
 			{answer != null && (
 				<div style={RS.section}>
 					<div style={RS.label}>Answer{isJson ? ' (JSON)' : ''}</div>

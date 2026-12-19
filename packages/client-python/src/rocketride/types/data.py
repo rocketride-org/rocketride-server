@@ -122,6 +122,11 @@ class PIPELINE_RESULT(TypedDict, total=False):
 
     result_types: Optional[Dict[str, str]]  # Map of field names to their data type identifiers
 
+    # Why the agent's run stopped, when an agent answered and reported it: 'done', or why the
+    # answer is not a finished one ('max_waves', 'empty_plan', 'error'). With several agent
+    # answers, the first reason other than 'done'. Answer.fromResult reads it as agentStopReason.
+    stop_reason: str
+
     # Dynamic fields based on result_types mapping - accessed via dict key syntax
     # Common field names: "text", "output", "content", "data", "result", "answers"
     # Field types determined by result_types values

@@ -101,6 +101,10 @@ describe('Question turn mode', () => {
 		expect(answer.message).toBeUndefined();
 	});
 
+	it("reads an agent result's stop reason", () => {
+		expect(Answer.fromResult(FIXTURE.agentResult).agentStopReason).toBe('max_waves');
+	});
+
 	it('names the key when the result has no entry under it', () => {
 		expect(() => Answer.fromResult({} as never)).toThrow("no 'answers' entry in the result");
 		expect(() => Answer.fromResult({ answers: [] } as never)).toThrow("no 'answers' entry in the result");

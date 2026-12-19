@@ -400,3 +400,25 @@ def test_a_binary_file_describes_its_stream_on_begin(mime_type, writer):
 
     # The bytes still go out on their own write, untouched by the metadata
     assert getattr(pipe, writer).call_args_list[1].args[2] == data
+
+
+# ---------------------------------------------------------------------------
+# What is posted back
+# ---------------------------------------------------------------------------
+
+
+def test_a_failed_model_call_is_not_posted_as_the_reply():
+    """A failed model call or agent run is an error entry, not text: the bot posts nothing for it."""
+    ep = _make_endpoint()
+    entry = MagicMock(name='entry')
+    entry.response.toDict.return_value = {
+        'answers': [{'error': {'code': 'provider_error', 'message': 'the model provider call failed (NotFoundError)'}}]
+    }
+
+    with patch('telegram.IEndpoint.getObject', return_value=entry):
+        assert ep._run_text_pipeline('hello', 42) == ''
+
+    # A JSON answer that only has an `error` field is an answer, and is posted
+    entry.response.toDict.return_value = {'answers': [{'error': 'none found'}]}
+    with patch('telegram.IEndpoint.getObject', return_value=entry):
+        assert ep._run_text_pipeline('hello', 42) == {'error': 'none found'}

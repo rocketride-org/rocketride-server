@@ -60,7 +60,14 @@ export interface PIPELINE_RESULT {
 	 */
 	result_types?: Record<string, string>;
 
-	/** 
+	/**
+	 * Why the agent's run stopped, when an agent answered and reported it: 'done', or why the
+	 * answer is not a finished one ('max_waves', 'empty_plan', 'error'). With several agent
+	 * answers, the first reason other than 'done'. `Answer.fromResult` reads it as `agentStopReason`.
+	 */
+	stop_reason?: string;
+
+	/**
 	 * Dynamic fields containing processed data based on result_types mapping.
 	 * 
 	 * Field names and types are determined by the result_types object:

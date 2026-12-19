@@ -71,4 +71,6 @@ test('readDocument: the parent file name, the passage, chunk and score', () => {
 
 test('plainTextOf: text lanes and text answers, records as JSON', () => {
 	assert.equal(plainTextOf({ result_types: { answers: 'answers', text: 'text' }, answers: ['A', { b: 1 }], text: ['T'] }), 'A\n\n{"b":1}\n\nT');
+	// a failed call is an error, and stays out of the next question's history
+	assert.equal(plainTextOf({ result_types: { answers: 'answers' }, answers: ['A', { error: { code: 'provider_error', message: 'bad key' } }] }), 'A');
 });

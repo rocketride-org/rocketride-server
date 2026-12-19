@@ -13,6 +13,7 @@ All notable changes to this project are documented in this file.
 
 - The credential test calls the authenticated `GET /status`, so it checks the Base URL and the key together.
 - A single result's token counts (`tokens`: `input`, `output`, `cache_read`, `cache_creation`, which the server adds for text and JSON answers) are under `_rocketride.tokens`. They are not lifted to the top level, where every other key is a pipeline lane.
+- An agent's stop reason (`stop_reason`: `done`, `max_waves`, `empty_plan` or `error`) is under `_rocketride.agentStopReason`, not lifted as a lane. A failed model call or agent run is an `{"error": {...}}` entry in the answers lane, with what it billed inside it, so its tokens are not in `_rocketride.tokens`.
 
 ## [0.1.0]
 

@@ -1222,8 +1222,11 @@ ORDER BY table_schema, table_name, ordinal_position"""
         Anything that genuinely carries no rows raises rather than leaving an
         unexplained empty table. The error describes the text (its length and
         the kind of its first character) and never quotes it: the text is the
-        caller's content, and the error reaches the engine log.
+        caller's content, and the error reaches the engine log. A failed model
+        call or agent run fails the run, as its error text did when it was text.
         """
+        if answer.error is not None:
+            raise RuntimeError(f'db_hotdata: the answer is a failed model call or agent run: {answer.error.message}')
         try:
             payload = answer.getJson()
         except (ValueError, TypeError):

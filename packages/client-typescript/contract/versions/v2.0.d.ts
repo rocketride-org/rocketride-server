@@ -631,6 +631,12 @@ export interface PIPELINE_RESULT {
      */
     result_types?: Record<string, string>;
     /**
+     * Why the agent's run stopped, when an agent answered and reported it: 'done', or why the
+     * answer is not a finished one ('max_waves', 'empty_plan', 'error'). With several agent
+     * answers, the first reason other than 'done'. `Answer.fromResult` reads it as `agentStopReason`.
+     */
+    stop_reason?: string;
+    /**
      * Dynamic fields containing processed data based on result_types mapping.
      *
      * Field names and types are determined by the result_types object:
@@ -720,11 +726,14 @@ export interface AssistantMessage {
 export type Message = UserMessage | AssistantMessage;
 export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "refusal";
 /**
- * Why a turn produced no message. `tools_unsupported` and `invalid_request` are decided
+ * Why a question produced no answer. `tools_unsupported` and `invalid_request` are decided
  * before any provider call. `invalid_request` means two tool names become the same provider
  * name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
  * A Question sent with a broken turn rule is refused when the engine reads it.
- * `provider_error` gives only the exception type; the full text is in the engine log.
+ * `provider_error` means the model call failed. For a turn it gives only the exception
+ * type, and the full text is in the engine log; for a plain question it also gives the
+ * provider's message, with keys and URLs removed. An agent's failed run has this code
+ * too, whatever failed, and `message` says why.
  */
 export interface AnswerError {
     code: "tools_unsupported" | "invalid_request" | "provider_error";
@@ -787,14 +796,21 @@ export declare class Answer {
     message?: AssistantMessage;
     /** Why the model stopped. `tool_use` means `toolCalls` are waiting for results. */
     stopReason?: StopReason;
-    /** Set instead of `message` when the turn failed. */
+    /** Set, with no text, when the model call or the agent's run failed. */
     error?: AnswerError;
     /** Token usage of the turn. */
     tokens?: Record<string, unknown>;
+    /**
+     * Why an agent's run stopped, when the agent reports it: `done`, or why the answer is not
+     * a finished one, such as `max_waves` or `error`. Read from the result's `stop_reason`.
+     */
+    agentStopReason?: string;
     constructor(expectJson?: boolean);
     /**
-     * Read the answer a turn-mode `client.chat()` call returned (the last entry under `key`).
-     * A text entry, which an engine that predates turn mode returns, gives a text Answer.
+     * Read the answer a `client.chat()` call returned (the last entry under `key`). For a turn,
+     * `message` and `stopReason` are set. When the model call or the agent's run failed, `error`
+     * is set and there is no text. Otherwise it is a text Answer. `agentStopReason` is the
+     * result's `stop_reason`, when an agent reported one.
      */
     static fromResult(result: PIPELINE_RESULT, key?: string): Answer;
     /** The calls in this turn, in the order the model made them. Empty for a text answer. */

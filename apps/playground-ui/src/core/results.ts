@@ -52,8 +52,11 @@ export function lanesOf(result: ResultBody | undefined | null): ResultLane[] {
 // ANSWERS
 // =============================================================================
 
-/** An answer item as drawn: text, or a record of fields. */
-export type AnswerItem = { kind: 'text'; text: string } | { kind: 'record'; record: Record<string, unknown> };
+/** The codes a failed call's entry can have (AnswerError in the client). */
+const ANSWER_ERROR_CODES: ReadonlySet<string> = new Set(['tools_unsupported', 'invalid_request', 'provider_error']);
+
+/** An answer item as drawn: text, a record of fields, or a failed model call or agent run. */
+export type AnswerItem = { kind: 'text'; text: string } | { kind: 'record'; record: Record<string, unknown> } | { kind: 'error'; message: string };
 
 /**
  * Whether a value is a plain object (not an array, not null).
@@ -66,13 +69,15 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * One `answers` item as text or a record. A string holding a JSON object is
- * a record; anything else that is not an object is text.
+ * One `answers` item as text, a record or an error. A failed model call or
+ * agent run is an entry `{ error: { code, message } }` with a known code. A string holding a
+ * JSON object is a record; anything else that is not an object is text.
  *
  * @param item - The item as returned.
  * @returns The drawn form.
  */
 export function readAnswer(item: unknown): AnswerItem {
+	if (isRecord(item) && isRecord(item.error) && typeof item.error.message === 'string' && ANSWER_ERROR_CODES.has(item.error.code as string)) return { kind: 'error', message: item.error.message };
 	if (isRecord(item)) return { kind: 'record', record: item };
 	if (typeof item === 'string') {
 		const trimmed = item.trim();
@@ -209,6 +214,7 @@ export function readDocument(item: unknown): DocumentPassage {
 /**
  * A close body's answer as plain text, for a message's fallback `text` and
  * for the next question's history: the text lanes and text answers joined.
+ * A failed call adds nothing.
  *
  * @param result - The close body.
  * @returns The text ('' when the answer carries none).
@@ -219,7 +225,8 @@ export function plainTextOf(result: ResultBody | undefined | null): string {
 		if (lane.type !== 'answers' && lane.type !== 'text') continue;
 		for (const item of lane.items) {
 			const read = readAnswer(item);
-			parts.push(read.kind === 'text' ? read.text : JSON.stringify(read.record));
+			if (read.kind === 'text') parts.push(read.text);
+			else if (read.kind === 'record') parts.push(JSON.stringify(read.record));
 		}
 	}
 	return parts.join('\n\n');

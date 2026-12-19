@@ -21,6 +21,8 @@
 # SOFTWARE.
 # =============================================================================
 
+import copy
+
 from rocketlib import warning, Entry, IInstanceBase
 from ai.common.schema import Answer
 
@@ -29,7 +31,8 @@ from .convert import convert_payload
 
 class IInstance(IInstanceBase):
     # Converted payloads collected since the last flush, emitted by flush.
-    # Each entry is (expectJson: bool, payload) — see writeAnswers/flush.
+    # Each entry is (expectJson: bool, payload), or (None, a failed call's copied Answer)
+    # — see writeAnswers/flush.
     pending: list = None
 
     def open(self, object: Entry):
@@ -75,16 +78,22 @@ class IInstance(IInstanceBase):
         suppressed and this node re-emits every record itself in ``flush``, so
         each answer appears exactly once. Source-currency fact records are
         enriched with a ``converted`` value plus provenance; everything else
-        (plain text, non-fact JSON, non-matching currencies) is forwarded
+        (plain text, a failed call's error, non-fact JSON, non-matching currencies) is forwarded
         unchanged. Records are never dropped.
 
         Only JSON-lane answers (``isJson()`` — i.e. ``expectJson``) are treated
         as facts. A plain-text answer whose text merely looks like JSON is left
         on the text lane verbatim, preserving its ``expectJson=False`` flag.
 
-        The payload is extracted here (not the ``Answer`` object) so nothing
-        depends on the engine reusing the object after this call returns.
+        The payload (or a copy of a failed call's ``Answer``) is kept here, not the
+        object itself, so nothing depends on the engine reusing the object after this call returns.
         """
+        # A failed model call or agent run carries an error and no text: it goes on as it came
+        if answer is not None and answer.error is not None:
+            self.pending.append((None, copy.deepcopy(answer)))
+            self.preventDefault()
+            return
+
         payload = None
         if answer is not None and answer.isJson():
             try:
@@ -113,6 +122,10 @@ class IInstance(IInstanceBase):
 
         # Re-emit each answer on the lane it arrived on: JSON stays JSON, text stays text
         for expect_json, data in pending:
+            if expect_json is None:
+                # A failed call's answer, unchanged
+                self.instance.writeAnswers(data)
+                continue
             out = Answer(expectJson=expect_json)
             out.setAnswer(data)
             self.instance.writeAnswers(out)

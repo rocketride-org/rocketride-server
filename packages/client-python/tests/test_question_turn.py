@@ -92,6 +92,11 @@ def test_answer_from_a_text_result_is_a_text_answer():
     assert answer.message is None and answer.toolCalls() == []
 
 
+def test_answer_from_an_agent_result_carries_its_stop_reason():
+    """A best-effort answer is marked by why the run stopped."""
+    assert Answer.fromResult(FIXTURE['agentResult']).agentStopReason == 'max_waves'
+
+
 @pytest.mark.parametrize(
     'update, rule',
     [

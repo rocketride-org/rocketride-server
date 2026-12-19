@@ -41,6 +41,7 @@ import pytest
 from rocketlib.config import ConfigError
 
 from rocketlib import IGlobalBase
+from ai.common.schema import Answer, AnswerError
 from nodes.schema_validate.IInstance import IInstance
 
 
@@ -49,8 +50,10 @@ class FakeAnswer:
 
     ``isJson()`` returns ``expectJson``; ``getJson()`` parses the stored value
     (raising ValueError on non-JSON text, like the real one); ``getText()``
-    stringifies it.
+    stringifies it. ``error`` is unset, as on a reply.
     """
+
+    error = None
 
     def __init__(self, expectJson=False):
         self.expectJson = expectJson
@@ -218,6 +221,14 @@ def test_prevent_default_and_emit_exactly_once():
     assert captured.answers[0].expectJson is True
     assert captured.answers[1].expectJson is False
     assert captured.answers[1].getText() == 'hello'
+
+
+def test_a_failed_call_goes_on_as_an_error_not_as_empty_text():
+    inst, captured = _build_instance()
+    inst.open(types.SimpleNamespace())
+    inst.writeAnswers(Answer(error=AnswerError(code='provider_error', message='bad key')))
+    inst.flush()
+    assert [answer.error.message for answer in captured.answers] == ['bad key']
 
 
 def test_each_answer_goes_out_once_however_often_the_node_is_flushed():
