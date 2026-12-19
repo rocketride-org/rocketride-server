@@ -217,6 +217,40 @@ async def test_on_a_private_engine_an_unowned_binding_is_the_owners(catalog, eng
     ops.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_a_forgotten_controls_in_flight_tree_never_leaks_to_another_holder_on_private_engine(catalog, engines):
+    """Terminating control A mid-request routes A's remaining events to ops, never to control B on the same private engine."""
+    ts = _server()
+    a, b = await _two_holders(ts, shared=False)
+    assert not a.task.shared and a.task is b.task
+    engine = a.task
+    task_events, ops = _capture(ts)
+    _unlogged(engine)
+
+    # 1. Server-numbered trace whose owner is forgotten (and released from holds): stays out of B even past grace.
+    n = engine.next_trace()
+    wire = engine.trace_ref(n)
+    ts.trace_owners.claim(wire, a.key, 11)
+    ts.trace_owners.forget_control(a.key, now=1.0)
+    engine.release(a.key)
+    await engine._forward_task_event(EVENT_TYPE.FLOW, {'event': 'apaevt_flow', 'body': {'traceId': n, 'op': 'leave'}})
+    task_events.assert_not_awaited()
+    assert ops.await_count == 1
+
+    # 2. Directly claimed trace (outside next_trace) whose owner was forgotten: also routes to ops, not B.
+    ts.trace_owners.claim(engine.trace_ref(99), a.key, 11)
+    ts.trace_owners.forget_control(a.key)
+    await engine._forward_task_event(EVENT_TYPE.SSE, {'event': 'apaevt_sse', 'body': {'traceId': 99, 'type': 'x'}})
+    task_events.assert_not_awaited()
+    assert ops.await_count == 2
+
+    # 3. Known owner that no longer holds this engine: also routes to ops, never falls back to B.
+    ts.trace_owners.claim(engine.trace_ref(100), a.key, 11)
+    await engine._forward_task_event(EVENT_TYPE.SSE, {'event': 'apaevt_sse', 'body': {'traceId': 100, 'type': 'x'}})
+    task_events.assert_not_awaited()
+    assert ops.await_count == 3
+
+
 # =============================================================================
 # ENGINE-LEVEL OUTPUT
 # =============================================================================

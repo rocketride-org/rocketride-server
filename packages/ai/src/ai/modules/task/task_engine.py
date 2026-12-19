@@ -3546,6 +3546,17 @@ class TaskEngine(DAPBase):
         self._trace_numbers = getattr(self, '_trace_numbers', 0) + 1
         return self._trace_numbers
 
+    def _is_server_trace(self, trace_id: str) -> bool:
+        """Whether ``trace_id`` was numbered by ``next_trace`` on this engine (never an engine-started scan tree)."""
+        issued = getattr(self, '_trace_numbers', 0)
+        if issued <= 0:
+            return False
+        prefix = f'{self._server.node_id}.{self.engine_id}.'
+        if not trace_id.startswith(prefix):
+            return False
+        tail = trace_id[len(prefix) :]
+        return tail.isdigit() and 1 <= int(tail) <= issued
+
     def admit_binding(
         self, correlation_id: str, control_key: str, caller: Optional['AccountInfo'], *, dispatch: bool = False
     ) -> None:
@@ -5108,13 +5119,16 @@ class TaskEngine(DAPBase):
             # still reaches its owning control even after a promotion/restart moved
             # that control's hold onto another engine (R04-C04-07-b1).
             owner = self._server.trace_owners.owner(trace_id)
-            if owner is not None and (
-                owner.control_key in self._holds or (owner.late and self._own_trace(trace_id) is not None)
-            ):
-                return [(owner.control_key, owner.conn_id, owner.late)]
-            # Step 2: an unknown or released tree: on a private engine every
-            # binding is the owner's (a scan source's own getPipe has no
-            # record); on a shared one it is nobody's and goes to ops
+            if owner is not None:
+                if owner.control_key in self._holds or (owner.late and self._own_trace(trace_id) is not None):
+                    return [(owner.control_key, owner.conn_id, owner.late)]
+                return []
+            # Step 2: a tree that belonged to a server-dispatched request or a
+            # forgotten control never falls through to another holder; only an
+            # engine-originated (never-claimed) tree on a private engine reaches
+            # its holders (a scan source's own getPipe has no record).
+            if self._is_server_trace(trace_id) or self._server.trace_owners.is_forgotten(trace_id):
+                return []
             return holders if not self.shared else []
         # Step 3: engine-level. A private engine's output is its owner's. On a
         # shared engine only the status (projected per holder) and the task
