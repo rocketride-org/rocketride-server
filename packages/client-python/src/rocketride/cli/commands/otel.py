@@ -70,9 +70,10 @@ rather than --headers: command-line arguments land in shell history and are
 visible in process listings.
 
 Transport security: when any credential-bearing OTLP header is configured
-(from --headers or the OTEL_EXPORTER_OTLP_*HEADERS variables) and the
-effective collector endpoint is a NON-loopback cleartext one, the bridge
-refuses to start with exit code 2. Pass --insecure (or set
+(from --headers or the OTEL_EXPORTER_OTLP_*HEADERS variables), or the
+endpoint URL itself carries a credential (userinfo, or a credential-named
+query parameter), and the effective collector endpoint is a NON-loopback
+cleartext one, the bridge refuses to start with exit code 2. Pass --insecure (or set
 ROCKETRIDE_OTEL_ALLOW_INSECURE=1) to override on a trusted network.
 
 Requires the optional OpenTelemetry dependencies:

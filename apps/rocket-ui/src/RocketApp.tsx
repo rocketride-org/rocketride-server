@@ -33,7 +33,7 @@ import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import type { CSSProperties } from 'react';
 import type { ShellAppProps } from 'shell';
 import { commonStyles , parseToolDocUri } from 'shell';
-import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button } from 'shell';
+import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button, containerIdOf } from 'shell';
 import { AgentIcon } from 'shared/tools/agent/AgentIcon';
 import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
@@ -62,6 +62,7 @@ import DevToolReadmeProvider from './surfaces/pages/DevToolReadmeProvider';
 import DevToolMount from './surfaces/devtools/DevToolMount';
 import { ToolGlyph } from './surfaces/devtools/ToolGlyph';
 import { useDevToolPins } from './surfaces/devtools/devToolPins';
+import { railModules, SOURCE_CONTROL_MODULE, SOURCE_CONTROL_OFFERED_KEY } from './surfaces/devtools/moduleRail';
 import { CodiconExtensions } from 'shared/components/icons/Codicon';
 import { AgentSession } from 'shared/modules/agent/agent';
 import { setAgentHost } from 'shared/modules/agent/host';
@@ -69,10 +70,11 @@ import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
 import { createRocketAgentHost, feedApprovalSettings } from './agent/agentHost';
 import { saveDocumentEditor } from './agent/editorControls';
 import { saveUntitledCanvas } from './surfaces/pipelines/canvasDocument';
-import { AGENT_ENABLED } from 'shared/tools/agent/enabled';
 import { registerRocketHostOps } from './ops/hostOps';
 import { registerRocketFsOps } from './ops/fsOps';
 import { registerRocketAppDevOps } from './ops/appdevOps';
+import { ModeSlider } from './surfaces/mode/ModeSlider';
+import { useRocketMode } from './surfaces/mode/rocketMode';
 
 // This app IS the cloud host: its `host.*` implementations register once at
 // module scope on the root realm's bus (idempotent across remounts).
@@ -189,6 +191,10 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// changes — drives the commit / discard / stay prompt below.
 	const [modeSwitchBlocked, setModeSwitchBlocked] = useState(false);
 	const [modeSwitchError, setModeSwitchError] = useState<string | null>(null);
+	// The workspace's ACTUAL commit mode, read off the policy after every
+	// change it rules on. Not the setting: "Stay in manual" leaves the setting
+	// at auto while the workspace stays manual. Source Control shows while true.
+	const [manualCommit, setManualCommit] = useState(false);
 	// What the last scope switch could not keep of the unsaved buffers, shown until dismissed (F62)
 	const [scopeLoss, setScopeLoss] = useState<ScopeSwitchLoss | null>(null);
 
@@ -215,6 +221,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		} catch (err) {
 			setModeSwitchError((err as Error).message);
 		}
+		setManualCommit(policy.getMode() === 'manual');
 	}, []);
 
 	// --- Pending-state surface (manual mode) -----------------------------------
@@ -255,21 +262,23 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		}
 	}, []);
 
-	// The status-bar content: silent until something is pending, then it says
-	// what the state means and offers the two ways out.
-	const statusNode = useMemo(() => {
-		if (!ready || pendingCount === 0) return undefined;
-		return (
-			<div style={styles.statusPending}>
-				<span>
-					{pendingCount} uncommitted change{pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.
-				</span>
-				<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
-				<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
-				{pendingError && <span style={styles.statusError}>{pendingError}</span>}
-			</div>
-		);
-	}, [ready, pendingCount, pendingError, commitAllPending]);
+	// The status-bar content: the Coder / Builder switch, always; and, once
+	// something is pending, what that state means and the two ways out.
+	const statusNode = useMemo(() => (
+		<div style={styles.statusPending}>
+			<ModeSlider />
+			{ready && pendingCount > 0 && (
+				<>
+					<span>
+						{pendingCount} uncommitted change{pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.
+					</span>
+					<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
+					<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
+					{pendingError && <span style={styles.statusError}>{pendingError}</span>}
+				</>
+			)}
+		</div>
+	), [ready, pendingCount, pendingError, commitAllPending]);
 
 	// --- Initialise workspace + Documents on mount ----------------------------
 
@@ -297,6 +306,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		setAgentHost(createRocketAgentHost(client, ws, report));
 		// step: restored pending changes refuse auto mode — prompt the user
 		if (ws.pendingBlocksAuto) setModeSwitchBlocked(true);
+		setManualCommit(ws.policy.getMode() === 'manual');
 
 		const vfs = createDocumentsVfs(client);
 
@@ -320,10 +330,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 				const live = /^[a-z][a-zA-Z]*:/.test(uri)
 					? LIVE_PREFIXES.some((p) => uri.startsWith(p))
 					: uri === 'desktop' || uri.includes('/') || uri.includes('.');
-				// The agent is gated off: its restored tabs would hang on "Loading"
-				// (tool:) or point at an Agent tab that no longer exists (intro:).
-				const hiddenAgent = !AGENT_ENABLED && (uri === 'tool:agent' || uri.startsWith('tool:agent/') || uri === 'intro:agent');
-				if (!live || hiddenAgent) docs.discardDocument(uri);
+				if (!live) docs.discardDocument(uri);
 			}
 		}
 
@@ -331,7 +338,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		// conversation — the startup surface. Only when NO tabs were restored:
 		// an existing session's tabs come back exactly as left.
 		const restored = docs.getState();
-		if (AGENT_ENABLED && Object.keys(restored.editors).length === 0) {
+		if (Object.keys(restored.editors).length === 0) {
 			const session = AgentSession.newSession();
 			docs.openStaticDocument(`tool:agent/${session.sessionId}`, session.title);
 		}
@@ -357,13 +364,17 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 
 	useEffect(() => {
 		if (!ready) return;
+		const { policy } = getWorkspace();
 		try {
-			getWorkspace().policy.setMode(settingAutoCommit);
+			policy.setMode(settingAutoCommit);
 			setModeSwitchBlocked(false);
 		} catch (err) {
 			// step: pending changes block manual -> auto; the prompt decides
 			if (err instanceof ModeSwitchBlockedError) setModeSwitchBlocked(true);
 			else throw err;
+		} finally {
+			// step: whatever the policy ruled is the workspace's mode, a refused switch included
+			setManualCommit(policy.getMode() === 'manual');
 		}
 	}, [settingAutoCommit, ready]);
 
@@ -391,40 +402,59 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	const explorerNode = useMemo(() => <WorkspaceExplorerProvider />, []);
 	const scmNode = useMemo(() => <ScmProvider />, []);
 
-	// The workbench rail containers, VS Code's order: Explorer first, then
-	// Source Control, then this platform's modes. Agent carries isDefault
-	// (Apps does while AGENT_ENABLED is off) —
-	// rail POSITION and startup view are independent. The four mode
-	// containers are deliberately WITHOUT content: they share the one
-	// SidebarProvider node above, which mirrors the rail's selection through
-	// useSidebarActiveView(), so there is exactly one data owner behind the
-	// rail (one task monitor, one store scan) exactly as before. Icons are
-	// VS Code's own (codicons) wherever an exact analogue exists; Agent
-	// gets its own animated robot glyph — VS Code has no agent concept to
-	// borrow from.
-	// Pinned dev tools ride the SAME rail/strip as the built-in modes: one
-	// container per pin (sharing the SidebarProvider node, which mounts the
-	// tool's devToolSidebar behind its id), plus the Dev Tools catalog. The
-	// persisted strip order (drag-reorder in classic mode) ranks the tool
-	// containers here too, so the three chromes agree on one order.
-	const { pinnedTools, tabOrder } = useDevToolPins();
+	// The workbench rail containers: one per module the module list names, in
+	// its order (shell workspace/devToolPins), and nothing else decides either.
+	// The Agent carries isDefault: it is the startup module wherever it sits.
+	// The mode containers are deliberately WITHOUT content: they share the
+	// one SidebarProvider node above, which mirrors the rail's selection
+	// through useSidebarActiveView(), so there is exactly one data owner
+	// behind the rail (one task monitor, one store scan). Icons are VS Code's
+	// own (codicons) wherever an exact analogue exists; Agent gets its own
+	// animated robot glyph — VS Code has no agent concept to borrow from.
+	// Pinned dev tools ride the SAME rail: one container per catalog module
+	// the manifest can load (sharing the SidebarProvider node, which mounts
+	// the tool's devToolSidebar behind its id); one it cannot load this
+	// session waits in the list and draws nothing.
+	const { pinnedTools, list: moduleList, save: saveModules, offer: offerModuleOnce } = useDevToolPins();
+	// Builder mode changes the SIDEBAR only: it declares the one Agent
+	// container, whatever Coder mode's module list holds (the Agent removed
+	// from it included). The document area is the same in both modes, so
+	// switching closes nothing and remounts nothing, and it writes nothing:
+	// the stored list, its order and the stored selection are untouched, so
+	// Coder mode returns with every module in place.
+	const { mode, ready: modeReady } = useRocketMode();
+	const builder = mode === 'builder';
+	// Coder mode saves the list as read once the workspace file has loaded
+	// (the mode shares its partition, so it is ready then): an empty or absent
+	// list becomes the default, a stored one gains Files or Modules if it
+	// lacks them.
+	useEffect(() => {
+		if (modeReady && !builder) saveModules();
+	}, [modeReady, builder, saveModules]);
+	// Source Control joins the list at the end the first time manual-commit
+	// mode shows it (once: a removal afterwards sticks)
+	useEffect(() => {
+		if (modeReady && !builder && manualCommit) offerModuleOnce(SOURCE_CONTROL_MODULE, SOURCE_CONTROL_OFFERED_KEY);
+	}, [modeReady, builder, manualCommit, offerModuleOnce]);
 	const sidebarViews = useMemo<SidebarViewContainer[]>(() => {
-		const rank = new Map(tabOrder.map((id, i) => [id, i]));
-		const toolViews = pinnedTools
-			.slice()
-			.sort((a, b) => (rank.get(`tool:${a.id}`) ?? Number.MAX_SAFE_INTEGER) - (rank.get(`tool:${b.id}`) ?? Number.MAX_SAFE_INTEGER))
-			.map((t): SidebarViewContainer => ({ id: `tool:${t.id}`, title: t.name, icon: <ToolGlyph iconUrl={t.iconUrl} size={20} /> }));
-		return [
-			{ id: 'explorer', title: 'Explorer', icon: <CodiconFiles size={20} />, content: explorerNode },
-			{ id: 'scm', title: 'Source Control', icon: <CodiconSourceControl size={20} />, content: scmNode, ...(pendingCount > 0 ? { badge: pendingCount } : {}) },
-			...(AGENT_ENABLED ? [{ id: 'agent', title: 'Agent', icon: <AgentIcon size={20} />, isDefault: true }] : []),
-			{ id: 'apps', title: 'Apps', icon: <AppsIcon size={20} />, ...(AGENT_ENABLED ? {} : { isDefault: true }) },
-			{ id: 'nodes', title: 'Nodes', icon: <CodiconCircuitBoard size={20} /> },
-			{ id: 'pipelines', title: 'Pipelines', icon: <CodiconTypeHierarchy size={20} /> },
-			...toolViews,
-			{ id: 'toolStore', title: 'Dev Tools', icon: <CodiconExtensions size={20} /> },
-		];
-	}, [explorerNode, scmNode, pendingCount, pinnedTools, tabOrder]);
+		const agentView: SidebarViewContainer = { id: 'agent', title: 'Agent', icon: <AgentIcon size={20} />, isDefault: true };
+		if (builder) return [agentView];
+		const containers = new Map<string, SidebarViewContainer>([
+			['explorer', { id: 'explorer', title: 'Explorer', icon: <CodiconFiles size={20} />, content: explorerNode }],
+			['scm', { id: 'scm', title: 'Source Control', icon: <CodiconSourceControl size={20} />, content: scmNode, ...(pendingCount > 0 ? { badge: pendingCount } : {}) }],
+			['agent', agentView],
+			['apps', { id: 'apps', title: 'Apps', icon: <AppsIcon size={20} /> }],
+			['nodes', { id: 'nodes', title: 'Nodes', icon: <CodiconCircuitBoard size={20} /> }],
+			['pipelines', { id: 'pipelines', title: 'Pipelines', icon: <CodiconTypeHierarchy size={20} /> }],
+			['toolStore', { id: 'toolStore', title: 'Modules', icon: <CodiconExtensions size={20} /> }],
+			...pinnedTools.map((t): [string, SidebarViewContainer] => [`tool:${t.id}`, { id: `tool:${t.id}`, title: t.name, icon: <ToolGlyph iconUrl={t.iconUrl} size={20} /> }]),
+		]);
+		// The listed modules a setting does not hide, in the list's order; an
+		// entry with no container here (another host's) draws nothing
+		return railModules(moduleList, { manualCommit })
+			.map((pinId) => containers.get(containerIdOf(pinId)))
+			.filter((view): view is SidebarViewContainer => view !== undefined);
+	}, [explorerNode, scmNode, pendingCount, pinnedTools, builder, moduleList, manualCommit]);
 
 	// The layout declaration: VS Code-style chrome (activity rail + panel) +
 	// status bar. The sidebar only mounts once Documents is ready —
@@ -436,7 +466,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// the workspace branch). The empty sidebar declaration keeps the shell's
 	// sidebar frame, whose footer is the account menu: a member who cannot
 	// register still signs out or switches organization from there
-	const appView = rocketAppViewOf(developerGate !== null, ready);
+	// The mode is part of being ready: the rail is drawn once, as the stored mode names it
+	const appView = rocketAppViewOf(developerGate !== null, ready && modeReady);
 	if (appView === 'gate') return <AppLayout sidebar={GATE_SIDEBAR} showStatus>{developerGate}</AppLayout>;
 	if (appView === 'initialising') {
 		return (
@@ -722,9 +753,6 @@ const RocketEditorContent: React.FC<{
 	// tool opened it through DevToolProps.documents).
 	{
 		const tool = parseToolDocUri(uri);
-		// The agent is gated off: anything that still opens tool:agent… gets a
-		// plain message instead of a DevToolMount stuck on "Loading agent…".
-		if (tool && !AGENT_ENABLED && tool.appId === 'agent') return <div style={styles.welcome}>The Agent isn't available yet.</div>;
 		if (tool) return renderToolDocument(tool.appId, tool.docKey || undefined);
 	}
 	// A dev tool's details page (README + Install/Remove).

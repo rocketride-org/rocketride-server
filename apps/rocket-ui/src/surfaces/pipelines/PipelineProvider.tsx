@@ -34,15 +34,15 @@
 //     save names the version the canvas loaded (canvasDocument.ts), so a
 //     pipeline that changed outside this editor offers Reload or Overwrite;
 //   - run settings resolution (the pipeline-builder settings) and the
-//     client.use/terminate/restart verbs;
-//   - the subscription prompt (shell:subscribe toward the shell's
-//     CheckoutFlow) and the paywall gate;
+//     client.use/terminate/restart verbs. Rocket Builder has no subscription
+//     of its own: a run needs only tokens, and the server refuses a run when
+//     the org has none (that refusal lands in the error dialog below);
 //   - publish (client.deploy.add of the saved snapshot) and export.
 // =============================================================================
 
 import React, { useCallback, useMemo, useRef, useState, CSSProperties, useEffect } from 'react';
 import { commonStyles } from 'shell';
-import { getClient, useShellConnection, useWorkspace, useSubscriptions, ConnectionManager, ConfirmDialog, SaveFileDialog, toolDocUri } from 'shell';
+import { getClient, useShellConnection, useWorkspace, ConnectionManager, ConfirmDialog, SaveFileDialog, toolDocUri } from 'shell';
 import { getDocs } from '../../docs';
 import type { Documents, PipelineConfig } from 'shell';
 // Project module is imported via subpath (not the 'shared' barrel) so the
@@ -64,10 +64,9 @@ import type { ViewState } from 'shared/tools/pipelines';
 import { displayName as projectDisplayName } from '../workspace/projectStore';
 import { packPipe } from './packBundle';
 import { ensurePipeReadme, scaffoldPipe } from './scaffoldPipe';
-import { createProjectVfs, pipelineViewPath } from '../workspace/projectVfs';
+import { createProjectVfs, defaultPipelineDir, pipelineDocUri, pipelineViewPath } from '../workspace/projectVfs';
 import { defaultStoreBlock } from 'rocketride';
 import type { PipelineTraceLevel } from 'rocketride';
-import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
 import { besidePath, imageDataUri, isImageName } from 'shared/components/assets/assetsModel';
 import { MAX_README_IMAGE_BYTES } from 'shared/tools/appdev';
 import { ensureWorkspaceParents, getWorkspaceVfs, readWorkspaceBytes, writeWorkspaceBytes } from '../workspace/vfs/workspace';
@@ -198,15 +197,9 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// Workspace-relative directory preselected when saving an untitled pipeline;
 	// SaveFileDialog renders it even before it exists and mkdirs it on confirm
 	const settingDefaultDir = String(settings['rocketride.pipeBuilder.defaultPipelinePath'] ?? '').replace(/^\/+|\/+$/g, '') || 'pipelines';
-
-	// Rocket Builder is a paywalled app. Running requires an active sub —
-	// gate the run controls (lock icon) and the run action on this. Reactive:
-	// updates live when the subscription status changes.
-	const { getStatus } = useSubscriptions();
-	const isSubscribed = useMemo(() => {
-		const s = getStatus('rocketride.pipeBuilder');
-		return s === 'subscribed' || s === 'trialing';
-	}, [getStatus]);
+	// The workspace folder the New Pipeline form scaffolds in: the same setting,
+	// read as VS Code reads it (the Pipelines pane's new entries go there too)
+	const newPipelineDir = defaultPipelineDir(settings['rocketride.pipeBuilder.defaultPipelinePath']);
 
 	const [saveDialogOpen, setSaveDialogOpen] = useState(false);
 	const [pendingRun, setPendingRun] = useState<{ action: string; source?: string } | null>(null);
@@ -295,12 +288,12 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	 * start (a README already in the folder is left as it is). A failure is
 	 * told, never thrown: the pipeline itself is saved.
 	 *
-	 * @param pipePath - The saved pipe's path under the pipelines mount.
+	 * @param pipePath - The saved pipe's document URI (its path relative to the pipelines mount).
 	 * @param config - The pipeline as saved; its name titles the README.
 	 */
 	const writeStarterReadme = useCallback(async (pipePath: string, config: PipelineConfig): Promise<void> => {
 		try {
-			await ensurePipeReadme(pipePath, String(config.name || pipeStemOf(pipePath) || 'Pipeline'));
+			await ensurePipeReadme(pipelineViewPath(pipePath), String(config.name || pipeStemOf(pipePath) || 'Pipeline'));
 		} catch (err) {
 			setPipelineError(`The pipeline is saved, but its starter README could not be written: ${err instanceof Error ? err.message : String(err)}`);
 		}
@@ -375,16 +368,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// --- Pipeline run/stop/restart -------------------------------------------
 
 	/**
-	 * Opens the subscription checkout (plan picker) for Rocket Builder.
-	 * Uses the app entry from account info when present, else a minimal entry.
-	 */
-	const promptSubscribe = useCallback(() => {
-		const info: any = getClient()?.getAccountInfo();
-		const app = info?.apps?.find((a: any) => a.id === 'rocketride.pipeBuilder') ?? { id: 'rocketride.pipeBuilder', name: 'Rocket Builder', description: '' };
-		ConnectionManager.getInstance().emit('shell:subscribe', { app });
-	}, []);
-
-	/**
 	 * Executes a pipeline action (run, stop, restart) via the RocketRide client.
 	 * Resolves whether the action went through: for a run, that it started
 	 * (the client's `use` answered); false when it was refused before or by
@@ -398,13 +381,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			if (!client || !isConnected || !target) return Promise.resolve(false);
 			const pid = target.project_id;
 			if (!source || !pid) return Promise.resolve(false);
-
-			// Subscription gate (defense-in-depth; the primary gate is in
-			// runAction below).
-			if ((action === 'run' || action === 'restart') && !isSubscribed) {
-				promptSubscribe();
-				return Promise.resolve(false);
-			}
 
 			/** A refused action: the error dialog says why, and it did not go through. */
 			const refused = (err: unknown): boolean => {
@@ -471,7 +447,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			}
 			return Promise.resolve(false);
 		},
-		[client, isConnected, pipeline, filename, pipeName, isSubscribed, promptSubscribe, settingTraceLevel, settingTtl, settingTaskArguments, settingDebugOutput]
+		[client, isConnected, pipeline, filename, pipeName, settingTraceLevel, settingTtl, settingTaskArguments, settingDebugOutput]
 	);
 
 	/** Initiates save — the save dialog for new documents, else direct. */
@@ -563,12 +539,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	 */
 	const runAction = useCallback(
 		(action: 'run' | 'stop' | 'restart', source?: string): Promise<boolean> => {
-			// Not subscribed → prompt checkout instead of running. Gate here,
-			// before the dirty-save detour, so the lock always prompts checkout.
-			if ((action === 'run' || action === 'restart') && !isSubscribed) {
-				promptSubscribe();
-				return Promise.resolve(false);
-			}
 			if (action !== 'run') return executePipelineAction(action, source);
 			if (isDirty) {
 				// An earlier run still waiting on the prompt never started
@@ -581,7 +551,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			}
 			return executePipelineAction(action, source);
 		},
-		[isDirty, executePipelineAction, isSubscribed, promptSubscribe, settleRun]
+		[isDirty, executePipelineAction, settleRun]
 	);
 
 	/** Saves the pipeline then runs the pending action. */
@@ -624,7 +594,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			// pipe whose files carry uncommitted changes (the app packer's
 			// commit-first gate) rather than deploying the committed text
 			// behind a staged save. A packer error IS the publish failure.
-			const packed = await packPipe(client, filename);
+			const packed = await packPipe(client, viewPath);
 			await client.deploy.add({
 				pipeline: packed.pipeline as unknown as PipelineConfig & { name: string },
 				data: packed.data,
@@ -632,7 +602,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				...(deployTo ? { deployTo } : {}),
 			});
 		},
-		[client, pipeline, filename]
+		[client, pipeline, viewPath]
 	);
 
 	// --- The host seam ---------------------------------------------------------
@@ -677,14 +647,14 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	);
 
 	// ── New Pipeline form (plan §2.1, §9) ─────────────────────────────────────
-	/** Names already taken under pipelines/: top-level folders and pipe stems. */
+	/** Names already taken in the new-pipeline folder: its folders and pipe stems. */
 	const handleNewPipelineIdentity = useCallback(async (): Promise<NewPipelineIdentity> => {
 		if (!client || !isConnected) return { developerId: '', workspaceOpen: false, existingNames: [] };
 		const developerId = client.getAccountInfo()?.organization?.developerId ?? '';
-		const entries = await projectVfs.list(settingDefaultDir === 'pipelines' ? '' : settingDefaultDir).catch(() => []);
+		const entries = await getWorkspaceVfs().list(newPipelineDir).catch(() => []);
 		const existingNames = entries.map((e) => (e.type === 'dir' ? e.name : (pipeStemOf(e.name) ?? e.name)));
 		return { developerId, workspaceOpen: true, existingNames };
-	}, [client, isConnected, projectVfs, settingDefaultDir]);
+	}, [client, isConnected, newPipelineDir]);
 	/** Scaffolds `<dir>/<name>/` (the pipe with its store block, README.md,
 	 *  assets/) with the name as the id, retires this untitled document and
 	 *  opens the pipe. */
@@ -694,8 +664,9 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			// The name is the id AND two path segments: the grammar is enforced
 			// here, not only in the form.
 			if (!isShortId(name)) throw new Error('A pipeline id is one dot-free segment: letters, digits, _ and - only.');
-			const dir = settingDefaultDir === 'pipelines' ? '' : settingDefaultDir;
-			const folder = dir ? `${dir}/${name}` : name;
+			// The defaultPipelinePath folder, a workspace path (pipelines/ unless set)
+			const dir = newPipelineDir;
+			const folder = `${dir}/${name}`;
 			// Step 1: reserve the name for the whole create — the store has no
 			// exclusive create, so the reservation is what keeps two overlapping
 			// creates of one name from writing over each other
@@ -703,46 +674,47 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			if (creatingFolders.has(reservation)) throw new Error(`"${folder}" is being created. Choose another name.`);
 			creatingFolders.add(reservation);
 			try {
-				const taken = await projectVfs.list(dir).catch(() => []);
+				const taken = await getWorkspaceVfs().list(dir).catch(() => []);
 				if (taken.some((e) => e.name.toLowerCase() === name.toLowerCase())) throw new Error(`"${folder}" already exists. Choose another name.`);
 				// Step 2: the untitled document's content rides along (its
 				// components stay) on top of the scaffold's identity and store block
 				const scaffolded = await scaffoldPipe(dir, name, displayName, project);
 				const docs = getDocs();
 				docs?.discardDocument(uri);
-				await docs?.openDocument(scaffolded.pipePath);
+				// The pipe's one document URI, as the Files explorer opens it
+				await docs?.openDocument(pipelineDocUri(scaffolded.pipePath));
 				window.dispatchEvent(new CustomEvent('project:saved', { detail: { projectId: name } }));
 			} finally {
 				creatingFolders.delete(reservation);
 			}
 		},
-		[client, isConnected, projectVfs, settingDefaultDir, uri]
+		[client, isConnected, newPipelineDir, uri]
 	);
 	const handleCancelNew = useCallback(() => {
 		getDocs()?.discardDocument(uri);
 	}, [uri]);
 
-	/** PACKAGE › Assets: the files beside this document's .pipe, through the
-	 *  staged pipelines view (text) and the store's byte escape hatch
-	 *  (images). A path is served only when it stays inside the pipe's folder
-	 *  after normalisation (besidePath) and the document has a folder at all:
-	 *  reads resolve null otherwise (and for a missing file or a directory);
-	 *  writes and opens reject. Any other failure rejects. */
+	/** PACKAGE › Assets: the files beside this document's .pipe (wherever the
+	 *  pipe is in the workspace), through the staged view (text) and the
+	 *  store's byte escape hatch (images). A path is served only when it stays
+	 *  inside the pipe's folder after normalisation (besidePath) and the
+	 *  document has a file at all: reads resolve null otherwise (and for a
+	 *  missing file or a directory); writes and opens reject. Any other
+	 *  failure rejects. Paths are workspace paths. */
 	const besideDoc = useCallback(
 		(relPath: string): string | null => {
 			if (isNew) return null;
 			const rel = besidePath(relPath);
 			if (!rel) return null;
-			const pipeDir = filename.includes('/') ? filename.slice(0, filename.lastIndexOf('/')) : '';
-			return pipeDir ? `${pipeDir}/${rel}` : rel;
+			return `${viewPath.slice(0, viewPath.lastIndexOf('/'))}/${rel}`;
 		},
-		[filename, isNew]
+		[viewPath, isNew]
 	);
 	const handleReadFile = useCallback(
 		async (relPath: string): Promise<string | null> => {
 			const path = besideDoc(relPath);
 			if (!path) return null;
-			const view = scopedFileSystem(getWorkspaceVfs(), 'pipelines');
+			const view = getWorkspaceVfs();
 			if ((await view.stat(path)) !== 'file') return null;
 			return String(await view.read(path));
 		},
@@ -752,7 +724,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		async (relPath: string): Promise<string | null> => {
 			const path = besideDoc(relPath);
 			if (!path || !isImageName(path)) return null;
-			const bytes = await readWorkspaceBytes(`pipelines/${path}`, MAX_README_IMAGE_BYTES);
+			const bytes = await readWorkspaceBytes(path, MAX_README_IMAGE_BYTES);
 			return bytes ? imageDataUri(path, bytes) : null;
 		},
 		[besideDoc]
@@ -761,10 +733,9 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		async (relPath: string, data: Uint8Array | string): Promise<void> => {
 			const path = besideDoc(relPath);
 			if (!path) throw new Error(`Cannot write ${relPath}: the path must stay inside the pipeline's folder.`);
-			const virtual = `pipelines/${path}`;
-			await ensureWorkspaceParents(virtual);
-			if (typeof data === 'string') await getWorkspaceVfs().write(virtual, data);
-			else await writeWorkspaceBytes(virtual, data);
+			await ensureWorkspaceParents(path);
+			if (typeof data === 'string') await getWorkspaceVfs().write(path, data);
+			else await writeWorkspaceBytes(path, data);
 		},
 		[besideDoc]
 	);
@@ -772,7 +743,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		async (relPath: string): Promise<void> => {
 			const path = besideDoc(relPath);
 			if (!path) throw new Error(`Cannot open ${relPath}: the path must stay inside the pipeline's folder.`);
-			if (!(await openWorkspaceFile(`pipelines/${path}`))) throw new Error(`No editor opens ${relPath} in this workspace.`);
+			if (!(await openWorkspaceFile(path))) throw new Error(`No editor opens ${relPath} in this workspace.`);
 		},
 		[besideDoc]
 	);
@@ -795,8 +766,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			saveDocument: () => performSave(filename, pipeline, { rethrow: true }),
 			publish: handlePublish,
 			runAction,
-			isSubscribed,
-			promptSubscribe,
 			openLink: handleOpenLink,
 			openTool: handleOpenTool,
 			createEndpointKey: handleCreateEndpointKey,
@@ -811,7 +780,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			openFile: handleOpenFile,
 			exportDocument: handleExport,
 		}),
-		[documentTitle, isDirty, isNew, isReadonly, doc, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, isSubscribed, promptSubscribe, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
+		[documentTitle, isDirty, isNew, isReadonly, doc, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
 	);
 
 	// --- Render --------------------------------------------------------------

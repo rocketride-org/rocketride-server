@@ -48,7 +48,7 @@ def test_service_shape(path):
     assert doc['capabilities'] == ['invoke']
     assert doc['register'] == 'filter'
     assert doc['path'].startswith('nodes.tool_microsoft_365.')
-    assert doc['protocol'].startswith('tool_') and doc['protocol'].endswith('://')
+    assert doc['protocol'].startswith('rocketride.tool_') and doc['protocol'].endswith('://')
     # propertyDefinitions: dict of defs; properties: name strings only (no inline selectors here)
     assert isinstance(doc['propertyDefinitions'], dict)
     assert 'preconfig' not in doc and 'fields' not in doc and 'shape' not in doc

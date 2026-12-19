@@ -54,7 +54,15 @@ from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
 from ai.account.models import RUN_VIEW_OWN, home_team, run_view
 from ..address import SEGMENT_PATTERN, in_endpoint_scope
-from ..component_checks import NO_SOURCE_NODE_RULES, component_problems, node_rule_problems, reached_ids
+from ..component_checks import (
+    NO_SOURCE_NODE_RULES,
+    no_source_problem,
+    chain_depth_problems,
+    component_problems,
+    node_rule_problems,
+    reached_ids,
+    start_sources,
+)
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
 from ..task_credentials import (
     CredentialCheck,
@@ -68,7 +76,9 @@ from ..types import SessionChanged, TaskError, session_standing, standing_holds
 from ..pipeline import (
     format_marker_problem,
     engine_env_macro_errors,
+    non_finite_number_errors,
     resolve_implied_source,
+    without_notes,
 )
 from .. import node_store, services_catalog
 from .cmd_monitor import owner_key, owner_wildcard_key
@@ -125,6 +135,31 @@ _NO_SOURCE_WARNING = (
     'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when '
     f'starting; without one it will not start. {NO_SOURCE_NODE_RULES}'
 )
+
+#: What validate adds to publish's own refusal of a pipeline nothing can enter: validate only warns, publish refuses
+_PUBLISH_REFUSES = 'Publish refuses this pipeline.'
+
+
+def _no_source_warning(pipeline: Dict[str, Any]) -> str:
+    """
+    The warning for a pipeline validate resolved no source for.
+
+    Validate warns and never refuses here: it also runs on a pipeline still being drawn. When the pipeline is one
+    nothing can enter (no named or marked source and no source node, ``component_checks.no_source_problem``),
+    publish refuses it, so the warning is publish's own sentence, followed by the fact that publish refuses it: an
+    author who validates is told what the next door will say, in its words. A pipeline that holds a source node
+    but names none still starts when the start names it, and publish takes it: it keeps the plain warning.
+
+    Args:
+        pipeline: The flat pipeline validate read.
+
+    Returns:
+        The warning's message, ending in the note that node rules were not checked.
+    """
+    refused = no_source_problem(pipeline)
+    if refused is None:
+        return _NO_SOURCE_WARNING
+    return f'{refused}. {_PUBLISH_REFUSES} {NO_SOURCE_NODE_RULES}'
 
 
 def _session_identity(info: Any) -> Tuple[str, str]:
@@ -226,7 +261,8 @@ class MiscCommands(DAPConn):
         Returns:
             Dict[str, Any]: DAP response containing:
                 - body: If service specified, that node's full entry
-                  (config schema included); otherwise
+                  (config schema included) with ``sha256``, the digest of
+                  the version answered; otherwise
                   ``{'services': {name: summary}, 'icons': {id: svg}, 'version': N}``.
 
         Raises:
@@ -235,7 +271,7 @@ class MiscCommands(DAPConn):
 
         Usage Examples:
         - Get the list: { "command": "rrext_services" }
-        - Get one full entry: { "command": "rrext_services", "arguments": { "service": "ocr" } }
+        - Get one full entry: { "command": "rrext_services", "arguments": { "service": "rocketride.ocr" } }
         """
         try:
             # Extract optional service name from request arguments
@@ -250,8 +286,9 @@ class MiscCommands(DAPConn):
                     field='definitions',
                 )
             if service:
-                # The one node's full entry (config schema included), as the rail serves it to the caller
-                schema = await services_catalog.get_service(service, self._account_info)
+                # The one node's full entry (config schema included), as the rail serves it to the caller, with
+                # the digest of the version it is (``sha256``), which a client that keeps definitions records
+                schema = await services_catalog.get_served(service, self._account_info)
 
                 # Validate the service exists
                 if not schema:
@@ -364,15 +401,21 @@ class MiscCommands(DAPConn):
             if isinstance(pipeline.get('pipeline'), dict):
                 pipeline = pipeline['pipeline']
 
+            # A note is no node: everything below reads the pipeline without its
+            # notes. The reply's pipeline is the caller's own, notes and all
+            written = pipeline
+            pipeline = without_notes(pipeline)
+
             # The nodes it names, seeded and published, as the rail serves them to the caller: every lookup below
             # sees their definitions
             node_store.use(await node_store.resolve(self._account_info, pipeline))
 
             # A whole pipeline carries its format marker, or nothing reads it; an app's
             # pipe is a registry version, whose refusal says to publish again. The
-            # single-component form is no pipeline and carries none
+            # single-component form is no pipeline and carries none. The source
+            # checked is the one the request names, as a run of it would use
             if 'components' in pipeline or 'component' not in pipeline:
-                problem = format_marker_problem(pipeline, version=by_reference)
+                problem = format_marker_problem(pipeline, version=by_reference, source=args.get('source'))
                 if problem is not None:
                     raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
@@ -425,7 +468,7 @@ class MiscCommands(DAPConn):
                 # caller wrote it, never the engine's echo, for the reason the
                 # single-component form gives
                 if isinstance(data, dict) and 'pipeline' in data:
-                    sent = {**pipeline, 'version': pipeline.get('version', 1)}
+                    sent = {**written, 'version': written.get('version', 1)}
                     if source:
                         sent['source'] = source
                     data = {**data, 'pipeline': sent}
@@ -434,7 +477,7 @@ class MiscCommands(DAPConn):
                 # warning, not an error: validate also runs on partial pipelines
                 # while editing, and a source can still be passed when starting.
                 if no_source:
-                    data['warnings'] = [*(data.get('warnings') or []), {'message': _NO_SOURCE_WARNING}]
+                    data['warnings'] = [*(data.get('warnings') or []), {'message': _no_source_warning(pipeline)}]
 
             # What a start refuses in each component (an id its address cannot
             # hold, a config its node's schema refuses), by the check publish runs
@@ -449,6 +492,11 @@ class MiscCommands(DAPConn):
                 # would call. No source, no node rules (the warning above says so)
                 if not no_source:
                     config_errors = config_errors + node_rule_problems(components, reached_ids(pipeline, [source]))
+                # A component the source's lanes reach deeper than the engine calls: every object reaching it fails,
+                # and publish refuses it from any of its sources. With no source resolved, an address naming a
+                # source node still starts it, so it is measured from those nodes, as publish measures it
+                measured = [source] if source else start_sources(pipeline)
+                config_errors = config_errors + chain_depth_problems(pipeline, measured)
             if config_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + config_errors
@@ -464,11 +512,15 @@ class MiscCommands(DAPConn):
                 }
             )
             # Every engine refuses the engine's $ENV[...] macro at every start (task_engine.hosted_refusal), so
-            # validate says so too, each named as written
-            macro_errors = engine_env_macro_errors(as_pipeline)
-            if macro_errors:
+            # validate says so too, each named as written. A NaN or an infinity is no JSON (the CLI's reader, the
+            # TypeScript client and the engine's reader refuse it), so validate names each where it sits too, as
+            # publish refuses it. The numbers are those of the document as written, its notes included: the
+            # notes are saved and published with it
+            numbered = written if 'components' in pipeline else as_pipeline
+            field_errors = engine_env_macro_errors(as_pipeline) + non_finite_number_errors(numbered)
+            if field_errors:
                 data = dict(data)
-                data['errors'] = list(data.get('errors') or []) + macro_errors
+                data['errors'] = list(data.get('errors') or []) + field_errors
 
             # Credentials (spec §6), from the .pipe as written: V1 to V3, then
             # the person's connection for each node (V4) and what it allows.
@@ -695,7 +747,7 @@ class MiscCommands(DAPConn):
         Args:
             request (Dict[str, Any]): DAP request containing:
                 - arguments (Dict[str, Any]):
-                    - provider (str): Component provider, e.g. 'llm_openai'.
+                    - provider (str): Component provider, e.g. 'rocketride.llm_openai'.
                     - config (Dict[str, Any], optional): The component's config block.
 
         Returns:
@@ -1174,6 +1226,8 @@ class MiscCommands(DAPConn):
                         'completedCount': task_status.get('completedCount', 0),
                         'rateCount': task_status.get('rateCount', 0),
                         'rateSize': task_status.get('rateSize', 0),
+                        # The requests not answered yet (this control's own on a shared engine)
+                        'requestsInFlight': task_status.get('requestsInFlight', 0),
                     }
                 )
             except Exception as e:

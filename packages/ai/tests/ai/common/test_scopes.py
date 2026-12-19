@@ -53,9 +53,11 @@ def test_a_name_that_is_one_path_segment_is_a_usable_target(name):
 def test_the_refusal_of_a_target_names_the_field_never_the_value():
     for field in ('scopes', 'fields.scopes', '"collection"'):
         refusal = target_refusal(field)
-        assert refusal.startswith(f'{field} holds a name that is not one path segment')
-    # Every kind of name usable_target refuses is named in it, so a person knows what to change
-    assert all(f'"{part}"' in target_refusal('scopes') for part in ('/', '\\', '%', '.', '..'))
+        assert refusal.startswith(f'{field} holds a name no connection can reach')
+    # Every kind of name refused as a target is named in it, so a person knows what to change: what
+    # usable_target refuses, and the pattern characters no target holds
+    parts = ('/', '\\', '%', '.', '..', '*', '?', '[', ']')
+    assert all(f'"{part}"' in target_refusal('scopes') for part in parts)
 
 
 # ==== The third nodes delivery's types ==================================================
@@ -115,14 +117,14 @@ def test_a_target_written_as_a_pattern_that_is_not_one_is_named_and_matches_noth
     assert not pattern_matches(pattern, 'a')
 
 
-def test_a_list_admits_a_name_by_itself_or_by_a_pattern_and_a_nodes_pattern_by_itself_or_star():
+def test_a_list_admits_a_name_by_itself_or_by_a_pattern_and_never_a_target_written_as_a_pattern():
     assert scopes_admit(['logs-*'], 'logs-a')
     assert not scopes_admit(['logs-*'], 'log')
-    # a node's own pattern (a converted pipe's path): the same pattern, or "*", never one judged to lie within
-    assert scopes_admit(['logs-*'], 'logs-*')
-    assert scopes_admit(['*'], 'logs-*')
+    # a target holding a pattern character names no bucket: neither the same pattern nor "*" admits it
+    assert not scopes_admit(['logs-*'], 'logs-*')
+    assert not scopes_admit(['*'], 'logs-*')
     assert not scopes_admit(['logs-*'], 'logs-b*')
-    # a pattern stored broken admits nothing but itself
+    # a pattern stored broken admits nothing
     assert not scopes_admit(['[ab'], 'a')
 
 
@@ -142,10 +144,28 @@ def test_one_rule_for_every_type_a_name_or_a_pattern_the_list_holds(allowed, tar
     assert scopes_admit(allowed, target) is admitted
 
 
-def test_a_targets_own_pattern_is_admitted_by_the_same_pattern_or_star_only():
-    assert scopes_admit(['logs-*'], 'logs-*')
-    assert scopes_admit(['*'], 'logs-*')
-    assert not scopes_admit(['logs-*'], 'logs-b*')
+@pytest.mark.parametrize('target', ['db*prod', 'db?prod', 'db[prod', 'db]prod', '[ab]', '*'])
+def test_a_target_holding_a_pattern_character_is_admitted_by_nothing_the_identical_entry_included(target):
+    # "*", "?", "[" and "]" are reserved for patterns: no name a node asks for holds one, so the list
+    # holding the identical text, "*", or both admits it no more than an empty list does
+    assert not scopes_admit([target], target)
+    assert not scopes_admit(['*'], target)
+    assert not scopes_admit([target, '*'], target)
+
+
+def test_an_entry_holding_a_pattern_character_is_only_ever_a_pattern():
+    # db*prod is the pattern: it admits the names it matches, and its own text is no name it admits
+    assert scopes_admit(['db*prod'], 'dbXprod')
+    assert scopes_admit(['db*prod'], 'db_test_prod')
+    assert not scopes_admit(['db*prod'], 'db*prod')
+    assert not scopes_admit(['db*prod'], 'dbprodx')
+
+
+def test_an_entry_with_no_pattern_character_admits_only_its_own_name():
+    assert scopes_admit(['docs'], 'docs')
+    assert not scopes_admit(['docs'], 'docsx')
+    assert not scopes_admit(['docs'], 'doc')
+    assert not scopes_admit(['docs'], 'Docs')
 
 
 @pytest.mark.parametrize('target', ['.', '..', 'a/b', 'a\\b', 'a%62', 'a\nb', ''])
@@ -157,9 +177,9 @@ def test_a_target_no_grant_may_name_is_admitted_by_nothing_a_pattern_included(ta
     assert scopes_admit(['*'], 'docs') and scopes_admit(['docs'], 'docs')
 
 
-def test_a_pattern_stored_broken_admits_nothing_but_itself():
+def test_a_pattern_stored_broken_admits_nothing_its_own_text_included():
     assert not scopes_admit(['[ab'], 'a')
-    assert scopes_admit(['[ab'], '[ab')
+    assert not scopes_admit(['[ab'], '[ab')
 
 
 @pytest.mark.parametrize(

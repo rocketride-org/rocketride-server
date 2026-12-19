@@ -200,8 +200,8 @@ def _params(config: Dict[str, str], **overrides) -> Dict[str, Any]:
 def _discord_component(params: Dict[str, Any]) -> Dict[str, Any]:
     return {
         'id': 'discord_1',
-        'provider': 'discord',
-        'config': {'type': 'discord', 'parameters': params},
+        'provider': 'rocketride.discord',
+        'config': {'type': 'rocketride.discord', 'parameters': params},
     }
 
 
@@ -215,7 +215,7 @@ def _echo(params: Dict[str, Any]) -> Dict[str, Any]:
             _discord_component(params),
             {
                 'id': 'echo_1',
-                'provider': 'response_text',
+                'provider': 'rocketride.response_text',
                 'config': {'laneName': 'answers'},
                 'input': [{'lane': 'text', 'from': 'discord_1'}],
             },
@@ -244,13 +244,13 @@ def _fake(params: Dict[str, Any], fake: FakeLLM) -> Dict[str, Any]:
             _discord_component(params),
             {
                 'id': 'prompt_1',
-                'provider': 'prompt',
+                'provider': 'rocketride.prompt',
                 'config': {'instructions': ['Answer the user.']},
                 'input': [{'lane': 'text', 'from': 'discord_1'}],
             },
             {
                 'id': FAKE_LLM_NODE_ID,
-                'provider': 'llm_openai_api',
+                'provider': 'rocketride.llm_openai_api',
                 'config': {
                     'model': 'fake-e2e',
                     'modelTotalTokens': 32768,
@@ -259,7 +259,7 @@ def _fake(params: Dict[str, Any], fake: FakeLLM) -> Dict[str, Any]:
             },
             {
                 'id': 'answers_1',
-                'provider': 'response_answers',
+                'provider': 'rocketride.response_answers',
                 'config': {'laneName': 'answers'},
                 'input': [{'lane': 'answers', 'from': FAKE_LLM_NODE_ID}],
             },
@@ -327,7 +327,7 @@ def _with_capture(
     pipeline['components'].append(
         {
             'id': CAPTURE_NODE_ID,
-            'provider': 'db_postgres',
+            'provider': 'rocketride.db_postgres',
             'config': {'database': PG_DATABASE, 'table': 'discord_events', 'allow_execute': True},
             'control': [{'classType': 'tool', 'from': 'discord_1'}],
         }
@@ -1926,7 +1926,9 @@ def _ai_pipe_for_test(path: str, config: Dict[str, str]) -> Dict[str, Any]:
     with open(path, encoding='utf-8') as handle:
         pipeline = json.load(handle)
     drop = {
-        c['id'] for c in pipeline['components'] if c.get('provider') in ('tool_slack', 'db_postgres', 'rocketride_sql')
+        c['id']
+        for c in pipeline['components']
+        if c.get('provider') in ('rocketride.tool_slack', 'rocketride.db_postgres', 'rocketride.rocketride_sql')
     }
     components = []
     for component in pipeline['components']:
@@ -1939,7 +1941,7 @@ def _ai_pipe_for_test(path: str, config: Dict[str, str]) -> Dict[str, Any]:
     pipeline['components'] = components
     pipeline['project_id'] = PROJECT_ID
 
-    source = next(c for c in pipeline['components'] if c['provider'] == 'discord')
+    source = next(c for c in pipeline['components'] if c['provider'] == 'rocketride.discord')
     params = source['config']['parameters']
     params.update(
         {

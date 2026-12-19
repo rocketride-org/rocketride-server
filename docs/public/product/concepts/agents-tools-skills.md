@@ -34,11 +34,11 @@ controlled _by_ the agent, and the tool does likewise:
 
 ```json
 [
-  { "id": "agent_1", "provider": "agent_rocketride",
+  { "id": "agent_1", "provider": "rocketride.agent_rocketride",
     "input": [{ "lane": "questions", "from": "chat_1" }] },
-  { "id": "llm_1", "provider": "llm_openai",
+  { "id": "llm_1", "provider": "rocketride.llm_openai",
     "control": [{ "classType": "llm", "from": "agent_1" }] },
-  { "id": "tool_1", "provider": "tool_http_request",
+  { "id": "tool_1", "provider": "rocketride.tool_http_request",
     "control": [{ "classType": "tool", "from": "agent_1" }] }
 ]
 ```
@@ -58,8 +58,9 @@ connection.
 ## Memory
 
 `agent_rocketride` keeps tool results in a **memory** node (`memory_internal`)
-while it answers one question, wired the same way as any other helper. That
-memory is cleared when the answer is sent: to continue a conversation, send the
+while it answers one question, wired the same way as any other helper. The run
+tries to clear that memory when the answer is sent (a failed clear is logged and
+the value stays): to continue a conversation, send the
 earlier messages with each question as history. See
 [How agents run](/concepts/how-agents-run#memory-and-conversations).
 

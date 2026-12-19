@@ -26,7 +26,7 @@ sys.path.insert(0, str(NODES_SRC))
 
 from llm_openai import openai_client  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_openai'
+_LOGICAL_TYPE = 'rocketride.llm_openai'
 _MODEL = 'gpt-4o'
 
 #: The key of the node's OpenAI connection.

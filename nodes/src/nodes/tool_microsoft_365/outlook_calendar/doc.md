@@ -37,8 +37,8 @@ alongside the agent's required `memory` node:
 ```jsonc
 {
   "id": "tool_outlook_calendar_1",
-  "provider": "tool_outlook_calendar",
-  "config": { "type": "tool_outlook_calendar" },
+  "provider": "rocketride.tool_outlook_calendar",
+  "config": { "type": "rocketride.tool_outlook_calendar" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```

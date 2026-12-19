@@ -1,7 +1,7 @@
 {
 	"title": "Pipedrive",
 	"version": "1.0.0",
-	"protocol": "tool_pipedrive://",
+	"protocol": "rocketride.tool_pipedrive://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

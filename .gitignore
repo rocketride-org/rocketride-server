@@ -204,6 +204,9 @@ temp/
 *.key
 secrets/
 credentials/
+# The server's credentials package and its tests are source, not a folder of secrets
+!packages/ai/src/ai/credentials/
+!packages/ai/tests/ai/credentials/
 
 # -----------------------------------------------------------------------------
 # Docker

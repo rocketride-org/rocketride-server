@@ -39,8 +39,8 @@ alongside the agent's required `memory` node:
 ```jsonc
 {
   "id": "tool_excel_1",
-  "provider": "tool_excel",
-  "config": { "type": "tool_excel" },
+  "provider": "rocketride.tool_excel",
+  "config": { "type": "rocketride.tool_excel" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```
