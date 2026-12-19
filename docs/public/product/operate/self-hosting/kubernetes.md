@@ -96,10 +96,11 @@ show GPU setups:
 
 ## Databases are external
 
-The chart deliberately bundles no databases. Point pipelines at your own
-Postgres, vector store, or graph database through a connection in Settings >
-Agent Connections (or the node's own settings) — pipelines do not read database
-connection settings from `engine.env` or `engine.secrets` (though the chart
+The chart deliberately bundles no databases. Point pipelines at PostgreSQL
+through a PostgreSQL connection in Settings > Agent Connections, and at your
+vector store or graph database through Agent Connections (or the node's own
+settings, for nodes that support configuring endpoints there) — pipelines do
+not read database connection settings from `engine.env` or `engine.secrets` (though the chart
 injects both into the engine environment, and allowlisted engine variables such
 as `RR_OUTBOUND_PROXY` reach task subprocesses; see the
 [security page](/operate/security)). The

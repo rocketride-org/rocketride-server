@@ -75,13 +75,13 @@ RocketRide server, which builds and serves it.
 ```bash
 mkdir my-app && cd my-app
 npm init -y
-rocketride init
 npm install rocketride react react-dom
+npx rocketride init
 npm install -D @rsbuild/core @rsbuild/plugin-react @module-federation/rsbuild-plugin typescript
 npm install -D ./.rocketride/shell/shell.tgz
 ```
 
-`rocketride init` downloads the server-matched `shell.tgz` (containing `shell.d.ts`) into `.rocketride/shell/shell.tgz`. Installing it as a devDependency gives TypeScript local type declarations for `import { ... } from 'shell'` while Module Federation (`import: false` in `rsbuild.config.ts`) supplies the runtime singleton from the shell host.
+`npx rocketride init` downloads the server-matched `shell.tgz` (containing `shell.d.ts`) into `.rocketride/shell/shell.tgz`. Installing it as a devDependency gives TypeScript local type declarations for `import { ... } from 'shell'` while Module Federation (`import: false` in `rsbuild.config.ts`) supplies the runtime singleton from the shell host.
 
 ### 2. Project structure
 
