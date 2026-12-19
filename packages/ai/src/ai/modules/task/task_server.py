@@ -962,6 +962,7 @@ IDENTITY_PUSH_SEND_TIMEOUT = 1.0
 # A connection that misses it loses that event; its own transport handles a
 # dead peer.
 CONST_EVENT_SEND_TIMEOUT = 5.0
+CONST_REJOIN_RELEASE_TIMEOUT = 10.0
 
 # The ``reason`` of the ``apaevt_task`` end a control's listeners get when a
 # restart moves it off its engine: its run ended because it was restarted, and
@@ -1468,7 +1469,9 @@ class TaskServer(DAPBase):
                 default=0.0,
             )
             if live_pipe_until > now:
-                recheck = max(min(live_pipe_until, now + max(control.ttl, CONST_TTL_MIN_SLEEP)), now + CONST_TTL_MIN_SLEEP)
+                recheck = max(
+                    min(live_pipe_until, now + max(control.ttl, CONST_TTL_MIN_SLEEP)), now + CONST_TTL_MIN_SLEEP
+                )
                 heapq.heappush(self._control_expiry, (recheck, gen, key))
                 continue
 
@@ -4245,7 +4248,9 @@ class TaskServer(DAPBase):
             drain.release is not None
             and (
                 not drain.release.done()
-                or (not drain.release.cancelled() and drain.release.exception() is None and bool(drain.release.result()))
+                or (
+                    not drain.release.cancelled() and drain.release.exception() is None and bool(drain.release.result())
+                )
             )
             for drain in removed
         )
@@ -7594,11 +7599,25 @@ class TaskServer(DAPBase):
                 control.restarting = None
 
     async def _await_rejoin_releases(self, control: TaskControl, engine_key: str) -> None:
-        """Wait for retired-IGlobal releases on ``engine_key`` before rejoining it, shielding shared tasks."""
+        """Wait for retired-IGlobal releases on ``engine_key`` before rejoining it, bounded by one deadline."""
+        deadline = time.monotonic() + CONST_REJOIN_RELEASE_TIMEOUT
+
+        def _timeout_error() -> TaskError:
+            return TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'Task "{control.id}" timed out waiting for retired resources on engine "{engine_key}" to release',
+                address=control.address,
+                engineKey=engine_key,
+            )
 
         async def _shield(task: asyncio.Task) -> bool:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _timeout_error()
             try:
-                return bool(await asyncio.shield(task))
+                return bool(await asyncio.wait_for(asyncio.shield(task), timeout=remaining))
+            except asyncio.TimeoutError:
+                raise _timeout_error() from None
             except asyncio.CancelledError:
                 cur = asyncio.current_task()
                 if not task.cancelled() or (cur is not None and cur.cancelling()):
@@ -7629,13 +7648,22 @@ class TaskServer(DAPBase):
         pooled = self._engines.get(engine_key)
         if pooled is not None:
             pending_map = self.__dict__.get('_pending_releases', {})
+            pending_key = (id(pooled), control.key)
             failed = False
+            seen: Set[asyncio.Task] = set()
             while True:
-                pending = list(pending_map.get((id(pooled), control.key), ()))
+                bucket = pending_map.get(pending_key)
+                pending = [t for t in list(bucket or ()) if t not in seen]
                 if not pending:
                     break
                 for task in pending:
-                    if not await _shield(task):
+                    seen.add(task)
+                    ok = await _shield(task)
+                    if task.done() and bucket is not None:
+                        bucket.discard(task)
+                        if not bucket:
+                            pending_map.pop(pending_key, None)
+                    if not ok:
                         failed = True
             if failed and pooled.state is EngineState.RUNNING:
                 retry = self._release_control_globals(pooled, control)

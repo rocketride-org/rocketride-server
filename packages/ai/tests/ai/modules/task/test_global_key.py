@@ -968,3 +968,61 @@ async def test_shape_change_restart_with_open_binding_releases_retired_globals_b
     gate.set()
     assert await rejoin_b is first_engine
     assert seen == [(control.key, None)]
+
+
+@pytest.mark.asyncio
+async def test_rejoin_release_wait_times_out_leaving_control_moved(catalog, engines, monkeypatch):
+    """A wedged IGlobal release times out cleanly, keeps the control moved, and does not cancel the shared release."""
+    from ai.modules.task import task_server as ts_mod
+    from ai.modules.task.types import TaskError
+
+    monkeypatch.setattr(ts_mod, 'CONST_REJOIN_RELEASE_TIMEOUT', 0.05)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    first_engine = control.task
+    first_engine.admit_binding('held-pipe', control.key, _account('user-a'))
+    gate = asyncio.Event()
+    cancelled = False
+
+    async def hung_release(self, control_id, global_key=None):
+        nonlocal cancelled
+        try:
+            await gate.wait()
+            return True
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    monkeypatch.setattr(TaskEngine, 'release_globals', hung_release)
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+
+    rewired = _pipeline()
+    rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': rewired}}, conn=conn)
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': _pipeline()}}, conn=conn)
+
+    with pytest.raises(TaskError, match='timed out waiting for retired resources') as err:
+        await ts.ensure_engine(control)
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert control.moved
+    assert not cancelled
+
+    gate.set()
+    await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_rejoin_release_loop_clears_already_done_pending_task_without_spinning(catalog, engines):
+    """A completed release still in _pending_releases before its _drop callback runs does not spin the loop."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+
+    done_task = asyncio.create_task(asyncio.sleep(0, result=True))
+    await done_task
+    pending_key = (id(engine), control.key)
+    ts.__dict__.setdefault('_pending_releases', {})[pending_key] = {done_task}
+
+    await asyncio.wait_for(ts._await_rejoin_releases(control, engine.engine_key), timeout=1.0)
+    assert pending_key not in ts.__dict__.get('_pending_releases', {})
