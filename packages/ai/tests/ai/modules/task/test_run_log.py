@@ -1958,6 +1958,88 @@ async def test_a_delete_before_a_time_moves_the_horizon_to_the_first_seq_still_h
     assert (await reader.chapters())['horizonSeq'] == int(kept_first['seq'])
 
 
+@pytest.mark.asyncio
+async def test_delete_before_time_dropping_all_segments_advances_horizon_past_dropped(
+    istore, spool_root, monkeypatch
+):
+    """Dropping every sealed segment via before_time advances horizonSeq past the dropped events (R14-C03-08-b1)."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    for index in range(2):
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        for line in range(3):
+            writer.append(stamp(output_event(f'run-{index}-{line}')))
+        assert await writer.end_run('ok') is True
+
+    control_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    control = stored_control(await istore.read_file(control_path))
+    last_seq = int(control['lastSeq'])
+    dropped_last_start = int(control['segments'][-1]['seq'])
+    assert last_seq > dropped_last_start
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    assert (await reader.delete(before_time=time.time() + 60.0))['deletedSegments'] == 2
+
+    # Reading any seq inside the last dropped segment (including its final event) reports truncation.
+    listing = await reader.chapters()
+    assert listing['horizonSeq'] == last_seq + 1
+    page = await reader.read(from_seq=last_seq)
+    assert page['events'] == []
+    assert page.get('truncatedAtSeq') == last_seq + 1
+
+    # With a live writer holding an active segment, dropping all prior sealed segments sets horizonSeq to active start.
+    live_writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    live_writer.append(stamp(output_event('in-active-seg')))
+    active_start = int(live_writer._active_start_seq)
+    # Seal one segment then append to a fresh active segment.
+    live_writer._seal_active()
+    await live_writer._drain_uploads()
+    live_writer.append(stamp(output_event('after-seal-active')))
+    new_active_start = int(live_writer._active_start_seq)
+    assert new_active_start > active_start
+
+    assert (await reader.delete(before_time=time.time() + 60.0))['deletedSegments'] == 1
+    assert (await reader.chapters())['horizonSeq'] == new_active_start
+    dropped_page = await reader.read(from_seq=active_start + 1)
+    assert dropped_page.get('truncatedAtSeq') == new_active_start
+    active_page = await reader.read(from_seq=new_active_start)
+    assert active_page.get('truncatedAtSeq') is None
+
+    # Live writer immediately after _seal_active() with no open active file advances to lastSeq + 1.
+    live_writer._seal_active()
+    await live_writer._drain_uploads()
+    assert live_writer._active_file is None
+    sealed_last = int(live_writer._control['lastSeq'])
+    assert (await reader.delete(before_time=time.time() + 60.0))['deletedSegments'] == 1
+    assert (await reader.chapters())['horizonSeq'] == sealed_last + 1
+
+    # Age eviction via _apply_retention() dropping all sealed segments also advances horizonSeq.
+    live_writer.append(stamp(output_event('pre-age-evict')))
+    live_writer._seal_active()
+    await live_writer._drain_uploads()
+    live_writer.append(stamp(output_event('in-active-during-age-evict')))
+    active_during_evict = int(live_writer._active_start_seq)
+    cutoff_shift = run_log.history_seconds(KIND) + 1000
+    for seg in live_writer._control['segments']:
+        seg['startTime'] -= cutoff_shift
+        seg['endTime'] -= cutoff_shift
+    live_writer._apply_retention()
+    assert live_writer._control['segments'] == []
+    assert live_writer._control['horizonSeq'] == active_during_evict
+
+    # Age eviction with no active segment advances to lastSeq + 1.
+    live_writer._seal_active()
+    await live_writer._drain_uploads()
+    age_last = int(live_writer._control['lastSeq'])
+    for seg in live_writer._control['segments']:
+        seg['startTime'] -= cutoff_shift
+        seg['endTime'] -= cutoff_shift
+    live_writer._apply_retention()
+    assert live_writer._control['segments'] == []
+    assert live_writer._control['horizonSeq'] == age_last + 1
+    assert await live_writer.end_run('ok') is True
+
+
 # =============================================================================
 # EVERY STORED LINE IS BOUNDED, WHATEVER CARRIES ITS SIZE
 # =============================================================================

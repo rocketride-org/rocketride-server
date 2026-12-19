@@ -1973,6 +1973,13 @@ class RunLogWriter:
                         kept_chapters.append(ch)
                 self._control['chapters'] = kept_chapters
             else:
+                if self._active_file is not None and self._active_start_seq:
+                    first_held = int(self._active_start_seq)
+                else:
+                    last_seq = int(self._control.get('lastSeq') or 0)
+                    first_held = last_seq + 1 if last_seq else 0
+                if first_held:
+                    self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), first_held)
                 self._control['chapters'] = [
                     ch for ch in chapters if ch.get('endTime') is None or float(ch['endTime']) > horizon_time
                 ]
@@ -2856,9 +2863,24 @@ class RunLogReader:
         # The horizon is the first seq still held, as retention sets it
         # (RunLogWriter._apply_retention): a read from inside the dropped range
         # is told where the kept events begin
-        if to_drop and control['segments']:
-            first_held = int(control['segments'][0].get('seq') or 0)
-            control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), first_held)
+        if to_drop:
+            if control['segments']:
+                first_held = int(control['segments'][0].get('seq') or 0)
+            elif writer is not None and writer._active_file is not None and writer._active_start_seq:
+                first_held = int(writer._active_start_seq)
+            elif (
+                writer is None
+                and isinstance(control.get('active'), dict)
+                and control['active'].get('id') is not None
+                and control['active'].get('seq')
+                and os.path.exists(self._spool_path(int(control['active']['id'])))
+            ):
+                first_held = int(control['active']['seq'])
+            else:
+                last_seq = int(control.get('lastSeq') or 0)
+                first_held = last_seq + 1 if last_seq else 0
+            if first_held:
+                control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), first_held)
 
         if delete_all:
             control['chapters'] = []
