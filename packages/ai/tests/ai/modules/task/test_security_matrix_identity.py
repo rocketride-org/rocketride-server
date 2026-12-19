@@ -418,7 +418,7 @@ async def test_s4_terminating_a_dev_control_removes_it_after_teardown():
     team_run = _control(ts, run_kind='deploy', owner_kind='team', project_id='nightly')
 
     await ts.stop_task(dev_run.key)
-    dev_run.task.stop_task.assert_any_await('user')
+    dev_run.task.stop_task.assert_any_await('user', graceful=True)
     dev_run.task.wait_terminated.assert_awaited_once()
     assert dev_run.key not in ts._task_control
 
@@ -461,7 +461,7 @@ async def test_s4_a_dev_teardown_past_the_timeout_leaves_the_control_for_cleanup
     with patch('ai.modules.task.task_server.CONST_TEARDOWN_WAIT_TIMEOUT', 0.01):
         finished = await asyncio.wait_for(ts.stop_task(stalled_run.key), timeout=5)
 
-    stalled_run.task.stop_task.assert_any_await('user')
+    stalled_run.task.stop_task.assert_any_await('user', graceful=True)
     assert ts._task_control.get(stalled_run.key) is stalled_run
     assert finished is False and stalled_run.stopping == 1
 

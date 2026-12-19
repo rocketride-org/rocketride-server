@@ -809,6 +809,10 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         engine::python::LockPython lock;
 
         pipe->clearCaller();
+        for (auto &instance : instances) {
+            if (instance) instance->pyCurrentEntry = {};
+        }
+        pipe->pyCurrentEntry = {};
     }
 
     // And its binding: a call a node's handle still makes from

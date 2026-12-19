@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import types
 
 import pytest
@@ -33,8 +34,15 @@ from mcp_tools_list import (  # noqa: E402
 
 STUB_SERVER = os.path.join(os.path.dirname(__file__), 'stub_mcp_server.py')
 
+
+def _thread(fn, *args, name=None, daemon=True, **kwargs):
+    started = threading.Thread(target=fn, args=args, kwargs=kwargs, name=name, daemon=daemon)
+    started.start()
+    return started
+
+
 #: The node's ``self.process`` as these tests need it: the stub server started as a plain child process
-_PROCESS = types.SimpleNamespace(popen=subprocess.Popen)
+_PROCESS = types.SimpleNamespace(popen=subprocess.Popen, thread=_thread)
 
 
 class _Scripted:

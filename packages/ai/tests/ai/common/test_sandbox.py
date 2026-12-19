@@ -471,6 +471,142 @@ result = total
     assert '1s' in out['stderr']
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX SIGTERM/process-group check')
+def test_timeout_kills_sigterm_ignoring_script_and_child_process(tmp_path, monkeypatch):
+    """A timed-out script ignoring SIGTERM and catching BaseException is killed along with its child process."""
+    import time
+
+    _off_shared_host(monkeypatch)
+    pids_file = tmp_path / 'pids.txt'
+    code = f"""
+import os, signal, subprocess, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen([sys.executable, '-I', '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])
+fd = os.open({str(pids_file)!r}, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(fd, f'{{os.getpid()}},{{child.pid}}\\n'.encode())
+os.close(fd)
+while True:
+    try:
+        pass
+    except BaseException:
+        pass
+"""
+    out = execute_sandboxed(code, allowed_modules={'os', 'signal', 'subprocess', 'sys'}, timeout=3)
+    assert out['timed_out'] is True
+    assert out['exit_code'] == -1
+    worker_pid, child_pid = (int(p) for p in pids_file.read_text().strip().split(','))
+    # Worker must already be dead and reaped before execute_sandboxed returns.
+    with pytest.raises(ProcessLookupError):
+        os.kill(worker_pid, 0)
+    # Grandchild is reparented to init after killpg; wait briefly for init to reap it.
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            break
+        assert time.monotonic() < deadline, f'grandchild {child_pid} still alive after timeout'
+        time.sleep(0.05)
+
+
+def test_worker_ipc_framing_and_depth(monkeypatch):
+    """Preamble stdout is ignored via sentinel; unparseable stdout fails; deep results fall back cleanly."""
+    import ai.common.sandbox as sandbox
+
+    deep = execute_sandboxed('x = 1\nfor _ in range(150):\n    x = [x]\nresult = x')
+    assert deep['exit_code'] == 0
+    assert isinstance(deep['result'], str)
+
+    real_comm = sandbox.subprocess.Popen.communicate
+    monkeypatch.setattr(
+        sandbox.subprocess.Popen,
+        'communicate',
+        lambda self, *a, **kw: (b'Waiting for another installation...\n' + real_comm(self, *a, **kw)[0], b''),
+    )
+    assert execute_sandboxed('result = 42')['result'] == 42
+
+    def _garbage(self, *a, **kw):
+        real_comm(self, *a, **kw)
+        return b'not json', b''
+
+    monkeypatch.setattr(sandbox.subprocess.Popen, 'communicate', _garbage)
+    bad = execute_sandboxed('result = 42')
+    assert bad['exit_code'] == 1
+
+
+def test_host_launch_and_io_errors_return_structured_response(monkeypatch):
+    """Host-side Popen and communicate OSErrors return a non-timeout error dict and clean up the worker."""
+    import errno
+    import ai.common.sandbox as sandbox
+
+    def _fail_popen(*args, **kwargs):
+        raise OSError(errno.EMFILE, 'Too many open files')
+
+    monkeypatch.setattr(sandbox.subprocess, 'Popen', _fail_popen)
+    launch_err = execute_sandboxed('result = 1')
+    assert launch_err['timed_out'] is False
+    assert launch_err['exit_code'] == 1
+    assert 'failed to start' in launch_err['stderr'].lower()
+
+    events = []
+
+    class _FakeStream:
+        def close(self):
+            events.append('close')
+
+    class _FakeProc:
+        pid = 999999
+
+        def __init__(self, *args, **kwargs):
+            self.stdin = _FakeStream()
+            self.stdout = _FakeStream()
+            self.stderr = _FakeStream()
+            self.returncode = None
+
+        def communicate(self, **kwargs):
+            raise OSError('broken pipe')
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            events.append('wait')
+            self.returncode = -9
+            return -9
+
+    monkeypatch.setattr(sandbox.subprocess, 'Popen', _FakeProc)
+    monkeypatch.setattr(sandbox, '_kill_process_group', lambda proc: events.append('kill'))
+    io_err = execute_sandboxed('result = 1')
+    assert io_err['timed_out'] is False
+    assert io_err['exit_code'] == 1
+    assert 'i/o error' in io_err['stderr'].lower()
+    assert events.count('close') == 3
+    assert 'kill' in events and 'wait' in events
+
+
+def test_timeout_preserves_partial_stdout_without_duplicating_on_success():
+    """Printed output before a timeout is returned without duplicating output on normal completion."""
+    timed = execute_sandboxed('import time\nprint("progress")\ntime.sleep(60)', timeout=5)
+    assert timed['timed_out'] is True
+    assert timed['exit_code'] == -1
+    assert 'progress\n' in timed['stdout']
+
+    completed = execute_sandboxed('print("done")\nresult = 7', timeout=5)
+    assert completed['timed_out'] is False
+    assert completed['exit_code'] == 0
+    assert completed['stdout'] == 'done\n'
+    assert completed['result'] == 7
+
+
+def test_print_forwarding_accepts_surrogates_without_aborting_script():
+    """Printing a lone surrogate does not abort script execution and preserves the string in stdout."""
+    out = execute_sandboxed('print("\\ud800")\nresult = 7', timeout=5)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['timed_out'] is False
+    assert out['stdout'] == '\ud800\n'
+    assert out['result'] == 7
+
+
 # ---------------------------------------------------------------------------
 # On the engine's host (--shared-host): default modules only, never an install
 # ---------------------------------------------------------------------------
@@ -1355,7 +1491,10 @@ _STAND_IN = 'h1_shared_stand_in'
 @pytest.fixture
 def stand_in(monkeypatch):
     """A module the call allows, holding mutable state like a module the whole process shares; on no list."""
+    import ai.common.sandbox as sandbox
+
     _off_shared_host(monkeypatch)
+    monkeypatch.setattr(sys.modules[__name__], 'execute_sandboxed', sandbox._execute_in_process)
     module = types.ModuleType(_STAND_IN)
     module.ITEMS = [0]
     module.TABLE = {'a': 1}

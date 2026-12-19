@@ -30,8 +30,9 @@ class GenericParseFilterTest : public IFilterTest {
 public:
     GenericParseFilterTest(TextVector filters) : IFilterTest(filters) {}
 
-    Text getText() const noexcept {
-        const auto &entry = getEntry();
+    Text getText() const noexcept { return getText(getEntry()); }
+
+    static Text getText(const Entry &entry) noexcept {
         if (entry.response && entry.response().isObject()) {
             auto value = entry.response().lookup("text");
             if (value.isString()) {
@@ -318,6 +319,125 @@ TEST_CASE("store::parse") {
 
         REQUIRE_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText),
                       Ec::InvalidCommand);
+
+        REQUIRE_NO_ERROR(filter.disconnect());
+    }
+
+    //-----------------------------------------------------------------
+    // Streams whose upfront size is unset (e.g. pipe() without size) or 0
+    // (e.g. chunked HTTP) must still be parsed when bytes arrive, while
+    // genuinely empty objects stay empty without failing (R09-C05-07-b1)
+    //-----------------------------------------------------------------
+    SECTION("parse with unknown or zero declared size") {
+        ParseFilterTest filter;
+        REQUIRE_NO_ERROR(filter.connect());
+
+        auto runCase = [&](bool setZero, TextView body) -> Text {
+            auto entry = filter.getDummyEntry("stream.txt"_tv);
+            entry.flags(Entry::FLAGS::INDEX);
+            if (setZero)
+                entry.size(0);
+            else
+                entry.size.reset();
+
+            auto pipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+            if (!body.empty())
+                REQUIRE_NO_ERROR(
+                    filter.writeTagData(*pipe, body.size(), body.data()));
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+            REQUIRE_FALSE(entry.objectFailed());
+            return filter.getText(entry);
+        };
+
+        REQUIRE(runCase(false, "hello unset size"_tv)
+                    .contains("hello unset size"));
+        REQUIRE(runCase(true, "hello zero size"_tv)
+                    .contains("hello zero size"));
+        REQUIRE(runCase(false, ""_tv).empty());
+        REQUIRE(runCase(true, ""_tv).empty());
+
+        const auto &mon = ::engine::config::monitor();
+        REQUIRE(mon != nullptr);
+        mon->warnings().clear();
+        const auto errsBefore = mon->errors().size();
+        auto silent = filter.getDummyEntry("other.txt"_tv);
+        silent.size(42);
+        auto pipe = filter.getPipe();
+        REQUIRE_NO_ERROR(pipe);
+        REQUIRE_NO_ERROR((*pipe)->open(silent));
+        REQUIRE_NO_ERROR(filter.closeObjectSimple(*pipe));
+        REQUIRE_FALSE(silent.objectFailed());
+        REQUIRE(mon->warnings().empty());
+        REQUIRE(mon->errors().size() == errsBefore);
+
+        REQUIRE_NO_ERROR(filter.disconnect());
+    }
+
+    //-----------------------------------------------------------------
+    // Cancelling an open stream skips closing() in Binder::callMethods
+    // and runs only close(): parse must still complete m_buffer, wait
+    // for the tika thread, and drop queued callbacks so reusing the
+    // pipe slot does not hang or leak callbacks (R10-C09-01-b1)
+    //-----------------------------------------------------------------
+    SECTION("cancel with open stream does not poison pipe slot") {
+        ParseFilterTest filter;
+        REQUIRE_NO_ERROR(filter.connect());
+
+        auto cancelAndReuse = [&](bool setSize, TextView partial,
+                                  TextView nextBody) {
+            auto cancelled = filter.getDummyEntry("aborted.txt"_tv);
+            cancelled.flags(Entry::FLAGS::INDEX);
+            if (setSize)
+                cancelled.size(partial.size() + 64);
+            else
+                cancelled.size.reset();
+
+            auto pipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            const auto slotId = (*pipe)->pipeId;
+            REQUIRE_NO_ERROR((*pipe)->open(cancelled));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, cancelled));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+            if (!partial.empty())
+                REQUIRE_NO_ERROR(filter.writeTagData(*pipe, partial.size(),
+                                                     partial.data()));
+
+            REQUIRE((*pipe)->requestCancel());
+            REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled);
+            REQUIRE_NO_ERROR(filter.putPipe(*pipe));
+
+            // Reuse the same pipe slot: must complete without hanging and
+            // must contain only the new object's text
+            auto next = filter.getDummyEntry("next.txt"_tv);
+            next.flags(Entry::FLAGS::INDEX);
+            next.size(nextBody.size());
+
+            auto pipe2 = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe2);
+            REQUIRE((*pipe2)->pipeId == slotId);
+            REQUIRE_NO_ERROR((*pipe2)->open(next));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe2, next));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe2));
+            REQUIRE_NO_ERROR(filter.writeTagData(*pipe2, nextBody.size(),
+                                                 nextBody.data()));
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe2));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe2));
+            REQUIRE_FALSE(next.objectFailed());
+
+            auto text = filter.getText(next);
+            REQUIRE(text.contains(nextBody));
+            if (!partial.empty()) REQUIRE_FALSE(text.contains(partial));
+        };
+
+        cancelAndReuse(true, "aborted-sized-chunk"_tv, "fresh sized body"_tv);
+        cancelAndReuse(false, "aborted-unsized-chunk"_tv,
+                       "fresh unsized body"_tv);
+        cancelAndReuse(true, ""_tv, "fresh after empty cancel"_tv);
 
         REQUIRE_NO_ERROR(filter.disconnect());
     }

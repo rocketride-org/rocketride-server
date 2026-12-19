@@ -630,7 +630,19 @@ Error IFilterInstance::processObjectStreamData(
     // This happens if we are not restoring a windows file and
     // it is a non-data or non-sparse data stream - see processObjectStreamBegin
     // to determine if a stream is enabled or not
-    if (!m_streamEnabled) return {};
+    if (!m_streamEnabled || !pTag->size) return {};
+
+    // Start Tika lazily on the first non-empty primary-stream chunk so
+    // genuinely empty objects never wake the parser thread
+    if (!m_parsing) {
+        m_buffer.setup(currentEntry->url().fileName(), currentEntry->size());
+
+        // Notify tika thread to process the current object
+        if (ccode = m_tikaBeginObjectEvent.set()) return ccode;
+
+        // Say we are now ready to start parsing and we inited the parser
+        m_parsing = true;
+    }
 
     // Make an output buffer view out of it
     auto data = InputData(pTag->data.data, pTag->size);
@@ -668,19 +680,7 @@ Error IFilterInstance::writeTag(const TAG *pTag) noexcept {
 
     // If we are supposed to parse this document
     if (m_canParse) {
-        // We received a tag and we are able to parse this file, so
-        // setup the parsing of it
-        if (!m_parsing) {
-            m_buffer.setup(currentEntry->url().fileName(),
-                           currentEntry->size());
-
-            // Notify tika thread to process the current object
-            if (auto ccode = m_tikaBeginObjectEvent.set()) return ccode;
-
-            // Say we are now ready to start parsing and we inited the parser
-            m_parsing = true;
-        }
-
+        m_sawTag = true;
         // Switch it to generic format so we can read the
         // data values from it
         TAGS *pTagData = (TAGS *)pTag;
@@ -732,6 +732,7 @@ Error IFilterInstance::open(Entry &object) noexcept {
     if (m_tikaStop) {
         m_canParse = false;
         m_parsing = false;
+        m_sawTag = false;
         return m_buffer.setComplete() ||
                APERR(Ec::Cancelled, "The parse filter ended before",
                      object.fileName(), "was opened");
@@ -747,10 +748,14 @@ Error IFilterInstance::open(Entry &object) noexcept {
     // Default to not parsing this file
     m_canParse = false;
     m_parsing = false;
+    m_sawTag = false;
     m_cutShort = false;
 
     // We were incuded in the chain, so do it - don't be too clever in trying to
-    // figure out whether we are needed or not
+    // figure out whether we are needed or not. Do not skip on !object.size()
+    // here: streams without a known upfront size (e.g. pipe() without size,
+    // chunked HTTP) arrive with size unset or 0 and still write bytes; empty
+    // objects never wake Tika and are reported in closing()
     if (m_maxFileSize && object.size() > m_maxFileSize) {
         MONERR(warning, Ec::Excluded, "Skipping", object.fileName(),
                "due to file size", _ts(object.size()),
@@ -758,9 +763,6 @@ Error IFilterInstance::open(Entry &object) noexcept {
     } else if (object.objectFailed()) {
         MONERR(warning, Ec::Excluded, "Skipping", object.fileName(),
                "due to error", object.completionCode());
-    } else if (!object.size()) {
-        MONERR(warning, Ec::Excluded, "Skipping", object.fileName(),
-               "because the file is empty");
     } else {
         // We can parse it - it is enabled, the size is ok and no error
         m_canParse = true;
@@ -786,6 +788,8 @@ Error IFilterInstance::closing() noexcept {
     LOGPIPE();
 
     if (m_parsing) {
+        m_parsing = false;
+
         // Set that object data is completed
         ccode = m_buffer.setComplete() || ccode;
 
@@ -807,9 +811,54 @@ Error IFilterInstance::closing() noexcept {
             // Process final tika callbacks
             ccode = pumpTikaCallbacks() || ccode;
         }
+    } else if (m_canParse && m_sawTag && !m_tikaStop && currentEntry &&
+               !currentEntry->objectFailed()) {
+        MONERR(warning, Ec::Excluded, "Skipping", currentEntry->fileName(),
+               "because the file is empty");
     }
+
+    m_canParse = false;
 
     // Call the parent
     return Parent::closing() || ccode;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Closes the target object. When closing() was skipped (e.g. the
+///		request was cancelled or an earlier filter failed in closing()),
+///		releases the tika thread from m_buffer and drops queued callbacks
+///		before Parent::close() clears currentEntry
+///	@returns
+///		Error
+//-------------------------------------------------------------------------
+Error IFilterInstance::close() noexcept {
+    Error ccode;
+
+    LOGPIPE();
+
+    if (m_parsing) {
+        m_parsing = false;
+
+        // Complete the buffer so tika leaves readData() and finishes with
+        // currentEntry before Parent::close() clears it
+        ccode = m_buffer.setComplete();
+
+        // Wait for tika to finish the current object
+        ccode = ccode || m_tikaEndObjectEvent.wait();
+
+        // Drop queued callbacks from the aborted parse so the next open()
+        // starts with an empty queue
+        std::queue<TikaCallback> dropped;
+        {
+            auto guard = m_tikaCallbackLock.acquire();
+            std::swap(dropped, m_tikaCallbackQueue);
+        }
+    }
+
+    m_canParse = false;
+
+    // Call the parent
+    return Parent::close() || ccode;
 }
 }  // namespace engine::store::filter::parse

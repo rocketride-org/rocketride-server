@@ -127,6 +127,7 @@ public:
     virtual Error open(Entry &object) noexcept override;
     virtual Error writeTag(const TAG *pTag) noexcept override;
     virtual Error closing() noexcept override;
+    virtual Error close() noexcept override;
     virtual Error endFilterInstance() noexcept override;
 
 private:
@@ -290,6 +291,13 @@ private:
     ///     received, will set this once we are set up
     //-----------------------------------------------------------------
     bool m_parsing = false;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Did this object receive any tag via writeTag()? Reset in
+    ///		open(); gates the empty-file warning in closing().
+    //-----------------------------------------------------------------
+    bool m_sawTag = false;
 
     //-----------------------------------------------------------------
     /// @details

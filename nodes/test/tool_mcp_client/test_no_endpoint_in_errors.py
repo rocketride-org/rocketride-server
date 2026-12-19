@@ -35,6 +35,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import io
+import queue
 from types import SimpleNamespace
 
 import pytest
@@ -206,6 +207,8 @@ def _stopped_client(*, code=1, stdin=None):
     stdio = _module('mcp_stdio_client')
     client = stdio.McpStdioClient(process=SimpleNamespace(), command='server', args=[])
     client._proc = SimpleNamespace(stdin=stdin, stdout=io.StringIO(''), poll=lambda: code)
+    client._lines = queue.Queue()
+    client._lines.put(None)
     return client
 
 
