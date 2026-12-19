@@ -519,7 +519,12 @@ def test_a_node_rows_publish_row_carries_its_versions_node_record_and_a_pipe_row
     assert bound['node'] == version['metadata']['node']
     assert asyncio.run(account.publish_of_app('local', 'node', MAIL))[0]['node'] == version['metadata']['node']
     # A pipe's row carries none: one is published, so the listing has a row to show it on
-    pipe = {'schema': 2, 'project_id': 'flow', 'source': 'webhook_1', 'components': []}
+    webhook = {
+        'id': 'webhook_1',
+        'provider': 'rocketride.webhook',
+        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+    }
+    pipe = {'schema': 2, 'project_id': 'flow', 'source': 'webhook_1', 'components': [webhook]}
     registered = asyncio.run(account.deployments_publish('local', 'rocketride.flow', pipe, ADMIN))
     asyncio.run(
         account.publish_set(

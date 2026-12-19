@@ -939,6 +939,99 @@ def _vendor_one(
     return True
 
 
+#: The platform packages every app links, by package name, with their vendored
+#: tarballs (workspace-relative); the scaffolded manifest names each by file: spec.
+_PLATFORM_TARBALLS = (
+    ('shell', '.rocketride/shell/shell.tgz'),
+    ('rocketride', '.rocketride/client/rocketride.tgz'),
+)
+
+
+def _workspace_overrides(ws_abs: str) -> dict:
+    """The dependencies the workspace's pnpm-workspace.yaml overrides, each with its target.
+
+    Line-level scan (no YAML dependency), the TypeScript ``readWorkspaceOverrides``
+    rule: the indented ``name: value`` lines of a top-level ``overrides:`` block, read
+    through blank lines and comment lines until the next top-level key, plus the
+    entries of an inline ``overrides: {...}`` value.
+
+    Args:
+        ws_abs: Absolute workspace root.
+
+    Returns:
+        Dependency name -> override value, unquoted (empty when no yaml exists).
+    """
+    yaml_path = os.path.join(ws_abs, 'pnpm-workspace.yaml')
+    if not os.path.isfile(yaml_path):
+        return {}
+    with open(yaml_path, 'r', encoding='utf-8', errors='replace') as f:
+        text = f.read().replace('\r\n', '\n')
+
+    def unquote(value: str) -> str:
+        """A value as written: its trailing comment and its quotes are not part of the target."""
+        value = re.sub(r'[ \t]+#.*$', '', value).strip()
+        return re.sub(r'^([\'"])(.*)\1$', r'\2', value)
+
+    overrides = {}
+    # step: block form — indented entries until the next top-level key. A blank
+    # line or a comment line (at any indent) does not end the block.
+    lines = text.split('\n')
+    head = next((i for i, line in enumerate(lines) if re.match(r'^overrides:[ \t]*(?:#.*)?$', line)), None)
+    for line in lines[head + 1 :] if head is not None else []:
+        if re.match(r'^[^ \t#]', line):
+            break
+        entry = re.match(r'^[ \t]+[\'"]?([@\w./-]+)[\'"]?[ \t]*:(.*)$', line)
+        if entry:
+            overrides[entry.group(1)] = unquote(entry.group(2))
+    # step: inline form — best effort, one ``name: value`` per comma
+    inline = re.search(r'^overrides:[ \t]*\{([^}]*)\}', text, re.MULTILINE)
+    if inline:
+        for part in inline.group(1).split(','):
+            entry = re.match(r'^\s*[\'"]?([@\w./-]+)[\'"]?\s*:(.*)$', part, re.DOTALL)
+            if entry:
+                overrides[entry.group(1)] = unquote(entry.group(2))
+    return overrides
+
+
+def _missing_platform_tarballs(ws_abs: str) -> list:
+    """The vendored tarballs an install needs that are not on disk yet.
+
+    Every app's manifest names them by ``file:`` spec, so pnpm fails with ENOENT on
+    the first one missing; a workspace-yaml override (the platform monorepo's
+    ``workspace:*``) links its package from elsewhere and needs no tarball. An
+    override whose VALUE is the vendored tarball itself (the ``file:`` entry the
+    TypeScript ``ensureWorkspaceOverrides`` writes) links nothing from elsewhere,
+    so its tarball is still needed.
+
+    Args:
+        ws_abs: Absolute workspace root.
+
+    Returns:
+        The missing tarballs as workspace-relative POSIX paths ([] when an
+        install can link every platform package).
+    """
+    overridden = _workspace_overrides(ws_abs)
+
+    def superseded(name: str, tarball: str) -> bool:
+        """True when an override links the package from somewhere other than its vendored tarball."""
+        target = overridden.get(name)
+        if target is None:
+            return False
+        if not target.startswith('file:'):
+            return True
+        # An override's file: spec resolves from the workspace root; compared by path, as the
+        # file system compares it (case-insensitive on Windows)
+        named = os.path.normcase(os.path.abspath(os.path.join(ws_abs, target[len('file:') :])))
+        return named != os.path.normcase(os.path.abspath(tarball))
+
+    missing = []
+    for name, rel in _PLATFORM_TARBALLS:
+        tarball = os.path.join(ws_abs, *rel.split('/'))
+        if not superseded(name, tarball) and not os.path.isfile(tarball):
+            missing.append(rel)
+    return missing
+
+
 def create_app_workspace(
     workspace_root: str,
     slug: str,
@@ -967,7 +1060,9 @@ def create_app_workspace(
         sidebar: Two-column frame with a navigation sidebar on the left.
         status_footer: Status bar across the bottom of the app.
         doc_tabs: Document tab strip across the content area.
-        install: Run ``pnpm install`` at the workspace root (default True).
+        install: Run ``pnpm install`` at the workspace root (default True);
+            skipped, with the step that fixes it named, while a platform
+            tarball the app depends on is not vendored.
         server_base_url: HTTP(S) base of the development server, used to
             vendor the server-matched shell + client packages.
             Omitted/unreachable = the scaffold still succeeds and the pins
@@ -1057,8 +1152,13 @@ def create_app_workspace(
             f.write("packages:\n  - 'apps/*'\n")
         progress('+ pnpm-workspace.yaml (claims apps/*)')
     else:
-        with open(ws_yaml, 'r', encoding='utf-8', errors='replace') as f:
-            yaml_text = f.read()
+        # A yaml that cannot be read is a warning: the app is already written and valid
+        try:
+            with open(ws_yaml, 'r', encoding='utf-8', errors='replace') as f:
+                yaml_text = f.read()
+        except OSError as err:
+            yaml_text = 'apps/*'
+            progress(f'warning: pnpm-workspace.yaml not read — {err}')
         if not re.search(r'apps/\*', yaml_text):
             progress(
                 "warning: pnpm-workspace.yaml does not claim 'apps/*' — add it so the workspace install links this app"
@@ -1119,9 +1219,30 @@ def create_app_workspace(
 
     # step: link everything (pnpm is the REQUIRED toolchain — npm is never
     # correct in an app workspace). Failure is non-fatal: the files are
-    # valid and a later install links them.
+    # valid and a later install links them. The app's file: specs name the
+    # vendored tarballs, so with one missing pnpm can only fail on it: the
+    # install waits for them, and the step that vendors them is named.
     installed = False
-    if install is not False:
+    # The preflight reads the user's pnpm-workspace.yaml; one it cannot read is a warning like
+    # every failure after the files were written, never a failed create (a retry would then
+    # find the folder in the way). The install is left for the user to run.
+    missing = []
+    preflight_failed = False
+    try:
+        if install is not False:
+            missing = _missing_platform_tarballs(ws_abs)
+    except OSError as err:
+        preflight_failed = True
+        progress(f'warning: pnpm install skipped — {err} — run pnpm install manually at the workspace root')
+    if preflight_failed:
+        # Nothing more to do: the app is created, not installed
+        pass
+    elif missing:
+        progress(
+            f'pnpm install skipped — the app depends on {" and ".join(missing)}, not vendored yet: run '
+            '`rocketride init` against a reachable server to vendor them, then pnpm install at the workspace root'
+        )
+    elif install is not False:
         progress('pnpm install --prefer-offline')
         env = {**os.environ, 'NO_COLOR': '1'}
         try:

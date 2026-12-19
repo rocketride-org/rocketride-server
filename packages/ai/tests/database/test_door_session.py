@@ -143,24 +143,17 @@ class SqliteDoor:
             result = self.pipe.execute(sql, params, row_mode, max_rows)
         return {'columns': [], **result}
 
-    def read(self, sql, params=None, *, max_rows=250, timeout=30, generated=False):
+    def read(self, sql, params=None, *, max_rows=250, timeout=30, generated=False, cut=False):
         self.calls.append(('read', sql, params, generated))
         with self._gateway():
             if generated and self.pipe.in_transaction:
                 raise GeneratedQueryInTransactionError(GENERATED_QUERY_IN_TRANSACTION)
             with self.pipe.discarded() as conn:
-                result = _run_statement(conn, sql, params, 'object', max_rows)
+                # cut: a longer result is answered as its first max_rows rows, as the gateway does
+                result = _run_statement(conn, sql, params, 'object', 10**9 if cut else max_rows)
+        if cut:
+            result = {**result, 'rows': result['rows'][:max_rows]}
         return {'columns': [], **result}
-
-    def cursor(self, sql, params=None, *, generated=False, row_mode='object', timeout=30, page_rows=25000):
-        """One statement read once, handed back in pages of ``page_rows`` (the gateway's cursor, §1.4)."""
-        self.calls.append(('cursor', sql, params, generated, page_rows))
-        with self._gateway():
-            if generated and self.pipe.in_transaction:
-                raise GeneratedQueryInTransactionError(GENERATED_QUERY_IN_TRANSACTION)
-            with self.pipe.discarded() as conn:
-                rows = _run_statement(conn, sql, params, row_mode, 10**9)['rows']
-        return Pages([rows[i : i + page_rows] for i in range(0, len(rows), page_rows)])
 
     def explain(self, sql, *, generated=False):
         self.calls.append(('explain', sql, generated))
@@ -238,25 +231,6 @@ class PostgresDoor(SqliteDoor):
         return 'postgresql'
 
 
-class Pages:
-    """The gateway's cursor as the node sees it: an iterator of pages, and a context manager that closes it."""
-
-    def __init__(self, pages):
-        self._pages = list(pages)
-        self.columns = []
-        self.closed = False
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.closed = True
-        return False
-
-    def __iter__(self):
-        return iter(self._pages)
-
-
 class RecordingDoor:
     """A NodeDatabase that records each request and answers from ``replies``; an exception in it is raised."""
 
@@ -283,11 +257,6 @@ class RecordingDoor:
 
     def read(self, sql, params=None, **kwargs):
         return self._answer('read', sql, params, **kwargs)
-
-    def cursor(self, sql, params=None, **kwargs):
-        """A reply that is a list is the cursor's pages."""
-        reply = self._answer('cursor', sql, params, **kwargs)
-        return Pages(reply) if isinstance(reply, list) else reply
 
     def explain(self, sql, **kwargs):
         return self._answer('explain', sql, **kwargs)
@@ -418,7 +387,7 @@ def test_a_memory_refusal_keeps_its_class_and_is_never_a_statement_error(kind, c
     repair loop, and the insert lane read a CREATE's as a lost race.
     """
     held = DoorMemoryError(_HELD, kind)
-    door = RecordingDoor(**{'cursor' if call == 'read' else call: held})
+    door = RecordingDoor(**{call: held})
     session = DoorSqlSession(door, name='@org')
     with pytest.raises(DoorMemoryError) as raised:
         if call == 'execute':
@@ -455,30 +424,9 @@ def test_an_execute_over_its_row_cap_fails_in_r10s_words_naming_the_cap():
 
 def test_an_overflow_off_execute_keeps_the_gateways_words():
     """Only execute has R10 words for an overflow; elsewhere the gateway's sentence stays, still a RuntimeError."""
-    session = DoorSqlSession(RecordingDoor(cursor=_query_error('overflow', 'the gateway sentence')), name='@org')
+    session = DoorSqlSession(RecordingDoor(read=_query_error('overflow', 'the gateway sentence')), name='@org')
     with pytest.raises(RuntimeError, match='the gateway sentence'):
         session.read('SELECT 1')
-
-
-def test_a_generated_query_whose_page_overflows_is_a_failed_query_not_a_bare_runtime_error():
-    """A row over the cursor's 64 MiB page cap fails the generated query as a database failure does.
-
-    Fails before this change: ``read`` raised the overflow as a bare ``RuntimeError``, which ``_isDbFailure`` does
-    not count, so ``get_data`` raised instead of answering ``{valid: false}``.
-    """
-    sentence = 'a row of this result is over the 64 MiB page limit'
-
-    class Overflowing(Pages):
-        """A cursor that opens, then fails fetching its first page, as the gateway does for one huge row."""
-
-        def __iter__(self):
-            raise _query_error('overflow', sentence)
-
-    recording = RecordingDoor(cursor=lambda *args, **kwargs: Overflowing([]))
-    session = DoorSqlSession(recording, name='@org')
-    with pytest.raises(ResultOverflowError) as raised:
-        session.read('SELECT doc FROM blobs')
-    assert str(raised.value) == sentence and _isDbFailure(raised.value)
 
 
 def test_no_transaction_with_work_in_the_database_is_r10s_uncoded_refusal():
@@ -498,7 +446,7 @@ def test_no_transaction_with_work_in_the_database_is_r10s_uncoded_refusal():
 
 def test_a_generated_query_refused_by_the_gateway_is_r10s_refusal():
     """The gateway's refusal under the handle's lock reads as R10's own sentence."""
-    session = DoorSqlSession(RecordingDoor(cursor=_query_error('generated_in_transaction')), name='@org')
+    session = DoorSqlSession(RecordingDoor(read=_query_error('generated_in_transaction')), name='@org')
     with pytest.raises(GeneratedQueryInTransactionError, match='A generated query cannot run inside a transaction'):
         session.read('SELECT 1')
 
@@ -511,8 +459,10 @@ def test_a_refusal_is_the_servers_sentence_and_a_transport_failure_a_database_on
     with pytest.raises(DoorRefusalError, match='the limit'):
         refused.begin()
 
-    unreachable = DoorSqlSession(RecordingDoor(schema=DoorError('this engine has no doors: no gateway')), name='@org')
-    with pytest.raises(DatabaseStatementError, match='no doors'):
+    unreachable = DoorSqlSession(
+        RecordingDoor(schema=DoorError('db.schema: this process has no data channel')), name='@org'
+    )
+    with pytest.raises(DatabaseStatementError, match='no data channel'):
         unreachable.schema()
 
 
@@ -548,29 +498,9 @@ def test_execute_sends_the_statement_its_values_and_the_caps():
     ]
 
 
-def test_a_capped_read_stops_paging_at_its_rows_and_closes_the_cursor():
-    # get_data asks for one row past its limit: the door's cursor is read no further, in pages no larger
-    taken = []
-
-    class Counted(Pages):
-        def __iter__(self):
-            for page in self._pages:
-                taken.append(len(page))
-                yield page
-
-    pages = Counted([[{'n': n} for n in range(3)] for _ in range(5)])
-    recording = RecordingDoor(cursor=pages)
-    session = DoorSqlSession(recording, name='@org')
-
-    rows = session.read('SELECT n FROM t', max_rows=7)
-
-    assert len(rows) == 7 and taken == [3, 3, 3] and pages.closed
-    assert recording.calls[0][2]['page_rows'] == 7
-
-
 def test_a_generated_query_is_marked_generated_and_refused_while_a_transaction_is_open():
     """The read and the explain carry generated=True; with the door's begin recorded nothing is sent at all."""
-    recording = RecordingDoor(cursor=[[{'n': 1}]], explain={'valid': False, 'error': 'no such column: x'})
+    recording = RecordingDoor(read={'rows': [{'n': 1}]}, explain={'valid': False, 'error': 'no such column: x'})
     session = DoorSqlSession(recording, name='@org')
     assert session.read('SELECT n FROM t') == [{'n': 1}]
     assert session.explain('SELECT x FROM t') == (False, 'no such column: x')
@@ -633,41 +563,44 @@ def test_a_table_the_key_maps_leave_out_has_no_keys():
     }
 
 
-def test_a_generated_query_comes_back_whole_from_every_page_of_one_cursor():
-    """get_data is read through the door's cursor: every page joined, no cap on the sum, the cursor closed.
+def test_a_generated_query_over_the_reply_limit_is_a_failed_query_not_a_bare_runtime_error():
+    """A result the gateway will not answer in one reply fails the generated query as a database failure does.
 
-    Fails before this change: the read stopped at the door's 25,000-row cap.
+    Fails before this change: ``read`` raised the overflow as a bare ``RuntimeError``, which ``_isDbFailure`` does
+    not count, so ``get_data`` raised instead of answering ``{valid: false}``.
     """
-    pages = [[{'n': i} for i in range(25000)], [{'n': i} for i in range(25000, 50000)], [{'n': 50000}]]
-    recording = RecordingDoor(cursor=pages)
+    sentence = 'the result is larger than one reply may hold'
+    session = DoorSqlSession(RecordingDoor(read=_query_error('overflow', sentence)), name='@org')
+    with pytest.raises(ResultOverflowError) as raised:
+        session.read('SELECT doc FROM blobs')
+    assert str(raised.value) == sentence and _isDbFailure(raised.value)
+
+
+def test_a_capped_read_asks_for_its_rows_and_a_cut_and_a_whole_read_for_neither():
+    # get_data asks for one row past its limit: one request, capped there, a longer result cut and not refused.
+    # With no cap the result must fit whole: the door's row cap, and a longer result is an overflow
+    recording = RecordingDoor(read={'rows': [{'n': n} for n in range(7)]})
     session = DoorSqlSession(recording, name='@org')
-    rows = session.read('SELECT n FROM big')
-    assert len(rows) == 50001 and rows[0] == {'n': 0} and rows[-1] == {'n': 50000}
-    name, args, kwargs = recording.calls[0]
-    assert name == 'cursor' and args == ('SELECT n FROM big', None)
-    assert kwargs == {'generated': True, 'timeout': 60, 'page_rows': 25000}
+
+    assert len(session.read('SELECT n FROM t', max_rows=7)) == 7
+    session.read('SELECT n FROM t')
+
+    capped, whole = recording.calls
+    assert capped[0] == 'read' and capped[1] == ('SELECT n FROM t', None)
+    assert capped[2] == {'generated': True, 'timeout': 60, 'max_rows': 7, 'cut': True}
+    assert whole[2] == {'generated': True, 'timeout': 60, 'max_rows': 25000, 'cut': False}
 
 
-def test_a_cursor_that_is_gone_reads_as_a_database_failure():
-    """A closed or expired cursor (kind cursor_gone) is a database failure, worded by the gateway."""
-    session = DoorSqlSession(RecordingDoor(cursor=_query_error('cursor_gone', 'the cursor expired')), name='@org')
-    with pytest.raises(DatabaseStatementError, match='the cursor expired'):
-        session.read('SELECT 1')
-
-
-def test_a_generated_query_through_a_real_cursor_returns_every_row_once(door):
-    """On SQLite through the door: three pages of one statement, joined in order."""
+def test_a_generated_query_through_the_real_door_returns_its_rows_once_and_is_cut_at_its_cap(door):
+    """On SQLite through the door: one statement, its rows in order; with a cap, its first rows."""
     with door.engine.connect() as conn:
-        for start in range(0, 60001, 1000):
-            conn.exec_driver_sql(
-                'INSERT INTO t (id, v) VALUES '
-                + ', '.join(f"({n}, 'v')" for n in range(start + 1, min(start + 1001, 60002)))
-            )
+        conn.exec_driver_sql('INSERT INTO t (id, v) VALUES ' + ', '.join(f"({n}, 'v')" for n in range(1, 1201)))
         conn.commit()
     session = DoorSqlSession(door, name='@org')
     rows = session.read('SELECT id FROM t ORDER BY id')
-    assert [row['id'] for row in rows] == list(range(1, 60002))
-    assert door.calls[-1][0] == 'cursor' and door.calls[-1][3] is True
+    assert [row['id'] for row in rows] == list(range(1, 1201))
+    assert [row['id'] for row in session.read('SELECT id FROM t ORDER BY id', max_rows=5)] == [1, 2, 3, 4, 5]
+    assert door.calls[-1][0] == 'read' and door.calls[-1][3] is True
 
 
 def test_close_never_raises():

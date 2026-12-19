@@ -80,6 +80,8 @@ def _package(module='acme__echo', services=None, files=None, marker=None, symlin
         'services.json': json.dumps({**definition, **(services or {})}),
         'echo.svg': '<svg/>',
         'IGlobal.py': '',
+        # The engine imports nodes.<module>.IInstance for every instance of the node
+        'IInstance.py': 'class IInstance:\n    pass\n',
         **(files or {}),
     }
     buffer = io.BytesIO()
@@ -401,41 +403,6 @@ async def test_an_upload_is_refused_when_the_session_changes_while_the_node_is_c
     assert not await _versions()
 
 
-@pytest.mark.parametrize(
-    ('given', 'named'),
-    [
-        ('llm_openai', 'llm_openai'),
-        ('rocketride.llm_openai', 'llm_openai'),
-        ('RocketRide.llm_openai', 'llm_openai'),
-        # A published node keeps its id, and so does a name that is no node's
-        ('acme.echo', 'acme.echo'),
-        ('rocketride.a.b', 'rocketride.a.b'),
-        ('rocketride.', 'rocketride.'),
-        (None, None),
-    ],
-)
-def test_a_platform_node_has_one_name_in_a_pipeline(given, named):
-    """`rocketride.<type>` and `<type>` are the same node: the pipeline names it by its type."""
-    assert node_deploy.pipeline_node_name(given) == named
-
-
-def test_a_pipeline_is_copied_only_when_a_component_is_renamed():
-    plain = {'schema': 2, 'components': [{'id': 'a', 'provider': 'webhook'}, {'id': 'b', 'provider': 'acme.echo'}]}
-    assert node_deploy.with_node_names(plain) is plain
-
-    spelled = {
-        'schema': 2,
-        'components': [{'id': 'a', 'provider': 'rocketride.webhook', 'input': [{'lane': 'text', 'from': 'b'}]}],
-    }
-    renamed = node_deploy.with_node_names(spelled)
-    assert renamed == {
-        'schema': 2,
-        'components': [{'id': 'a', 'provider': 'webhook', 'input': [{'lane': 'text', 'from': 'b'}]}],
-    }
-    # The caller's own pipeline is left as it was given
-    assert spelled['components'][0]['provider'] == 'rocketride.webhook'
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('held', [['task.monitor'], ['task.control'], ['pipeline.publish', 'app.publish']])
 async def test_a_caller_without_node_publish_cannot_upload(rail, held):
@@ -563,6 +530,37 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         (lambda: _package(files={'echo_.svg': '<svg/>', 'echo?.svg': '<svg/>'}), 'path with one of'),
         (lambda: _package(files={'IGlobal*.py': ''}), 'path with one of'),
         (lambda: _package(files={'a"b|c<d>.txt': ''}), 'path with one of'),
+        (lambda: _package(files={'IInstance.py': None}), 'has no IInstance.py'),
+        (lambda: _package(files={'IInstance.py': None, 'acme__echo/impl/IInstance.py': ''}), 'has no IInstance.py'),
+        (lambda: _package(files={'IGlobal.py': 'def beginGlobal(self:\n    pass\n'}), 'IGlobal.py does not compile'),
+        (
+            lambda: _package(files={'IInstance.py': None, 'acme__echo/IInstance/__init__.py': 'x = = 1\n'}),
+            r'IInstance/__init__\.py does not compile',
+        ),
+        # The engine imports each by its dotted name, which a package folder answers as a module file does.
+        # Failing first: only the IInstance package was compiled, so these three passed the upload
+        (
+            lambda: _package(files={'IGlobal.py': None, 'acme__echo/IGlobal/__init__.py': 'x = = 1\n'}),
+            r'IGlobal/__init__\.py does not compile',
+        ),
+        (
+            lambda: _package(files={'acme__echo/IValidator/__init__.py': 'x = = 1\n'}),
+            r'IValidator/__init__\.py does not compile',
+        ),
+        (
+            lambda: _package(files={'acme__echo/IEndpoint/__init__.py': 'x = = 1\n'}),
+            r'IEndpoint/__init__\.py does not compile',
+        ),
+        (
+            lambda: _package(
+                files={
+                    'services.extra.json': json.dumps(
+                        {'protocol': 'acme.echo://', 'node': 'python', 'path': 'nodes.acme__echo', 'properties': []}
+                    )
+                }
+            ),
+            'one services file',
+        ),
     ],
     ids=[
         'not-a-zip',
@@ -620,6 +618,14 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'windows-question-mark',
         'windows-asterisk',
         'windows-reserved',
+        'no-instance',
+        'instance-below-the-top',
+        'syntax-error',
+        'syntax-error-in-the-instance-package',
+        'syntax-error-in-the-global-package',
+        'syntax-error-in-the-validator-package',
+        'syntax-error-in-the-endpoint-package',
+        'two-definitions-of-one-type',
     ],
 )
 @pytest.mark.asyncio
@@ -628,6 +634,98 @@ async def test_a_hostile_or_malformed_package_is_refused_and_adds_no_version(rai
         await _add(_conn(), package())
 
     assert await _versions() == []
+
+
+def test_a_python_source_over_the_size_limit_is_refused_before_it_is_compiled(monkeypatch):
+    """A large source would build a huge syntax tree on the server: refused by size, never handed to compile()."""
+    compiled = []
+    real_compile = compile
+    monkeypatch.setattr('builtins.compile', lambda *a, **k: compiled.append(a[1]) or real_compile(*a, **k))
+    source = 'a = 1\n' * (1024 * 1024 // 6 + 1)  # just over 1 MiB of trivially valid lines
+
+    with pytest.raises(node_deploy.NodePackageInvalid, match=r'IEndpoint\.py is over the 1 MiB limit'):
+        node_deploy.inspect_package(_package(files={'IEndpoint.py': source}), 'acme')
+    assert 'IEndpoint.py' not in compiled
+
+
+def test_a_python_source_at_the_size_limit_is_still_compiled():
+    """The limit refuses only what is over it: a source of exactly 1 MiB is checked as any other."""
+    source = ('a = 1\n' * (1024 * 1024 // 6)).ljust(1024 * 1024, '#')
+
+    node = node_deploy.inspect_package(_package(files={'IEndpoint.py': source}), 'acme')
+
+    assert node['nodeId'] == 'acme.echo'
+
+
+def test_an_instance_package_is_accepted_and_its_init_compiled():
+    """The engine imports nodes.<module>.IInstance: a package of that name serves as well as a module."""
+    compiled_ok = _package(
+        files={'IInstance.py': None, 'acme__echo/IInstance/__init__.py': 'class IInstance:\n    pass\n'}
+    )
+
+    node = node_deploy.inspect_package(compiled_ok, 'acme')
+
+    assert node['nodeId'] == 'acme.echo'
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'acme__echo/impl/util.py',
+        'acme__echo/tests/fixture_broken.py',
+        'acme__echo/IInstance/helpers.py',
+        'acme__echo/templates/snippet.py',
+    ],
+)
+def test_a_module_the_engine_does_not_import_by_name_is_neither_compiled_nor_size_limited(monkeypatch, name):
+    """A fixture, a template or a helper may hold any text: only the modules the engine imports are checked."""
+    compiled = []
+    real_compile = compile
+    monkeypatch.setattr('builtins.compile', lambda *a, **k: compiled.append(a[1]) or real_compile(*a, **k))
+    package = _package(files={name: 'x = = 1\n' + '#' * (1024 * 1024)})
+
+    node = node_deploy.inspect_package(package, 'acme')
+
+    assert node['nodeId'] == 'acme.echo'
+    assert name.split('/', 1)[1] not in compiled
+
+
+@pytest.mark.parametrize(
+    'source',
+    [
+        'x=' + '-' * 200000 + '1',  # the parser's stack runs out: MemoryError
+        'x=' + '+'.join(['1'] * 200000),  # the compiler's recursion limit: RecursionError
+        'x = 1\0\n',  # a null byte: refused by the compiler
+    ],
+    ids=['parser-stack', 'compiler-recursion', 'null-byte'],
+)
+def test_a_python_source_the_compiler_cannot_take_is_refused_as_an_invalid_package(source):
+    """Whatever the compiler raises for a source it cannot take, the upload is refused naming the file."""
+    with pytest.raises(Exception) as raised:
+        node_deploy.inspect_package(_package(files={'IValidator.py': source}), 'acme')
+
+    assert isinstance(raised.value, node_deploy.NodePackageInvalid), repr(raised.value)
+    assert 'IValidator.py' in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_the_package_is_inspected_off_the_event_loop(rail, monkeypatch):
+    """Inspecting a package compiles its sources: done on a worker thread, so no other connection waits on it."""
+    import threading
+
+    seen = []
+
+    def _inspect(data, developer_id):
+        # Record the thread the inspection ran on, then refuse so nothing else runs
+        seen.append(threading.get_ident())
+        raise node_deploy.NodePackageInvalid('inspected')
+
+    monkeypatch.setattr(node_deploy, 'inspect_package', _inspect)
+
+    with pytest.raises(node_deploy.NodePackageInvalid, match='inspected'):
+        await _add(_conn(), _package())
+
+    assert seen and seen[0] != threading.get_ident()
 
 
 def test_an_icon_that_is_only_a_drawing_is_kept():
@@ -669,7 +767,10 @@ def _internal():
 # =============================================================================
 
 
-PIPELINE = {'schema': 2, 'components': [{'id': 'w', 'provider': 'webhook'}, {'id': 'e', 'provider': 'acme.echo'}]}
+PIPELINE = {
+    'schema': 2,
+    'components': [{'id': 'w', 'provider': 'rocketride.webhook'}, {'id': 'e', 'provider': 'acme.echo'}],
+}
 
 
 @pytest.fixture
@@ -909,7 +1010,7 @@ async def test_with_no_caller_the_list_is_the_platform_orgs_public_nodes_alone(r
     nodes = await node_deploy.list_nodes(None)
 
     # The platform's node is listed by the name a pipeline uses for it
-    assert sorted(nodes) == ['echo'] and nodes['echo']['nodeId'] == 'rocketride.echo'
+    assert sorted(nodes) == ['rocketride.echo'] and nodes['rocketride.echo']['nodeId'] == 'rocketride.echo'
 
 
 @pytest.mark.asyncio
@@ -975,7 +1076,14 @@ async def test_the_catalogue_lists_a_node_to_its_callers_from_its_row_and_serves
 
     # One node, for its caller: its full entry, as the engine expanded its definition, with no icon
     one = (await MiscCommands.on_rrext_services(owner, {'arguments': {'service': 'acme.echo'}}))['body']
-    assert one == {'title': 'Echo', 'protocol': 'acme.echo://', 'properties': {'p': 1}}
+    # With the digest of the version answered beside it: the row's, the one the list gave
+    digest = listed.get('sha256')
+    assert len(digest or '') == 64 and one.get('sha256') == digest
+    assert {key: value for key, value in one.items() if key != 'sha256'} == {
+        'title': 'Echo',
+        'protocol': 'acme.echo://',
+        'properties': {'p': 1},
+    }
     assert expanded == ['acme.echo']
     with pytest.raises(ValueError, match="Service 'acme.echo' not found"):
         await MiscCommands.on_rrext_services(other, {'arguments': {'service': 'acme.echo'}})

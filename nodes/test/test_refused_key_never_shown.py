@@ -138,8 +138,8 @@ def _anthropic(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, 'DefaultHttpxClient', lambda **kw: lib.Client(transport=_refusal(lib, body)))
-    view = _view('llm_anthropic', {'model': 'claude-sonnet-4-6'})
-    return module.Chat('llm_anthropic', view.restricted(refuse_params=True), {}, KEY), view
+    view = _view('rocketride.llm_anthropic', {'model': 'claude-sonnet-4-6'})
+    return module.Chat('rocketride.llm_anthropic', view.restricted(refuse_params=True), {}, KEY), view
 
 
 def _gemini(monkeypatch):
@@ -150,13 +150,17 @@ def _gemini(monkeypatch):
     options = dict(module.HTTP_OPTIONS)
     options['client_args'] = {**options['client_args'], 'transport': _refusal(httpx, body)}
     monkeypatch.setattr(module, 'HTTP_OPTIONS', options)
-    view = _view('llm_gemini', {})
-    return module.Chat('llm_gemini', view.restricted(refuse_params=True), {}, KEY), view
+    view = _view('rocketride.llm_gemini', {})
+    return module.Chat('rocketride.llm_gemini', view.restricted(refuse_params=True), {}, KEY), view
 
 
 CHATS = {
-    'llm_kimi': lambda mp: _openai_compatible(mp, 'llm_kimi', 'llm_kimi.kimi', {'model': 'kimi-k2.6'}, 'china'),
-    'llm_openai': lambda mp: _openai_compatible(mp, 'llm_openai', 'llm_openai.openai_client', {'model': 'gpt-4o'}),
+    'llm_kimi': lambda mp: _openai_compatible(
+        mp, 'rocketride.llm_kimi', 'llm_kimi.kimi', {'model': 'kimi-k2.6'}, 'china'
+    ),
+    'llm_openai': lambda mp: _openai_compatible(
+        mp, 'rocketride.llm_openai', 'llm_openai.openai_client', {'model': 'gpt-4o'}
+    ),
     'llm_anthropic': _anthropic,
     'llm_gemini': _gemini,
 }

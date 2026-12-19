@@ -2,9 +2,12 @@ import asyncio
 import contextlib
 import re
 import uuid
-from typing import Any, AsyncIterator, Dict, List, Union, Optional, Coroutine, Set
+from email.message import Message
+from email.utils import collapse_rfc2231_value
+from typing import Any, AsyncIterator, Dict, List, Mapping, Union, Optional, Coroutine, Set, Tuple
 from pydantic import BaseModel
 from rocketlib import Entry, getObject
+from rocketlib.config import coerce
 from ai.constants import CONST_HTTP_CHUNK_SIZE
 from ai.web import WebServer, exception, response, Request, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
@@ -34,7 +37,7 @@ class RequestProcessing:
     through standalone pipes without temporary files or memory buffering.
     """
 
-    def __init__(self, client: RocketRideClient, address: str, params: Optional[Dict[str, str]] = None):
+    def __init__(self, client: RocketRideClient, address: str, params: Optional[Dict[str, Any]] = None):
         """
         Initialize the RequestProcessing instance.
 
@@ -43,7 +46,8 @@ class RequestProcessing:
             address: The task target (``[<root>/]developerId.pipelineId.source``) the
                 data goes to — what the SDK sends in the token slot
             params: The caller's per-call parameters from the query string,
-                already filtered of reserved names. Every pipe the request
+                reserved names refused and each value converted to its
+                parameter's declared type (``_typed_params``). Every pipe the request
                 opens carries them (raw stream, multipart file and string
                 fields alike); the per-call allow-list in ``cmd_data`` checks
                 them at the open, so a name the pipe does not expose is
@@ -54,7 +58,7 @@ class RequestProcessing:
         # caller's own parameters for the call
         self._client = client
         self._token = address
-        self.params: Dict[str, str] = dict(params or {})
+        self.params: Dict[str, Any] = dict(params or {})
 
         # The pipes this request holds open right now, and whether its caller
         # has gone away: a caller who disconnects has every one of them aborted
@@ -194,8 +198,8 @@ class RequestProcessing:
         Returns:
             tuple: (unique_key, result, obj) where unique_key is for mapping, result is processing result, obj is Entry
         """
-        # Get metadata from headers
-        mime_type = request.headers.get('Content-Type', 'application/octet-stream').split(';')[0].strip().lower()
+        # Get metadata from headers: the type, with the charset the sender declared
+        mime_type = self._getDeclaredMimeType(request.headers.get('Content-Type', 'application/octet-stream'))
 
         # Try to get filename from Content-Disposition header
         filename = None
@@ -285,9 +289,8 @@ class RequestProcessing:
         obj = getObject(filename)
 
         try:
-            # Get MIME type and setup metadata
-            mime_type = file.content_type or 'application/octet-stream'
-            mime_type = mime_type.split(';')[0].strip().lower()  # Normalize MIME type
+            # Get MIME type and setup metadata: the part's type, with the charset it declared
+            mime_type = self._getDeclaredMimeType(file.content_type or 'application/octet-stream')
 
             # Create object metadata
             obj_metadata = {
@@ -388,6 +391,39 @@ class RequestProcessing:
             str: The normalized MIME type without any additional parameters.
         """
         return mimeType.split(';')[0].strip().lower()
+
+    def _getDeclaredMimeType(self, mimeType: str) -> str:
+        """
+        The normalized MIME type an object's pipe opens with: the type, and the charset the sender declared.
+
+        The charset is the one statement of how a text body is encoded, so it
+        rides with the type to the data path, which routes on the type alone
+        and hands the charset to the text decoder only; every other parameter
+        is dropped. A type with no charset is the type alone, and the data
+        path keeps its own detection for it.
+
+        Args:
+            mimeType (str): The raw Content-Type, which may carry parameters.
+
+        Returns:
+            str: ``type/subtype`` lowercased, followed by ``; charset=<value>``
+            (unquoted, as declared) when the sender declared one.
+        """
+        # Step 1: the type itself, as routing and lane detection read it
+        base = self._getMimeType(mimeType)
+
+        # Step 2: the declared charset, read as the standard library reads a Content-Type header: a quoted
+        # value is taken whole, so a ';' or a 'charset=' inside another parameter's quotes declares nothing
+        # (as the data path reads it, data_conn._declared_charset)
+        header = Message()
+        header['content-type'] = mimeType
+        value = header.get_param('charset')
+        # An RFC 2231 value (charset*=) arrives as (encoding, language, text): the text is the charset
+        if isinstance(value, tuple):
+            value = collapse_rfc2231_value(value)
+        # Single quotes are no MIME quoting, but senders write them; an empty value declares nothing
+        charset = (value or '').strip().strip('"\'')
+        return f'{base}; charset={charset}' if charset else base
 
     def _getMimeRequestType(self, request: Request) -> str:
         """
@@ -593,6 +629,10 @@ class RequestProcessing:
 # — ``auth`` is retired (log-exposed) and ``token`` is the path.
 RESERVED_QUERY_NAMES = frozenset({'teamId', 'runKind', 'auth', 'token'})
 
+# The declared types a query-string value converts to; every other type
+# (text, an enum of text) takes the value as sent.
+_TYPED_SCALARS = frozenset({'number', 'integer', 'boolean'})
+
 
 def _target_of(request: Request) -> Target:
     """
@@ -632,9 +672,9 @@ def _target_of(request: Request) -> Target:
     )
 
 
-def _params_of(request: Request) -> Dict[str, str]:
+def _query_of(request: Request) -> List[Tuple[str, str]]:
     """
-    The caller's per-call parameters from the query string.
+    The query string's ``(name, value)`` pairs, every occurrence kept, in the order sent.
 
     Reserved names are refused outright (never silently dropped): a request
     that tries to steer the rung or carry a credential in the URL is an
@@ -644,13 +684,14 @@ def _params_of(request: Request) -> Dict[str, str]:
         request: The incoming request.
 
     Returns:
-        The remaining ``name -> value`` pairs (last value wins per name).
+        The pairs as text; a repeated name appears once per occurrence.
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT`` naming the reserved parameter.
     """
-    params: Dict[str, str] = {}
-    for name, value in request.query_params.items():
+    pairs: List[Tuple[str, str]] = []
+    for name, value in request.query_params.multi_items():
+        # A reserved name refuses the whole request, before any connection opens
         if name in RESERVED_QUERY_NAMES:
             raise TaskError(
                 TaskError.INVALID_ARGUMENT,
@@ -658,8 +699,138 @@ def _params_of(request: Request) -> Dict[str, str]:
                 'credential the Authorization header',
                 field=name,
             )
-        params[str(name)] = str(value)
+        pairs.append((str(name), str(value)))
+    return pairs
+
+
+def _from_text(text: str, declared: Mapping[str, Any]) -> Any:
+    """
+    One query-string value as the type its parameter (or list item) declares.
+
+    Args:
+        text: The value as sent.
+        declared: The parameter's or the item's declaration; its ``type`` decides.
+
+    Returns:
+        The converted value (``rocketlib.config.coerce``): a number, an
+        integer or a boolean when the text is one, else the text unchanged,
+        which the open's value check then refuses with its own message.
+        None for empty text on a number, integer or boolean: no value.
+    """
+    # Step 1: empty text is no value for a number, integer or boolean, as the
+    # validator counts it; it is left out, so the pipe's configured value
+    # stands, rather than set as text into a typed leaf
+    if declared.get('type') in _TYPED_SCALARS and not text.strip():
+        return None
+
+    # Step 2: the declared type, where the text parses as one
+    return coerce(text, declared)
+
+
+def _typed_params(pairs: List[Tuple[str, str]], declared: List[Mapping[str, Any]]) -> Dict[str, Any]:
+    """
+    The per-call params from the query string, each value converted to its parameter's declared type.
+
+    A list parameter takes every occurrence of its key, in order, each item
+    converted by the list's item type (``?tags=a&tags=b`` is ``['a', 'b']``,
+    ``?tags=a`` is ``['a']``). Any other parameter takes one occurrence: a
+    repeated key is refused, never decided by which value came last. A text
+    parameter keeps its text as sent (``?code=007`` is ``'007'``). A name
+    the pipeline does not declare goes on as text, last value, and the
+    open's name check refuses it as it refuses any unknown name.
+
+    Args:
+        pairs: The query string's ``(name, value)`` pairs (``_query_of``).
+        declared: The pipeline's parameters as ``interfaces()`` describes
+            them: ``[{name, type?, items?, ...}]``.
+
+    Returns:
+        ``name -> value`` for the open's ``params``.
+
+    Raises:
+        TaskError: ``TASK_PARAM_REJECTED`` naming a single-value parameter
+            whose key was repeated.
+    """
+    # Step 1: what the pipeline declares, by public name
+    by_name = {
+        entry['name']: entry for entry in declared if isinstance(entry, Mapping) and isinstance(entry.get('name'), str)
+    }
+
+    # Step 2: every occurrence of each name, in the order sent
+    texts: Dict[str, List[str]] = {}
+    for name, value in pairs:
+        texts.setdefault(name, []).append(value)
+
+    params: Dict[str, Any] = {}
+    for name, values in texts.items():
+        # Step 3: a name the pipeline does not declare goes on as text; the
+        # open's name check is the one that refuses it
+        entry = by_name.get(name)
+        if entry is None:
+            params[name] = values[-1]
+            continue
+
+        # Step 4: a list takes every occurrence, each by the list's item type;
+        # an empty occurrence of a typed item is no item
+        if entry.get('type') == 'array':
+            items = entry.get('items') if isinstance(entry.get('items'), Mapping) else {}
+            converted = [_from_text(value, items) for value in values]
+            params[name] = [item for item in converted if item is not None]
+            continue
+
+        # Step 5: any other parameter takes one value; a second occurrence is
+        # refused rather than one of them chosen in silence
+        if len(values) > 1:
+            reason = f'takes one value, got {len(values)}; repeat a key only for a list parameter'
+            raise TaskError(
+                TaskError.PARAM_REJECTED,
+                f'params rejected: {name!r} {reason}',
+                errors=[{'name': name, 'reason': reason}],
+            )
+        value = _from_text(values[0], entry)
+        if value is not None:
+            params[name] = value
     return params
+
+
+async def _params_of(client: RocketRideClient, address: str, pairs: List[Tuple[str, str]]) -> Dict[str, Any]:
+    """
+    The caller's per-call params from the query string, typed as the target pipeline declares them.
+
+    The declaration is the one the open checks the values against:
+    ``interfaces()`` resolves the address the way the open does
+    (``TaskServer.resolve_target``, read mode, under the caller) and
+    describes the parameters of what answers (``describe_parameters``).
+    Only this door converts: an SDK caller sends typed values, and the open
+    keeps refusing a string for an integer from it.
+
+    Args:
+        client: The loopback client, connected as the caller.
+        address: The task target the data goes to.
+        pairs: The query string's pairs (``_query_of``).
+
+    Returns:
+        ``name -> value``; empty when the query string is.
+
+    Raises:
+        TaskError: ``TASK_PARAM_REJECTED`` for a repeated single-value key.
+    """
+    # Step 1: no query string, no params, and no round trip for a declaration
+    if not pairs:
+        return {}
+
+    # Step 2: the declared parameters. A target the caller cannot reach is
+    # refused by the open, which runs the same resolver and every gate, in
+    # the per-object envelope that carries its code; this door does not
+    # answer for it first, and the values go on as text
+    try:
+        declared = (await client.interfaces(address)).get('parameters') or []
+    except Exception as e:
+        client.debug_message(f'No parameter declaration for "{address}": {e}')
+        declared = []
+
+    # Step 3: each value as its parameter's declared type
+    return _typed_params(pairs, declared)
 
 
 async def task_Data(
@@ -684,8 +855,10 @@ async def task_Data(
     1. Multipart form data with files and text fields
     2. Raw request body streams (PUT/POST with direct content)
 
-    Query-string parameters are per-call parameters (filtered of the
-    reserved names ``teamId``/``runKind``/``auth``/``token``).
+    Query-string parameters are per-call parameters (the reserved names
+    ``teamId``/``runKind``/``auth``/``token`` are refused), each converted
+    to the type its public parameter declares; a list parameter takes
+    every occurrence of its key (``_typed_params``).
 
     Args:
         request (Request): The FastAPI request object
@@ -710,9 +883,9 @@ async def task_Data(
 
     try:
         # Step 1: the target (path, or the scoped key's one endpoint) and
-        # the per-call parameters — both refused before any connection opens
+        # the query string — both refused before any connection opens
         target = _target_of(request)
-        params = _params_of(request)
+        pairs = _query_of(request)
 
         # Step 2: a scoped key is bound to its endpoints here, before the
         # request ever reaches the engine: the dotted address, a root being a
@@ -735,6 +908,9 @@ async def task_Data(
 
         # Establish connection to the RocketRide service
         await client.connect()
+
+        # The query string's values as the target's parameters declare them
+        params = await _params_of(client, address, pairs)
 
         # Create request processor
         process = RequestProcessing(client, address, params)

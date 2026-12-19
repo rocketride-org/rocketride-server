@@ -80,6 +80,12 @@ class IInstance(IInstanceBase):
         2. Run BM25 keyword search on document texts.
         3. Merge vector + BM25 results via Reciprocal Rank Fusion.
         4. Emit reranked documents to the output.
+
+        Args:
+            question: The incoming question.
+
+        Raises:
+            RuntimeError: The hybrid search engine was not initialized.
         """
         if self.IGlobal.search_engine() is None:
             raise RuntimeError('Hybrid search engine not initialized')

@@ -30,7 +30,7 @@
  * session file, a prompt or the chat, so a reload or team switch leaves nothing to undo. A turn over
  * UNDO_MAX_BYTES, or one that deleted or moved a folder or created an app, cannot be undone.
  *
- * Undo reverses one turn's file changes only (never a run, deploy, publish, schedule or Variable).
+ * Undo reverses one turn's file changes only (never a run, deploy, publish or schedule).
  * It refuses the whole Undo, naming the paths, unless every path has no unsaved editor, sits at the
  * version the agent left, was changed by no one between the agent's changes, and still hashes to
  * what the agent left where it is stored (the staged content, else a fresh server read, so a

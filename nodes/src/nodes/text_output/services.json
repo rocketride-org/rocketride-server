@@ -9,7 +9,7 @@
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "text_output://",
+	"protocol": "rocketride.text_output://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -21,6 +21,12 @@
 	//     engine
 	//
 	"capabilities": ["network", "noremote", "nosaas"],
+	//
+	// Required:
+	//     The node is one component of a pipeline: its global and instance
+	//     factories are registered, and it is never the pipeline's endpoint
+	//
+	"register": "filter",
 	//
 	// Optional:
 	//     The node is the actual physical node to instantiate - if

@@ -92,6 +92,7 @@ from ai.constants import (
     CONST_STATUS_UPDATE_CANCEL_TIMEOUT,
     CONST_FAILURE_RECORD_TIMEOUT,
     CONST_STATUS_HISTORY_LIMIT,
+    CONST_STATUS_MESSAGE_CHARS,
     CONST_ANALYTICS_SLOWEST_DOCS,
     CONST_TASK_DATA_PATH,
     CONST_BILLING_UNAVAILABLE,
@@ -116,6 +117,7 @@ from ai.common.server_env import (
     oauth_broker_url,
 )
 from hosting import MODEL_SERVER_FLAG
+from rocketride.core.constants import STREAM_EVENT
 from ai.modules.task import node_store
 from ai.modules.task.pipeflow import apply_pipeflow_event
 from ai.modules.task.run_log import RunLogWriter
@@ -146,8 +148,7 @@ from .task_home import (
     task_home_env,
 )
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
-from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR
-from .launcher.base import LAUNCH_LINE_VERSION, LaunchLine, check_launch_line, is_secret_egress_key
+from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, wait_through_cancels
 from .engine_key import (
     IndexMap,
     index_map_of,
@@ -164,21 +165,30 @@ from .pipeline import (
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
-from . import credential_scrub, node_credentials, node_doors, run_log, run_log_seal  # noqa: F401 (node_credentials registers credential.get)
+from . import credential_scrub, node_credentials, run_log, run_log_seal  # noqa: F401 (node_credentials registers credential.get)
 from . import node_fetch  # noqa: F401 (registers node.manifests and node.fetch)
+from ai.doors import channel as door_channel  # noqa: E402 (registers state.* and fs_*: a node's state and files doors)
 from . import deployment_failures
 from .task_metrics import TaskMetrics, TraceUsage
 
-# Serialized-size cap for one trace payload. Trace (and its derived flow)
-# is the only unbounded event payload — a component can attach whole
-# documents or model responses — and every event fans out to EVERY
-# subscribed websocket and into the run-log continuum. Payloads over the
-# cap are replaced by an honest truncation marker.
+# Serialized-size cap for one trace payload. A trace (and its derived flow)
+# can carry whole documents or model responses, as a node's narration
+# (apaevt_sse) can carry whatever the node sends; every event fans out to
+# EVERY subscribed websocket and into the run-log continuum. Trace payloads
+# over this cap are replaced by an honest truncation marker here; the run
+# log bounds every stored event, narration included, to its own much
+# smaller cap (run_log.truncate_event, CONST_LOG_EVENT_PAYLOAD_BYTES).
 CONST_TRACE_PAYLOAD_CAP = 1_000_000
 # How much of the oversized payload the marker keeps: the cap minus a
 # little headroom for the marker fields themselves — an over-cap payload
 # still ships (just under) the full megabyte, clipped rather than shrunk.
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
+
+# How many times one event's run-log writers are resolved while one of them,
+# another engine's, closes during the resolution (TaskEngine._forward_task_event
+# Step 3). Each pass after the first opens the stream's next writer, so a
+# second pass settles unless runs keep ending under it.
+_RUN_LOG_RESOLVE_PASSES = 4
 
 # What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text), by how it ended: the
 # engine's own exit text names whatever it did last, which may be another holder's work or the internals of a pipe
@@ -233,6 +243,35 @@ def cap_trace_payload(trace: Any) -> Any:
     return {'truncated': True, 'originalBytes': len(raw), 'preview': ''}
 
 
+def cap_status_message(message: Any) -> Any:
+    """
+    Bound one message the task status keeps to ``CONST_STATUS_MESSAGE_CHARS`` characters.
+
+    The status (its errors, warnings and status line) rides whole on every
+    status event and into the run log, so one long message would be sent
+    again on each of them. A message within the cap is kept as it came; a
+    longer one keeps its beginning (where an engine names the failing node)
+    and its end (where a traceback names the exception) around the marker
+    ``[... N characters cut ...]``, the whole within the cap.
+
+    Args:
+        message: The message text as the event carried it.
+
+    Returns:
+        The message unchanged when it is not a string or is within the cap,
+        else the cut text.
+    """
+    if not isinstance(message, str) or len(message) <= CONST_STATUS_MESSAGE_CHARS:
+        return message
+    # The marker is sized with the message's own length as N: the count it finally names is no longer, so the
+    # text kept beside it never takes the result past the cap
+    room = CONST_STATUS_MESSAGE_CHARS - len(f'\n[... {len(message)} characters cut ...]\n')
+    head = room - room // 2
+    tail = room // 2
+    cut = len(message) - head - tail
+    return f'{message[:head]}\n[... {cut} characters cut ...]\n{message[len(message) - tail :]}'
+
+
 if TYPE_CHECKING:
     from ai.account.models import AccountInfo
 
@@ -272,9 +311,9 @@ class AdmittedBinding(NamedTuple):
 #
 # No ROCKETRIDE_* name passes, by default or by opt-in, on any engine
 # (CONST_SUBPROCESS_ENV_CLIENT_PREFIX): that is the clients' namespace (the
-# address and key an SDK, a CLI or the extension reads), and a client may write
-# it (the account set_env command). Nothing fills a ${...} in a pipeline, so
-# no value of that namespace reaches a node by any other road either.
+# address and key an SDK, a CLI or the extension reads), never a task's.
+# Nothing fills a ${...} in a pipeline, so no value of that namespace reaches
+# a node by any other road either.
 #
 # RR_SUBPROCESS_ENV is a comma- or space-separated list of extra names; a
 # trailing '*' passes a prefix ('SLACK_BOT_TOKEN,GH_*'). A bare '*' hands the
@@ -282,8 +321,8 @@ class AdmittedBinding(NamedTuple):
 # pre-allowlist behaviour — only sensible on a single-user install, and refused
 # on a hosted or shared-host engine, as is any prefix that spans a name such an
 # engine never passes (_wide_opt_ins). It lives in the operator-only RR_* tier
-# on purpose: ROCKETRIDE_* is writable by any authenticated client, so an
-# opt-in there could be flipped by a user.
+# on purpose: it is the server's own setting, not a name of the clients'
+# namespace.
 CONST_SUBPROCESS_ENV_OPT_IN = 'RR_SUBPROCESS_ENV'
 
 # The clients' namespace, which no task subprocess gets, whatever RR_SUBPROCESS_ENV opts in
@@ -322,6 +361,14 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         'ALL_PROXY',
         'NO_PROXY',
         'FTP_PROXY',
+        # The operator's outbound proxy and CA file for the nodes' own calls
+        # (ai.common.utils.outbound): the task reads them as the server does.
+        # Not the server's secrets: a node that sends through the proxy holds
+        # its address and password anyway, and a CA certificate is public.
+        # Under docker and k8s the launcher puts the file in the task and
+        # points the variable at it
+        'RR_OUTBOUND_PROXY',
+        'RR_OUTBOUND_CA_FILE',
         # Windows process basics
         'SYSTEMROOT',
         'WINDIR',
@@ -516,12 +563,6 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
         'RR_ZITADEL_SERVICE_TOKEN',
         'RR_LAMBDA_SERVICE_TOKEN',
         'RR_MODEL_SERVER_AUTH_TOKEN',
-        # The operator's outbound proxy (its URL may carry a user and password) and CA bundle (a path). The
-        # server reads both at start (ai.common.utils.outbound.read_settings) and hands them to each engine on
-        # its launch line's egress section; nothing in an engine or a node reads either from the environment
-        # (outbound.current reads the launch line, egress.cpp the same section), so a task never needs them there
-        'RR_OUTBOUND_PROXY',
-        'RR_OUTBOUND_CA_FILE',
         # The server's settings a task gets only as flags (CONST_SUBPROCESS_ENV_FLAG_ONLY, above)
         *CONST_SUBPROCESS_ENV_FLAG_ONLY,
     }
@@ -773,7 +814,9 @@ def _credentialed_urls(environ: Mapping[str, str]) -> List[str]:
     passing = {
         name: value
         for name, value in _passing_subprocess_env(environ, hosted_or_shared_host=True).items()
-        if name not in CONST_SUBPROCESS_ENV_DB_SCRUBBED
+        # The operator's outbound proxy is the one URL a task is meant to get with its login: the server
+        # checked it at its start, and every node client sends through it with those credentials
+        if name not in CONST_SUBPROCESS_ENV_DB_SCRUBBED and name.upper() != 'RR_OUTBOUND_PROXY'
     }
     return [
         f'{name} holds a URL with a user name or password in it, which on a hosted engine, and for a task on the '
@@ -2054,6 +2097,9 @@ class TaskEngine(DAPBase):
     # holder reads the end (holder_exit_text) goes by it, not by a stop asked for after the end; None before an end
     _ended_stop: Optional[Tuple[Optional[str]]] = None
 
+    # The runtime's start while it runs (start_task): a stop cancels it, and the runtime removes what it made
+    _launching: Optional[asyncio.Task] = None
+
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
 
@@ -2455,6 +2501,9 @@ class TaskEngine(DAPBase):
         # Status tracking
         self._status = TASK_STATUS()
         self._status_trace: List[str] = []
+        # The end of the node line the engine's output sink last cut, per stream, so its next piece is masked across
+        # the cut (credential_scrub.mask_event): held in memory only, never logged or sent
+        self._output_cuts: Dict[str, str] = {}
         self._status.project_id = project_id
         self._status.source = source
 
@@ -2568,6 +2617,9 @@ class TaskEngine(DAPBase):
         # One open per control: two events forwarded together for a control
         # without a writer must not open two (the displaced one would never close)
         self._run_log_open_lock = asyncio.Lock()
+        # Set once the teardown starts ending this run's writers: nothing more is logged and no writer is opened
+        # until the next start, so none is left open that the teardown's clear would drop unended
+        self._run_logs_ending = False
         self._run_kind: str = run_kind
         # Owner scope: 'user' (interactive .use OR a personal @me deploy) vs
         # 'team' (a @team deploy). Decides where the run's working files and
@@ -2773,8 +2825,6 @@ class TaskEngine(DAPBase):
         self,
         pipeline: Dict[str, Any],
         data_path: Optional[str] = None,
-        egress: Optional[Dict[str, Any]] = None,
-        line: Optional[LaunchLine] = None,
     ) -> Dict[str, Any]:
         """
         Construct complete task configuration for subprocess: the SHAPE of the spec.
@@ -2795,24 +2845,13 @@ class TaskEngine(DAPBase):
         included (``_self_driven_configs``, which refuses an engine it
         cannot name exactly one such control for).
 
-        The task never carries the launch's secret (R293, R294): its
-        ``config.env`` is empty and its ``egress`` section keeps the egress
-        service's addresses without the token. The whole egress block goes on
-        ``line``, which the runtime writes to the engine's stdin, and the engine
-        merges it into the task in memory. A task that has one says so with
-        ``launchLine``, and the engine refuses it without its line.
+        The task carries no secret of the launch and no environment: its
+        ``config.env`` is empty, and it names no launch line.
 
         Args:
             pipeline: The pipeline dict as the engine runs it. Must not be stored.
             data_path: The engine data directory as the task sees it; the
                       runtime's (``Launcher.task_data_path``), this engine's by default.
-            egress: This launch's egress block (``TaskServer.egress_admit``):
-                    the egress service's addresses and the launch's token.
-                    The task gets the addresses, ``line`` the whole block. None
-                    writes no ``egress`` key: no egress service runs, or the
-                    runtime is not wired to it yet.
-            line: Receives the secrets the task does not carry. None drops
-                  them (the task is the same either way).
 
         Returns:
             Complete subprocess task configuration
@@ -2888,21 +2927,6 @@ class TaskEngine(DAPBase):
             'taskId': self.engine_key,
             'type': 'pipeline',
         }
-
-        # Where the engine reaches the egress service's doors listener: the
-        # addresses here, the token that proves this launch to it on
-        # the launch line alone, never the engine's environment. The members
-        # held back are the ones egress.cpp masks in a log line
-        if egress is not None:
-            task['egress'] = {name: value for name, value in egress.items() if not is_secret_egress_key(name)}
-
-        # The launch's secret (R293, R294): the whole egress block rides the
-        # line; the task only says one is due, so the engine refuses to run it
-        # without
-        if egress is not None:
-            task['launchLine'] = LAUNCH_LINE_VERSION
-            if line is not None:
-                line.egress = dict(egress)
 
         # The requirement files of the run's nodes, by node folder: the run installs from them before it
         # has downloaded a node. The engine reads only the members it knows, so this one is the Python
@@ -2998,8 +3022,6 @@ class TaskEngine(DAPBase):
         self,
         pipeline: Dict[str, Any],
         data_path: str,
-        egress: Optional[Dict[str, Any]] = None,
-        line: Optional[LaunchLine] = None,
     ) -> bytes:
         """
         Serialize the task configuration for the runtime.
@@ -3011,14 +3033,11 @@ class TaskEngine(DAPBase):
             pipeline: The pipeline dict as the engine runs it.
                       The caller must not retain a reference after this returns.
             data_path: The engine data directory as the task sees it.
-            egress: This launch's egress block, or None (see ``_build_task``).
-            line: Receives the launch's secret, which the task file never
-                  carries (see ``_build_task``).
 
         Returns:
             The task file, UTF-8 encoded.
         """
-        pipeline_task = self._build_task(pipeline, data_path, egress, line)
+        pipeline_task = self._build_task(pipeline, data_path)
         return (json.dumps(pipeline_task, indent=2) + '\n\n').encode('utf-8')
 
     def _is_debugging(self) -> bool:
@@ -3270,9 +3289,13 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Could not answer the task: {e}')
 
-    async def _send_data(self, data: Dict[str, Any]) -> None:
+    async def _send_data(self, data: Dict[str, Any], *, stream: bool = False) -> None:
         """
         Send data requests to task's data communication channel.
+
+        ``stream``: the frame is one of a
+        pipe's stream. It goes as an ``rrext_write_stream`` event numbered by
+        this connection, nothing answers it, and ``{}`` is returned.
 
         A task that reported its listener is connected on that signal; this
         waits for that connection and never dials by itself. A task that did
@@ -3324,6 +3347,11 @@ class TaskEngine(DAPBase):
             # If one was specified, make sure it matches our pipeline
             if provider and provider != self._provider:
                 raise RuntimeError(f'You are looking for a "{provider}", but this pipeline isn\'t it')
+
+        # A stream frame: an event of this connection's own numbering (build_event), no reply
+        if stream:
+            await client._send(client.build_event(STREAM_EVENT, body=args))
+            return {}
 
         # Build a brand new DAP packet for the outbound hop instead of forwarding
         # the inbound dict.  Many concurrent inbound chat clients multiplex through
@@ -3493,7 +3521,7 @@ class TaskEngine(DAPBase):
             control_key: The registry key of the control the binding runs under.
             caller: The account of the request that opens the binding (the
                 one its ``_caller`` is minted from): whose scope a node's
-                unscoped doors reach (``door_scope``). None for a binding the
+                unscoped doors reach (``ai.doors.scope``). None for a binding the
                 server opens with no caller.
             dispatch: The request came from the trusted in-process deploy
                 dispatch, which holds no credential (``binding_is_dispatch``, R7 C21).
@@ -3574,7 +3602,7 @@ class TaskEngine(DAPBase):
         if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
             self._task_metrics.end_tree(binding.trace_id)
         # Its door handles close with it, rolling back (R7 §7.2), on the core's loop: whether or not this one runs
-        from ai.egress.doors.service import end_binding as end_door_binding
+        from ai.doors.service import end_binding as end_door_binding
 
         end_door_binding(self.engine_id, correlation_id)
 
@@ -3594,7 +3622,7 @@ class TaskEngine(DAPBase):
             correlation_id: The binding's request id.
         """
         try:
-            await node_doors.release_binding(self, correlation_id)
+            await door_channel.release_binding(self, correlation_id)
         except Exception as e:
             self.debug_message(f'Error closing the binding file handles: {e}')
 
@@ -3622,11 +3650,14 @@ class TaskEngine(DAPBase):
         metrics = self._task_metrics
         if metrics is not None:
             metrics.request_began(control_key)
+        # The status carries the requests in flight: its next broadcast shows this one
+        self._status_updated = True
         try:
             yield
         finally:
             if metrics is not None:
                 metrics.request_ended(control_key)
+            self._status_updated = True
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -3762,7 +3793,7 @@ class TaskEngine(DAPBase):
         Read beside ``binding_control`` (with no await between the two), from
         the same record. A request has a caller; engine-level work (a source's
         scan, a listener: no ``correlationId``) has none, and its doors resolve
-        through the rung its control was started from (``door_scope``).
+        through the rung its control was started from (``ai.doors.scope``).
 
         Args:
             correlation_id: The binding's request id from its frozen caller;
@@ -3823,6 +3854,9 @@ class TaskEngine(DAPBase):
                     await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
                 except (ProcessLookupError, asyncio.TimeoutError):
                     pass
+                # The kill found the task ended (a pod's end the watch showed late): its code is its own, an OOM's too
+                if engine.ended_before_kill:
+                    self._process_killed = False
         return engine.returncode
 
     async def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
@@ -3890,7 +3924,7 @@ class TaskEngine(DAPBase):
 
         Manages subprocess termination, resource cleanup, connection management,
         and final status updates. The run's channel token is dropped here, and
-        the egress service revokes the launch's token. The launch's own home
+        the doors close the launch's handles. The launch's own home
         folder is removed once the teardown is through, the process
         waited for, whether the teardown completed or raised.
 
@@ -3903,12 +3937,6 @@ class TaskEngine(DAPBase):
         if self._terminated_called:
             return
         self._terminated_called = True
-
-        # The launch's egress token dies first, before any teardown step can
-        # raise: every end of a run comes through here (an exit, a crash, a
-        # kill, a start that failed or was cancelled), and a token left
-        # registered would outlive the engine it proves
-        self._server.egress_revoke(self)
 
         # Run the teardown, then remove the launch's home (after the
         # teardown waited for the process, so nothing is writing to it), then
@@ -4055,13 +4083,13 @@ class TaskEngine(DAPBase):
         # bindings end with it
         self._bindings.clear()
         try:
-            await node_doors.release_engine(self)
+            await door_channel.release_engine(self)
         except Exception as e:
             self.debug_message(f'Error closing the engine file handles: {e}')
 
         # So do its door handles, rolling back, and its doors connections (R7 §7.2)
         try:
-            from ai.egress.doors.service import end_engine as end_door_engine
+            from ai.doors.service import end_engine as end_door_engine
 
             end_door_engine(self.engine_id)
         except Exception as e:
@@ -4170,7 +4198,7 @@ class TaskEngine(DAPBase):
 
         # Send final status update — the stream's LAST status. For a real
         # termination the utilization gauges are explicitly zeroed: the
-        # process is gone, so CPU/RAM/VRAM are zero BY DATA and charts
+        # process is gone, so CPU/RAM are zero BY DATA and charts
         # render generically from status events without
         # inferring process death. This MUST be the last status-shaped
         # broadcast of the task: it is emitted after metrics teardown and
@@ -4181,13 +4209,8 @@ class TaskEngine(DAPBase):
         try:
             self._status.metrics.cpu_percent = 0.0
             self._status.metrics.cpu_memory_mb = 0.0
-            self._status.metrics.gpu_memory_mb = 0.0
-            # The device's utilization is NOT the task's to zero: it was never
-            # the task's own figure (a GPU reports per device, not per process)
-            # and with the process gone there is nothing to read, so the field
-            # is ABSENT. A 0 would read as an idle GPU somebody measured, and
-            # the reading it carried before read as a task still burning one.
-            self._status.metrics.gpu_percent = None
+            # Nothing runs in a process that is gone
+            self._status.requestsInFlight = 0
             final_body = self._status.model_dump()
             final_body['final'] = True
             await self._forward_task_event(
@@ -4300,11 +4323,17 @@ class TaskEngine(DAPBase):
                     f'The failure of shared engine {self.engine_key} was not recorded in its deployment history: the '
                     f'history did not answer within {CONST_FAILURE_RECORD_TIMEOUT:g} s'
                 )
-        if self._run_logs:
+        # From here this engine logs nothing more and opens no writer (_run_log_for): an event that arrives while
+        # the runs end, or after, belongs to runs that ended. Set under the open lock, so an open in flight has
+        # registered its writer before the list below is taken, and every writer this engine opened is ended
+        async with self._run_log_open_lock:
+            self._run_logs_ending = True
+            writers = list(self._run_logs.items())
+        if writers:
             # Every holding control's continuum completes with the engine's
             # outcome, once: controls of one continuum share one writer
             ended: set = set()
-            for key, writer in list(self._run_logs.items()):
+            for key, writer in writers:
                 if id(writer) in ended:
                     continue
                 ended.add(id(writer))
@@ -4399,6 +4428,19 @@ class TaskEngine(DAPBase):
         final = self._final_control_tokens.get(control_key)
         # A copy: the body is handed out and must not change what is kept
         return {**final, 'custom': dict(final['custom'])} if final is not None else None
+
+    def control_in_flight(self, control_key: str) -> int:
+        """
+        The requests of one control this engine has not answered yet: what its holder reads on a shared engine.
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            The count; 0 once the run ended (its metrics are gone, and nothing is in flight).
+        """
+        metrics = self._task_metrics
+        return metrics.control_in_flight(control_key) if metrics is not None else 0
 
     def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
         """
@@ -4537,6 +4579,9 @@ class TaskEngine(DAPBase):
         # keeps the published idle numbers current.
         self._refresh_idle_status()
 
+        # The requests this engine has not answered yet, as of this broadcast
+        self._status.requestsInFlight = self.requests_in_flight
+
         # Create status update event
         status_message = self.build_event(
             'apaevt_status_update',
@@ -4652,19 +4697,20 @@ class TaskEngine(DAPBase):
         # Step 3: the receiving controls' continua, opened BEFORE the event is
         # numbered: opening a restored continuum lifts the engine's logSeq
         # floor to its lastSeq + 1, so a seq assigned first could repeat one
-        # that continuum already recorded
-        writers = {key: await self._run_log_for(key) for key, _opener, _late in targets}
-        # The run-log key of each org a held value would be sealed for, read now, before the event is numbered:
-        # nothing below may await, or a later event could be appended first (only the first read in an org blocks)
-        for key, _opener, _late in targets:
-            writer = writers.get(key)
-            if writer is not None and credential_scrub.held_forms([key]):
-                org_id = writer.seal_scope[0]
-                if org_id and run_log_seal.KEYS.cached(org_id) is None:
-                    try:
-                        await asyncio.to_thread(run_log_seal.KEYS.for_sealing, org_id)
-                    except Exception as e:  # noqa: BLE001 - no key: the copies below are masked, not sealed
-                        self.debug_message(f'The run-log key of org {org_id} could not be read: {e.__class__.__name__}')
+        # that continuum already recorded. Another engine's writer resolved
+        # here may close while a later step of the resolution awaits (its run
+        # ended): an append to it would be dropped, so the resolution is taken
+        # again until every writer is live or this engine's own. Nothing from
+        # this check to the appends of Step 5 awaits
+        for _pass in range(_RUN_LOG_RESOLVE_PASSES):
+            writers = await self._resolve_run_logs(targets)
+            if all(w is None or w.is_live or w in self._run_logs.values() for w in writers.values()):
+                break
+        else:
+            self.debug_message(
+                f'The run logs of an event did not settle in {_RUN_LOG_RESOLVE_PASSES} passes: a writer that closed '
+                'meanwhile drops its copy'
+            )
 
         # Step 4: the continuum stamps, numbered above everything the receiving
         # continua recorded (another engine may append to a shared one while
@@ -4726,9 +4772,10 @@ class TaskEngine(DAPBase):
                     else:
                         del copy['beginSeq']
             event = {**message, 'body': copy}
-            # A shared engine names nobody: the copy names its own control
-            if self.shared:
-                self._name_control(key, event)
+            # The copy names its own control: a shared engine names nobody, and
+            # a private one names its starter, which one owner's other run
+            # under another project id holding the engine is not
+            self._name_control(key, event)
             # The control's copy and the stored copy, from one scan: each held value of the control ``***`` in the
             # copy it receives, sealed in place in the copy its run log keeps (run_log_seal)
             event, stored = self._sealed_copies(key, writer, event)
@@ -4760,6 +4807,37 @@ class TaskEngine(DAPBase):
                 delivers=delivers,
                 engine=self if action == 'begin' else None,
             )
+
+    async def _resolve_run_logs(self, targets: List[Tuple[Any, ...]]) -> Dict[str, Optional[RunLogWriter]]:
+        """
+        The run-log writer of each receiving control, with the run-log key of each org its copy would be sealed for.
+
+        One pass of ``_forward_task_event`` Step 3: each control's writer is
+        resolved (opened on first use, or another engine's shared), then the
+        org key a held value would be sealed under is read, before the event
+        is numbered (only the first read in an org blocks). Both await, so a
+        writer of another engine resolved early may have closed by the end.
+
+        Args:
+            targets: The receiving controls, as ``_route`` gave them.
+
+        Returns:
+            The writer per control key (None for a control that runs unlogged).
+        """
+        # Each control's continuum, opened before the event is numbered
+        writers = {key: await self._run_log_for(key) for key, _opener, _late in targets}
+        # The run-log key of each org a held value would be sealed for, read now, before the event is numbered:
+        # nothing after Step 3 may await, or a later event could be appended first
+        for key, _opener, _late in targets:
+            writer = writers.get(key)
+            if writer is not None and credential_scrub.held_forms([key]):
+                org_id = writer.seal_scope[0]
+                if org_id and run_log_seal.KEYS.cached(org_id) is None:
+                    try:
+                        await asyncio.to_thread(run_log_seal.KEYS.for_sealing, org_id)
+                    except Exception as e:  # noqa: BLE001 - no key: the copies below are masked, not sealed
+                        self.debug_message(f'The run-log key of org {org_id} could not be read: {e.__class__.__name__}')
+        return writers
 
     def _sealed_copies(
         self, key: str, writer: Optional['RunLogWriter'], event: Dict[str, Any]
@@ -4839,13 +4917,14 @@ class TaskEngine(DAPBase):
 
     def _name_control(self, key: str, event: Dict[str, Any]) -> None:
         """
-        Name the receiving control on its copy of a SHARED engine's event.
+        Name the receiving control on its copy of an engine's event.
 
-        A private engine's events carry its starting control's address as
-        their id and its task name in lifecycle bodies; a shared engine has
-        neither (its id is a label of its key), so each holder's copy carries
-        that holder's own address, project and pipeline name, and never a
-        value another holder supplied.
+        An engine's own events carry the engine's id and, in lifecycle
+        bodies, its project and task name: a shared engine's id is a label
+        of its key, and a private engine's are its starting control's, while
+        one owner's runs of one shape under other project ids hold the same
+        engine. So each holder's copy carries that holder's own address,
+        project and pipeline name, and never a value another holder supplied.
 
         Args:
             key: The receiving control's registry key.
@@ -5212,12 +5291,14 @@ class TaskEngine(DAPBase):
         except Exception:
             return body
         # A shared engine's holder sees its own share of the tokens (R107); every holder, the engine's owner
-        # included, sees only its own control's measured counts (R520)
+        # included, sees only its own control's measured counts (R520). The requests in flight are this
+        # engine's too: the control may have moved to another engine while the status waited to go out
         return control.project_status(
             body,
             self.shared,
             tokens=self.control_tokens(key) if self.shared else None,
             advisory=control.own_advisory(),
+            in_flight=self.control_in_flight(key) if self.shared else None,
         )
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
@@ -5228,11 +5309,20 @@ class TaskEngine(DAPBase):
             key: The control's registry key.
 
         Returns:
-            The writer, or None when it could not be opened (not retried).
+            The writer; or None when it could not be opened (not retried),
+            when this engine's teardown has started ending its writers (the
+            event belongs to a run that ended, so nothing more is recorded or
+            opened), or when this engine's own writer of the control's stream
+            is no longer open.
         """
         # Under the lock, with the map re-read inside it: the first forward
         # for a new control opens its writer, the ones that overlapped it reuse it
         async with self._run_log_open_lock:
+            # The teardown is ending this engine's writers, or has: any writer
+            # opened now would outlive that end loop and never be ended, on any
+            # stream, and one already ended records nothing more
+            if self._run_logs_ending:
+                return None
             writer = self._run_logs.get(key)
             if writer is None and key not in self._run_log_failed:
                 # The engine a dormant control held may still have its
@@ -5241,51 +5331,65 @@ class TaskEngine(DAPBase):
                 # stream); this engine's own writer opens once that has closed
                 shared = await self._shared_run_log(key)
                 if shared is not None:
-                    # This engine's own writer is this control's too; another
-                    # engine's stays that engine's to end
+                    # This engine's own writer of the SAME stream (opened for
+                    # another control of it) is this control's too while it is
+                    # open or opening. One that is no longer open (a server
+                    # stop closed it, end_live_runs) records nothing, and no
+                    # competitor is opened on its stream beside it. Writers on
+                    # other streams are covered by the ending flag above
                     if shared in self._run_logs.values():
+                        if not (shared.is_live or shared.is_opening):
+                            return None
                         self._run_logs[key] = shared
+                    # Another engine's stays that engine's to end
                     return shared
                 writer = await self._open_run_log(key)
         return writer
 
     async def _shared_run_log(self, key: str) -> Optional[RunLogWriter]:
         """
-        Another engine's writer on the control ``key``'s continuum, if one is open or opening.
+        A writer already on the control ``key``'s continuum: this engine's own, or another engine's open or opening one.
 
-        An open in flight is waited for (the writer announces itself before
-        its first storage await, so two engines never open one continuum
-        twice); this engine's own numbering is lifted above what that
-        continuum has recorded, so the lines it appends never fall below them.
+        This engine's own writer of the stream (opened for another control:
+        two callers of one team publication name one stream) is returned in
+        any state, for ``_run_log_for`` to share while it is open. Another
+        engine's is returned once it is open: an open in flight is waited for
+        (the writer announces itself before its first storage await, so two
+        engines never open one continuum twice), and this engine's own
+        numbering is lifted above what that continuum has recorded, so the
+        lines it appends never fall below them.
 
         Args:
             key: The control's registry key.
 
         Returns:
-            The live writer, or None.
+            The writer, or None.
         """
         try:
             control = self._server.control_by_key(key)
         except Exception:
             return None
         try:
-            writer = run_log.live_writer(
+            identity = (
                 control.owner,
                 control.project_id or self.project_id,
                 control.source or self.source,
                 control.run_kind,
                 control.pinned_version,
             )
+            stream = run_log.continuum_key(*identity)
+            writer = run_log.live_writer(*identity)
         except (TypeError, ValueError):
             # A control whose identity is not string-shaped names no stream
             return None
+        # This engine's own writer of the continuum, opened for another control
+        # (two callers of one team publication name one stream): the stream
+        # has one writer, so it is the one, whatever its state
+        for own in self._run_logs.values():
+            if own.key == stream:
+                return own
         if writer is None:
             return None
-        # This engine's own writer of the continuum, opened for another control
-        # (two callers of one team publication name one stream): shared, as
-        # the stream has one writer
-        if writer in self._run_logs.values():
-            return writer
         if not writer.is_live and not await writer.wait_opened():
             return None
         self.raise_log_seq_floor(writer.last_seq + 1)
@@ -5350,8 +5454,10 @@ class TaskEngine(DAPBase):
                         (control.pipeline or {}) if self.shared else self._pipeline, sort_keys=True, default=str
                     ).encode('utf-8')
                 ).hexdigest()[:16],
-                # The control's own trace level is what its continuum records
-                trace_level=control.trace_level or self._pipelineTraceLevel,
+                # The control's own trace level is what its continuum records,
+                # none when it asked for none: the engine's default is its
+                # starter's level, and the starter may be another run
+                trace_level=control.trace_level or 'none',
             )
         except Exception as e:
             self._run_log_failed.add(key)
@@ -5393,27 +5499,28 @@ class TaskEngine(DAPBase):
             # counts and bytes only, and clients derive rates (ALB seam 3,
             # plan 7.5). The fields stay on the frozen contract at 0.
 
-        # Handle error messages with buffer management
+        # Handle error messages with buffer management. Each message is capped (cap_status_message): the
+        # whole list rides on every status event, so one long traceback would be sent again each time
         elif event_type == 'apaevt_status_error':
-            error_message = body.get('message', '')
+            error_message = cap_status_message(body.get('message', ''))
             self._status.errors.append(error_message)
 
             if len(self._status.errors) > CONST_STATUS_HISTORY_LIMIT:
                 self._status.errors = self._status.errors[-CONST_STATUS_HISTORY_LIMIT:]
 
-        # Handle warning messages with buffer management
+        # Handle warning messages with buffer management, each capped like an error
         elif event_type == 'apaevt_status_warning':
-            warning_message = body.get('message', '')
+            warning_message = cap_status_message(body.get('message', ''))
             self._status.warnings.append(warning_message)
 
             if len(self._status.warnings) > CONST_STATUS_HISTORY_LIMIT:
                 self._status.warnings = self._status.warnings[-CONST_STATUS_HISTORY_LIMIT:]
 
-        # Handle download progress
+        # Handle download progress (the status line is capped like any message it holds)
         elif event_type == 'apaevt_status_download':
             download_info = body.get('info', {})
             download_name = download_info.get('name', 'unknown')
-            self._status.status = f'Downloading "{download_name}"'
+            self._status.status = cap_status_message(f'Downloading "{download_name}"')
 
         # Handle subprocess billing metrics (from >MET* protocol)
         elif event_type == 'apaevt_status_metrics':
@@ -5421,9 +5528,9 @@ class TaskEngine(DAPBase):
             if self._task_metrics:
                 self._task_metrics.merge_subprocess_metrics(new_metrics)
 
-        # Handle general status messages
+        # Handle general status messages, capped like an error
         elif event_type == 'apaevt_status_message':
-            self._status.status = body.get('message', '')
+            self._status.status = cap_status_message(body.get('message', ''))
 
         # Handle user notes
         elif event_type == 'apaevt_status_user':
@@ -5475,7 +5582,10 @@ class TaskEngine(DAPBase):
         if event_type in credential_scrub.TEXT_MEMBERS:
             if event_type == 'apaevt_trace' and isinstance(body, dict) and body.get('trace'):
                 body['trace'] = cap_trace_payload(body['trace'])
-            credential_scrub.mask_event(event_type, body, self._event_masking_keys(body))
+            # A node line the engine's sink cut arrives in pieces: its output is masked across the cut with this
+            # engine's carry
+            cuts = self._output_cuts if event_type == 'output' else None
+            credential_scrub.mask_event(event_type, body, self._event_masking_keys(body), cuts)
 
         # A trace id from the engine is its bare counter, an integer, which
         # _forward_task_event prefixes with this engine's id, so it can name a
@@ -5503,10 +5613,13 @@ class TaskEngine(DAPBase):
             )
             return
 
-        # Pipeline events count as activity of a dev run's controls (read by
-        # TaskControl.idle_seconds); deploy uses ttl as a run window.
+        # Pipeline events count as activity of a dev run: the engine's own
+        # inactivity timer (idle_since), and the idle clock of the control
+        # whose work the event is (TaskControl.idle_seconds), never another
+        # holder's; deploy uses ttl as a run window.
         if self._run_kind == 'dev' and event_type.startswith('apaevt_'):
             self._last_pipeline_event = time.monotonic()
+            self._credit_pipeline_event(body, self._last_pipeline_event)
 
         # Handle service state changes
         if event_type == 'apaevt_status_state':
@@ -5711,8 +5824,8 @@ class TaskEngine(DAPBase):
     def left_running(self) -> bool:
         """True from a stop's give-up until the launch has an exit code or the engine has ended.
 
-        A give-up while the launch was still starting counts: the launch the start brings, which the
-        start's guard kills, is the one left running.
+        A give-up while the launch was still starting counts: its cancelled start may still be removing
+        what the runtime made.
         """
         if self.state is not EngineState.STOPPING or not self._gave_up:
             return False
@@ -5796,6 +5909,46 @@ class TaskEngine(DAPBase):
     def last_pipeline_event(self) -> float:
         """Monotonic time of the last pipeline event of a dev run (0.0 = none)."""
         return self._last_pipeline_event
+
+    def _credit_pipeline_event(self, body: Any, now: float) -> None:
+        """
+        Credit one pipeline event to the idle clock of the control whose work it is, and to no other holder.
+
+        An event naming a request tree is the work of the control that owns
+        the tree (``trace_owners``). An event naming none (a status, a count)
+        is the engine's: on a self-driven engine that is the work of its one
+        control (the engine key names it), and on a request-source engine it
+        is credited to nobody, since each holder's work reaches that holder by
+        its own requests (``TaskControl.begin_request``) and its own trees'
+        events. So a busy holder never keeps an idle one alive.
+
+        Args:
+            body: The engine event's body (its bare ``traceId`` when pipe-tagged).
+            now: The event's monotonic time.
+        """
+        # Step 1: the request tree the event names, read as its wire id (on_event refused any other traceId)
+        trace_id = body.get('traceId') if isinstance(body, dict) else None
+        owner = None
+        if isinstance(trace_id, int) and not isinstance(trace_id, bool):
+            owner = self._server.trace_owners.owner(self.trace_ref(trace_id))
+
+        # Step 2: a tree's event is its owner's work alone; an untreed one, a
+        # self-driven engine's holders' (its one control) and else nobody's
+        if owner is not None and owner.control_key in self._holds:
+            keys = [owner.control_key]
+        elif self.self_driven:
+            keys = [key for key in self._holds if self._runs_here(key)]
+        else:
+            keys = []
+
+        # Step 3: each such control's own pipeline-event clock moves forward, never back
+        for key in keys:
+            try:
+                control = self._server.control_by_key(key)
+            except Exception:
+                continue
+            if now > control.last_pipeline_event:
+                control.last_pipeline_event = now
 
     def note_activity(self, now: float) -> None:
         """
@@ -5913,13 +6066,13 @@ class TaskEngine(DAPBase):
         """
         End the engine-level ('' binding) door and file handles, decided on holds that just changed.
 
-        The database, vector and graph handles close on the egress core's loop, rolling back; the ``self.files`` handles
+        The database, vector and graph handles close on the doors' loop, rolling back; the ``self.files`` handles
         close too, a write still open discarded (the file keeps its old content, as at a binding's end and the
         engine's end: a forced close never publishes a half-written file), and their owner leaves the engine's
         set. With no loop running (a synchronous teardown) the engine's end closes the files handles
         (``release_engine``).
         """
-        from ai.egress.doors.service import end_binding as end_door_binding
+        from ai.doors.service import end_binding as end_door_binding
 
         end_door_binding(self.engine_id, '')
         try:
@@ -6170,7 +6323,7 @@ class TaskEngine(DAPBase):
         remainder debit. Its callers' cost rides their usage rows (plan 8.3):
         each request's own GPU, and at every report each control's share of
         the engine's CPU while a request was in flight, as the server
-        measures the process tree, split by the requests' thread CPU
+        measures the process tree, split by the requests' thread and child CPU
         (``TaskMetrics._bill_cpu``). The CPU of the ``getPipe`` call itself
         (the credit gate, and on a fresh slot the node module's first import
         and the native ``beginFilterInstance``) runs before the request's
@@ -6284,6 +6437,8 @@ class TaskEngine(DAPBase):
             self._terminated_called = False
             self._teardown_done = asyncio.Event()
             self._exit_event_seen = False
+            # A new process: no line of the last one goes on in it
+            self._output_cuts = {}
             # A crash, a kill by the server and a stop that gave up belong to
             # the run they happened in: a relaunch that exits cleanly must read
             # Completed, and one that crashes must be classified on its own exit
@@ -6303,6 +6458,8 @@ class TaskEngine(DAPBase):
             # A writer open that failed is suppressed for the rest of ITS run
             # only: storage may have recovered by this launch
             self._run_log_failed.clear()
+            # The last run's teardown ended its writers; this launch logs and opens its own
+            self._run_logs_ending = False
 
             # Set our current state
             self._status.state = TASK_STATE.STARTING.value
@@ -6343,24 +6500,10 @@ class TaskEngine(DAPBase):
             # from a copy, which the writer may change
             spec = copy.deepcopy(self._pipeline)
 
-            # The egress service's addresses and this launch's token,
-            # registered before the task file is written; from here on any end
-            # of the run revokes it (_terminated). Held only in this local and
-            # the launch line, never on self or in the task file. None without
-            # the egress service or under a runtime not wired to it yet
-            egress = self._server.egress_admit(self, self._launcher.name)
-
-            # Serialize it for the runtime: the task file without a secret,
-            # and the launch line the runtime writes to the engine's stdin
-            # with the token (R293, R294)
-            line = LaunchLine()
-            task_file = self._task_file_bytes(spec, self._launcher.task_data_path, egress=egress, line=line)
-            launch_line = line.encode() if line.due else None
-
-            # A runtime that cannot deliver the line, or a line over its cap,
-            # refuses the start here, before anything is placed or launched:
-            # the secret has nowhere else to go
-            check_launch_line(self._launcher, launch_line)
+            # Serialize it for the runtime. The server sends no launch line: the
+            # task file holds no secret, and what a task needs of the server
+            # rides its flags, its environment or the data channel
+            task_file = self._task_file_bytes(spec, self._launcher.task_data_path)
 
             # The run fetches its own nodes once it has started, into its launch's own folder: runs share
             # no nodes folder, so two of them may run two versions of one node at once. Every control that
@@ -6368,9 +6511,8 @@ class TaskEngine(DAPBase):
             # Whether the run's own source is a scan, read from what is
             # launched. The answer alone is kept
             own_source = self._runs_own_source(checked)
-            # Let the copies go out of scope (the token's only other copy is
-            # launch_line, dropped once the runtime has it)
-            del checked, spec, egress, line
+            # Let the copies go out of scope
+            del checked, spec
 
             # VS Code subprocess debugging goes through the python shim (subprocess runtime)
             debug_attach = self._is_debugging() and self._get_attach_subprocesses()
@@ -6462,7 +6604,7 @@ class TaskEngine(DAPBase):
                 env_dir = os.path.join(subprocess_runtime.envs_root(), str(self.engine_id))
 
             # The one place the runtimes differ: a child process or a container
-            self._launch = await self._launcher.start(
+            starting = self._launcher.start(
                 LaunchSpec(
                     task_id=self.id,
                     task_file=task_file,
@@ -6479,11 +6621,30 @@ class TaskEngine(DAPBase):
                     hosted=_is_saas_engine(),
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
-                    launch_line=launch_line,
                     env_dir=env_dir,
                 )
             )
-            del task_file, launch_line
+            # A task of its own, which a stop cancels: a pod can stay Pending for the whole start timeout
+            self._launching = asyncio.create_task(starting)
+            try:
+                # Shielded: a cancel of this start reaches the runtime's only through _cancel_launching, once
+                self._launch = await asyncio.shield(self._launching)
+            except asyncio.CancelledError:
+                if not asyncio.current_task().cancelling():
+                    raise RuntimeError('the task was stopped before it started') from None
+                # This start itself was cancelled (the server stopping): so is the runtime's; a launch it made is ended
+                self._cancel_launching()
+                # Waited for through further cancels (a server stop cancels a listener restart twice): the run ends,
+                # and a launch it brings is killed, only once the runtime's start has ended
+                await wait_through_cancels(self._launching)
+                if not self._launching.cancelled() and self._launching.exception() is None:
+                    self._launch = self._launching.result()
+                    self._process_killed = True
+                    self._launch.kill()
+                raise
+            finally:
+                self._launching = None
+            del task_file
 
             # A stop that arrived while the runtime started the task found
             # nothing to end: end the task here
@@ -6590,6 +6751,11 @@ class TaskEngine(DAPBase):
             self.debug_message(f'Task startup failed: {e!r}')
             raise
 
+    def _cancel_launching(self) -> None:
+        """Cancel the runtime's start once: a second would cut short the removal of a runtime not guarding its own."""
+        if self._launching is not None and not self._launching.cancelling():
+            self._launching.cancel()
+
     async def stop_task(self, reason: str = 'user') -> None:
         """
         Initiate graceful task termination with resource cleanup.
@@ -6597,7 +6763,8 @@ class TaskEngine(DAPBase):
         Returns when the run has ended, or ``CONST_STOP_WAIT_TIMEOUT`` after
         the signals when its runtime did not take them: the engine then stays
         stopping (``left_running``), the task runs on, and a later stop signals
-        it again.
+        it again. A launch still starting is cancelled, once: its runtime
+        removes what it made, and the start ends the run.
 
         Args:
             reason: WHY the stop happens — 'user' (explicit request) or
@@ -6616,6 +6783,8 @@ class TaskEngine(DAPBase):
                 self._stop_count += 1
                 self._stop_reason = reason
                 self._is_terminating = True
+
+                self._cancel_launching()
 
                 # Handle subprocess termination
                 if engine is not None and engine.returncode is None:

@@ -30,19 +30,26 @@ from ai.common.store import StoreGlobalBase
 
 
 class IGlobal(StoreGlobalBase):
+    """The Pinecone client of one caller, built from the node's ``pinecone`` connection, and the stores on it."""
+
     serverName: str = 'pinecone'
 
+    CREDENTIAL_TYPE = 'pinecone'
+
+    # Its connection lists the collections it may reach, and a call names one
+    CREDENTIAL_TARGET = 'collection'
+
     def _build_client(self, creds: Any) -> Any:
-        """Refuse a blank key, then build the caller's one Pinecone client; the base closes it at the end.
+        """Refuse a blank key, then build the caller's one Pinecone client from the connection's key; the base closes it at the end.
 
         Raises:
-            ValueError: The key is blank; no Pinecone client is built with it.
+            ValueError: The connection's key is blank; no Pinecone client is built with it.
         """
         # A blank key would reach the SDK constructor, whose own complaint does
-        # not say which field to fill; refuse it here, before any client exists
-        key = (self.config.get('apikey') or '').strip()
+        # not say where the key comes from; refuse it here, before any client exists
+        key = str(creds.fields.get('apikey') or '').strip()
         if not key:
-            raise ValueError("Pinecone: no API key: set the node's API key.")
+            raise ValueError('Pinecone: no API key: check the connection chosen for this node in Agent Connections')
 
         from .pinecone import Pinecone
 

@@ -16,9 +16,10 @@ What the SDK throws, when, and how to catch it.
 | Transport loss and connection failures (including during login) | `ConnectionException` |
 | Data-pipe errors (open / write / close) | `PipeException` |
 | A login superseded, logged out, or detached mid-flight | `LoginAttemptCancelledError` |
-| A command the server refuses: `use()`, `validate()`, `restart()`, or any `call()` | `CommandException`; `code` says why, when the server sends one |
+| A command the server refuses: `use()`, `validate()`, `restart()`, `terminate()`, `getTaskStatus()`, or any `call()` | `CommandException`; `code` says why, when the server sends one |
 | A `submit()` the server refuses | `PipeException`, with the server's `code` |
-| Argument errors, and a refused `terminate()` or `getTaskStatus()` | plain `Error` |
+| Argument errors | plain `Error` |
+| A pipeline passed to `use()`, `submit()`, `validate()`, `restart()` or `deploy.add()` that holds `NaN`, `Infinity` or `-Infinity` | plain `Error` naming where the number is (`components[0].config.threshold`), before anything is sent: JSON would carry it as `null` |
 | `use()` or `submit()` with a pipeline file that does not exist | Node's `ENOENT` error (`code: 'ENOENT'`, `path`), with the message `Pipeline file not found: '<path>'. ...` |
 | `sendFiles` with a non-positive `maxConcurrent` | `RangeError` |
 | `Answer.getJson()` on non-JSON content | throws |
@@ -50,7 +51,10 @@ try {
 `AuthenticationException` is thrown on DAP auth failure. In
 [persist mode](/clients/typescript/configuration#reconnection) the client calls
 `onConnectError` and does **not** retry authentication — fix credentials and call
-`login()` or `connect()` again.
+`login()` or `connect()` again. The server ends a connection whose login it refused,
+so the client closes it too and the next `login()` opens a new one. The server takes
+at most five logins on one connection (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`): the sixth
+is refused, and that connection ends with it.
 
 `LoginAttemptCancelledError` extends `Error` directly (intentionally not a
 `RocketRideException`). Its `reason` is the `LoginAttemptCancellationReason` union
@@ -84,7 +88,11 @@ context (mirroring Python's `dap_result`), plus two fields:
   live task — never started, terminated, replaced, or the engine restarted),
   `TASK_AMBIGUOUS`, `TASK_COMPLETED` (the run finished before the request
   could be served; a start of a scan or listener source whose run finished
-  cleanly counts as started and throws nothing), `TASK_STOPPED`;
+  cleanly counts as started and throws nothing), `TASK_STOPPED`,
+  `TASK_PERMISSION_DENIED` (the address or control id names something you may
+  not reach: a control id not yours or gone, a team or org root that is not
+  yours, an address outside a scoped key's endpoints, a version you may not
+  run; asking again does not help);
   a conditional store write or delete (`fsWriteJson`, `fsWriteJsonVersioned`
   or `fsDelete` with `ifVersion`) whose file moved on throws `CommandException`
   with `STORE_VERSION_MISMATCH` (the refused attempt wrote nothing; an earlier
@@ -96,7 +104,10 @@ context (mirroring Python's `dap_result`), plus two fields:
   `PipeException` with `OUT_OF_CREDITS` (the org is out of credit; clears when
   it tops up), and a published pipe your org has not subscribed to throws
   `PipeException` with `SUBSCRIPTION_REQUIRED` (from `submit()` too) (the message names the plan and the catalog URL;
-  clears once the org subscribes). **Classify on `code`, not
+  clears once the org subscribes); data sent to a run whose source drives itself
+  (a listener such as Telegram or Discord, or a scan) is refused at once with
+  `TASK_INVALID_ARGUMENT` naming the source, since it takes no data: a pipe's
+  open throws `PipeException`, an inline `submit()` its own refusal. **Classify on `code`, not
   on `message`**, which is written for people and may be reworded.
 - `hint` — troubleshooting text the SDK attached for a developer, absent when
   there is none. Kept out of `message` so an application can show the message

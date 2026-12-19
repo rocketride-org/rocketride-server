@@ -109,7 +109,7 @@ def test_authoritative_overlay_checks_each_call_against_its_own_company(monkeypa
         return [1.0]
 
     monkeypatch.setattr(importlib.import_module(f'{node}.IInstance'), 'query_sec', query_sec)
-    glb = _control(node, 'authoritative_overlay')
+    glb = _control(node, 'rocketride.authoritative_overlay')
     fact = {'concept': 'AccountsPayableCurrent', 'value': '$1', 'form': '10-K', 'fy': 2025}
     for params in ({}, {'cik': '789019'}, {}):
         instance = _call(node, glb, params)
@@ -128,7 +128,7 @@ def test_authoritative_overlay_checks_each_call_against_its_own_company(monkeypa
 
 def test_normalize_facts_applies_each_calls_rules():
     # The node keeps nothing on its control: the control is its config
-    control = control_config('normalize_facts')
+    control = control_config('rocketride.normalize_facts')
     fact = {'label': 'Weird Line XYZ', 'value': '42'}
     emitted = []
     for params in ({}, {'default_currency': 'eur', 'label_to_metric': {'Weird Line XYZ': 'widgets'}}):
@@ -148,7 +148,7 @@ def test_normalize_facts_applies_each_calls_rules():
 
 
 def test_schema_validate_checks_each_call_by_its_own_rules():
-    control = control_config('schema_validate')
+    control = control_config('rocketride.schema_validate')
     fact = {'total': 5, 'currency': 'USD'}
     flagged = []
     for params in ({}, {'amount_field': 'total', 'require_provenance': 'off'}):
@@ -167,7 +167,7 @@ def test_schema_validate_checks_each_call_by_its_own_rules():
 
 
 def test_schema_validate_refuses_a_blank_field_name_per_call():
-    instance = _call('nodes.schema_validate', control_config('schema_validate'), {'amount_field': '  '})
+    instance = _call('nodes.schema_validate', control_config('rocketride.schema_validate'), {'amount_field': '  '})
     with pytest.raises(ValueError, match='amount_field must name a fact field'):
         instance.beginInstance()
 
@@ -178,7 +178,7 @@ def test_schema_validate_refuses_a_blank_field_name_per_call():
 def test_preprocessor_code_splits_each_call_in_its_own_language():
     seen = []
     splitter = SimpleNamespace(process=lambda text, language: seen.append(language) or [])
-    glb = SimpleNamespace(config=control_config('preprocessor_code'), preprocessor=splitter)
+    glb = SimpleNamespace(config=control_config('rocketride.preprocessor_code'), preprocessor=splitter)
     for params in ({}, {'language': 'python'}):
         instance = _call('nodes.preprocessor_code', glb, params)
         current = SimpleNamespace(objectId='o1', path='/a.py', permissionId=0, componentId='c1')
@@ -194,7 +194,7 @@ def test_preprocessor_code_splits_each_call_in_its_own_language():
 
 def test_preprocessor_langchain_keeps_one_splitter_per_distinct_setting():
     node = 'nodes.preprocessor_langchain'
-    glb = _control(node, 'preprocessor_langchain')
+    glb = _control(node, 'rocketride.preprocessor_langchain')
     calls = [
         _call(node, glb),
         _call(node, glb, {'splitter': 'CharacterTextSplitter', 'strlen': 12, 'CharacterTextSplitter.separator': "' '"}),
@@ -217,7 +217,7 @@ def test_preprocessor_langchain_keeps_one_splitter_per_distinct_setting():
 def test_preprocessor_langchain_bounds_its_splitters():
     node = 'nodes.preprocessor_langchain'
     module = importlib.import_module(f'{node}.IGlobal')
-    glb = _control(node, 'preprocessor_langchain')
+    glb = _control(node, 'rocketride.preprocessor_langchain')
     for size in range(1, module.MAX_SPLITTERS + 3):
         glb.preprocessor_for(_call(node, glb, {'strlen': size}).settings)
     assert len(glb._splitters) == module.MAX_SPLITTERS
@@ -233,11 +233,11 @@ def test_scan_cropper_binds_each_call_to_its_own_tunables(monkeypatch):
     monkeypatch.setattr(
         process, 'build_split_scan', lambda settings: bound.append(settings) or (lambda image, want: None)
     )
-    control = control_config('scan_cropper')
+    control = control_config('rocketride.scan_cropper')
     for params in ({}, {'profile': 'loose', 'deskew': False, 'loose.detectSize': 900}):
         _call('nodes.scan_cropper', control, params).beginInstance()
 
-    defaults = resolved_config('scan_cropper')
+    defaults = resolved_config('rocketride.scan_cropper')
     first, second = bound
     assert (first.profile, first.deskew, first.detectSize) == (defaults.profile, defaults.deskew, defaults.detectSize)
     assert (second.profile, second.deskew, second.detectSize) == ('loose', False, 900)
@@ -247,7 +247,7 @@ def test_scan_cropper_binds_each_call_to_its_own_tunables(monkeypatch):
 
 
 def test_guardrails_applies_each_calls_policy():
-    control = control_config('guardrails')
+    control = control_config('rocketride.guardrails')
     blocking = {'profile': 'custom', 'custom.policy_mode': 'block', 'custom.blocked_topics': ['weapons']}
     outcomes = []
     for params in ({}, blocking):
@@ -281,7 +281,7 @@ class _RecordingRecognizer:
 
 def test_anonymize_redacts_each_call_by_its_own_settings():
     recognizer = _RecordingRecognizer()
-    glb = SimpleNamespace(config=control_config('anonymize_text'), recognizer=recognizer)
+    glb = SimpleNamespace(config=control_config('rocketride.anonymize_text'), recognizer=recognizer)
     for params in ({}, {'redactionStyle': 'token', 'anonymizeChar': '*', 'entityTypes': ['email', ' ']}):
         instance = _call('nodes.anonymize', glb, params)
         instance.instance = SimpleNamespace(writeText=lambda text: None)
@@ -303,7 +303,7 @@ def test_anonymize_redacts_each_call_by_its_own_settings():
 def test_ner_filters_each_call_by_its_own_threshold():
     thresholds = []
     recognizer = SimpleNamespace(extract_entities=lambda text, min_confidence: thresholds.append(min_confidence) or [])
-    glb = SimpleNamespace(config=control_config('ner'), recognizer=recognizer)
+    glb = SimpleNamespace(config=control_config('rocketride.ner'), recognizer=recognizer)
     for params in ({}, {'bertLarge.min_confidence': 0.5}):
         instance = _call('nodes.ner', glb, params)
         instance.beginInstance()
@@ -336,7 +336,7 @@ def test_audio_transcribe_decodes_each_call_by_its_own_settings(monkeypatch):
     node = 'nodes.audio_transcribe'
     monkeypatch.setattr(importlib.import_module(f'{node}.IGlobal'), 'Whisper', _RecordingWhisper)
     _RecordingWhisper.built = 0
-    glb = _control(node, 'audio_transcribe')
+    glb = _control(node, 'rocketride.audio_transcribe')
     for params in ({}, {'language': 'de', 'beam_size': 1, 'vad_max_speech_duration_s': 30}):
         glb.transcribe(b'\x00\x01' * 800, _call(node, glb, params).settings)
 
@@ -387,7 +387,7 @@ def test_audio_tts_keeps_one_engine_per_language(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(module, 'ModelClient', _RecordingModelClient)
     _RecordingModelClient.loaded = []
-    glb = _control('nodes.audio_tts', 'audio_tts')
+    glb = _control('nodes.audio_tts', 'rocketride.audio_tts')
     for params in ({}, {'kokoro_voice': 'bf_emma'}, {'kokoro_voice': 'af_bella'}):
         result = glb.synthesize('hello', _call('nodes.audio_tts', glb, params).settings.kokoro_voice)
         os.remove(result['path'])
@@ -424,7 +424,7 @@ def test_audio_tts_closes_a_client_whose_model_fails_to_load(monkeypatch):
     )
     monkeypatch.setattr(module, 'ModelClient', _UnloadableModelClient)
     _UnloadableModelClient.built = []
-    glb = _control('nodes.audio_tts', 'audio_tts')
+    glb = _control('nodes.audio_tts', 'rocketride.audio_tts')
     for _ in range(2):
         with pytest.raises(ConnectionError, match='no kokoro loader'):
             glb.synthesize('hello', 'af_heart')
@@ -462,7 +462,7 @@ def test_audio_tts_a_slow_language_load_never_blocks_a_loaded_language(monkeypat
     _SlowBritishModelClient.loaded = []
     _SlowBritishModelClient.release = threading.Event()
     _SlowBritishModelClient.entered = threading.Event()
-    glb = _control('nodes.audio_tts', 'audio_tts')
+    glb = _control('nodes.audio_tts', 'rocketride.audio_tts')
     os.remove(glb.synthesize('hello', 'af_heart')['path'])
 
     # A British call stalls on its first load; an American call on the loaded
@@ -508,7 +508,7 @@ def test_embedding_openai_embeds_each_call_with_its_own_model(monkeypatch):
     module = importlib.import_module('nodes.embedding_openai.OpenAIEmbeddingWrapper')
     monkeypatch.setattr(module, 'OpenAIEmbeddings', _RecordingEmbeddings)
     _RecordingEmbeddings.built = []
-    config = control_config('embedding_openai', {})
+    config = control_config('rocketride.embedding_openai', {})
     embedding = module.OpenAIEmbeddingWrapper('embedding_openai', config, {}, 'sk-test')
     glb = SimpleNamespace(config=config, embedding=embedding)
     models = []
@@ -573,7 +573,7 @@ def test_embedding_transformer_encodes_each_call_with_its_own_knobs():
         encodeQuestion=lambda question, prefix, truncate_dim: encoded.append((prefix, truncate_dim))
     )
     stored = {'profile': 'custom', 'custom': {'model': 'sentence-transformers/all-MiniLM-L6-v2'}}
-    glb = SimpleNamespace(config=control_config('embedding_transformer', stored), embedding=embedding)
+    glb = SimpleNamespace(config=control_config('rocketride.embedding_transformer', stored), embedding=embedding)
     for params in ({}, {'custom.truncate_dim': 64, 'custom.query_prefix': 'query: '}):
         instance = _call('nodes.embedding_transformer', glb, params)
         instance.beginInstance()
@@ -598,7 +598,7 @@ def test_embedding_transformer_truncates_the_leading_dimensions():
 def test_embedding_video_caps_each_call_at_its_own_size():
     from rocketlib import AVI_ACTION
 
-    glb = SimpleNamespace(config=control_config('embedding_video'))
+    glb = SimpleNamespace(config=control_config('rocketride.embedding_video'))
     accepted = []
     for params in ({}, {'extraction.maxVideoSizeMB': 1}):
         instance = _call('nodes.embedding_video', glb, params)
@@ -617,7 +617,7 @@ def test_rerank_cohere_reranks_each_call_with_its_own_model_and_bounds():
 
     calls = []
     reranker = SimpleNamespace(rerank_with_threshold=lambda **kwargs: calls.append(kwargs) or [])
-    glb = SimpleNamespace(config=control_config('rerank_cohere', {}), _reranker=reranker)
+    glb = SimpleNamespace(config=control_config('rocketride.rerank_cohere', {}), _reranker=reranker)
     custom = {'profile': 'custom', 'custom.model': 'my-reranker', 'top_n': 2, 'min_score': 0.4}
     for params in ({}, custom):
         instance = _call('nodes.rerank_cohere', glb, params)
@@ -646,7 +646,7 @@ def test_accessibility_describe_prompts_each_call_by_its_own_settings():
             or SimpleNamespace(getText=lambda: 'a description')
         )
     )
-    glb = SimpleNamespace(config=control_config('accessibility_describe', {}), chat=chat)
+    glb = SimpleNamespace(config=control_config('rocketride.accessibility_describe', {}), chat=chat)
     for params in ({}, {'prompt': 'Read the sign.', 'spatialFormat': 'relative', 'prioritizeHazards': 'low'}):
         instance = _call('nodes.accessibility_describe', glb, params)
         instance.instance = SimpleNamespace(writeText=lambda text: None)
@@ -672,7 +672,7 @@ def test_search_exa_sends_each_call_its_own_search_knobs(monkeypatch):
         sent.append(json)
         return SimpleNamespace(status_code=200, json=lambda: {'results': []})
 
-    config = control_config('search_exa', {})
+    config = control_config('rocketride.search_exa', {})
     search = module.ExaSearch('search_exa', config, {}, 'exa-test')
     search._client.close()
     search._client = SimpleNamespace(post=post)
@@ -729,7 +729,7 @@ def llamaparse_node(monkeypatch):
         'server',
         StandInServer({'llamaparse': {'apikey': 'llx-test-key', 'customEndpoint': _LLAMAPARSE_URL}}),
     )
-    glb = _control('nodes.llamaparse', 'llamaparse')
+    glb = _control('nodes.llamaparse', 'rocketride.llamaparse')
     yield glb
     glb.endGlobal()
 
@@ -840,7 +840,7 @@ class _RecordingReducto:
 def test_reducto_parses_each_call_by_its_own_mode(monkeypatch):
     monkeypatch.setitem(sys.modules, 'reducto', _stub_module('reducto', Reducto=_RecordingReducto))
     _RecordingReducto.runs = []
-    config = control_config('reducto', {})
+    config = control_config('rocketride.reducto', {})
     parser = importlib.import_module('nodes.reducto.parser').Parser(
         'reducto', {}, 'reducto-key', 'https://platform.reducto.ai', None
     )
@@ -863,7 +863,7 @@ def test_reducto_parses_each_call_by_its_own_mode(monkeypatch):
 
 
 def test_reducto_refuses_a_call_whose_option_is_not_a_dictionary():
-    glb = SimpleNamespace(config=control_config('reducto', {}))
+    glb = SimpleNamespace(config=control_config('rocketride.reducto', {}))
     instance = _call('nodes.reducto', glb, {'parse_mode': True, 'options': '[1]'})
     with pytest.raises(ValueError, match='options must be a Python dictionary'):
         instance.beginInstance()
@@ -876,7 +876,7 @@ def test_bland_ai_places_each_call_with_its_own_defaults(monkeypatch):
     placed = []
     client = importlib.import_module('nodes.tool_bland_ai.bland_client')
     monkeypatch.setattr(client, 'make_call', lambda http, **kwargs: placed.append(kwargs) or {'call_id': 'c1'})
-    glb = SimpleNamespace(config=control_config('tool_bland_ai', {}), client=object(), server_name='bland')
+    glb = SimpleNamespace(config=control_config('rocketride.tool_bland_ai', {}), client=object(), server_name='bland')
     for params in ({}, {'voice': 'Josh', 'maxDuration': 2, 'record': False, 'language': 'de'}):
         driver = _call('nodes.tool_bland_ai', glb, params)._driver()
         driver._tool_invoke(tool_name='make_call', input_obj={'phone_number': '+15550001', 'task': 'say hi'})
@@ -891,12 +891,12 @@ def test_bland_ai_places_each_call_with_its_own_defaults(monkeypatch):
 
 def test_filesystem_gates_every_call_by_its_controls_policy():
     # The gates and the whitelist are the control's configuration: a call cannot widen them
-    default = _call('nodes.tool_filesystem', _control('nodes.tool_filesystem', 'tool_filesystem'))
+    default = _call('nodes.tool_filesystem', _control('nodes.tool_filesystem', 'rocketride.tool_filesystem'))
     deleting = _call(
         'nodes.tool_filesystem',
         _control(
             'nodes.tool_filesystem',
-            'tool_filesystem',
+            'rocketride.tool_filesystem',
             {'allowDelete': True, 'pathWhitelist': [{'whitelistPattern': '^docs/'}]},
         ),
     )
@@ -910,11 +910,13 @@ def test_filesystem_gates_every_call_by_its_controls_policy():
 
 
 def test_filestore_sinks_every_call_by_its_controls_settings():
-    default = _call('nodes.tool_filesystem', _control('nodes.tool_filesystem', 'filestore'))._policy()
+    default = _call('nodes.tool_filesystem', _control('nodes.tool_filesystem', 'rocketride.filestore'))._policy()
     custom = _call(
         'nodes.tool_filesystem',
         _control(
-            'nodes.tool_filesystem', 'filestore', {'targetDir': 'exports/', 'onConflict': 'overwrite', 'emitUrl': True}
+            'nodes.tool_filesystem',
+            'rocketride.filestore',
+            {'targetDir': 'exports/', 'onConflict': 'overwrite', 'emitUrl': True},
         ),
     )._policy()
 

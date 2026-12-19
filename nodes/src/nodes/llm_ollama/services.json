@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_ollama://",
+	"protocol": "rocketride.llm_ollama://",
 	//
 	// Required:
 	//		Class type of the node - what it does

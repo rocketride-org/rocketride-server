@@ -2,10 +2,10 @@
   "components": [
     {
       "id": "discord_1",
-      "provider": "discord",
+      "provider": "rocketride.discord",
       "name": "Discord Bot",
       "config": {
-        "type": "discord",
+        "type": "rocketride.discord",
         "authMode": "connection",
         "parameters": {
           "guildIds": [
@@ -43,7 +43,7 @@
     },
     {
       "id": "prompt_1",
-      "provider": "prompt",
+      "provider": "rocketride.prompt",
       "name": "Prompt",
       "config": {
         "instructions": [
@@ -72,7 +72,7 @@
     },
     {
       "id": "llm_openai_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "name": "OpenAI",
       "config": {"model": "gpt-5.2"},
       "input": [
@@ -96,7 +96,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {
         "laneName": "answers"

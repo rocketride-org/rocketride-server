@@ -118,18 +118,14 @@ since results beyond the cap are intentionally truncated.
 Query timeout (ms) defaults to 30,000 and is applied inside each query's
 transaction. Reduce it to protect an interactive pipeline from expensive
 traversals; increase it only for known queries that legitimately need more
-time. The server allows a graph query 600 seconds at most (the setting takes up
-to 600,000 ms), and a result 64 MiB at most, refused past it, never cut. It
+time. The server allows a graph query 30 seconds at most: the setting takes up
+to 600,000 ms, and anything above 30,000 runs as 30,000. A result is 1 MiB at
+most, refused past it, never cut. It
 works with the row cap: one limits execution time and the other limits returned
 data.
 
-The 64 MiB counts each value as the text the database writes it in, the JSON
-form of the value (a node or relationship with its id, label and properties),
-where every `"` and `\` inside a string is written with a backslash before it.
-A result of plain text reaches the cap at about 64 MiB of text; text in which
-every character is a quote or a backslash counts double, so its cap is 32 MiB.
-Text heavy in quotes or backslashes (JSON, code) reaches the cap sooner than
-its own size suggests.
+The 1 MiB counts the rows as the node receives them: each row as compact
+JSON in UTF-8 (a node or relationship with its id, label and properties).
 
 ### Allow direct query execution
 
@@ -184,12 +180,8 @@ The server decides what each word reaches from the run and its caller, at the
 node's first call of each run, and refuses a database the caller may not use
 with a sentence that says which and why. A pipeline exposed through a public
 link resolves each visitor's words in the visitor's own organization; with an
-endpoint key, the caller is the key's owner.
-
-Saving or validating the pipeline does not check the scope. To check it before
-a run, press **Test** in the node's settings. The server opens the graph door
-for the scope and graph name in the form, as you, and says whether it answers.
-It saves nothing, and an empty scope is tested as `@org`.
+endpoint key, the caller is the key's owner. Saving or validating the pipeline
+does not check the scope.
 
 ## Limitations
 
@@ -285,90 +277,34 @@ value's text, so one such value is refused, in words, when its text passes
 3,000 one-hop paths in one value. The node before the doors decoded such values
 in its own process and returned them. Return rows instead of one collected
 value (`MATCH (n) RETURN n`, not `RETURN collect(n)`): each row is its own
-value, and the result as a whole is bounded only by the 64 MiB cap. A value
+value, and the result as a whole is bounded by the 1 MiB a reply may hold. A value
 with no entities (lists and maps of numbers, strings and booleans, however
 large) is never refused by this bound.
 
-An operation whose result held a row of more than 1 MiB closes its database
-connection when it ends, and the next operation opens a new one: the
-connection's driver keeps a buffer as large as the largest row it received
-until it closes, which the server's memory pool would not otherwise count.
+### Limits on the server
 
-### Memory on the server
+Every graph query goes through the RocketRide server, which holds each one to
+fixed limits. None of them is a setting, of the node or of the server:
 
-The rows a database operation reads take memory on the RocketRide server from
-one shared pool, `RR_DOORS_MEMORY_BYTES` (2 GiB by default). At most 32
-operations read rows at once, and one operation's largest reservation is
-2 x 3.0 x 64 MiB = 384 MiB; the pool caps the sum. The pool has a floor of
-1536 MiB (about 1.6 GB, `MIN_MEMORY_BYTES`): four of the largest single
-operation's reservation. A smaller `RR_DOORS_MEMORY_BYTES` is raised to the
-floor, and the server logs a warning saying so. A value the server cannot use
-stops it at start, with a sentence naming the variable: an
-`RR_DOORS_MEMORY_BYTES` that is not a whole number of bytes written in digits
-(16 GiB is 17179869184) or is above 1 TiB, an `RR_DOORS_ORG_SHARE` that is not
-a decimal above 0 and at most 1 (1/32 is 0.03125), or an `RR_DOORS_POOL_WAIT`
-outside 0.5 to 60 seconds. Rows reserve three times their
-bytes on the wire, plus 16 bytes for each of their columns (libpq's own cost
-of a column), as they arrive. After each batch the operation settles its
-reservation to what it actually holds: the reply bytes it keeps (64 MiB at
-most) and the rows it is still reading. Rows passed over or NULLed are given
-back at the statement's end, and the rest when the operation's reply is built
-or refused.
+- **1 MiB a reply, and 1 MiB a request.** A result larger than that is
+  refused in words, never cut and never shrunk to fit: ask for fewer rows at
+  once, or read a large value in parts.
+- **25,000 rows a result.**
+- **30 seconds an operation.** A shorter timeout of the node is honoured; a
+  longer one runs as 30 seconds.
+- **96 open door connections for one request** (one run's call into the
+  pipeline), across the database, vector and graph nodes together, and 6 for
+  one door object of a node. One past either is refused, naming the limit.
+- **600 seconds idle.** A connection with no call for that long is closed,
+  and a transaction left open on it is rolled back.
 
-Three parties have a cap each: the organization whose database it is; the
-person acting (the caller, where a scoped key or a delegated token is its own
-user, or in a run with no caller the person whose run it is; a team or
-organization deployment counts as itself); and the pipeline's owner (the
-person, team or organization that deployed or runs the pipeline, so one
-pipeline called from many organizations is bounded as one). One person acting
-in many organizations is one person. Each cap is the pool times
-`RR_DOORS_ORG_SHARE` (a quarter, 512 MiB by default), at all times: memory is
-granted only when the pool has room for it and each of the three stays within
-its cap, however much of the pool is free, and no number of others holding or
-waiting changes a cap. On the single-tenant edition (a self-hosted, open-source
-server) each cap is the whole pool unless `RR_DOORS_ORG_SHARE` is set, so
-nothing changes there. A cap below one operation's largest reservation would
-refuse every large row by itself, so at start-up the server raises the share
-to fit 384 MiB and logs a warning naming `RR_DOORS_ORG_SHARE`,
-`RR_DOORS_MEMORY_BYTES` and the 1536 MiB floor.
-
-An operation waits for memory at most `RR_DOORS_POOL_WAIT` seconds (10 by
-default), or until its own deadline when that comes first, whatever the query
-timeout; an operation that already holds memory and waits for its next rows is
-held to the same bound. The query is then refused: busy when no row of it had
-moved yet, and a timeout once its rows had begun to arrive. Each query is one
-transaction of its own, so either way nothing of it is saved.
-
-A paged result's unread pages take memory from the same pool, under the same
-three caps, for up to 90 seconds (their 60-second life plus the 30-second
-sweep). They get it at once or not at all: when the pool or one of the caps
-cannot hold them, the result is refused, not answered busy: the query itself
-ran and what it wrote stands; ask for fewer rows at once, or try again.
-
-No operation is ever cancelled for memory: it keeps what it holds until its
-own reply is built or refused. That leaves one stated limit: 1 /
-`RR_DOORS_ORG_SHARE` identities, four by default (organizations, persons or
-owners), each at its cap, fill the pool for as long as their operations run:
-each until its deadline (every graph operation has one, writes included: its
-timeout, 30 seconds when the call names none, 600 at most), or, when the
-database stops answering, until the server's cancel ends it. That cancel comes
-15 seconds past the deadline and cuts the connection about a second later, and
-the memory comes back once the operation has unwound, so even the deadline plus
-15 seconds is not a strict bound. The operations of others then wait
-`RR_DOORS_POOL_WAIT` and are refused as above. Many accounts acting
-together are the account layer's to stop, not the pool's. When a wait ends
-because the pool was full, not because a party of the waiting operation was at
-its cap, the server logs one warning beginning `[doors][ops]` that names the
-waiting organization, the three organizations holding most memory (by id) and
-the pool's size: at most one a minute for each organization, and at most ten a
-minute in all.
-
-On a hosted server the operator sizes the pool for the identities that must be
-able to work at once: `RR_DOORS_MEMORY_BYTES` is the cap times that number, so
-16 identities at 512 MiB need 8 GiB. The recommended hosted values, where the
-server's memory limit is 48 GiB, are `RR_DOORS_MEMORY_BYTES=17179869184`
-(16 GiB) and `RR_DOORS_ORG_SHARE=0.03125` (1/32): each cap stays 512 MiB, and
-32 identities can work at their caps at once.
+Nothing waits for room and nothing is answered "try again": a request that
+does not fit a limit is refused at once, with a sentence naming the limit.
+The server keeps no shared memory budget for door results, so there is
+nothing for an operator to size. Builds before the doors moved onto the
+task's own connection read `RR_DOORS_MEMORY_BYTES`, `RR_DOORS_ORG_SHARE`,
+`RR_DOORS_POOL_WAIT` and `RR_DOORS_MAX_TRANSACTIONS`; nothing reads them now,
+and a server that still sets them starts as if they were unset.
 
 AGE's agtype values (vertices, edges, paths and their properties) come back as
 JSON: a whole number of more than 4,300 digits in one fails the node's own
