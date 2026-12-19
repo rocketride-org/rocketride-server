@@ -348,9 +348,7 @@ async def test_validate_pipeline_does_not_peel_doubly_wrapped_pipeline(fake_engi
 
     await registry.handler('validate_pipeline')(fake_engine, None, {'pipeline': {'pipeline': {'pipeline': flat}}})
 
-    assert fake_engine.validate_calls == [
-        {'pipeline': {'pipeline': {'pipeline': flat, 'version': 1}}, 'source': None}
-    ]
+    assert fake_engine.validate_calls == [{'pipeline': {'pipeline': {'pipeline': flat, 'version': 1}}, 'source': None}]
 
 
 @pytest.mark.asyncio

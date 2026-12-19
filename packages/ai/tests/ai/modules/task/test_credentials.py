@@ -3510,7 +3510,11 @@ async def test_connection_owned_field_refused_in_connection_mode_and_allowed_for
         'schema': 2,
         'source': 'webhook_1',
         'components': [
-            {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}},
+            {
+                'id': 'webhook_1',
+                'provider': 'rocketride.webhook',
+                'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+            },
             base,
         ],
     }
@@ -3522,7 +3526,9 @@ async def test_connection_owned_field_refused_in_connection_mode_and_allowed_for
     assert publish_problem({**pipe, 'components': [pipe['components'][0], inline]}) is None
 
     # Start refuses before keyring lookup with TASK_INVALID_ARGUMENT naming the node id
-    control = TaskControl(developer_id='acme', project_id='docBrain', orgId='org-1', userId='user-a', env_team='team-1', pipeline=pipe)
+    control = TaskControl(
+        developer_id='acme', project_id='docBrain', orgId='org-1', userId='user-a', env_team='team-1', pipeline=pipe
+    )
     control.config = [c['config'] for c in control.index_map.order(pipe['components'])]
     with pytest.raises(TaskError) as refused:
         await resolve_credentials(control)

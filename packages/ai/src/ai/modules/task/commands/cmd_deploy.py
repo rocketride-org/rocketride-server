@@ -530,7 +530,7 @@ class _DeployBase(DAPConn):
         if bool(account.review_ladder):
             raise ValueError(
                 f'A newly added version of {project_id} is not approved for the store yet '
-                "(state 'private') — add it without deployTo, submit it for review and get it to \"ready\" first"
+                '(state \'private\') — add it without deployTo, submit it for review and get it to "ready" first'
             )
 
     async def _require_store_publishable(self, org_id: str, project_id: str, version: int) -> None:

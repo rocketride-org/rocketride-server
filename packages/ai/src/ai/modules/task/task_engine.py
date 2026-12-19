@@ -3903,8 +3903,8 @@ class TaskEngine(DAPBase):
         if not self._exit_event_seen and stop_reason is None:
             self._status.exitCode = exit_code if exit_code is not None else 1
             self._status.exitMessage = (
-                (self._refusal_exit_message() if self._status.exitCode != 0 else None) or 'Stopped'
-            )
+                self._refusal_exit_message() if self._status.exitCode != 0 else None
+            ) or 'Stopped'
             if exit_code == 0 and self._launcher.isolated:
                 self._crash = (
                     'the task ended without reporting its end, as it does when its connection to the engine drops'

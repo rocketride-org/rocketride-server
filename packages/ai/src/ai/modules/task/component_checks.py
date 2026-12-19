@@ -560,7 +560,9 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     if not refused:
         from .task_credentials import connection_owned_errors, overlong_node_errors
 
-        refused = overlong_node_errors(pipeline.get('components')) or connection_owned_errors(pipeline.get('components'))
+        refused = overlong_node_errors(pipeline.get('components')) or connection_owned_errors(
+            pipeline.get('components')
+        )
     if not refused:
         refused = engine_problems(pipeline)
     # A pipe nothing can enter is no publication
