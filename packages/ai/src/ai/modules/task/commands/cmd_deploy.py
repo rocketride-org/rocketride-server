@@ -508,6 +508,31 @@ class _DeployBase(DAPConn):
                 out.append(team_id)
         return out
 
+    @staticmethod
+    def _require_public_add_allowed(project_id: str, artifact: Dict[str, Any]) -> None:
+        """Refuse a one-step ``add(..., deployTo='@public')`` before storing a version when the store gate cannot pass.
+
+        Checks every store-gate condition already known before ``deployments_publish``
+        runs (artifact kind, declared roots, and a review-ladder server where every
+        newly added version is born 'private'), so a refused one-step publish never
+        leaves an orphaned registry version, withdrawn reviews, or audit rows behind.
+        """
+        if str(artifact.get('kind') or 'pipe') not in ('pipe', 'node'):
+            raise ValueError(
+                f'{project_id} is an app: point the store at an app with the app door '
+                '(rrext_deploy_app publish), which keeps its manifest'
+            )
+        if isinstance(artifact, dict) and artifact.get('roots'):
+            raise ValueError(
+                f'{project_id} declares roots ({", ".join(map(str, artifact["roots"]))}): '
+                'a pipeline that reaches team or org files cannot be published to @public'
+            )
+        if bool(account.review_ladder):
+            raise ValueError(
+                f'A newly added version of {project_id} is not approved for the store yet '
+                "(state 'private') — add it without deployTo, submit it for review and get it to \"ready\" first"
+            )
+
     async def _require_store_publishable(self, org_id: str, project_id: str, version: int) -> None:
         """Refuse pointing the store at ``version`` unless the store gate passes.
 
@@ -783,10 +808,11 @@ class DeployCommands(_DeployBase):
         ``deployTo`` (an optional target, as ``teamId`` takes on ``deploy``:
         ``@me``, ``@<team>``, ``=team/<tid>``, ``@public``) is the
         OSS/two-man convenience: publish and point that target at the new
-        version in a single call. The target is read and authorized before
-        anything is written, so a refused target leaves the registry
-        untouched; only the store's gate on ``@public``, which reads the new
-        version's review state, runs after the write.
+        version in a single call. The target and every pre-write ``@public``
+        store-gate rule (kind, declared roots, review ladder) are checked
+        before anything is written, so a refused target leaves the registry
+        untouched; ``_require_store_publishable`` still runs as a post-write
+        backstop on the stored version's final state.
 
         The pipeline's components are checked against the nodes it names, as
         the rail serves them to the publisher, read first; a session replaced
@@ -990,6 +1016,8 @@ class DeployCommands(_DeployBase):
                 {'teamId': str(args['deployTo'])}, PUBLISH_PERMISSIONS[str(artifact.get('kind') or 'pipe')]
             )
             billing_team = self._billing_team_of(deploy_team)
+            if deploy_team == PUBLIC_AUDIENCE:
+                self._require_public_add_allowed(project_id, artifact)
 
         org_id = self._org_id()
         # Born state (plan S8): every version is born 'private' (team and
@@ -1056,9 +1084,10 @@ class DeployCommands(_DeployBase):
         )
         require_standing(self, standing, session_changed)
         if deploy_team:
-            # One-step add+deploy onto the target read above. The store takes
-            # its gate on this door too: on a review-ladder server the version
-            # just added is a draft, so it cannot go public
+            # One-step add+deploy onto the target read above. Pre-write checks
+            # already refused known @public blocks (roots, kind, review ladder);
+            # _require_store_publishable remains as the post-write backstop on
+            # the stored version's final state and build status.
             if deploy_team == PUBLIC_AUDIENCE:
                 await self._require_store_publishable(org_id, project_id, int(entry['version']))
                 require_standing(self, standing, session_changed)
