@@ -644,7 +644,7 @@ async def test_a_restart_with_another_written_value_on_a_request_source_keeps_th
     ts = _server()
     control = await _start_toned(ts)
     engine, old_key = control.task, control.global_key
-    assert not engine.shared and not engine.self_driven
+    assert engine.shared and not engine.self_driven
 
     result = await _restart(ts, control, _toned('warm'))
     await global_key_tests._drain(ts)
@@ -2633,9 +2633,9 @@ async def test_a_refused_restart_writes_no_requirement_and_names_no_connection(c
 
 @pytest.mark.asyncio
 async def test_another_persons_restart_keeps_the_runs_threads(catalog, engines):
-    """user-a's @spec run on 8 threads, restarted by sys.admin asking for 2: it stays on its engine of 8."""
+    """user-a's isolated @spec run on 8 threads, restarted by sys.admin asking for 2: it stays on its engine of 8."""
     ts = _server()
-    control = await _start(ts, _pipeline(), user='user-a', threads=8)
+    control = await _start(ts, _pipeline(), user='user-a', threads=8, args=['--isolated'])
     engine = control.task
     assert engine._threads == 8
 
@@ -2646,15 +2646,15 @@ async def test_another_persons_restart_keeps_the_runs_threads(catalog, engines):
 
 @pytest.mark.asyncio
 async def test_another_persons_restart_keeps_the_runs_arguments(catalog, engines):
-    """user-a's @spec run with its own engine arguments, restarted by sys.admin with others: the run's stay."""
+    """user-a's isolated @spec run with its own engine arguments, restarted by sys.admin with others: the run's stay."""
     ts = _server()
-    control = await _start(ts, _pipeline(), user='user-a', args=['--alpha'])
+    control = await _start(ts, _pipeline(), user='user-a', args=['--isolated', '--alpha'])
     engine = control.task
 
     result = await _restart_as(ts, control, _pipeline(), _person('user-z', sys_admin=True), args=['--beta'])
 
     assert result['engineKey'] == engine.engine_key and control.task is engine and not control.moved
-    assert engine._launch_args.get('args') == ['--alpha']
+    assert engine._launch_args.get('args') == ['--isolated', '--alpha']
 
 
 @pytest.mark.asyncio

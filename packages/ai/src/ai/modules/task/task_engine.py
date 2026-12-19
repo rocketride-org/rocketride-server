@@ -84,6 +84,7 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 from rocketlib import debug, warning, args as startup_args
 from ai.constants import (
     CONST_DEFAULT_MAX_THREADS,
+    CONST_ISOLATED_ARG,
     CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
     CONST_STOP_WAIT_TIMEOUT,
     CONST_STATUS_UPDATE_FREQ,
@@ -1064,18 +1065,20 @@ CONST_OPERATOR_ONLY_ARGS = frozenset({'--dumps'} | CONST_ENGINE_SET_ARGS)
 # the pipeline's author is the operator, and it stays as it was.
 CONST_SHARED_ENGINE_ONLY_ARGS = CONST_OPERATOR_ONLY_ARGS | {MODEL_SERVER_FLAG.rstrip('=')}
 
-# The engine options a pipeline's own args may set on a hosted or shared-host engine: --trace alone, its value
-# checked by pipeline_arg_refusal. Every shipped caller passes --trace=... only (Rocket UI and VS Code's
-# pipeline debug output, the deploy SDK's debugOut); the SDK docstrings' --verbose and --output-format are read
-# by no engine. Any other option there refuses the start, naming it: among the engine's own C++ options
-# --log.file (the engine log written to a path the pipe names) and --log.*, --paths.*, --args, --pipeline,
-# --python, --java, --tika, --stream and --serviceName. A self-hosted engine takes what it took before.
-CONST_HOSTED_PIPELINE_OPTIONS = frozenset({'--trace'})
+# The engine options a pipeline's own args may set on a hosted or shared-host engine: --trace, its value
+# checked by pipeline_arg_refusal, and --isolated (CONST_ISOLATED_ARG), the flag that asks for an engine of the
+# caller's own, which the engine skips as an option it does not know. The shipped callers pass --trace=...
+# (Rocket UI and VS Code's pipeline debug output, the deploy SDK's debugOut) and --isolated; the SDK
+# docstrings' --verbose and --output-format are read by no engine. Any other option there refuses the start,
+# naming it: among the engine's own C++ options --log.file (the engine log written to a path the pipe names)
+# and --log.*, --paths.*, --args, --pipeline, --python, --java, --tika, --stream and --serviceName. A
+# self-hosted engine takes what it took before.
+CONST_HOSTED_PIPELINE_OPTIONS = frozenset({'--trace', CONST_ISOLATED_ARG})
 
 #: Why a hosted engine refuses a pipeline's own engine option. Fixed: it names the option, never its value.
 HOSTED_PIPELINE_OPTION_REFUSED = (
     "The pipeline's arguments set the engine option {option}, which a hosted engine does not take from a "
-    'pipeline: only --trace is taken there.'
+    'pipeline: only --trace and --isolated are taken there.'
 )
 
 #: Why a hosted engine refuses a pipeline's own copy of an option the engine sets itself
@@ -1089,7 +1092,8 @@ HOSTED_ENGINE_SET_OPTION_REFUSED = (
 #: task file). Fixed: it never quotes the argument.
 HOSTED_PIPELINE_NON_OPTION_REFUSED = (
     "The pipeline's arguments hold one that is not an engine option (it does not start with '-'), which a hosted "
-    'engine would run as another task file: only --trace is taken there. Remove it from the arguments.'
+    'engine would run as another task file: only --trace and --isolated are taken there. Remove it from the '
+    'arguments.'
 )
 
 # The skipped options that carry a value. The engine's C++ options take a
@@ -1375,6 +1379,22 @@ def pipeline_arg_tokens(args: Iterable[str]) -> Iterator[str]:
             yield from shlex.split(arg) if ' ' in arg else [arg]
         except ValueError:
             yield arg
+
+
+def wants_isolation(args: Iterable[str]) -> bool:
+    """
+    Whether a call's engine arguments ask for an isolated run: one token is ``--isolated`` (``CONST_ISOLATED_ARG``).
+
+    Read over the tokens the launch reads (``pipeline_arg_tokens``), without regard to case, as the hosted
+    policy reads an option. The flag stays in the arguments: an isolated run's engine is handed it with the rest.
+
+    Args:
+        args: The call's ``args``, as its launch would carry them.
+
+    Returns:
+        True when the run is to be isolated.
+    """
+    return any(token.lower() == CONST_ISOLATED_ARG for token in pipeline_arg_tokens(args))
 
 
 def hosted_pipeline_args_refusal(args: Iterable[str]) -> Optional[str]:
@@ -2291,8 +2311,8 @@ class TaskEngine(DAPBase):
 
         On a PRIVATE engine (key ``hash:ownerId``) the identity arguments
         (id, address, client/team/org, run_kind, owner_kind, trigger) describe
-        the control that STARTS it, which is its owner's. A SHARED engine (the
-        bare shape key of a published rung, plan 7.2) is nobody's: the server
+        the control that STARTS it, which is its owner's. A SHARED engine (a
+        bare key: the shape and its node versions, plan 7.2) is nobody's: the server
         hands it no user, team, org, address or project, a spec stripped to
         its shape, no environment and no launch arguments
         (``TaskServer._new_engine``). Per-control state (ttl, trace level,
@@ -2311,7 +2331,7 @@ class TaskEngine(DAPBase):
             launch_type: Task creation mode (execute or attach)
             shared: True for a shared engine: it has no single owner, so
                 unclaimed work on it reaches no one's state or files (S13)
-            threads: The engine's thread count (policy outside @spec)
+            threads: The engine's thread count (the standard one unless the run is isolated)
             trace_level: The engine's DEFAULT trace level for work outside any
                 binding (``'none'`` on a shared engine, the starting
                 control's level on a private one; plan 7.4)
@@ -2328,10 +2348,10 @@ class TaskEngine(DAPBase):
             self_driven: The entry source drives itself (its declared
                 ``sourceKind`` is ``listener`` or ``scan``): the engine runs
                 work no caller sent (``EngineShape.self_driven``)
-            app_id: The app the starting control's spec run was started for
-                ('' for none, and on a shared engine). A private engine is
-                keyed by it (``TaskServer._engine_shape``), so every control
-                it serves runs for that app and its owner's debit rows carry it
+            app_id: The app the one control of a self-driven engine was started
+                for ('' for none, on a shared engine and on an isolated engine,
+                which may serve several controls): its owner's debit rows carry
+                it (``TaskServer._new_engine``)
             nodes: The published nodes it runs (``EngineShape.nodes``)
             platform_nodes: The seeded nodes it runs (``EngineShape.platform_nodes``)
             node_requirements: The requirement files of its nodes, by node folder
@@ -2341,8 +2361,8 @@ class TaskEngine(DAPBase):
         # A shared engine is nobody's (plan 7.2 "Shared-engine identity"): it
         # is built here, at the one construction choke point, with no user,
         # team, org, address or project, the spec's shape alone, no
-        # environment, no trace by default and no launch arguments (threads
-        # and args are the server's on a published rung). Whatever the
+        # environment, no trace by default and no launch arguments (a run
+        # that is not isolated runs on standard settings). Whatever the
         # starting control would have lent it is dropped, so nothing of the
         # first starter can reach another holder through the engine.
         if shared:

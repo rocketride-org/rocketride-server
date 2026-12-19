@@ -152,7 +152,7 @@ def _live_run(user_id='user-1', complete=False):
         state=EngineState.STOPPED if complete else EngineState.RUNNING,
         dormant_reason=None,
         # The engine of the run's own shape: reuse compares the key
-        engine_key=content.key(rung='spec', owner_id=user_id),
+        engine_key=content.key(owner_id=user_id),
         wait_for_running=AsyncMock(),
         stop_task=AsyncMock(),
         # A launch that reuses the run records activity on its engine too (TaskControl.touch)

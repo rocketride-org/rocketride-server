@@ -731,7 +731,9 @@ class EngineShape:
         key: The engine key (plan 7.2).
         shared: True for a shared engine (its key names no owner).
         threads: The engine's thread count.
-        launch_args: The launch arguments the engine is built with (``name``, ``args``).
+        launch_args: The launch arguments the engine is built with (``name``,
+            ``args``): an isolated run's own ``args``, the arguments the
+            server set for a deployment's run, and none otherwise.
         self_driven: True when the entry source drives itself (its service
             declares ``sourceKind`` ``listener`` or ``scan``, or none:
             ``EngineContent.self_driven``): the engine runs work no caller
@@ -750,7 +752,8 @@ class EngineShape:
     self_driven: bool = field(default=False, compare=False)
     # The published nodes it unpacks before it starts (``TaskControl.nodes``); the key holds their digests
     nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
-    # The seeded nodes the rail serves its owner (``TaskControl.platform_nodes``), which the run asks for
+    # The seeded nodes the rail serves its owner (``TaskControl.platform_nodes``), which the run asks for; the key
+    # holds their digests too
     platform_nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
     # The requirement files of those nodes (``TaskControl.node_requirements``), which its task file carries.
     # Not in the key: they are part of the node versions the key and the rail already name
@@ -900,6 +903,11 @@ class TaskControl:
             changed: it puts :data:`REF_SUFFIX` and its version on the index key and keys
             the run's connection choices by the app
             (``app:<appId>/<project_id>``).
+        isolated: True when the call asked for an isolated run
+            (``--isolated`` in its ``args``): its engine is the caller's own
+            (``hash+<properties>:<callerId>``) and the caller's ``threads`` and
+            ``args`` apply there. False runs on a shared engine, or on its
+            control's own when the source drives itself, on standard settings.
         subscription_allowed_at: Monotonic time the caller's subscription to
             a paid listing was last confirmed (0.0 = never).
         task: The ONE engine this control holds. It may be an engine that
@@ -1099,6 +1107,12 @@ class TaskControl:
     # The app pipe the server loaded for a by-reference run (R252); None
     # when the call sent the pipeline
     by_reference: Optional[AppPipeRef] = None
+
+    # The run asked for an engine of its caller's own (``--isolated`` in its
+    # args): the caller's threads and args apply there. Otherwise the run is
+    # on a shared engine (a self-driven source's is its control's), on
+    # standard settings
+    isolated: bool = False
 
     # The ONE engine this control holds
     task: Optional['TaskEngine'] = None
@@ -1390,8 +1404,8 @@ class TaskControl:
         A new, unregistered control with this control's identity and none of its spec.
 
         What a restart checks a new spec on: everything that names the run
-        (its id, address, owner, rung, attribution, deployment, launch type)
-        is this control's, and nothing pipeline-derived, held or cached is
+        (its id, address, owner, rung, attribution, deployment, launch type,
+        isolation) is this control's, and nothing pipeline-derived, held or cached is
         shared with it, so a check that fails leaves this control untouched.
 
         Returns:
@@ -1424,6 +1438,7 @@ class TaskControl:
             listing=self.listing,
             app_id=self.app_id,
             by_reference=self.by_reference,
+            isolated=self.isolated,
             ttl=self.ttl,
             trace_level=self.trace_level,
         )
@@ -1454,13 +1469,15 @@ class TaskControl:
         self.config_hash = spec.config_hash
         self.global_key = spec.global_key
 
-        # Step 3: what the check resolved for the run: its declared roots and
-        # each node's credential. A spec checked on another control has
+        # Step 3: what the check resolved for the run: its declared roots,
+        # whether it is isolated (its engine key was built on it), its node
+        # versions and each node's credential. A spec checked on another control has
         # credential values that name that control: they are this one's from
         # here, and the key that hashes them is computed again. Each node's
         # row, scopes and value move as one record, in one assignment: the
         # credential fetch reads them
         self.roots = spec.roots
+        self.isolated = spec.isolated
         self.nodes = dict(spec.nodes)
         self.platform_nodes = dict(spec.platform_nodes)
         self.node_requirements = dict(spec.node_requirements)

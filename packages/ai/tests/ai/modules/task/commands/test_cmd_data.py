@@ -774,10 +774,10 @@ async def test_an_open_naming_no_level_takes_the_controls_and_a_later_frame_cann
 async def test_a_control_that_asked_no_level_runs_untraced_on_an_engine_another_control_started_traced(
     catalog, engines, engine_log
 ):
-    """One owner's two runs share a private engine: the level the first asked for never reaches the second's pipes."""
+    """One owner's two isolated runs share a private engine: the level the first asked for never reaches the second's."""
     ts = _server()
-    traced = await _start(ts, _pipeline(), pipelineTraceLevel='full')
-    quiet = await _start(ts, _pipeline(project_id='docBrainCopy'))
+    traced = await _start(ts, _pipeline(), pipelineTraceLevel='full', args=['--isolated'])
+    quiet = await _start(ts, _pipeline(project_id='docBrainCopy'), args=['--isolated'])
     assert traced.task is quiet.task and not quiet.task.shared
     assert quiet.trace_level is None
 

@@ -95,6 +95,9 @@ CONST_COUNTER_MAX = 2**53
 # Task Engine Configuration
 # =============================================================================
 CONST_DEFAULT_MAX_THREADS = 64  # default thread pool size for task execution
+# The engine argument that asks for an isolated run: an engine of the caller's own, on the caller's threads and
+# args. Passed on to the engine with the rest of the call's args
+CONST_ISOLATED_ARG = '--isolated'
 CONST_CANCEL_WAIT_TIMEOUT_SECONDS = 5  # seconds to wait for graceful task cancellation
 CONST_STOP_WAIT_TIMEOUT = 30.0  # seconds TaskEngine.stop_task waits after its signals; then it lets go of the task
 CONST_STATUS_UPDATE_FREQ = 1.0  # seconds between status broadcast updates

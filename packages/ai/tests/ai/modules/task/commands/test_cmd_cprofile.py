@@ -29,9 +29,9 @@ must not be able to profile another team's engine (the cross-team hole this
 suite pins closed). Direct mode (no target) keeps its devTeam check.
 
 The profiler gate (plan 7.5): an engine profile is engine-level signal, so a
-caller other than ``sys.admin``/``internal`` may profile only a ``@spec`` or
-``@me`` control whose engine is private to its owner. The target is a control
-id, re-checked against the caller (plan section 1).
+caller other than ``sys.admin``/``internal`` may profile only a private engine
+whose key names them. The target is a control id, re-checked against the
+caller (plan section 1).
 
 Same harness conventions as the sibling suites: __init__ bypassed via
 ``__new__``; ``_server``/``_account_info`` seeded; DAP helpers mocked.
@@ -210,10 +210,19 @@ async def test_operators_may_profile_any_engine(sys_permissions, shape):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('rung', ['spec', 'me'])
-async def test_an_owner_may_profile_their_own_private_engine(rung):
-    """A plain user profiles their own @spec / @me control on a hash:owner engine."""
-    control = _running_control(rung=rung, owner_id='user-1', engine_key='hash-1:user-1')
+@pytest.mark.parametrize(
+    'shape',
+    [
+        {'rung': 'spec', 'owner_id': 'user-1', 'engine_key': 'hash-1+0123456789ab:user-1'},
+        {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1:user-1'},
+        {'rung': 'public', 'owner_id': 'user-1', 'engine_key': 'hash-1~' + 'a' * 32 + ':user-1'},
+        {'rung': 'team', 'owner_id': 'team-1', 'engine_key': 'hash-1+0123456789ab:user-1'},
+    ],
+    ids=['isolated-spec', 'private-me', 'self-driven-public', 'isolated-team'],
+)
+async def test_a_user_may_profile_a_private_engine_whose_key_names_them(shape):
+    """A plain user profiles any private engine keyed by them: their isolated run's, their own scan's."""
+    control = _running_control(**shape)
     server = _server_for(control)
     conn = _make_conn(account_info=_account_info(), server=server)
 
@@ -232,14 +241,14 @@ async def test_an_owner_may_profile_their_own_private_engine(rung):
     'shape',
     [
         {'rung': 'team', 'owner_id': 'team-1', 'engine_key': 'hash-1:team-1'},
-        {'rung': 'public', 'owner_id': 'user-1', 'engine_key': 'hash-1:user-1'},
+        {'rung': 'org', 'owner_id': 'org-1', 'engine_key': 'hash-1~' + 'a' * 32 + ':org-1'},
         {'rung': 'spec', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True},
         {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1:user-2'},
     ],
-    ids=['team', 'public', 'shared-engine', 'another-owners-engine'],
+    ids=['team', 'org', 'shared-engine', 'another-owners-engine'],
 )
 async def test_a_plain_user_is_refused_anything_but_a_private_engine(shape):
-    """@team, @public and shared engines are refused before anything reaches the engine."""
+    """A team's or an org's engine, a shared engine and another user's are refused before anything reaches it."""
     control = _running_control(**shape)
     server = _server_for(control)
     conn = _make_conn(account_info=_account_info(), server=server)

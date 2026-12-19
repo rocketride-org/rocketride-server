@@ -649,14 +649,20 @@ async def test_a_spec_without_a_project_id_is_refused_naming_the_field(catalog, 
 
 
 @pytest.mark.asyncio
-async def test_a_second_users_identical_spec_gets_a_second_engine(catalog, engines, deployments, data_path):
-    """Engines are owner-qualified on every rung in this PR: no cross-owner sharing before C.25."""
+async def test_a_second_users_identical_spec_is_a_second_control_on_the_same_engine(
+    catalog, engines, deployments, data_path
+):
+    """A sent spec shares by shape: another user's identical spec is a control of their own on the one engine."""
     ts = _server()
     mine = await _submit(_conn(ts, _caller('user-a')), pipeline=_pipeline(), data=b'x')
     theirs = await _submit(_conn(ts, _caller('user-b')), pipeline=_pipeline(), data=b'x')
 
-    assert mine['token'] != theirs['token'] and mine['engineKey'] != theirs['engineKey']
-    assert len(ts._engines) == 2 and len(ts._task_control) == 2
+    assert mine['token'] != theirs['token'] and mine['engineKey'] == theirs['engineKey']
+    assert len(ts._engines) == 1 and len(ts._task_control) == 2
+
+    # Isolated, each caller's run is on an engine of their own
+    isolated = await _submit(_conn(ts, _caller('user-a')), pipeline=_pipeline(), args=['--isolated'], data=b'x')
+    assert isolated['engineKey'] != mine['engineKey'] and len(ts._engines) == 2
 
 
 @pytest.mark.asyncio

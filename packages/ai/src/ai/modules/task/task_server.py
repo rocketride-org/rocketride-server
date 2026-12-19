@@ -189,6 +189,7 @@ from .task_engine import (
     hosted_pipeline_args_refusal,
     hosted_refusal,
     pipeline_args_macro_refusal,
+    wants_isolation,
 )
 from .launcher import Launcher, create_launcher
 from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
@@ -5860,9 +5861,9 @@ class TaskServer(DAPBase):
             app_id: The app a ``@spec`` run is started for (attribution
                 only, its grammar already checked); '' for none. The caller passes
                 the app's namespace as ``developer_id``. The control carries
-                it to its usage rows, its index key holds it (the same spec
-                for another app, or for none, is another control) and so
-                does its engine's key. Only a dev run takes one.
+                it to its usage rows and its index key holds it (the same spec
+                for another app, or for none, is another control); it never
+                changes which engine the run gets. Only a dev run takes one.
             by_reference: The app pipe the request's ``pipeline`` was loaded
                 from by the server's own resolver (``app_pipe``, R252), for
                 ``app_id``'s by-reference run; None for a pipeline the call
@@ -5879,7 +5880,9 @@ class TaskServer(DAPBase):
                 ``'started'`` when this call created the control and
                 ``'none'`` when an existing one answered, ``ignored`` what of
                 the call was not applied: ``env`` when it sent a non-empty one,
-                ``pipeline`` when a ``useExisting`` attach kept another spec
+                ``threads`` and ``args`` when it sent them for a run that is
+                not isolated (which runs on standard settings), ``pipeline``
+                when a ``useExisting`` attach kept another spec
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT when the spec has no
@@ -5908,7 +5911,8 @@ class TaskServer(DAPBase):
         """
         # What this call passed that the control answering it does not run:
         # ``useExisting`` attached to a live control of another spec
-        # (``pipeline``), added below; and an ``env``, which no call applies
+        # (``pipeline``) and the ``threads`` and ``args`` of a run that is not
+        # isolated, added below; and an ``env``, which no call applies
         ignored: List[str] = []
 
         def _return_results(control: TaskControl, reused: bool = False) -> Dict[str, Any]:
@@ -6096,6 +6100,18 @@ class TaskServer(DAPBase):
         if command != LAUNCH_TYPE.EXECUTE.value:
             raise ValueError(f'Invalid launch type: "{command}"')
         control.launch_type = LAUNCH_TYPE.EXECUTE
+
+        # Isolation is the call's own ask: ``--isolated`` among its engine
+        # arguments gives the run an engine of the caller's own, on the call's
+        # threads and args. Any other run is on standard settings: the call's
+        # threads, and its args unless the server set them for a deployment's
+        # run, are not applied, and the reply names them
+        control.isolated = wants_isolation(args.get('args') or [])
+        if not control.isolated:
+            if args.get('threads') is not None:
+                ignored.append('threads')
+            if args.get('args') and deployment is None:
+                ignored.append('args')
 
         # Everything a start resolves and checks before the control holds an
         # engine, in the one implementation a restart runs too: the roots,
@@ -6513,7 +6529,7 @@ class TaskServer(DAPBase):
         # The open carries the config as the spec stores it (the engine
         # resolves it); the resolved view identifies the control, so a
         # spelled-out default is not another control
-        key, threads, content = self._engine_shape(control, launch_args)
+        key, threads, pipeline_args, content = self._engine_shape(control, launch_args)
         control.config = [dict(entry) for entry in content.stored_by_index]
         control.config_hash = config_hash(content)
 
@@ -6541,12 +6557,12 @@ class TaskServer(DAPBase):
         if refusal:
             raise ValueError(refusal)
 
-        # Step 6a: the pipeline's own arguments by the policy its launch applies (TaskEngine.start_task asks
+        # Step 6a: the arguments the engine is launched with (``_engine_shape``: an isolated run's own, the
+        # server's for a deployment's run) by the policy its launch applies (TaskEngine.start_task asks
         # again): on a hosted engine the whole of it (hosted_pipeline_args_refusal), on every other the
         # $ENV[...] part (pipeline_args_macro_refusal). Refused here, before a restart puts the spec on the
         # control and lets go of the engine it runs on, never first by the start of the engine the next
         # request would launch
-        pipeline_args = list(launch_args.get('args') or [])
         if _is_saas_engine():
             refusal = hosted_pipeline_args_refusal(pipeline_args)
         else:
@@ -6557,13 +6573,18 @@ class TaskServer(DAPBase):
         # Step 7: the engine it runs on. A bare key is a SHARED engine (plan
         # 7.2): nobody's, every value riding each control's open. Whether its
         # source drives itself goes with it: such an engine runs work no
-        # caller sent, on the configs its task file carries
+        # caller sent, on the configs its task file carries. Its launch
+        # arguments are what the engine reads: the call's name, and the
+        # arguments it is launched with
         shared = not key_owner(key)
+        engine_launch_args: Dict[str, Any] = {'args': pipeline_args}
+        if launch_args.get('name') is not None:
+            engine_launch_args['name'] = launch_args['name']
         return EngineShape(
             key=key,
             shared=shared,
             threads=threads,
-            launch_args=launch_args,
+            launch_args=engine_launch_args,
             self_driven=content.self_driven,
             nodes=control.nodes,
             platform_nodes=control.platform_nodes,
@@ -6950,37 +6971,41 @@ class TaskServer(DAPBase):
     # ==== Spec calls: the two identities ========================================
 
     @staticmethod
-    def _engine_shape(control: TaskControl, launch_args: Dict[str, Any]) -> Tuple[str, int, EngineContent]:
+    def _engine_shape(control: TaskControl, launch_args: Dict[str, Any]) -> Tuple[str, int, List[str], EngineContent]:
         """
-        The engine key, thread count and resolved content of ``control``'s spec (plan 7.2).
+        The engine key, thread count, engine arguments and resolved content of ``control``'s spec (plan 7.2).
 
-        The key is the spec's SHAPE (plan 4.4): ``hash:ownerId`` on ``@spec``,
-        the bare hash on the published rungs, where every control of that
-        shape holds the one engine. Threads and args come from policy outside
-        ``@spec``; a ``@spec`` call may set them, and one that departs from
-        policy gets an engine of its own (``hash+digest:ownerId``), so a name
-        call never attaches to a developer's non-default engine. A ``@spec``
-        run started for an app gets an engine of that app's own the same way
-        (the app is in the digest): the engine's remainder is its owner's
-        debit, one row per engine run, which then names one app. The starter's
-        values hold for the engine's life.
+        The key is the spec's SHAPE combined with the digest of every node
+        version it runs, uploaded and seeded, and names no owner: every
+        control of that shape and those versions holds the one engine,
+        whatever its rung, its owner, its app, or whether the call sent the
+        spec or named a publication. Such a run is on standard settings:
+        ``CONST_DEFAULT_MAX_THREADS`` and no arguments, but those the server
+        set itself for a deployment's run (the deploy rail's
+        ``--trace=debugOut``). An isolated run (``TaskControl.isolated``) gets
+        an engine of its caller's own, ``hash+<properties>:<callerId>``, on
+        the call's ``threads`` and ``args`` (``--isolated`` among them), its
+        paying org in the properties: the engine's remainder is its owner's
+        debit, one row per engine run, which then names one payer. The
+        starter's values hold for the engine's life.
 
-        One kind of shape keeps its owner on every rung: a self-driven source
-        (a listener or a scan; read from the source's declared
-        ``sourceKind``, ``EngineContent.self_driven``), whose engine runs the
-        one listener its starting control configured. A shape with a
-        RocketRide cloud database node takes the bare key of its rung like
-        any other: the engine holds no database credential, and each handle
-        is authorized at its open, for the binding's own control (R7 §7.5).
-        The resolved config by stack index is the control's own identity and
-        what its open carries.
+        A self-driven source (a listener or a scan; read from the source's
+        declared ``sourceKind``, ``EngineContent.self_driven``) keeps an
+        engine of its one control, ``hash~<control>:<ownerId>`` (with the
+        properties and its caller when isolated): it runs the one listener its
+        starting control configured. A shape with a RocketRide cloud database
+        node shares like any other: the engine holds no database credential,
+        and each handle is authorized at its open, for the binding's own
+        control (R7 §7.5). The resolved config by stack index is the control's
+        own identity and what its open carries.
 
         Args:
-            control: The control (its pipeline, source, rung and owner are set).
-            launch_args: The launch arguments (``threads``).
+            control: The control (its pipeline, source, owner, isolation and
+                node versions are set).
+            launch_args: The call's arguments (``threads``, ``args``).
 
         Returns:
-            ``(engine key, threads, content)``.
+            ``(engine key, threads, engine arguments, content)``.
 
         Raises:
             TaskError: TASK_ENGINE_START_FAILED when the spec cannot be keyed.
@@ -6999,30 +7024,40 @@ class TaskServer(DAPBase):
                 address=control.address,
                 engineKey='',
             ) from exc
-        # Step 2: the engine properties. Policy outside @spec; a @spec call's
-        # own threads/args, when they depart from policy, key an engine of
-        # their own
+        # Step 2: the engine's settings: an isolated run's own threads and
+        # args, keyed with its payer into an engine of its caller's; the
+        # standard ones otherwise, with the args the server set itself for a
+        # deployment's run
         threads = CONST_DEFAULT_MAX_THREADS
+        engine_args: List[str] = []
         properties = ''
-        if control.rung == 'spec':
+        owner_id = control.owner_id
+        if control.isolated:
             requested_threads = launch_args.get('threads')
             if requested_threads is not None:
                 threads = requested_threads
             engine_args = list(launch_args.get('args') or [])
-            if threads != CONST_DEFAULT_MAX_THREADS or engine_args or control.app_id:
-                properties = properties_digest(threads, engine_args, control.app_id)
+            properties = properties_digest(threads, engine_args, control.orgId)
+            owner_id = control.caller_id or control.owner_id
+        elif control.deployment is not None:
+            engine_args = list(launch_args.get('args') or [])
 
-        # Step 3: the key, its owner kept where the shape serves one owner only,
-        # and its control where the source drives itself (one control's engine)
-        nodes = {provider: node['sha256'] for provider, node in control.nodes.items()}
+        # Step 3: the key: the shape and every node version it runs (uploaded
+        # and seeded), an owner only on a private engine (isolated, or a
+        # self-driven source's), and the control where the source drives
+        # itself (one control's engine)
+        nodes = {
+            provider: str(node.get('sha256') or '')
+            for provider, node in {**control.platform_nodes, **control.nodes}.items()
+        }
         key = content.key(
-            rung=control.rung,
-            owner_id=control.owner_id,
+            owner_id=owner_id,
+            isolated=control.isolated,
             properties=properties,
             control_id=control.control_id,
             nodes=nodes,
         )
-        return key, threads, content
+        return key, threads, engine_args, content
 
     @staticmethod
     def _require_not_left_running(engine: Optional[TaskEngine], address: str) -> None:
@@ -7053,11 +7088,14 @@ class TaskServer(DAPBase):
         A shared engine (a bare key, plan 7.2) names no user (S13), anchors
         no storage, traces nothing by default and is built from the spec's
         shape alone: ``TaskEngine`` drops whatever of ``control`` it would
-        otherwise keep. A private engine (``hash:ownerId``) is its OWNER's: a
-        user-owned one is its one caller's; a team- or org-owned one serves
-        every caller of the publication, so it names no user and its own
+        otherwise keep. A private engine (``hash:ownerId``) is its OWNER's:
+        an isolated one is its caller's, named as its user; a self-driven
+        one is its one control's owner's, named as its user when that owner
+        is a user, and a team- or org-owned one names no user and its own
         usage is the owner's (plan 8.3: the team whose publication does the
-        work carries its cost).
+        work carries its cost). A private engine's remainder names an app
+        only when the engine serves one control (a self-driven source): an
+        isolated engine may serve several of its caller's controls.
 
         Args:
             control: The control the engine is started for.
@@ -7067,7 +7105,15 @@ class TaskServer(DAPBase):
         Returns:
             The new, not yet started engine.
         """
-        # Step 1: the engine of the shape, for this control
+        # Step 1: who a private engine names: an isolated one its caller, a self-driven one its owning user
+        if shape.shared:
+            client_id = ''
+        elif control.isolated:
+            client_id = control.caller_id
+        else:
+            client_id = control.client_id if control.owner_type == 'user' else ''
+
+        # Step 2: the engine of the shape, for this control
         engine = TaskEngine(
             server=self,
             id=control.id,
@@ -7082,14 +7128,14 @@ class TaskServer(DAPBase):
             shared=shape.shared,
             threads=shape.threads,
             trace_level='none' if shape.shared else control.trace_level,
-            client_id=control.client_id if not shape.shared and control.owner_type == 'user' else '',
+            client_id=client_id,
             team_id=control.teamId,
             org_id=control.orgId,
             run_kind=control.run_kind,
             owner_kind=control.owner_kind,
             trigger=control.trigger,
             self_driven=shape.self_driven,
-            app_id=control.app_id,
+            app_id=control.app_id if shape.self_driven else '',
             nodes=shape.nodes,
             platform_nodes=shape.platform_nodes,
             node_requirements=shape.node_requirements,
@@ -7531,7 +7577,8 @@ class TaskServer(DAPBase):
         resolved for the spec, and the restart reruns the run as it was: its
         own threads, arguments, trace level, ttl and declared roots, the
         request's ``env``, ``threads``, ``args``, ``pipelineTraceLevel`` and
-        ``ttl`` ignored.
+        ``ttl`` ignored. An isolated run's own person who sends no
+        ``threads`` or ``args`` restarts it on the ones it runs with.
         Then the new spec goes on the control by ``_apply_spec``: by its two
         keys, nothing restarts, the same engine runs the new global key, or
         the next request starts or joins the engine of the new key. Nothing
@@ -7668,6 +7715,11 @@ class TaskServer(DAPBase):
                 # that runs on the person's connections
                 kept_nodes = (control.nodes, control.platform_nodes)
                 ignored = [name for name in CONST_RESTART_KEPT_FIELDS if name in args]
+            elif control.isolated:
+                # An isolated run stays on its own settings where its person's restart sends none: its engine's
+                # threads and args, ``--isolated`` among them, unless the restart names others
+                sent = {name: args[name] for name in ('threads', 'args') if args.get(name) is not None}
+                launch_args = {**self._spec_launch_args(control), **sent}
 
             # Step 3: everything a start resolves for it, the new engine key
             # and global key included. The declared roots resolve through the

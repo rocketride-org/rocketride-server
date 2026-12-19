@@ -71,9 +71,6 @@ if TYPE_CHECKING:
 #: of the ``permission_denied`` error body.
 PROFILE_REQUIRED = 'private engine or sys.admin'
 
-#: The rungs whose controls may profile their own private engine.
-_PROFILE_RUNGS = ('spec', 'me')
-
 
 # =============================================================================
 # CPROFILE COMMANDS MIXIN
@@ -127,26 +124,28 @@ class CProfileCommands(DAPConn):
 
         An engine profile is engine-level signal (plan 7.5): ``sys.admin`` and
         ``internal`` may profile any control on any engine. Anyone else may
-        profile only a ``@spec`` or ``@me`` control whose engine is private to
-        that control's owner (key ``hash:owner``, not shared).
+        profile only a private engine whose key names them (``hash...:userId``,
+        not shared): their isolated run's, or the engine of a self-driven
+        source they own. An engine keyed by a team or an org serves more than
+        one person and is refused.
 
         Args:
             control: The resolved control.
 
         Raises:
-            PermissionError: The engine is shared or the rung is ``@team`` /
-                ``@public``; ``required`` names what was needed.
+            PermissionError: The engine is shared, or its key names someone
+                else; ``required`` names what was needed.
         """
         # Step 1: operators may profile any engine
         sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
         if 'sys.admin' in sys_perms or 'internal' in sys_perms:
             return
 
-        # Step 2: anyone else, only their own private engine on @spec / @me
+        # Step 2: anyone else, only a private engine whose key names them
         engine = control.task
-        if control.rung in _PROFILE_RUNGS and engine is not None and not engine.shared:
-            owner = key_owner(engine.engine_key)
-            if owner and owner == control.owner_id:
+        requester = str(getattr(self._account_info, 'userId', '') or '')
+        if engine is not None and not engine.shared and requester:
+            if key_owner(engine.engine_key) == requester:
                 return
 
         # Step 3: refused, with what it needed (the permission_denied body)

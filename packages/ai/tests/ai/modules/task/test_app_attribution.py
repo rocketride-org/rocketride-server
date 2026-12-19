@@ -28,10 +28,10 @@ never subscribed to still runs, because naming an app grants nothing: the
 caller (user, team, org) pays exactly as without it.
 
 The run lives in the APP's namespace (so an organization with no developer
-id can run a store app's spec), and its control, its index key, its engine
-key, its trace owner and its result stamps carry the app; the same spec for
-two apps is two controls on two engines; a name call ignores the argument;
-and a call that names no app behaves exactly as before.
+id can run a store app's spec), and its control, its index key, its trace
+owner and its result stamps carry the app; the engine key never does, so the
+same spec for two apps is two controls on one engine; a name call ignores the
+argument; and a call that names no app behaves exactly as before.
 """
 
 from __future__ import annotations
@@ -44,7 +44,6 @@ import pytest
 import ai.account
 from ai.modules.task import task_metrics
 from ai.modules.task.address import validate_app_id
-from ai.modules.task.engine_key import properties_digest
 from ai.modules.task.task_control import TaskControl, control_key
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server_facade import _InProcessConn
@@ -195,12 +194,6 @@ def test_a_restart_keeps_the_controls_app():
     assert (copied.app_id, copied.index_key) == (APP, control.index_key)
 
 
-def test_the_app_is_part_of_an_engines_properties_only_when_there_is_one():
-    assert properties_digest(4, ['--x'], '') == properties_digest(4, ['--x'])
-    assert properties_digest(4, ['--x'], APP) != properties_digest(4, ['--x'])
-    assert properties_digest(4, [], APP) != properties_digest(4, [], 'store.other')
-
-
 # =============================================================================
 # THE RUN
 # =============================================================================
@@ -236,10 +229,10 @@ async def test_an_org_with_no_developer_id_runs_a_spec_in_the_apps_namespace(cat
     assert (body['address'], body['appId']) == (APP_ADDRESS, APP)
     assert (control.developer_id, control.app_id) == ('store', APP)
     assert control.index_key == f'spec.user-a.{APP_ADDRESS}@{APP}'
-    # The engine is the caller's own, keyed by the app, and names it for the owner's debit
+    # The engine is the shape's shared one: the app keys no engine, and a shared engine names none
     engine = control.task
-    assert engine.engine_key.endswith(':user-a') and '+' in engine.engine_key
-    assert engine.app_id == APP and engine._metrics_identity()['app_id'] == APP
+    assert engine.shared and ':' not in engine.engine_key and '+' not in engine.engine_key
+    assert engine.app_id == '' and engine._metrics_identity()['app_id'] == ''
 
 
 @pytest.mark.asyncio
@@ -249,9 +242,10 @@ async def test_the_caller_pays_with_an_app_exactly_as_without(catalog, engines, 
     caller = _caller(dev_team='team-0', teams=('team-0', 'team-1'))
     conn = _conn(ts, caller)
 
-    plain = await _submit(conn, pipeline=_pipeline(), data=b'hello')
+    # Isolated, so each run's engine is the caller's own and names who its owner's debit is written for
+    plain = await _submit(conn, pipeline=_pipeline(), args=['--isolated'], data=b'hello')
     plain_owner = ts.trace_owners.owner(plain['traceId'])
-    body = await _submit(conn, pipeline=_pipeline(), appId=APP, data=b'hello')
+    body = await _submit(conn, pipeline=_pipeline(), appId=APP, args=['--isolated'], data=b'hello')
     owner = ts.trace_owners.owner(body['traceId'])
 
     # Step 1: two controls, one payer: the caller's org, the caller, the caller's home team
@@ -285,10 +279,8 @@ async def test_the_caller_pays_with_an_app_exactly_as_without(catalog, engines, 
 
 
 @pytest.mark.asyncio
-async def test_the_same_spec_for_two_apps_and_for_none_is_three_controls_on_three_engines(
-    catalog, engines, deployments
-):
-    """Usage never mixes: each app's run, and the run for no app, has its own control, index key and engine."""
+async def test_the_same_spec_for_two_apps_and_for_none_is_three_controls_on_one_engine(catalog, engines, deployments):
+    """Usage never mixes: each app's run, and the run for no app, has its own control and index key on one engine."""
     ts = _server()
     conn = _conn(ts, _caller())
 
@@ -301,7 +293,8 @@ async def test_the_same_spec_for_two_apps_and_for_none_is_three_controls_on_thre
     assert (again['token'], again['reused']) == (first['token'], True)
     # One namespace (the caller's own), so one address: the app alone sets them apart
     assert plain['address'] == first['address'] == second['address'] == ADDRESS
-    assert len({plain['engineKey'], first['engineKey'], second['engineKey']}) == 3
+    # The app never changes which engine a run gets
+    assert len({plain['engineKey'], first['engineKey'], second['engineKey']}) == 1
     keys = {ts._task_control[body['token']].index_key for body in (plain, first, second)}
     assert keys == {
         f'spec.user-a.{ADDRESS}',

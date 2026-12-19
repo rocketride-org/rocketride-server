@@ -1656,7 +1656,7 @@ def _seed_running_task(ts):
     task.is_task_complete.return_value = False
     task.dormant_reason = None
     # The engine of the run's own shape: reuse compares the key
-    task.engine_key = content.key(rung='spec', owner_id='user-1')
+    task.engine_key = content.key(owner_id='user-1')
     control = SimpleNamespace(
         id=LAUNCH_ADDRESS,
         key=LAUNCH_ID,
