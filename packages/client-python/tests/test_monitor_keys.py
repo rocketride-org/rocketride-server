@@ -164,6 +164,27 @@ async def test_remove_monitor_releases_the_scoped_subscription():
     assert shell.calls[1]['types'] == []
 
 
+@pytest.mark.asyncio
+async def test_add_and_remove_monitor_ref_count_event_types_case_insensitively():
+    shell = _ClientShell()
+    key = {'project_id': 'proj-1', 'source': 'src-1'}
+
+    await shell.add_monitor(key, ['TASK'])
+    await shell.remove_monitor(key, ['task'])
+    assert shell.calls[0]['types'] == ['task']
+    assert shell.calls[1]['types'] == []
+    assert shell._monitor_keys == {}
+
+    await shell.add_monitor(key, ['SUMMARY'])
+    await shell.add_monitor(key, ['summary'])
+    assert shell.calls[3]['types'] == ['summary']
+    await shell.remove_monitor(key, ['Summary'])
+    assert shell.calls[4]['types'] == ['summary']
+    await shell.remove_monitor(key, ['SUMMARY'])
+    assert shell.calls[5]['types'] == []
+    assert shell._monitor_keys == {}
+
+
 # ---------------------------------------------------------------------------
 # A pinned run's version rides the key (a DVR session's monitor is one)
 # ---------------------------------------------------------------------------
@@ -739,7 +760,7 @@ async def test_1_5_an_explicit_subscribe_goes_out_at_once_before_a_logout_and_no
 @pytest.mark.full
 async def test_1b_a_later_adds_types_stay_out_of_an_earlier_adds_request():
     shell, restore = await _held_restore([_KEY])
-    shell.refuse_types = {'OPS'}
+    shell.refuse_types = {'ops'}
     # Both adds start together, as two callers would
     summary = asyncio.ensure_future(shell.add_monitor(_KEY, ['summary']))
     ops = asyncio.ensure_future(shell.add_monitor(_KEY, ['OPS']))
@@ -748,7 +769,7 @@ async def test_1b_a_later_adds_types_stay_out_of_an_earlier_adds_request():
         await asyncio.wait_for(ops, timeout=2)
     # The summary add went out with its own types and stands; only the OPS add failed
     assert shell.calls[2]['types'] == ['output', 'summary']
-    assert shell.calls[3]['types'] == ['output', 'summary', 'OPS']
+    assert shell.calls[3]['types'] == ['output', 'summary', 'ops']
     assert shell._monitor_keys['t:tk-refused'] == {'output': 1, 'summary': 1}
     shell.release.set_result(True)
     await restore

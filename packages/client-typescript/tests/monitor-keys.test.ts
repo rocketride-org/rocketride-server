@@ -303,4 +303,22 @@ describe('monitor key scope', () => {
 		}
 		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
 	});
+
+	it('ref-counts monitor event types case-insensitively across addMonitor and removeMonitor', async () => {
+		const { client, calls } = makeClientShell();
+		const key = { projectId: 'proj-1', source: 'src-1' };
+
+		await client.addMonitor(key, ['TASK']);
+		await client.removeMonitor(key, ['task']);
+		expect((calls[0].args as Record<string, unknown>).types).toEqual(['task']);
+		expect((calls[1].args as Record<string, unknown>).types).toEqual([]);
+
+		await client.addMonitor(key, ['SUMMARY']);
+		await client.addMonitor(key, ['summary']);
+		expect((calls[3].args as Record<string, unknown>).types).toEqual(['summary']);
+		await client.removeMonitor(key, ['Summary']);
+		expect((calls[4].args as Record<string, unknown>).types).toEqual(['summary']);
+		await client.removeMonitor(key, ['SUMMARY']);
+		expect((calls[5].args as Record<string, unknown>).types).toEqual([]);
+	});
 });

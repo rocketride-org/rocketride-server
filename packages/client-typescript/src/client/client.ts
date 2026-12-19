@@ -3412,7 +3412,8 @@ export class RocketRideClient extends DAPClient {
 			owners = new Map();
 			this._monitorAdds.set(keyStr, owners);
 		}
-		for (const t of types) {
+		const normalized = types.map((t) => (typeof t === 'string' ? t.toLowerCase() : t));
+		for (const t of normalized) {
 			refCounts.set(t, (refCounts.get(t) ?? 0) + 1);
 			const held = owners.get(t);
 			if (held) held.push(id);
@@ -3432,7 +3433,7 @@ export class RocketRideClient extends DAPClient {
 		} catch (error) {
 			// Refused: the registry gives back only this call's references, and once the key's requests drain the
 			// server is brought to the registry's set if it holds another (a request that carried these types may land)
-			this._takeBackMonitorAdd(keyStr, types, id);
+			this._takeBackMonitorAdd(keyStr, normalized, id);
 			this._monitorDrained(keyStr, key, session);
 			throw error;
 		}
@@ -3464,7 +3465,8 @@ export class RocketRideClient extends DAPClient {
 
 		// Decrement reference counts; each gives up the oldest reference whose add landed, or the oldest when none has (F77, N2)
 		const owners = this._monitorAdds.get(keyStr);
-		for (const t of types) {
+		for (const raw of types) {
+			const t = typeof raw === 'string' ? raw.toLowerCase() : raw;
 			const current = refCounts.get(t) ?? 0;
 			if (current <= 1) {
 				refCounts.delete(t);
@@ -3537,7 +3539,8 @@ export class RocketRideClient extends DAPClient {
 		const owners = this._monitorAdds.get(keyStr);
 		if (!refCounts || !owners) return false;
 		let tookBack = false;
-		for (const t of types) {
+		for (const raw of types) {
+			const t = typeof raw === 'string' ? raw.toLowerCase() : raw;
 			const held = owners.get(t);
 			const at = held ? held.indexOf(id) : -1;
 			if (!held || at < 0) continue;

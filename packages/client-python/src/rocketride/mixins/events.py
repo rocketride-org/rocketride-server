@@ -679,7 +679,8 @@ class EventMixin(DAPClient):
         self._monitor_add_id += 1
         call = self._monitor_add_id
         owners = self._monitor_adds.setdefault(key_str, {})
-        for t in types:
+        normalized = [t.lower() if isinstance(t, str) else t for t in types]
+        for t in normalized:
             ref_counts[t] = ref_counts.get(t, 0) + 1
             owners.setdefault(t, []).append(call)
 
@@ -700,7 +701,7 @@ class EventMixin(DAPClient):
             # once the key's requests drain the server is brought to the
             # registry's set if it holds another (a request that carried these
             # types may land)
-            self._take_back_monitor_add(key_str, types, call)
+            self._take_back_monitor_add(key_str, normalized, call)
             self._monitor_drained(key_str, key, session)
             raise
 
@@ -746,7 +747,8 @@ class EventMixin(DAPClient):
         # Decrement reference counts; each gives up the oldest reference whose
         # add landed, or the oldest when none has (F77, N2)
         owners = self._monitor_adds.get(key_str, {})
-        for t in types:
+        for raw_t in types:
+            t = raw_t.lower() if isinstance(raw_t, str) else raw_t
             current = ref_counts.get(t, 0)
             if current <= 1:
                 ref_counts.pop(t, None)
@@ -799,7 +801,8 @@ class EventMixin(DAPClient):
         if ref_counts is None or owners is None:
             return False
         took_back = False
-        for t in types:
+        for raw_t in types:
+            t = raw_t.lower() if isinstance(raw_t, str) else raw_t
             held = owners.get(t)
             if not held or call not in held:
                 continue
