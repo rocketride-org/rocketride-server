@@ -46,6 +46,10 @@ export type {
 	// Shell component prop contracts
 	ShellAppProps,
 	ConnectResult,
+	DevToolProps,
+	ToolChannel,
+	ToolChannelUnsubscribe,
+	IToolCallOptions,
 
 	// App configuration
 	AppDescriptor,
