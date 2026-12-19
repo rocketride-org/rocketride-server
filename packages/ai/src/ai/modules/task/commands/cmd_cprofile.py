@@ -51,10 +51,11 @@ Architecture:
 - Proxies to engine subprocesses via the same path as cmd_data.py
 """
 
-from typing import TYPE_CHECKING, Dict, Any
+from typing import TYPE_CHECKING, Dict, Any, Optional
 from ai.common.dap import DAPConn, TransportBase
 from .engine_access import engine_for, wait_running
 from ..engine_key import key_owner
+from ..types import TaskPermissionDenied
 from ai.common.cprofile_manager import profiler
 
 # Only import for type checking to avoid circular import errors
@@ -154,7 +155,13 @@ class CProfileCommands(DAPConn):
         error.required = PROFILE_REQUIRED
         raise error
 
-    async def _proxy_to_task(self, request: Dict[str, Any], target: str) -> Dict[str, Any]:
+    async def _proxy_to_task(
+        self,
+        request: Dict[str, Any],
+        target: str,
+        *,
+        action: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Forward a cProfile command to a pipeline's engine subprocess.
 
@@ -187,14 +194,40 @@ class CProfileCommands(DAPConn):
 
         # A request into the engine is activity of this control only, and in
         # flight through it until the answer comes back
+        control_key = getattr(control, 'key', None)
+        fwd_request = request
+        if action in ('start', 'stop') and control_key:
+            fwd_args = dict(request.get('arguments') or {})
+            fwd_args['_owner'] = f'control:{control_key}'
+            fwd_request = {**request, 'arguments': fwd_args}
+
         control.begin_request()
         try:
             # Wait for the task to reach running state (engine_start_failed if it never does)
             await wait_running(task)
 
+            holds = getattr(task, 'holds', None)
+            if action == 'start' and control_key:
+                if holds is not None and control_key not in holds:
+                    raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
+                profile_controls = getattr(task, '_profile_controls', None)
+                if isinstance(profile_controls, set):
+                    profile_controls.add(control_key)
+
             # Forward the command — _send_data builds a fresh DAP envelope
             # with its own seq for the eaas→subprocess hop
-            subprocess_response = await task._send_data(request)
+            try:
+                subprocess_response = await task._send_data(fwd_request)
+            except BaseException:
+                if action == 'start' and control_key and holds is not None and control_key not in holds:
+                    if hasattr(task, 'release_profiler'):
+                        await task.release_profiler(control_key, force=True)
+                raise
+
+            if action == 'start' and control_key and holds is not None and control_key not in holds:
+                if hasattr(task, 'release_profiler'):
+                    await task.release_profiler(control_key, force=True)
+                raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
         finally:
             control.end_request()
 
@@ -230,7 +263,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode — forward to engine subprocess
         if target:
-            return await self._proxy_to_task(request, target)
+            return await self._proxy_to_task(request, target, action='start')
 
         # Direct mode — profile the local process
         session = args.get('session', None)
@@ -261,7 +294,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode
         if target:
-            return await self._proxy_to_task(request, target)
+            return await self._proxy_to_task(request, target, action='stop')
 
         # Direct mode
         result = profiler.stop(self._owner_id())

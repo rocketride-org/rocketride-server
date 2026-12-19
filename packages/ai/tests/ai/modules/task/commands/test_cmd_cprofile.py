@@ -309,3 +309,71 @@ async def test_direct_report_tree_forwards_the_thread(monkeypatch, arguments, ex
     await CProfileCommands.on_rrext_cprofile_report_tree(conn, {'arguments': arguments})
 
     assert report_tree.call_args.kwargs['thread'] == expected
+
+
+# ---------------------------------------------------------------------------
+# Control-scoped ownership & release on hold drop (R14-C04-04-b1)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_proxy_start_and_stop_stamp_control_owner_and_track_state():
+    """Proxy start/stop overwrite _owner with control:<key> and record the claimant on the engine."""
+    control = _running_control()
+    control.key = TARGET
+    control.task.holds = {TARGET: True}
+    control.task._profile_controls = set()
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    await CProfileCommands.on_rrext_cprofile_start(
+        conn, {'arguments': {'target': TARGET, 'session': 's', '_owner': 'spoof'}}
+    )
+    sent_start = control.task._send_data.await_args.args[0]
+    assert sent_start['arguments']['_owner'] == f'control:{TARGET}'
+    assert TARGET in control.task._profile_controls
+
+    control.task._send_data.return_value = {'body': {'status': 'completed'}}
+    await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET}})
+    sent_stop = control.task._send_data.await_args.args[0]
+    assert sent_stop['arguments']['_owner'] == f'control:{TARGET}'
+    assert TARGET in control.task._profile_controls
+
+
+@pytest.mark.asyncio
+async def test_proxy_start_refuses_when_hold_dropped_before_send():
+    """If the hold is gone before _send_data, start refuses without invoking the engine."""
+    control = _running_control()
+    control.key = TARGET
+    control.task.holds = {}
+    control.task._profile_controls = set()
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    with pytest.raises(PermissionError, match='Access denied'):
+        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+
+    control.task._send_data.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_proxy_start_releases_and_refuses_if_hold_dropped_mid_flight():
+    """If the hold drops while start is in flight, the proxy releases and refuses instead of returning started."""
+    control = _running_control()
+    control.key = TARGET
+    control.task.holds = {TARGET: True}
+    control.task._profile_controls = set()
+    control.task.release_profiler = AsyncMock(return_value=True)
+
+    async def drop_hold_during_send(_req):
+        control.task.holds.pop(TARGET, None)
+        return {'body': {'status': 'started'}}
+
+    control.task._send_data = AsyncMock(side_effect=drop_hold_during_send)
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    with pytest.raises(PermissionError, match='Access denied'):
+        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+
+    control.task.release_profiler.assert_awaited_once_with(TARGET, force=True)

@@ -652,6 +652,9 @@ class DataConn(DAPConn):
         # Pipe timeout for zombie detection
         self._pipe_timeout = CONST_DATA_PIPE_TIMEOUT
 
+        # Active cProfile owner claimed through this data connection, so disconnect releases it
+        self._profile_owner: Optional[str] = None
+
         # Connection shutdown event
         self._shutdown_event = asyncio.Event()
 
@@ -1099,7 +1102,8 @@ class DataConn(DAPConn):
         it holds and no node's flush may produce output for it.
         """
         # Release any cProfile session owned by this connection
-        profiler.release(f'data:{id(self)}')
+        profiler.release(self._profile_owner or f'data:{id(self)}')
+        self._profile_owner = None
 
         # Signal shutdown to monitoring task
         self._shutdown_event.set()
@@ -3339,7 +3343,10 @@ class DataConn(DAPConn):
         """
         args = request.get('arguments', {})
         session = args.get('session', None)
-        result = profiler.start(f'data:{id(self)}', session)
+        owner = args.get('_owner') or f'data:{id(self)}'
+        result = profiler.start(owner, session)
+        if result.get('status') == 'started':
+            self._profile_owner = owner
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_stop(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -3354,8 +3361,21 @@ class DataConn(DAPConn):
         Returns:
             Dict[str, Any]: DAP response with status, session, runtime
         """
-        result = profiler.stop(f'data:{id(self)}')
+        args = request.get('arguments', {})
+        owner = args.get('_owner') or f'data:{id(self)}'
+        result = profiler.stop(owner)
+        if result.get('status') == 'completed':
+            self._profile_owner = None
         return self.build_response(request, body=result)
+
+    async def on_rrext_cprofile_release(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Release an active cProfile session owned by the named owner without building a report."""
+        args = request.get('arguments', {})
+        owner = args.get('_owner') or f'data:{id(self)}'
+        profiler.release(owner)
+        if self._profile_owner == owner:
+            self._profile_owner = None
+        return self.build_response(request, body={'status': 'released'})
 
     async def on_rrext_cprofile_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

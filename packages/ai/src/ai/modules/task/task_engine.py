@@ -2405,6 +2405,9 @@ class TaskEngine(DAPBase):
         self._first_holder = ''
         self._multi_holder: bool = False
 
+        # Control keys that have attempted to start profiling on this engine launch
+        self._profile_controls: set[str] = set()
+
         # Controls that let go of this engine while it may still print their
         # credentials (their IGlobals' teardown, the exit message): their values
         # keep masking this engine's text until its output ends (_end_output),
@@ -3099,6 +3102,8 @@ class TaskEngine(DAPBase):
         self._dial_times: Deque[float] = deque()
         # The one dial waiting for its delay
         self._redial: Optional[asyncio.TimerHandle] = None
+        # Forget any prior launch's profiler claimants
+        self._profile_controls: set[str] = set()
 
     def _data_uri(self) -> str:
         """The address of this run's ``/task/data``; the runtime decides it, never the task.
@@ -3470,6 +3475,37 @@ class TaskEngine(DAPBase):
         except Exception as e:  # noqa: BLE001 - best effort: the engine's idle sweep is the backstop
             self.debug_message(
                 f'Could not release the IGlobals of the control {control_id} on engine "{self.engine_key}": {e}'
+            )
+            return False
+        return True
+
+    async def release_profiler(self, control_id: str, *, force: bool = False) -> bool:
+        """
+        Release an active cProfile session on this engine if ``control_id`` owns it.
+
+        Called when a control releases its hold while the engine keeps running
+        for other controls (and if a start completes after the control already
+        lost its hold). Best-effort and bounded so a wedged engine never stalls
+        control termination.
+        """
+        if not control_id:
+            return False
+        was_tracked = control_id in self._profile_controls
+        self._profile_controls.discard(control_id)
+        if not force and not was_tracked:
+            return False
+        if self.state is not EngineState.RUNNING:
+            return False
+
+        frame = {
+            'command': 'rrext_cprofile_release',
+            'arguments': {'_owner': f'control:{control_id}'},
+        }
+        try:
+            await asyncio.wait_for(self._send_data(frame), timeout=5.0)
+        except Exception as e:  # noqa: BLE001 - best effort; never block control release
+            self.debug_message(
+                f'Could not release profiler of control {control_id} on engine "{self.engine_key}": {e}'
             )
             return False
         return True

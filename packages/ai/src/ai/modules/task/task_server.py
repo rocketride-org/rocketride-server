@@ -4239,6 +4239,7 @@ class TaskServer(DAPBase):
             return
 
         # Step 4: an engine that keeps running loses this control's IGlobals
+        # and any active profiler session this control started
         # (skip a duplicate frame if the drain's own unkeyed release is already in flight or succeeded)
         already_released = any(
             drain.release is not None
@@ -4250,6 +4251,8 @@ class TaskServer(DAPBase):
         )
         if not already_released:
             self._release_control_globals(engine, control)
+        if hasattr(engine, 'release_profiler'):
+            await engine.release_profiler(control.key)
 
     async def release_holds(self, control: TaskControl, reason: str) -> None:
         """
