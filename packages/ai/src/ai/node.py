@@ -721,10 +721,16 @@ def _install_nodes() -> Optional[List[str]]:
                 task_channel.request_sync(_NODE_FETCH_COMMAND, {'provider': provider}, sink=package)
             except (ChannelError, ChannelUnavailable, OSError) as e:
                 raise TaskNodesError(f'Refusing to run: node {provider} could not be fetched ({e})') from e
+            replace_unmarked = (
+                bool(_env_dir) and bool(sources) and not _env_holds_nodes and not _same_folder(sources, nodes_dir)
+            )
+            was_unmarked = replace_unmarked and os.path.isdir(folder) and node_packages.digest_of(folder) is None
             try:
-                node_packages.unpack(module, package.getvalue(), sha256, nodes_dir)
+                node_packages.unpack(module, package.getvalue(), sha256, nodes_dir, replace_unmarked=replace_unmarked)
             except (node_packages.NodePackageInvalid, OSError) as e:
                 raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
+            if was_unmarked:
+                warning(f'Replaced unmarked node folder {folder} with served {provider}')
             # Only a folder this run wrote: unpack keeps a folder with no digest mark (the engine's own copy)
             if node_packages.digest_of(folder) == sha256:
                 _installed_now.append(folder)

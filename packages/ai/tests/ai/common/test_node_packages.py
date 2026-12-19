@@ -87,6 +87,11 @@ def test_a_node_the_server_carries_is_never_replaced(nodes):
 
     assert _read(os.path.join(nodes, 'railnode', '__init__.py')) == 'VALUE = "server"'
 
+    node_packages.unpack('railnode', data, sha256, nodes, replace_unmarked=True)
+
+    assert _read(os.path.join(nodes, 'railnode', '__init__.py')) == 'VALUE = 42\n'
+    assert node_packages.digest_of(os.path.join(nodes, 'railnode')) == sha256
+
 
 def test_a_package_that_does_not_match_its_digest_is_refused(nodes):
     data, _ = _package()

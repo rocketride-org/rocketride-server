@@ -1482,3 +1482,41 @@ def test_a_node_package_replaces_the_requirement_files_written_for_it(monkeypatc
     monkeypatch.setattr(node, '_env_holds_nodes', False)
     node._install_nodes()
     assert node_packages.digest_of(str(stub)) is None
+
+
+def test_with_node_sources_elsewhere_an_unmarked_folder_beside_the_engine_is_replaced(monkeypatch, tmp_path):
+    from ai.common import node_packages
+
+    sources = tmp_path / 'custom_nodes'
+    sources.mkdir()
+    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x'}, ['llm_x'], sources=sources)
+    leftover = rail.nodes_dir / 'llm_x'
+    leftover.mkdir(parents=True)
+    (leftover / 'IInstance.py').write_text('OLD = True\n')
+    monkeypatch.setattr(node, '_env_dir', str(tmp_path / 'env'))
+    monkeypatch.setattr(node, '_env_holds_nodes', False)
+    warned = []
+    monkeypatch.setattr(node, 'warning', warned.append)
+
+    assert node._install_nodes() == ['llm_x']
+    assert node_packages.digest_of(str(leftover)) == rail.manifests['llm_x']['sha256']
+    assert not (leftover / 'IInstance.py').exists()
+    assert warned and 'Replaced unmarked node folder' in warned[0]
+
+    # A corrupt package restores the unmarked folder instead of deleting it
+    shutil.rmtree(leftover)
+    leftover.mkdir()
+    (leftover / 'IInstance.py').write_text('OLD = True\n')
+    rail.packages['llm_x'] = b'corrupt'
+    with pytest.raises(node.TaskNodesError, match='could not be installed'):
+        node._install_nodes()
+    assert (leftover / 'IInstance.py').read_text() == 'OLD = True\n'
+
+    # When --nodes points at the engine's own nodes folder, an unmarked folder stays intact
+    rail_same = _rail(monkeypatch, tmp_path / 'same', {'ocr_c': 'ocr_c'}, ['ocr_c'], sources=tmp_path / 'same' / 'nodes')
+    same_dir = rail_same.nodes_dir / 'ocr_c'
+    same_dir.mkdir(parents=True)
+    (same_dir / 'services.json').write_text('{}')
+    (same_dir / 'CMakeLists.txt').write_text('project(ocr_c)\n')
+    assert node._install_nodes() == ['ocr_c']
+    assert node_packages.digest_of(str(same_dir)) is None

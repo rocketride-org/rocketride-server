@@ -143,7 +143,7 @@ def pack(name: str, files: dict) -> bytes:
     return buffer.getvalue()
 
 
-def unpack(name: str, data: bytes, sha256: str, nodes_dir: str) -> str:
+def unpack(name: str, data: bytes, sha256: str, nodes_dir: str, *, replace_unmarked: bool = False) -> str:
     """Unpack a package into nodes_dir/<name>, replacing another digest's copy, and return the node's folder.
 
     The copy being replaced is moved aside first. When the new copy then cannot be moved in, the previous
@@ -153,7 +153,7 @@ def unpack(name: str, data: bytes, sha256: str, nodes_dir: str) -> str:
     node_dir = os.path.join(nodes_dir, name)
     if digest_of(node_dir) == sha256:
         return node_dir
-    if os.path.isdir(node_dir) and digest_of(node_dir) is None:
+    if not replace_unmarked and os.path.isdir(node_dir) and digest_of(node_dir) is None:
         # A node the server carries is never replaced by a package
         return node_dir
     try:
