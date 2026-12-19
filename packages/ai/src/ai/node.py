@@ -1048,8 +1048,10 @@ def run():
     # engine, and no other run's. A run whose nodes are all in its own folder
     # names none beside the engine: a folder of that name there is another
     # run's version
+    from ai import ensure_nodes_namespace
     from rocketlib import loadInstalledNodes
 
+    ensure_nodes_namespace()
     loadInstalledNodes([] if _env_dir and _env_holds_nodes and modules is not None else modules)
 
     # Block direct GPU library imports (torch, tensorflow, etc.) when running
