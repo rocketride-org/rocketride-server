@@ -211,6 +211,44 @@ async def test_a_delete_at_the_version_read_deletes_and_at_another_is_refused(fs
         await fs.get_json(PATH)
 
 
+@pytest.mark.asyncio
+async def test_concurrent_conditional_writes_resolve_with_one_winner_and_version_mismatches(fs):
+    """Concurrent conditional writes at the same version (or create-once) yield one winner and VersionMismatchError for all losers."""
+    # 1. Create-once race (if_version=None)
+    create_results = await asyncio.gather(
+        *(fs.put_json_with_version(PATH, {'creator': i}, if_version=None) for i in range(6)),
+        return_exceptions=True,
+    )
+    winners = [r for r in create_results if not isinstance(r, BaseException)]
+    losers = [r for r in create_results if isinstance(r, BaseException)]
+    assert len(winners) == 1
+    assert len(losers) == 5 and all(isinstance(e, VersionMismatchError) for e in losers)
+
+    # 2. Same-version update race
+    _, current = await fs.get_json_with_version(PATH)
+    update_results = await asyncio.gather(
+        *(fs.put_json_with_version(PATH, {'writer': i}, if_version=current) for i in range(6)),
+        return_exceptions=True,
+    )
+    winners = [r for r in update_results if not isinstance(r, BaseException)]
+    losers = [r for r in update_results if isinstance(r, BaseException)]
+    assert len(winners) == 1
+    assert len(losers) == 5 and all(isinstance(e, VersionMismatchError) for e in losers)
+
+    # 3. Stale writer racing a current-version writer: the current writer always wins
+    for i in range(10):
+        _, stale = await fs.get_json_with_version(PATH)
+        _, fresh = await fs.put_json_with_version(PATH, {'base': i}, if_version=stale)
+        stale_res, fresh_res = await asyncio.gather(
+            fs.put_json_with_version(PATH, {'writer': f'stale-{i}'}, if_version=stale),
+            fs.put_json_with_version(PATH, {'writer': f'fresh-{i}'}, if_version=fresh),
+            return_exceptions=True,
+        )
+        assert isinstance(stale_res, VersionMismatchError)
+        assert not isinstance(fresh_res, BaseException)
+        assert await fs.get_json(PATH) == {'writer': f'fresh-{i}'}
+
+
 # ============================================================================
 # The backends' strict conditional write (IStore.write_object_if_version)
 # ============================================================================
