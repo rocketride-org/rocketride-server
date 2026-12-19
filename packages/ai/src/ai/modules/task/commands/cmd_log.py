@@ -37,6 +37,7 @@
 # =============================================================================
 
 import asyncio
+import math
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
@@ -647,16 +648,66 @@ class LogCommands(DAPConn):
         horizon. ``all: true``: remove every segment and the control file.
         Deletes hit BOTH locations (store + spool) with the lease/ordering
         disciplines; a live stream's mutation routes through its writer.
+        Every argument is taken only as its own type (``_delete_arguments``).
         """
+        # The arguments first: a value of the wrong type must never select what is deleted
+        before_time, delete_all = self._delete_arguments(args)
         self._verify_log_access(args, 'task.control')
-
-        before_time = args.get('beforeTime')
-        delete_all = bool(args.get('all'))
-        if before_time is None and not delete_all:
-            raise ValueError('Either beforeTime or all is required')
 
         try:
             body = await self._reader_for(args).delete(before_time=before_time, delete_all=delete_all)
         except FileNotFoundError:
             body = {'deletedSegments': 0}
         return self.build_response(request, body=body)
+
+    @staticmethod
+    def _delete_arguments(args: Dict[str, Any]) -> Tuple[Optional[float], bool]:
+        """
+        The arguments of ``delete``, each refused unless it is of its own type.
+
+        Delete is destructive, so no argument is coerced: a string ``'false'``
+        is truthy and would wipe the stream (``all`` wins over the cutoff),
+        and a scope argument that is not a string, or a ``runKind`` that is
+        not one of the two kinds, would fall back to the caller's own dev
+        stream. ``None`` reads as absent for every argument.
+
+        Args:
+            args: The subcommand arguments.
+
+        Returns:
+            ``(before_time, delete_all)``: the cutoff (None when absent) and
+            the delete-all flag.
+
+        Raises:
+            ValueError: ``all`` is not a boolean, ``beforeTime`` not a finite
+                number, ``projectId``/``source``/``owner``/``teamId`` not a
+                string, ``runKind`` neither 'dev' nor 'deploy', or neither a
+                cutoff nor ``all: true`` was given.
+        """
+        # Step 1: the flag is a real boolean; a bool is an int, so it is tested by its own type
+        delete_all = args.get('all')
+        if delete_all is None:
+            delete_all = False
+        if not isinstance(delete_all, bool):
+            raise ValueError('all must be a boolean')
+
+        # Step 2: the cutoff is a finite epoch-seconds number: a bool would read as 1 or 0, and an infinite
+        # cutoff would drop every segment the way all does
+        before_time = args.get('beforeTime')
+        if before_time is not None and (
+            isinstance(before_time, bool) or not isinstance(before_time, (int, float)) or not math.isfinite(before_time)
+        ):
+            raise ValueError('beforeTime must be a finite number')
+
+        # Step 3: the scope is named only by strings and one of the two run kinds (the scope resolution
+        # reads any other value as absent, which is the caller's own dev stream)
+        for name in ('projectId', 'source', 'owner', 'teamId'):
+            if args.get(name) is not None and not isinstance(args[name], str):
+                raise ValueError(f'{name} must be a string')
+        if args.get('runKind') not in (None, 'dev', 'deploy'):
+            raise ValueError("runKind must be 'dev' or 'deploy'")
+
+        # Step 4: something to delete must be named
+        if before_time is None and not delete_all:
+            raise ValueError('Either beforeTime or all is required')
+        return before_time, delete_all

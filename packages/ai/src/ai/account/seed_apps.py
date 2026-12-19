@@ -97,8 +97,9 @@ def seed_root() -> str:
     The seed root: the folder ``seed`` beside the engine executable.
 
     A build writes each kind of seed under it (``seed/apps.json`` and
-    ``seed/apps/``, ``seed/nodes.json`` and ``seed/nodes/``). Only the seed
-    step reads it; nothing is served or loaded from it.
+    ``seed/apps/``, ``seed/nodes.json`` and ``seed/nodes/``, ``seed/pipes.json``
+    and ``seed/pipes/``). Only the seed step reads it; nothing is served or
+    loaded from it.
 
     Returns:
         The folder's path (``dist/server/seed`` in a build, ``/opt/rocketride/seed`` in an image).
@@ -148,6 +149,32 @@ def load_manifest_entries() -> List[Dict[str, Any]]:
     with open(apps_json_path, 'r', encoding='utf-8') as f:
         data = json.load(f)
     return data.get('apps', [])
+
+
+def seed_manifest_entries(path: str, key: str) -> List[Dict[str, Any]]:
+    """
+    The entries a seed manifest lists under ``key``.
+
+    The nodes' and the pipelines' manifests (``seed/nodes.json``,
+    ``seed/pipes.json``) are read through here; apps.json has a development
+    fallback of its own (``find_apps_json``).
+
+    Args:
+        path: The manifest's path under the seed root.
+        key: The key its entry list is under (``nodes``, ``pipes``).
+
+    Returns:
+        The entry list ([] when the manifest lists none).
+
+    Raises:
+        FileNotFoundError: The build wrote no such manifest (a broken build).
+    """
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f'{os.path.basename(path)} not found at {path}')
+    debug(f'[seed] loading {os.path.abspath(path)}')
+    with open(path, 'r', encoding='utf-8') as handle:
+        data = json.load(handle)
+    return data.get(key, [])
 
 
 # =============================================================================

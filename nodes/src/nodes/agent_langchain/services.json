@@ -1,7 +1,7 @@
 {
 	"title": "LangChain",
 	"version": "1.0.0",
-	"protocol": "agent_langchain://",
+	"protocol": "rocketride.agent_langchain://",
 	"classType": ["agent", "tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

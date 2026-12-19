@@ -58,7 +58,7 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        # The schema requires a custom model id, but whitespace alone passes it.
+        # The schema requires a custom model id and refuses one of whitespace alone.
         # get(), not attribute access: a model the view does not declare is
         # warned about below, never raised out of the save
         model = config.get('customModel') or config.get('model')

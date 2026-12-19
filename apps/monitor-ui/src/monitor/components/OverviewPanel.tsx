@@ -200,12 +200,11 @@ const feedColors: Record<EventTone, CSSProperties> = {
  * excluded; their metrics are stale).
  *
  * @param tasks - All dashboard tasks.
- * @returns Aggregate CPU percent, CPU/GPU memory MB, and completion count.
+ * @returns Aggregate CPU percent, CPU memory MB, and completion count.
  */
 function aggregateMetrics(tasks: DashboardTask[]) {
 	let totalCpu = 0;
 	let totalMem = 0;
-	let totalGpu = 0;
 	let totalCompletions = 0;
 
 	// Walk running tasks only; each contributes its current metric snapshot.
@@ -215,12 +214,11 @@ function aggregateMetrics(tasks: DashboardTask[]) {
 		if (m) {
 			totalCpu += m.cpu_percent ?? 0;
 			totalMem += m.cpu_memory_mb ?? 0;
-			totalGpu += m.gpu_memory_mb ?? 0;
 		}
 		totalCompletions += t.completedCount ?? 0;
 	}
 
-	return { totalCpu, totalMem, totalGpu, totalCompletions };
+	return { totalCpu, totalMem, totalCompletions };
 }
 
 /**
@@ -397,17 +395,6 @@ export const OverviewPanel: React.FC<IOverviewPanelProps> = ({ data, events, onR
 								<div style={{ ...S.resBarFill('var(--rr-accent)'), width: `${Math.min((agg.totalMem / 2048) * 100, 100)}%` }} />
 							</div>
 						</div>
-						{agg.totalGpu > 0 && (
-							<div>
-								<div style={S.resHeader}>
-									<span style={S.resLabel}>GPU Memory</span>
-									<span style={S.resValue}>{agg.totalGpu.toFixed(0)} MB</span>
-								</div>
-								<div style={S.resBarTrack}>
-									<div style={{ ...S.resBarFill('var(--rr-color-info)'), width: `${Math.min((agg.totalGpu / 8192) * 100, 100)}%` }} />
-								</div>
-							</div>
-						)}
 						<div style={S.resDivider}>
 							<div style={S.resHeader}>
 								<span style={S.resLabel}>Completions</span>

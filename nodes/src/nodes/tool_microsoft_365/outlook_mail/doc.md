@@ -44,8 +44,8 @@ alongside the agent's required `memory` node:
 ```jsonc
 {
   "id": "tool_outlook_mail_1",
-  "provider": "tool_outlook_mail",
-  "config": { "type": "tool_outlook_mail" },
+  "provider": "rocketride.tool_outlook_mail",
+  "config": { "type": "rocketride.tool_outlook_mail" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```

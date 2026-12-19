@@ -64,14 +64,14 @@ Anthropic:
   "schema": 2,
   "project_id": "first-agent",
   "components": [
-    { "id": "in", "provider": "webhook", "config": {} },
+    { "id": "in", "provider": "rocketride.webhook", "config": {} },
     {
       "id": "llm",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "config": { "model": "claude-sonnet-4-6" },
       "input": [{ "lane": "questions", "from": "in" }]
     },
-    { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
+    { "id": "out", "provider": "rocketride.response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
   ],
   "source": "in"
 }
@@ -84,14 +84,14 @@ OpenAI:
   "schema": 2,
   "project_id": "first-agent",
   "components": [
-    { "id": "in", "provider": "webhook", "config": {} },
+    { "id": "in", "provider": "rocketride.webhook", "config": {} },
     {
       "id": "llm",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": { "model": "gpt-4o-mini" },
       "input": [{ "lane": "questions", "from": "in" }]
     },
-    { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
+    { "id": "out", "provider": "rocketride.response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
   ],
   "source": "in"
 }
@@ -190,22 +190,22 @@ memory and tool nodes have no `input`. They attach to the agent through
   "schema": 2,
   "project_id": "first-agent",
   "components": [
-    { "id": "in", "provider": "webhook", "config": {} },
+    { "id": "in", "provider": "rocketride.webhook", "config": {} },
     {
       "id": "agent",
-      "provider": "agent_rocketride",
+      "provider": "rocketride.agent_rocketride",
       "config": { "instructions": ["Answer the question. Use the HTTP tool when you need a web page."] },
       "input": [{ "lane": "questions", "from": "in" }]
     },
     {
       "id": "llm",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "config": { "model": "claude-sonnet-4-6" },
       "control": [{ "classType": "llm", "from": "agent" }]
     },
-    { "id": "memory", "provider": "memory_internal", "config": {}, "control": [{ "classType": "memory", "from": "agent" }] },
-    { "id": "http", "provider": "tool_http_request", "config": { "type": "tool_http_request" }, "control": [{ "classType": "tool", "from": "agent" }] },
-    { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "agent" }] }
+    { "id": "memory", "provider": "rocketride.memory_internal", "config": {}, "control": [{ "classType": "memory", "from": "agent" }] },
+    { "id": "http", "provider": "rocketride.tool_http_request", "config": { "type": "rocketride.tool_http_request" }, "control": [{ "classType": "tool", "from": "agent" }] },
+    { "id": "out", "provider": "rocketride.response_answers", "config": {}, "input": [{ "lane": "answers", "from": "agent" }] }
   ],
   "source": "in"
 }

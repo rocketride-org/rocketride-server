@@ -36,7 +36,9 @@ Nothing in the request is trusted for identity:
    self-driven source's IGlobals, a C++ node's endpoint), answered only on a private engine that holds exactly
    one control, as that control's own: an endpoint-level client runs on the control's own connection for every
    caller of that control.
-2. The node must be in the control's pipeline, and its declaration (``when`` included) must name the type.
+2. The node is named by the engine's component id, which is its first starter's: a control that wrote other ids
+   for the same shape is asked for the component at the same stack index, by the id its own pipeline wrote. The
+   node must be in the control's pipeline, and its declaration (``when`` included) must name the type.
 3. The row is the one chosen for the binding's caller: for the control's own caller (and work with no caller)
    the row the control's start chose; for any other caller the control admits, the choice ladder walked again
    for them (their own choice, their home team's, the org's), so a person is never handed another person's row.
@@ -61,6 +63,7 @@ from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Mapping, Optional,
 from rocketlib import debug
 
 from .credential_scrub import handed_forms, register_values, user_values
+from .engine_key import IndexMap
 from .task_channel import ChannelRefused, ChannelReply, register_channel_command
 
 if TYPE_CHECKING:
@@ -119,9 +122,67 @@ def _control_of(task: 'TaskEngine', arguments: Mapping[str, Any]) -> Tuple['Task
     return control, None
 
 
+def _author_node(task: 'TaskEngine', control: 'TaskControl', node_id: str) -> str:
+    """
+    The id the control's own pipeline gives the component the engine calls ``node_id``.
+
+    An engine is built with its first starter's component ids and may be held by controls that wrote other ids
+    for the same shape; the stack index is what they share (``TaskControl.engine_targets`` goes the other way).
+    The control's declaration, its start-time choice and its callers' choices are all kept by the control's own
+    ids, so the engine's id is translated before any of them is read.
+
+    Args:
+        task: The engine the request came from.
+        control: The control the fetch is answered for.
+        node_id: The component id the node sent: the engine's.
+
+    Returns:
+        The control's id for the same stack index; ``node_id`` itself where there is no stack to translate
+        through (an engine that names components by id) and for an id that is no member of the engine's stack,
+        as ``engine_targets`` keeps one: the control's own declaration check then answers for it.
+
+    Raises:
+        ChannelRefused: ``not_declared`` for a stack index the control's pipeline has no component at.
+    """
+    # The engine's own names; one with no canonical stack shares no index with a control, so the id stands
+    engine_map = getattr(task, 'index_map', None)
+    if not isinstance(engine_map, IndexMap) or not engine_map.engine_indexes:
+        return node_id
+
+    # The control's names for the pipeline this engine runs for it: a request still open on an engine the control
+    # has moved off is named by the pipeline it opened under, whatever the control's new pipeline has at that index
+    drained = next(
+        (drain.index_map for drain in getattr(control, 'draining', None) or () if drain.engine is task), None
+    )
+    own = drained if drained is not None else getattr(control, 'index_map', None)
+    if not isinstance(own, IndexMap):
+        return node_id
+
+    # Only a stack member has an index the two pipelines share; any other id is no node this engine built, and
+    # is left to the control's own declaration check
+    index = engine_map.to_index(node_id)
+    if index is None or index >= engine_map.stacked:
+        return node_id
+
+    # The control's component at that index. A control with none there does not have the engine's shape: refused,
+    # never read by the engine's id, which in the control's pipeline may name a different component
+    author = own.to_id(index) if index < own.stacked else None
+    if not author:
+        raise _refused('not_declared', 'the node does not declare this credential type')
+    return author
+
+
 def _declaration(control: 'TaskControl', node_id: str, type_name: str) -> Tuple[Any, Mapping[str, Any]]:
     """
     The node's credential declaration and stored config, from the control's own pipeline.
+
+    Args:
+        control: The control the fetch is answered for.
+        node_id: The node's id as the control's pipeline wrote it (:func:`_author_node`).
+        type_name: The credential type the node asked for.
+
+    Returns:
+        ``(declaration, stored config)``.
 
     Raises:
         ChannelRefused: ``not_declared`` for a node not in the pipeline, or whose declaration (its ``when``
@@ -186,7 +247,7 @@ async def _callers_account(
             config names, or it does not allow what the node needs.
     """
     from ai.account.models import home_team
-    from ai.egress.credential_types import credential_types
+    from ai.credentials.credential_types import credential_types
 
     from .task_credentials import (
         CredentialMissing,
@@ -285,7 +346,7 @@ def _reaches_a_public_address(fields: Mapping[str, Any]) -> bool:
         True when any host is, or may be, on a public address.
     """
     from ai.common.database.tls import libpq_hosts
-    from ai.egress.login.lane import TlsPolicy
+    from ai.credentials.login.lane import TlsPolicy
 
     split = libpq_hosts(str(fields.get('host') or ''), fields.get('port'))
     names = [name for name in split['host'].split(',') if name]
@@ -333,10 +394,10 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
         The fields by short name, and the names of those read from the row's sealed secret; None when the row is
         gone, inactive, of another type, or its secret is not in the form every keyring keeps.
     """
-    from ai.egress.credential_types import LOGIN_TYPES, credential_types
-    from ai.egress.origins import effective_fields
-    from ai.egress.credentials_file import CredentialsError
-    from ai.egress.keyring import is_internal_type, keyring_backend, secret_fields
+    from ai.credentials.credential_types import LOGIN_TYPES, credential_types
+    from ai.credentials.origins import effective_fields
+    from ai.credentials.credentials_file import CredentialsError
+    from ai.credentials.keyring import is_internal_type, keyring_backend, secret_fields
 
     # A row of the server's own internal type is never read for a node, even if a choice named it
     if is_internal_type(type_name):
@@ -415,13 +476,17 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
         raise _refused('not_declared', 'the request names no node or no credential type')
     # The server's own internal type (an org's run-log key) is never a node's, whatever its services file declares:
     # refused before any control, choice or row is read
-    from ai.egress.keyring import is_internal_type
+    from ai.credentials.keyring import is_internal_type
 
     if is_internal_type(type_name):
         raise _refused('not_declared', 'the node does not declare this credential type')
 
     # Step 1: the binding's control and caller, from this engine's own record
     control, caller = _control_of(task, arguments)
+
+    # Step 1b: the node by the id this control's pipeline wrote. The request names it by the engine's id, and
+    # everything read below (the declaration, the start's choice, a caller's choice) is kept by the control's own
+    node_id = _author_node(task, control, node_id)
 
     # Step 2: the node's declaration, from the control's own pipeline
     decl, stored = _declaration(control, node_id, type_name)
