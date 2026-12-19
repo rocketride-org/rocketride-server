@@ -1160,8 +1160,8 @@ class AppBuildWorker:
                 tempfile.mkdtemp(prefix=f'app-build-{os.getpid()}-{app_id}-v{version}-', dir=_scratch_root())
             )
             await self._build(org_id, app_id, version, entry, artifact, content_root, job_dir, build, log_parts, feed)
-            log_written = True
             await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+            log_written = True
             build.update({'status': 'ok', 'phase': 'harvest', 'endedAt': time.time()})
             build.pop('errors', None)
             await self._stamp(org_id, app_id, version, build)
@@ -1184,8 +1184,8 @@ class AppBuildWorker:
                 f'== failed ({phase}) ==\n'
                 + '\n'.join(f'[{e.get("phase", phase)}] {e.get("message", "")}' for e in errors[:_MAX_ERRORS])
             )
-            log_written = True
             await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+            log_written = True
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
             await self._stamp(org_id, app_id, version, build)
@@ -1206,8 +1206,8 @@ class AppBuildWorker:
             # passes through — shutdown must not mark rows failed.)
             phase = exc.phase if isinstance(exc, BuildInfraFailure) else str(build.get('phase') or 'build')
             if attempt < _MAX_ATTEMPTS:
-                log_written = True
                 await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+                log_written = True
                 build.update({'status': 'queued', 'phase': phase})
                 await self._stamp(org_id, app_id, version, build)
                 await feed.flush()
@@ -1215,8 +1215,8 @@ class AppBuildWorker:
                 debug(f'[app_build] {app_id} v{version}: infra failure in {phase}, requeued: {exc}')
                 return True
             log_parts.append(f'== failed ({phase}) ==\n{str(exc)[:_MAX_ERROR_CHARS]}')
-            log_written = True
             await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+            log_written = True
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
             await self._stamp(org_id, app_id, version, build)

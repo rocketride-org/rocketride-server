@@ -1051,7 +1051,7 @@ async def test_job_writes_build_log_before_terminal_stamp(monkeypatch, build_sto
     fake = _FakeExec()
     if fail_typecheck:
         fake.typecheck_exit = 2
-        fake.typecheck_out = "src/App.tsx(1,1): error TS2322: nope"
+        fake.typecheck_out = 'src/App.tsx(1,1): error TS2322: nope'
     monkeypatch.setattr(app_build, '_exec', fake)
 
     home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
@@ -1101,3 +1101,37 @@ async def test_interrupted_build_at_max_attempts_fails_without_rerunning(monkeyp
     assert await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1) is False
     assert len(rail.stamps) == stamps_before
     assert (home / 'build.log').read_text(encoding='utf-8') == 'original diagnostics'
+
+
+@pytest.mark.asyncio
+async def test_cancelled_log_write_still_triggers_finally_fallback_write(monkeypatch, build_store, toolchain):
+    """Cancelling the first _write_log call leaves log_written False so finally persists the build log."""
+    import asyncio
+
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    fake.typecheck_exit = 2
+    fake.typecheck_out = 'src/App.tsx(1,1): error TS2322: nope'
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    worker = AppBuildWorker(server=None)
+    orig_write_log = worker._write_log
+    calls = 0
+
+    async def cancel_first_write(content_root, log_parts, scrub_roots=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise asyncio.CancelledError
+        return await orig_write_log(content_root, log_parts, scrub_roots=scrub_roots)
+
+    monkeypatch.setattr(worker, '_write_log', cancel_first_write)
+
+    with pytest.raises(asyncio.CancelledError):
+        await worker._run_job('org1', 'acme.brandy', 1)
+
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    assert calls == 2
+    assert 'TS2322' in (home / 'build.log').read_text(encoding='utf-8')
