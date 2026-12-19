@@ -560,14 +560,14 @@ class DataCommands(DAPConn):
                 if live:
                     pipes[(token, pipe_id)] = live
                 else:
-                    pipes.pop((token, pipe_id), None)
                     revoked_map = getattr(self._server, '_connection_revoked_controls', None)
-                    if revoked_map is not None:
-                        revoked = [cid for cid in candidates if cid in revoked_map]
-                        if len(revoked) == 1:
-                            return self.get_control(
-                                {**request, 'arguments': {**arguments, 'token': revoked[0]}}, 'task.data'
-                            )
+                    revoked = [cid for cid in candidates if cid in revoked_map] if revoked_map is not None else []
+                    if len(revoked) == 1:
+                        pipes[(token, pipe_id)] = revoked
+                        return self.get_control(
+                            {**request, 'arguments': {**arguments, 'token': revoked[0]}}, 'task.data'
+                        )
+                    pipes.pop((token, pipe_id), None)
                 if len(live) == 1:
                     return self.get_control({**request, 'arguments': {**arguments, 'token': live[0]}}, 'task.data')
                 if len(live) > 1:

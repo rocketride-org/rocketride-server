@@ -2311,13 +2311,21 @@ async def test_protocol_1_revoked_control_preserves_coded_unavailable_after_remo
     ts._note_connection_revoked(control)
     ts._task_control.pop(control.key, None)
 
-    with pytest.raises(TaskError) as exc:
-        await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'after-revoke')
-    assert exc.value.code == TaskError.ENGINE_UNAVAILABLE
-    assert exc.value.reason == 'connection revoked'
+    for payload in (b'after-revoke-1', b'after-revoke-2'):
+        with pytest.raises(TaskError) as exc:
+            await _frame(conn, subcommand='write', token=addr, pipeId=0, data=payload)
+        assert exc.value.code == TaskError.ENGINE_UNAVAILABLE
+        assert exc.value.reason == 'connection revoked'
+    assert conn._legacy_pipe_controls.get((addr, 0)) == [control.control_id]
 
-    # Foreign caller on the same alias is still denied rather than told about the owner's revocation
-    conn._legacy_pipe_controls[(addr, 0)] = [control.control_id]
+    # Foreign caller on the retained alias is still denied rather than told about the owner's revocation
     conn._account_info = AccountInfo(userId='stranger')
     with pytest.raises(TaskPermissionDenied):
         await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'foreign')
+
+    # Once the revocation snapshot expires, the stale alias is dropped
+    ts._connection_revoked_controls.pop(control.control_id, None)
+    conn._account_info = AccountInfo(userId='user-a')
+    with pytest.raises(PermissionError):
+        await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'after-expiry')
+    assert (addr, 0) not in conn._legacy_pipe_controls
