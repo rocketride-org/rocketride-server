@@ -75,6 +75,27 @@ from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenie
 #: The refusal of a monitor change whose session was replaced while it awaited (R314)
 MONITOR_SESSION_CHANGED = 'The session changed while the monitor was set: set it again'
 
+_MONITOR_ARGS = frozenset(
+    {
+        'token',
+        'projectId',
+        'source',
+        'pipeId',
+        'teamId',
+        'runKind',
+        'version',
+        'types',
+        'listenType',
+    }
+)
+_MONITOR_ARG_HINTS = {
+    'pipe_id': 'pipeId',
+    'project_id': 'projectId',
+    'team_id': 'teamId',
+    'run_kind': 'runKind',
+    'listen_type': 'listenType',
+}
+
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -1001,11 +1022,26 @@ class MonitorCommands(DAPConn):
                     print(f"Warning: Unknown event type '{event_str}' ignored")
             return bitmask
 
+        # Parse monitoring configuration from request arguments
+        args = request.get('arguments')
+        if args is None:
+            args = {}
+        elif not isinstance(args, dict):
+            raise TaskError(TaskError.INVALID_ARGUMENT, 'Monitor arguments must be an object')
+
+        unknown = [k for k in args if k not in _MONITOR_ARGS]
+        if unknown:
+            first = unknown[0]
+            expected = _MONITOR_ARG_HINTS.get(first)
+            hint = f': use {expected!r}' if expected else ''
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'Unknown monitor argument {first!r}{hint}',
+                field=first,
+            )
+
         # The token slot (a control id or an address), if the subscription is task-addressed
         token = self.get_token_slot(request)
-
-        # Parse monitoring configuration from request arguments
-        args = request.get('arguments', {})
 
         # Get the project_id/source/pipeId if specified. Optional teamId
         # selects the team scope (that team's deploy run). Absent teamId is

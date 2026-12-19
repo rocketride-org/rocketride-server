@@ -85,6 +85,15 @@ _MONITOR_RESTORE_FINAL_CODES = frozenset({'TASK_PERMISSION_DENIED', 'TASK_NOT_RE
 # that ran out. TASK_PERMISSION_DENIED is final only for a control-id key.
 _MONITOR_CONTROL_KEY_PREFIX = 't:=control/'
 
+_MONITOR_TOKEN_KEYS = frozenset({'token'})
+_MONITOR_PROJECT_KEYS = frozenset({'project_id', 'source', 'pipe_id', 'team_id', 'run_kind', 'version'})
+_MONITOR_KEY_HINTS = {
+    'pipeId': 'pipe_id',
+    'projectId': 'project_id',
+    'teamId': 'team_id',
+    'runKind': 'run_kind',
+}
+
 
 class _MonitorRetry:
     """One key's pending restore retry: its stop signal and the task that asks."""
@@ -1333,7 +1342,16 @@ class EventMixin(DAPClient):
         private registry state; it never travels on the wire.
         """
         if 'token' in key:
+            unknown = [k for k in key if k not in _MONITOR_TOKEN_KEYS]
+            if unknown:
+                raise ValueError(f'Unknown monitor key {unknown[0]!r} on token subscription')
             return f't:{key["token"]}'
+        unknown = [k for k in key if k not in _MONITOR_PROJECT_KEYS]
+        if unknown:
+            first = unknown[0]
+            expected = _MONITOR_KEY_HINTS.get(first)
+            hint = f': use {expected!r}' if expected else ''
+            raise ValueError(f'Unknown monitor key {first!r}{hint}')
         # Canonicalize run_kind to its WIRE semantics before it enters the
         # registry string, so keys that produce an identical server
         # subscription collapse to one entry (otherwise they ref-count

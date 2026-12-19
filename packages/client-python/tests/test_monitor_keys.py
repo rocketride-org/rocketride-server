@@ -90,6 +90,27 @@ def test_round_trips_dev_key():
     assert _round_trip(key) == key
 
 
+@pytest.mark.parametrize(
+    'key,bad_key,expected_hint',
+    [
+        ({'project_id': 'p1', 'source': 's1', 'pipeId': 99}, 'pipeId', 'pipe_id'),
+        ({'project_id': 'p1', 'source': 's1', 'teamId': 't1'}, 'teamId', 'team_id'),
+        ({'project_id': 'p1', 'source': 's1', 'runKind': 'deploy'}, 'runKind', 'run_kind'),
+        ({'projectId': 'p1', 'source': 's1'}, 'projectId', 'project_id'),
+        ({'project_id': 'p1', 'source': 's1', 'unknown': 1}, 'unknown', None),
+        ({'token': 'tk-1', 'pipe_id': 99}, 'pipe_id', None),
+    ],
+)
+def test_monitor_key_rejects_unknown_keys(key, bad_key, expected_hint):
+    """Unknown or wrong-case keys raise ValueError instead of silently widening scope."""
+    with pytest.raises(ValueError) as raised:
+        EventMixin._monitor_key_to_string(key)
+    msg = str(raised.value)
+    assert bad_key in msg
+    if expected_hint:
+        assert expected_hint in msg
+
+
 def test_round_trips_team_scoped_key():
     """A team-scoped key keeps its team_id through the round-trip."""
     key = {'project_id': 'proj-1', 'source': 'src-1', 'team_id': 'team-1'}
