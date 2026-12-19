@@ -838,7 +838,9 @@ def test_streamable_http_sends_negotiated_mcp_protocol_version_after_initialize(
         seen.append((req.method, method, pv))
         if method == 'initialize':
             result = {'protocolVersion': server_version} if server_version is not None else {}
-            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': result}, headers={'Mcp-Session-Id': 's-1'})
+            return httpx.Response(
+                200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': result}, headers={'Mcp-Session-Id': 's-1'}
+            )
         if server_version == '2025-06-18' and pv != '2025-06-18':
             return httpx.Response(400, json={'error': f'unexpected MCP-Protocol-Version: {pv!r}'})
         if req.method == 'DELETE':
@@ -849,7 +851,11 @@ def test_streamable_http_sends_negotiated_mcp_protocol_version_after_initialize(
             return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'content': []}})
         return httpx.Response(
             200,
-            json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'tools': [{'name': 'echo', 'inputSchema': {'type': 'object'}}]}},
+            json={
+                'jsonrpc': '2.0',
+                'id': body['id'],
+                'result': {'tools': [{'name': 'echo', 'inputSchema': {'type': 'object'}}]},
+            },
         )
 
     http_client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -917,7 +923,9 @@ def test_streamable_http_sends_negotiated_mcp_protocol_version_after_initialize(
     # IInstance kept-session rejoin preserves 2025-06-18 against a spec-strict 2025-06-18 server
     server_version = '2025-06-18'
     seen.clear()
-    monkeypatch.setattr(iglobal_module, '_open_http', lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(
+        iglobal_module, '_open_http', lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(handler))
+    )
     g = _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}})
     try:
         assert g.negotiated_protocol_version == '2025-06-18'

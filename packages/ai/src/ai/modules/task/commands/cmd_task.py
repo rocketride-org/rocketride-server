@@ -412,8 +412,10 @@ class TaskCommands(DAPConn):
             try:
                 control = self.get_control(request, 'task.control')
             except PermissionError as exc:
-                if not isinstance(exc, TaskPermissionDenied) and 'control id' in str(exc) and not is_control_id(
-                    self.get_token_slot(request)
+                if (
+                    not isinstance(exc, TaskPermissionDenied)
+                    and 'control id' in str(exc)
+                    and not is_control_id(self.get_token_slot(request))
                 ):
                     raise TaskError(
                         TaskError.INVALID_ARGUMENT,

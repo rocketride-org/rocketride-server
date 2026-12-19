@@ -173,7 +173,9 @@ def _replace_http_headers(exporter: Any, explicit_headers: Dict[str, str]) -> No
     if not isinstance(target, dict):
         from .config import ENV_OTLP_HEADERS, ENV_OTLP_METRICS_HEADERS, ENV_OTLP_TRACES_HEADERS
 
-        ambient = [v for v in (ENV_OTLP_HEADERS, ENV_OTLP_TRACES_HEADERS, ENV_OTLP_METRICS_HEADERS) if os.environ.get(v)]
+        ambient = [
+            v for v in (ENV_OTLP_HEADERS, ENV_OTLP_TRACES_HEADERS, ENV_OTLP_METRICS_HEADERS) if os.environ.get(v)
+        ]
         if ambient:
             raise RuntimeError(
                 f'Cannot strip ambient OTLP header env vars ({", ".join(ambient)}) from {type(exporter).__name__}: '
@@ -268,7 +270,9 @@ def _build_metric_exporter(config: Any) -> Any:
 
     extra = _http_exporter_kwargs(OTLPMetricExporter)
     if config.endpoint:
-        exporter = OTLPMetricExporter(endpoint=_resolve_endpoint(config.endpoint, 'v1/metrics'), headers=headers, **extra)
+        exporter = OTLPMetricExporter(
+            endpoint=_resolve_endpoint(config.endpoint, 'v1/metrics'), headers=headers, **extra
+        )
     else:
         exporter = OTLPMetricExporter(headers=headers, **extra)
     if headers:

@@ -4170,7 +4170,12 @@ def test_engine_env_warnings_warns_for_firestore_emulator_host_without_value():
     assert engine_env_warnings(pipe, _env_service, {'FIRESTORE_EMULATOR_HOST': '   '}) == []
     other = {'schema': 2, 'components': [{'id': 'l1', 'provider': 'rocketride.llm_openai'}]}
     assert engine_env_warnings(other, _env_service, {'FIRESTORE_EMULATOR_HOST': '127.0.0.1:59996'}) == []
-    assert engine_env_warnings({'schema': 2, 'components': 123}, _env_service, {'FIRESTORE_EMULATOR_HOST': '127.0.0.1:59996'}) == []
+    assert (
+        engine_env_warnings(
+            {'schema': 2, 'components': 123}, _env_service, {'FIRESTORE_EMULATOR_HOST': '127.0.0.1:59996'}
+        )
+        == []
+    )
 
 
 @pytest.mark.parametrize(

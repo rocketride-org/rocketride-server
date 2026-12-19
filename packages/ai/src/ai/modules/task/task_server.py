@@ -2817,8 +2817,7 @@ class TaskServer(DAPBase):
                 # Caller-scoped non-platform nodes may vary by caller; only cache platform-only/explicit defaults.
                 components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
                 cacheable = all(
-                    isinstance(c.get('provider'), str)
-                    and c['provider'].partition('.')[0] == PLATFORM_NAMESPACE
+                    isinstance(c.get('provider'), str) and c['provider'].partition('.')[0] == PLATFORM_NAMESPACE
                     for c in components
                     if c.get('provider')
                 )
@@ -3336,8 +3335,7 @@ class TaskServer(DAPBase):
                     sources=sorted(
                         str(c.get('id'))
                         for c in components
-                        if (c.get('config') or {}).get('mode') == 'Source'
-                        or is_implicit_source_node(c.get('provider'))
+                        if (c.get('config') or {}).get('mode') == 'Source' or is_implicit_source_node(c.get('provider'))
                     ),
                 )
         if not present:

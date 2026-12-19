@@ -1276,7 +1276,9 @@ class TestPreinstallHooks:
     def test_finds_hooks_anywhere_the_globs_reach(self, exe_dir):
         _write(exe_dir / '_depends_hooks.py', 'def excludes(packages): pass\n')
         _write(exe_dir / 'nodes' / 'core' / '_depends_hooks.py', 'def excludes(packages): pass\n')
-        _write(exe_dir / 'nodes' / 'demo' / '_depends_hooks.py', 'def excludes(packages): pass\n')  # outside core, ignored
+        _write(
+            exe_dir / 'nodes' / 'demo' / '_depends_hooks.py', 'def excludes(packages): pass\n'
+        )  # outside core, ignored
         _write(exe_dir / 'ai' / 'common' / 'torch' / '_depends_hooks.py', 'def excludes(packages): pass\n')
         _write(exe_dir / 'ai' / 'common' / 'torch' / 'requirements.txt')  # not a hook: wrong name, ignored
 

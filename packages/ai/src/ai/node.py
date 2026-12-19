@@ -696,6 +696,7 @@ def _install_nodes() -> Optional[List[str]]:
                 f'Refusing to run: node {node["provider"]} and another node of this run share the folder '
                 f'{node["module"]} and are served at two versions of it'
             )
+
     def _digest(folder: str, provider: str) -> Optional[str]:
         try:
             return node_packages.digest_of(folder)

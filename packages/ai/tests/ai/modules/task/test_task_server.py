@@ -1927,8 +1927,17 @@ async def test_build_spec_refuses_retired_engine_env_before_missing_credentials(
         'project_id': 'p-reducto',
         'source': 'drop_1',
         'components': [
-            {'id': 'drop_1', 'provider': 'rocketride.dropper', 'config': {'mode': 'Source', 'type': 'rocketride.dropper'}},
-            {'id': 'reducto_1', 'provider': 'rocketride.reducto', 'config': {}, 'input': [{'lane': 'tags', 'from': 'drop_1'}]},
+            {
+                'id': 'drop_1',
+                'provider': 'rocketride.dropper',
+                'config': {'mode': 'Source', 'type': 'rocketride.dropper'},
+            },
+            {
+                'id': 'reducto_1',
+                'provider': 'rocketride.reducto',
+                'config': {},
+                'input': [{'lane': 'tags', 'from': 'drop_1'}],
+            },
         ],
     }
     with pytest.raises(ValueError, match='REDUCTO_BASE_URL'):

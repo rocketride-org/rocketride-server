@@ -97,6 +97,7 @@ def _is_retired_task_token(value: Any) -> bool:
         and '/' not in value
     )
 
+
 # Remove event loop - use default which should be ProactorEventLoop
 # # Check if running on Windows
 # if platform.system() == 'Windows':
