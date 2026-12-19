@@ -36,7 +36,7 @@ import subprocess
 
 import pytest
 
-from rocketride import RocketRideClient
+from rocketride import AuthenticationException, RocketRideClient
 from rocketride.cli.commands import auth
 from rocketride_common import env as env_module
 from rocketride_common.env import load_dot_env
@@ -477,7 +477,7 @@ async def test_init_discards_rejected_stored_apikey_before_signing_in_again(work
     async def connect(uri, apikey='', on_event=None):
         attempts.append((uri, apikey))
         if apikey == bad_key:
-            raise RuntimeError('Invalid API key')
+            raise AuthenticationException({'message': 'Invalid API key'})
         return _StubClient()
 
     async def server_info(uri, timeout=None):
@@ -497,4 +497,26 @@ async def test_init_discards_rejected_stored_apikey_before_signing_in_again(work
     assert prompted == ['API key']
     assert attempts == [(URI, bad_key), (URI, KEY), (URI, KEY)]
     assert 'signing in again' in capsys.readouterr().out
+    assert f'ROCKETRIDE_APIKEY={KEY}' in _env_lines(workspace)
+
+
+async def test_init_keeps_supplied_apikey_after_transport_failure(workspace, monkeypatch):
+    """A transient connection failure before auth must not mark a supplied API key rejected."""
+    attempts = []
+
+    async def connect(uri, apikey='', on_event=None):
+        attempts.append((uri, apikey))
+        if len(attempts) == 1:
+            raise ConnectionError('connection refused')
+        return _StubClient()
+
+    async def server_info(uri, timeout=None):
+        return {'capabilities': [], 'version': '4.0.0'}
+
+    monkeypatch.setattr(auth, 'connect_client', connect)
+    monkeypatch.setattr(RocketRideClient, 'get_server_info', staticmethod(server_info))
+
+    await auth.run_init(_args('--uri', URI, '--apikey', KEY))
+
+    assert attempts == [(URI, KEY), (URI, KEY), (URI, KEY)]
     assert f'ROCKETRIDE_APIKEY={KEY}' in _env_lines(workspace)

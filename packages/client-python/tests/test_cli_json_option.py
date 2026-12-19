@@ -156,6 +156,37 @@ class TestBareJson:
             parser.parse_args(['start', '--pipeline', 'p.pipe', '--args'])
         assert exc.value.code == 2
 
+    def test_option_shaped_pipeline_args_preserved_alongside_cli_flags(self):
+        parser = cli_main.setup_parser()
+        args = parser.parse_args(
+            ['start', '--pipeline', 'p.pipe', '--args', '--trace=debugOut', '-v', '--threads', '8', '--json']
+        )
+        assert args.pipeline_args == ['--trace=debugOut', '-v']
+        assert args.threads == 8
+        assert args.json == '-'
+
+        upload = parser.parse_args(
+            [
+                'upload',
+                'sample.txt',
+                '--pipeline',
+                'p.pipe',
+                '--args',
+                '--trace=debugOut',
+                '--json',
+                '--args',
+                '--flag',
+                'val',
+            ]
+        )
+        assert upload.files == ['sample.txt']
+        assert upload.pipeline_args == ['--trace=debugOut', '--flag', 'val']
+        assert upload.json == '-'
+
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(['start', '--pipeline', 'p.pipe', '--args', '--json'])
+        assert exc.value.code == 2
+
     def test_the_diff_format_flag_is_untouched(self):
         args = cli_main.setup_parser().parse_args(['diff', '--json', 'old.pipe', 'new.pipe'])
 

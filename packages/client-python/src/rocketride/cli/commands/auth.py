@@ -72,6 +72,7 @@ from rocketride_common.provision import (
     write_if_changed,
 )
 
+from ...core.exceptions import AuthenticationException
 from ..utils.common import connect_client, disconnect_all, prompt_hidden, prompt_line, run_cli_command
 from ..utils.output import Output
 
@@ -733,10 +734,13 @@ async def run_init(args) -> int:
                 await disconnect_all()
                 have_credentials = True
                 out.line(f'Using existing credentials for {uri}.')
-            except Exception:  # noqa: BLE001
+            except AuthenticationException:
                 await disconnect_all()
                 credentials_rejected = True
                 out.line(f'Stored credentials for {uri} were rejected — signing in again.')
+            except Exception as err:  # noqa: BLE001
+                await disconnect_all()
+                out.line(f'Could not reach {uri} ({err}) — signing in again.')
         # step: a reused pair given as flags or exported in the shell is saved only into a
         # .env with no development pair, so the workspace runs without them. A pair the
         # file already holds is never replaced here (that is login's job), and the deploy

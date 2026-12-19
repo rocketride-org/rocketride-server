@@ -45,6 +45,7 @@ import { loadDotEnv } from '../src/cli/env';
 import { dotEnvStageableByGit } from '../../client-common/typescript/src/env';
 import { GITIGNORE_ENTRIES } from '../../client-common/typescript/src/provision';
 import { RocketRideClient } from '../src/client/client';
+import { AuthenticationException } from '../src/client/exceptions/index';
 
 /** Whether git is on PATH: the tracked-.env cases need it. */
 const HAVE_GIT = spawnSync('git', ['--version'], { stdio: 'ignore' }).status === 0;
@@ -421,7 +422,7 @@ describe('rocketride init .env', () => {
 		const attempts: Array<{ uri?: string; apikey?: string }> = [];
 		jest.spyOn(common, 'connectClient').mockImplementation(async (opts) => {
 			attempts.push({ uri: opts.uri, apikey: opts.apikey });
-			if (opts.apikey === badKey) throw new Error('Invalid API key');
+			if (opts.apikey === badKey) throw new AuthenticationException({ message: 'Invalid API key' });
 			return {
 				disconnect: async () => {},
 				getServices: async () => {
@@ -442,6 +443,30 @@ describe('rocketride init .env', () => {
 			{ uri: URI, apikey: KEY },
 		]);
 		expect(printed.join('\n')).toContain('signing in again');
+		expect(envLines()).toContain(`ROCKETRIDE_APIKEY=${KEY}`);
+	});
+
+	it('keeps a supplied API key eligible for retry after a transient transport failure', async () => {
+		const attempts: Array<{ uri?: string; apikey?: string }> = [];
+		jest.spyOn(common, 'connectClient').mockImplementation(async (opts) => {
+			attempts.push({ uri: opts.uri, apikey: opts.apikey });
+			if (attempts.length === 1) throw new Error('ECONNREFUSED');
+			return {
+				disconnect: async () => {},
+				getServices: async () => {
+					throw new Error('no services in this test');
+				},
+			} as unknown as RocketRideClient;
+		});
+		jest.spyOn(RocketRideClient, 'getServerInfo').mockImplementation(async () => ({ capabilities: [], version: '4.0.0' }) as unknown as Awaited<ReturnType<typeof RocketRideClient.getServerInfo>>);
+
+		await init('--uri', URI, '--apikey', KEY);
+
+		expect(attempts).toEqual([
+			{ uri: URI, apikey: KEY },
+			{ uri: URI, apikey: KEY },
+			{ uri: URI, apikey: KEY },
+		]);
 		expect(envLines()).toContain(`ROCKETRIDE_APIKEY=${KEY}`);
 	});
 });

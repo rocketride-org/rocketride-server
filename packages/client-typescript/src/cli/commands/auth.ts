@@ -45,6 +45,7 @@ import * as path from 'path';
 import { spawn, execSync } from 'child_process';
 import { Command } from 'commander';
 import { RocketRideClient } from '../../client/client';
+import { AuthenticationException } from '../../client/exceptions/index';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL } from '../../client/constants';
 import { Output } from '../output';
 import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
@@ -626,9 +627,14 @@ pair unless --no-deploy.`,
 						await probeClient.disconnect().catch(() => {});
 						haveCredentials = true;
 						out.line(`Using existing credentials for ${uri}.`);
-					} catch {
-						credentialsRejected = true;
-						out.line(`Stored credentials for ${uri} were rejected — signing in again.`);
+					} catch (err) {
+						if (err instanceof AuthenticationException) {
+							credentialsRejected = true;
+							out.line(`Stored credentials for ${uri} were rejected — signing in again.`);
+						} else {
+							const msg = err instanceof Error ? err.message : String(err);
+							out.line(`Could not reach ${uri} (${msg}) — signing in again.`);
+						}
 					}
 				}
 				// step: a reused pair given as flags or exported in the shell is saved only into a
