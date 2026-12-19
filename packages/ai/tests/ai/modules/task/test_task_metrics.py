@@ -1069,6 +1069,43 @@ def test_failing_fresh_rows_do_not_starve_existing_retries(monkeypatch):
     assert written == ['org-a', 'org-a']
 
 
+def test_higher_backoff_retry_is_not_starved_by_continual_fresh_failures(monkeypatch):
+    """A recovered row at backoff >= 2 is retried in rotation order instead of starving behind backoff-1 failures."""
+    monkeypatch.setattr(task_metrics, 'error', lambda _msg: None)
+    monkeypatch.setattr(task_metrics, 'warning', lambda _msg: None)
+
+    written: list[str] = []
+    a_fails = {'remaining': 2}
+
+    async def post(**row):
+        org = row['org_id']
+        if org.startswith('org-bad-'):
+            raise RuntimeError('fresh failure')
+        if org == 'org-a' and a_fails['remaining'] > 0:
+            a_fails['remaining'] -= 1
+            raise RuntimeError('transient')
+        written.append(org)
+        return True
+
+    async def run():
+        sink = task_metrics.UsageSink(post=post)
+        sink.post(_usage(1, billing=_attribution(org='org-a')), {'tokens': 1.0})
+        await sink.flush()  # fail 1 -> backoff=1, skips=0
+        await sink.flush()  # fail 2 -> backoff=2, skips=1
+        assert written == []
+
+        # org-a is now healthy; introduce one distinct failing fresh row per flush.
+        for i in range(4):
+            sink.post(_usage(10 + i, billing=_attribution(org=f'org-bad-{i}')), {'tokens': 1.0})
+            await sink.flush()
+
+        sink.post(_usage(99, billing=_attribution(org='org-a')), {'tokens': 2.0})
+        await sink.flush()
+
+    asyncio.run(run())
+    assert written == ['org-a', 'org-a']
+
+
 def test_usage_unwritten_at_the_engines_end_is_carried_on_and_written_later(fake_psutil, monkeypatch):
     """R308, review #6: the ledger is down when the engine ends; its usage is handed to the carrier, which writes it once up.
 

@@ -790,7 +790,8 @@ class UsageSink:
             fresh_failed = True
 
         # Step 3: previously failed writes whose per-increment backoff has elapsed,
-        # lowest backoff first so a chronically failing row does not starve a transient one
+        # in the rotation order maintained by _failed so newer lower-backoff failures
+        # cannot starve older retries with higher backoff
         due = []
         for increment_id in list(self._unconfirmed):
             if increment_id not in prior_retries:
@@ -801,11 +802,10 @@ class UsageSink:
             if state['skips'] > 0 and not force:
                 state['skips'] -= 1
                 continue
-            due.append((state['backoff'], increment_id))
-        due.sort(key=lambda item: item[0])
+            due.append(increment_id)
 
         unblocked = False
-        for _, increment_id in due:
+        for increment_id in due:
             pending = self._unconfirmed.get(increment_id)
             if pending is None:
                 continue
