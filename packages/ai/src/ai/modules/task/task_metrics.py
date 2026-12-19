@@ -30,7 +30,12 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple, Union
 from rocketlib import debug, error, warning
-from ai.llm_usage import llm_model_name_within
+from ai.llm_usage import (
+    CONST_LLM_MODEL_NAMES_MAX,
+    count_llm_model_names,
+    is_llm_model_name,
+    llm_model_name_within,
+)
 from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
     CONST_BILLING_REPORT_INTERVAL,
@@ -2246,13 +2251,24 @@ class TaskMetrics:
             control: The tree's control.
             counts: Counts by counter name.
         """
-        advisory = TaskMetrics._advisory_counts(counts)
-        for name, count in advisory.items():
-            # A model past the control's bound counts under its provider's overflow
-            booked = llm_model_name_within(control.advisory, name)
-            control.advisory[booked] = control.advisory.get(booked, 0) + count
-        if advisory:
-            self._dirty_controls.add(control.attribution.control_key)
+        advisory_counts = TaskMetrics._advisory_counts(counts)
+        if not advisory_counts:
+            return
+        advisory = control.advisory
+        held: Optional[int] = None
+        for name, count in advisory_counts.items():
+            # Count existing per-model names at most once per batch instead of
+            # rescanning control.advisory on every new or overflowing model name.
+            if name not in advisory and is_llm_model_name(name):
+                if held is None:
+                    held = count_llm_model_names(advisory, CONST_LLM_MODEL_NAMES_MAX)
+                booked = llm_model_name_within(advisory, name, held=held)
+                if booked not in advisory and is_llm_model_name(booked):
+                    held += 1
+            else:
+                booked = llm_model_name_within(advisory, name)
+            advisory[booked] = advisory.get(booked, 0) + count
+        self._dirty_controls.add(control.attribution.control_key)
 
     @staticmethod
     def _advisory_counts(counters: Dict[str, Any]) -> Dict[str, int]:

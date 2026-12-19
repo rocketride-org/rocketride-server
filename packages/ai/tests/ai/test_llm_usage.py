@@ -66,3 +66,20 @@ def test_the_longest_name_fits_what_the_engine_writes():
     longest = llm_usage_name('llm.cache_write', 'p' * CONST_LLM_LABEL_MAX, 'm' * CONST_LLM_LABEL_MAX)
     assert longest.endswith('m' * CONST_LLM_LABEL_MAX)
     assert len(longest) <= CONST_NAME_MAX
+
+
+def test_precomputed_held_avoids_rescanning_and_matches_full_scan():
+    from ai.llm_usage import count_llm_model_names, is_llm_model_name
+
+    table = {f'llm.input:openai:m{i}': 1 for i in range(3)}
+    table['llm.input:openai:other'] = 9
+    table['pages'] = 2
+    assert is_llm_model_name('llm.input:openai:m0') is True
+    assert is_llm_model_name('llm.input:openai:other') is False
+    assert is_llm_model_name('pages') is False
+    assert count_llm_model_names(table) == 3
+    assert count_llm_model_names(table, limit=2) == 2
+
+    # Explicit held skips scanning the dict (even an empty dict with held=3 overflows)
+    assert llm_model_name_within({}, 'llm.input:openai:new', 3, held=3) == 'llm.input:openai:other'
+    assert llm_model_name_within({}, 'llm.input:openai:new', 3, held=2) == 'llm.input:openai:new'

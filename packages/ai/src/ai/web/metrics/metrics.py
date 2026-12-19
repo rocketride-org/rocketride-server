@@ -144,7 +144,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ai.constants import CONST_COUNTER_MAX, CONST_TIMER_MAX
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT as _LINE_LIMIT
-from ai.llm_usage import llm_model_name_within as _llm_model_name_within
+from ai.llm_usage import (
+    is_llm_model_name as _is_llm_model_name,
+    llm_model_name_within as _llm_model_name_within,
+)
 
 
 # ============================================================================
@@ -517,6 +520,7 @@ class MetricsManager:
         '_lock',
         '_traces',
         '_dirty_traces',
+        '_llm_models',
         '_request',
         '_issued',
         '_step',
@@ -576,6 +580,8 @@ class MetricsManager:
         # undelivered closed trees), so _build_snapshot() only ships dirty/closed
         # traces instead of re-emitting every idle open trace on every request.
         self._dirty_traces: set = set()
+        # Per-kind count of non-overflow per-model LLM names in _timers/_counters
+        self._llm_models: Dict[str, int] = {'timers': 0, 'counters': 0}
         # The trees whose final state has been delivered, oldest first
         self._delivered: set = set()
         self._delivered_order: deque = deque()
@@ -611,6 +617,7 @@ class MetricsManager:
             self._unattributed = {'timers': {}, 'counters': {}}
             self._traces.clear()
             self._dirty_traces.clear()
+            self._llm_models = {'timers': 0, 'counters': 0}
             self._delivered.clear()
             self._delivered_order.clear()
             # A binding of the task before books nothing more
@@ -807,6 +814,7 @@ class MetricsManager:
                 # a close waits for the last one to be released
                 'holds': 0,
                 'close_requested': False,
+                'llm_models': {'timers': 0, 'counters': 0},
             }
             self._dirty_traces.add(trace_id)
         return bucket
@@ -828,13 +836,16 @@ class MetricsManager:
         # the tree's final state is already delivered: totals only
         if trace_id is None or trace_id in self._delivered:
             return
-        table = self._bucket(trace_id)[kind]
+        bucket = self._bucket(trace_id)
+        table = bucket[kind]
         # A model past the tree's per-model LLM bound books under its provider's overflow
-        name = _llm_model_name_within(table, name)
+        name = _llm_model_name_within(table, name, held=bucket['llm_models'][kind])
         # A node's new name past the tree's bound is left out and counted
         if name not in table and not is_engine_name(name) and _node_names(table) >= _TREE_NAMES_MAX:
             self._drop_name(name)
             return
+        if name not in table and _is_llm_model_name(name):
+            bucket['llm_models'][kind] += 1
         table[name] = _bounded(kind, table.get(name, 0) + value)
         self._dirty_traces.add(trace_id)
 
@@ -932,7 +943,9 @@ class MetricsManager:
             return
         # A model past the engine's per-model LLM bound books under its provider's overflow; the
         # tree applies its own bound to the name as it came
-        booked = _llm_model_name_within(table, name)
+        booked = _llm_model_name_within(table, name, held=self._llm_models[kind])
+        if booked not in table and _is_llm_model_name(booked):
+            self._llm_models[kind] += 1
         table[booked] = _bounded(kind, table.get(booked, 0) + value)
         if tree:
             self._book_trace(kind, name, value, trace_id)

@@ -23,7 +23,7 @@ either process may load:
   ``llm.<kind>:<provider>``, never the model ids (``fold_llm_models``).
 """
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 #: The most distinct per-model LLM names (``llm.<kind>:<provider>:<model>``)
 #: one table holds: the engine's counters, each request tree's, and each
@@ -77,7 +77,30 @@ def _parts(name: str):
     return tuple(parts) if len(parts) == 3 else None
 
 
-def llm_model_name_within(table: Dict[str, Any], name: str, limit: int = CONST_LLM_MODEL_NAMES_MAX) -> str:
+def is_llm_model_name(name: str) -> bool:
+    """Whether ``name`` is a per-model LLM name (3-part ``llm.<kind>:<provider>:<model>`` excluding ``:other``)."""
+    parts = _parts(name)
+    return parts is not None and parts[2] != _OTHER
+
+
+def count_llm_model_names(table: Dict[str, Any], limit: Optional[int] = None) -> int:
+    """Count distinct non-overflow per-model LLM names in ``table``, stopping early at ``limit`` if given."""
+    held = 0
+    for key in table:
+        if is_llm_model_name(key):
+            held += 1
+            if limit is not None and held >= limit:
+                return held
+    return held
+
+
+def llm_model_name_within(
+    table: Dict[str, Any],
+    name: str,
+    limit: int = CONST_LLM_MODEL_NAMES_MAX,
+    *,
+    held: Optional[int] = None,
+) -> str:
     """
     The name a per-model LLM count is booked under in ``table``: its own, or its provider's overflow.
 
@@ -90,6 +113,8 @@ def llm_model_name_within(table: Dict[str, Any], name: str, limit: int = CONST_L
         table: The names already booked.
         name: The name to book.
         limit: The most per-model names the table may hold.
+        held: Optional pre-computed count of non-overflow per-model names
+            already in ``table`` so callers booking batches avoid rescanning.
 
     Returns:
         The name to book under.
@@ -102,11 +127,8 @@ def llm_model_name_within(table: Dict[str, Any], name: str, limit: int = CONST_L
         return f'{parts[0]}:{_label(parts[1])}:{_OTHER}'
     if name in table:
         return name
-    held = 0
-    for key in table:
-        held_parts = _parts(key)
-        if held_parts is not None and held_parts[2] != _OTHER:
-            held += 1
+    if held is None:
+        held = count_llm_model_names(table, limit)
     return name if held < limit else f'{parts[0]}:{parts[1]}:{_OTHER}'
 
 
