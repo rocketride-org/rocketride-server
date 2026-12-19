@@ -2096,3 +2096,56 @@ async def test_run_log_drops_status_metrics_and_samples_status_counts(istore, sp
     counts = [ln for ln in lines if ln.get('event') == 'apaevt_status_counts']
     assert [ln['body']['eventTime'] for ln in counts] == [1000.0, 1005.1, 1010.2]
     await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_segment_bytes_releases_lease_when_cancelled(istore, spool_root, monkeypatch):
+    """Regression R14-C07-05-b2: cancelling _segment_bytes mid-read still releases
+    its spool lease after the worker thread closes the file handle."""
+    import builtins
+    import threading
+
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('hello')))
+    local_path = writer._spool_path(0)
+    assert os.path.exists(local_path)
+
+    entered = threading.Event()
+    proceed = threading.Event()
+    real_open = builtins.open
+
+    def gated_open(file, *args, **kwargs):
+        if file == local_path:
+            entered.set()
+            proceed.wait(timeout=5.0)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, 'open', gated_open)
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    task = asyncio.create_task(reader._segment_bytes(0))
+    try:
+        for _ in range(200):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.005)
+        assert entered.is_set(), 'worker never entered local spool open()'
+        assert run_log.LEASES._leases.get(local_path, 0) == 1
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # Lease stays held while the worker thread still has the file open
+        assert run_log.LEASES._leases.get(local_path, 0) == 1
+    finally:
+        proceed.set()
+
+    # Allow the shielded worker's call_soon_threadsafe(LEASES.release) to drain
+    for _ in range(200):
+        if run_log.LEASES._leases.get(local_path, 0) == 0:
+            break
+        await asyncio.sleep(0.005)
+    assert run_log.LEASES._leases.get(local_path, 0) == 0
+    await writer.end_run('ok')

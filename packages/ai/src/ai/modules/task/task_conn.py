@@ -61,6 +61,7 @@ of concerns through specialized command handler classes.
 
 import asyncio
 import inspect
+import json
 import time
 from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
 from rocketride import EVENT_TYPE
@@ -508,6 +509,53 @@ class TaskConn(
         self._messages_out += 1
         # Update last activity timestamp so idle-time tracking stays accurate
         self._last_activity = time.time()
+
+        # Offload large successful rrext_log segment chunk responses (freshly constructed
+        # immutable primitives) to a worker thread so multi-megabyte JSON serialization does
+        # not stall unrelated clients on the event loop (R14-C07-05-b2). Re-check R324
+        # session standing after the await so a deauth or principal change mid-encode
+        # never leaks the prior session's log chunk onto the wire.
+        body = message.get('body')
+        if (
+            message.get('type') == 'response'
+            and message.get('command') == 'rrext_log'
+            and message.get('success') is True
+            and isinstance(body, dict)
+            and isinstance(body.get('data'), str)
+            and len(body['data']) >= 65536
+        ):
+            transport = getattr(self, '_transport', None)
+            debug_on = getattr(transport, '_debug_protocol_on', None)
+            if (
+                transport is not None
+                and inspect.iscoroutinefunction(getattr(transport, 'send_text_raw', None))
+                and 'send' not in getattr(transport, '__dict__', {})
+                and not (callable(debug_on) and debug_on())
+            ):
+                proto = self._protocol
+                epoch = getattr(self, '_session_epoch', 0)
+                standing = holding_standing(self)
+
+                def _encode_log_response() -> str:
+                    out = run_log_seal.backstop(message)
+                    if proto == 1:
+                        out = legacy_wire.encode(out)
+                    return json.dumps(out)
+
+                text = await asyncio.to_thread(_encode_log_response)
+                if getattr(self, '_session_epoch', 0) != epoch and holding_standing(self) != standing:
+                    self.debug_message('The reply to \'rrext_log\' was withheld: the session changed')
+                    refusal = self.build_exception(
+                        {'seq': message.get('request_seq'), 'command': message.get('command')},
+                        SessionChanged(REPLY_SESSION_CHANGED),
+                    )
+                    if self._protocol == 1:
+                        refusal = legacy_wire.encode(refusal)
+                    await super().send(refusal)
+                    return
+                await transport.send_text_raw(text)
+                return
+
         # No client ever receives a sealed span's token (run_log_seal): every reader serves one as ``***``, and this
         # is the last check, for a path that does not; the message is the same object when it holds none
         message = run_log_seal.backstop(message)

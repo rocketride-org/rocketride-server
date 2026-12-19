@@ -717,3 +717,58 @@ def test_the_typescript_clients_fixture_is_what_the_view_serves():
                 copy.feed(data)
             assert copy.events == expected['events']
             assert (copy.keyframe or {}).get('status') == expected['keyframeStatus']
+
+
+def test_stamped_users_dedups_and_caches_across_chunks(monkeypatch):
+    """Regression R14-C07-05-b2: _stamped_users deduplicates repeated userIds before
+    json.loads, and reader_view_segment caches the full segment's stamped-user set
+    by content digest so multi-chunk single-user reads scan once instead of O(K^2)."""
+    from ai.modules.task import run_log_view as view_mod
+
+    # 1. Deduplication: 500 identical userIds -> 1 json.loads call
+    one_line = b'{"type":"event","event":"apaevt_flow","body":{"userId":"alice","x":"' + b'a' * 120 + b'"}}\n'
+    raw_single = one_line * 500  # > 64 KiB
+    assert len(raw_single) > view_mod._STAMPED_USERS_CACHE_MIN_BYTES
+
+    with view_mod._STAMPED_USERS_LOCK:
+        view_mod._STAMPED_USERS_CACHE.clear()
+
+    loads_calls = 0
+    real_loads = view_mod.json.loads
+
+    def counting_loads(*args, **kwargs):
+        nonlocal loads_calls
+        loads_calls += 1
+        return real_loads(*args, **kwargs)
+
+    stamped_calls = 0
+    real_stamped = view_mod._stamped_users
+
+    def counting_stamped(data: bytes) -> set:
+        nonlocal stamped_calls
+        stamped_calls += 1
+        return real_stamped(data)
+
+    monkeypatch.setattr(view_mod.json, 'loads', counting_loads)
+    monkeypatch.setattr(view_mod, '_stamped_users', counting_stamped)
+
+    # Fetch 10 chunks across the single-user segment -> _stamped_users runs ONCE and json.loads runs ONCE
+    step = len(one_line) * 50
+    for i in range(10):
+        start = i * step
+        end = start + step
+        chunk = reader_view_segment(raw_single, start, end, 'alice', view=VIEW_FULL)
+        assert chunk == raw_single[start:end].decode('utf-8')
+
+    assert stamped_calls == 1
+    assert loads_calls == 1
+
+    # 2. Multi-user segment: a second user at the end still allows early single-user chunks to fast-path
+    #    and still strips/filters once the second user appears.
+    bob_status = b'{"type":"event","event":"apaevt_status_update","body":{"userId":"bob","shared":true,"totalCount":5}}\n'
+    raw_mixed = one_line * 500 + bob_status
+    chunk_early = reader_view_segment(raw_mixed, 0, step, 'alice', view=VIEW_FULL)
+    assert chunk_early == raw_mixed[0:step].decode('utf-8')
+    chunk_tail = reader_view_segment(raw_mixed, len(one_line) * 500, len(raw_mixed), 'alice', view=VIEW_FULL)
+    parsed_tail = real_loads(chunk_tail)
+    assert 'totalCount' not in parsed_tail['body']
