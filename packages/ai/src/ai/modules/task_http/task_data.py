@@ -500,27 +500,28 @@ class RequestProcessing:
                 self._client.debug_message('No form data found')
                 return dataResults
 
-            # Extract just the keys to count duplicates
-            all_keys = [key for key, value in all_items]
-
-            # First pass: count occurrences of each key
-            key_counts = {}
-            for key in all_keys:
+            # First pass: count occurrences of each key and reserve every
+            # submitted name so generated suffixes never shadow a submitted
+            # field (e.g. file, file, file_0 -> file_1, file_2, file_0),
+            # matching modules/mcp/apps.py::_allocate_keys.
+            key_counts: Dict[str, int] = {}
+            for key, _ in all_items:
                 key_counts[key] = key_counts.get(key, 0) + 1
+            taken: Set[str] = set(key_counts)
 
             # Second pass: create unique keys and form items in submission order
-            key_counters = {}  # Track current counter for each key
+            key_counters: Dict[str, int] = {}  # Track next suffix index for each repeated key
             form_items = []
 
             for key, value in all_items:
                 # Determine unique key based on whether this key appears multiple times
                 if key_counts[key] > 1:
-                    # Key appears multiple times, use counter
-                    if key not in key_counters:
-                        key_counters[key] = 0
-                    else:
-                        key_counters[key] += 1
-                    unique_key = f'{key}_{key_counters[key]}'
+                    index = key_counters.get(key, 0)
+                    while f'{key}_{index}' in taken:
+                        index += 1
+                    unique_key = f'{key}_{index}'
+                    taken.add(unique_key)
+                    key_counters[key] = index + 1
                 else:
                     # Key is unique, use as-is
                     unique_key = key
