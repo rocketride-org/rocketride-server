@@ -21,29 +21,33 @@
 # SOFTWARE.
 # =============================================================================
 
-# ------------------------------------------------------------------------------
-# This class controls the data shared between all threads for the task
-# ------------------------------------------------------------------------------
+from typing import Optional
+
 from rocketlib import IGlobalBase
 
+from .smb import SmbTarget
 
-# ----------------------------------
-# Define the IGlobal C++ will call
-# ----------------------------------
+
 class IGlobal(IGlobalBase):
-    def beginGlobal(self):
-        """Call from engLib, task startup hook.
+    """
+    Global state for the Text Output node: one caller's SMB share and its sessions.
 
-        Intentionally a no-op: `IEndpoint.py` resolves this node's dependencies
-        with `depends()` at module import time, so there is nothing left to
-        prepare once the task begins.
-        """
-        pass
+    The share's settings are read from the resolved config, checked, and the
+    share is signed in to on sessions of this global's own, so no other
+    configuration in the process can reach them.
+    """
 
-    def endGlobal(self):
-        """Call from engLib, task teardown hook.
+    target: Optional[SmbTarget] = None
 
-        Intentionally a no-op: the SMB client owns its own connection state and
-        `beginGlobal` allocates nothing that needs releasing here.
-        """
-        pass
+    def beginGlobal(self) -> None:
+        """Read the share's settings from the resolved config, refuse what validation refuses, and sign in."""
+        target = SmbTarget(self.config)
+        # Checks first, then the sign-in; a failed start closes what it opened
+        target.open()
+        self.target = target
+
+    def endGlobal(self) -> None:
+        """Close this global's SMB connections and sessions."""
+        target, self.target = self.target, None
+        if target is not None:
+            target.close()

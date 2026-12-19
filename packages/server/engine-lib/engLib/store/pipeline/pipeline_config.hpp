@@ -37,6 +37,24 @@ public:
     json::Value &components() noexcept {
         return m_root["pipeline"]["components"];
     }
+
+    /**
+     * @brief Whether a component entry is a note, not a node.
+     *
+     * @details The canvas keeps a sticky note in a pipeline's components, so
+     * the document it saves holds its notes: an entry whose provider is
+     * "annotation". It names no service and is never built: no input or
+     * control reaches it, so the stack walk never meets it. A check that
+     * judges a component as a node passes over it. The provider is what
+     * tells: it is the one field every reader of a component already reads,
+     * and a pipeline written without the canvas has no `ui`.
+     *
+     * @param component One entry of the pipeline's components.
+     */
+    static bool isNote(const json::Value &component) noexcept {
+        return component.isObject() &&
+               component.lookup<Text>("provider", "") == "annotation";
+    }
     bool hasSource() const noexcept;
     json::Value &source() noexcept { return components()[m_sourcePos]; }
     json::Value &sourceConfig() noexcept { return source()["config"]; }

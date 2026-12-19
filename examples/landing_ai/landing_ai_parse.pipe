@@ -4,11 +4,11 @@
   "components": [
     {
       "id": "dropper_1",
-      "provider": "dropper",
+      "provider": "rocketride.dropper",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "dropper"
+        "type": "rocketride.dropper"
       },
       "ui": {
         "position": {
@@ -21,7 +21,7 @@
     },
     {
       "id": "landing_ai_parse_1",
-      "provider": "landing_ai_parse",
+      "provider": "rocketride.landing_ai_parse",
       "config": {"model": "dpt-2-latest"},
       "ui": {
         "position": {
@@ -40,7 +40,7 @@
     },
     {
       "id": "response_text_1",
-      "provider": "response_text",
+      "provider": "rocketride.response_text",
       "config": {
         "laneName": "text"
       },
@@ -61,7 +61,7 @@
     },
     {
       "id": "response_table_1",
-      "provider": "response_table",
+      "provider": "rocketride.response_table",
       "config": {
         "laneName": "table"
       },

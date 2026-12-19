@@ -75,3 +75,42 @@ describe('DataPipe trace level', () => {
 		expect('pipelineTraceLevel' in argumentsOf(sent[0])).toBe(false);
 	});
 });
+
+describe("submit()'s trace level", () => {
+	/**
+	 * Run one submit() through a client whose requests are answered from here and recorded.
+	 *
+	 * @param serverFeatures - What the server named at login
+	 * @param onSSE - An SSE callback, or none
+	 * @returns Every request the client sent
+	 */
+	async function submitted(serverFeatures: string[], onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<Packet[]> {
+		const sent: Packet[] = [];
+		const client = new RocketRideClient({ uri: 'ws://127.0.0.1:9', auth: 'test' });
+		(client as unknown as { _connectResult: Packet })._connectResult = { serverFeatures };
+		(client as unknown as { request: (request: Packet) => Promise<Packet> }).request = async (request: Packet) => {
+			sent.push(request);
+			return { success: true, body: { token: '=control/abcd', address: 'acme.docBrain.src', pipeId: 7 } };
+		};
+
+		await client.submit({ name: 'acme.docBrain', data: 'hello', pipelineTraceLevel: 'full', onSSE });
+		return sent;
+	}
+
+	it('rides the inline request', async () => {
+		const sent = await submitted(['process']);
+
+		expect(sent.map((packet) => packet.command)).toEqual(['rrext_submit']);
+		expect(argumentsOf(sent[0]).pipelineTraceLevel).toBe('full');
+	});
+
+	it('rides the open of the pipe the payload streams through, as a pipe given it sends it', async () => {
+		// A server that does not stamp a one-frame request's events gets an SSE caller's payload through a pipe
+		const sent = await submitted([], async () => {});
+
+		const opens = sent.filter((packet) => argumentsOf(packet)?.subcommand === 'open');
+		expect(opens).toHaveLength(1);
+		expect(argumentsOf(opens[0]).pipelineTraceLevel).toBe('full');
+		expect(sent.filter((packet) => argumentsOf(packet)?.subcommand === 'write').every((packet) => !('pipelineTraceLevel' in argumentsOf(packet)))).toBe(true);
+	});
+});

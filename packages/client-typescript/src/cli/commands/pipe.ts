@@ -32,7 +32,7 @@
  */
 
 import { Command } from 'commander';
-import { runCliCommand } from '../common';
+import { addJsonOption, runCliCommand } from '../common';
 import type { ConnectionOptions } from '../common';
 import type { Output } from '../output';
 
@@ -88,14 +88,14 @@ Examples:
 		);
 
 	// ── pipe new ─────────────────────────────────────────────────────────
-	pipeCmd
+	const newCmd = pipeCmd
 		.command('new <id>')
 		.description('Scaffold a new pipeline under ./pipelines/<id>/: the .pipe with its store block, README.md and assets/')
 		.option('--name <text>', 'Display name (default: the id)')
 		.option('--dir <dir>', 'Pipelines directory, relative to the workspace (default: pipelines)')
 		.option('--workspace <dir>', 'Workspace root (default: current directory)')
-		.option('--json [file]', 'Output the result as a JSON value (to stdout, or to the given file)')
 		.action(async (id, options) => {
 			await runCliCommand(options, (out) => executePipeNew(id, options, out));
 		});
+	addJsonOption(newCmd);
 }

@@ -25,8 +25,8 @@
 
 """The server's outbound CA, set for one test, and what a client's TLS context trusts.
 
-A node trusts the usual roots, the operator's CA (the server's ``RR_OUTBOUND_CA_FILE``, which an
-engine reads from its launch line) and its connection's own CA through
+A node trusts the usual roots, the operator's CA (``RR_OUTBOUND_CA_FILE``, which a task reads
+from its own environment as it starts) and its connection's own CA through
 ``ai.common.utils.outbound``. ``operator_ca`` sets the operator's CA for one test on the real
 module, loaded from its file (``_real_utils``) and put where a node imports it from, so a node test
 that stands in for ``ai`` still builds its context with the real helper. ``private_ca`` makes a CA

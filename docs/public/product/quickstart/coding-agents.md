@@ -145,13 +145,13 @@ Save this pipeline as `code.pipe`. Its `project_id` names the pipeline; the engi
 cat > code.pipe <<'EOF'
 {
   "components": [
-    { "id": "in", "provider": "webhook", "config": {} },
-    { "id": "parse", "provider": "parse", "config": {}, "input": [{ "lane": "tags", "from": "in" }] },
-    { "id": "code", "provider": "preprocessor_code", "config": {}, "input": [{ "lane": "text", "from": "parse" }] },
-    { "id": "parts", "provider": "response_documents", "config": {}, "input": [{ "lane": "documents", "from": "code" }] },
-    { "id": "text", "provider": "response_text", "config": {}, "input": [{ "lane": "text", "from": "parse" }] },
-    { "id": "hash", "provider": "hash", "config": {}, "input": [{ "lane": "tags", "from": "in" }] },
-    { "id": "sum", "provider": "response_hash", "config": {}, "input": [{ "lane": "tags", "from": "hash" }] }
+    { "id": "in", "provider": "rocketride.webhook", "config": {} },
+    { "id": "parse", "provider": "rocketride.parse", "config": {}, "input": [{ "lane": "tags", "from": "in" }] },
+    { "id": "code", "provider": "rocketride.preprocessor_code", "config": {}, "input": [{ "lane": "text", "from": "parse" }] },
+    { "id": "parts", "provider": "rocketride.response_documents", "config": {}, "input": [{ "lane": "documents", "from": "code" }] },
+    { "id": "text", "provider": "rocketride.response_text", "config": {}, "input": [{ "lane": "text", "from": "parse" }] },
+    { "id": "hash", "provider": "rocketride.hash", "config": {}, "input": [{ "lane": "tags", "from": "in" }] },
+    { "id": "sum", "provider": "rocketride.response_hash", "config": {}, "input": [{ "lane": "tags", "from": "hash" }] }
   ],
   "source": "in",
   "schema": 2,

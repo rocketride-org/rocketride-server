@@ -313,9 +313,9 @@ ErrorOr<ServiceEndpoint> IServiceEndpoint::getEndpoint(
             // We need a source endpoint - generate it
             defaultServiceConfig = R"(
                         {
-                            "key": "null://*",
+                            "key": "rocketride.null://*",
                             "name": "Null endpoint",
-                            "type": "null",
+                            "type": "rocketride.null",
                             "mode": "source",
                             "parameters": {}
                         }
@@ -327,9 +327,9 @@ ErrorOr<ServiceEndpoint> IServiceEndpoint::getEndpoint(
             // We need a target endpoint - generate it
             defaultServiceConfig = R"(
                         {
-                            "key": "null://*",
+                            "key": "rocketride.null://*",
                             "name": "Null endpoint",
-                            "type": "null",
+                            "type": "rocketride.null",
                             "mode": "target",
                             "parameters": {}
                         }

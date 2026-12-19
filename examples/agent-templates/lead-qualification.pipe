@@ -2,16 +2,16 @@
 	"components": [
 		{
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"id": "qualifier_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": {
 				"instructions": [
 					"You qualify inbound sales leads. From the message, extract company, role, team size and need. Use the Python tool to compute a score: team size 50 or more gives 40 points, 10 to 49 gives 20, under 10 gives 5; a role containing 'head', 'director', 'vp' or 'cto' gives 30; a stated need with a timeline gives 30.",
@@ -28,7 +28,7 @@
 		},
 		{
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"config": {
 				"model": "claude-haiku-4-5"
 			},
@@ -41,7 +41,7 @@
 		},
 		{
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"config": {},
 			"control": [
 				{
@@ -52,9 +52,9 @@
 		},
 		{
 			"id": "tool_python_1",
-			"provider": "tool_python",
+			"provider": "rocketride.tool_python",
 			"config": {
-				"type": "tool_python"
+				"type": "rocketride.tool_python"
 			},
 			"control": [
 				{
@@ -65,7 +65,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": {
 				"laneName": "answers"
 			},

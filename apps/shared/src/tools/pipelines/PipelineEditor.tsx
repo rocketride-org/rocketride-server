@@ -17,10 +17,10 @@
 //
 // What a HOST still owns is the DOCUMENT and its policy, expressed as
 // {@link IPipelineEditorHost}: where the bytes live (save/publish snapshot),
-// how a run is launched (settings resolution, dirty-save choreography), how
-// a subscription is sold, and where links open. VS Code implements it over
-// its TextDocument and host.pipeline.* ops; the cloud implements it over the
-// Documents store. Neither reimplements anything above.
+// how a run is launched (settings resolution, dirty-save choreography), and
+// where links open. VS Code implements it over its TextDocument and
+// host.pipeline.* ops; the cloud implements it over the Documents store.
+// Neither reimplements anything above.
 // =============================================================================
 
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
@@ -124,10 +124,6 @@ export interface IPipelineEditorHost {
 	 *  pressed Play for its front end then stops waiting for it). A host that
 	 *  cannot tell returns nothing. */
 	runAction(action: 'run' | 'stop' | 'restart', source?: string): void | Promise<boolean>;
-	/** Whether running is paid for; gates run affordances. */
-	isSubscribed: boolean;
-	/** Opens the host's subscription/checkout flow (the lock icon's click). */
-	promptSubscribe(): void;
 	/** Opens a docs URL in the host's browser (node documentation, the
 	 *  endpoint modal's links). Never a node's front end: that is `openTool`. */
 	openLink(url: string, displayName?: string): void;
@@ -785,7 +781,6 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				canvasGate={canvasGate}
 				isConnected={isConnected}
 				{...(host.cloudConnectionConfigured !== undefined ? { cloudConnectionConfigured: host.cloudConnectionConfigured } : {})}
-				isSubscribed={host.isSubscribed}
 				statusMap={statusMap}
 				serverHost={serverHost}
 				isDirty={host.isDirty}

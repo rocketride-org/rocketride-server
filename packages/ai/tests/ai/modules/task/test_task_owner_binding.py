@@ -57,7 +57,7 @@ PIPELINE = {
     'schema': 2,
     'project_id': 'proj-tk',
     'source': 'src',
-    'components': [{'id': 'src', 'provider': 'webhook', 'config': {}}],
+    'components': [{'id': 'src', 'provider': 'rocketride.webhook', 'config': {}}],
 }
 
 
@@ -139,7 +139,7 @@ def _live_run(user_id='user-1', complete=False):
     control.developer_id = 'acme'
     control.pipeline = json.loads(json.dumps(PIPELINE))
     control.source = 'src'
-    control.provider = 'webhook'
+    control.provider = 'rocketride.webhook'
     control.project_id = 'proj-tk'
     control.address = ADDRESS
     control.id = ADDRESS
@@ -155,6 +155,8 @@ def _live_run(user_id='user-1', complete=False):
         engine_key=content.key(rung='spec', owner_id=user_id),
         wait_for_running=AsyncMock(),
         stop_task=AsyncMock(),
+        # A launch that reuses the run records activity on its engine too (TaskControl.touch)
+        note_activity=MagicMock(),
     )
     return control
 

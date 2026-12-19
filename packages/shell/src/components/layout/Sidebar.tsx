@@ -144,7 +144,8 @@ export interface SidebarProps {
 	account: ShellAccountConfig;
 	/** When true, the app switcher submenu in the footer is hidden. */
 	hideAppSwitcher?: boolean;
-	/** Callback to open a shell overlay (account, settings, environment). */
+	/** Callback to open a shell overlay (account, settings). 'environment'
+	 *  stays in the frozen type; the sidebar never requests it. */
 	onOverlay: (overlay: 'account' | 'settings' | 'environment') => void;
 	/**
 	 * Server-probed edition flag (the 'saas' capability from the bootstrap

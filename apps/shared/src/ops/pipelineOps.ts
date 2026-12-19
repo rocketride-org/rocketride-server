@@ -39,7 +39,6 @@ export interface PipelineLoadPayload {
 	project?: unknown;
 	viewState: Record<string, unknown>;
 	statuses: Record<string, unknown>;
-	isSubscribed: boolean;
 	isDirty: boolean;
 	isNew: boolean;
 	isReadonly?: boolean;
@@ -72,10 +71,9 @@ export interface PipelineHostOpMap extends ShellOpMap {
 	'host.pipeline.oauthStart': ShellOpSpec<{ doc: string; url: string }, void>;
 	/** Runs (or restarts) the document's pipeline: the host saves first
 	 *  (untitled documents drive the OS Save dialog; a cancelled dialog
-	 *  cancels the run), injects run policy, and gates on the subscription
-	 *  (the gate pushes checkout:required back to the panel). Answers whether
-	 *  a run was started: false when the gate, the save or the start stopped
-	 *  it. */
+	 *  cancels the run) and injects run policy. Answers whether a run was
+	 *  started: false when the save or the start stopped it. A run needs
+	 *  tokens only; the server refuses one when the org has none. */
 	'host.pipeline.run': ShellOpSpec<{ doc: string; source?: string; action: 'run' | 'restart' }, boolean>;
 	/** Stops the document's running source. */
 	'host.pipeline.stop': ShellOpSpec<{ doc: string; source: string }, void>;

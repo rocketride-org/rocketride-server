@@ -26,9 +26,11 @@ Weaviate save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no server: the
-collection name follows Weaviate's rule. A save runs on the server's event loop, so nothing here calls Weaviate:
-a wrong key, an unreachable host or a closed gRPC port is reported when the
-store opens its client (``weaviate.Store.__init__``).
+collection name follows Weaviate's rule. Nothing is probed: where the server
+is, its gRPC port and its key belong to the node's connection in the
+keyring, which a save does not open. A wrong key, an unreachable server or a
+closed gRPC port is reported when the IGlobal opens the caller's client
+(``weaviate.open_client``).
 """
 
 import re
@@ -69,8 +71,8 @@ class IValidator(IValidatorBase):
         Validate the stored config: its shape, then, unless ``syntaxOnly``, the local checks.
 
         Nothing here leaves the process (R418): a save runs on the server's
-        event loop. The server, the key and the gRPC port are checked when
-        the store opens its client.
+        event loop. The server, its gRPC port and its key are the
+        connection's, checked when the IGlobal opens the caller's client.
 
         Args:
             syntaxOnly (bool): True checks the shape only.

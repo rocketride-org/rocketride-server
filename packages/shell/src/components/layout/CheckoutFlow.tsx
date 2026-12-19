@@ -29,6 +29,7 @@ import { CheckoutModal } from '../../modules/checkout';
 import type { CheckoutPlan, PromoValidation } from '../../modules/checkout';
 import { ConnectionManager } from '../../connection/connection';
 import type { AppManifestEntry } from '../workspace/types';
+import { PLATFORM_APP_ID } from '../../modules/billing/platform';
 
 // =============================================================================
 // COMPONENT
@@ -143,8 +144,9 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 				setCheckoutApp(null);
 				setPresetPlan(null);
 				setPresetPromo(null);
-				cm.emit('shell:switchApp', { appId });
-				cm.emit('shell:statusMessage', { message: `Welcome to ${appName}. Your plan is now active.` });
+				// The platform app is open to billing staff only: its buyer has no app to switch to and stays where they are.
+				if (appId !== PLATFORM_APP_ID) cm.emit('shell:switchApp', { appId });
+				cm.emit('shell:statusMessage', { message: appId === PLATFORM_APP_ID ? 'Your plan is now active.' : `Welcome to ${appName}. Your plan is now active.` });
 				// Auto-clear so the confirmation doesn't linger in the status bar.
 				// Tracked in a ref so it's cancelled if we unmount before it fires.
 				if (statusClearTimer.current) clearTimeout(statusClearTimer.current);
