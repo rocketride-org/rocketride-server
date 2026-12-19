@@ -947,6 +947,49 @@ class Resolution(NamedTuple):
     artifact: Optional[Dict[str, Any]] = None
 
 
+# The refusals that say a run ended and nothing more (``_says_run_ended``)
+_RUN_ENDED_CODES = frozenset(
+    {TaskError.ENGINE_UNAVAILABLE, TaskError.NOT_REGISTERED, TaskError.STOPPED, TaskError.COMPLETED}
+    | {TaskError.ENGINE_START_FAILED}
+)
+
+
+def _says_run_ended(error: RuntimeError) -> bool:
+    """Whether a refusal says only that the run ended or left its engine (an engine stopped early raises a bare one)."""
+    if isinstance(error, TaskError):
+        reason = getattr(error, 'reason', None)
+        return error.code in _RUN_ENDED_CODES and reason in (None, 'superseded', 'stopping')
+    return type(error) is RuntimeError
+
+
+class CopyAsItIs(NamedTuple):
+    """
+    A run as a call by name found it (``TaskServer.copy_as_it_is``).
+
+    Attributes:
+        label: The copy as the server log names it (``copy_label``).
+        pipeline: Its pipeline, the object itself: every move and every restart of a run gives it a new one.
+    """
+
+    label: str
+    pipeline: Dict[str, Any]
+
+
+class LeftCopy(NamedTuple):
+    """
+    A copy a call by name had chosen and could not use, so the call looks again.
+
+    Made by ``TaskServer.copy_withdrawn`` and ``copy_moved``, and by the resolver for a version without the source.
+
+    Attributes:
+        copy: The copy as the server log names it (``@me v2``, ``@team team-1 v1``).
+        why: Why it was left.
+    """
+
+    copy: str
+    why: str
+
+
 # How long one identity push (``apaext_account``) may take to reach its
 # client. The refreshes of a connection run in turn, so a client that stopped
 # reading its socket would otherwise hold back every later refresh of that
@@ -2279,61 +2322,215 @@ class TaskServer(DAPBase):
         # source yields to the next candidate in both modes (_artifact_source),
         # so discovery and execution pick the same publication. A held refusal
         # (an ambiguous rung) is raised where it stands
-        state_epoch = time.monotonic()
-        candidates = [
-            c
-            for c in await self._candidates(target.address, account_info, require, rungs, plan, expect_pin=expect_pin)
-            if _held(c)
-        ]
-        if mode == RESOLVE_READ:
+        #
+        # The caller's live @me run is the only candidate while it stands
+        # (``_candidates`` reads no later rung for it). When the version @me
+        # publishes now has no such source, that run yields like any other
+        # candidate, and the walk goes on over the rungs after @me
+        walk = plan
+        tried: List[str] = []
+        passed: Optional[LeftCopy] = None
+        while True:
+            state_epoch = time.monotonic()
+            candidates = [
+                c
+                for c in await self._candidates(
+                    target.address,
+                    account_info,
+                    require,
+                    rungs,
+                    walk,
+                    expect_pin=expect_pin,
+                    reading=mode == RESOLVE_READ,
+                )
+                if _held(c)
+            ]
             for candidate in candidates:
                 if isinstance(candidate, TaskError):
                     raise candidate
-                if isinstance(candidate, TaskControl):
-                    # The publication a start would move this run to is the one described; the run is not moved
-                    promoted = None
-                    if expect_version is None:
-                        promoted = await self._promoted_pin(candidate, candidates, account_info)
-                    if promoted is None:
-                        return Resolution(target, candidate, None, False)
-                    candidate = promoted
-                artifact = await self._read_pin(candidate, target.address)
-                if artifact is not None:
-                    return Resolution(target, None, candidate, False, artifact)
-            raise self._not_registered(target.dotted, rungs, plan)
-
-        # Start acts on the first candidate that can serve, and the store gate
-        # stands on whichever answers (plan 0 S9/S10, 8.4): a live control
-        # answers from the verdict it holds, a publication is checked with its
-        # listing in hand before any engine starts. A pinned artifact without
-        # the named source yields nothing; the next answers, and a held
-        # refusal stands once every earlier candidate yielded nothing
-        for candidate in candidates:
-            if isinstance(candidate, TaskError):
-                raise candidate
-            if isinstance(candidate, TaskControl):
-                # The caller's run of a publication whose rung now publishes another version is moved to it here
-                # (plan 7.2's lazy repoint, _start_from_pin): its own rung's publication is read as it is now. A
-                # call held to a version (expect_version) keeps the run on it
+                # The caller's run of a publication whose rung now publishes another version: a start moves it to
+                # that version here (plan 7.2's lazy repoint, _start_from_pin), a read describes the version and
+                # moves nothing. A call held to a version (expect_version) keeps the run on it
                 promoted = None
-                if expect_version is None:
+                if isinstance(candidate, TaskControl) and expect_version is None:
                     promoted = await self._promoted_pin(candidate, candidates, account_info)
-                if promoted is not None:
-                    control, started = await self._start_from_pin(
-                        promoted, target.address, account_info, require, state_epoch=state_epoch
-                    )
-                    if control is not None:
-                        return Resolution(target, control, promoted, started)
-                    continue
-                control = self._check_engine_available(candidate)
-                await store_gate.require_access(control, account_info)
-                return Resolution(target, control, None, False)
-            control, started = await self._start_from_pin(
-                candidate, target.address, account_info, require, state_epoch=state_epoch
-            )
-            if control is not None:
-                return Resolution(target, control, candidate, started)
-        raise self._not_registered(target.dotted, rungs, plan)
+                chosen = candidate if promoted is None else promoted
+
+                if mode == RESOLVE_READ:
+                    resolution = await self._read_candidate(target, chosen, state_epoch)
+                else:
+                    try:
+                        resolution = await self._start_candidate(target, chosen, account_info, require, state_epoch)
+                    except RuntimeError as e:
+                        # The copy was withdrawn while it was being used: said on the error, for the call that
+                        # looks again (engine_access.call_by_name)
+                        left = self.copy_withdrawn(e, chosen, state_epoch)
+                        if left is not None:
+                            e.left_copy = left
+                        if passed is not None:
+                            self.log_call_moved(target, passed, self.copy_label(chosen))
+                        raise
+                if resolution is not None:
+                    if passed is not None and mode == RESOLVE_START:
+                        self.log_call_moved(target, passed, self.copy_label(resolution.control))
+                    return resolution
+                if promoted is not None and passed is None:
+                    passed = LeftCopy(self.copy_label(promoted), f'it has no source "{target.address.source}"')
+
+            # Nothing answered: the rungs after the caller's @me run, when that run was all that was read
+            tried += [rung for rung in rungs if rung not in tried]
+            only = candidates[0] if len(candidates) == 1 else None
+            if not isinstance(only, TaskControl) or only.rung != 'me':
+                break
+            walk = _rungs_after(walk, 'me', '')
+            if not walk.rungs:
+                break
+        raise self._not_registered(target.dotted, tried, plan)
+
+    async def _read_candidate(
+        self, target: Target, candidate: Union[TaskControl, Pin], state_epoch: float
+    ) -> Optional[Resolution]:
+        """
+        What a ``read`` answers from one candidate, nothing started; None when the next candidate answers.
+
+        Args:
+            target: The parsed target.
+            candidate: The caller's run, or a publication.
+            state_epoch: When the candidates began to be read.
+
+        Returns:
+            The ``Resolution``; None when the candidate was withdrawn since ``state_epoch``, or when the
+            publication's artifact has no such source (``_read_pin``).
+        """
+        if isinstance(candidate, TaskControl):
+            return None if self._is_withdrawn(candidate) else Resolution(target, candidate, None, False)
+        artifact = await self._read_pin(candidate, target.address)
+        if artifact is None or self._deployment_revoked.get(candidate.deployment, 0.0) > state_epoch:
+            return None
+        return Resolution(target, None, candidate, False, artifact)
+
+    async def _start_candidate(
+        self,
+        target: Target,
+        candidate: Union[TaskControl, Pin],
+        account_info: AccountInfo,
+        require: Optional[str],
+        state_epoch: float,
+    ) -> Optional[Resolution]:
+        """
+        What a ``start`` answers from one candidate; None when the next candidate answers.
+
+        The store gate stands on whichever answers (plan 0 S9/S10, 8.4): a
+        live control answers from the verdict it holds, a publication is
+        checked with its listing in hand before any engine starts.
+
+        Args:
+            target: The parsed target.
+            candidate: The caller's run, or a publication.
+            account_info: The request's account.
+            require: The permission the request needs.
+            state_epoch: When the candidates began to be read.
+
+        Returns:
+            The ``Resolution``, or None when the publication's artifact has no such source.
+        """
+        if isinstance(candidate, TaskControl):
+            control = await self._available(candidate)
+            await store_gate.require_access(control, account_info)
+            return Resolution(target, control, None, False)
+        control, started = await self._start_from_pin(
+            candidate, target.address, account_info, require, state_epoch=state_epoch
+        )
+        return None if control is None else Resolution(target, control, candidate, started)
+
+    # ==== A copy withdrawn under a call ==========================================
+
+    @staticmethod
+    def copy_label(copy: Union[TaskControl, Pin]) -> str:
+        """A run or a publication as the server log names it: its rung, its team, its version."""
+        team = f' {copy.deployment.team}' if copy.rung == 'team' and copy.deployment is not None else ''
+        version = f' v{copy.version}' if copy.version is not None else ''
+        return f'@{copy.rung}{team}{version}'
+
+    def _is_withdrawn(self, control: TaskControl) -> bool:
+        """Whether the publication ``control`` runs was unpublished or disabled after the run was registered."""
+        return self._revoked_after(control, control.registered_at) == 'unpublished'
+
+    async def _available(self, control: TaskControl) -> TaskControl:
+        """
+        ``_check_engine_available`` for a start: a withdrawn run it drops is told ended first.
+
+        The withdrawal tells each run it ends as it reaches it (``remove_task``);
+        one a call drops before that has left the registry by then, and its
+        listeners would never hear its end.
+        """
+        if self._is_withdrawn(control):
+            await self._announce_ended(control, 'unpublished')
+        return self._check_engine_available(control)
+
+    def copy_withdrawn(
+        self, error: RuntimeError, copy: Union[TaskControl, Pin, None], since: float
+    ) -> Optional[LeftCopy]:
+        """
+        Whether ``error`` is a call losing the copy it chose to an unpublish or a disable, before an engine had it.
+
+        A call by name may then look for another copy, as it may when its run
+        moved (``copy_moved``). Every other refusal is the call's answer: a payment, permission or credit
+        refusal, an engine an operator stopped, a deleted team or org.
+
+        Args:
+            error: What the call was refused with.
+            copy: The run or publication it had chosen; None when it had chosen none.
+            since: When the look that chose it began.
+
+        Returns:
+            The copy and why it was left, or None when ``error`` stands.
+        """
+        # Step 1: a refusal that says so itself, or that the resolver already read
+        noted = getattr(error, 'left_copy', None)
+        if noted is not None or copy is None:
+            return noted
+        left = LeftCopy(self.copy_label(copy), 'it was unpublished or disabled')
+        reason = getattr(error, 'reason', None)
+        if reason == 'unpublished':
+            return left
+
+        # Step 2: a refusal that only says the run ended. It is the withdrawal's when the publication was
+        # withdrawn since the look began. An engine stopped before it started raises a bare RuntimeError
+        revoked = self._deployment_revoked.get(copy.deployment) if copy.deployment is not None else None
+        return left if _says_run_ended(error) and revoked is not None and revoked >= since else None
+
+    def copy_as_it_is(self, control: TaskControl) -> CopyAsItIs:
+        """What ``copy_moved`` compares a run with later."""
+        return CopyAsItIs(self.copy_label(control), control.pipeline)
+
+    def copy_moved(
+        self, error: RuntimeError, control: Optional[TaskControl], chosen: Optional[CopyAsItIs]
+    ) -> Optional[LeftCopy]:
+        """
+        Whether ``error`` is a call losing the run it resolved to a move to another version or engine meanwhile.
+
+        Another call took the run to the version its rung publishes now, or
+        its owner restarted it: the run goes on, so the call finds it again.
+
+        Args:
+            error: What the call was refused with.
+            control: The run it had chosen; None when it had chosen none.
+            chosen: That run as it was then.
+
+        Returns:
+            The copy and why it was left, or None when ``error`` stands.
+        """
+        if control is None or chosen is None or self._task_control.get(control.key) is not control:
+            return None
+        if control.pipeline is chosen.pipeline or not _says_run_ended(error):
+            return None
+        return LeftCopy(chosen.label, 'its run was moved or restarted')
+
+    def log_call_moved(self, target: Union[str, Target], left: LeftCopy, to: str) -> None:
+        """One server log line for a call by name that went from one copy to another."""
+        name = target.dotted if isinstance(target, Target) else target
+        self.debug_message(f'Call to "{name}" moved from {left.copy} to {to}: {left.why}')
 
     async def _promoted_pin(
         self,
@@ -2383,13 +2580,15 @@ class TaskServer(DAPBase):
         plan: RungPlan,
         *,
         expect_pin: Optional[Pin] = None,
+        reading: bool = False,
     ) -> List[Union[TaskControl, Pin, TaskError]]:
         """
         What answers ``parsed`` for this caller on the plan's rungs, in the ladder's order. A pure read.
 
         - The caller's registered ``@spec`` or ``@me`` control, when there is
-          one, is the whole answer: ``@spec`` has no publication to compare
-          with, and nothing outranks ``@me``.
+          one, is the only candidate: ``@spec`` has no publication to compare
+          with, and nothing outranks ``@me``. The caller reads the rungs after
+          ``@me`` itself when that run cannot serve the source (``_resolve_on``).
         - Otherwise the serving publications and the caller's registered
           control (``@team``, ``@org`` or ``@public``) are merged by rung rank
           — ``@me``, each team in the plan's order, ``@org``, ``@public`` — a
@@ -2428,6 +2627,9 @@ class TaskServer(DAPBase):
                 passes over controls of every other version before it
                 chooses a source (``_walk_rungs``), and a bare name means
                 that version's default (``_walk_by_default``).
+            reading: A ``read``: a run whose publication was withdrawn is passed
+                over, and the publications answer. A ``start`` keeps it as its
+                candidate, is refused and drops it (``_check_engine_available``).
 
         Returns:
             The candidates in answer order, each a ``TaskControl``, a ``Pin``
@@ -2461,6 +2663,8 @@ class TaskServer(DAPBase):
             # has nothing to rank
             if reads.pins is None:
                 raise
+            live = None
+        if reading and live is not None and self._is_withdrawn(live):
             live = None
         if live is not None and live.rung in ('spec', 'me'):
             return [live]
@@ -2500,6 +2704,8 @@ class TaskServer(DAPBase):
             live, held = self._published_among(
                 parsed, account_info, require, plan, tuple(pins) + reads.later_teams, held
             )
+            if reading and live is not None and self._is_withdrawn(live):
+                live = None
             if live is not None and live.rung == 'me':
                 return [live]
 
@@ -3077,9 +3283,12 @@ class TaskServer(DAPBase):
         engine_key_value, reason = told
 
         # The control goes now; its holds by the one hold rule, which may
-        # stop an engine and so cannot run on this synchronous path
-        self._forget_control(control, keep_hold=True)
-        self._release_holds_soon(control, reason)
+        # stop an engine and so cannot run on this synchronous path. One
+        # already gone is left alone: a subscription made since waits for the
+        # address's next run (``remove_task``)
+        if self._task_control.get(control.key) is control:
+            self._forget_control(control, keep_hold=True)
+            self._release_holds_soon(control, reason)
         raise TaskError(
             TaskError.ENGINE_UNAVAILABLE,
             f'The engine serving {control.address!r} was stopped ({reason}); call again to re-resolve',
@@ -3355,7 +3564,7 @@ class TaskServer(DAPBase):
             running = [c for c in self._task_control.lookup(key) if c.live]
             existing = next((c for c in running if c.version == pin.version), None)
             if existing is not None:
-                return self._check_engine_available(self._verify_control(existing, account_info, require)), False
+                return await self._available(self._verify_control(existing, account_info, require)), False
             if running:
                 superseded = running[0]
                 # The run as it is and the version it would move to: either driving itself keeps it on its version
@@ -3369,16 +3578,14 @@ class TaskServer(DAPBase):
                         superseded, pin, parsed, {**pipeline, 'source': source}, listing, confirmed_at, account_info
                     )
                     if repointed is not None:
-                        return self._check_engine_available(
-                            self._verify_control(repointed, account_info, require)
-                        ), False
+                        return await self._available(self._verify_control(repointed, account_info, require)), False
                     until = 'once that run stops or idles out'
                 else:
                     until = (
                         'once that run is stopped: it drives itself (a listener, a poller or a scan), so a call '
                         'does not move it; stop it and call it again to run the new version'
                     )
-                raise TaskError(
+                refused = TaskError(
                     TaskError.ENGINE_UNAVAILABLE,
                     f'Version {superseded.version} of {address!r} still runs on the {pin.rung} rung; '
                     f'version {pin.version} answers {until}',
@@ -3387,6 +3594,12 @@ class TaskServer(DAPBase):
                     reason='superseded',
                     version=superseded.version,
                 )
+                # The rung may have stopped serving the source since the call read it, before the withdrawal is
+                # stamped: the call may then look for another copy
+                why = await self._no_longer_serves(pin, parsed, source, account_info)
+                if why:
+                    refused.left_copy = LeftCopy(self.copy_label(pin), why)
+                raise refused
             # Starting a listener or a scan is controlling a task: on the team
             # rung it needs task.control on the pipe's team, whatever the
             # request asks for. A request source answers the request's own
@@ -3416,6 +3629,42 @@ class TaskServer(DAPBase):
         control = self._verify_control(self.control_by_key(started), account_info, require)
         control.subscription_allowed_at = confirmed_at
         return control, True
+
+    @staticmethod
+    async def _publication_now(pin: Pin, parsed: Address, account_info: AccountInfo) -> Optional[Pin]:
+        """The publication on ``pin``'s rung and deployment, read again; None when it serves nothing there now."""
+        pins = await resolve_pins(
+            'pipe',
+            account_info,
+            build_address(parsed.developer_id, parsed.pipe_id),
+            rungs=(pin.rung,),
+            teams=(pin.deployment.team,) if pin.rung == 'team' else None,
+        )
+        return next((p for p in pins.pins if p.rung == pin.rung and p.deployment == pin.deployment), None)
+
+    async def _no_longer_serves(self, pin: Pin, parsed: Address, source: str, account_info: AccountInfo) -> str:
+        """
+        Why ``pin``'s rung stopped serving ``source`` since ``pin`` was read, or '' while it still does.
+
+        Args:
+            pin: The publication as the call read it.
+            parsed: The parsed address.
+            source: The source the call runs.
+            account_info: The caller's account.
+
+        Returns:
+            The reason for the server log, or ''. A store that cannot be read says nothing: the caller's own
+            refusal stands.
+        """
+        try:
+            current = await self._publication_now(pin, parsed, account_info)
+            if current is None:
+                return 'it was unpublished or disabled'
+            if current.version != pin.version and await self._read_pin(current, parsed._replace(source=source)) is None:
+                return f'v{current.version} replaced it and has no source "{source}"'
+        except StorageError as e:
+            self.debug_message(f'Whether {self.copy_label(pin)} still serves "{source}" could not be read: {e}')
+        return ''
 
     async def _repoint_superseded(
         self,
@@ -3461,14 +3710,7 @@ class TaskServer(DAPBase):
             TaskError, PermissionError, ValueError: The new version's spec is refused, or the control is ending.
         """
         # Step 1: the rung still publishes this version (the pointer may have moved again since the call read it)
-        pins = await resolve_pins(
-            'pipe',
-            account_info,
-            build_address(parsed.developer_id, parsed.pipe_id),
-            rungs=(pin.rung,),
-            teams=(pin.deployment.team,) if pin.rung == 'team' else None,
-        )
-        current = next((p for p in pins.pins if p.rung == pin.rung and p.deployment == pin.deployment), None)
+        current = await self._publication_now(pin, parsed, account_info)
         if current is None or current.version != pin.version:
             return None
 
@@ -4235,6 +4477,7 @@ class TaskServer(DAPBase):
         caller: Optional[AccountInfo],
         *,
         dispatch: bool = False,
+        version: Optional[int] = None,
     ) -> None:
         """
         Admit a new binding of ``control`` on ``engine``, before its first frame goes out.
@@ -4267,11 +4510,14 @@ class TaskServer(DAPBase):
                 never from the caller's credential: an empty ``auth`` is also
                 what an account with no credential reads as, and the doors
                 refuse that for anyone but the dispatch.
+            version: The version the request was checked on, for one that can
+                look again (``engine_access.call_by_name``): a control on
+                another by now refuses it. None checks none.
 
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE when the control was restarted
                 onto another engine, or removed, since the request resolved
-                ``engine``.
+                ``engine``, or runs another version than ``version``.
         """
         # Step 1: the control as it is now, after every await of the request
         current = (
@@ -4279,6 +4525,7 @@ class TaskServer(DAPBase):
             and control.task is engine
             and not control.moved
             and control.key in engine.holds
+            and version in (None, control.version)
         )
         if not current:
             raise TaskError(

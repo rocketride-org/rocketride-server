@@ -33,6 +33,9 @@ is served by a control of its own beside the published one (C.36).
 
 from __future__ import annotations
 
+import time
+from unittest.mock import AsyncMock
+
 import pytest
 
 from ai.modules.task.address import (
@@ -43,7 +46,7 @@ from ai.modules.task.address import (
     parse_target,
     refuse_team_option,
 )
-from ai.modules.task.task_control import RESOLVE_ATTACH, RESOLVE_READ, RESOLVE_START
+from ai.modules.task.task_control import RESOLVE_ATTACH, RESOLVE_READ, RESOLVE_START, DeploymentRef
 from ai.modules.task.types import TaskError
 
 from . import test_task_engine_sharing as sharing
@@ -1595,3 +1598,856 @@ async def test_a_team_publication_the_member_may_not_use_is_refused_with_the_per
     with pytest.raises(PermissionError) as excinfo:
         await _resolve(_server(), f'=team/team-1/{ADDRESS}', _team_reader(['task.monitor']), 'task.data')
     assert _denied(excinfo) and "'task.data' denied for this task" in str(excinfo.value)
+
+
+# =============================================================================
+# A COPY WITHDRAWN UNDER A CALL: THE NAME GOES ON TO THE NEXT RUNG THAT SERVES
+# =============================================================================
+
+ME, TEAM, PUBLIC = '=user/user-a', '=team/team-1', '@public'
+RUNG_OF = {ME: '@me', TEAM: '@team', PUBLIC: '@public'}
+
+
+@pytest.fixture
+def ticking(monkeypatch):
+    """A monotonic clock that moves on every read, so no two steps of a call share an instant on any platform."""
+    from ai.modules.task import task_control, task_engine, task_server
+    from ai.modules.task.commands import engine_access
+
+    clock = _Ticking()
+    for module in (task_control, task_engine, task_server, engine_access):
+        if hasattr(module, 'time'):
+            monkeypatch.setattr(module, 'time', clock)
+
+
+class _Ticking:
+    """The ``time`` module with a ``monotonic`` of its own."""
+
+    def __init__(self) -> None:
+        self._now = 1000.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self) -> float:
+        self._now += 0.001
+        return self._now
+
+
+class _Rungs:
+    """What each rung publishes, changed the way the publisher's commands change it, and what the engines were sent."""
+
+    def __init__(self, deployments) -> None:
+        self.deployments = deployments
+        self.ts = sharing._server()
+        self.sent = []
+        self.admitted = []
+
+    def publish(self, audience, version=1, *, source=True, pipeline=None):
+        """Publish ``version`` on ``audience``; with ``source=False`` it has no ``webhook_1``."""
+        pipeline = pipeline or (_pipeline(instructions=[f'v{version}']) if source else _renamed_source(f'v{version}'))
+        if audience == PUBLIC:
+            self.deployments.publish(version=version)
+            self.deployments.artifacts[('org-1', 'acme.docBrain', version)] = pipeline
+        else:
+            self.deployments.deploy(audience, version=version, pipeline=pipeline)
+
+    def remove_row(self, audience):
+        """The first step of an unpublish: the publication is gone, nobody has been told."""
+        if audience == PUBLIC:
+            self.deployments.publics.clear()
+        else:
+            self.deployments.deployments.pop(('org-1', audience, 'acme.docBrain'), None)
+
+    async def unpublish(self, audience):
+        """A whole unpublish: the publication goes, then its runs (``deploy_events.release_deployment_holds``)."""
+        self.remove_row(audience)
+        await self.release(audience)
+
+    async def release(self, audience):
+        """The second step: the runs of the publication end."""
+        await self.ts.release_deployment_holds(DeploymentRef('org-1', audience, 'acme.docBrain'))
+
+    def control(self, rung):
+        """The caller's registered run on ``rung``, or None."""
+        return next((c for c in self.ts._task_control.values() if c.rung == rung), None)
+
+    def moves(self):
+        """The server log's lines about a call that moved."""
+        lines = [str(call.args[0]) for call in self.ts.debug_message.call_args_list]
+        return [line for line in lines if line.startswith('Call to ')]
+
+
+@pytest.fixture
+def rungs(catalog, engines, deployments, ticking, monkeypatch):
+    """The rungs of one pipe, and engines that answer a request by naming the instructions they were opened with."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    world = _Rungs(deployments)
+
+    async def send(self, request, **_):
+        if not self.is_live:
+            raise RuntimeError('Task is terminating, cannot process data requests')
+        arguments = request['arguments']
+        world.sent.append((self, arguments['subcommand'], arguments))
+        if arguments['subcommand'] == 'open':
+            return {'body': {'pipeId': len(world.sent), 'traceId': f'1.1.{len(world.sent)}'}}
+        return {'body': {'answer': 'ok'}}
+
+    admit = TaskEngine.admit_binding
+
+    def admitted(self, *args, **kwargs):
+        # Every admission is one request in the usage of the run it is made on
+        world.admitted.append(self)
+        return admit(self, *args, **kwargs)
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'admit_binding', admitted)
+    return world
+
+
+async def _call(world, door='submit', name=ADDRESS, account=None, **arguments):
+    """One request by ``name`` through ``door``: a submit, or a data frame that starts a binding."""
+    from .commands.test_cmd_submit import _conn
+
+    conn = _conn(world.ts, account or _caller())
+    if door == 'submit':
+        arguments = {'name': name, 'data': b'ping', **arguments}
+        return (await conn.on_rrext_submit(conn.build_request('rrext_submit', arguments=arguments)))['body']
+    frame = {'token': name, 'subcommand': door, 'object': {'name': 'x'}, 'mimeType': 'text/plain', **arguments}
+    if door == 'process':
+        frame['data'] = b'ping'
+    return (await conn.on_rrext_process(conn.build_request('rrext_process', arguments=frame)))['body']
+
+
+def _once(monkeypatch, owner, name, act, *, at=1):
+    """Run ``act`` inside the ``at``-th call of ``owner.name``, after the original has answered."""
+    real, count = getattr(owner, name), []
+
+    async def wrapped(*args, **kwargs):
+        answer = await real(*args, **kwargs)
+        count.append(1)
+        if len(count) == at:
+            await act()
+        return answer
+
+    monkeypatch.setattr(owner, name, wrapped)
+
+
+def _withdraw_at(monkeypatch, world, point, audience=ME):
+    """
+    Arm one unpublish of ``audience`` at a point of the next call.
+
+    Args:
+        point: ``looking`` (once the call has read the publications), ``starting`` (while the engine of the copy
+            starts), ``moving`` (once the copy's run was found on an older version), ``waiting`` (while the
+            request waits for a running engine).
+    """
+    from ai.modules.task import task_server as task_server_module
+    from ai.modules.task.task_engine import TaskEngine
+
+    async def unpublish():
+        await world.unpublish(audience)
+
+    async def unpublish_row():
+        world.remove_row(audience)
+
+    if point in ('looking', 'moving'):
+        _once(monkeypatch, task_server_module, 'resolve_pins', unpublish if point == 'looking' else unpublish_row)
+    elif point == 'waiting':
+        _once(monkeypatch, TaskEngine, 'wait_for_running', unpublish)
+    else:
+        real, done = TaskEngine.start_task, []
+
+        async def stopped_midway(self):
+            if not done:
+                done.append(1)
+                await world.unpublish(audience)
+                # What the engine raises when a stop comes before its process is up (TaskEngine.start_task)
+                raise RuntimeError('the task was stopped before it started')
+            await real(self)
+
+        monkeypatch.setattr(TaskEngine, 'start_task', stopped_midway)
+
+
+def _nothing_left(world):
+    """No open request, hold or start lock without a registered run behind it."""
+    controls = list(world.ts._task_control.values())
+    assert [c for c in controls if c.inflight] == []
+    held = {key for engine in world.ts._engines.values() for key in engine.holds}
+    assert held == {c.key for c in controls if c.task is not None and c.task.is_live}
+    assert [engine for engine in world.ts._engines.values() if not engine.holds] == []
+    assert world.ts._engines.starting == frozenset() and not world.ts._engines._control_starts
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+@pytest.mark.parametrize('point', ['looking', 'starting', 'moving', 'waiting'])
+async def test_a_call_whose_copy_is_withdrawn_is_answered_by_the_next_rung(rungs, monkeypatch, point, door):
+    """D1, D6, D8, D9, D13. Before: TASK_ENGINE_UNAVAILABLE or TASK_STOPPED, though the team served throughout."""
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    if point == 'moving':
+        # The caller's @me run is on version 1 when version 2 is published
+        assert (await _call(rungs))['resolved'] == '@me'
+        rungs.publish(ME, 2)
+        rungs.sent.clear()
+        rungs.admitted.clear()
+    _withdraw_at(monkeypatch, rungs, point)
+    if point == 'moving':
+        # Its runs end only once the call has read the rungs again
+        from ai.modules.task import task_server as task_server_module
+
+        _once(monkeypatch, task_server_module, 'resolve_pins', lambda: rungs.release(ME), at=3)
+
+    body = await _call(rungs, door)
+
+    team = rungs.control('team')
+    assert team is not None and team.version == 7 and rungs.control('me') is None
+    if door == 'submit':
+        assert (body['resolved'], body['team'], body['version']) == ('@team', 'team-1', 7)
+        assert (body['token'], body['converged']) == (team.control_id, 'started')
+        assert body['engineKey'] == team.task.engine_key
+    elif door != 'tool':
+        assert (body['controlId'], body['address']) == (team.control_id, ADDRESS)
+    assert [sent[0] for sent in rungs.sent] == rungs.admitted == [team.task]
+    assert team.stats.failedCount == 0 and (door == 'tool' or team.stats.totalCount == 1)
+    assert [line.split(':')[0] for line in rungs.moves()] == [
+        f'Call to "{ADDRESS}" moved from @me v{2 if point == "moving" else 1} to @team team-1 v7'
+    ]
+    _nothing_left(rungs)
+
+
+async def test_a_published_version_without_the_source_gives_way_to_the_next_rung(rungs):
+    """D1, D9, D11. Before: not running, whatever the team and the store served, for as long as the @me run lived."""
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7, source=False)
+    rungs.publish(PUBLIC, 9)
+    assert (await _call(rungs))['resolved'] == '@me'
+    mine = rungs.control('me')
+    mine.begin_request()
+    rungs.publish(ME, 2, source=False)
+
+    read = await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data', mode=RESOLVE_READ)
+    assert (read.control, read.pin.rung, read.pin.version) == (None, 'public', 9)
+    body = await _call(rungs)
+    assert (body['resolved'], body['version'], body['converged']) == ('@public', 9, 'started')
+    assert rungs.moves() == [f'Call to "{ADDRESS}" moved from @me v2 to @public v9: it has no source "webhook_1"']
+
+    # The run passed over goes on for the request open on it
+    assert mine.live and mine.version == 1 and rungs.ts._task_control.get(mine.key) is mine
+    mine.end_request()
+    _nothing_left(rungs)
+
+
+async def test_the_order_starts_at_me_again_on_every_look(rungs, monkeypatch):
+    """D2, D3. The team's copy is withdrawn while @me is published: the second look answers from @me."""
+    rungs.publish(TEAM, 7)
+    rungs.publish(PUBLIC, 9)
+
+    async def swap():
+        rungs.publish(ME, 3)
+        await rungs.unpublish(TEAM)
+
+    from ai.modules.task.task_engine import TaskEngine
+
+    _once(monkeypatch, TaskEngine, 'wait_for_running', swap)
+    body = await _call(rungs)
+    assert (body['resolved'], body['version']) == ('@me', 3) and rungs.control('team') is None
+
+
+#: How a call whose run ended under it is refused, before and after: by where it was when the run ended
+_RUN_ENDED = (TaskError.ENGINE_UNAVAILABLE, TaskError.STOPPED, TaskError.NOT_REGISTERED)
+
+
+@pytest.mark.parametrize('live', [False, True])
+async def test_a_call_that_names_a_place_a_version_or_a_run_never_moves(rungs, monkeypatch, live):
+    """D4. Only a bare name means the first rung that serves, whether or not the run named is up already."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    # The very version the call names: the team's would do for it, if a call by version could move
+    rungs.publish(TEAM, 1)
+    real = TaskEngine.wait_for_running
+    for name in (f'@me/{ADDRESS}', f'{ADDRESS}:1', f'@me/{ADDRESS}:1', None):
+        for door in ('submit', 'open', 'process', 'tool'):
+            monkeypatch.setattr(TaskEngine, 'wait_for_running', real)
+            rungs.publish(ME)
+            if name is None or live:
+                # A run id: a submit takes it as its name, an open in its token slot
+                await _call(rungs, name=name or f'@me/{ADDRESS}')
+            rungs.sent.clear()
+            _withdraw_at(monkeypatch, rungs, 'waiting')
+            with pytest.raises(RuntimeError) as refused:
+                await _call(rungs, door, name or rungs.control('me').control_id)
+            # An open by run id finds out on the engine itself, whose refusal is a bare RuntimeError
+            assert getattr(refused.value, 'code', TaskError.STOPPED) in _RUN_ENDED, (name, door)
+            assert rungs.control('team') is None and rungs.sent == [] and rungs.moves() == [], (name, door)
+
+
+async def test_every_other_refusal_still_ends_the_call(rungs, monkeypatch):
+    """D5. Credit, payment, an operator's stop and a deleted org are answers, even while the team serves."""
+    import ai.account
+
+    from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
+    from ai.modules.task import store_gate
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+
+    def _refused_alone(expected, told):
+        assert isinstance(told.value, expected)
+        assert rungs.control('team') is None and rungs.sent == [] and rungs.moves() == []
+
+    async def withdrawn_then(error, *_):
+        # Even with the copy withdrawn at that very moment, the refusal is about the caller
+        await rungs.unpublish(ME)
+        rungs.publish(ME)
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ai.account.account, 'check_spend', AsyncMock(return_value='broke'), raising=False)
+        with pytest.raises(OutOfCreditsError) as told:
+            await _call(rungs, 'open')
+        _refused_alone(OutOfCreditsError, told)
+    await rungs.unpublish(ME)
+    rungs.publish(ME)
+    with monkeypatch.context() as patch:
+        error = SubscriptionRequiredError('subscribe')
+        patch.setattr(store_gate, 'subscription_refusal', lambda *a, **k: withdrawn_then(error))
+        with pytest.raises(SubscriptionRequiredError) as told:
+            await _call(rungs)
+        _refused_alone(SubscriptionRequiredError, told)
+
+    async def operator_stop():
+        await rungs.ts.stop_engine(rungs.control('me').task.engine_key, 'maintenance')
+
+    with monkeypatch.context() as patch:
+        _once(patch, TaskEngine, 'wait_for_running', operator_stop)
+        with pytest.raises(RuntimeError, match='terminating') as told:
+            await _call(rungs)
+        _refused_alone(RuntimeError, told)
+
+    await _call(rungs)
+    rungs.sent.clear()
+    mine = rungs.control('me')
+    rungs.ts._scope_revoked = {scope: mine.registered_at + 1 for scope in _scopes(mine)}
+    with pytest.raises(TaskError) as told:
+        await _call(rungs)
+    _refused_alone(TaskError, told)
+    assert told.value.reason == 'deleted'
+
+
+def _scopes(control):
+    """The team and org a run belongs to, as the deletion of one names them."""
+    from ai.modules.task.task_server import control_scopes
+
+    return list(control_scopes(control))
+
+
+#: One node more than ``_pipeline``: a version with it runs on another engine
+_PROMPT_2 = {
+    'id': 'prompt_2',
+    'provider': 'rocketride.prompt',
+    'config': {},
+    'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+}
+
+
+@pytest.mark.parametrize('name', [ADDRESS, f'@me/{ADDRESS}'])
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+async def test_a_call_waiting_on_a_run_another_call_moves_is_answered(rungs, monkeypatch, door, name):
+    """
+    D1, D2, D4. The run goes to version 2 on another engine while a call waits for the first engine.
+
+    A bare name finds the run again, on its new engine. A data frame that names its rung was admitted before the
+    wait and finishes on the first engine, and such a submit is told to send again: both as before.
+    """
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    first = mine.task
+    rungs.sent.clear()
+    rungs.admitted.clear()
+
+    async def moved_by_another_call():
+        rungs.publish(ME, 2, pipeline=_pipeline(extra=_PROMPT_2))
+        await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data')
+        assert mine.version == 2 and mine.moved
+
+    _once(monkeypatch, TaskEngine, 'wait_for_running', moved_by_another_call)
+    if name != ADDRESS and door == 'submit':
+        with pytest.raises(TaskError, match='send the request again'):
+            await _call(rungs, door, name)
+        assert rungs.sent == [] and rungs.moves() == []
+        return
+    body = await _call(rungs, door, name)
+    answered = mine.task if name == ADDRESS else first
+    assert [sent[0] for sent in rungs.sent] == rungs.admitted == [answered]
+    if name == ADDRESS:
+        assert answered is not first and rungs.control('me') is mine
+        assert door != 'submit' or (body['resolved'], body['version']) == ('@me', 2)
+        assert rungs.moves() == [f'Call to "{ADDRESS}" moved from @me v1 to @me v2: its run was moved or restarted']
+    else:
+        assert rungs.moves() == []
+
+
+@pytest.mark.parametrize('restarted', [False, True])
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+async def test_a_call_waiting_on_a_run_that_moves_away_and_back_is_answered(rungs, monkeypatch, door, restarted):
+    """D1. The run is on the key and version the call found, its engine started again or not; the engine found is gone."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME)
+    await _call(rungs)
+    first = rungs.control('me').task
+    rungs.sent.clear()
+
+    async def moved_away_and_back():
+        rungs.publish(ME, 2, pipeline=_pipeline(extra=_PROMPT_2))
+        await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data')
+        rungs.publish(ME, 1)
+        mine = (await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data')).control
+        if restarted:
+            await rungs.ts.ensure_engine(mine)
+
+    _once(monkeypatch, TaskEngine, 'wait_for_running', moved_away_and_back)
+    await _call(rungs, door)
+    (sent,) = rungs.sent
+    assert sent[0] is rungs.control('me').task and sent[0] is not first
+    _nothing_left(rungs)
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+async def test_the_version_that_answers_is_the_version_that_was_checked(rungs, monkeypatch, door):
+    """D5. The run goes to version 2 on the same engine while a call waits; version 2 is refused to the caller."""
+    from ai.account.base import SubscriptionRequiredError
+    from ai.modules.task import store_gate
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    first = mine.task
+    rungs.sent.clear()
+
+    async def version_2_is_paid(control, account):
+        if control.version == 2:
+            raise SubscriptionRequiredError('subscribe')
+
+    async def moved_on_the_same_engine():
+        rungs.publish(ME, 2)
+        await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data')
+        assert mine.version == 2 and mine.task is first and not mine.moved
+        monkeypatch.setattr(store_gate, 'require_access', version_2_is_paid)
+
+    _once(monkeypatch, TaskEngine, 'wait_for_running', moved_on_the_same_engine)
+    with pytest.raises(SubscriptionRequiredError):
+        await _call(rungs, door)
+    assert rungs.sent == []
+    _nothing_left(rungs)
+
+
+async def test_a_call_that_meets_a_run_already_ended_leaves_later_subscriptions_alone(rungs):
+    """D9. A client that subscribes after the end waits for the address's next run (``remove_task``)."""
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    await rungs.unpublish(ME)
+    forgotten = []
+    rungs.ts._forget_control = lambda *a, **k: forgotten.append(a)
+    with pytest.raises(TaskError) as refused:
+        rungs.ts._check_engine_available(mine)
+    assert refused.value.reason == 'unpublished' and forgotten == []
+
+
+async def test_a_refusal_stands_when_the_store_cannot_say_whether_the_rung_still_serves(rungs, monkeypatch):
+    """D5. A run that drives itself keeps its version; the read that looks for a withdrawal fails."""
+    from ai.account.store import StorageError
+    from ai.modules.task import task_server as task_server_module
+
+    rungs.publish(ME)
+    await _call(rungs)
+    rungs.publish(ME, 2)
+    monkeypatch.setattr(task_server_module.TaskServer, '_drives_itself', staticmethod(lambda *a, **k: True))
+    real, reads = task_server_module.resolve_pins, []
+
+    async def failing_after_the_first(*args, **kwargs):
+        reads.append(1)
+        if len(reads) > 1:
+            raise StorageError('hiccup')
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(task_server_module, 'resolve_pins', failing_after_the_first)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, 'tool')
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'superseded')
+
+
+async def test_a_call_that_leaves_two_copies_logs_both_moves_in_turn(rungs, monkeypatch):
+    """D13. @me's version has no such source, and the team's copy is withdrawn while it starts."""
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7, pipeline=_pipeline(extra=_PROMPT_2))
+    rungs.publish(PUBLIC, 9)
+    await _call(rungs)
+    rungs.publish(ME, 2, source=False)
+    _withdraw_at(monkeypatch, rungs, 'starting', TEAM)
+    assert (await _call(rungs))['resolved'] == '@public'
+    assert [line.split('" moved ')[1].split(':')[0] for line in rungs.moves()] == [
+        'from @me v2 to @team team-1 v7',
+        'from @me v2 to @public v9',
+        'from @team team-1 v7 to @public v9',
+    ]
+
+
+async def test_the_params_go_to_the_copy_that_answers_and_are_checked_there(rungs, monkeypatch):
+    """D6. One request, sent once: the second copy gets the caller's params, and its own map decides them."""
+    exposing = {'parameters': {'tone': 'prompt_1.instructions'}}
+    for door in ('submit', 'open', 'process'):
+        for team_map, accepted in ((exposing, True), ({}, False)):
+            with monkeypatch.context() as patch:
+                rungs.sent.clear()
+                rungs.publish(ME, pipeline={**_pipeline(), **exposing})
+                rungs.publish(TEAM, 7, pipeline={**_pipeline(), **team_map})
+                _withdraw_at(patch, rungs, 'waiting')
+                if accepted:
+                    await _call(rungs, door, params={'tone': ['Be brief.']})
+                    (sent,) = rungs.sent
+                    assert list(sent[2]['_caller']['params'].values()) == [{'instructions': ['Be brief.']}], door
+                    assert 'params' not in sent[2]
+                else:
+                    with pytest.raises(TaskError) as refused:
+                        await _call(rungs, door, params={'tone': ['Be brief.']})
+                    assert refused.value.code == TaskError.PARAM_REJECTED and rungs.sent == [], door
+                await rungs.unpublish(TEAM)
+
+
+async def test_a_call_looks_five_times_and_then_gives_the_last_refusal(rungs, monkeypatch):
+    """D7. A publisher that publishes and unpublishes under every look ends the call, not the server."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME)
+    looks = []
+    resolve = rungs.ts.resolve_target
+
+    async def counted(*args, **kwargs):
+        looks.append(1)
+        return await resolve(*args, **kwargs)
+
+    async def flap(self, **_):
+        await rungs.unpublish(ME)
+        rungs.publish(ME)
+
+    rungs.ts.resolve_target = counted
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', flap)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs)
+    assert refused.value.code in _RUN_ENDED and len(looks) == 5 and rungs.sent == []
+    _nothing_left(rungs)
+
+
+async def test_a_call_no_rung_can_answer_names_every_rung_it_tried(rungs, monkeypatch):
+    """D1. The copy is withdrawn and nothing else serves; and the @me run whose version lost the source, alone."""
+    rungs.publish(ME)
+    _withdraw_at(monkeypatch, rungs, 'waiting')
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs)
+    every = ['@spec', '@me', '@team', '@org', '@public']
+    assert (refused.value.code, refused.value.rungsTried) == (TaskError.NOT_REGISTERED, every)
+
+    rungs.publish(ME)
+    await _call(rungs)
+    rungs.publish(ME, 2, source=False)
+    for name, tried in ((ADDRESS, every), (f'@me/{ADDRESS}', ['@me'])):
+        with pytest.raises(TaskError) as refused:
+            await _call(rungs, name=name)
+        assert (refused.value.code, refused.value.rungsTried) == (TaskError.NOT_REGISTERED, tried)
+
+
+async def test_finding_a_run_by_name_does_not_move(rungs):
+    """D10. An attach answers with the run that is registered, whatever its publication serves now."""
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    await _call(rungs)
+    mine = rungs.control('me')
+    rungs.publish(ME, 2, source=False)
+    for require in ('task.data', 'task.monitor'):
+        assert await _attach(rungs.ts, ADDRESS, _caller(), require) is mine
+    await rungs.unpublish(ME)
+    with pytest.raises(TaskError) as refused:
+        await _attach(rungs.ts, ADDRESS, _caller())
+    assert refused.value.code == TaskError.NOT_REGISTERED and rungs.control('team') is None
+
+
+@pytest.mark.parametrize('name', [ADDRESS, 'acme.docBrain'])
+async def test_a_read_never_describes_a_withdrawn_run(rungs, monkeypatch, name):
+    """D11. The run an unpublish could not end is passed over, and the read changes nothing."""
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    await _call(rungs)
+    mine = rungs.control('me')
+    monkeypatch.setattr(rungs.ts, 'remove_task', AsyncMock(side_effect=RuntimeError('store hiccup')))
+    with pytest.raises(RuntimeError, match='1 hold'):
+        await rungs.unpublish(ME)
+
+    read = await rungs.ts.resolve_target(_caller(), name, 'task.data', mode=RESOLVE_READ)
+    assert (read.control, read.pin.rung, read.pin.version) == (None, 'team', 7)
+    with pytest.raises(TaskError) as refused:
+        await rungs.ts.resolve_target(_caller(), f'@me/{name}', 'task.data', mode=RESOLVE_READ)
+    assert refused.value.code == TaskError.NOT_REGISTERED
+    assert rungs.ts._task_control.get(mine.key) is mine
+
+    # Published again, the personal rung answers the read and the call alike
+    rungs.publish(ME, 2)
+    read = await rungs.ts.resolve_target(_caller(), name, 'task.data', mode=RESOLVE_READ)
+    assert (read.control, read.pin.rung, read.pin.version) == (None, 'me', 2)
+    body = await _call(rungs, name=name)
+    assert (body['resolved'], body['version']) == ('@me', 2)
+
+
+@pytest.mark.parametrize(('name', 'expected'), [(ADDRESS, 1), ('acme.docBrain', 3)])
+async def test_a_call_its_me_run_answers_reads_no_more_than_before(rungs, name, expected):
+    """D12. The rungs after @me are read only when that run cannot serve."""
+    for audience in (ME, TEAM, PUBLIC):
+        rungs.publish(audience)
+    await _call(rungs, name=name)
+    reads = []
+    real = rungs.deployments.publish_of_app
+
+    async def counted(org_id, kind, app_id):
+        if kind == 'pipe':
+            reads.append(1)
+        return await real(org_id, kind, app_id)
+
+    rungs.deployments.publish_of_app = counted
+    assert (await _call(rungs, name=name))['resolved'] == '@me'
+    assert len(reads) == expected
+
+
+async def test_a_run_a_call_drops_is_told_ended_once(rungs, monkeypatch):
+    """D13. The call meets its @me run between the withdrawal's stamp and the end of the run: one begin, one end."""
+    from .test_restart_in_place import _task_events, _task_listener
+
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    await _call(rungs)
+    mine = rungs.control('me')
+    listener = _task_listener(rungs.ts)
+    remove, answers = rungs.ts.remove_task, []
+
+    async def met_by_a_call(key, **kwargs):
+        if not answers:
+            answers.append(None)
+            answers[0] = (await _call(rungs))['resolved']
+        return await remove(key, **kwargs)
+
+    monkeypatch.setattr(rungs.ts, 'remove_task', met_by_a_call)
+    await rungs.unpublish(ME)
+    assert answers == ['@team'] and mine.key not in rungs.ts._task_control
+    assert [event[0] for event in _task_events(listener) if event[1] == mine.key] == ['end']
+
+
+# ---- The model's cases, replayed on the code ---------------------------------
+
+
+@pytest.mark.parametrize('door', ['submit', 'open'])
+async def test_no_change_at_any_wait_of_a_call_breaks_the_order(
+    catalog, engines, deployments, ticking, monkeypatch, door
+):
+    """
+    D14: D1, D2, D3, D7 and D9 for every pair of publisher changes at every pair of waits of one call.
+
+    The same cases the TLA+ model of this rule tries (one call by name, the rungs @me, @team and @public, a
+    publisher who publishes, promotes and unpublishes in two steps while the call runs, and another call of the
+    caller that moves the @me run to a new version), on the real resolver and the real doors. Each case says which
+    rungs served the source for the whole call and since its last look began.
+    """
+    from ai.modules.task import task_server as task_server_module
+    from ai.modules.task.task_engine import TaskEngine
+
+    real_pins, real_start = task_server_module.resolve_pins, TaskEngine.start_task
+    real_artifact, real_wait = deployments.deployments_artifact, TaskEngine.wait_for_running
+    case: dict = {}
+
+    def note_rungs():
+        """The rung of every run there is, kept for the one the call answers from."""
+        case['rungs'].update({c.control_id: f'@{c.rung}' for c in case['world'].ts._task_control.values()})
+
+    async def wait_point():
+        """One wait of the call: the changes due at it happen now."""
+        if case['other']:
+            return
+        case['waits'] += 1
+        note_rungs()
+        for change in [c for at, c in case['plan'] if at == case['waits']]:
+            await change()
+
+    async def pins(*args, **kwargs):
+        await wait_point()
+        answer = await real_pins(*args, **kwargs)
+        case['read'] = dict(case['now'])
+        await wait_point()
+        return answer
+
+    async def artifact(*args):
+        answer = await real_artifact(*args)
+        await wait_point()
+        return answer
+
+    async def start(self):
+        await wait_point()
+        if self._stop_reason is not None:
+            raise RuntimeError('the task was stopped before it started')
+        await real_start(self)
+
+    async def running(self, **kwargs):
+        # An engine this call has seen running is not waited for again (TaskEngine.wait_for_running returns at once)
+        if self not in case['seen']:
+            await wait_point()
+            case['seen'].append(self)
+        if self._stop_reason is not None:
+            raise TaskError(TaskError.STOPPED, 'Task was stopped')
+        return await real_wait(self, **kwargs)
+
+    async def send(self, request, **_):
+        if not self.is_live:
+            raise RuntimeError('Task is terminating, cannot process data requests')
+        note_rungs()
+        case['sent'].append(self)
+        return {'body': {'pipeId': 1, 'traceId': '1.1.1'}}
+
+    monkeypatch.setattr(task_server_module, 'resolve_pins', pins)
+    monkeypatch.setattr(deployments, 'deployments_artifact', artifact)
+    monkeypatch.setattr(TaskEngine, 'start_task', start)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', running)
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+
+    async def play(setup, changes, waits):
+        """One case; the waits it had and what broke, if anything."""
+        deployments.deployments.clear(), deployments.publics.clear()
+        world = _Rungs(deployments)
+        now = dict.fromkeys((ME, TEAM, PUBLIC))
+        case.update(waits=0, plan=[], sent=[], other=False, world=world, now=now, read={}, rungs={}, seen=[])
+        whole, since, out = dict.fromkeys(now, True), {}, set()
+
+        def note(audience, version):
+            now[audience] = version
+            if version not in (1, 3):
+                whole[audience] = since[audience] = False
+            if version:
+                out.discard(audience)
+
+        def change(step, audience, version):
+            async def act():
+                if step == 'publish':
+                    world.publish(audience, version, source=version != 2)
+                    note(audience, version)
+                elif step == 'row':
+                    world.remove_row(audience)
+                    note(audience, None)
+                elif step == 'other':
+                    # Another call takes the run to a version on another engine, unless this one is moving it now
+                    world.publish(audience, version, pipeline=_pipeline(extra=_PROMPT_2))
+                    note(audience, version)
+                    if not world.ts._engines._control_starts:
+                        case['other'] = True
+                        await resolve(_caller(), ADDRESS, 'task.data')
+                        case['other'] = False
+                elif now[audience] is None:
+                    await world.release(audience)
+                    out.add(audience)
+
+            return act
+
+        for audience, version in setup['rungs']:
+            world.publish(audience, 1)
+            note(audience, 1)
+        if setup['live']:
+            await _call(world)
+        for audience, version in setup['rungs']:
+            if version != 1:
+                world.publish(audience, version, source=version != 2)
+            note(audience, version)
+        for audience in now:
+            whole[audience] = now[audience] in (1, 3)
+
+        resolve, out_then = world.ts.resolve_target, set()
+
+        async def look(*args, **kwargs):
+            since.update({a: now[a] in (1, 3) for a in now})
+            out_then.clear()
+            out_then.update(out)
+            case['looks'] += 1
+            return await resolve(*args, **kwargs)
+
+        world.ts.resolve_target = look
+        case.update(waits=0, sent=[], seen=[], looks=0, plan=[(at, change(*c)) for at, c in zip(waits, changes)])
+        try:
+            body, refused = await _call(world, door), None
+        except RuntimeError as e:
+            body, refused = None, e
+        used = case['waits']
+        # What was still to come happens now, so nothing of one case is left half done
+        for at, act in case['plan']:
+            if at > used:
+                await act()
+
+        broken = []
+        order = [ME, TEAM, PUBLIC]
+        if refused is not None:
+            # D5, as before: a run whose rung served yet another version when the refusal last read it
+            at = ME if 'on the me rung' in str(refused) else TEAM
+            stands = getattr(refused, 'reason', '') == 'superseded' and case['read'][at] in (1, 3)
+            if any(whole.values()) and not stands:
+                broken.append(f'D1 refused: {refused}')
+            if case['sent']:
+                broken.append('D6 refused after it was sent')
+        else:
+            rung = case['rungs'][body['token' if door == 'submit' else 'controlId']]
+            answered = next(a for a in order if RUNG_OF[a] == rung)
+            if any(since[a] for a in order[: order.index(answered)]):
+                broken.append(f'D2 {answered} answered before an earlier rung')
+            if answered in out_then and answered in out:
+                broken.append(f'D3 {answered} answered after it was withdrawn')
+            if len(case['sent']) != 1:
+                broken.append('D6 sent twice')
+        if case['looks'] > 5:
+            broken.append('D7 too many looks')
+        if [c for c in world.ts._task_control.values() if c.inflight]:
+            broken.append('D9 a request left open')
+        return used, broken
+
+    setups = [
+        {'rungs': rungs_of, 'live': live}
+        for rungs_of in (
+            [(ME, 1), (TEAM, 1)],
+            [(ME, 2), (TEAM, 1)],
+            [(ME, 3), (TEAM, 1), (PUBLIC, 1)],
+            [(TEAM, 1), (PUBLIC, 1)],
+            [(ME, 1)],
+        )
+        for live in (True, False)
+    ]
+    pairs = [(('row', a, None), ('release', a, None)) for a in (ME, TEAM)]
+    pairs += [(('publish', ME, v), ('publish', ME, w)) for v in (1, 2, 3) for w in (1, 2, 3) if v != w]
+    pairs += [(('publish', TEAM, 2), ('publish', ME, v)) for v in (1, 2)]
+    pairs += [(('other', ME, 3), second) for second in (('publish', ME, 2), ('row', ME, None), ('publish', TEAM, 2))]
+    played, failures = 0, []
+    for setup in setups:
+        for changes in pairs:
+            first = 1
+            while True:
+                second = first
+                while True:
+                    used, broken = await play(setup, changes, (first, second))
+                    played += 1
+                    failures += [(setup, changes, (first, second), b) for b in broken]
+                    if second > used:
+                        break
+                    second += 1
+                if first > used:
+                    break
+                first += 1
+    assert not failures, f'{len(failures)} of {played} cases, the first: {failures[0]}'
+    assert played > 500
