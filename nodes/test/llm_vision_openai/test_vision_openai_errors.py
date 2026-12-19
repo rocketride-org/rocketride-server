@@ -239,3 +239,82 @@ def test_documents_lane_first_each_frame_gets_its_own_answer(monkeypatch):
 
     assert [doc.page_content for doc in docs] == texts == ['about frame-1', 'about frame-2']
     assert asked == frames
+
+
+@pytest.mark.parametrize('image_first', [False, True], ids=['documents-first', 'image-first'])
+def test_an_answer_is_reused_only_for_the_frame_it_was_made_for(monkeypatch, image_first):
+    """A failed first call leaves frame 1's answer cached; frame 2 on either lane must not take it."""
+    import base64
+
+    module = importlib.import_module(f'{_package(monkeypatch)}.IInstance')
+    monkeypatch.setattr(module, 'warning', lambda *a, **kw: None)
+    asked = []
+
+    def question(q):
+        """The model: the first call fails, every other answers with the frame its data URL carries."""
+        asked.append(base64.b64decode(q.context[0].split(',', 1)[1]).decode())
+        if len(asked) == 1:
+            raise RuntimeError('provider unavailable')
+        return SimpleNamespace(getText=lambda: f'about {asked[-1]}')
+
+    node_class = type(
+        'Node',
+        (module.IInstance,),
+        {'settings': SimpleNamespace(prompt='Describe'), 'preventDefault': lambda self: None},
+    )
+    node = node_class.__new__(node_class)
+    texts, docs = [], []
+    node.instance = SimpleNamespace(writeText=texts.append, writeDocuments=docs.extend)
+    node._question = question
+    node.open(None)
+
+    def document(frame):
+        """The frame on the documents lane, as frame_grabber sends it."""
+        node.writeDocuments([Doc(type='Image', page_content=base64.b64encode(frame.encode()).decode())])
+
+    def image(frame):
+        """The frame on the image lane: its begin, its bytes, its end."""
+        node.writeImage(module.AVI_ACTION.BEGIN, 'image/png', b'')
+        node.writeImage(module.AVI_ACTION.WRITE, 'image/png', frame.encode())
+        node.writeImage(module.AVI_ACTION.END, 'image/png', b'')
+
+    for frame in ['frame-1', 'frame-2']:
+        for lane in (image, document) if image_first else (document, image):
+            lane(frame)
+
+    # The first lane lost frame 1; every answer either lane wrote names its own frame
+    answered = [doc.page_content for doc in docs]
+    first, second = (texts, answered) if image_first else (answered, texts)
+    assert first == ['about frame-2']
+    assert second == ['about frame-1', 'about frame-2']
+    assert asked == ['frame-1', 'frame-1', 'frame-2']
+
+
+def test_a_downstream_failure_on_the_image_lane_passes_through_unchanged(monkeypatch):
+    """The next node failing on the image lane reaches the engine as it was raised, not as an inference warning."""
+    module = importlib.import_module(f'{_package(monkeypatch)}.IInstance')
+    warned: list[str] = []
+    monkeypatch.setattr(module, 'warning', lambda message, *a, **kw: warned.append(str(message)))
+    downstream = Exception('Exception: injected downstream failure at (downstream.py:7)')
+
+    def fail_downstream(text):
+        """The image-lane write failing as it does when the next node fails."""
+        raise downstream
+
+    node_class = type(
+        'Node',
+        (module.IInstance,),
+        {'settings': SimpleNamespace(prompt='Describe'), 'preventDefault': lambda self: None},
+    )
+    node = node_class.__new__(node_class)
+    node.instance = SimpleNamespace(writeText=fail_downstream)
+    node._question = lambda q: SimpleNamespace(getText=lambda: 'an answer')
+    node.open(None)
+
+    node.writeImage(module.AVI_ACTION.BEGIN, 'image/png', b'')
+    node.writeImage(module.AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
+    with pytest.raises(Exception) as caught:
+        node.writeImage(module.AVI_ACTION.END, 'image/png', b'')
+
+    assert caught.value is downstream
+    assert warned == []
