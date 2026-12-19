@@ -320,6 +320,8 @@ class SubmitCommands(DAPConn):
         # `auth` replaced meanwhile is refused before its engine is started
         # again or its params admitted (R314)
         require_session(self, epoch, _SESSION_CHANGED)
+        # A run of a deleted version takes no new request, the SDK's stream after this reply included
+        self._server.refuse_deleted(control)
 
         # Step 1: per-call params, admitted by public name against the
         # control's parameters map and by value against the node descriptors

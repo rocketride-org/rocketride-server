@@ -35,6 +35,7 @@ from ai.account.server_bus import (
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_TEAM,
+    TOPIC_VERSION_DELETED,
     TARGET_KEY_LENGTH,
     TOPICS,
     MemoryServerBus,
@@ -118,6 +119,7 @@ def test_the_topics_are_a_closed_set_each_carrying_its_ids_only():
     assert TOPIC_HOLDS_RELEASE_TEAM == 'holds.release_team'
     assert TOPIC_HOLDS_RELEASE_ORG == 'holds.release_org'
     assert TOPIC_DOORS_RETIRE_TARGET == 'doors.retire_target'
+    assert TOPIC_VERSION_DELETED == 'deployments.version_deleted'
     bound = CONST_SERVER_BUS_MAX_FIELD_LENGTH
     assert {topic: dict(fields) for topic, fields in TOPICS.items()} == {
         TOPIC_CREDENTIALS_CHANGED: {'row_id': bound, 'revoked': 1},
@@ -125,6 +127,7 @@ def test_the_topics_are_a_closed_set_each_carrying_its_ids_only():
         TOPIC_HOLDS_RELEASE_TEAM: {'org_id': bound, 'team_id': bound},
         TOPIC_HOLDS_RELEASE_ORG: {'org_id': bound},
         TOPIC_DOORS_RETIRE_TARGET: {'target_key': TARGET_KEY_LENGTH},
+        TOPIC_VERSION_DELETED: {'org_id': bound, 'project_id': bound, 'version': 20},
     }
     # read-only: a topic is added in the source, never at run time, and so is a field
     with pytest.raises(TypeError):

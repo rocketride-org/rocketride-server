@@ -76,7 +76,9 @@ to every process, so each releases the runs it holds of them
 (``TaskServer.subscribe_server_bus``); ``deploy_events`` publishes them. The
 ``doors.retire_target`` topic carries a database's retirement the same way,
 so every process ends the door handles open on it
-(``deploy_events.retire_door_targets``). The ``credentials.changed`` topic
+(``deploy_events.retire_door_targets``). The ``deployments.version_deleted``
+topic carries a version's delete, so every process refuses new requests on
+its runs of it (``deploy_events.refuse_deleted_version``). The ``credentials.changed`` topic
 carries a keyring write, so every process reaches the controls it runs on
 the row (``TaskServer.publish_connection_changed``). The Stripe webhook
 broadcast and the permission-change publication are the expected next
@@ -125,6 +127,11 @@ TOPIC_HOLDS_RELEASE_ORG = 'holds.release_org'
 #: 'team:<tid>' or '<oid>'>}``.
 TOPIC_DOORS_RETIRE_TARGET = 'doors.retire_target'
 
+#: One version of a pipeline was deleted from the registry: every process refuses new requests on the runs it
+#: holds of it; what is open there finishes. Payload: ``{'org_id': <the registry's org>, 'project_id': <the
+#: pipeline>, 'version': <the number, in decimal>}``. A number is never used again, so a late message is still true.
+TOPIC_VERSION_DELETED = 'deployments.version_deleted'
+
 #: The longest database key ``doors.targets.provisioner_key`` makes from ids within the field bound (the bound the
 #: other topics put on each id): a user's, ``'user:' + org_id + ':' + user_id``, two ids and six characters.
 #: One field bound would refuse a key of two long ids, and its retirement would reach no other process.
@@ -149,6 +156,13 @@ TOPICS: Mapping[str, Mapping[str, int]] = MappingProxyType(
         ),
         TOPIC_HOLDS_RELEASE_ORG: MappingProxyType({'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
         TOPIC_DOORS_RETIRE_TARGET: MappingProxyType({'target_key': TARGET_KEY_LENGTH}),
+        TOPIC_VERSION_DELETED: MappingProxyType(
+            {
+                'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
+                'project_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
+                'version': 20,
+            }
+        ),
     }
 )
 

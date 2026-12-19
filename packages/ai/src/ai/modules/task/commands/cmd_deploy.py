@@ -90,7 +90,13 @@ from ai.common.dap import DAPConn, TransportBase
 from ai.common.list_rows import paginate_rows, split_range_suffix
 
 from ..address import validate_component_ids, validate_segment
-from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
+from ..deploy_events import (
+    broadcast_deploy_changed,
+    broadcast_review_state,
+    refuse_deleted_version,
+    release_deployment_holds,
+    version_was_deleted,
+)
 from ..deployment_failures import FAILURE_ACTION
 from ..types import SessionChanged, require_standing, session_standing, standing_holds
 
@@ -1122,6 +1128,9 @@ class DeployCommands(_DeployBase):
         sibling content dir, the registry entry — leaving the history's
         deploy line plus a delete line; the number is never reused.
 
+        A run still on the version takes no new request once this returns
+        (``refuse_deleted_version``); what is open on it finishes.
+
         Permission: the deploy permission on the artifact's org, i.e. the
         gate ``add`` applies — ``task.control`` on at least one membership
         team (an org admin holds it on every team). Deleting is destructive
@@ -1141,7 +1150,15 @@ class DeployCommands(_DeployBase):
         # replaced theirs meanwhile, and that session gets no reply
         standing, actor = self._session_snapshot()
 
-        body = await account.deployments_delete_version(org_id, project_id, version, actor)
+        try:
+            body = await account.deployments_delete_version(org_id, project_id, version, actor)
+        except StorageError:
+            # The registry may have let the version go before its files could not be removed (a retry removes
+            # them): its runs are refused all the same. A version that never was is not: its number is yet to come
+            if await version_was_deleted(org_id, project_id, version):
+                await refuse_deleted_version(self._server, org_id, project_id, version)
+            raise
+        await refuse_deleted_version(self._server, org_id, project_id, version)
         await account.audit(
             actor['userId'],
             'deploy',

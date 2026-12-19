@@ -563,6 +563,8 @@ class DataCommands(DAPConn):
         # names a control id reaches no resolver, so the control's own cached
         # verdict answers here
         await store_gate.require_access(control, account)
+        # Nor is one started for a run of a deleted version (the admission asks again)
+        self._server.refuse_deleted(control)
 
         # Step 1a: data for a source that takes none is refused before a dormant
         # engine is started for it; a tool call hands the source no data

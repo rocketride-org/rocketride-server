@@ -1,0 +1,521 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""A version deleted from the registry takes no new request on its runs, on every server process; what is open finishes."""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+
+from ai.account.server_bus import TOPIC_VERSION_DELETED, MemoryServerBus, install_server_bus
+from ai.account.store import StorageError
+from ai.modules.task import deploy_events
+from ai.modules.task.task_control import DeploymentRef, unattended_attribution
+from ai.modules.task.task_server_facade import start_server_task_as_team
+from ai.modules.task.types import TaskError
+
+from . import test_resolve_target as calls
+from . import test_task_engine_sharing as sharing
+from .test_resolve_target import ME, PUBLIC, TEAM, _call, _nothing_left, _once, _Rungs
+from .test_task_engine_sharing import ADDRESS, _caller
+
+# The runtime-model fixtures, shared with the resolver's tests
+catalog = sharing.catalog
+deployments = sharing.deployments
+engines = sharing.engines
+serving = sharing.serving
+ticking = calls.ticking
+rungs = calls.rungs
+
+NAME = 'acme.docBrain'
+AUDIENCES = pytest.mark.parametrize('audience', [ME, TEAM, PUBLIC])
+
+
+@pytest.fixture(autouse=True)
+def bus():
+    """A server bus for each test."""
+    fresh = MemoryServerBus()
+    install_server_bus(fresh)
+    yield fresh
+    install_server_bus(None)
+
+
+@pytest.fixture(autouse=True)
+def history(deployments):
+    """The history the registry keeps of each delete."""
+    rows = []
+
+    async def deployments_history(org_id, project_id, team_id=None, list_args=None):
+        wanted = list_args['filters']
+        found = [r for r in rows if r['project'] == (org_id, project_id) and r['version'] == wanted['version']]
+        return {'rows': [r for r in found if r['action'] == wanted['action']]}
+
+    real = deployments.deployments_artifact
+
+    async def deployments_artifact(org_id, project_id, version):
+        """A version the registry does not hold is a storage error, as the account layer raises it."""
+        try:
+            return await real(org_id, project_id, version)
+        except KeyError:
+            raise StorageError(f'{project_id} v{version}: not in the registry') from None
+
+    deployments.deployments_artifact = deployments_artifact
+    deployments.deployments_history = deployments_history
+    return rows
+
+
+def _forget(world, history, version=1):
+    """The registry's half of a delete: the version is gone, its history line is there, no process was told."""
+    world.deployments.states.pop(('org-1', NAME, version))
+    world.deployments.artifacts.pop(('org-1', NAME, version))
+    history.append({'project': ('org-1', NAME), 'action': 'delete', 'version': version})
+
+
+async def _delete(world, history, version=1):
+    """A whole delete, as ``deploy.delete`` runs it on this process."""
+    _forget(world, history, version)
+    await deploy_events.refuse_deleted_version(world.ts, 'org-1', NAME, version)
+
+
+async def _run_on_1(rungs, audience=ME, **arguments):
+    """The caller's run on version 1 of ``audience``, whose place publishes version 2 since; its id."""
+    rungs.publish(audience, 1)
+    token = (await _call(rungs, **arguments))['token']
+    rungs.publish(audience, 2)
+    return token
+
+
+def _refused_as_deleted(error, version=1):
+    """The refusal of a deleted version: its code, and a sentence that says what to do."""
+    assert error.code == TaskError.NOT_REGISTERED
+    assert str(error) == (
+        f'Version {version} of {NAME} was deleted and takes no new requests; '
+        f"call '{ADDRESS}' by name, without a version"
+    )
+
+
+async def _settle(*servers):
+    """Let what a message or a gap started on each server finish."""
+    for _ in range(5):
+        await asyncio.sleep(0)
+        for ts in servers:
+            await asyncio.gather(*list(ts._release_tasks), return_exceptions=True)
+
+
+# ---- A run id ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+@AUDIENCES
+async def test_a_run_of_a_deleted_version_takes_no_new_request_by_its_id(rungs, history, door, audience):
+    """D7, D8. Before: the deleted version kept answering anyone with the run's id."""
+    token = await _run_on_1(rungs, audience)
+    await _call(rungs, door, token)  # the id works while the version is there
+    rungs.sent.clear()
+
+    await _delete(rungs, history)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, door, token)
+
+    _refused_as_deleted(refused.value)
+    assert rungs.sent == []
+
+
+async def test_a_submit_that_only_asks_for_the_run_to_stream_to_is_refused_too(rungs, history):
+    """D8: the client sends a large input to the id this reply would name."""
+    token = await _run_on_1(rungs)
+    await _delete(rungs, history)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, name=token, data=None)
+    _refused_as_deleted(refused.value)
+
+
+async def test_the_next_call_by_name_moves_the_run_and_its_id_works_again(rungs, history):
+    """D8."""
+    token = await _run_on_1(rungs)
+    await _delete(rungs, history)
+
+    by_name = await _call(rungs)
+    assert (by_name['version'], by_name['token']) == (2, token)
+    assert (await _call(rungs, name=token))['version'] == 2
+
+
+async def test_a_run_of_a_named_version_is_refused_by_name_and_by_id(rungs, history):
+    """D7: ``:1`` has a run of its own, which no call moves."""
+    rungs.publish(ME, 1)
+    rungs.publish(ME, 2)
+    token = (await _call(rungs, name=f'{ADDRESS}:1'))['token']
+    await _delete(rungs, history)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, name=token)
+    _refused_as_deleted(refused.value)
+    with pytest.raises(TaskError, match='has no version 1') as refused:
+        await _call(rungs, name=f'{ADDRESS}:1')
+    assert refused.value.code == TaskError.NOT_REGISTERED
+
+
+async def test_another_version_pipe_and_a_test_run_are_untouched(rungs, history):
+    """D10: only runs of exactly the deleted version are refused."""
+    token = await _run_on_1(rungs)
+    test_run = await sharing._start(rungs.ts, sharing._pipeline(), user='user-a')
+    for other in (('org-1', NAME, 2), ('org-1', 'acme.other', 1), ('org-2', NAME, 1)):
+        rungs.ts.mark_version_deleted(*other)
+
+    assert (await _call(rungs, name=token))['version'] == 1
+    rungs.ts.mark_version_deleted('org-1', NAME, 1)
+    assert (await _call(rungs, name=test_run.control_id))['resolved'] == '@spec'
+
+
+# ---- What was running --------------------------------------------------------
+
+
+async def test_an_open_request_finishes_and_status_and_stop_work(rungs, history):
+    """D9."""
+    from .commands.test_cmd_submit import _conn
+
+    token = await _run_on_1(rungs)
+    opened = await _call(rungs, 'open', token)
+    control = rungs.ts._task_control[token]
+    await _delete(rungs, history)
+
+    conn = _conn(rungs.ts, _caller())
+    for step in ('write', 'close'):
+        frame = {'token': token, 'subcommand': step, 'pipeId': opened['pipeId'], 'traceId': opened['traceId']}
+        if step == 'write':
+            frame['data'] = b'more'
+        await conn.on_rrext_process(conn.build_request('rrext_process', arguments=frame))
+    assert [step for _, step, _ in rungs.sent[-2:]] == ['write', 'close']
+
+    assert rungs.ts.control_by_id(token, _caller(), 'task.monitor') is control and control.live
+    assert await rungs.ts.stop_task(token)
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+async def test_a_refused_request_does_not_keep_the_run_in_use(rungs, history, door):
+    """D9: the run ends by its idle time however often it is asked."""
+    token = await _run_on_1(rungs)
+    control = rungs.ts._task_control[token]
+    await _delete(rungs, history)
+    last = control.last_activity
+    with pytest.raises(TaskError):
+        await _call(rungs, door, token)
+    assert control.last_activity == last and not control.inflight
+
+
+@pytest.mark.parametrize('door', ['submit', 'tool'])
+async def test_a_stopped_engine_is_not_started_again_for_a_deleted_version(rungs, history, monkeypatch, door):
+    """D7: refused before the engine, not after it."""
+    token = await _run_on_1(rungs)
+    await _delete(rungs, history)
+    woken = AsyncMock()
+    monkeypatch.setattr(rungs.ts, 'ensure_engine', woken)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, door, token)
+    _refused_as_deleted(refused.value)
+    woken.assert_not_awaited()
+
+
+# ---- A run that deploy.run or a schedule fired --------------------------------
+
+LISTENER = 'acme.docBrain.prompt_1'
+
+
+async def _fire(world, *, read=1, meanwhile=None):
+    """A run of the place's listener as ``deploy.run`` starts it, of the version ``read`` before ``meanwhile``."""
+    pipeline = {**world.deployments.artifacts[('org-1', NAME, read)], 'source': 'prompt_1'}
+    if meanwhile is not None:
+        await meanwhile()
+    key = await start_server_task_as_team(
+        world.ts,
+        pipeline,
+        attribution=unattended_attribution(ME, org_id='org-1', billing_stamp='team-1'),
+        deployment=DeploymentRef('org-1', ME, NAME, fired_version=read),
+        trigger='manual',
+    )
+    return world.ts.control_by_key(key)
+
+
+def _says_to_stop_it_first(error):
+    """The refusal of a run that no call moves: it must stop before a call by name is served."""
+    assert error.code == TaskError.NOT_REGISTERED
+    assert str(error) == (
+        f'Version 1 of {NAME} was deleted and takes no new requests; '
+        f"stop this run, then call '{LISTENER}' by name, without a version"
+    )
+
+
+@pytest.mark.parametrize('by', ['id', 'name'])
+async def test_a_fired_run_of_a_deleted_version_takes_no_new_request(rungs, history, by):
+    """D7: a tool call is the one request such a run takes; a newer version published changes nothing for it (D3)."""
+    rungs.publish(ME, 1)
+    control = await _fire(rungs)
+    target = control.control_id if by == 'id' else LISTENER
+    rungs.publish(ME, 2)
+    await _call(rungs, 'tool', target)
+    assert len(rungs.sent) == 1
+
+    await _delete(rungs, history)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, 'tool', target)
+    _says_to_stop_it_first(refused.value)
+    assert len(rungs.sent) == 1
+    assert control.live and control.task.is_live
+
+
+async def test_a_fired_start_overtaken_by_the_delete_registers_nothing(rungs, history):
+    """D7: it read version 1; the delete returned before the run was registered."""
+    rungs.publish(ME, 1)
+
+    async def deleted():
+        rungs.publish(ME, 2)
+        await _delete(rungs, history)
+
+    with pytest.raises(Exception, match='Version 1 of acme.docBrain was deleted'):
+        await _fire(rungs, meanwhile=deleted)
+    assert list(rungs.ts._task_control.values()) == []
+
+
+@pytest.mark.parametrize('when', ['held', 'starting'])
+async def test_a_fired_run_is_checked_after_a_gap(rungs, history, bus, when):
+    """D10: a fired run held at the gap, and one that read its version before the gap and registers after it."""
+    other = await _other_process(rungs)
+    other.publish(ME, 1)
+
+    async def lost():
+        _forget(rungs, history)
+        bus._subscribers.gap()
+        await _settle(other.ts)
+
+    if when == 'held':
+        control = await _fire(other)
+        await lost()
+    else:
+        control = await _fire(other, meanwhile=lost)
+        await _settle(other.ts)
+
+    assert other.ts._versions_deleted == {('org-1', NAME, 1)}
+    with pytest.raises(TaskError) as refused:
+        await _call(other, 'tool', control.control_id)
+    _says_to_stop_it_first(refused.value)
+
+
+async def test_a_run_fired_after_a_gap_asks_for_its_own_version_only(rungs, history, bus, monkeypatch):
+    """Schedules go on firing for days after a gap: each asks the history once, whatever else runs here."""
+    other = await _other_process(rungs)
+    await _run_on_1(other)  # held, of the same version 1; the place publishes 2 now
+    bus._subscribers.gap()
+    await _settle(other.ts)
+    asked = []
+
+    async def version_was_deleted(*version):
+        asked.append(version)
+        return False
+
+    monkeypatch.setattr(deploy_events, 'version_was_deleted', version_was_deleted)
+    await _fire(other, read=2)
+    await _settle(other.ts)
+    assert asked == [('org-1', NAME, 2)]
+
+
+def test_the_version_fired_is_no_part_of_a_deployments_identity():
+    """A disable or a remove names no version, and must find the run."""
+    fired, named = DeploymentRef('org-1', ME, NAME, fired_version=1), DeploymentRef('org-1', ME, NAME)
+    assert fired == named and hash(fired) == hash(named)
+
+
+# ---- A delete while a call is under way --------------------------------------
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+@pytest.mark.parametrize('point', ['read', 'fetched', 'starting', 'waiting'])
+@pytest.mark.parametrize('name, version', [(ADDRESS, 2), (f'@me/{ADDRESS}', 2), (f'{ADDRESS}:1', None)])
+async def test_a_delete_at_any_step_of_a_call_by_name(rungs, history, monkeypatch, name, version, point, door):
+    """
+    D7: the place moves to version 2 and version 1 is deleted while a call that read version 1 is under way.
+
+    A name is answered by version 2, at once; a name that gave ``:1`` is refused.
+    """
+    from ai.modules.task import task_server as task_server_module
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME, 1)
+
+    async def delete():
+        rungs.publish(ME, 2)
+        await _delete(rungs, history)
+
+    owner, step = {
+        'read': (task_server_module, 'resolve_pins'),
+        'fetched': (rungs.deployments, 'deployments_artifact'),
+        'starting': (TaskEngine, 'start_task'),
+        'waiting': (TaskEngine, 'wait_for_running'),
+    }[point]
+    _once(monkeypatch, owner, step, delete)
+
+    if version is None:
+        with pytest.raises(TaskError) as refused:
+            await _call(rungs, door, name)
+        assert refused.value.code == TaskError.NOT_REGISTERED
+        assert rungs.sent == []
+        if point in ('read', 'fetched'):
+            # Deleted before it registered: no run is left of it
+            assert list(rungs.ts._task_control.values()) == []
+    else:
+        await _call(rungs, door, name)
+        assert [engine.engine_key for engine, _, _ in rungs.sent] == [rungs.control('me').task.engine_key]
+        assert rungs.control('me').version == version
+    _nothing_left(rungs)
+
+
+async def test_a_call_by_id_under_way_is_refused_at_its_admission(rungs, history, monkeypatch):
+    """D7: the last check is the admission, with no wait after it."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    token = await _run_on_1(rungs)
+    rungs.sent.clear()
+
+    async def delete():
+        await _delete(rungs, history)
+
+    _once(monkeypatch, TaskEngine, 'wait_for_running', delete)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, name=token)
+    _refused_as_deleted(refused.value)
+    assert rungs.sent == []
+    _nothing_left(rungs)
+
+
+async def test_an_artifact_that_cannot_be_read_is_said_as_it_is(rungs, history, monkeypatch):
+    """D7, its limit: only the history's delete line makes a missing artifact a deleted version."""
+    rungs.publish(ME, 1)
+    monkeypatch.setattr(rungs.deployments, 'deployments_artifact', AsyncMock(side_effect=StorageError('disk')))
+    with pytest.raises(StorageError, match='disk'):
+        await _call(rungs)
+
+
+# ---- The other server processes ----------------------------------------------
+
+
+async def _other_process(rungs):
+    """A second server process on the same registry and bus, as ``_Rungs`` is the first."""
+    other = _Rungs(rungs.deployments)
+    other.sent, other.admitted = rungs.sent, rungs.admitted
+    other.ts.subscribe_server_bus()
+    return other
+
+
+async def test_every_process_refuses_the_version_once_it_hears(rungs, history):
+    """D10."""
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+
+    await _delete(rungs, history)
+    await _settle(other.ts)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(other, name=token)
+    _refused_as_deleted(refused.value)
+    assert (await _call(other))['version'] == 2
+
+
+async def test_after_a_gap_a_held_version_deleted_meanwhile_is_refused(rungs, history, bus):
+    """D10: the message was lost; the history of each version held says what it said."""
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    _forget(rungs, history)
+    assert (await _call(other, name=token))['version'] == 1  # nothing was heard yet
+
+    bus._subscribers.gap()
+    await _settle(other.ts)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(other, name=token)
+    _refused_as_deleted(refused.value)
+    assert other.ts._versions_deleted == {('org-1', NAME, 1)}
+
+
+async def test_a_start_under_way_during_a_gap_is_checked_when_it_registers(rungs, history, bus, monkeypatch):
+    """D10: the re-check after the gap cannot see a run that is not registered yet."""
+    other = await _other_process(rungs)
+    other.publish(ME, 1)
+
+    async def lost_meanwhile():
+        other.publish(ME, 2)
+        _forget(rungs, history)
+        bus._subscribers.gap()
+        await _settle(other.ts)
+        assert other.ts._versions_deleted == frozenset()
+
+    _once(monkeypatch, rungs.deployments, 'deployments_artifact', lost_meanwhile)
+    token = (await _call(other))['token']
+    await _settle(other.ts)
+
+    assert other.ts._versions_deleted == {('org-1', NAME, 1)}
+    with pytest.raises(TaskError) as refused:
+        await _call(other, name=token)
+    _refused_as_deleted(refused.value)
+
+
+async def test_a_history_that_cannot_be_read_after_a_gap_refuses_nothing_and_says_so(rungs, bus, monkeypatch):
+    """D10: an unreadable history is no evidence of a delete."""
+    said = []
+    monkeypatch.setattr(deploy_events, 'warning', said.append)
+    other = await _other_process(rungs)
+    token = await _run_on_1(other)
+    monkeypatch.setattr(rungs.deployments, 'deployments_history', AsyncMock(side_effect=StorageError('disk')))
+    bus._subscribers.gap()
+    await _settle(other.ts)
+    assert (await _call(other, name=token))['version'] == 1
+    assert said == [f'[DEPLOY] {NAME} v1: whether it was deleted could not be read: StorageError']
+
+
+async def test_a_message_the_bus_does_not_carry_is_said_and_the_delete_goes_on(rungs, history, monkeypatch):
+    """D10: logged as an unpublish's is; this process refuses all the same."""
+
+    class _Down(MemoryServerBus):
+        def publish(self, *_, **__):
+            raise ConnectionError('secret host')
+
+    said = []
+    monkeypatch.setattr(deploy_events, 'error', said.append)
+    monkeypatch.setattr(deploy_events, 'CONST_RELEASE_PUBLISH_BACKOFF', 0)
+    install_server_bus(_Down())
+    token = await _run_on_1(rungs)
+    await _delete(rungs, history)
+    assert len(said) == 1 and 'ConnectionError' in said[0] and 'secret host' not in said[0]
+    with pytest.raises(TaskError):
+        await _call(rungs, name=token)
+
+
+async def test_a_message_without_a_version_number_marks_nothing(rungs, bus):
+    """A message is data: one that names no number is dropped."""
+    rungs.ts.subscribe_server_bus()
+    for version in ('1x', '-1', '²'):
+        payload = {'org_id': 'org-1', 'project_id': NAME, 'version': version}
+        bus.publish(TOPIC_VERSION_DELETED, payload, sender='another-process')
+    await _settle(rungs.ts)
+    assert rungs.ts._versions_deleted == frozenset()

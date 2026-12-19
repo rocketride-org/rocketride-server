@@ -66,6 +66,7 @@ from ai.account.server_bus import (
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_TEAM,
+    TOPIC_VERSION_DELETED,
     ServerBusError,
     server_bus,
 )
@@ -188,8 +189,8 @@ async def _publish_release(
     Args:
         server: The task server (its ``bus_sender_id`` lets its own
             subscription skip the message), or None.
-        topic: One of the ``holds.*`` topics of ``server_bus.TOPICS``, or
-            ``doors.retire_target``.
+        topic: One of the ``holds.*`` topics of ``server_bus.TOPICS``,
+            ``doors.retire_target`` or ``deployments.version_deleted``.
         payload: Exactly the topic's fields.
         what: What was released, for the log line.
         left: What the other processes keep when the publish fails, for the
@@ -257,6 +258,66 @@ async def release_deployment_holds(server: Any, org_id: str, team_id: str, proje
         TOPIC_HOLDS_RELEASE_DEPLOYMENT,
         {'org_id': org_id, 'team_id': team_id, 'project_id': project_id},
         f'{team_id}/{project_id}',
+    )
+
+
+async def version_was_deleted(org_id: str, project_id: str, version: int) -> bool:
+    """
+    Whether the project's history says ``version`` was deleted.
+
+    Asked of the history and not of the registry's list of versions, where a
+    number not yet given out, and a project that could not be read, are
+    absent too.
+
+    Args:
+        org_id: The registry's org.
+        project_id: The pipeline.
+        version: The version.
+
+    Returns:
+        True when the history has its delete line; False when it has none, or
+        could not be read (said in the log).
+    """
+    # Deferred: the account singleton loads after this module
+    from ai.account import account
+
+    try:
+        trail = await account.deployments_history(
+            org_id, project_id, None, {'filters': {'action': 'delete', 'version': version}, 'page': 1, 'page_size': 1}
+        )
+        rows = trail.get('rows') or []
+        return any(row.get('action') == 'delete' and row.get('version') == version for row in rows)
+    except Exception as e:
+        warning(f'[DEPLOY] {project_id} v{version}: whether it was deleted could not be read: {type(e).__name__}')
+        return False
+
+
+async def refuse_deleted_version(server: Any, org_id: str, project_id: str, version: int) -> None:
+    """After a version left the registry: refuse new requests on its runs, in every server process.
+
+    Nothing is stopped: no place publishes the version (the delete is refused
+    while one does), so its runs are ones a call has yet to move, or ones a
+    call named with ``:N``. What is open on them finishes, and each ends by
+    its own ttl. This process refuses first; then the delete is published on
+    the server bus (``TOPIC_VERSION_DELETED``). Best-effort like every deploy
+    event: a failure is logged and never raised into the delete.
+
+    Args:
+        server: The task server.
+        org_id: The registry's org.
+        project_id: The pipeline.
+        version: The deleted version.
+    """
+    try:
+        server.mark_version_deleted(org_id, project_id, version)
+    except Exception as e:
+        error(f'[DEPLOY] {project_id} v{version}: refusing requests on its runs failed: {e}')
+    await _publish_release(
+        server,
+        TOPIC_VERSION_DELETED,
+        {'org_id': org_id, 'project_id': project_id, 'version': str(version)},
+        f'{project_id} v{version} (deleted)',
+        left='each goes on taking requests on its runs of it by run id until the run ends or a call moves it',
     )
 
 

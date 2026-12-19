@@ -98,6 +98,7 @@ from typing import (
     Callable,
     Dict,
     Any,
+    FrozenSet,
     NamedTuple,
     Optional,
     Set,
@@ -144,6 +145,7 @@ from ai.account.server_bus import (
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_TEAM,
+    TOPIC_VERSION_DELETED,
     BusMessage,
     server_bus,
 )
@@ -1136,6 +1138,13 @@ class TaskServer(DAPBase):
     # Empty and read-only as a class default, for the same reason as above;
     # _release_scope_holds replaces it with a new mapping, never edits it
     _scope_revoked: Mapping[Scope, float] = MappingProxyType({})
+
+    # Versions deleted from the registry, by org, pipeline and number: a run of one takes no new request
+    # (refuse_deleted). A number is never used again, so a mark stays true. Replaced, never edited, as above
+    _versions_deleted: FrozenSet[Tuple[str, str, int]] = frozenset()
+    # When the bus last came back from a gap (monotonic): a start that began before it may be of a version whose
+    # delete this process never heard of
+    _versions_gap_at: float = 0.0
 
     # This process's id on the server bus, carried in each envelope it sends
     # so its own subscription skips it: minted on first use, one
@@ -3531,6 +3540,7 @@ class TaskServer(DAPBase):
         # TaskConn) load after this module
         from ai.account import account
 
+        from .deploy_events import version_was_deleted
         from .task_server_facade import start_server_task_as_team
 
         # Step 1: the pinned artifact and the source the address names. The
@@ -3539,7 +3549,13 @@ class TaskServer(DAPBase):
         deployment = pin.deployment
         if state_epoch is None:
             state_epoch = time.monotonic()
-        pipeline = dict(await account.deployments_artifact(deployment.org_id, deployment.project_id, pin.version))
+        try:
+            pipeline = dict(await account.deployments_artifact(deployment.org_id, deployment.project_id, pin.version))
+        except StorageError as e:
+            # Deleted since the call read the publication, by this process or another
+            if await version_was_deleted(deployment.org_id, deployment.project_id, pin.version):
+                raise self._deleted_refusal(pin) from e
+            raise
         # The store serves callers of every org, so a pipeline that declares
         # roots (team or org trees of its publisher) never runs there, however
         # the version was chosen (plan 2.5; the publish door refuses it too)
@@ -4643,7 +4659,8 @@ class TaskServer(DAPBase):
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE when the control was restarted
                 onto another engine, or removed, since the request resolved
-                ``engine``, or runs another version than ``version``.
+                ``engine``, or runs another version than ``version``;
+                TASK_NOT_REGISTERED when its version was deleted.
         """
         # Step 1: the control as it is now, after every await of the request
         current = (
@@ -4661,6 +4678,7 @@ class TaskServer(DAPBase):
                 address=control.address,
                 engineKey=control.spec_engine_key,
             )
+        self.refuse_deleted(control)
 
         # Step 2: recorded on the engine in the same step, with its caller:
         # from here a drain of this engine waits for this binding's close.
@@ -5294,8 +5312,10 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` 'unpublished'
-                or ``CONST_DELETED_REASON``.
+                or ``CONST_DELETED_REASON``; TASK_NOT_REGISTERED when its version was
+                deleted meanwhile.
         """
+        self.refuse_deleted(control)
         revoked = self._revoked_after(control, state_epoch)
         if revoked is None:
             return
@@ -5306,6 +5326,55 @@ class TaskServer(DAPBase):
             engineKey='',
             reason=revoked,
         )
+
+    def mark_version_deleted(self, org_id: str, project_id: str, version: int) -> None:
+        """
+        A version left the registry: from now on its runs here take no new request (``refuse_deleted``).
+
+        Args:
+            org_id: The registry's org.
+            project_id: The pipeline.
+            version: The version.
+        """
+        self._versions_deleted = self._versions_deleted | {(org_id, project_id, version)}
+
+    def refuse_deleted(self, control: TaskControl) -> None:
+        """
+        Refuse a new request on a run whose version was deleted.
+
+        Only a request that begins: one already open, a status and a stop do not come here. A run that a call by
+        name has moved to the published version is no longer on the deleted one, and its id works again.
+
+        Args:
+            control: The run the request would begin on.
+
+        Raises:
+            TaskError: TASK_NOT_REGISTERED, as a name with a deleted ``:<version>`` gets.
+        """
+        deployment = control.deployment
+        if not self._versions_deleted or deployment is None:
+            return
+        if (deployment.org_id, deployment.project_id, control.registry_version) in self._versions_deleted:
+            raise self._deleted_refusal(control)
+
+    def _deleted_refusal(self, copy: Union[TaskControl, Pin]) -> TaskError:
+        """The refusal of a request on a deleted version; a call by name that gets it looks again (``call_by_name``)."""
+        # A run's address names its source too; neither names a version
+        running = isinstance(copy, TaskControl)
+        name = copy.address if running else copy.deployment.project_id
+        version = copy.registry_version if running else copy.version
+        # A run that drives itself is never moved, so a call by name is served only once it has stopped
+        drives_itself = running and copy.task is not None and copy.task.self_driven is True
+        refused = TaskError(
+            TaskError.NOT_REGISTERED,
+            f'Version {version} of {copy.deployment.project_id} was deleted and takes no new requests; '
+            + ('stop this run, then ' if drives_itself else '')
+            + f'call {name!r} by name, without a version',
+            address=name,
+            version=version,
+        )
+        refused.left_copy = LeftCopy(self.copy_label(copy), 'its version was deleted', True)
+        return refused
 
     async def release_deployment_holds(self, deployment: DeploymentRef) -> int:
         """
@@ -5640,7 +5709,12 @@ class TaskServer(DAPBase):
         bus = server_bus()
         subscribed: List[Callable[[], None]] = []
         try:
-            for topic in (TOPIC_HOLDS_RELEASE_DEPLOYMENT, TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG):
+            for topic in (
+                TOPIC_HOLDS_RELEASE_DEPLOYMENT,
+                TOPIC_HOLDS_RELEASE_TEAM,
+                TOPIC_HOLDS_RELEASE_ORG,
+                TOPIC_VERSION_DELETED,
+            ):
                 subscribed.append(bus.subscribe(topic, self._on_bus_release, on_gap=self._on_bus_gap))
             subscribed.append(
                 bus.subscribe(TOPIC_DOORS_RETIRE_TARGET, self._on_bus_retire_target, on_gap=self._on_bus_retire_gap)
@@ -5688,7 +5762,7 @@ class TaskServer(DAPBase):
         publishes already ran here before it was published. Never raises.
 
         Args:
-            message: The bus's message on one of the ``holds.*`` topics.
+            message: The bus's message on one of the ``holds.*`` topics, or of a version's delete.
         """
         # Step 1: our own message; this process already released
         if message.sender == self._bus_sender:
@@ -5709,9 +5783,17 @@ class TaskServer(DAPBase):
         Start, on the server's loop, the local release another process's message asks for.
 
         Args:
-            topic: One of the ``holds.*`` topics.
+            topic: One of the ``holds.*`` topics, or ``TOPIC_VERSION_DELETED``.
             payload: Its fields, validated by the bus.
         """
+        # A deleted version releases nothing: its runs take no new request from here on
+        if topic == TOPIC_VERSION_DELETED:
+            if payload['version'].isdecimal():
+                self.mark_version_deleted(payload['org_id'], payload['project_id'], int(payload['version']))
+            else:
+                warning(f'A {topic} message from another server process names no version number')
+            return
+
         # Step 1: the release the topic names, as the local paths run it; a
         # deployment's only once its state is read again (a late message)
         if topic == TOPIC_HOLDS_RELEASE_DEPLOYMENT:
@@ -5761,6 +5843,9 @@ class TaskServer(DAPBase):
         a single process none of this runs. Runs on the bus's thread; never
         raises.
 
+        For a deleted version, this process asks the history of each version
+        its runs are on (``_recheck_versions_after_gap``).
+
         A publish that failed is not a gap: no process is told of it, and
         nothing here re-checks for it.
 
@@ -5772,6 +5857,8 @@ class TaskServer(DAPBase):
             start, what = self._start_gap_recheck, 'no deployment is re-checked'
         elif topic in (TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG):
             start, what = self._start_scope_recheck, 'no team or org is re-checked'
+        elif topic == TOPIC_VERSION_DELETED:
+            start, what = self._note_version_gap, 'no version is re-checked'
         else:
             return
         loop = self._bus_loop
@@ -6063,6 +6150,28 @@ class TaskServer(DAPBase):
     def _start_gap_recheck(self) -> None:
         """Start, on the server's loop, the re-check of the held deployments after a bus gap, in the background."""
         self._in_background(self._recheck_deployments_after_gap(), 'Re-checking the held deployments after a gap')
+
+    def _note_version_gap(self) -> None:
+        """On the server's loop: the versions held now are re-checked, and each start that began before now as it registers."""
+        self._versions_gap_at = time.monotonic()
+        self._start_version_recheck(list(self._task_control.values()))
+
+    def _start_version_recheck(self, controls: List[TaskControl]) -> None:
+        """Start, on the server's loop, the re-check of the versions ``controls`` are on, in the background."""
+        held = {
+            (c.deployment.org_id, c.deployment.project_id, c.registry_version)
+            for c in controls
+            if c.deployment is not None and c.registry_version is not None
+        }
+        self._in_background(self._recheck_versions_after_gap(held), 'Re-checking the held versions after a gap')
+
+    async def _recheck_versions_after_gap(self, held: Set[Tuple[str, str, int]]) -> None:
+        """Mark each of ``held`` that was deleted while the bus was away, as its message would have."""
+        from .deploy_events import version_was_deleted
+
+        for version in held - self._versions_deleted:
+            if await version_was_deleted(*version):
+                self.mark_version_deleted(*version)
 
     async def _recheck_deployments_after_gap(self) -> int:
         """
@@ -6602,6 +6711,13 @@ class TaskServer(DAPBase):
             self._task_control[control.key] = control
             control.touch()
             self._schedule_control(control)
+            # It read its version before a bus gap whose re-check did not see it. A run fired by `deploy.run` does
+            # not say when it read it: any gap counts
+            if control.deployment is not None and (
+                self._versions_gap_at > state_epoch
+                or (self._versions_gap_at and control.deployment.fired_version is not None)
+            ):
+                self._start_version_recheck([control])
             # Attached to an engine another holder runs: this start tells the
             # control's listeners its run began (below). Until it has, a
             # restart waits on the barrier, so no listener
