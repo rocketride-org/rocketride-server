@@ -1702,3 +1702,85 @@ async def test_set_events_concurrent_with_add_monitor_clear_and_cancel():
     gates[-1].set_result(None)
     await asyncio.sleep(0)
     assert shell._monitor_in_flight.get(key_str, 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_set_events_normalizes_case_and_preserves_accepted_refs_on_refusal():
+    """set_events lowercases before dedup and restores prior accepted refs on refusal without clobbering concurrent ops."""
+    tok = '=control/0123456789abcdef0123456789abcdef'
+    key_str = f't:{tok}'
+    shell = _ClientShell()
+
+    # Uppercase set_events normalizes before dedup so remove_monitor unsubscribes cleanly
+    with pytest.warns(DeprecationWarning):
+        await shell.set_events(tok, ['SUMMARY', 'summary'])
+    assert shell._monitor_keys == {key_str: {'summary': 1}}
+    assert shell.calls[-1] == {'token': tok, 'types': ['summary']}
+
+    await shell.remove_monitor({'token': tok}, ['summary'])
+    assert key_str not in shell._monitor_keys
+    assert shell.calls[-1] == {'token': tok, 'types': []}
+
+    # Refused set_events preserves previously accepted subscription without sending unsubscribe
+    await shell.add_monitor({'token': tok}, ['summary'])
+    shell.calls.clear()
+
+    async def rejecting_call(command, **kwargs):
+        shell.calls.append(kwargs)
+        if 'ops' in (kwargs.get('types') or []):
+            raise RuntimeError('ops not allowed on control token')
+
+    shell.call = rejecting_call
+    with pytest.warns(DeprecationWarning):
+        with pytest.raises(RuntimeError, match='ops not allowed'):
+            await shell.set_events(tok, ['OPS'])
+    assert shell._monitor_keys == {key_str: {'summary': 1}}
+    assert shell.calls == [{'token': tok, 'types': ['ops']}]
+
+    # Refused set_events overlapping add_monitor(['flow']) preserves both prior and new refs
+    gates: list[asyncio.Future] = []
+
+    async def gated_call(command, **kwargs):
+        shell.calls.append(kwargs)
+        fut = asyncio.get_running_loop().create_future()
+        gates.append(fut)
+        await fut
+
+    shell.call = gated_call
+    shell.calls.clear()
+    with pytest.warns(DeprecationWarning):
+        t_bad = asyncio.create_task(shell.set_events(tok, ['ops']))
+        await asyncio.sleep(0)
+        t_add = asyncio.create_task(shell.add_monitor({'token': tok}, ['flow']))
+        await asyncio.sleep(0)
+        gates[0].set_exception(RuntimeError('ops refused'))
+        gates[1].set_result(None)
+        with pytest.raises(RuntimeError, match='ops refused'):
+            await t_bad
+        await t_add
+    # Drain any reconciliation resync started by _monitor_drained before starting the next sub-case
+    await asyncio.sleep(0)
+    while len(gates) > 2:
+        fut = gates.pop()
+        if not fut.done():
+            fut.set_result(None)
+        await asyncio.sleep(0)
+    if shell._monitor_resyncs:
+        await asyncio.gather(*list(shell._monitor_resyncs))
+    assert sorted(shell._monitor_keys.get(key_str, {}).keys()) == ['flow', 'summary']
+
+    # clear_all_monitors while set_events fails must not resurrect prior refs
+    gates.clear()
+    with pytest.warns(DeprecationWarning):
+        t_bad2 = asyncio.create_task(shell.set_events(tok, ['ops']))
+        await asyncio.sleep(0)
+        t_clear = asyncio.create_task(shell.clear_all_monitors())
+        await asyncio.sleep(0)
+        gates[0].set_exception(RuntimeError('ops refused'))
+        for fut in gates[1:]:
+            if not fut.done():
+                fut.set_result(None)
+        with pytest.raises(RuntimeError, match='ops refused'):
+            await t_bad2
+        await t_clear
+    assert key_str not in shell._monitor_keys

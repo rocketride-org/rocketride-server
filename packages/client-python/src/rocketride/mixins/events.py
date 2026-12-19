@@ -188,6 +188,10 @@ class EventMixin(DAPClient):
         self._monitor_resyncs: set = set()
         # The last add_monitor call id (F77)
         self._monitor_add_id = 0
+        # Per-key replace epoch + global clear epoch so a refused set_events
+        # restores prior refs without resurrecting superseded/cleared state
+        self._monitor_replace_epoch: Dict[str, int] = {}
+        self._monitor_clear_epoch = 0
         # The keys whose restore the server refused after a connect, each
         # waiting to be asked for again: key_string → its retry. One
         # entry per key, so a key never has two retries; a retry whose entry
@@ -617,7 +621,26 @@ class EventMixin(DAPClient):
         )
         key: Dict[str, Any] = {'token': token}
         key_str = self._monitor_key_to_string(key)
-        types = list(dict.fromkeys(event_types))
+        types = list(dict.fromkeys(t.lower() if isinstance(t, str) else t for t in event_types))
+
+        # Snapshot prior refs/owners before replacing so a server refusal can
+        # restore them without clobbering concurrent add_monitor / clear_all_monitors.
+        existing_refs = self._monitor_keys.get(key_str)
+        prev_ref_counts = dict(existing_refs) if existing_refs else None
+        existing_owners = self._monitor_adds.get(key_str)
+        prev_owners = {t: list(held) for t, held in existing_owners.items()} if existing_owners else None
+        prev_landed = (
+            {owner_id for held in prev_owners.values() for owner_id in held if owner_id in self._monitor_adds_landed}
+            if prev_owners
+            else set()
+        )
+        replace_epochs = getattr(self, '_monitor_replace_epoch', None)
+        if replace_epochs is None:
+            replace_epochs = {}
+            self._monitor_replace_epoch = replace_epochs
+        replace_epoch = replace_epochs.get(key_str, 0) + 1
+        replace_epochs[key_str] = replace_epoch
+        clear_epoch = getattr(self, '_monitor_clear_epoch', 0)
 
         # Replace this key's monitor state synchronously before awaiting so
         # concurrent add_monitor / remove_monitor / clear_all_monitors see it.
@@ -640,6 +663,20 @@ class EventMixin(DAPClient):
         except Exception:
             if call is not None:
                 self._take_back_monitor_add(key_str, types, call)
+            if (
+                prev_ref_counts
+                and replace_epochs.get(key_str) == replace_epoch
+                and getattr(self, '_monitor_clear_epoch', 0) == clear_epoch
+            ):
+                ref_counts = self._monitor_keys.setdefault(key_str, {})
+                for t, count in prev_ref_counts.items():
+                    ref_counts[t] = ref_counts.get(t, 0) + count
+                if prev_owners:
+                    owners = self._monitor_adds.setdefault(key_str, {})
+                    for t, held in prev_owners.items():
+                        cur = owners.get(t)
+                        owners[t] = [*held, *cur] if cur else list(held)
+                    self._monitor_adds_landed.update(prev_landed)
             raise
         else:
             if call is not None:
@@ -846,6 +883,7 @@ class EventMixin(DAPClient):
         """
         self._cancel_monitor_retries()
         keys = list(self._monitor_keys.keys())
+        self._monitor_clear_epoch = getattr(self, '_monitor_clear_epoch', 0) + 1
         self._monitor_keys.clear()
         self._monitor_adds.clear()
         self._monitor_adds_landed.clear()

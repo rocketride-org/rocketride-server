@@ -321,4 +321,77 @@ describe('monitor key scope', () => {
 		await client.removeMonitor(key, ['SUMMARY']);
 		expect((calls[5].args as Record<string, unknown>).types).toEqual([]);
 	});
+
+	it('setEvents normalizes event types case-insensitively and preserves accepted refs on refusal', async () => {
+		const { client, calls } = makeClientShell();
+		const tok = '=control/0123456789abcdef0123456789abcdef';
+		const internals = client as unknown as {
+			_monitorKeys: Map<string, Map<string, number>>;
+			call: (cmd: string, args?: unknown, opts?: unknown) => Promise<void>;
+		};
+
+		// Uppercase setEvents normalizes before dedup so removeMonitor unsubscribes cleanly
+		await client.setEvents(tok, ['SUMMARY', 'summary']);
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.entries() ?? [])).toEqual([['summary', 1]]);
+		expect(calls[calls.length - 1]).toEqual({ args: { types: ['summary'] }, opts: { token: tok } });
+
+		await client.removeMonitor({ token: tok }, ['summary']);
+		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
+		expect(calls[calls.length - 1]).toEqual({ args: { types: [] }, opts: { token: tok } });
+
+		// Refused setEvents preserves previously accepted subscription without sending unsubscribe
+		await client.addMonitor({ token: tok }, ['summary']);
+		calls.length = 0;
+		const originalCall = internals.call;
+		internals.call = async (_cmd, args, opts) => {
+			calls.push({ args, opts });
+			if (((args as { types?: string[] })?.types ?? []).includes('ops')) {
+				throw new Error('ops not allowed on control token');
+			}
+		};
+		await expect(client.setEvents(tok, ['OPS'])).rejects.toThrow('ops not allowed');
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.entries() ?? [])).toEqual([['summary', 1]]);
+		expect(calls).toEqual([{ args: { types: ['ops'] }, opts: { token: tok } }]);
+
+		// Refused setEvents with concurrent addMonitor preserves both prior and new refs
+		const resolvers: Array<() => void> = [];
+		const rejectors: Array<(err: Error) => void> = [];
+		internals.call = (_cmd, args, opts) =>
+			new Promise<void>((resolve, reject) => {
+				calls.push({ args, opts });
+				resolvers.push(resolve);
+				rejectors.push(reject);
+			});
+		const origCallMonitor = (client as unknown as { _callMonitor: (args: unknown, token?: string) => Promise<void> })._callMonitor;
+		(client as unknown as { _callMonitor: (args: unknown, token?: string) => Promise<void> })._callMonitor = (args, token) =>
+			new Promise<void>((resolve, reject) => {
+				calls.push({ args, opts: token === undefined ? undefined : { token } });
+				resolvers.push(resolve);
+				rejectors.push(reject);
+			});
+		calls.length = 0;
+		const pBad = client.setEvents(tok, ['ops']);
+		const pAdd = client.addMonitor({ token: tok }, ['flow']);
+		rejectors[0](new Error('ops refused'));
+		resolvers[1]();
+		await expect(pBad).rejects.toThrow('ops refused');
+		await pAdd;
+		while (resolvers.length > 2) {
+			resolvers.pop()!();
+			await Promise.resolve();
+		}
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.keys() ?? []).sort()).toEqual(['flow', 'summary']);
+
+		// clearAllMonitors while setEvents fails must not resurrect prior refs
+		internals.call = originalCall;
+		(client as unknown as { _callMonitor: (args: unknown, token?: string) => Promise<void> })._callMonitor = origCallMonitor;
+		let rejectBad!: (err: Error) => void;
+		internals.call = () => new Promise<void>((_r, reject) => { rejectBad = reject; });
+		const pBad2 = client.setEvents(tok, ['ops']);
+		const pClear = client.clearAllMonitors();
+		rejectBad(new Error('ops refused'));
+		await expect(pBad2).rejects.toThrow('ops refused');
+		await pClear;
+		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
+	});
 });

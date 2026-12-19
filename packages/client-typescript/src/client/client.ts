@@ -907,6 +907,12 @@ export class RocketRideClient extends DAPClient {
 	/** The last addMonitor call id (F77). */
 	private _monitorAddId = 0;
 
+	/** Per-key replace epoch bumped by setEvents so a refused replacement never resurrects superseded state. */
+	private _monitorReplaceEpoch = new Map<string, number>();
+
+	/** Global clear epoch bumped by clearAllMonitors so a refused replacement never resurrects cleared state. */
+	private _monitorClearEpoch = 0;
+
 	/**
 	 * The monitor keys whose restore the server refused after a login, each
 	 * waiting to be asked for again (R403): keyString → its retry. One entry
@@ -3347,7 +3353,27 @@ export class RocketRideClient extends DAPClient {
 
 		const key: MonitorKey = { token };
 		const keyStr = this._monitorKeyToString(key);
-		const types = Array.from(new Set(eventTypes));
+		const types = Array.from(new Set(eventTypes.map((t) => (typeof t === 'string' ? t.toLowerCase() : t))));
+
+		// Snapshot prior refs/owners before replacing so a server refusal can
+		// restore them without clobbering concurrent addMonitor / clearAllMonitors.
+		const prevRefCounts = this._monitorKeys.get(keyStr) ? new Map(this._monitorKeys.get(keyStr)!) : undefined;
+		const prevOwnersMap = this._monitorAdds.get(keyStr);
+		const prevOwners = prevOwnersMap
+			? new Map(Array.from(prevOwnersMap.entries(), ([t, held]) => [t, [...held]]))
+			: undefined;
+		const prevLanded = new Set<number>();
+		if (prevOwners) {
+			for (const held of prevOwners.values()) {
+				for (const ownerId of held) {
+					if (this._monitorAddsLanded.has(ownerId)) prevLanded.add(ownerId);
+				}
+			}
+		}
+		if (!this._monitorReplaceEpoch) this._monitorReplaceEpoch = new Map();
+		const replaceEpoch = (this._monitorReplaceEpoch.get(keyStr) ?? 0) + 1;
+		this._monitorReplaceEpoch.set(keyStr, replaceEpoch);
+		const clearEpoch = this._monitorClearEpoch ?? 0;
 
 		// Replace this key's monitor state synchronously before awaiting so
 		// concurrent addMonitor / removeMonitor / clearAllMonitors see it.
@@ -3375,6 +3401,33 @@ export class RocketRideClient extends DAPClient {
 			}
 		} catch (err) {
 			if (id !== undefined) this._takeBackMonitorAdd(keyStr, types, id);
+			if (
+				prevRefCounts &&
+				prevRefCounts.size > 0 &&
+				this._monitorReplaceEpoch.get(keyStr) === replaceEpoch &&
+				(this._monitorClearEpoch ?? 0) === clearEpoch
+			) {
+				let refCounts = this._monitorKeys.get(keyStr);
+				if (!refCounts) {
+					refCounts = new Map();
+					this._monitorKeys.set(keyStr, refCounts);
+				}
+				for (const [t, count] of prevRefCounts) {
+					refCounts.set(t, (refCounts.get(t) ?? 0) + count);
+				}
+				if (prevOwners && prevOwners.size > 0) {
+					let owners = this._monitorAdds.get(keyStr);
+					if (!owners) {
+						owners = new Map();
+						this._monitorAdds.set(keyStr, owners);
+					}
+					for (const [t, held] of prevOwners) {
+						const cur = owners.get(t);
+						owners.set(t, cur ? [...held, ...cur] : [...held]);
+					}
+					for (const ownerId of prevLanded) this._monitorAddsLanded.add(ownerId);
+				}
+			}
 			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
 		} finally {
 			if (session === this._monitorSession) {
@@ -3577,6 +3630,7 @@ export class RocketRideClient extends DAPClient {
 		// skips it, and that request's answer drains the key. A key re-added and removed again before the loop
 		// reaches it is gone, and gets []
 		const keys = Array.from(this._monitorKeys.keys());
+		this._monitorClearEpoch = (this._monitorClearEpoch ?? 0) + 1;
 		this._monitorKeys.clear();
 		this._monitorAdds.clear();
 		this._monitorAddsLanded.clear();
