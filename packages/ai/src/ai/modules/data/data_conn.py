@@ -603,6 +603,8 @@ class DataConn(DAPConn):
     through the familiar DAP interface.
     """
 
+    _profile_owner: Optional[str] = None
+
     def __init__(self, server: 'DataServer', **kwargs) -> None:
         """Initialize a new DataConnection instance.
 
