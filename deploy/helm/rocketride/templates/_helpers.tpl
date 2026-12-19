@@ -102,14 +102,34 @@ entirely when the HPA is enabled.
 {{- end }}
 
 {{/*
+True when the engine uses the chart's own store volume (engine.store): engine.env
+names no RR_STORE_URL and none is injected from outside the chart
+(engine.sharedStoreConfigured). The ConfigMap then sets RR_STORE_URL to the
+volume's mount, and the Deployment mounts the volume. The root filesystem is
+read-only, so without it the engine's own default store (under HOME) would have
+nowhere durable to go.
+*/}}
+{{- define "rocketride.engine.chartStore" -}}
+{{- if not (or .Values.engine.sharedStoreConfigured (hasKey (.Values.engine.env | default dict) "RR_STORE_URL")) }}true{{ end }}
+{{- end }}
+
+{{/*
+The PersistentVolumeClaim the chart's store volume uses: the operator's own, or the one the chart creates.
+*/}}
+{{- define "rocketride.engine.storeClaimName" -}}
+{{- .Values.engine.store.persistence.existingClaim | default (printf "%s-store" (include "rocketride.fullname" .)) }}
+{{- end }}
+
+{{/*
 Validate that a scale-out release points the engine at a SHARED file store.
 
-The engine is not stateless. With RR_STORE_URL unset it keeps account files on
-local disk (Store._get_default_storage_url -> filesystem://~/.rocketlib/dtc),
+The engine is not stateless. With RR_STORE_URL unset in engine.env the chart
+points it at the pod's own store volume (rocketride.engine.chartStore),
 so every pod gets its own private copy: a file written through one pod is
 absent when the next request lands on another. On that same backend the engine
-also mints a per-process RR_SIGNING_KEY (ai/web/server.py::_ensure_signing_key),
-so signed /task/fetch URLs issued by one pod 401 on every other.
+signs its /task/fetch URLs itself, and with no RR_SIGNING_KEY set each process
+draws its own random key (ai/web/server.py::_ensure_signing_key), so signed URLs
+issued by one pod 401 on every other.
 
 Both halves are fixed by one thing — a shared object store. s3:// and
 azureblob:// are shared by construction and presign natively, so no signing key
@@ -126,7 +146,7 @@ RR_STORE_URL from outside the chart's view.
 {{- $storeUrl := "" }}
 {{- if hasKey $env "RR_STORE_URL" }}{{- $storeUrl = printf "%v" (index $env "RR_STORE_URL") }}{{- end }}
 {{- if not (or (hasPrefix "s3://" $storeUrl) (hasPrefix "azureblob://" $storeUrl) (hasPrefix "azure://" $storeUrl)) }}
-{{- fail (printf "Engine is configured to run more than one replica, but no shared file store is set. Each pod would keep its own private copy of the account file store (RR_STORE_URL defaults to a container-local filesystem path), so uploads and run artifacts would appear and disappear depending on which pod answered, and signed download URLs issued by one pod would 401 on the others. Set engine.env.RR_STORE_URL to a shared backend (s3://bucket/prefix, azureblob://container/prefix, or the azure:// alias) with credentials in engine.secrets.RR_STORE_SECRET_KEY, or run engine.replicaCount=1 with autoscaling disabled. If RR_STORE_URL is injected outside this chart (e.g. via engine.existingSecret), set engine.sharedStoreConfigured=true to acknowledge it. Current RR_STORE_URL: %q" $storeUrl) }}
+{{- fail (printf "Engine is configured to run more than one replica, but no shared file store is set. Each pod would keep its own private copy of the account file store (RR_STORE_URL defaults to the pod's own store volume, engine.store), so uploads and run artifacts would appear and disappear depending on which pod answered, and signed download URLs issued by one pod would 401 on the others. Set engine.env.RR_STORE_URL to a shared backend (s3://bucket/prefix, azureblob://container/prefix, or the azure:// alias) with credentials in engine.secrets.RR_STORE_SECRET_KEY, or run engine.replicaCount=1 with autoscaling disabled. If RR_STORE_URL is injected outside this chart (e.g. via engine.existingSecret), set engine.sharedStoreConfigured=true to acknowledge it. Current RR_STORE_URL: %q" $storeUrl) }}
 {{- end }}
 {{- end }}
 {{- end }}

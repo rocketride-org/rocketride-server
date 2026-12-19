@@ -116,8 +116,8 @@ def _load(module_name: str):
 # The stores whose schema offers the metric. The other vector stores pin it in
 # the driver (cosine), so no configuration can carry an unsupported value there.
 _SIMILARITY_CASES = [
-    ('postgres', ['cosine', 'l2', 'inner_product']),
-    ('rocketride_vector', ['cosine', 'l2', 'inner_product']),
+    ('rocketride.postgres', ['cosine', 'l2', 'inner_product']),
+    ('rocketride.rocketride_vector', ['cosine', 'l2', 'inner_product']),
 ]
 
 

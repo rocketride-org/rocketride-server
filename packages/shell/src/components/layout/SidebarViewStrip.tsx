@@ -32,10 +32,10 @@ const MEMORY_KEY = 'rr.shell.workbench';
 /** The remembered workbench shape for one app.
  *
  *  GEOMETRY ONLY — a first-paint hint, not a system of record. The toolbar
- *  ORDER is not here: it lives in the global workspace file as the one
- *  `devToolPins` list (workspace/devToolPins), so it follows the person
- *  across browsers instead of being per-browser state that silently
- *  disagrees with the file everything else reads. */
+ *  ORDER is not here: it is the app's module list in its own workspace file
+ *  (workspace/devToolPins), which the app declares its containers by, so it
+ *  follows the person across browsers instead of being per-browser state
+ *  that silently disagrees with the file everything else reads. */
 export interface WorkbenchMemory {
 	/** Panel width in px. */
 	width?: number;

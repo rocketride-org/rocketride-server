@@ -22,8 +22,6 @@ import type { DevToolStore } from '../DevToolStore';
 // A deep shared spec on purpose: the tools/core barrel carries React-bearing
 // types the extension host's no-DOM compile must not see.
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
-// The shell's DOM-free entry (see busHost.ts).
-import { DEFAULT_STORE_TOOL_PINS } from 'shell/core';
 import { getLogger } from '../../shared/util/output';
 
 /** workspaceState key for the last-known pinned tool rows (name + inlined
@@ -52,15 +50,13 @@ export interface ToolRowDTO {
 
 /**
  * The row for a pinned id that no list carries and the cache never saw: bare,
- * its id as its name, so the user can unpin it. A default store tool (the
- * Playground) gets none: the user never pinned it, so an account that cannot
- * reach it sees nothing, as in Rocket Builder, while its id waits in the list.
+ * its id as its name, so the user can unpin it.
  *
  * @param id - The pinned app id.
- * @returns The bare row, or undefined for a default store tool.
+ * @returns The bare row.
  */
-function unresolvedRow(id: string): ToolRowDTO | undefined {
-	return DEFAULT_STORE_TOOL_PINS.includes(id) ? undefined : { id, name: id };
+function unresolvedRow(id: string): ToolRowDTO {
+	return { id, name: id };
 }
 
 /** The account-app shape the rows read (SDK payload subset). */
@@ -133,10 +129,7 @@ export class ToolRows {
 	 *  source, and the fallback when a fresh compose fails. */
 	cachedRows(): ToolRowDTO[] {
 		const cached = this.readToolMeta();
-		return (this.devTools?.getAll() ?? []).flatMap((id): ToolRowDTO[] => {
-			const row = cached[id] ?? unresolvedRow(id);
-			return row ? [row] : [];
-		});
+		return (this.devTools?.getAll() ?? []).map((id) => cached[id] ?? unresolvedRow(id));
 	}
 
 	/**
@@ -146,7 +139,7 @@ export class ToolRows {
 	 * be on the user's desktop, and without this fallback its tab renders
 	 * bare (raw id, no icon) and its sidebar half cannot mount (no
 	 * moduleId). A pinned id NEITHER list carries still rows up by id so the
-	 * user can unpin it, unless it is a default store tool ({@link unresolvedRow}).
+	 * user can unpin it ({@link unresolvedRow}).
 	 */
 	async buildToolRows(): Promise<ToolRowDTO[]> {
 		const pinned = this.devTools?.getAll() ?? [];
@@ -166,12 +159,11 @@ export class ToolRows {
 				getLogger().error(`[sidebar] pinned-row catalog fallback failed: ${err}`);
 			}
 		}
-		const resolved = await Promise.all(pinned.map(async (id): Promise<ToolRowDTO | undefined> => {
+		const rows = await Promise.all(pinned.map(async (id): Promise<ToolRowDTO> => {
 			const row = byId.get(id);
 			// In NEITHER list (disconnected, or genuinely gone): the
 			// last-known row keeps the tab stable; a never-seen id still
-			// rows up bare so the user can unpin it (a default store tool
-			// does not).
+			// rows up bare so the user can unpin it.
 			if (!row) return cached[id] ?? unresolvedRow(id);
 			const iconUrl = this.resolveIconUrl(row.icon, base);
 			return {
@@ -183,7 +175,6 @@ export class ToolRows {
 				registryVersion: row.registryVersion,
 			};
 		}));
-		const rows = resolved.filter((row): row is ToolRowDTO => row !== undefined);
 		// Persist the rows (fresh where resolved, last-known otherwise) keyed
 		// by pinned id — the next boot's strip seed renders from this cache
 		// before any connection exists. Unpinned ids fall out naturally.

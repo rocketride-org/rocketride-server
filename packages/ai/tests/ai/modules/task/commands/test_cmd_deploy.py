@@ -1655,6 +1655,40 @@ class TestStateAndSchedules:
         assert account_stub.deployments_schedule_set.await_args.args[4] is None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'schedule',
+        [
+            pytest.param('0 0 31 2 *', id='a date no month has'),
+            pytest.param('* * * * * *', id='six fields'),
+            pytest.param('0 0 * * * * 2030', id='seven fields'),
+        ],
+    )
+    async def test_schedule_set_refuses_a_cron_the_scheduler_cannot_fire(self, account_stub, schedule):
+        """A cron that never fires, or is not five fields, is refused before it is stored, and preview says the same."""
+        conn = _make_conn(_account_info())
+
+        with pytest.raises(ValueError, match='Invalid schedule'):
+            await conn._deploy_schedule_set(
+                {}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 's1', 'schedule': schedule}
+            )
+
+        account_stub.deployments_schedule_set.assert_not_awaited()
+        preview = await conn._deploy_preview({}, {'schedule': schedule})
+        assert preview['body']['valid'] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('schedule', ['*/5 * * * *', '0 2 * * 1-5', '0 0 29 2 *', '@hourly', '@midnight'])
+    async def test_schedule_set_takes_a_cron_the_scheduler_fires(self, account_stub, schedule):
+        """Five fields that fire (a leap day included) and the presets are stored as written."""
+        conn = _make_conn(_account_info())
+
+        await conn._deploy_schedule_set(
+            {}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 's1', 'schedule': schedule}
+        )
+
+        assert account_stub.deployments_schedule_set.await_args.args[4] == schedule
+
+    @pytest.mark.asyncio
     async def test_schedule_set_rejects_source_not_in_artifact(self, account_stub):
         # A schedule for a source the deployed artifact does not contain
         # would fail on every cron tick — refused at write time instead.
@@ -1715,17 +1749,22 @@ class TestStateAndSchedules:
 # ============================================================================
 
 #: The services' declared ``sourceKind``, as the catalog serves them
-SOURCE_KINDS = {'webhook': 'request', 'chat': 'request', 'filesys': 'scan', 'telegram': 'listener'}
+SOURCE_KINDS = {
+    'rocketride.webhook': 'request',
+    'rocketride.chat': 'request',
+    'rocketride.filesys': 'scan',
+    'rocketride.telegram': 'listener',
+}
 
 #: A deployed version with one source of each kind, and a custom node the catalog does not know
 KINDS_ARTIFACT = {
     'schema': 2,
     'project_id': 'proj-1',
     'components': [
-        {'id': 'webhook_1', 'provider': 'webhook', 'name': 'Inbox hook'},
-        {'id': 'files_1', 'provider': 'filesys'},
-        {'id': 'telegram_1', 'provider': 'telegram'},
-        {'id': 'custom_1', 'provider': 'my_custom_source'},
+        {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'name': 'Inbox hook'},
+        {'id': 'files_1', 'provider': 'rocketride.filesys'},
+        {'id': 'telegram_1', 'provider': 'rocketride.telegram'},
+        {'id': 'custom_1', 'provider': 'rocketride.my_custom_source'},
     ],
 }
 
@@ -2003,13 +2042,13 @@ def _answers(conn, *candidates, address='acme.docBrain'):
 
 
 CATALOG = {
-    'chat': {
+    'rocketride.chat': {
         'title': 'Chat',
         'classType': ['source', 'chat'],
         'sourceKind': 'request',
         'lanes': {'_source': ['questions']},
     },
-    'db_postgres': {'classType': ['database', 'tool']},
+    'rocketride.db_postgres': {'classType': ['database', 'tool']},
 }
 
 #: What the chat source of ARTIFACT is, under the address the request names.
@@ -2027,8 +2066,8 @@ ARTIFACT = {
     'project_id': 'docBrain',
     'source': 'chat',
     'components': [
-        {'id': 'chat', 'provider': 'chat', 'config': {'mode': 'Source'}},
-        {'id': 'db_main', 'provider': 'db_postgres', 'name': 'Ops DB'},
+        {'id': 'chat', 'provider': 'rocketride.chat', 'config': {'mode': 'Source'}},
+        {'id': 'db_main', 'provider': 'rocketride.db_postgres', 'name': 'Ops DB'},
     ],
 }
 

@@ -90,7 +90,7 @@ Error IBaseEndpoint::validateConfig(bool syntaxOnly) noexcept {
 
     // Run the verifications
     if (auto ccode = verifyBucket()) return ccode;
-    if (m_type == "aws")
+    if (m_type == "rocketride.aws")
         if (auto ccode = verifyAwsBucket()) return ccode;
 
     // Run the test if needed

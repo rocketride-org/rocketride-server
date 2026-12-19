@@ -46,15 +46,15 @@ LIFECYCLE_METHODS = frozenset({'open', 'closing', 'close'})
 # request source too, but it is entered by tool calls (its "tool" invoke
 # channel), which the Playground does not make yet (plan P1b); it gets its
 # button then. test_startup_notes pins this set against the declarations.
-REQUEST_SOURCES = frozenset({'chat', 'dropper', 'webhook'})
+REQUEST_SOURCES = frozenset({'rocketride.chat', 'rocketride.dropper', 'rocketride.webhook'})
 
 # The ready message each logical type reports once it serves.
 READY_STATUS = {
-    'chat': 'Chat ready - system is ready to accept questions',
-    'dropper': 'Dropper ready - system is ready to process files',
-    'tools': 'Tools ready - system is ready to accept tool calls',
-    'webhook': 'Webhook ready - system is ready to accept requests',
-    'adtoolchain': 'Webhook ready - system is ready to accept requests',
+    'rocketride.chat': 'Chat ready - system is ready to accept questions',
+    'rocketride.dropper': 'Dropper ready - system is ready to process files',
+    'rocketride.tools': 'Tools ready - system is ready to accept tool calls',
+    'rocketride.webhook': 'Webhook ready - system is ready to accept requests',
+    'rocketride.adtoolchain': 'Webhook ready - system is ready to accept requests',
 }
 
 
@@ -150,10 +150,10 @@ class IEndpoint(IEndpointBase):
             # have none: the page-path link of the button is gone with B2,
             # and so are the chat and dropper page servers; the SDK and the
             # apps talk to them by address).
-            if logical_type in ('webhook', 'adtoolchain'):
+            if logical_type in ('rocketride.webhook', 'rocketride.adtoolchain'):
                 url_text_map = {
-                    'webhook': 'Endpoint URL',
-                    'adtoolchain': 'RocketRide DataToolchain interface URL',
+                    'rocketride.webhook': 'Endpoint URL',
+                    'rocketride.adtoolchain': 'RocketRide DataToolchain interface URL',
                 }
                 notes.append(
                     {

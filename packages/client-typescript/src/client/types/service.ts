@@ -105,14 +105,14 @@ export interface ServiceSecretField {
  * @example
  * ```typescript
  * const { services } = await client.getServices();
- * const ocr = services['ocr'];
+ * const ocr = services['rocketride.ocr'];
  * console.log(ocr.title, ocr.classType);
  * ```
  */
 export interface ServiceSummary {
 	/** Human-readable display name. */
 	title: string;
-	/** Protocol URI scheme (e.g. "filesys://", "agent_rocketride://"). */
+	/** Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://"). */
 	protocol: string;
 	/** URL prefix used for default URL mapping. */
 	prefix: string;
@@ -156,6 +156,15 @@ export interface ServiceSummary {
 	 * on a node with no `credentials` block that has such settings.
 	 */
 	secrets?: ServiceSecretField[];
+	/**
+	 * The digest of the node version the server serves this caller: for a
+	 * node the rail serves, its publish row's digest; for a node the engine
+	 * serves itself, a digest of its full definition, so an edited definition
+	 * gives another digest. A client that keeps definitions (the workspace
+	 * catalog sync) asks again only for a node whose digest changed. A server
+	 * that predates it sends none.
+	 */
+	sha256?: string;
 }
 
 /**
@@ -221,6 +230,14 @@ export interface ServiceDefinition extends ServiceSummary {
 	properties?: ServiceProperty[];
 	/** Descriptors of the `param`-flagged properties, in schema order. */
 	params?: ServiceParamDescriptor[];
+	/**
+	 * On `getService(name)`'s answer: the digest of the version this answer
+	 * is, which can be newer than the list's when a node was published
+	 * between the two requests. It describes the answer and is not part of
+	 * the definition; the workspace catalog sync records it and writes the
+	 * definition without it. A server that predates it sends none.
+	 */
+	sha256?: string;
 	/** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
 	[section: string]: unknown;
 }
@@ -230,7 +247,7 @@ export interface ServiceDefinition extends ServiceSummary {
  * service summaries, the deduplicated icon table, and a version field.
  */
 export interface ServicesResponse {
-	/** Map of logical type name (e.g. "ocr", "filesys") to its summary. */
+	/** Map of full node name (e.g. "rocketride.ocr", "rocketride.filesys") to its summary. */
 	services: Record<string, ServiceSummary>;
 	/**
 	 * Deduplicated icon table: icon id -> raw SVG text. Many nodes share

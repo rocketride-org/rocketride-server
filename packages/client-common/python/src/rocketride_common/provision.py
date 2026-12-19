@@ -22,7 +22,8 @@
 
 """
 Workspace provisioning operations shared by RocketRide client front-ends:
-agent docs bundle install, services catalog sync, stub marker merge,
+agent docs bundle install, services catalog sync (a cache of the server's
+node definitions keyed by each node's digest), stub marker merge,
 gitignore entries, and ``/client/*`` artifact vendoring.
 
 Everything here is plain stdlib (fs + urllib + zipfile) — no IDE or
@@ -32,14 +33,20 @@ Behavioral twin of ``client-common/typescript``'s ``provision.ts`` —
 changes here must be mirrored there.
 """
 
+import asyncio
+import contextlib
+import hashlib
 import io
 import json
 import os
 import re
+import secrets
+import stat
+import sys
 import urllib.error
 import urllib.request
 import zipfile
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple, TypedDict
 
 # Marker protocol delimiting the managed section of agent stub files
 MARKER_BEGIN = '<!-- ROCKETRIDE:BEGIN -->'
@@ -275,42 +282,660 @@ def _sanitize_service_name(name: str) -> str:
     return re.sub(r'^\.+', lambda match: '%2E' * len(match.group(0)), safe)
 
 
-def sync_service_catalog(
-    workspace_root: str, services: Dict[str, Any], on_progress: Optional[ProgressSink] = None
-) -> None:
+# Asks the server for one node's full definition (``get_service(name)``); None when the server has none
+ServiceFetcher = Callable[[str], Awaitable[Optional[Dict[str, Any]]]]
+
+# Workspace file recording which node versions the schema files hold
+SERVICES_SYNC_FILE = 'services-sync.json'
+
+# How many node definitions the sync asks the server for at once
+SERVICE_FETCH_CONCURRENCY = 4
+
+# The shape of services-sync.json this code writes and reads. A sidecar of another shape (one written before
+# records carried the hash of their file, or by a newer client) is read as no record at all, so every node is
+# fetched again
+SERVICES_SYNC_FORMAT = 2
+
+# The largest services-sync.json or schema file the sync reads (bytes); a larger one is not trusted
+_MAX_CACHE_FILE = 16 * 1024 * 1024
+
+# The ending of the temporary file each file the sync writes goes to before it replaces the file
+_TEMP_SUFFIX = '.rr-sync-tmp'
+
+# The temporary files this sync makes beside the catalog and the sidecar (``_write_cache_file``): only these are
+# cleaned up when a sync that stopped half-way left one
+_OWN_TEMP_NAME = re.compile(
+    r'^\.(services-catalog|services-sync)\.json\.\d+-[0-9a-f]{8}' + re.escape(_TEMP_SUFFIX) + '$'
+)
+
+
+class ServiceCatalogSyncResult(TypedDict):
+    """
+    What one sync did.
+
+    The counts of nodes fetched and kept and of schema-folder entries removed, the nodes that failed (each keeps
+    its previous file, or has none, until a later sync succeeds), what was skipped (an entry of the schema folder
+    left alone for its name, or a list name no file can be made for), and the schema-folder entries that should
+    have gone and could not be removed (``notRemoved``: a locked file, a permission), which leave the catalog
+    incomplete until a later sync removes them.
+    """
+
+    fetched: int
+    kept: int
+    removed: int
+    failed: List[str]
+    skipped: List[str]
+    notRemoved: List[str]
+
+
+class ServiceCatalogSyncRefused(RuntimeError):
+    """
+    The sync refused to run: ``.rocketride`` or its schema folder is a link, is not a folder, or does not resolve
+    to its place in the workspace, or was replaced while the sync fetched. Nothing was written.
+    """
+
+
+def _digest_of(entry: Any) -> Optional[str]:
+    """
+    The digest an entry carries (a list entry, a single-node answer, a sidecar record), or None for none.
+
+    Every node of a current server has one (a published node its row's, a node the engine serves itself a digest
+    of its definition); only a server that predates the digests sends none, and such a node is fetched on every
+    sync.
+
+    Args:
+        entry: The entry.
+
+    Returns:
+        The digest, or None.
+    """
+    digest = entry.get('sha256') if isinstance(entry, dict) else None
+    return digest if isinstance(digest, str) and digest else None
+
+
+def _read_sync_record(sidecar_path: str) -> Tuple[Any, Dict[str, Dict[str, Any]]]:
+    """
+    Read the sidecar. A missing, unreadable or unrecognised one is no record at all, so every node is fetched again.
+
+    Each node's record holds the digest its file was fetched at, the list version it was fetched under and the
+    SHA-256 of the bytes written to the file (``fileSha256``). A record without that hash, or a sidecar of another
+    ``format``, counts as none.
+
+    Args:
+        sidecar_path: Path of ``.rocketride/services-sync.json``.
+
+    Returns:
+        The recorded top-level version and the per-node records (``{'sha256', 'version', 'fileSha256'}``).
+    """
+    data = _read_regular(sidecar_path)
+    try:
+        parsed = json.loads(data.decode('utf-8')) if data is not None else None
+    except (ValueError, RecursionError):
+        # Not JSON, or nested deeper than the parser goes: no record this code recognises
+        return None, {}
+    if not isinstance(parsed, dict) or parsed.get('format') != SERVICES_SYNC_FORMAT:
+        return None, {}
+    nodes: Dict[str, Dict[str, Any]] = {}
+    if isinstance(parsed.get('nodes'), dict):
+        for name, record in parsed['nodes'].items():
+            digest = _digest_of(record)
+            file_hash = record.get('fileSha256') if isinstance(record, dict) else None
+            if digest and isinstance(file_hash, str) and file_hash:
+                nodes[name] = {'sha256': digest, 'version': record.get('version'), 'fileSha256': file_hash}
+    return parsed.get('version'), nodes
+
+
+def _read_regular(target: str) -> Optional[bytes]:
+    """
+    Read a file the sync owns, or None when it is not a regular file of up to ``_MAX_CACHE_FILE`` bytes.
+
+    A link, a folder, a device or a pipe at the name is never opened as a file: a pipe would block the read. The
+    open does not follow a link nor wait on a pipe where the platform has those flags, and the opened handle is
+    checked again.
+
+    Args:
+        target: The path.
+
+    Returns:
+        The bytes, or None.
+    """
+    try:
+        info = os.lstat(target)
+        if not stat.S_ISREG(info.st_mode) or _is_link(info) or info.st_size > _MAX_CACHE_FILE:
+            return None
+        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        fd = os.open(target, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks = []
+        size = 0
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                return b''.join(chunks)
+            size += len(chunk)
+            if size > _MAX_CACHE_FILE:
+                return None
+            chunks.append(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _file_sha256(target: str) -> Optional[str]:
+    """The SHA-256 of a regular file's bytes (``_read_regular``), or None when it cannot be read as one."""
+    data = _read_regular(target)
+    return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+# A reparse tag with this bit set names another place (a symlink, a junction, a WSL link): a link, never a folder
+_REPARSE_NAME_SURROGATE = 0x20000000
+
+
+def _is_link(info: os.stat_result) -> bool:
+    """
+    Whether a stat taken with no follow is a link: a symlink, or on Windows a junction or another name surrogate.
+
+    Args:
+        info: The stat result, taken without following a link.
+
+    Returns:
+        True for a link.
+    """
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0):
+        return bool(getattr(info, 'st_reparse_tag', 0) & _REPARSE_NAME_SURROGATE)
+    return False
+
+
+def _is_own_file(target: str) -> bool:
+    """
+    Whether a path is a regular file of its own: not a link, and not a hard link shared with another name.
+
+    A shared file is not taken as current: the sync replaces it, so nothing it writes later goes through to the
+    other name.
+
+    Args:
+        target: The path.
+
+    Returns:
+        True for a regular file with one name.
+    """
+    try:
+        info = os.lstat(target)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and not _is_link(info) and info.st_nlink <= 1
+
+
+def _extended_path(target: str) -> str:
+    """
+    The path a listing and a removal are made through: on Windows the extended-length (``\\\\?\\``) form.
+
+    Without it Windows trims trailing dots and spaces from the last part of a path, so a removal of ``schema\\...``
+    acts on the schema folder itself, and a listing of it goes through whatever ``...`` is. Elsewhere the path as
+    is.
+
+    Args:
+        target: An absolute path.
+
+    Returns:
+        The path to list or remove through.
+    """
+    if os.name != 'nt' or target.startswith('\\\\?\\'):
+        return target
+    if target.startswith('\\\\'):
+        return '\\\\?\\UNC\\' + target[2:]
+    return '\\\\?\\' + target
+
+
+def _unsafe_entry_name(name: str) -> bool:
+    """
+    Whether a listed name cannot be addressed safely on Windows: one that ends in a dot or a space.
+
+    Windows trims those from the last part of an ordinary path, so such an entry would be read, listed or removed
+    as a different one. It is named and left alone on every platform, so both clients treat a workspace alike;
+    no schema file the sync writes has such a name.
+
+    Args:
+        name: The entry's name in its folder's listing.
+
+    Returns:
+        True for a name the sync does not touch.
+    """
+    return name.endswith('.') or name.endswith(' ')
+
+
+def _remove_entry(target: str, info: os.stat_result) -> None:
+    """
+    Remove one entry the sync owns, never following a link.
+
+    A link is unlinked and what it points at stays; a folder is emptied the same way entry by entry (a link found
+    deeper is unlinked too) and removed; anything else is deleted. What an entry is comes from its folder's
+    listing, never from a path rebuilt from its name.
+
+    Args:
+        target: The entry's path (extended-length on Windows), built from its folder's listing.
+        info: The entry's stat taken with no follow, from that listing.
+
+    Raises:
+        OSError: The platform refuses a removal (a locked file, a permission).
+    """
+    if _is_link(info):
+        if getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_DIRECTORY', 0):
+            # A Windows link to a folder or a junction: rmdir removes the link alone, never its target's contents
+            os.rmdir(target)
+        else:
+            os.unlink(target)
+    elif stat.S_ISDIR(info.st_mode):
+        with os.scandir(target) as children:
+            listed = list(children)
+        for child in listed:
+            try:
+                _remove_entry(child.path, child.stat(follow_symlinks=False))
+            except FileNotFoundError:
+                # Gone since the listing (another sync clearing the same folder): what this one wanted, and its
+                # siblings are still removed
+                continue
+        os.rmdir(target)
+    else:
+        os.unlink(target)
+
+
+def _reason(err: OSError) -> str:
+    """The platform's reason for a refused removal, without the (extended-length) path it was made through."""
+    return err.strerror if err.strerror else str(err)
+
+
+def _check_catalog_folder(folder: str, expected_real: str) -> Optional[str]:
+    """
+    Why the sync must not run through one of its folders, or None when the folder is safe (or absent).
+
+    Args:
+        folder: ``<workspace>/.rocketride`` or its ``schema`` folder.
+        expected_real: The path the folder must resolve to: the same relative path under the workspace's real path.
+
+    Returns:
+        The refusal, or None.
+    """
+    try:
+        info = os.lstat(folder)
+    except FileNotFoundError:
+        return None
+    if _is_link(info):
+        return f'{folder} is a link; the service catalog is not synced through a link.'
+    if not stat.S_ISDIR(info.st_mode):
+        return f'{folder} is not a folder; the service catalog is not synced.'
+    real = os.path.realpath(folder)
+    same = (
+        real.lower() == expected_real.lower() if os.name == 'nt' or sys.platform == 'darwin' else real == expected_real
+    )
+    if not same:
+        return f'{folder} resolves to {real}, not {expected_real}; the service catalog is not synced through a link.'
+    return None
+
+
+def check_workspace_cache(workspace_root: str, on_progress: Optional[ProgressSink] = None) -> str:
+    """
+    The boundary every writer under ``.rocketride`` checks first (the catalog sync, ``rocketride init``).
+
+    ``.rocketride`` and ``.rocketride/schema`` must each be a folder of its own, or absent. A link there, or a
+    folder that resolves elsewhere, would carry every write and removal to where it points.
+
+    Args:
+        workspace_root: Workspace directory.
+        on_progress: Told the refusal, if any.
+
+    Returns:
+        The workspace's absolute path.
+
+    Raises:
+        ServiceCatalogSyncRefused: Either folder is a link, not a folder, or resolves elsewhere.
+    """
+    root = os.path.abspath(workspace_root)
+    real_root = os.path.realpath(root)
+    for relative in (('.rocketride',), ('.rocketride', 'schema')):
+        refusal = _check_catalog_folder(os.path.join(root, *relative), os.path.join(real_root, *relative))
+        if refusal:
+            (on_progress or (lambda line: None))(refusal)
+            raise ServiceCatalogSyncRefused(refusal)
+    return root
+
+
+def _identity(folder: str) -> Tuple[int, int]:
+    """A folder's identity on its volume (device and inode, or volume and file index on Windows), not following it."""
+    info = os.lstat(folder)
+    return info.st_dev, info.st_ino
+
+
+def _check_unchanged(workspace_root: str, folders: Dict[str, Tuple[int, int]], progress: ProgressSink) -> None:
+    """
+    Refuse the sync when ``.rocketride`` or its schema folder is no longer the folder it checked at its start.
+
+    Args:
+        workspace_root: The workspace, as :func:`check_workspace_cache` returned it.
+        folders: Each folder and its identity (:func:`_identity`) at the start.
+        progress: Told the refusal, if any.
+
+    Raises:
+        ServiceCatalogSyncRefused: A folder became a link, or was replaced by another folder.
+    """
+    check_workspace_cache(workspace_root, progress)
+    for folder, identity in folders.items():
+        try:
+            same = _identity(folder) == identity
+        except OSError:
+            same = False
+        if not same:
+            refusal = f'{folder} was replaced while the service catalog was synced; the service catalog is not synced.'
+            progress(refusal)
+            raise ServiceCatalogSyncRefused(refusal)
+
+
+def _write_cache_file(target: str, content: bytes) -> bool:
+    """
+    Write one file the sync owns, whole or not at all, never through a link.
+
+    The content goes to a new temporary file beside the target, created exclusively and flushed to disk, which is
+    then renamed over the target. The rename replaces whatever has the target's name (a symlink, a hard link
+    shared with a file elsewhere) instead of writing through it, and a write that fails leaves the previous file
+    whole. A file of its own that already holds the content is not rewritten; the old file is read no further
+    than the sync reads any of its files (``_read_regular``), and one it cannot read is simply replaced.
+
+    Args:
+        target: The file's path (its folder exists).
+        content: The bytes.
+
+    Returns:
+        True when the file was written.
+
+    Raises:
+        OSError: The write or the rename failed; the temporary file is gone and the target is as it was.
+    """
+    if _is_own_file(target) and _read_regular(target) == content:
+        return False
+    folder, base = os.path.split(target)
+    temp = os.path.join(folder, f'.{base}.{os.getpid()}-{secrets.token_hex(4)}{_TEMP_SUFFIX}')
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(temp, flags, 0o644)
+    try:
+        with open(fd, 'wb', closefd=True) as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+    return True
+
+
+async def sync_service_catalog(
+    workspace_root: str,
+    services: Dict[str, Any],
+    fetch_service: ServiceFetcher,
+    on_progress: Optional[ProgressSink] = None,
+    *,
+    engine_version: Optional[int] = None,
+) -> ServiceCatalogSyncResult:
     """
     Sync the services catalog + per-component schemas into .rocketride/.
 
-    Writes one schema file per component, removes schemas for components
-    the server no longer has, and writes the master catalog (name,
-    classType, first-sentence description, lanes, optional invoke).
+    The workspace is a cache of what the server serves, keyed by each
+    node's digest (``sha256`` on the list entry). A node's full definition
+    is fetched, one node per request and at most
+    ``SERVICE_FETCH_CONCURRENCY`` at a time, unless its schema file is
+    current: the sidecar (``.rocketride/services-sync.json``) holds a
+    record of it with the list's digest and ``version``, and the file's
+    bytes hash to the record's ``fileSha256``, the hash of the bytes the
+    sync wrote. A node the list gives no digest (a server that predates
+    the digests) is fetched every time, and so is a file edited by hand.
+    A node whose fetch fails keeps its schema file and its old record, so
+    the next sync retries it.
+
+    The definitions are fetched first and held in memory; the folders are
+    then checked again and every write and removal follows, with no wait
+    between them. Each file is written before its record, so a sync that
+    stops half-way leaves a file whose bytes no record matches, and that
+    file is fetched again.
+
+    There is no lock. Two syncs of one workspace at once (a CLI and an
+    editor) cannot leave a file trusted under a record it does not match,
+    because a record only counts when the file's bytes hash to it. What
+    two such syncs can still do: fetch the same node twice; leave the
+    catalog index of whichever wrote last until the next sync; and one
+    sync's cleanup can remove the other's temporary file before it is
+    renamed, which fails that node until the next sync, or fails the other
+    sync with an error when the file is the catalog's or the sidecar's.
+
+    The sync owns three things and nothing else: the schema folder, which
+    after a sync holds exactly what the server serves (one file per node,
+    every older file and folder removed, a link unlinked and never
+    followed; an entry the platform will not let go of is named and the
+    sync goes on), and ``services-catalog.json`` (name, classType,
+    first-sentence description, lanes, and the optional ``invoke`` and
+    ``sha256``) and ``services-sync.json``, both rewritten whole from the
+    list each run. The sync never works through a link: a ``.rocketride``
+    or schema folder that is a link, or resolves outside its place in the
+    workspace, is refused before anything is read, created, written or
+    removed; an entry whose name ends in a dot or a space is named and
+    left alone; a node whose name is held by something that could not be
+    removed fails, with nothing written to it; and every file is written
+    whole to a temporary file and renamed over its target, which replaces
+    a link or a hard link at the target instead of writing through it.
+
+    The schema file is the fetched definition as served (less the digest
+    that rides beside it, which the sidecar records): the node's
+    configuration schema as ``get_service(name)`` answers it for this
+    connection, which is what anything writing a ``.pipe`` — a generator,
+    a builder, an agent — reads to know what a component takes.
 
     Args:
         workspace_root: Workspace directory.
         services: The services map from the client's ``get_services()``.
+        fetch_service: Asks the server for one node's full definition (``client.get_service``).
         on_progress: Progress line sink.
+        engine_version: The list's ``version``.
+
+    Returns:
+        What the sync did (also told to ``on_progress`` in one summary line).
+
+    Raises:
+        ServiceCatalogSyncRefused: ``.rocketride`` or its schema folder is a link, not a folder, or resolves
+            elsewhere, at the start (nothing was touched) or when it is checked again before the writes (nothing
+            was written); the reason is also sent to ``on_progress``.
     """
     progress = on_progress or (lambda line: None)
-    schema_dir = os.path.join(workspace_root, '.rocketride', 'schema')
+    # step: the boundary, before anything is read, created, written or removed
+    workspace_root = check_workspace_cache(workspace_root, progress)
+    cache_dir = os.path.join(workspace_root, '.rocketride')
+    schema_dir = os.path.join(cache_dir, 'schema')
     os.makedirs(schema_dir, exist_ok=True)
+    folders = {folder: _identity(folder) for folder in (cache_dir, schema_dir)}
+    sidecar_path = os.path.join(cache_dir, SERVICES_SYNC_FILE)
+    skipped: List[str] = []
 
-    # step: one schema file per component; track for obsolete cleanup
+    recorded_version, recorded_nodes = _read_sync_record(sidecar_path)
+
+    # step: the schema file each component the list names is written to
     expected = set()
-    for name, definition in services.items():
+    schema_paths: Dict[str, str] = {}
+    for name in services:
         safe_name = _sanitize_service_name(name)
         schema_path = os.path.join(schema_dir, f'{safe_name}.json')
         # Defense-in-depth after sanitization: the resolved path must stay
         # strictly inside the schema directory
         if not os.path.abspath(schema_path).startswith(os.path.abspath(schema_dir) + os.sep):
             progress(f'Skipped schema write for unsafe service name: {name}')
+            skipped.append(name)
             continue
         expected.add(f'{safe_name}.json')
-        write_if_changed(schema_path, json.dumps(definition, indent=2).encode('utf-8'))
+        schema_paths[name] = schema_path
 
-    # step: remove schemas for components the server no longer has
-    for file_name in os.listdir(schema_dir):
-        if file_name not in expected:
-            os.remove(os.path.join(schema_dir, file_name))
+    # step: decide per component whether its schema file is current: its record matches the list, and the file
+    # holds the very bytes the record was written for
+    to_fetch: List[str] = []
+    for name, schema_path in schema_paths.items():
+        digest = _digest_of(services[name])
+        record = recorded_nodes.get(name)
+        if (
+            not digest
+            or not record
+            or record['sha256'] != digest
+            or record.get('version') != engine_version
+            or not _is_own_file(schema_path)
+            or _file_sha256(schema_path) != record.get('fileSha256')
+        ):
+            to_fetch.append(name)
+
+    # step: fetch the stale components, a few at a time, into memory; nothing is written while a fetch is awaited
+    fetched_bytes: Dict[str, bytes] = {}
+    served: Dict[str, str] = {}
+    failed: Set[str] = set()
+    pending = iter(to_fetch)
+    # Set once the sync itself stops its workers (an error that escaped one, or the sync cancelled): a cancellation
+    # a worker meets before that came from the fetch itself, and fails that node alone
+    stopping = [False]
+
+    async def worker() -> None:
+        # Each worker takes the next name until none is left; the iterator is shared, and the event loop runs
+        # one worker at a time between awaits, so no name is taken twice
+        for name in pending:
+            reason = 'the server returned no definition'
+            try:
+                definition = await fetch_service(name)
+                if isinstance(definition, dict):
+                    # The digest of the version the server served rides beside the definition: it is recorded,
+                    # not written, so the schema file is the definition as served
+                    served_digest = _digest_of(definition)
+                    if served_digest:
+                        served[name] = served_digest
+                        definition = {key: value for key, value in definition.items() if key != 'sha256'}
+                    fetched_bytes[name] = json.dumps(definition, indent=2).encode('utf-8')
+                    continue
+            except asyncio.CancelledError:
+                if stopping[0]:
+                    raise
+                # The fetch was cancelled under the sync (a client dropping its requests): this node failed
+                reason = 'the request was cancelled'
+            except Exception as err:  # noqa: BLE001 - one node that cannot be fetched is named, not fatal
+                reason = str(err)
+            failed.add(name)
+            kept = 'kept its previous schema file' if _is_own_file(schema_paths[name]) else 'it has no schema file'
+            progress(f'Could not fetch the definition of {name} ({reason}); {kept}.')
+
+    workers = [asyncio.ensure_future(worker()) for _ in range(min(SERVICE_FETCH_CONCURRENCY, len(to_fetch)))]
+    try:
+        if workers:
+            await asyncio.wait(workers, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        # An error that escapes one worker (a progress sink that raises) or a cancelled sync stops the others,
+        # and every one has ended before the sync returns: no fetch outlives it
+        stopping[0] = True
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+    for task in workers:
+        if not task.cancelled() and task.exception() is not None:
+            raise task.exception()  # type: ignore[misc]
+
+    # step: the folders again, by identity, right before the writes and removals. The check is not atomic with
+    # them: it stops a workspace that arrives with a link in it (a cloned repository) and a folder swapped while
+    # the definitions were fetched; a process that can write inside the workspace while the sync runs has the
+    # user's own rights and is outside what this check can stop
+    _check_unchanged(workspace_root, folders, progress)
+
+    # step: a temporary file a sync that stopped half-way left beside the catalog or the sidecar: only the names
+    # this sync gives its own temporary files, never another file that happens to end the same way
+    with os.scandir(cache_dir) as listing:
+        leftovers = [entry.path for entry in listing if _OWN_TEMP_NAME.match(entry.name)]
+    for leftover in leftovers:
+        if _is_own_file(leftover):
+            with contextlib.suppress(OSError):
+                os.unlink(leftover)
+
+    # step: the folder holds exactly what the server serves. Every direct
+    # child that is not an expected schema FILE goes, by its name from the
+    # listing: a file of a node no longer served (a rename leaves one), a
+    # stray file, a temporary file a stopped sync left, a folder with
+    # everything in it, a link (never followed), and an expected name
+    # present as a folder. An older entry left beside the current ones
+    # would be read as a node the server serves.
+    # What each entry is comes from the listing itself, never from a path rebuilt from its name; the listing and
+    # the removals go through the extended-length path on Windows, so no trimmed name can stand for another entry
+    removed = 0
+    blocked: Set[str] = set()
+    not_removed: List[str] = []
+    with os.scandir(_extended_path(schema_dir)) as listing:
+        entries = list(listing)
+    listed = {entry.name for entry in entries}
+    by_lower = {name.lower(): name for name in expected}
+
+    def own_name_of(entry_name: str) -> Optional[str]:
+        # A listed name that differs from a node's file name only in case (OCR.json for ocr.json) is that node's
+        # file when the folder ignores case: the node's own name is then missing from the listing, yet it opens
+        # the listed file, the one the decision above read and kept. Where the folder tells case apart the node's
+        # name is listed or opens nothing, and OCR.json is a stray. The folder decides, not the platform: a
+        # case-sensitive folder on Windows or macOS and a case-insensitive one on Linux both exist
+        if entry_name in expected:
+            return entry_name
+        name = by_lower.get(entry_name.lower())
+        return name if name and name not in listed and _is_own_file(os.path.join(schema_dir, name)) else None
+
+    for entry in entries:
+        entry_name = entry.name
+        if _unsafe_entry_name(entry_name):
+            progress(
+                f"Skipped '{entry_name}' in .rocketride/schema: a name that ends in a dot or a space cannot be "
+                'removed safely on Windows; remove it by hand.'
+            )
+            skipped.append(entry_name)
+            continue
+        own_name = own_name_of(entry_name)
+        try:
+            # Inside the handler: an entry gone since the listing is already what the sync wants
+            info = entry.stat(follow_symlinks=False)
+            if own_name and stat.S_ISREG(info.st_mode) and not _is_link(info):
+                continue
+            _remove_entry(entry.path, info)
+            removed += 1
+        except FileNotFoundError:
+            continue
+        except OSError as err:
+            # One entry the platform will not let go of (locked, a permission) does not stop the sync
+            progress(f'Could not remove {entry_name} from .rocketride/schema ({_reason(err)}).')
+            not_removed.append(entry_name)
+            if own_name:
+                # Something that is not a schema file holds a node's name: nothing is written through it
+                blocked.add(own_name)
+
+    # step: write each fetched definition, the file before its record
+    written: Dict[str, str] = {}
+    for name, schema_path in schema_paths.items():
+        if name in failed:
+            continue
+        if os.path.basename(schema_path) in blocked:
+            # A write would go through whatever holds the name (a link it could not unlink): the node fails
+            failed.add(name)
+            progress(f'Could not write the schema file of {name}: what holds its name could not be removed.')
+            continue
+        data = fetched_bytes.get(name)
+        if data is None:
+            continue
+        try:
+            # A write the platform refuses fails this node alone, and leaves its previous file whole
+            _write_cache_file(schema_path, data)
+            written[name] = hashlib.sha256(data).hexdigest()
+        except Exception as err:  # noqa: BLE001 - one node that cannot be written is named, not fatal
+            failed.add(name)
+            kept = 'kept its previous schema file' if _is_own_file(schema_path) else 'it has no schema file'
+            progress(f'Could not fetch the definition of {name} ({err}); {kept}.')
 
     # step: the master catalog
     catalog = []
@@ -323,12 +948,45 @@ def sync_service_catalog(
         }
         if definition.get('invoke') is not None:
             entry['invoke'] = definition['invoke']
+        digest = _digest_of(definition)
+        if digest:
+            entry['sha256'] = digest
         catalog.append(entry)
-    write_if_changed(
-        os.path.join(workspace_root, '.rocketride', 'services-catalog.json'),
-        json.dumps(catalog, indent=2).encode('utf-8'),
+    _write_cache_file(os.path.join(cache_dir, 'services-catalog.json'), json.dumps(catalog, indent=2).encode('utf-8'))
+
+    # step: the sidecar, last: for each node whose file this sync wrote, the
+    # digest of the version written (the served one when the server sends
+    # it, so a list read before a publish never names newer bytes), the
+    # list version it was fetched under and the hash of the bytes written;
+    # a kept or failed node keeps its old record, which the next sync checks
+    # against the file again
+    nodes: Dict[str, Dict[str, Any]] = {}
+    for name in schema_paths:
+        if name in written:
+            digest = served.get(name) or _digest_of(services[name])
+            if digest:
+                nodes[name] = {'sha256': digest, 'version': engine_version, 'fileSha256': written[name]}
+        elif name in recorded_nodes:
+            nodes[name] = recorded_nodes[name]
+    # The top-level version is the list's only when no node failed: a reader that looks at it alone is never told
+    # a catalog is current while a node still holds an older version's file
+    version = engine_version if not failed else recorded_version
+    sidecar = {'format': SERVICES_SYNC_FORMAT, 'version': version, 'nodes': nodes}
+    _write_cache_file(sidecar_path, json.dumps(sidecar, indent=2).encode('utf-8'))
+
+    kept_count = len(schema_paths) - len(written) - len(failed)
+    progress(
+        f'Service catalog synced ({len(catalog)} components): {len(written)} fetched, {kept_count} kept, '
+        f'{removed} removed, {len(failed)} failed.'
     )
-    progress(f'Service catalog synced ({len(catalog)} components).')
+    return {
+        'fetched': len(written),
+        'kept': kept_count,
+        'removed': removed,
+        'failed': sorted(failed),
+        'skipped': sorted(skipped),
+        'notRemoved': sorted(not_removed),
+    }
 
 
 def merge_stub_content(existing: str, stub_content: str) -> str:

@@ -59,7 +59,7 @@ const DevToolReadmeProvider: React.FC<{ appId: string }> = ({ appId }) => {
 	}
 	const tool = catalog.find((a) => a.id === appId);
 	if (!tool) {
-		return <div style={missingStyle}>This dev tool is not published on the connected server.</div>;
+		return <div style={missingStyle}>This module is not published on the connected server.</div>;
 	}
 
 	/** Unpin and close the tool's open frames — a removed tool keeps no

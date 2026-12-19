@@ -115,6 +115,19 @@ def test_a_node_that_names_no_acting_user_is_refused_whatever_the_list_says():
         glb.beginGlobal()
 
 
+@pytest.mark.parametrize('acting', ['*@contoso.com', '*', '[a]lice@contoso.com', 'alice]@contoso.com'])
+def test_an_acting_user_holding_a_pattern_character_is_refused_whatever_the_list_says(acting):
+    """
+    No user's name the list is read for holds "*", "[" or "]" ("?" ends the path and is refused before the list).
+
+    Those characters write a pattern, so a list holding the same text admits it no more than "*" does.
+    """
+    server = StandInServer({'microsoft_users': {**APP, 'scopes': [acting, '*']}})
+    glb, serving = _excel_global(server, {'authType': 'service', 'userPrincipalName': acting})
+    with serving, pytest.raises(ValueError, match='does not list'):
+        glb.beginGlobal()
+
+
 def test_a_refused_fetch_fails_the_start():
     glb, serving = _excel_global(StandInServer({}), {'authType': 'service', 'userPrincipalName': UPN})
     with serving, pytest.raises(CredentialRefused):
@@ -132,7 +145,7 @@ def test_the_user_mode_asks_for_no_connection():
 def test_the_node_imports_nothing_of_the_egress_proxy():
     source = REPO / 'nodes' / 'src' / 'nodes' / 'tool_microsoft_365'
     for path in source.rglob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+        assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
 
 
 # ==== The declaration and the saved pipes (this tree's services.*.json) ==============
@@ -208,5 +221,5 @@ def test_the_declaration_applies_to_the_app_mode_only():
     decl = credential_decl(raw, schema)
     assert decl.type == 'microsoft_users' and [scope.field for scope in decl.scopes] == ['userPrincipalName']
     assert decl.when == (('authType', ('service',)),)
-    assert applies(decl, 'tool_outlook_mail', {'authType': 'service', 'service': {'userPrincipalName': UPN}})
-    assert not applies(decl, 'tool_outlook_mail', {'authType': 'user'})
+    assert applies(decl, 'rocketride.tool_outlook_mail', {'authType': 'service', 'service': {'userPrincipalName': UPN}})
+    assert not applies(decl, 'rocketride.tool_outlook_mail', {'authType': 'user'})

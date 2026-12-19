@@ -184,9 +184,6 @@ from .credentials import (
     NodeChoices,
 )
 
-# Doors types: the on-demand Test of the cloud database nodes' doors.
-from .doors import DoorKind, DoorProbeResult, DoorProbeRow
-
 # Deploy types: teams-as-environments deployment records.
 from .deploy import (
     DeployActor,
@@ -394,10 +391,6 @@ __all__ = [
     'CredentialTypeInfo',
     'NodeChoiceChange',
     'NodeChoices',
-    # Doors types
-    'DoorKind',
-    'DoorProbeResult',
-    'DoorProbeRow',
     # Deploy types
     'AppVerifyCheck',
     'AppVerifyReport',
