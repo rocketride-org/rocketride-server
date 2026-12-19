@@ -56,6 +56,7 @@ Usage (Internal):
 import json
 import re
 import asyncio
+import weakref
 from typing import Dict, Any, Union, Optional
 from .constants import (
     CONST_DEFAULT_SERVICE,
@@ -342,7 +343,9 @@ class TransportWebSocket(TransportBase):
         # wait_for_drain tell a delegated attach (`await asyncio.create_task(client.attach())`
         # inside an event handler) from an independent caller: the child is not in _message_tasks,
         # so without this it would wait for a drain that is waiting for its parent.
-        MESSAGE_HANDLER_TRANSPORT.set(self)
+        # Store a weakref so asyncio Context copies captured by long-lived
+        # TimerHandles do not pin closed transports (or TaskData -> TaskEngine).
+        MESSAGE_HANDLER_TRANSPORT.set(weakref.ref(self))
         # Set once the message is parsed: a RecursionError before that is the parse's own (see below)
         json_message = None
         try:

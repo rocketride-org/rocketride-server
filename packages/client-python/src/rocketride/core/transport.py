@@ -47,6 +47,7 @@ Key Features:
 
 import asyncio
 import inspect
+import weakref
 from abc import ABC, abstractmethod
 from contextvars import ContextVar
 from typing import Dict, Any, Callable, Awaitable, Optional
@@ -410,7 +411,10 @@ def handling_a_message_of(transport: Any) -> bool:
     """
     if transport is None:
         return False
-    if MESSAGE_HANDLER_TRANSPORT.get() is transport:
+    handler_transport = MESSAGE_HANDLER_TRANSPORT.get()
+    if isinstance(handler_transport, weakref.ReferenceType):
+        handler_transport = handler_transport()
+    if handler_transport is transport:
         return True
     current = asyncio.current_task()
     return current is not None and any(

@@ -84,6 +84,7 @@ import asyncio
 import copy
 import threading
 import uuid
+import weakref
 from collections import OrderedDict, deque
 from collections.abc import Mapping, MutableMapping
 from contextlib import asynccontextmanager
@@ -1120,7 +1121,7 @@ class TaskServer(DAPBase):
         # ties never compare the third member, and an entry whose generation
         # no longer matches its control or engine is stale and dropped.
         self._control_expiry: List[Tuple[float, int, str]] = []
-        self._engine_expiry: List[Tuple[float, int, TaskEngine]] = []
+        self._engine_expiry: List[Tuple[float, int, weakref.ReferenceType[TaskEngine]]] = []
         self._expiry_gen = 0
 
         # Global port allocation tracking
@@ -1369,6 +1370,17 @@ class TaskServer(DAPBase):
         """
         if not control.ttl:
             return
+        control_watermark = getattr(self, '_control_expiry_compact_at', 256)
+        if len(self._control_expiry) >= max(control_watermark, 4 * (len(self._task_control) + 1)):
+            self._control_expiry = [
+                entry
+                for entry in self._control_expiry
+                if (existing := self._task_control.get(entry[2])) is not None
+                and existing.expiry_gen == entry[1]
+                and existing.ttl
+            ]
+            heapq.heapify(self._control_expiry)
+            self._control_expiry_compact_at = max(256, 2 * len(self._control_expiry))
         control.expiry_gen = self._next_expiry_gen()
         heapq.heappush(self._control_expiry, (control.last_activity + control.ttl, control.expiry_gen, control.key))
 
@@ -1382,6 +1394,10 @@ class TaskServer(DAPBase):
         """
         Schedule a running engine's inactivity stop: O(log n), once per start.
 
+        Stores a weak reference to ``engine`` so terminated or failed-to-start
+        engines (and their pipeline dicts) are garbage-collected immediately
+        instead of remaining pinned for ``CONST_ENGINE_IDLE_TTL``.
+
         Activity afterwards only moves the engine's idle clock; the pass that
         pops this entry re-pushes it at the later deadline. A new generation
         makes any earlier entry of the engine stale.
@@ -1389,8 +1405,19 @@ class TaskServer(DAPBase):
         Args:
             engine: The engine being started.
         """
+        engine_watermark = getattr(self, '_engine_expiry_compact_at', 256)
+        if len(self._engine_expiry) >= max(engine_watermark, 4 * (len(self._engines) + 1)):
+            self._engine_expiry = [
+                entry
+                for entry in self._engine_expiry
+                if (live := entry[2]()) is not None and live._expiry_gen == entry[1] and live.is_live
+            ]
+            heapq.heapify(self._engine_expiry)
+            self._engine_expiry_compact_at = max(256, 2 * len(self._engine_expiry))
         engine._expiry_gen = self._next_expiry_gen()
-        heapq.heappush(self._engine_expiry, (engine.idle_since + CONST_ENGINE_IDLE_TTL, engine._expiry_gen, engine))
+        heapq.heappush(
+            self._engine_expiry, (engine.idle_since + CONST_ENGINE_IDLE_TTL, engine._expiry_gen, weakref.ref(engine))
+        )
 
         # The earliest deadline of the heap may come before the monitor's
         # sleep ends: wake it to sleep to this one instead
@@ -1460,18 +1487,19 @@ class TaskServer(DAPBase):
 
         # Step 2: engines whose own inactivity reached the policy timer
         while self._engine_expiry and self._engine_expiry[0][0] <= now:
-            _, gen, engine = heapq.heappop(self._engine_expiry)
+            _, gen, engine_ref = heapq.heappop(self._engine_expiry)
             popped += 1
 
-            # Stale: rescheduled, stopping or finished
-            if engine._expiry_gen != gen or not engine.is_live:
+            engine = engine_ref()
+            # Stale: garbage-collected, rescheduled, stopping or finished
+            if engine is None or engine._expiry_gen != gen or not engine.is_live:
                 continue
 
             # A hold that does not age (a ttl-0 listener source, a scheduled
             # or run-now run inside its window) keeps it from aging: looked
             # at again one timer later, in case that holder has gone
             if not engine.ages:
-                heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine))
+                heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine_ref))
                 continue
 
             # Work running on THIS engine keeps it running: a call longer than
@@ -1487,7 +1515,7 @@ class TaskServer(DAPBase):
             if engine.requests_in_flight or any(
                 holder is not None and holder.inflight and not holder.finishing_on(engine) for holder in holders
             ):
-                heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine))
+                heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine_ref))
                 continue
 
             # Activity since it was scheduled: back in at its real deadline, when that
@@ -1495,7 +1523,7 @@ class TaskServer(DAPBase):
             idle = engine.idle_seconds(now)
             deadline = now - idle + CONST_ENGINE_IDLE_TTL
             if deadline > now:
-                heapq.heappush(self._engine_expiry, (deadline, gen, engine))
+                heapq.heappush(self._engine_expiry, (deadline, gen, engine_ref))
                 continue
 
             # Inactive for the whole timer: it stops, its holders stay. Their
@@ -3677,10 +3705,13 @@ class TaskServer(DAPBase):
                 whose primary org matches this value (org scoping for billing events).
         """
         what = f'server event {event.get("event", "?")!r}'
+        type_mask = getattr(type, 'value', type)
         for conn_id, conn in list(self._connections.items()):
             monitors = getattr(conn, '_monitors', None)
-            if isinstance(monitors, dict) and not (monitors.get('*', EVENT_TYPE.NONE) & type):
-                continue
+            if isinstance(monitors, dict):
+                wild = monitors.get('*', 0)
+                if not (getattr(wild, 'value', wild) & type_mask):
+                    continue
             try:
                 await self._send_within(
                     conn_id, conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id), what
@@ -3999,13 +4030,15 @@ class TaskServer(DAPBase):
                 # Log individual monitor failures but continue broadcasting
                 self.debug_message(f'Failed to broadcast event to connection: {e}')
 
+        event_mask = getattr(event_type, 'value', event_type)
+
         def _wants_task_event(conn: Any) -> bool:
             monitors = getattr(conn, '_monitors', None)
             if not isinstance(monitors, dict):
                 return True
             if not monitors:
                 return False
-            return any(bool(pref & event_type) for pref in monitors.values())
+            return any(bool(getattr(pref, 'value', pref) & event_mask) for pref in monitors.values())
 
         others = [
             (cid, conn)

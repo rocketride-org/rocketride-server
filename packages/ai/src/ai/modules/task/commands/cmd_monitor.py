@@ -340,8 +340,12 @@ class MonitorCommands(DAPConn):
 
         # Fast-path before control lookup, permission checks, and key derivation:
         # a non-direct connection with no matching monitor subscription drops the event in O(1).
-        if not direct and (not self._monitors or not any(pref & event_type for pref in self._monitors.values())):
-            return
+        if not direct:
+            event_mask = getattr(event_type, 'value', event_type)
+            if not self._monitors or not any(
+                getattr(pref, 'value', pref) & event_mask for pref in self._monitors.values()
+            ):
+                return
 
         # Get the task by its registry key
         control = self._server.control_by_key(key)
