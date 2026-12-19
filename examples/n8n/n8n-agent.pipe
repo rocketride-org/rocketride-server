@@ -2,20 +2,20 @@
 	"components": [
 		{
 			"id": "chat_1",
-			"provider": "chat",
-			"config": { "hideForm": true, "mode": "Source", "type": "chat" },
+			"provider": "rocketride.chat",
+			"config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" },
 			"ui": { "position": { "x": 20, "y": 300 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "agent_rocketride_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": { "instructions": ["You are an automation assistant with access to an n8n tool. Use n8n.list_workflows to see available workflows and n8n.trigger_workflow to run one (pass the webhook path as `workflow` and any JSON as `payload`). Report what you did and the result."], "max_waves": 5 },
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 260, "y": 300 }, "measured": { "width": 150, "height": 86 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"config": {
 				"model": "gpt-4o"
 			},
@@ -24,14 +24,14 @@
 		},
 		{
 			"id": "memory_internal_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"config": {},
 			"control": [{ "classType": "memory", "from": "agent_rocketride_1" }],
 			"ui": { "position": { "x": 340, "y": 520 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "tool_n8n_1",
-			"provider": "tool_n8n",
+			"provider": "rocketride.tool_n8n",
 			"config": {
 				"authMode": "connection",
 				"mode": "sync"
@@ -41,7 +41,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": { "laneName": "answers" },
 			"input": [{ "lane": "answers", "from": "agent_rocketride_1" }],
 			"ui": { "position": { "x": 480, "y": 300 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }

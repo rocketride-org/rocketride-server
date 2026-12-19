@@ -42,6 +42,14 @@ class IInstance(IInstanceBase):
         then filtered by the configured min_score threshold. The reranked
         documents are written to the documents output lane, and an answer
         with the reranked documents is written to the answers output lane.
+
+        Args:
+            question: The incoming question.
+
+        Raises:
+            RuntimeError: The reranker was not initialized.
+            ValueError: The question has no text, no documents, or none with
+                content.
         """
         # Deep copy to avoid mutating the shared question object in fan-out pipelines
         question = copy.deepcopy(question)

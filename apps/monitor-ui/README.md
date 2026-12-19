@@ -34,15 +34,11 @@ Server health at a glance:
   starting, completing or restarting, clients connecting or disconnecting.
 - **The unified grid** — active connections and tasks in one table:
   every connection, every running task, and the five most recently completed
-  tasks. A running task shows its CPU percent, CPU memory and GPU memory (the
-  GPU memory its own processes hold; a model a model server serves counts in
-  that server, not the task; where the driver gives no per-process figure,
-  as on Windows WDDM, the GPU's whole used memory less its use when the task
-  started, so another process's growth counts in it). Clicking a row opens its record panel (the same
+  tasks. A running task shows its CPU percent and CPU memory. Clicking a row opens its record panel (the same
   panels the Connections and Tasks pages use).
 - **Recent Activity** — the five newest events with time, category and
   message.
-- **Resources** — CPU percent, CPU memory and GPU memory summed across
+- **Resources** — CPU percent and CPU memory summed across
   running tasks, plus the completion total. Completed tasks are excluded;
   their last-reported metrics are stale.
 
@@ -93,8 +89,8 @@ previous session's numbers under an access-denied banner would be wrong.
 - **Numbers are a 3-second poll.** Only the activity feed is pushed;
   everything else can be up to one poll interval behind.
 - **Resource bars are orientation, not capacity.** The CPU bar caps at 100%
-  even when the sum across tasks exceeds it, and the memory and GPU bars
-  fill against fixed 2 GB and 8 GB references — read the numbers, not the
+  even when the sum across tasks exceeds it, and the memory bar
+  fills against a fixed 2 GB reference — read the numbers, not the
   fill level.
 - **Completed tasks carry no live metrics.** Their CPU and memory cells are
   empty and they are excluded from the Resources aggregates.

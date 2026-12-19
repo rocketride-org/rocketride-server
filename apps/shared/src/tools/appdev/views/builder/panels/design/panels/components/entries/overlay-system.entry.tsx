@@ -52,6 +52,6 @@ import { ConnectionManager } from 'shell';
 ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'account' });`,
 	propsLabel: 'Events',
 	props: [
-		{ name: 'shell:openOverlay', type: "{ id: 'account' | 'settings' | 'environment' }", dir: 'in', note: 'Emit on the ConnectionManager to request an overlay; part of ShellEventMap. Opening one overlay closes any other.' },
+		{ name: 'shell:openOverlay', type: "{ id: 'account' | 'settings' }", dir: 'in', note: "Emit on the ConnectionManager to request an overlay; part of ShellEventMap. Opening one overlay closes any other. The type still names 'environment', which opens nothing." },
 	],
 };

@@ -4,6 +4,7 @@ import asyncio
 import pytest
 
 from ai.modules.mcp.engine import LogNotFound
+from ai.modules.mcp.errors import normalize_error
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import logs
 
@@ -181,8 +182,47 @@ async def test_log_traces_unrelated_keyerror_is_not_swallowed(fake_engine):
 
 
 @pytest.mark.asyncio
+async def test_log_traces_accepts_every_documented_n(fake_engine):
+    """Every n the tool documents reaches the SDK's trace window as a value it takes.
+
+    The fake seam hands n to the real ``LogEventStream.get_traces`` guard,
+    which refuses a window wider than the SDK serves; a stand-in stream that
+    stops right after the guard answers in its place.
+    """
+    from rocketride.log_stream import LogEventStream
+
+    class _PastTheGuard(Exception):
+        """Raised by the stand-in stream once the SDK's n check has passed."""
+
+    class _Stream:
+        """Open stream whose first read after the n check stops the call."""
+
+        def _assert_open(self) -> None:
+            return None
+
+        def position(self):
+            raise _PastTheGuard()
+
+    async def _log_traces(project_id, source, team_id='', *, n=20, chapter_begin_seq=None):
+        # The SDK's own guard decides whether n is a window it serves
+        try:
+            await LogEventStream.get_traces(_Stream(), n)
+        except _PastTheGuard:
+            return {'open': [], 'closed': []}
+
+    fake_engine.log_traces = _log_traces
+    for n in (logs.LOG_TRACES_MIN_N, logs.LOG_TRACES_DEFAULT_N, logs.LOG_TRACES_MAX_N, 100):
+        # An exception reaches the caller as the dispatch layer would answer it
+        try:
+            result = await logs._log_traces(fake_engine, None, {'projectId': 'p1', 'source': 's1', 'n': n})
+        except Exception as exc:  # noqa: BLE001 - normalized as handlers.py does
+            result = normalize_error(exc)
+        assert result['ok'] is True, (n, result)
+
+
+@pytest.mark.asyncio
 async def test_log_traces_clamps_n_to_valid_range(fake_engine):
-    """Finding 5: n is clamped to 1..100 (default 20)."""
+    """The n argument is clamped to LOG_TRACES_MIN_N..LOG_TRACES_MAX_N (default LOG_TRACES_DEFAULT_N)."""
     fake_engine.log_traces_result = {'open': [], 'closed': []}
     await logs._log_traces(fake_engine, None, {'projectId': 'p1', 'source': 's1', 'n': 5000})
     assert fake_engine.log_calls[0]['n'] == logs.LOG_TRACES_MAX_N

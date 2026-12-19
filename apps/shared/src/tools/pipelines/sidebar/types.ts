@@ -27,7 +27,7 @@ export interface ProjectSource {
 	id: string;
 	/** Human-readable name (e.g. 'Chat'). */
 	name: string;
-	/** Provider type (e.g. 'chat', 'webhook'). */
+	/** Provider: the node's full name (e.g. 'rocketride.chat', 'rocketride.webhook'). */
 	provider?: string;
 }
 

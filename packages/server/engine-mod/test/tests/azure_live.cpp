@@ -90,8 +90,9 @@ constexpr const char *Body = "the direct client wrote this";
 //-------------------------------------------------------------------------
 Entry liveEntry(TextView path) {
     Url url;
-    if (auto ccode = Url::toUrl(
-            "azure"_itv, engine::store::Path{_ts(Account, "/", path)}, url))
+    if (auto ccode = Url::toUrl("rocketride.azure"_itv,
+                                engine::store::Path{_ts(Account, "/", path)},
+                                url))
         throw ccode;
     Entry entry(url);
     entry.objectId("obj1");
@@ -153,9 +154,9 @@ json::Value connection(TextView certificate) {
 //-------------------------------------------------------------------------
 json::Value settings(TextView mode) {
     json::Value node = json::ValueType::objectValue;
-    node["type"] = "azure";
+    node["type"] = "rocketride.azure";
     node["name"] = "Azure";
-    node["key"] = _ts("azure://", Account);
+    node["key"] = _ts("rocketride.azure://", Account);
     node["mode"] = Text{mode};
     node["parameters"]["account"] = Account;
     node["containers"].append(Listed);

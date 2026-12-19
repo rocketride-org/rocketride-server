@@ -336,12 +336,12 @@ rocketride-mcp
   "components": [
     {
       "id": "source_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "config": {}
     },
     {
       "id": "parse_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "input": [
         { "lane": "tags", "from": "source_1" }
@@ -349,7 +349,7 @@ rocketride-mcp
     },
     {
       "id": "target_1",
-      "provider": "response_text",
+      "provider": "rocketride.response_text",
       "config": {},
       "input": [
         { "lane": "text", "from": "parse_1" }

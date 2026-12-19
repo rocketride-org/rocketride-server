@@ -102,14 +102,14 @@ def _warnings(monkeypatch, module) -> list:
 
 def test_parse_validates_without_calling_ade(offline, monkeypatch):
     warned = _warnings(monkeypatch, _parse_validator)
-    node = _node(_parse_validator, 'landing_ai_parse', {'model': 'dpt-2-latest'})
+    node = _node(_parse_validator, 'rocketride.landing_ai_parse', {'model': 'dpt-2-latest'})
     node.validateConfig(syntaxOnly=False)
     assert warned == []
 
 
 def test_extract_validates_without_calling_ade(offline, monkeypatch):
     warned = _warnings(monkeypatch, _extract_validator)
-    node = _node(_extract_validator, 'landing_ai_extract', {'schema_file': _SCHEMA})
+    node = _node(_extract_validator, 'rocketride.landing_ai_extract', {'schema_file': _SCHEMA})
     node.validateConfig(syntaxOnly=False)
     assert warned == []
 
@@ -117,12 +117,12 @@ def test_extract_validates_without_calling_ade(offline, monkeypatch):
 @pytest.mark.parametrize(
     ('module', 'logical_type', 'config'),
     [
-        (_parse_validator, 'landing_ai_parse', {'model': 'mars'}),
+        (_parse_validator, 'rocketride.landing_ai_parse', {'model': 'mars'}),
         # The key and the region are the connection's: the node's schema no longer takes them
-        (_parse_validator, 'landing_ai_parse', {'api_key': 'a-key'}),
-        (_parse_validator, 'landing_ai_parse', {'region': 'eu'}),
-        (_extract_validator, 'landing_ai_extract', {'schema_file': _SCHEMA, 'api_key': 'a-key'}),
-        (_extract_validator, 'landing_ai_extract', {'schema_file': _SCHEMA, 'region': 'eu'}),
+        (_parse_validator, 'rocketride.landing_ai_parse', {'api_key': 'a-key'}),
+        (_parse_validator, 'rocketride.landing_ai_parse', {'region': 'eu'}),
+        (_extract_validator, 'rocketride.landing_ai_extract', {'schema_file': _SCHEMA, 'api_key': 'a-key'}),
+        (_extract_validator, 'rocketride.landing_ai_extract', {'schema_file': _SCHEMA, 'region': 'eu'}),
     ],
 )
 def test_a_config_that_does_not_fit_the_schema_still_raises(offline, module, logical_type, config):
@@ -134,7 +134,7 @@ def test_a_config_that_does_not_fit_the_schema_still_raises(offline, module, log
 def test_extract_still_warns_of_a_schema_upload_that_does_not_decode(offline, monkeypatch):
     warned = _warnings(monkeypatch, _extract_validator)
     bad = 'data:application/json;base64,!!not-base64!!'
-    node = _node(_extract_validator, 'landing_ai_extract', {'schema_file': bad})
+    node = _node(_extract_validator, 'rocketride.landing_ai_extract', {'schema_file': bad})
     node.validateConfig(syntaxOnly=False)
     assert len(warned) == 1
     assert warned[0].startswith('Landing.ai Extract: could not decode the uploaded schema')
@@ -143,7 +143,7 @@ def test_extract_still_warns_of_a_schema_upload_that_does_not_decode(offline, mo
 def test_extract_still_warns_of_a_schema_that_is_not_an_object(offline, monkeypatch):
     warned = _warnings(monkeypatch, _extract_validator)
     array = 'data:application/json;base64,' + base64.b64encode(b'[1, 2]').decode('ascii')
-    node = _node(_extract_validator, 'landing_ai_extract', {'schema_file': array})
+    node = _node(_extract_validator, 'rocketride.landing_ai_extract', {'schema_file': array})
     node.validateConfig(syntaxOnly=False)
     assert warned == ['Landing.ai Extract: extraction schema must be a JSON object']
 
@@ -154,8 +154,8 @@ def test_extract_still_warns_of_a_schema_that_is_not_an_object(offline, monkeypa
 @pytest.mark.parametrize(
     ('module', 'logical_type', 'extra', 'built'),
     [
-        (_parse_global, 'landing_ai_parse', {}, '_parser'),
-        (_extract_global, 'landing_ai_extract', {'schema_file': _SCHEMA}, '_extractor'),
+        (_parse_global, 'rocketride.landing_ai_parse', {}, '_parser'),
+        (_extract_global, 'rocketride.landing_ai_extract', {'schema_file': _SCHEMA}, '_extractor'),
     ],
 )
 def test_a_node_with_no_connection_is_refused_before_anything_is_installed(

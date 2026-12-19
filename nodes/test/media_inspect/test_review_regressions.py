@@ -5,7 +5,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from .test_streams import NODE, node, feed, media as media_fixture
+from .test_streams import NODE, SERVICE, node, feed, media as media_fixture
 
 media = media_fixture
 
@@ -241,8 +241,8 @@ def test_a_string_where_a_number_belongs_is_refused(value):
     import rocketlib
     from rocketlib.config import ConfigError, resolveConfig
 
-    schema = rocketlib.getServiceSchema(NODE)
-    assert schema is not None, f'{NODE} is not registered with the engine'
+    schema = rocketlib.getServiceSchema(SERVICE)
+    assert schema is not None, f'{SERVICE} is not registered with the engine'
     with pytest.raises(ConfigError, match='silence_db'):
         resolveConfig(schema, {'silence_db': value})
 
@@ -252,8 +252,8 @@ def test_a_fraction_resolves_as_written():
     import rocketlib
     from rocketlib.config import resolveConfig
 
-    schema = rocketlib.getServiceSchema(NODE)
-    assert schema is not None, f'{NODE} is not registered with the engine'
+    schema = rocketlib.getServiceSchema(SERVICE)
+    assert schema is not None, f'{SERVICE} is not registered with the engine'
     assert resolveConfig(schema, {'silence_db': -32.5})['silence_db'] == -32.5
 
 

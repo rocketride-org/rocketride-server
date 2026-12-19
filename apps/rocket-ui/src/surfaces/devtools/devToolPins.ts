@@ -43,26 +43,17 @@
 // not yet loadable may be pinned; its tab mounts once the manifest carries
 // it (the same tolerance VS Code's bare-row fallback gives).
 //
-// A workspace with NO list yet reads as today's default with the Playground
-// added (workspace/devToolPins' readDevToolPinsOrDefault): the builtins, as
-// pin() materialises them, then the Playground. Every write below starts
-// from that list, so the first install, removal or move stores it; a write
-// made before the bag has loaded waits for it (pinEdits.ts).
+// The list is read through workspace/devToolPins' one reader (the default
+// while it is empty or absent) and every change goes through its one writer,
+// which waits for the workspace file to load before it reads and stores.
 // =============================================================================
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { ConnectionManager, applyContainerOrder, appPartition, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, realmPrefsHub, registerSettings, storeToolIds, useWorkspace, DEV_TOOL_PINS_KEY } from 'shell';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { ConnectionManager, addModule, appPartition, containerIdOf, moveModule, offerModule, pinIdOf, readModuleList, realmPrefsHub, registerSettings, removeModule, saveModuleList, storeToolIds, useWorkspace, writeModuleList } from 'shell';
 import { TOOL_SETTINGS_GROUP } from 'shared/tools/toolSettings';
-import type { AppManifestEntry, PrefsStore } from 'shell';
-import { builtinServesHost, getBuiltinTools } from 'shared/tools/core';
+import type { AppManifestEntry, ModuleListEdit, PrefsStore } from 'shell';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import type { ToolTab } from 'shared/tools/core/chrome/types';
-import { applyPinsEdit, pinEdit, restorePinOnce, unpinEdit } from 'shared/tools/core/chrome/pinEdits';
-import type { PinsBag } from 'shared/tools/core/chrome/pinEdits';
-import { AGENT_PIN_ID } from 'shared/tools/builtinIds';
-
-/** The bag key that records the Agent's one-time restore (see restorePinOnce). */
-const AGENT_PIN_RESTORED = 'agentPinRestored';
 
 
 /** A manifest entry's dev-tool membership (`categories` contains 'devTool'). */
@@ -95,15 +86,6 @@ export function toToolTab(entry: Pick<AppManifestEntry, 'id' | 'name' | 'icon' |
  */
 export function appPrefsStore(appId: string): PrefsStore {
 	return realmPrefsHub(ConnectionManager.getInstance()).partition(appPartition(appId));
-}
-
-// This host's builtins as pin ids, in registration order: what a first write
-// materialises, and the default a workspace with no list starts from. A
-// builtin's manifest id IS its pin id (`builtin.<tool>`).
-function builtinPins(): string[] {
-	return getBuiltinTools()
-		.filter((t) => builtinServesHost(t, 'rocket'))
-		.map((t) => t.manifest.id);
 }
 
 // ── The catalog: one page-level fetch, refreshed on account change ──────────
@@ -155,10 +137,14 @@ const catalogSnapshot = (): AppManifestEntry[] | null => catalogStore.entries;
 
 /** What {@link useDevToolPins} returns. */
 export interface DevToolPins {
-	/** The RAW toolbar list — order AND enablement in one array. */
+	/** The module list as its reader answers it — order AND membership in one array. */
 	list: string[];
-	/** Persists a new toolbar list. */
-	setList: (next: string[]) => void;
+	/** Applies one edit to the module list through its writer. */
+	edit: (edit: ModuleListEdit) => void;
+	/** Saves the list as read (the default while it is empty or absent), once the workspace file has loaded. */
+	save: () => void;
+	/** Adds a setting-controlled built-in at the end the first time its setting shows it (offeredKey records that). */
+	offer: (pinId: string, offeredKey: string) => void;
 	/** STORE tool app ids in the list, in order — what needs loading. */
 	pins: string[];
 	/** The same list as chrome container ids — the toolbar order. */
@@ -168,18 +154,18 @@ export interface DevToolPins {
 	catalog: AppManifestEntry[] | null;
 	/** Pinned tools resolved against the login manifest, as ToolTab rows. */
 	pinnedTools: ToolTab[];
-	/** Pins a tool at the END of the strip (no-op when already pinned). */
+	/** Installs a module at the END of the list (no-op when already in it). */
 	pin: (appId: string) => void;
-	/** Unpins a tool — the strip only; never a desktop verb. */
+	/** Removes a module from the list — the sidebar only; never a desktop verb. */
 	unpin: (appId: string) => void;
-	/** Persists a new strip order. */
-	setTabOrder: (orderedIds: string[]) => void;
+	/** Moves one container's module beside another's (a strip drag). */
+	moveTab: (dragId: string, targetId: string, after: boolean) => void;
 }
 
 /**
- * The pinned dev tools, strip order, and catalog — one hook. Every consumer
- * (sidebar content, rail containers, readme page) re-renders through the
- * shared stores when any of them changes a pin.
+ * The module list, its pinned dev tools and the catalog — one hook. Every
+ * consumer (sidebar content, rail containers, readme page) re-renders
+ * through the shared stores when any of them changes the list.
  */
 export function useDevToolPins(): DevToolPins {
 	const { appManifest, activeAppId } = useWorkspace();
@@ -189,30 +175,10 @@ export function useDevToolPins(): DevToolPins {
 	const prefsSnap = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
 	const catalog = useSyncExternalStore(subscribeCatalog, catalogSnapshot, catalogSnapshot);
 
-	// The bag is read for a list only once its first snapshot has landed:
-	// until then it is empty whatever the workspace file holds, and reading
-	// that as "no list" would show the Playground in a rail that removed it.
-	const [readyStore, setReadyStore] = useState<PrefsStore | null>(null);
-	useEffect(() => {
-		let current = true;
-		void store.ready.then(() => {
-			if (current) setReadyStore(store);
-		});
-		return () => {
-			current = false;
-		};
-	}, [store]);
-
-	// step: once the stored list has loaded, and while this build ships the Agent, a list stored without it gets it back once
-	useEffect(() => {
-		if (readyStore !== store || !builtinPins().includes(AGENT_PIN_ID)) return;
-		const writes = restorePinOnce(store.snapshot(), AGENT_PIN_ID, AGENT_PIN_RESTORED);
-		for (const [key, value] of Object.entries(writes ?? {})) store.set(key, value);
-	}, [readyStore, store]);
-
-	// ONE list: the toolbar order AND the tool set (workspace/devToolPins),
-	// today's default with the Playground while the workspace has none.
-	const list = useMemo<string[]>(() => (readyStore === store ? readDevToolPinsOrDefault(prefsSnap, builtinPins()) : readDevToolPins(prefsSnap)), [prefsSnap, readyStore, store]);
+	// ONE list: the toolbar order AND the module set (workspace/devToolPins).
+	// Before the workspace file has loaded the bag is empty and this reads as
+	// the default; RocketApp draws the rail only once the partition is ready.
+	const list = useMemo<string[]>(() => readModuleList(prefsSnap), [prefsSnap]);
 	const pins = useMemo<string[]>(() => storeToolIds(list), [list]);
 	const tabOrder = useMemo<string[]>(() => list.map(containerIdOf), [list]);
 
@@ -246,41 +212,21 @@ export function useDevToolPins(): DevToolPins {
 		return () => offs.forEach((off) => off());
 	}, [pins, appManifest]);
 
-	// The bag as the writes see it (pinEdits.ts): until its first snapshot has
-	// landed it is empty whatever the workspace file holds, so an edit waits
-	// for the snapshot and applies to the list as stored. The list is read
-	// when the edit applies, so two edits made in one render both land.
-	const bag = useMemo<PinsBag>(() => ({
-		loaded: readyStore === store,
-		ready: store.ready,
-		read: () => readDevToolPinsOrDefault(store.snapshot(), builtinPins()),
-		write: (next) => store.set(DEV_TOOL_PINS_KEY, next),
-	}), [readyStore, store]);
+	// Every change is an edit through the list's one writer: it reads the list
+	// when the edit applies (after the workspace file has loaded), so two
+	// edits made in one render both land and none replaces the stored list.
+	const edit = useCallback((change: ModuleListEdit) => {
+		void writeModuleList(store, change);
+	}, [store]);
+	const save = useCallback(() => {
+		void saveModuleList(store);
+	}, [store]);
+	const offer = useCallback((pinId: string, offeredKey: string) => {
+		void offerModule(store, pinId, offeredKey);
+	}, [store]);
+	const pin = useCallback((appId: string) => edit(addModule(appId)), [edit]);
+	const unpin = useCallback((appId: string) => edit(removeModule(appId)), [edit]);
+	const moveTab = useCallback((dragId: string, targetId: string, after: boolean) => edit(moveModule(pinIdOf(dragId), pinIdOf(targetId), after)), [edit]);
 
-	// The first pin materialises the builtins before it (pinEdit), the same
-	// rule as useToolStrip's toggleBuiltin materialisation.
-	const pin = useCallback((appId: string) => {
-		applyPinsEdit(bag, pinEdit(appId, builtinPins()));
-	}, [bag]);
-
-	const unpin = useCallback((appId: string) => {
-		applyPinsEdit(bag, unpinEdit(appId));
-	}, [bag]);
-
-	// The chrome hands back a WHOLE list it built from `list`.
-	const setList = useCallback((next: string[]) => {
-		// step: before the bag has loaded that list was built from the empty bag, and
-		// storing it would replace the workspace's own list: it is refused, and the
-		// strip shows the stored list once it lands
-		if (!bag.loaded) return;
-		bag.write(next);
-	}, [bag]);
-
-	// The chrome hands back ITS container ids; entries it never declared keep
-	// their slot (a store tool the server has not listed this session).
-	const setTabOrder = useCallback((orderedIds: string[]) => {
-		applyPinsEdit(bag, (current) => applyContainerOrder(orderedIds, current));
-	}, [bag]);
-
-	return { list, setList, pins, tabOrder, catalog, pinnedTools, pin, unpin, setTabOrder };
+	return { list, edit, save, offer, pins, tabOrder, catalog, pinnedTools, pin, unpin, moveTab };
 }

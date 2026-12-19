@@ -289,7 +289,7 @@ TEST_CASE("store::search::prepare", "[.]") {
 
     // Prepare words for search
     SECTION("prepare dictionary for search") {
-        IFilterTest filter({"indexer"_itv}, indexConfig);
+        IFilterTest filter({"rocketride.indexer"_itv}, indexConfig);
         Error ccode;
 
         // Build and connect the endpoint

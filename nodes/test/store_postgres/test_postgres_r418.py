@@ -24,7 +24,7 @@ from rocketlib.config import ConfigError
 
 import nodes.store_postgres.IValidator as postgres_validator
 
-_LOGICAL_TYPE = 'postgres'
+_LOGICAL_TYPE = 'rocketride.postgres'
 
 
 def _forbid(*_args, **_kwargs):

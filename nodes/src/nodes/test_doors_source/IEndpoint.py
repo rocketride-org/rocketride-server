@@ -56,7 +56,7 @@ from rocketlib import IEndpointBase, getObject
 # ==== Constants ==================================================================
 
 #: The logical type of the listener; every other logical type of this node is a scan.
-LISTENER_TYPE = 'test_doors_listen'
+LISTENER_TYPE = 'rocketride.test_doors_listen'
 
 
 class IEndpoint(IEndpointBase):

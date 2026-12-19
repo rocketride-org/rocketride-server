@@ -82,7 +82,7 @@ def _assert_wiring(captured, uri, origin):
     assert per_caller._uri == uri
     assert per_caller.base_url == origin
 
-    assert captured['engine_origin'] == origin
+    assert captured['engine_origin']() == origin
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +94,13 @@ def test_explicit_env_uri_used_unchanged_even_on_public_bind(monkeypatch, fake_w
     monkeypatch.setenv('RR_MCP_ENGINE_URI', 'wss://engine-host:5565')
     captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
     _assert_wiring(captured, 'wss://engine-host:5565', 'https://engine-host:5565')
+
+
+def test_userinfo_in_the_engine_uri_never_reaches_a_caller_facing_origin(monkeypatch, fake_web_server):
+    """The client connects with the URI as configured; the widget CSP origin and the file-drop link carry no password."""
+    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'wss://operator:s3cret@engine-host:5565')
+    captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
+    _assert_wiring(captured, 'wss://operator:s3cret@engine-host:5565', 'https://engine-host:5565')
 
 
 def test_the_clients_rocketride_uri_is_never_read(monkeypatch, fake_web_server):
@@ -154,6 +161,26 @@ def test_engine_default_bind_is_loopback_on_default_port(monkeypatch, fake_web_s
     """No host/port configured anywhere -> WebServer binds localhost:5565."""
     captured = _init(monkeypatch, fake_web_server)
     _assert_wiring(captured, 'ws://127.0.0.1:5565', 'http://127.0.0.1:5565')
+
+
+@pytest.mark.parametrize(
+    ('host', 'uri', 'origin'),
+    [
+        ('127.0.0.1', 'ws://127.0.0.1:54321', 'http://127.0.0.1:54321'),
+        ('::1', 'ws://[::1]:54321', 'http://[::1]:54321'),
+        ('0.0.0.0', 'ws://127.0.0.1:54321', 'http://127.0.0.1:54321'),
+        ('10.0.0.5', 'ws://10.0.0.5:54321', 'http://10.0.0.5:54321'),
+    ],
+)
+def test_a_port_0_server_resolves_its_addresses_on_the_bound_port(monkeypatch, fake_web_server, host, uri, origin):
+    """--port=0: the OS assigns the port at bind, after module init; no address may name port 0."""
+    bound = {'port': 0}
+    fake_web_server.get_port = lambda: bound['port']
+    captured = _init(monkeypatch, fake_web_server, host=host, port=0)
+
+    # uvicorn binds after the lifespan startup, before the first request
+    bound['port'] = 54321
+    _assert_wiring(captured, uri, origin)
 
 
 # ---------------------------------------------------------------------------
@@ -683,6 +710,77 @@ def test_hosts_that_only_look_loopback_are_still_refused(monkeypatch, fake_web_s
     with pytest.raises(RuntimeError) as excinfo:
         _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
     assert 'secret' not in str(excinfo.value), 'the refusal must stay redacted'
+
+
+# The client lower-cases the scheme, prepends http:// to a URI without one,
+# and connects over TLS only for https/wss: the guard reads the URI the same way.
+
+
+@pytest.mark.parametrize('host', ['0.0.0.0', '127.0.0.1'])
+@pytest.mark.parametrize(
+    'uri',
+    [
+        'WS://engine.remote:5565',  # upper-case scheme
+        'HTTP://engine.remote:5565',
+        'Ws://engine.remote:5565',  # mixed-case scheme
+        'hTtP://engine.remote:5565',
+        'engine.remote:5565',  # no scheme: the client prepends http://
+        'engine.remote',
+        'tcp://engine.remote:5565',  # unknown scheme: the client connects plain ws://
+        'ws://[2001:db8::5]:5565',  # a remote IPv6 literal
+    ],
+)
+def test_cleartext_remote_uri_is_refused_whatever_its_scheme_spelling(monkeypatch, fake_web_server, host, uri):
+    """A remote engine URI the client would connect in clear is refused at init, however its scheme is spelled."""
+    monkeypatch.setenv('RR_MCP_ENGINE_URI', uri)
+    with pytest.raises(RuntimeError) as excinfo:
+        _init(monkeypatch, fake_web_server, host=host, port=5565)
+    message = str(excinfo.value)
+    assert 'RR_MCP_ENGINE_URI' in message, message
+    assert 'engine.remote' in message or '2001:db8::5' in message, message
+
+
+def test_unknown_scheme_resource_identifier_is_refused(monkeypatch, fake_web_server):
+    """The derived case: a scheme other than http(s) passes through and connects in clear."""
+    monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', 'ftp://example.test:8080/mcp')
+    with pytest.raises(RuntimeError, match='MCP_RESOURCE_IDENTIFIER'):
+        _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
+
+
+@pytest.mark.parametrize(
+    ('uri', 'origin'),
+    [
+        ('WSS://engine.remote:5565', 'https://engine.remote:5565'),
+        ('Wss://engine.remote:5565', 'https://engine.remote:5565'),
+        ('HTTPS://engine.remote', 'https://engine.remote'),
+        ('https://engine.remote/', 'https://engine.remote'),
+    ],
+)
+def test_encrypted_remote_uri_is_accepted_whatever_its_scheme_case(monkeypatch, fake_web_server, uri, origin):
+    """A remote wss/https engine URI in any letter case is accepted and wired with its https origin."""
+    monkeypatch.setenv('RR_MCP_ENGINE_URI', uri)
+    captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
+    _assert_wiring(captured, uri, origin)
+
+
+@pytest.mark.parametrize(
+    ('uri', 'origin'),
+    [
+        ('WS://127.0.0.1:5565', 'http://127.0.0.1:5565'),
+        ('HTTP://localhost:5565', 'http://localhost:5565'),
+        ('127.0.0.1:5565', 'http://127.0.0.1:5565'),  # no scheme, loopback target
+        ('localhost:5565', 'http://localhost:5565'),
+        ('[::1]:5565', 'http://[::1]:5565'),  # IPv6 loopback, no scheme
+        ('WS://[::1]:5565', 'http://[::1]:5565'),
+        ('tcp://[::1]:5565', 'http://[::1]:5565'),
+        ('5590', 'http://localhost:5590'),  # a bare port: the client reads it as localhost
+    ],
+)
+def test_cleartext_loopback_uri_is_accepted_whatever_its_scheme_spelling(monkeypatch, fake_web_server, uri, origin):
+    """A cleartext engine URI to a loopback host is accepted and wired with its http origin, however it is spelled."""
+    monkeypatch.setenv('RR_MCP_ENGINE_URI', uri)
+    captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
+    _assert_wiring(captured, uri, origin)
 
 
 @pytest.mark.parametrize(

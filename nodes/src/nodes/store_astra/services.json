@@ -9,7 +9,7 @@
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "astra_db://",
+	"protocol": "rocketride.astra_db://",
 	//
 	// Required:
 	//		Class type of the node - what it does

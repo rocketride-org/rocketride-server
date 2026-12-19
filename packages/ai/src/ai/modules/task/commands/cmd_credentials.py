@@ -165,7 +165,7 @@ from ai.account.models import home_team, resolve_run_permissions, team_order
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.utils.outbound import ca_problem
 from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry
-from ai.egress.credential_types import (
+from ai.credentials.credential_types import (
     CredentialType,
     credential_types,
     held_fields,
@@ -173,7 +173,7 @@ from ai.egress.credential_types import (
     sending_fields,
     trimmed_fields,
 )
-from ai.egress.keyring import (
+from ai.credentials.keyring import (
     AccountRef,
     KeyringAdmin,
     KeyringBackend,
@@ -184,8 +184,8 @@ from ai.egress.keyring import (
     keyring_backend,
     secret_fields,
 )
-from ai.egress.login.lane import client_cert_problem, options_problem
-from ai.egress.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
+from ai.credentials.login.lane import client_cert_problem, options_problem
+from ai.credentials.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
 from ai.common.scopes import is_scope_pattern, scope_pattern_problem, target_refusal, usable_target
 
 from ..address import in_endpoint_scope, validate_segment
@@ -600,6 +600,40 @@ def _apart(fields: Iterable[str], secrets: Iterable[str], argument: str = 'field
         raise _refuse(argument, f'{", ".join(both)} cannot be both a secret field and a field')
 
 
+#: What the armour line of every PEM private key ends with: ``PRIVATE KEY``, ``RSA PRIVATE KEY``,
+#: ``EC PRIVATE KEY``, ``ENCRYPTED PRIVATE KEY``, ``OPENSSH PRIVATE KEY``
+_PRIVATE_KEY_MARK = 'PRIVATE KEY-----'
+
+
+def _check_no_private_key(fields: Optional[Mapping[str, Any]]) -> None:
+    """
+    Refuse a plain field that holds private-key material: a plain field is stored unsealed.
+
+    A certificate field (``sslcert``, ``sslrootcert``, ``caCertificate``) is
+    plain, and a PEM bundle pasted there may carry the key beside the
+    certificate; the certificate loads either way, so only the key's own
+    armour tells them apart. It is refused rather than trimmed, as the
+    operator's CA file is (``outbound._ca_pem``): the key was put there by
+    mistake, and it belongs in the type's secret field, which is sealed.
+
+    Args:
+        fields: The non-secret fields given, by path, or None when not given.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` as ``fields``, naming the first
+            such field, never its value.
+    """
+    for path, value in (fields or {}).items():
+        # A text value is read as it is; any other (a list, an object) as its JSON, which keeps the armour intact
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+        if _PRIVATE_KEY_MARK in text:
+            raise _refuse(
+                'fields',
+                f'{path} holds a private key, and a plain field is stored unsealed: '
+                'give only the certificate there, and the key in its secret field',
+            )
+
+
 def _timestamp(value: Any) -> Optional[str]:
     """
     A keyring time as the answers carry it: ISO 8601 in UTC to the second.
@@ -683,7 +717,7 @@ def _admin(verb: str, *calls: str) -> KeyringAdmin:
     """
     The registered keyring, as one that has every management call a subcommand makes.
 
-    Checked per subcommand, not for :class:`~ai.egress.keyring.KeyringAdmin`
+    Checked per subcommand, not for :class:`~ai.credentials.keyring.KeyringAdmin`
     as a whole: a store that has ``create`` alone (one registered before it
     implemented the rest) still adds credentials, and refuses the rest.
 
@@ -832,7 +866,7 @@ def _row_check(
             key goes); None when it keeps them or edits them, and the check reads what the write would hold.
 
     Returns:
-        The check, as :data:`ai.egress.keyring.RowCheck` takes it.
+        The check, as :data:`ai.credentials.keyring.RowCheck` takes it.
     """
 
     def check(after: Any, read_secret: Callable[[], Mapping[str, Any]]) -> None:
@@ -900,8 +934,9 @@ def _check_declared(
         TaskError: ``TASK_INVALID_ARGUMENT`` for a type the server does not
             know; a name ``fields`` holds that is no non-secret field of the
             type, or one ``secretFields`` holds that is no secret field; or
-            a required field of either kind left out or empty. The message
-            names the fields, never a value.
+            a required field of either kind left out or empty; or a plain
+            field holding a private key (:func:`_check_no_private_key`). The
+            message names the fields, never a value.
     """
     if fields is None and secrets is None:
         return None
@@ -931,6 +966,10 @@ def _check_declared(
         missing = [name for name, required in declared.items() if required and given.get(name) in (None, '', [], {})]
         if missing:
             raise _refuse(argument, f'A {kind} connection needs {", ".join(missing)} in {argument}')
+
+    # A plain field is stored unsealed, so one holding private-key material
+    # (a key pasted beside a certificate) is refused before any other check
+    _check_no_private_key(fields)
 
     # Each CA field the type marks (a connection's own CA, a database login's
     # root certificate): PEM that loads, at most 64 KB, refused here so the
@@ -1463,7 +1502,7 @@ class CredentialsCommands(DAPConn):
     ``rrext_credentials``: the keyring for the caller, one subcommand per operation.
 
     Reads ``_account_info`` (the session) and the registered keyring
-    (``ai.egress.keyring``); the role check for a team or org credential is
+    (``ai.credentials.keyring``); the role check for a team or org credential is
     the account's (``account.credential_scope_refusal``).
     """
 

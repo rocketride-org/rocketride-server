@@ -59,7 +59,7 @@ import json
 import os
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from rocketlib import debug, warning
 
@@ -71,6 +71,7 @@ from .seed_apps import (
     _tree_files,
     manifest_changed,
     public_serves_user_deploy,
+    seed_manifest_entries,
     seed_root,
 )
 
@@ -94,25 +95,9 @@ MARKER_FILE = '.rrnode'
 # =============================================================================
 
 
-def find_nodes_json() -> str:
-    """
-    Locate nodes.json: ``<engine_dir>/seed/nodes.json``.
-
-    Returns:
-        Absolute path to nodes.json.
-
-    Raises:
-        FileNotFoundError: If the build wrote none.
-    """
-    path = os.path.join(seed_root(), 'nodes.json')
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f'nodes.json not found at {path}')
-    return os.path.abspath(path)
-
-
 def load_manifest_entries() -> List[Dict[str, Any]]:
     """
-    Read nodes.json and return its node entries.
+    Read ``<engine_dir>/seed/nodes.json`` and return its node entries.
 
     Returns:
         The manifest's entry list ([] when the manifest is empty).
@@ -120,11 +105,7 @@ def load_manifest_entries() -> List[Dict[str, Any]]:
     Raises:
         FileNotFoundError: If nodes.json cannot be found (broken build).
     """
-    nodes_json_path = find_nodes_json()
-    debug(f'[seed_nodes] loading {nodes_json_path}')
-    with open(nodes_json_path, 'r', encoding='utf-8') as handle:
-        data = json.load(handle)
-    return data.get('nodes', [])
+    return seed_manifest_entries(os.path.join(seed_root(), 'nodes.json'), 'nodes')
 
 
 # =============================================================================
@@ -315,18 +296,82 @@ async def _write_version_files(
         await store.write_bytes(f'{dest_root}/{rel}', data)
 
 
+async def mint_seed_version(
+    account: Any,
+    org_id: str,
+    name: str,
+    artifact: Dict[str, Any],
+    metadata: Dict[str, Any],
+    actor: Dict[str, Any],
+    digest: str,
+    write_files: Callable[[Dict[str, Any]], Awaitable[Any]],
+    what: str,
+) -> Dict[str, Any]:
+    """
+    Mint one seed entry as a fresh, pre-approved rail version, its files stored beside it.
+
+    The one mint of the node and pipeline seeders. Registers the version
+    (born 'ready', its build 'seeding'), stores its files (``write_files``),
+    then stamps its build 'ok' with the digest it was seeded from. A store
+    write that fails stamps the build FAILED before the error goes on. Either
+    way a version whose files are not all stored never reads as current
+    (``seed_build_current``), also when the process stops between the two
+    writes: it is never bound and the next seed mints a new one.
+
+    Args:
+        account: The active Account (either edition).
+        org_id: Owning org: the platform org on SaaS, 'local' on OSS.
+        name: The registry name.
+        artifact: The version's artifact.
+        metadata: The version's metadata, without its ``build`` (this stamps it).
+        actor: Audit actor for the registry rows.
+        digest: The digest of the files the version is seeded from.
+        write_files: Stores the version's files, given its registry entry.
+        what: The kind of seed, for the failure stamp (``node``, ``pipe``).
+
+    Returns:
+        The new registry entry.
+    """
+    registered = await account.deployments_publish(
+        org_id,
+        name,
+        artifact,
+        actor,
+        comment=SEED_COMMENT,
+        # Not 'ok' until the files are stored: a process that stops before then leaves no version that
+        # the next seed would take for a complete one and bind
+        metadata={**metadata, 'build': {'status': 'seeding', 'seeded': True}},
+        state='ready',
+    )
+    try:
+        await write_files(registered)
+    except Exception as exc:
+        broken = {
+            'status': 'failed',
+            'seeded': True,
+            'errors': [f'seed {what} copy failed: {exc}'],
+            'endedAt': time.time(),
+        }
+        try:
+            await account.deployments_set_build(org_id, name, int(registered.get('version', 0)), broken)
+        except Exception as stamp_exc:
+            debug(f'[seed] {name}: failed-build stamp failed: {stamp_exc}')
+        registered.setdefault('metadata', {})['build'] = broken
+        raise
+    # The files are stored: the version is complete
+    build: Dict[str, Any] = {'status': 'ok', 'seeded': True, 'endedAt': time.time(), 'bundleSha256': digest}
+    await account.deployments_set_build(org_id, name, int(registered.get('version', 0)), build)
+    registered.setdefault('metadata', {})['build'] = build
+    return registered
+
+
 async def seed_node(
     account: Any, org_id: str, entry: Dict[str, Any], actor: Dict[str, Any], files: Dict[str, bytes], digest: str
 ) -> Dict[str, Any]:
     """
-    Mint one nodes.json entry as a fresh, pre-approved rail version.
+    Mint one nodes.json entry as a fresh, pre-approved rail version (``mint_seed_version``).
 
-    Registers the version (born 'ready', its build 'seeding'), stores its
-    package and served files, then stamps its build 'ok'. A store write that
-    fails stamps the build FAILED before the error goes on. Either way a
-    version whose files are not all stored never reads as current
-    (``_seed_is_current``), also when the process stops between the two
-    writes: it is never bound and the next seed mints a new one.
+    The version stores the node's package and its served files.
 
     Args:
         account: The active Account (either edition).
@@ -349,42 +394,57 @@ async def seed_node(
         'definition': str(entry.get('services') or ''),
         **(await asyncio.to_thread(node_summary_of, entry, files)),
     }
-    registered = await account.deployments_publish(
+
+    async def write_files(registered: Dict[str, Any]) -> None:
+        await _write_version_files(org_id, registered, pack(module_id, files), served_files(entry, files))
+
+    return await mint_seed_version(
+        account,
         org_id,
         node_id,
         seed_artifact_of(entry, digest),
+        {'manifest': dict(entry), 'node': node},
         actor,
-        comment=SEED_COMMENT,
-        # Not 'ok' until the files are stored: a process that stops before then leaves no version that
-        # the next seed would take for a complete one and bind
-        metadata={'manifest': dict(entry), 'build': {'status': 'seeding', 'seeded': True}, 'node': node},
-        state='ready',
+        digest,
+        write_files,
+        'node',
     )
-    try:
-        await _write_version_files(org_id, registered, pack(module_id, files), served_files(entry, files))
-    except Exception as exc:
-        broken = {
-            'status': 'failed',
-            'seeded': True,
-            'errors': [f'seed node copy failed: {exc}'],
-            'endedAt': time.time(),
-        }
-        try:
-            await account.deployments_set_build(org_id, node_id, int(registered.get('version', 0)), broken)
-        except Exception as stamp_exc:
-            debug(f'[seed_nodes] {node_id}: failed-build stamp failed: {stamp_exc}')
-        registered.setdefault('metadata', {})['build'] = broken
-        raise
-    # The files are stored: the version is complete
-    build: Dict[str, Any] = {'status': 'ok', 'seeded': True, 'endedAt': time.time(), 'bundleSha256': digest}
-    await account.deployments_set_build(org_id, node_id, int(registered.get('version', 0)), build)
-    registered.setdefault('metadata', {})['build'] = build
-    return registered
 
 
 # =============================================================================
 # ONE ENTRY — current check, mint, bind
 # =============================================================================
+
+
+def newest_seed(rows: Optional[List[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    """
+    The newest seed version among a name's rail rows, or None when the platform never seeded it.
+
+    A user's own deploy of the name is never a seed row, so it is never what a seed compares with.
+
+    Args:
+        rows: The name's rail rows, newest first (``deployments_versions``).
+
+    Returns:
+        The newest row whose comment is ``SEED_COMMENT``, or None.
+    """
+    return next((row for row in rows or [] if row.get('comment') == SEED_COMMENT), None)
+
+
+def seed_build_current(row: Dict[str, Any], digest: str) -> bool:
+    """
+    Whether a seed version's files are all stored and were seeded from the files that give ``digest``.
+
+    Args:
+        row: A seed version's rail row.
+        digest: The digest of the files this build seeds from.
+
+    Returns:
+        True when its build is 'ok' and records ``digest``.
+    """
+    metadata = row.get('metadata') if isinstance(row.get('metadata'), dict) else {}
+    build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+    return str(build.get('status') or '') == 'ok' and build.get('bundleSha256') == digest
 
 
 def _seed_is_current(row: Dict[str, Any], entry: Dict[str, Any], digest: str) -> bool:
@@ -406,8 +466,47 @@ def _seed_is_current(row: Dict[str, Any], entry: Dict[str, Any], digest: str) ->
     node = metadata.get('node') if isinstance(metadata.get('node'), dict) else {}
     if not isinstance(node.get('summary'), dict):
         return False
-    build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
-    return str(build.get('status') or '') == 'ok' and build.get('bundleSha256') == digest
+    return seed_build_current(row, digest)
+
+
+async def bind_seed_public(
+    account: Any,
+    org_id: str,
+    kind: str,
+    name: str,
+    rows: Optional[List[Dict[str, Any]]],
+    version: int,
+    snapshot: Dict[str, Any],
+    actor: Dict[str, Any],
+) -> bool:
+    """
+    Point the public audience of a seeded name at ``version``, unless it already serves it or a user's deploy.
+
+    The binding is read here, at the write: one an admin disabled meanwhile stays disabled. The public
+    binding is left alone while it serves a version someone deployed on purpose (``public_serves_user_deploy``):
+    a build never repoints that.
+
+    Args:
+        account: The active Account (either edition).
+        org_id: Owning org: the platform org on SaaS, 'local' on OSS.
+        kind: The name's artifact kind (``node``, ``pipe``).
+        name: The registry name.
+        rows: The name's rail rows (the user deploys among them are looked for).
+        version: The seed version to serve.
+        snapshot: The binding's snapshot.
+        actor: Audit actor for the binding row.
+
+    Returns:
+        True when the binding was written, False when it was left as it is.
+    """
+    public = await account.publish_get(org_id, kind, name, PUBLIC_AUDIENCE)
+    if public is not None and (
+        int(public.get('version') or 0) == version or public_serves_user_deploy(rows or [], public)
+    ):
+        return False
+    state = 'disabled' if public is not None and public.get('state') == 'disabled' else 'enabled'
+    await account.publish_set(org_id, kind, name, PUBLIC_AUDIENCE, version, snapshot, actor, state=state)
+    return True
 
 
 async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict[str, Any]) -> bool:
@@ -454,29 +553,16 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
         rows = await account.deployments_versions(org_id, node_id)
     except Exception as exc:
         raise RuntimeError(f'{node_id}: version lookup failed, refusing to seed') from exc
-    public = await account.publish_get(org_id, KIND, node_id, PUBLIC_AUDIENCE)
-    seeds = [row for row in rows or [] if row.get('comment') == SEED_COMMENT]
+    seed = newest_seed(rows)
     artifact = seed_artifact_of(entry, digest)
 
-    if seeds and _seed_is_current(seeds[0], entry, digest):
-        version = int(seeds[0].get('version', 1))
-        if public is not None and (
-            int(public.get('version') or 0) == version or public_serves_user_deploy(rows, public)
-        ):
+    if seed is not None and _seed_is_current(seed, entry, digest):
+        # The version is there. A pointer that is not on it (none at all, or one an earlier seed left on an
+        # older seed version when its move failed) is bound to it, a disabled binding staying disabled
+        version = int(seed.get('version', 1))
+        snapshot = manifest_snapshot(seed, artifact)
+        if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor):
             return False
-        # The version is there and the pointer is not on it: no pointer at all, or one an earlier seed
-        # left on an older seed version when its move failed. Bind it, a disabled binding staying disabled
-        state = 'disabled' if public is not None and public.get('state') == 'disabled' else 'enabled'
-        await account.publish_set(
-            org_id,
-            KIND,
-            node_id,
-            PUBLIC_AUDIENCE,
-            version,
-            manifest_snapshot(seeds[0], artifact),
-            actor,
-            state=state,
-        )
         debug(f'[seed_nodes] restored the public binding of {node_id} v{version}')
         return True
 
@@ -484,17 +570,11 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
     registered = await seed_node(account, org_id, entry, actor, files, digest)
     version = int(registered.get('version', 1))
 
-    # Step 4: bind the public audience, unless it serves a deliberate deploy.
-    # A binding an admin disabled stays disabled across the move. Read again: the mint expanded the
-    # definition and stored the files, and a binding disabled meanwhile must not be enabled by this write
-    public = await account.publish_get(org_id, KIND, node_id, PUBLIC_AUDIENCE)
-    if public_serves_user_deploy(rows, public):
+    # Step 4: bind the public audience, unless it serves a deliberate deploy. The binding is read at the
+    # write: the mint expanded the definition and stored the files, and a binding disabled meanwhile stays so
+    snapshot = manifest_snapshot(registered, artifact)
+    if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor):
         debug(f'[seed_nodes] {node_id}: the public binding serves a direct deploy and is left alone')
-        return True
-    state = 'disabled' if public is not None and public.get('state') == 'disabled' else 'enabled'
-    await account.publish_set(
-        org_id, KIND, node_id, PUBLIC_AUDIENCE, version, manifest_snapshot(registered, artifact), actor, state=state
-    )
     return True
 
 
