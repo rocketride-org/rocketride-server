@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -609,6 +610,7 @@ async def test_process_routes_multipart_to_processMultipart():
     result = await proc.process(req)
     proc._processMultipart.assert_awaited_once_with(req)
     proc._processSingle.assert_not_called()
+    assert result.status_code == 200
     # Result is a JSONResponse-ish object.
     body = result.body.decode() if hasattr(result, 'body') else str(result)
     assert 'OK' in body
@@ -1482,3 +1484,117 @@ def test_the_dap_path_still_refuses_a_string_for_an_integer(knobs):
     per_node, errors = _admitted(knobs, {'count': '5'})
     assert per_node == {}
     assert errors == [{'name': 'count', 'reason': '"count" expects integer, got str'}]
+
+
+# ---------------------------------------------------------------------------
+# process / task_Data: HTTP status of a failed upload
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_address_no_pipeline_serves_answers_404(monkeypatch):
+    """An address naming no pipeline the caller can reach answers 404, with the same DataResult body."""
+    from rocketride.core.exceptions import PipeException
+
+    _stub_objects(monkeypatch)
+    client = _make_client()
+    client.pipe = AsyncMock(
+        side_effect=PipeException(
+            {
+                'success': False,
+                'message': "Your pipeline is not running ('acme.nope.webhook'; tried @me)",
+                'code': 'TASK_NOT_REGISTERED',
+            }
+        )
+    )
+    proc = RequestProcessing(client, 'acme.nope.webhook')
+    req = MagicMock()
+    req.headers = {'Content-Type': 'application/octet-stream'}
+
+    result = await proc.process(req)
+
+    assert result.status_code == 404
+    body = json.loads(result.body)
+    assert body['data']['objectsCompleted'] == 0
+    assert body['data']['objects']['body']['error']['code'] == 'TASK_NOT_REGISTERED'
+
+
+@pytest.mark.asyncio
+async def test_the_door_answers_404_for_an_unknown_address(monkeypatch):
+    """Through task_Data, an unknown address answers 404 and the connection is still closed."""
+    from rocketride.core.exceptions import PipeException
+    from ai.modules.task_http import task_data as task_data_mod
+
+    _stub_objects(monkeypatch)
+    fake_client = _make_client()
+    fake_client.pipe = AsyncMock(
+        side_effect=PipeException(
+            {
+                'success': False,
+                'message': "Your pipeline is not running ('acme.nope.webhook'; tried @me)",
+                'code': 'TASK_NOT_REGISTERED',
+            }
+        )
+    )
+    monkeypatch.setattr(task_data_mod, 'RocketRideClient', MagicMock(return_value=fake_client))
+
+    req = _door_request('acme.nope.webhook', SimpleNamespace(auth='rr_x', endpoints=None))
+    result = await task_Data(req, authorization='Bearer rr_x')
+
+    assert result.status_code == 404
+    fake_client.disconnect.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_an_upload_failing_for_another_reason_answers_400():
+    """Every object failed, for a reason other than no pipeline: 400 with the code in the body."""
+    client = _make_client()
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+    proc._processSingle = AsyncMock(
+        return_value=DataResult(
+            objectsRequested=1,
+            objectsCompleted=0,
+            objects={'body': {'status': 'Error', 'error': {'message': 'x', 'code': 'SUBSCRIPTION_REQUIRED'}}},
+        )
+    )
+    req = MagicMock()
+    req.headers = {'Content-Type': 'application/octet-stream'}
+
+    result = await proc.process(req)
+
+    assert result.status_code == 400
+    assert 'SUBSCRIPTION_REQUIRED' in result.body.decode()
+
+
+@pytest.mark.asyncio
+async def test_a_partly_delivered_upload_still_answers_200():
+    """One object delivered and one refused: the upload landed in part, so 200."""
+    client = _make_client()
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+    proc._processMultipart = AsyncMock(
+        return_value=DataResult(
+            objectsRequested=2,
+            objectsCompleted=1,
+            objects={'a': {'status': 'OK'}, 'b': {'status': 'Error', 'error': {'code': 'TASK_NOT_REGISTERED'}}},
+        )
+    )
+    req = MagicMock()
+    req.headers = {'Content-Type': 'multipart/form-data; boundary=xyz'}
+
+    result = await proc.process(req)
+
+    assert result.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_an_empty_form_still_answers_200():
+    """A form with nothing in it is not a failed upload: 200."""
+    client = _make_client()
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+    proc._processMultipart = AsyncMock(return_value=DataResult())
+    req = MagicMock()
+    req.headers = {'Content-Type': 'multipart/form-data; boundary=xyz'}
+
+    result = await proc.process(req)
+
+    assert result.status_code == 200
