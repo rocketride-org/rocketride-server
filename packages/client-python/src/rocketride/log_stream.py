@@ -1993,11 +1993,22 @@ class LogEventStream:
                 }
             )
 
-        # Replay interior flow events up to the position.
+        # Replay interior flow and SSE events up to the position.
         for ev in self._events_through(seg, pos):
-            if ev.get('event') != 'apaevt_flow' or not ev.get('body'):
+            event_name = ev.get('event')
+            body = ev.get('body')
+            if not isinstance(body, dict):
                 continue
-            body = ev['body']
+            if event_name == 'apaevt_sse':
+                entry = open_map.get(body.get('pipeId'))
+                if entry is not None and seg is not None:
+                    if not entry.get('touched'):
+                        entry['touched'] = []
+                    if seg.id not in entry['touched']:
+                        entry['touched'].append(seg.id)
+                continue
+            if event_name != 'apaevt_flow':
+                continue
             pid = body.get('id')
             op = body.get('op')
             # An interior event proves this trace touches the covering

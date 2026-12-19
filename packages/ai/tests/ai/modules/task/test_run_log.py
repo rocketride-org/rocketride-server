@@ -689,9 +689,7 @@ class TestRetention:
         assert len(writer._control['chapters']) == 3
 
     @pytest.mark.asyncio
-    async def test_ring_eviction_trims_evicted_run_chapter_and_advances_horizon(
-        self, istore, spool_root, monkeypatch
-    ):
+    async def test_ring_eviction_trims_evicted_run_chapter_and_advances_horizon(self, istore, spool_root, monkeypatch):
         """Evicting a single-segment run trims its chapter too, so chapters()[0] is readable (R14-C03-04-b2)."""
         monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENTS', 2)
         stamp, raise_floor, _ = make_stamp()
@@ -1959,9 +1957,7 @@ async def test_a_delete_before_a_time_moves_the_horizon_to_the_first_seq_still_h
 
 
 @pytest.mark.asyncio
-async def test_delete_before_time_dropping_all_segments_advances_horizon_past_dropped(
-    istore, spool_root, monkeypatch
-):
+async def test_delete_before_time_dropping_all_segments_advances_horizon_past_dropped(istore, spool_root, monkeypatch):
     """Dropping every sealed segment via before_time advances horizonSeq past the dropped events (R14-C03-08-b1)."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
     stamp, raise_floor, _ = make_stamp()
@@ -2298,3 +2294,41 @@ async def test_read_advances_paging_with_small_max_bytes_and_negative_limits(ist
     assert len(page2['events']) == 1
     assert page2['events'][0]['body']['logSeq'] == expected_seqs[1]
     assert page2['nextSeq'] == expected_seqs[2]
+
+
+@pytest.mark.asyncio
+async def test_writer_stores_non_ascii_as_utf8_within_cap_and_reader_counts_utf8_bytes(istore, spool_root, monkeypatch):
+    """Stored JSONL uses UTF-8 matching truncate_event's byte cap; _active_bytes and read() count UTF-8 bytes."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+    # 12,000 CJK chars = 36 KB UTF-8 (under 64 KB cap; ASCII-escaped would exceed 72 KB)
+    cjk_event = stamp(flow_event(data={'text': '日' * 12_000}))
+    writer.append(cjk_event)
+    assert writer._active_path is not None
+    assert writer._active_bytes == os.path.getsize(writer._active_path)
+
+    raw_lines = open(writer._active_path, 'rb').read().splitlines()
+    cjk_line = next(line for line in raw_lines if b'\xe6\x97\xa5' in line)
+    assert len(cjk_line) <= run_log.CONST_LOG_EVENT_PAYLOAD_BYTES
+    parsed = json.loads(cjk_line.decode('utf-8'))
+    assert parsed.get('__truncated') is not True
+    assert parsed['body']['trace']['data'] == {'text': '日' * 12_000}
+
+    # Lone surrogate falls back to ASCII escaping instead of raising UnicodeEncodeError on write
+    writer.append(stamp(output_event('bad-\ud800-surrogate')))
+    assert writer._active_bytes == os.path.getsize(writer._active_path)
+
+    # Reader byte budgeting counts UTF-8 bytes, not characters: two 1,000-char CJK lines (~3 KB UTF-8 each)
+    # cannot share a 4,000-byte page.
+    e1 = stamp(output_event('日' * 1_000))
+    e2 = stamp(output_event('日' * 1_000))
+    writer.append(e1)
+    writer.append(e2)
+    await writer.end_run('ok')
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    page = await reader.read(from_seq=e1['body']['logSeq'], max_bytes=4_000)
+    assert [e['body']['logSeq'] for e in page['events']] == [e1['body']['logSeq']]
+    assert page['nextSeq'] == e2['body']['logSeq']

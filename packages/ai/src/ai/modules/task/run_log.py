@@ -683,13 +683,19 @@ def _escaped(text: str, end: int) -> bool:
     return (end - len(text[:end].rstrip(ESCAPE))) % 2 == 1
 
 
+def _dumps_jsonl(value: Any) -> str:
+    """Serialize ``value`` as compact UTF-8 JSON; fall back to ASCII escapes on lone surrogates."""
+    text = json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str)
+    try:
+        text.encode('utf-8')
+        return text
+    except UnicodeEncodeError:
+        return json.dumps(value, ensure_ascii=True, separators=(',', ':'), default=str)
+
+
 def _utf8_json_bytes(value: Any) -> int:
-    """Return the UTF-8 byte length of ``value`` serialized as compact JSON."""
-    return len(
-        json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str).encode(
-            'utf-8', errors='surrogatepass'
-        )
-    )
+    """Return the UTF-8 byte length of ``value`` as persisted in a JSONL segment."""
+    return len(_dumps_jsonl(value).encode('utf-8'))
 
 
 def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAYLOAD_BYTES) -> Dict[str, Any]:
@@ -728,8 +734,8 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
     Returns:
         The original message if within the cap, else a truncated copy.
     """
-    line = json.dumps(message, ensure_ascii=False, separators=(',', ':'), default=str)
-    original_bytes = len(line.encode('utf-8', errors='surrogatepass'))
+    line = _dumps_jsonl(message)
+    original_bytes = len(line.encode('utf-8'))
     if original_bytes <= max_bytes:
         return message
 
@@ -1591,12 +1597,9 @@ class RunLogWriter:
         # keyframe was written when it was born).
         if self._active_bytes == 0:
             # The keyframe is the state built from sealed records: stamped as one, so it is read the same way
-            line = (
-                json.dumps({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str)
-                + '\n'
-            )
+            line = _dumps_jsonl({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}) + '\n'
             self._active_file.write(line)
-            self._active_bytes += len(line)
+            self._active_bytes += len(line.encode('utf-8'))
             # After the first keyframe this process writes, its state IS the
             # continuous truth again.
             self._kf_complete = True
@@ -1614,9 +1617,9 @@ class RunLogWriter:
         # The codec may have rebuilt the record (a status delta): the stamp rides the line as written
         if isinstance(message, dict) and message.get(SEAL_STAMP) != SEAL_VERSION:
             message = {**message, SEAL_STAMP: SEAL_VERSION}
-        line = json.dumps(message, separators=(',', ':'), default=str) + '\n'
+        line = _dumps_jsonl(message) + '\n'
         self._active_file.write(line)
-        self._active_bytes += len(line)
+        self._active_bytes += len(line.encode('utf-8'))
 
         # The chapter marker (the sequence and times were tracked before encoding)
         if message.get('event') == 'apaevt_log_lifecycle' and message.get('body', {}).get('action') == 'run-begin':
@@ -1862,8 +1865,7 @@ class RunLogWriter:
         seg_id = int(self._control.get('nextSegmentId', 0))
         self._control['nextSegmentId'] = seg_id + 1
 
-        # The sealed segment's size as stored (the file's bytes; the running
-        # count is in characters): what retention adds up
+        # The sealed segment's size as stored (on-disk UTF-8 bytes): what retention adds up
         try:
             size = os.path.getsize(self._active_path)
         except OSError:
@@ -2531,7 +2533,10 @@ class RunLogReader:
             from_time / to_time: Inclusive eventTime bounds (epoch seconds).
             to_segment: Read up to and including this segment id.
             cursor: Continuation seq from a previous page's 'nextSeq'.
-            max_events / max_bytes: Page limits (clamped to server defaults).
+            max_events / max_bytes: Page limits (clamped to 1..server defaults;
+                a page always emits at least one matching event so paging
+                advances even if that event exceeds ``max_bytes``, matching
+                ``segment_raw``).
             types: Optional event-type filter (server-side, saves bandwidth).
 
         Returns:
@@ -2633,7 +2638,8 @@ class RunLogReader:
                 # Page limits: report the continuation point and stop.
                 # Always emit at least one event so a single event larger than
                 # max_bytes still advances paging (matching segment_raw).
-                if events and (len(events) >= max_events or used_bytes + len(line) > max_bytes):
+                line_bytes = len(line.encode('utf-8'))
+                if events and (len(events) >= max_events or used_bytes + line_bytes > max_bytes):
                     next_seq = seq
                     result: Dict[str, Any] = {'events': events, 'nextSeq': next_seq}
                     if truncated_at:
@@ -2641,7 +2647,7 @@ class RunLogReader:
                     return result
 
                 events.append(msg)
-                used_bytes += len(line)
+                used_bytes += line_bytes
 
         result = {'events': events}
         if truncated_at:

@@ -473,9 +473,7 @@ class TestSeededReads:
             expected_calls = sum(
                 1
                 for e in golden
-                if seq_of(e) <= seq_of(first_ev)
-                and e.get('event') == 'apaevt_flow'
-                and e['body'].get('op') == 'enter'
+                if seq_of(e) <= seq_of(first_ev) and e.get('event') == 'apaevt_flow' and e['body'].get('op') == 'enter'
             )
             assert summary['calls'] == expected_calls
             detail = await session.get_trace(summary['beginSeq'])
@@ -507,6 +505,39 @@ class TestSeededReads:
         assert len(kf['openTraces']) == 2
         assert len(kf['openFrames']) == 2
         await writer.end_run('ok')
+
+    @pytest.mark.asyncio
+    async def test_get_traces_includes_sse_only_segment_in_touched(self, istore, spool_root, monkeypatch):
+        """An SSE-only segment for a seeded open trace is added to touched without incrementing calls."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 700)
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+        writer.append(stamp(flow_op('begin', pid=7, component='loader')))
+        writer.append(stamp(flow_op('enter', pid=7, component='loader', data={'step': 1})))
+        writer.append(stamp(flow_op('leave', pid=7, component='loader', data={'step': 1})))
+        for i in range(15):
+            writer.append(stamp(output_event(f'pad-{i:02d}-' + 'x' * 40)))
+        sse_ev = stamp({'type': 'event', 'event': 'apaevt_sse', 'body': {'pipeId': 7, 'text': 'working'}})
+        writer.append(sse_ev)
+        await writer._drain_uploads()
+        await writer.end_run('ok')
+
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        timeline = await reader.chapters()
+        assert len(timeline['segments']) >= 2
+        sse_seg = next(s['id'] for s in reversed(timeline['segments']) if int(s['seq']) <= seq_of(sse_ev))
+        assert sse_seg > 0
+
+        session = open_session(reader)
+        await session.seek(time_of(sse_ev))
+        traces = await session.get_traces(50)
+        assert len(traces['open']) == 1
+        summary = traces['open'][0]
+        assert summary['id'] == 7
+        assert summary['calls'] == 1
+        assert 0 in summary['touched'] and sse_seg in summary['touched']
+        session.close_event_stream()
 
     @pytest.mark.asyncio
     async def test_get_trace_by_begin_seq(self, istore, spool_root, monkeypatch):

@@ -219,7 +219,8 @@ class LogApi:
             to_segment: Read up to and including this segment id.
             cursor: Continuation seq from a previous page's ``nextSeq``.
             max_events: Page limit (server clamps to its maximum).
-            max_bytes: Page byte limit (server clamps to its maximum).
+            max_bytes: Page byte limit (server clamps to 1..maximum; a page
+                always emits at least one matching event so paging advances).
             types: Server-side event-type filter (e.g. ['output']).
 
         Returns:

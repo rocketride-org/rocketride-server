@@ -242,3 +242,94 @@ async def test_send_times_out_at_socket_timeout_and_closes(monkeypatch, payload)
     await asyncio.wait_for(closed.wait(), 1.5)
     await asyncio.wait_for(transport._drain_task, 1.5)
     assert heard == [('Send timeout after 0.05 seconds', True)]
+
+
+async def test_send_timeout_preserved_when_recv_exits_normally(monkeypatch):
+    """If recv() returns right after a send timeout sets _connected=False, on_disconnected still reports the timeout."""
+    from rocketride.core import transport_websocket as tw
+
+    unblock_recv = asyncio.Event()
+    heard = []
+
+    async def on_disconnected(reason, has_error):
+        heard.append((reason, has_error))
+
+    class _RaceSocket(_Socket):
+        async def recv(self):
+            await unblock_recv.wait()
+            return '{"type":"event","event":"noop","body":{}}'
+
+        async def send(self, _data):
+            await asyncio.Event().wait()
+
+        async def close(self):
+            unblock_recv.set()
+
+    monkeypatch.setattr(tw, 'CONST_SOCKET_TIMEOUT', 0.05)
+    transport = TransportWebSocket('ws://localhost:1')
+    transport.bind(on_disconnected=on_disconnected)
+    transport._websocket = _RaceSocket([])
+    transport._connected = True
+    transport._receive_task = asyncio.create_task(transport._run_receive_task())
+    await asyncio.sleep(0)
+
+    # Hold disconnect() from cancelling _receive_task until recv() has already exited the loop normally.
+    real_disconnect = transport.disconnect
+
+    def delayed_disconnect():
+        unblock_recv.set()
+        return real_disconnect()
+
+    monkeypatch.setattr(transport, 'disconnect', delayed_disconnect)
+
+    with pytest.raises(ConnectionError, match='Send timeout after 0.05 seconds'):
+        await asyncio.wait_for(transport.send({'type': 'request', 'seq': 1, 'command': 'rrext_ping'}), 1.5)
+
+    assert transport._drain_task is not None
+    await asyncio.wait_for(transport._drain_task, 1.5)
+    assert heard == [('Send timeout after 0.05 seconds', True)]
+
+
+async def test_accept_preserves_send_timeout_reason(monkeypatch):
+    """Server-side accept() preserves a send-timeout reason and error flag when the receive loop exits."""
+    from rocketride.core import transport_websocket as tw
+
+    connected = asyncio.Event()
+    closed = asyncio.Event()
+    heard = []
+
+    async def on_connected(_info):
+        connected.set()
+
+    async def on_disconnected(reason, has_error):
+        heard.append((reason, has_error))
+
+    class _FakeServerSocket:
+        client = type('Client', (), {'host': '127.0.0.1', 'port': 1234})()
+
+        async def accept(self):
+            pass
+
+        async def receive(self):
+            await closed.wait()
+            return {'type': 'websocket.disconnect'}
+
+        async def send_json(self, _message):
+            await asyncio.Event().wait()
+
+        async def close(self, code=1000, reason=None):
+            closed.set()
+
+    monkeypatch.setattr(tw, 'fastapi', True)
+    monkeypatch.setattr(tw, 'WebSocket', _FakeServerSocket)
+    monkeypatch.setattr(tw, 'CONST_SOCKET_TIMEOUT', 0.05)
+    transport = TransportWebSocket('ws://localhost:1')
+    transport.bind(on_connected=on_connected, on_disconnected=on_disconnected)
+    accept_task = asyncio.create_task(transport.accept(_FakeServerSocket()))
+    await asyncio.wait_for(connected.wait(), 1.5)
+
+    with pytest.raises(ConnectionError, match='Send timeout after 0.05 seconds'):
+        await asyncio.wait_for(transport.send({'type': 'event', 'event': 'noop', 'body': {}}), 1.5)
+
+    await asyncio.wait_for(accept_task, 1.5)
+    assert heard == [('Send timeout after 0.05 seconds', True)]

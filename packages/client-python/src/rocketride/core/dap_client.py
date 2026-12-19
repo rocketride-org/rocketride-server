@@ -224,7 +224,9 @@ class DAPClient(DAPBase):
 
         # Clear pending requests and any abandoned-open tracking (server closes pipes on disconnect)
         self._pending_requests.clear()
-        self._abandoned_opens.clear()
+        abandoned = getattr(self, '_abandoned_opens', None)
+        if abandoned is not None:
+            abandoned.clear()
 
         # Notify parent classes
         await super().on_disconnected(reason, has_error)
@@ -305,7 +307,7 @@ class DAPClient(DAPBase):
                         self._schedule_abandoned_pipe_release(message, getattr(future, OPEN_TOKEN), self._transport)
                 else:
                     self.debug_message(traced('Response received for already completed request', message))
-            elif request_seq is not None and request_seq in self._abandoned_opens:
+            elif request_seq is not None and request_seq in getattr(self, '_abandoned_opens', ()):
                 fallback_token, sent_on = self._abandoned_opens.pop(request_seq)
                 if sent_on is self._transport:
                     self._schedule_abandoned_pipe_release(message, fallback_token, sent_on)
@@ -465,9 +467,13 @@ class DAPClient(DAPBase):
             return
         if not was_pending:
             return
-        if len(self._abandoned_opens) >= 1024:
-            self._abandoned_opens.pop(next(iter(self._abandoned_opens)), None)
-        self._abandoned_opens[seq] = (token, sent_on)
+        abandoned = getattr(self, '_abandoned_opens', None)
+        if abandoned is None:
+            abandoned = {}
+            self._abandoned_opens = abandoned
+        if len(abandoned) >= 1024:
+            abandoned.pop(next(iter(abandoned)), None)
+        abandoned[seq] = (token, sent_on)
 
     def _schedule_abandoned_pipe_release(self, message: Dict[str, Any], fallback_token: str, sent_on: Any) -> None:
         """Schedule cancel+close for a pipe whose open response arrived after the caller gave up."""
@@ -485,8 +491,12 @@ class DAPClient(DAPBase):
             )
         except RuntimeError:
             return
-        self._cleanup_tasks.add(task)
-        task.add_done_callback(self._cleanup_tasks.discard)
+        cleanup_tasks = getattr(self, '_cleanup_tasks', None)
+        if cleanup_tasks is None:
+            cleanup_tasks = set()
+            self._cleanup_tasks = cleanup_tasks
+        cleanup_tasks.add(task)
+        task.add_done_callback(cleanup_tasks.discard)
 
     async def _release_abandoned_pipe(self, token: str, pipe_id: Any, trace_id: Any, sent_on: Any) -> None:
         """Best-effort cancel then close of an orphaned pipe so its engine slot frees at once."""

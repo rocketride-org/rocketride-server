@@ -642,6 +642,61 @@ def test_filesystem_constructor_does_not_resolve_and_probe_bounds_a_hung_resolve
         release.set()
 
 
+def test_filesystem_probe_and_sweeper_convert_symlink_loop_runtime_error(tmp_path, monkeypatch):
+    """A symlink-loop RuntimeError from Path.resolve() becomes StoreUnavailable and never crashes the sweeper."""
+    target = tmp_path / 'loop' / 'store'
+    real_resolve = Path.resolve
+    thread_errors = []
+
+    def loop_resolve(self, *args, **kwargs):
+        if self == target:
+            raise RuntimeError(f'Symlink loop from {self}')
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', loop_resolve)
+    monkeypatch.setattr(threading, 'excepthook', lambda args: thread_errors.append(args.exc_value))
+
+    store = FilesystemStore(f'filesystem://{target.as_posix()}')
+    store._sweeper.join(timeout=2)
+    assert not store._sweeper.is_alive()
+    assert thread_errors == []
+
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(store)
+    assert exc.value.missing is False
+    assert 'RuntimeError: Symlink loop from' in exc.value.reason
+
+
+def test_filesystem_sweeper_and_probe_share_one_canonical_root(tmp_path, monkeypatch):
+    """Redirecting a symlink after first resolution cannot split sweeper and operational roots."""
+    if sys.platform == 'win32':
+        pytest.skip('symlinks require elevated privileges on Windows')
+    first = tmp_path / 'first'
+    second = tmp_path / 'second'
+    first.mkdir()
+    second.mkdir()
+    link = tmp_path / 'active'
+    link.symlink_to(first)
+
+    swept = []
+    swept_done = threading.Event()
+
+    def record_sweep(root):
+        swept.append(root)
+        swept_done.set()
+        return 0
+
+    monkeypatch.setattr(filesystem_module, '_sweep_stale_temporaries', record_sweep)
+    store = FilesystemStore(f'filesystem://{link.as_posix()}')
+    assert swept_done.wait(timeout=2)
+    link.unlink()
+    link.symlink_to(second)
+
+    assert _probe(store) is None
+    assert swept == [first.resolve()]
+    assert store._root_path == first.resolve()
+
+
 def test_filesystem_probe_makes_a_missing_root_as_the_first_write_would_and_leaves_it_empty(tmp_path):
     root = tmp_path / 'a' / 'store'
     assert _probe(FilesystemStore(f'filesystem://{root.as_posix()}')) is None

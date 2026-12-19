@@ -1750,8 +1750,17 @@ export class LogEventStream {
 		}
 
 		for (const ev of this.eventsThrough(seg, pos)) {
-			if (ev.event !== 'apaevt_flow' || !ev.body) continue;
+			if (!ev.body) continue;
 			const body = ev.body as Record<string, unknown>;
+			if (ev.event === 'apaevt_sse') {
+				const tracked = open.get(body.pipeId as number | string);
+				if (tracked && seg) {
+					if (!tracked.touched) tracked.touched = [];
+					if (!tracked.touched.includes(seg.id)) tracked.touched.push(seg.id);
+				}
+				continue;
+			}
+			if (ev.event !== 'apaevt_flow') continue;
 			const pid = body.id as number | string;
 			const op = body.op;
 			// An interior event proves this trace touches the covering

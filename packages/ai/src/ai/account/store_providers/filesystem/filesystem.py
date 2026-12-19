@@ -830,15 +830,14 @@ class FilesystemStore(IStore):
 
         raw = url[len('filesystem://') :]
         if not raw or not Path(raw).is_absolute():
-            raise ValueError(
-                f'Filesystem store URL requires an absolute path: filesystem://{store_display_name(raw)}'
-            )
+            raise ValueError(f'Filesystem store URL requires an absolute path: filesystem://{store_display_name(raw)}')
 
         # Keep the validated root unresolved until first use (or probe() on its
         # worker thread) so constructing the store never blocks the caller's
         # thread on a hung network mount.
         self._raw_root = Path(raw)
         self._resolved_root: Optional[Path] = None
+        self._root_lock = threading.Lock()
 
         # The start-up sweep of stale temporaries, off the caller's thread
         self._sweeper = threading.Thread(
@@ -850,22 +849,26 @@ class FilesystemStore(IStore):
 
     @property
     def _root_path(self) -> Path:
-        """The canonical (resolved, Windows ``\\\\?\\``-prefixed) store root, resolved lazily on first use."""
+        """The canonical (resolved, Windows ``\\\\?\\``-prefixed) store root, resolved once lazily."""
         if self._resolved_root is None:
-            self._resolved_root = _os_path(self._raw_root.resolve())
+            with self._root_lock:
+                if self._resolved_root is None:
+                    self._resolved_root = _os_path(self._raw_root.resolve())
         return self._resolved_root
 
     @_root_path.setter
     def _root_path(self, value: Path) -> None:
-        self._resolved_root = value
+        with self._root_lock:
+            self._resolved_root = value
 
     def _run_sweep(self) -> None:
-        """Resolve the root off the caller's thread, then sweep stale temporaries."""
+        """Resolve the shared canonical root off the caller's thread, then sweep stale temporaries."""
         try:
-            root = _os_path(self._raw_root.resolve())
-        except OSError:
+            root = self._root_path
+        except (OSError, RuntimeError):
             return
-        _sweep_stale_temporaries(root)
+        if isinstance(root, Path):
+            _sweep_stale_temporaries(root)
 
     # =========================================================================
     # Public Methods (IStore Interface Implementation)
@@ -979,7 +982,7 @@ class FilesystemStore(IStore):
                 missing=False,
                 reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit",
             ) from None
-        except (OSError, StorageError) as e:
+        except (OSError, RuntimeError, StorageError) as e:
             # The system's own reason, after the step it refused when there was one
             detail = getattr(e, 'strerror', None) or str(e) or type(e).__name__
             reason = f'{type(e).__name__}: {detail}'

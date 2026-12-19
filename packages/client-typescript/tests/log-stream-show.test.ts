@@ -337,4 +337,35 @@ describe('LogEventStream disk first', () => {
 		expect(end.closed.find((t) => t.id === 7)).toMatchObject({ beginSeq: 55, beginTime: BASE + 1, calls: 4, elapsed: 5, open: false });
 		session.closeEventStream();
 	});
+
+	it('getTraces includes SSE-only segments in touched without incrementing calls', async () => {
+		const client = new HarnessClient();
+		client.segments.set(
+			1,
+			[
+				JSON.stringify({
+					type: 'keyframe',
+					ver: 2,
+					status: {},
+					byPipe: {},
+					openTraces: [{ id: 9, doc: 'between', beginSeq: 80, beginTime: BASE + 2, calls: 2, touched: [0] }],
+					openFrames: [],
+					closedRecent: [],
+					console: { lines: [], truncated: false },
+				}),
+				line('apaevt_sse', 100, 5, { pipeId: 9, text: 'narration' }),
+			].join('\n') + '\n',
+		);
+		client.timeline = {
+			chapters: [{ beginTime: BASE, beginSeq: 1, endTime: BASE + 6, outcome: 'ok' }] as LogChaptersResult['chapters'],
+			segments: [{ id: 1, seq: 100, startTime: BASE + 5, endTime: BASE + 6, chapterStart: false }],
+			horizonSeq: 0,
+			completed: true,
+		};
+		const { session } = open(client);
+		await session.seek(BASE + 5);
+		const res = await session.getTraces(50);
+		expect(res.open.find((t) => t.id === 9)).toMatchObject({ id: 9, beginSeq: 80, calls: 2, open: true, touched: [0, 1] });
+		session.closeEventStream();
+	});
 });

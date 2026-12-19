@@ -563,10 +563,9 @@ class TransportWebSocket(TransportBase):
             await self._receive_loop()
 
         except asyncio.CancelledError:
-            # disconnect() cancelled us after draining — use any error reason
-            # recorded by an internal failure teardown (e.g. send timeout)
-            reason = self._disconnect_reason or 'Disconnected by request'
-            has_error = self._disconnect_has_error
+            # disconnect() cancelled us after draining
+            reason = 'Disconnected by request'
+            has_error = False
 
         except Exception as e:
             if (
@@ -584,6 +583,9 @@ class TransportWebSocket(TransportBase):
                 has_error = True
 
         finally:
+            if self._disconnect_reason is not None:
+                reason = self._disconnect_reason
+                has_error = self._disconnect_has_error
             self._connected = False
             self._draining = False
             self._disconnect_reason = None
@@ -722,8 +724,13 @@ class TransportWebSocket(TransportBase):
             # closed it) or needs closing now (peer disconnect / error).
             # Await any in-flight message tasks so they can finish sending
             # responses before we tear down and notify disconnection.
+            if self._disconnect_reason is not None:
+                reason = self._disconnect_reason
+                has_error = self._disconnect_has_error
             self._connected = False
             self._draining = False
+            self._disconnect_reason = None
+            self._disconnect_has_error = False
             await self._drain_message_tasks()
             await self._close_websocket()
             await self._transport_disconnected(reason, has_error)
