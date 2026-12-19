@@ -152,6 +152,7 @@ import threading
 import time
 import types
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import (
@@ -1267,6 +1268,9 @@ class _Doc:
         # here and dropped from the file on the next write
         self.choices = [choice for choice in choices if choice['credential_id'] in self.by_id]
         self.by_choice = {_choice_key(choice): choice for choice in self.choices}
+        self.choice_counts: Counter[Tuple[str, str]] = Counter(
+            (choice['org_id'], choice['credential_id']) for choice in self.choices
+        )
         self.requirements = requirements
 
     def to_bytes(self) -> bytes:
@@ -1550,7 +1554,7 @@ class FileKeyringBackend:
         """
         with self._lock:
             doc = self._current()
-        return sum(1 for choice in doc.choices if choice['org_id'] == org_id and choice['credential_id'] == row_id)
+        return doc.choice_counts.get((org_id, row_id), 0)
 
     #: Most distinct ``dev:`` pipeline keys kept per ``(org_id, recorded_by)`` in ``requirements``; older dev keys
     #: are evicted on write so repeated validations of throwaway dev projects cannot bloat ``credentials.json``.

@@ -481,6 +481,41 @@ def test_choices_of_counts_every_levels_choices_of_an_account_in_its_org(ring):
     assert ring.choices_of(org_id='org-2', row_id=mine) == 0
 
 
+def test_choices_of_reads_preindexed_counts_across_updates_and_dangling_choices(ring, path):
+    first = ring.create(ORG, 'user', USER, 'openai', 'first', SECRET).id
+    second = ring.create(ORG, 'user', USER, 'openai', 'second', SECRET).id
+    ring.set_choice(**_choice_args(node_id='a'), row_id=first)
+    ring.set_choice(**_choice_args(node_id='b'), row_id=first)
+    assert ring.choices_of(org_id=ORG, row_id=first) == 2
+    assert ring.choices_of(org_id=ORG, row_id=second) == 0
+
+    # Moving and clearing choices rebuilds _Doc.choice_counts consistently
+    ring.set_choice(**_choice_args(node_id='a'), row_id=second)
+    assert ring.choices_of(org_id=ORG, row_id=first) == 1
+    assert ring.choices_of(org_id=ORG, row_id=second) == 1
+    ring.set_choice(**_choice_args(node_id='b'), row_id=None)
+    assert ring.choices_of(org_id=ORG, row_id=first) == 0
+    assert ring.choices_of(org_id=ORG, row_id=second) == 1
+
+    # Dangling choices loaded from disk are ignored in choice_counts just like in doc.choices
+    content = _load(path)
+    content['choices'].append(
+        {
+            'org_id': ORG,
+            'owner_kind': 'user',
+            'owner_id': USER,
+            'pipeline_key': 'dev.pipe-dangling',
+            'node_id': 'x',
+            'credential_id': 'f' * 32,
+            'updated_at': '2026-12-19T00:00:00Z',
+        }
+    )
+    _save(path, content)
+    assert ring.choices_of(org_id=ORG, row_id='f' * 32) == 0
+    assert ring.choices_of(org_id=ORG, row_id=second) == 1
+    assert ring._doc.choice_counts == {(ORG, second): 1}
+
+
 def test_deleting_an_account_deletes_its_choices(ring, path):
     doomed = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
     kept = ring.create(ORG, 'user', USER, 'openai', 'kept', SECRET).id
