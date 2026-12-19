@@ -2455,6 +2455,22 @@ def test_scalar_augassign_from_readonly_module_dict_is_allowed(tmp_path):
     assert rules(node) == []
 
 
+@pytest.mark.parametrize(
+    'source',
+    [
+        "QA_G = ''\ndef f(self):\n    global QA_G\n    QA_G += self.IGlobal.config.tag\n",
+        "def f(self):\n    globals()['QA_G'] = self.IGlobal.config.tag\n",
+        "import sys\ndef f(self):\n    setattr(sys.modules[__name__], 'QA_G', self.IGlobal.config.tag)\n",
+        "import sys\ndef f(self):\n    sys.modules[__name__].__dict__['QA_G'] = self.IGlobal.config.tag\n",
+        "import sys\ndef f(self):\n    vars(sys.modules[__name__])['QA_G'] = self.IGlobal.config.tag\n",
+        'def f(self):\n    globals().update(QA_G=self.IGlobal.config.tag)\n',
+    ],
+)
+def test_indirect_module_global_rebind_from_config_is_refused(tmp_path, source):
+    node = write_node(tmp_path, {'IInstance.py': source})
+    assert rules(node) == ['module-cache']
+
+
 def test_a_parameter_or_local_named_like_a_module_container_is_not_the_module(tmp_path):
     node = write_node(
         tmp_path,

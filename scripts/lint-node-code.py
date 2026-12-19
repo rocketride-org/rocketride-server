@@ -3145,24 +3145,80 @@ class FileLint:
                         )
 
         # Step 3: a module global rebound from config inside a function.
-        for func in functions(self.tree):
-            if isinstance(func, ast.Lambda):
-                continue
-            declared = {n for s in ast.walk(func) if isinstance(s, ast.Global) for n in s.names}
-            if not declared:
-                continue
-            tainted = function_taint(func)
-            for sub in ast.walk(func):
-                if isinstance(sub, ast.Assign) and mentions_config(sub.value, tainted):
-                    for t in sub.targets:
-                        for name in assigned_names(t):
-                            if name in declared:
-                                self.add(
-                                    'module-cache',
-                                    sub,
-                                    f'module global "{name}" is built from config: it outlives the control; '
-                                    'build it in beginGlobal and keep it on the IGlobal',
-                                )
+        imports = file_imports(self.tree)
+
+        def _is_module_ref(expr: ast.AST) -> bool:
+            return (
+                isinstance(expr, ast.Subscript)
+                and resolve_imported(dotted_name(expr.value), imports) == 'sys.modules'
+            )
+
+        def _is_globals_dict(expr: ast.AST) -> bool:
+            if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
+                if expr.func.id == 'globals' and not expr.args:
+                    return True
+                if expr.func.id == 'vars' and len(expr.args) == 1 and _is_module_ref(expr.args[0]):
+                    return True
+            return isinstance(expr, ast.Attribute) and expr.attr == '__dict__' and _is_module_ref(expr.value)
+
+        def _str_or_dynamic(expr: ast.AST) -> str:
+            return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else '<dynamic>'
+
+        def _report_global(node: ast.AST, name: str) -> None:
+            self.add(
+                'module-cache',
+                node,
+                f'module global "{name}" is built from config: it outlives the control; '
+                'build it in beginGlobal and keep it on the IGlobal',
+            )
+
+        def _check_global_rebinds(node: ast.AST, enclosing_tainted: Set[str]) -> None:
+            for child in own_nodes(node):
+                if isinstance(child, ast.ClassDef):
+                    _check_global_rebinds(child, enclosing_tainted)
+                elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    declared = set() if isinstance(child, ast.Lambda) else global_names(child)
+                    tainted = (enclosing_tainted - local_names(child)) | function_taint(child)
+                    for sub in own_nodes(child):
+                        if isinstance(sub, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and sub.value is not None:
+                            if not mentions_config(sub.value, tainted):
+                                continue
+                            for t in write_targets(sub):
+                                if isinstance(t, ast.Name) and t.id in declared:
+                                    _report_global(sub, t.id)
+                                elif isinstance(t, ast.Subscript) and _is_globals_dict(t.value):
+                                    _report_global(sub, _str_or_dynamic(t.slice))
+                                elif isinstance(t, ast.Attribute) and _is_module_ref(t.value):
+                                    _report_global(sub, t.attr)
+                        elif isinstance(sub, ast.Call):
+                            if (
+                                isinstance(sub.func, ast.Name)
+                                and sub.func.id == 'setattr'
+                                and len(sub.args) >= 3
+                                and _is_module_ref(sub.args[0])
+                                and mentions_config(sub.args[2], tainted)
+                            ):
+                                _report_global(sub, _str_or_dynamic(sub.args[1]))
+                            elif (
+                                isinstance(sub.func, ast.Attribute)
+                                and sub.func.attr in ('update', 'setdefault')
+                                and _is_globals_dict(sub.func.value)
+                            ):
+                                args = list(sub.args) + [k.value for k in sub.keywords]
+                                if any(mentions_config(a, tainted) for a in args):
+                                    label = (
+                                        _str_or_dynamic(sub.args[0])
+                                        if sub.func.attr == 'setdefault' and sub.args
+                                        else (
+                                            sub.keywords[0].arg or '<dynamic>'
+                                            if len(sub.keywords) == 1 and not sub.args
+                                            else '<dynamic>'
+                                        )
+                                    )
+                                    _report_global(sub, label)
+                    _check_global_rebinds(child, tainted)
+
+        _check_global_rebinds(self.tree, set())
 
         # Step 4: a memoised function called with config-derived arguments.
         memo: Set[str] = set()
