@@ -5717,11 +5717,20 @@ class TaskEngine(DAPBase):
         # Handle status updates
         elif event_type.startswith('apaevt_status_'):
             self._update_status(message)
+            detail_targets: Optional[Set[str]] = None
             if (
                 event_type in ('apaevt_status_object', 'apaevt_status_counts', 'apaevt_status_metrics')
                 and len(self._holds) > 1
             ):
-                self._mark_controls_dirty(self._active_status_controls())
+                active = self._active_status_controls()
+                self._mark_controls_dirty(active)
+                if not self.shared:
+                    # On a multi-holder private (@spec) engine, scope high-frequency
+                    # DETAIL events to active/dirty controls instead of fanning out to
+                    # every idle sibling inline on the engine receive loop.
+                    detail_targets = active or set(getattr(self, '_status_dirty_controls', None) or ())
+                    if not detail_targets:
+                        return
             elif not (self.shared and len(self._holds) > 1):
                 # On a shared multi-holder engine, project_status() scrubs engine-wide
                 # status/warnings/errors/notes/info to empty, so skip no-op N-control broadcasts.
@@ -5730,6 +5739,7 @@ class TaskEngine(DAPBase):
             await self._forward_task_event(
                 EVENT_TYPE.DETAIL,
                 message,
+                target_keys=detail_targets,
             )
 
         elif event_type == 'apaevt_exit':

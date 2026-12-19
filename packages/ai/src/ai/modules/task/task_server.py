@@ -3678,6 +3678,9 @@ class TaskServer(DAPBase):
         """
         what = f'server event {event.get("event", "?")!r}'
         for conn_id, conn in list(self._connections.items()):
+            monitors = getattr(conn, '_monitors', None)
+            if isinstance(monitors, dict) and not (monitors.get('*', EVENT_TYPE.NONE) & type):
+                continue
             try:
                 await self._send_within(
                     conn_id, conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id), what
@@ -3996,7 +3999,19 @@ class TaskServer(DAPBase):
                 # Log individual monitor failures but continue broadcasting
                 self.debug_message(f'Failed to broadcast event to connection: {e}')
 
-        others = [(cid, conn) for cid, conn in list(self._connections.items()) if conn is not opener_conn]
+        def _wants_task_event(conn: Any) -> bool:
+            monitors = getattr(conn, '_monitors', None)
+            if not isinstance(monitors, dict):
+                return True
+            if not monitors:
+                return False
+            return any(bool(pref & event_type) for pref in monitors.values())
+
+        others = [
+            (cid, conn)
+            for cid, conn in list(self._connections.items())
+            if conn is not opener_conn and _wants_task_event(conn)
+        ]
         if event_type & EVENT_TYPE.TASK:
             # Lifecycle events deliver strictly sequentially so every listener sees
             # one lifecycle transition settle before another begins.

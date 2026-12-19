@@ -338,6 +338,11 @@ class MonitorCommands(DAPConn):
             # protocol (each connection mints its own header seq).
             await self.send_event(evt_name, id=control.id, body=body)
 
+        # Fast-path before control lookup, permission checks, and key derivation:
+        # a non-direct connection with no matching monitor subscription drops the event in O(1).
+        if not direct and (not self._monitors or not any(pref & event_type for pref in self._monitors.values())):
+            return
+
         # Get the task by its registry key
         control = self._server.control_by_key(key)
 
