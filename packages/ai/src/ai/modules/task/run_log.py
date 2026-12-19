@@ -1591,6 +1591,8 @@ class RunLogWriter:
             # continuous truth again.
             self._kf_complete = True
 
+        self._sync_active_descriptor()
+
     def _track(self, message: Dict[str, Any]) -> None:
         """Advance the continuum's lastSeq and time span from one stamped event (before encoding)."""
         body_stamps = message.get('body') or {}
@@ -1611,6 +1613,7 @@ class RunLogWriter:
         # The chapter marker (the sequence and times were tracked before encoding)
         if message.get('event') == 'apaevt_log_lifecycle' and message.get('body', {}).get('action') == 'run-begin':
             self._active_has_chapter_start = True
+            self._sync_active_descriptor()
 
         # Size seal AFTER the write (write-then-check): checking before would
         # loop forever on any event larger than the segment target — an
@@ -1854,6 +1857,7 @@ class RunLogWriter:
         self._active_start_time = None
         self._active_start_seq = None
         self._active_has_chapter_start = False
+        self._sync_active_descriptor()
 
         self._upload_queue.append(seg_id)
         self._apply_retention()
@@ -2160,6 +2164,19 @@ class RunLogWriter:
     # CONTROL FILE
     # =========================================================================
 
+    def _sync_active_descriptor(self) -> None:
+        """Keep ``self._control['active']`` in sync with the open active segment."""
+        if self._active_path is not None:
+            self._control['active'] = {
+                'id': int(self._control.get('nextSegmentId', 0)),
+                'startTime': self._active_start_time,
+                'endTime': self._control.get('endTime'),
+                'chapterStart': self._active_has_chapter_start,
+                'seq': self._active_start_seq,
+            }
+        else:
+            self._control.pop('active', None)
+
     async def _write_control(self) -> bool:
         """
         Persist the control file to the store (single-writer, whole-object).
@@ -2173,16 +2190,7 @@ class RunLogWriter:
         # Runs force-seal at end_run, so after a run finishes there is no
         # active descriptor — only mid-run state lives here, and only that
         # mid-run tail dies with the container (accepted crash-loss window).
-        if self._active_path is not None:
-            self._control['active'] = {
-                'id': int(self._control.get('nextSegmentId', 0)),
-                'startTime': self._active_start_time,
-                'endTime': self._control.get('endTime'),
-                'chapterStart': self._active_has_chapter_start,
-                'seq': self._active_start_seq,
-            }
-        else:
-            self._control.pop('active', None)
+        self._sync_active_descriptor()
 
         try:
             # One request: cancelled (a bounded stop), it leaves the stored control as it was

@@ -379,3 +379,44 @@ class TestLiveCoordination:
         body = await reader.read(from_seq=0)
         assert any(e['event'] == 'output' and 'live-' in e['body']['output'] for e in body['events'])
         await writer.end_run('ok')
+
+    @pytest.mark.asyncio
+    async def test_size_seal_refreshes_active_segment_immediately(self, istore, spool_root, monkeypatch):
+        """After a mid-run size seal, chapters() lists unique segment ids and read() sees post-seal events."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 1024)
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        try:
+            # open_writer() must leave segment 0 active so the seal happens mid-run without _write_control().
+            assert not writer._control.get('segments')
+            i = 0
+            while not writer._control.get('segments'):
+                writer.append(stamp(output_event(f'before-{i}-' + 'x' * 120)))
+                i += 1
+            assert i > 0
+
+            reader = run_log.RunLogReader(
+                make_file_store(istore),
+                OWNER,
+                PROJECT,
+                SOURCE,
+                KIND,
+                spool_root=spool_root,
+            )
+
+            # Right after seal (before any post-seal event): no duplicate id 0.
+            ch_sealed = await reader.chapters()
+            ids_sealed = [s['id'] for s in ch_sealed['segments']]
+            assert ids_sealed == [0]
+
+            # Append post-seal event: new active segment id 1 is immediately visible and readable.
+            writer.append(stamp(output_event('AFTERSEAL-marker')))
+            ch_after = await reader.chapters()
+            ids_after = [s['id'] for s in ch_after['segments']]
+            assert ids_after == [0, 1]
+
+            page = await reader.read(from_seq=0)
+            outputs = [e['body']['output'] for e in page['events'] if e['event'] == 'output']
+            assert any('AFTERSEAL-marker' in o for o in outputs)
+        finally:
+            await writer.end_run('ok')
