@@ -410,6 +410,10 @@ class ConnectResult(TypedDict, total=False):
     serverVersion: str
     sysPermissions: list[str]
     credits: dict
+    # The org's platform plan: {'appId': the app that sells the plans, 'status': the subscription's
+    # status or '' when the org has no plan, 'plan': the plan's name or None}. Absent from a server
+    # that sells no plans (open source): nothing is gated on a plan there.
+    platformPlan: dict
     apps: list[AppManifestEntry]
     waitlisted: bool
     endpoints: list[str] | None

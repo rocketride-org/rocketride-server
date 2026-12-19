@@ -2079,7 +2079,7 @@ endpoint_module = sys.modules['_discord_capture_node.IEndpoint']
 def _endpoint(pipe, *, capture_events, node_id='', table='discord_events', source=''):
     """An endpoint with just enough state for ``_run_text_pipeline``."""
     endpoint = IEndpoint.__new__(IEndpoint)
-    endpoint.endpoint = types.SimpleNamespace(key='discord_1', logicalType='discord')
+    endpoint.endpoint = types.SimpleNamespace(key='discord_1', logicalType='rocketride.discord')
     endpoint.target = _FakeTarget(pipe)
     endpoint._capture_events = capture_events
     endpoint._capture_node_id = node_id
@@ -2332,7 +2332,7 @@ class TestRunStopsAndDrains:
     def _endpoint(writer):
         endpoint = IEndpoint.__new__(IEndpoint)
         endpoint.endpoint = types.SimpleNamespace(
-            serviceConfig={'parameters': {}}, key='discord_1', logicalType='discord'
+            serviceConfig={'parameters': {}}, key='discord_1', logicalType='rocketride.discord'
         )
         endpoint.target = None
         endpoint._capture = None

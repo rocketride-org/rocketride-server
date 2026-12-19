@@ -146,7 +146,7 @@ def _serve(monkeypatch, gmod, grants=None) -> StandInServer:
 def _begin(gmod, stored):
     """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
     glb = gmod.IGlobal()
-    glb.glb = SimpleNamespace(logicalType='tool_n8n', connConfig=stored)
+    glb.glb = SimpleNamespace(logicalType='rocketride.tool_n8n', connConfig=stored)
     glb.beginGlobal()
     return glb
 

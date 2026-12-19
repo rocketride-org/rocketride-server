@@ -8,7 +8,7 @@ The directory provides four endpoint services that share a long-running, engine-
 
 ## Connections
 
-### Tools (`tools://`)
+### Tools (`rocketride.tools://`)
 
 | Connection | Required | Description |
 | --- | --- | --- |

@@ -84,7 +84,7 @@ import asyncio
 import copy
 import threading
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Mapping, MutableMapping
 from contextlib import asynccontextmanager
 from typing import Deque, List
@@ -114,12 +114,13 @@ from ai.constants import (
     CONST_ENGINE_RESTART_BACKOFF,
     CONST_ENGINE_RESTART_MAX_PER_HOUR,
     CONST_TTL_CHECK,
+    CONST_TTL_MIN_SLEEP,
     CONST_MAX_UNAUTHED_CONNS_PER_IP,
     CONST_MAX_UNAUTHED_IPS,
 )
 from ai.common.parameters import validate_parameters
-from ai.common.utils.outbound import Outbound, OutboundSettingError, launch_members, read_settings
-from .pipeline import format_marker_problem
+from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
+from .pipeline import format_marker_problem, without_notes
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
 from ai.web import WebServer
@@ -133,10 +134,10 @@ from ai.account.models import (
     resolve_task_permissions,
     run_view,
 )
-from ai.account.pipe_deploy import Pin, listing_of, resolve_pins, team_root, teams_to_probe
+from ai.account.pipe_deploy import Pin, listing_of, resolve_pins, team_root, teams_to_probe, version_deploy_failed
 from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PUBLIC, KIND_SPEC, KIND_TEAM
 from ai.account.file_store import declared_roots
-from ai.account.store import Store
+from ai.account.store import StorageError, Store
 from ai.account.server_bus import (
     TOPIC_CREDENTIALS_CHANGED,
     TOPIC_DOORS_RETIRE_TARGET,
@@ -167,6 +168,7 @@ from .task_control import (
     control_key,
     is_control_id,
     mint_control_id,
+    parse_ttl,
 )
 from .engine_key import (
     CONST_REQUEST_SOURCE_KIND,
@@ -208,8 +210,7 @@ from .address import (
 from rocketlib import debug, error, warning
 
 if TYPE_CHECKING:
-    from ai.egress.keyring import KeyringBackend
-    from ai.egress.service import EgressService
+    from ai.credentials.keyring import KeyringBackend
 
 
 def _apply_source_defaults(pipeline: Dict[str, Any], source: str) -> Dict[str, Any]:
@@ -299,31 +300,12 @@ def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
     return json.dumps(body, sort_keys=True)
 
 
-class EgressStartError(RuntimeError):
-    """
-    The egress service is enabled (the default) and cannot start, so the server does not boot.
-
-    The message names the setting that is malformed or the error that
-    stopped it. ``eaas`` turns it into the boot's own refusal.
-    """
-
-    def __init__(self, cause: str) -> None:
-        """
-        Args:
-            cause: What stopped it: a setting and what it must be, or an error's kind and text.
-        """
-        super().__init__(
-            f'The egress service cannot start: {cause}. Fix it, or set "egress": {{"enabled": false}} to run without it'
-        )
-
-
-class OutboundStartError(EgressStartError):
+class OutboundStartError(RuntimeError):
     """
     The operator's outbound proxy or CA bundle cannot be used, so the server does not boot.
 
     The message names the variable and what is wrong, never its value (a
-    proxy URL can carry a password). Turning the egress service off is no
-    way around it, so the advice ``EgressStartError`` gives is not given.
+    proxy URL can carry a password). ``eaas`` turns it into the boot's own refusal.
     """
 
     def __init__(self, cause: str) -> None:
@@ -331,24 +313,7 @@ class OutboundStartError(EgressStartError):
         Args:
             cause: The variable and what is wrong with it.
         """
-        RuntimeError.__init__(self, f'The outbound setting cannot be used: {cause}')
-
-
-def _egress_reaches(runtime: str) -> bool:
-    """
-    Whether an engine launched under a runtime gets the egress block: spawn alone for now.
-
-    Docker and k8s also need the address map and, under k8s, TLS.
-    ``egress_admit`` gives the block by it, and ``start_egress`` refuses the
-    outbound setting that rides the block by it, so the two cannot disagree.
-
-    Args:
-        runtime: The runtime's name, as given to ``--runtime``.
-
-    Returns:
-        True when the block reaches an engine of that runtime.
-    """
-    return runtime == 'spawn'
+        super().__init__(f'The outbound setting cannot be used: {cause}')
 
 
 @dataclass
@@ -882,6 +847,83 @@ class RungPlan:
         return tuple(rung for rung in self.rungs if rung != 'spec')
 
 
+def _rungs_after(plan: RungPlan, rung: str, team_id: str) -> RungPlan:
+    """
+    The part of ``plan`` a walk reaches after one rung slot: on ``@team``, the teams after ``team_id`` first.
+
+    Args:
+        plan: The rungs (and teams) being walked.
+        rung: The slot's rung.
+        team_id: On ``@team``, the slot's team; ignored on every other rung.
+
+    Returns:
+        The rungs after the slot, in the plan's order, under the plan's root; no rungs when it was the last.
+    """
+    # Step 1: the rungs after the slot's rung
+    later = plan.rungs[plan.rungs.index(rung) + 1 :] if rung in plan.rungs else ()
+
+    # Step 2: on @team, the plan's teams after the slot's team come before the later rungs
+    if rung == 'team' and team_id in plan.teams:
+        teams = plan.teams[plan.teams.index(team_id) + 1 :]
+        if teams:
+            return RungPlan(('team',) + later, teams, plan.root)
+    return RungPlan(later, plan.teams if 'team' in later else (), plan.root)
+
+
+class _DefaultUnread(Exception):
+    """
+    A walk reached a rung whose default source it has not read yet (``TaskServer._walk_by_default``).
+
+    ``TaskServer._walk_rungs`` raises it before any control of that rung is checked or chosen, so the
+    caller reads the rung's publication and walks again. It never leaves the resolver.
+
+    Attributes:
+        slot: ``(rung, team id)``: the team's id on ``@team``, ``''`` on every other rung.
+    """
+
+    def __init__(self, slot: Tuple[str, str]) -> None:
+        """
+        Name the rung whose default source is unread.
+
+        Args:
+            slot: ``(rung, team id)``: the team's id on ``@team``, ``''`` on every other rung.
+        """
+        super().__init__(slot)
+        self.slot = slot
+
+
+# The most published versions whose default source the process remembers (``TaskServer._published_default``).
+# A version's artifact never changes once published, so an entry is never invalidated; the bound keeps the
+# memory flat however many versions the process serves, the least recently used leaving first
+DEFAULT_SOURCE_CACHE_SIZE = 256
+
+# The default source of each published version read so far, keyed ``(org id, project id, version)``: None
+# where the artifact names no default. A read that failed is never put here
+_default_sources: 'OrderedDict[Tuple[str, str, int], Optional[str]]' = OrderedDict()
+
+
+@dataclass
+class _BareNameReads:
+    """
+    What one request read to learn what a bare name means on each rung, shared by every walk of the request.
+
+    An attach walks twice (live runs, then registered ones) and a held rung is read again among its
+    published version's runs (``TaskServer._candidates``): each reuses the publications and defaults the
+    first walk read, so one request reads the publish rows once.
+
+    Attributes:
+        pins: The plan's serving publications, once read; None until a walk needs them.
+        defaults: The default source of each rung read so far, keyed ``(rung, team id or '')``.
+        later_teams: The publications of teams after the first publishing one that a walk stopped at:
+            ``pins`` holds one ``@team`` publication (``resolve_pins``), and such a team's runs are
+            read by its own.
+    """
+
+    pins: Optional[Tuple[Pin, ...]] = None
+    defaults: Dict[Tuple[str, str], Optional[str]] = field(default_factory=dict)
+    later_teams: Tuple[Pin, ...] = ()
+
+
 class Resolution(NamedTuple):
     """
     What ``resolve_target`` found.
@@ -976,9 +1018,6 @@ class TaskServer(DAPBase):
         _release_tasks: Background work cancelled at shutdown: IGlobal releases
             (``TaskEngine.release_globals``) still on their way to an engine,
             and hold bookkeeping (``_in_background``)
-        _egress: The egress service (engine tokens), or None while none runs
-        _egress_engines: The engine launches the egress service knows, by the id
-            each was registered under (``egress_admit``)
         _default_keyring: The keyring this server registered when none was
             (the OSS ``credentials.json``), or None
         _scope_revoked: Teams and orgs whose runs a deletion released, by
@@ -989,18 +1028,13 @@ class TaskServer(DAPBase):
         _server: Reference to parent web server for statistics
     """
 
-    # The egress service, None until start_egress() starts one and again once
-    # shutdown() stops it. A class default rather than an __init__ assignment,
-    # so the hold and teardown paths that consult it read None on every server
-    # that never started one, a server built without __init__ included
-    _egress: Optional['EgressService'] = None
-
     # The keyring this server registered (the OSS file), so its stop removes
-    # that one and never an extension's; a class default for the same reason
+    # that one and never an extension's. A class default rather than an __init__ assignment, so a server built
+    # without __init__ reads None
     _default_keyring: Optional['KeyringBackend'] = None
 
-    # The operator's outbound proxy and CA bundle (RR_OUTBOUND_PROXY, RR_OUTBOUND_CA_FILE), read by
-    # start_egress(); every launch's egress block carries it to the engine's nodes. None when unset, and on a
+    # read_outbound_setting(); each task reads the same two variables from its own environment. None when unset,
+    # and on a
     # server built without __init__, for the same reason
     _outbound: Optional[Outbound] = None
 
@@ -1026,6 +1060,12 @@ class TaskServer(DAPBase):
     # and one re-check answers both; a gap during a pass asks for one more (_scope_recheck_again)
     _scope_recheck_running: bool = False
     _scope_recheck_again: bool = False
+
+    # Cuts the TTL monitor's sleep short when an idle deadline earlier than
+    # every scheduled one is pushed (_schedule_control, _schedule_engine).
+    # Made by _monitor_ttl when it starts; None while no monitor runs, which
+    # is also what a server built without __init__ reads
+    _ttl_wake: Optional[asyncio.Event] = None
 
     def __init__(self, server: WebServer, **kwargs) -> None:
         """
@@ -1110,10 +1150,6 @@ class TaskServer(DAPBase):
         # one-time work (docker: info and the startup sweep) runs now, before the first task
         self._launcher: Optional[Launcher] = None
         self._bg_tasks.append(asyncio.create_task(self._prepare_launcher()))
-
-        # The engine launches the egress service knows (start_egress() starts
-        # it), by the id each was registered under
-        self._egress_engines: Dict[str, TaskEngine] = {}
 
         # Initialize DAP base class with server identification
         super().__init__('SERVER', **kwargs)
@@ -1242,8 +1278,12 @@ class TaskServer(DAPBase):
 
         Idle time is per CONTROL (plan 7.1): a request through one control
         never keeps another alive, so on a shared engine kept busy by one
-        holder every other holder still expires on its own ttl. Each pass
-        (every ``CONST_TTL_CHECK`` seconds, see ``_ttl_cycle``):
+        holder every other holder still expires on its own ttl. A pass runs
+        at the earliest deadline in the two expiry heaps, at most
+        ``CONST_TTL_CHECK`` seconds after the last one and at least
+        ``CONST_TTL_MIN_SLEEP`` after it; scheduling a deadline earlier than
+        every other one wakes the monitor early (``_ttl_wake``). Each pass
+        (see ``_ttl_cycle``):
 
         - releases every control whose own idle time reached its ttl
           (``stop_task(key, reason='ttl')``): the engine keeps serving the
@@ -1261,14 +1301,51 @@ class TaskServer(DAPBase):
         Each stop runs as its own task (``_ttl_stop``), so a stop that does not
         end holds no other check.
 
-        This method runs as a background async task throughout server lifetime.
+        This method runs as a background async task throughout server lifetime;
+        the server's shutdown cancels it, in its sleep or in a pass.
         """
+        # The wake-up the schedule helpers set for an earlier deadline, made on
+        # the loop this monitor runs on. The census line keeps its own pace,
+        # once per CONST_TTL_CHECK, however often deadlines bring a pass
+        self._ttl_wake = asyncio.Event()
+        census_due = 0.0
+
         while True:
             try:
-                # Wait for the check interval before processing
-                await asyncio.sleep(CONST_TTL_CHECK)
+                # Step 1: sleep until the earliest scheduled deadline. A stale
+                # entry is never later than its real deadline, so waking at it
+                # is never late; a pass that finds it early re-pushes it. At
+                # most CONST_TTL_CHECK, and at least CONST_TTL_MIN_SLEEP, so a
+                # deadline already due (an early timer, a sub-second ttl
+                # re-armed every pass) cannot spin the loop. The wake-up is
+                # cleared before the heads are read, with no await between, so
+                # no push after the read goes unseen
+                self._ttl_wake.clear()
+                heads = [heap[0][0] for heap in (self._control_expiry, self._engine_expiry) if heap]
+                delay = min([CONST_TTL_CHECK] + [head - time.monotonic() for head in heads])
+                delay = max(delay, CONST_TTL_MIN_SLEEP)
+
+                # Step 2: the sleep, cut short when an earlier deadline is
+                # scheduled meanwhile. Both waits are cancelled either way, a
+                # shutdown's cancellation included; a sleep that failed raises
+                sleep = asyncio.create_task(asyncio.sleep(delay))
+                wake = asyncio.create_task(self._ttl_wake.wait())
+                try:
+                    await asyncio.wait({sleep, wake}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    sleep.cancel()
+                    wake.cancel()
+                if sleep.done() and not sleep.cancelled():
+                    sleep.result()
+
+                # Step 3: the pass releases and stops what is due
                 await self._ttl_cycle()
-                self._debug_task_census()
+
+                # Step 4: the census line, at its own pace
+                now = time.monotonic()
+                if now >= census_due:
+                    census_due = now + CONST_TTL_CHECK
+                    self._debug_task_census()
 
             except Exception as e:
                 # Log errors but continue operation to maintain system stability
@@ -1295,6 +1372,12 @@ class TaskServer(DAPBase):
         control.expiry_gen = self._next_expiry_gen()
         heapq.heappush(self._control_expiry, (control.last_activity + control.ttl, control.expiry_gen, control.key))
 
+        # A deadline earlier than every one the heap held may come before the
+        # monitor's sleep ends: wake it to sleep to this one instead. Activity
+        # only moves deadlines later, so it never needs a wake-up
+        if self._ttl_wake is not None and self._control_expiry[0][1] == control.expiry_gen:
+            self._ttl_wake.set()
+
     def _schedule_engine(self, engine: TaskEngine) -> None:
         """
         Schedule a running engine's inactivity stop: O(log n), once per start.
@@ -1308,6 +1391,11 @@ class TaskServer(DAPBase):
         """
         engine._expiry_gen = self._next_expiry_gen()
         heapq.heappush(self._engine_expiry, (engine.idle_since + CONST_ENGINE_IDLE_TTL, engine._expiry_gen, engine))
+
+        # The earliest deadline of the heap may come before the monitor's
+        # sleep ends: wake it to sleep to this one instead
+        if self._ttl_wake is not None and self._engine_expiry[0][1] == engine._expiry_gen:
+            self._ttl_wake.set()
 
     async def _ttl_cycle(self, now: Optional[float] = None) -> int:
         """
@@ -1345,10 +1433,16 @@ class TaskServer(DAPBase):
                 continue
 
             # A request in flight through the control holds its idle clock:
-            # a call longer than the ttl is never expired mid-flight. Looked
-            # at again one ttl later; end_request restarts the clock.
-            if control.inflight:
-                heapq.heappush(self._control_expiry, (now + control.ttl, gen, key))
+            # a call longer than the ttl is never expired mid-flight. So does
+            # a start of its engine that has not settled (a request waiting
+            # in the start gate, or an engine not yet confirmed running): a
+            # start longer than the ttl never loses the caller its run.
+            # Looked at again one ttl later; end_request, and a start's
+            # caller once the engine runs, restart the clock. Never sooner
+            # than the monitor's shortest sleep: a ttl below the clock's
+            # float spacing would re-push it due at this pass, popped for ever
+            if control.inflight or control.engine_state == 'starting':
+                heapq.heappush(self._control_expiry, (now + max(control.ttl, CONST_TTL_MIN_SLEEP), gen, key))
                 continue
 
             # Active since it was scheduled: back in at its real deadline, when that
@@ -1481,7 +1575,7 @@ class TaskServer(DAPBase):
             if not task.done():
                 task.cancel()
         await asyncio.gather(*bg_tasks, return_exceptions=True)
-        await self._stop_egress()
+        await self._stop_doors()
 
     def release_unauthed_slot(self, ip: str) -> None:
         """
@@ -1607,9 +1701,12 @@ class TaskServer(DAPBase):
 
         # Close any open file store handles for this connection. The handle
         # registry is Store-wide (shared across all FileStore instances), so
-        # this covers every store the connection ever constructed.
+        # this covers every store the connection ever constructed. A write
+        # handle still open was never closed by its client, so it is
+        # discarded: the file keeps its previous content, and an interrupted
+        # upload never replaces it with the part sent so far.
         try:
-            await self.store.close_all_handles(connection_id)
+            await self.store.close_all_handles(connection_id, discard=True)
         except Exception as e:
             self.debug_message(f'Error closing file handles for connection {connection_id}: {e}')
 
@@ -1642,19 +1739,20 @@ class TaskServer(DAPBase):
             ``control`` when the caller may reach it.
 
         Raises:
-            PermissionError: No access, or the required permission is missing.
+            TaskPermissionDenied: No access, or the required permission is
+                missing (``TASK_PERMISSION_DENIED``, a ``PermissionError``).
         """
         perms = resolve_run_permissions(account_info, control)
         if require == 'task.monitor':
             if run_view(account_info, control) is None:
                 if not perms:
-                    raise PermissionError('Access denied: no permissions for this task')
-                raise PermissionError(f'Permission {require!r} denied for this task')
+                    raise TaskPermissionDenied('Access denied: no permissions for this task')
+                raise TaskPermissionDenied(f'Permission {require!r} denied for this task')
             return control
         if not perms:
-            raise PermissionError('Access denied: no permissions for this task')
+            raise TaskPermissionDenied('Access denied: no permissions for this task')
         if require and require not in perms:
-            raise PermissionError(f'Permission {require!r} denied for this task')
+            raise TaskPermissionDenied(f'Permission {require!r} denied for this task')
         return control
 
     def control_by_key(self, key: str) -> TaskControl:
@@ -1699,9 +1797,11 @@ class TaskServer(DAPBase):
             The control.
 
         Raises:
-            PermissionError: Unauthenticated; not a control id; not the
-                caller's control (or no such control); the required
-                permission is missing; outside a scoped key's endpoints.
+            PermissionError: Unauthenticated; not a control id.
+            TaskPermissionDenied: Not the caller's control (or no such
+                control), the required permission is missing, or outside a
+                scoped key's endpoints (``TASK_PERMISSION_DENIED``, a
+                ``PermissionError``).
         """
         # Step 1: the account and the id's shape
         if account_info is None:
@@ -1712,14 +1812,14 @@ class TaskServer(DAPBase):
             )
 
         # Step 2: the registry hit, then the caller: a foreign or unknown id
-        # reads the same
+        # reads the same, message and code
         control = self._task_control.get(control_id)
         if control is None:
-            raise PermissionError('Access denied: not your control, or it no longer exists')
+            raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
         try:
             self._verify_control(control, account_info, require)
         except PermissionError as exc:
-            raise PermissionError('Access denied: not your control, or it no longer exists') from exc
+            raise TaskPermissionDenied('Access denied: not your control, or it no longer exists') from exc
         check_endpoint_scope(getattr(account_info, 'endpoints', None), control.address)
         return self._check_engine_available(control)
 
@@ -1766,10 +1866,15 @@ class TaskServer(DAPBase):
 
         On each rung the live control answers, else (``start``/``read``) a
         publication that can start one; candidates are ordered by rung, so a
-        live control never beats an earlier rung's publication, and a later
-        rung with several live sources (``TASK_SOURCE_REQUIRED``) never
-        blocks it: that refusal stands only where the rung would have
-        answered. Every probe is an index lookup, never a registry walk.
+        live control never beats an earlier rung's publication. A
+        source-less address is the default source of the version each rung
+        publishes (``_walk_by_default``), in every mode: only that source's
+        run answers it there. A later rung with several live sources and no
+        default (``TASK_SOURCE_REQUIRED``) never blocks an earlier
+        publication: that refusal stands only where the rung would have
+        answered, and only for live sources of the version the rung
+        publishes (a run of a version no longer published is no source of a
+        source-less address). Every probe is an index lookup, never a registry walk.
         Every hit is permission-checked and held to a scoped key's
         ``endpoints``.
 
@@ -1810,7 +1915,9 @@ class TaskServer(DAPBase):
                 caller is not a member of (or not a scoped key's frozen
                 team), another org, outside the key's endpoints scope, or (a
                 ``start``) a scoped key on a publication that is not free
-                (``required='account key'``).
+                (``required='account key'``). Every one but the first and the
+                last is a ``TaskPermissionDenied``: it carries
+                ``TASK_PERMISSION_DENIED``.
             SubscriptionRequiredError: A ``start`` whose caller has no
                 subscription to a subscription-priced publication.
         """
@@ -1851,9 +1958,9 @@ class TaskServer(DAPBase):
             The plan.
 
         Raises:
-            PermissionError: A team root the caller is not a member of (or
-                not a scoped key's frozen team), or an org root naming
-                another org.
+            TaskPermissionDenied: A team root the caller is not a member of
+                (or not a scoped key's frozen team), or an org root naming
+                another org (``TASK_PERMISSION_DENIED``, a ``PermissionError``).
             TaskError: TASK_INVALID_ARGUMENT for a root that names no rung.
         """
         # Step 1: a bare address walks the ladder, the caller's team order on @team
@@ -1873,7 +1980,9 @@ class TaskServer(DAPBase):
         if target.root == KIND_ORG:
             org = getattr(account_info, 'organization', None) or {}
             if target.by_id and target.ref != str(org.get('id') or ''):
-                raise PermissionError(f'{label} is not your active organization: an org root names the active org only')
+                raise TaskPermissionDenied(
+                    f'{label} is not your active organization: an org root names the active org only'
+                )
             return RungPlan(('org',), (), label)
         raise TaskError(TaskError.INVALID_ARGUMENT, f'{label} is not a task root', field='token')
 
@@ -1894,8 +2003,8 @@ class TaskServer(DAPBase):
         ``TASK_NOT_REGISTERED`` naming the rungs, and a refusal on that rung
         is final. The rung's published version is an ordinary call: the
         rung's own control answers. Any other version must be on the
-        publication's registry rail, needs ``task.control`` on a team or the
-        org rung, and on ``@public`` must be ``ready``; it is served by a
+        publication's registry rail and not ``failed``, needs ``task.control``
+        on a team or the org rung, and on ``@public`` must be ``ready``; it is served by a
         control of its own, keyed ``...:<version>`` (``control_key``), under
         the rung's deployment and the rung table's attribution, so it
         coexists with the published-version control and never shares its
@@ -1914,9 +2023,10 @@ class TaskServer(DAPBase):
         Raises:
             TaskError: TASK_INVALID_ARGUMENT (``field='version'``) for a
                 ``@spec`` version; TASK_NOT_REGISTERED when no publication
-                serves the rung, the version is not on its rail, or (attach)
-                no control runs it; TASK_SOURCE_REQUIRED.
-            PermissionError: The caller may not reach the version.
+                serves the rung, the version is not on its rail or failed to
+                deploy, or (attach) no control runs it; TASK_SOURCE_REQUIRED.
+            TaskPermissionDenied: The caller may not reach the version
+                (``TASK_PERMISSION_DENIED``, a ``PermissionError``).
         """
         # Deferred: the account singleton loads after this module
         from ai.account import account
@@ -1944,19 +2054,20 @@ class TaskServer(DAPBase):
         # Step 3: the rung's published version is an ordinary call on that
         # rung. The walk reads the pin again, so it is held to this version:
         # a promotion in between never lets it act on (or start) another one,
+        # a bare name still means this version's default (read from this pin),
         # and when nothing at this version answers there any more, the
         # version is served pinned below
         if target.version == pin.version:
             try:
                 return await self._resolve_on(
-                    account_info, target._replace(version=None), rung_plan, require, mode, expect_version=pin.version
+                    account_info, target._replace(version=None), rung_plan, require, mode, expect_pin=pin
                 )
             except TaskError as e:
                 if e.code != TaskError.NOT_REGISTERED:
                     raise
 
         # Step 4: any other version is on the rail, needs task.control on a
-        # team or the org rung, and on the store must be ready
+        # team or the org rung, on the store must be ready, and did not fail
         deployment = pin.deployment
         entries = await account.deployments_versions(deployment.org_id, deployment.project_id)
         entry = next((e for e in entries if int(e.get('version', 0)) == target.version), None)
@@ -1974,11 +2085,24 @@ class TaskServer(DAPBase):
                 else resolve_org_permissions(account_info)
             )
             if 'task.control' not in perms or (require and require not in perms):
-                raise PermissionError(
+                raise TaskPermissionDenied(
                     f'Version {target.version} is not the published one: it needs task.control on the {pin.rung}'
                 )
         elif pin.rung == 'public' and str(entry.get('state') or '') != 'ready':
-            raise PermissionError(f'@public serves only ready versions; version {target.version} is not one')
+            raise TaskPermissionDenied(f'@public serves only ready versions; version {target.version} is not one')
+        # A version whose deploy failed is served by no rung (the serving gate,
+        # pipe_serving_block_of): its stored content is incomplete, so naming
+        # it reaches it no more than a publication of it would. Checked after
+        # the permission and the store's ready check, so only a caller who may
+        # use the version learns its deploy failed
+        if version_deploy_failed(entries, target.version):
+            raise TaskError(
+                TaskError.NOT_REGISTERED,
+                f'Version {target.version} of {deployment.project_id} failed to deploy and is never served; '
+                'deploy it again',
+                address=target.dotted,
+                rungsTried=[f'@{pin.rung}'],
+            )
 
         # Step 5: the caller's pinned control, attached when registered
         attribution = caller_attribution(
@@ -2051,18 +2175,22 @@ class TaskServer(DAPBase):
         require: Optional[str],
         mode: str,
         *,
-        expect_version: Optional[int] = None,
+        expect_pin: Optional[Pin] = None,
     ) -> Resolution:
         """
         Resolve an unpinned ``target`` on exactly the rungs of ``plan``.
 
         ``attach`` reads registered controls only, live first, then one still
         registered so a run that just finished keeps its final status
-        readable. ``read`` answers the candidate a start would act on, a
+        readable; a rung whose runs of the name are all of a version its
+        publication no longer serves has none, and the walk goes on past it.
+        ``read`` answers the candidate a start would act on, a
         control or a publication, without acting. ``start`` acts on the
         first candidate that can serve, and the store gate stands on the
         control it returns. In both modes a pinned artifact without the
-        named source yields, and the next answers.
+        named source yields, and the next answers. In every mode a bare name
+        is the default source of the version each rung publishes
+        (``_walk_by_default``).
 
         Args:
             account_info: The request's account.
@@ -2071,13 +2199,17 @@ class TaskServer(DAPBase):
                 one rung a version picked.
             require: The permission the request needs.
             mode: ``start``, ``read`` or ``attach``.
-            expect_version: Hold the walk to this version (a ``:N`` call on
-                the rung's published version): a control or publication of
-                another version is passed over, never attached to or started.
+            expect_pin: The publication a ``:N`` call on the rung's published
+                version read: the walk is held to its version (a control or
+                publication of another version is passed over, never attached
+                to or started), and a bare name means its version's default
+                source, whatever the rung publishes by the time it is walked.
 
         Returns:
             The ``Resolution``.
         """
+        # The version the call is held to, when it names one
+        expect_version = expect_pin.version if expect_pin is not None else None
 
         def _held(candidate: Any) -> bool:
             # A held refusal stands; otherwise the candidate's version must
@@ -2089,17 +2221,56 @@ class TaskServer(DAPBase):
 
         rungs: List[str] = []
         if mode == RESOLVE_ATTACH:
+            # A bare name means each rung's default source here as on a start, so a monitor, a stop or a
+            # status reaches the run a call by the same name would answer. Both passes share what the first
+            # read of the publications and their defaults, so the request reads them once
+            reads = _BareNameReads()
             for live_only in (True, False):
-                control = self._walk_rungs(
-                    target.address,
-                    account_info,
-                    require,
-                    live_only,
-                    rungs,
-                    plan,
-                    unattended=True,
-                    expect_version=expect_version,
-                )
+                # The rungs this pass has still to walk, and the ones it tried before them (a refusal names all)
+                walk = plan
+                tried: List[str] = []
+                while True:
+                    try:
+                        control, _pins = await self._walk_by_default(
+                            target.address,
+                            account_info,
+                            require,
+                            live_only,
+                            rungs,
+                            walk,
+                            unattended=True,
+                            expect_pin=expect_pin,
+                            reads=reads,
+                        )
+                    except TaskError as e:
+                        if (
+                            e.code != TaskError.SOURCE_REQUIRED
+                            or getattr(e, 'rung', '') == 'spec'
+                            or expect_version is not None
+                        ):
+                            raise
+                        # An ambiguous rung is read again among the runs of the version it publishes, as a start
+                        # reads it (_candidates): a run of a version no longer published never makes it ambiguous
+                        control, held = self._published_among(
+                            target.address,
+                            account_info,
+                            require,
+                            walk,
+                            (reads.pins or ()) + reads.later_teams,
+                            e,
+                            live_only=live_only,
+                            unattended=True,
+                        )
+                        if held is not None:
+                            raise held from None
+                        # No run of the published version there: the rung has no run of the name, and the attach
+                        # goes on to the rungs after it, as past a rung with no run at all
+                        if control is None:
+                            tried += [rung for rung in rungs if rung not in tried]
+                            walk = _rungs_after(walk, getattr(e, 'rung', ''), getattr(e, 'teamId', ''))
+                            continue
+                    break
+                rungs[:] = tried + [rung for rung in rungs if rung not in tried]
                 if control is not None and _held(control):
                     return Resolution(target, self._check_engine_available(control), None, False)
             raise self._not_registered(target.dotted, rungs, plan)
@@ -2111,9 +2282,7 @@ class TaskServer(DAPBase):
         state_epoch = time.monotonic()
         candidates = [
             c
-            for c in await self._candidates(
-                target.address, account_info, require, rungs, plan, expect_version=expect_version
-            )
+            for c in await self._candidates(target.address, account_info, require, rungs, plan, expect_pin=expect_pin)
             if _held(c)
         ]
         if mode == RESOLVE_READ:
@@ -2213,7 +2382,7 @@ class TaskServer(DAPBase):
         rungs: List[str],
         plan: RungPlan,
         *,
-        expect_version: Optional[int] = None,
+        expect_pin: Optional[Pin] = None,
     ) -> List[Union[TaskControl, Pin, TaskError]]:
         """
         What answers ``parsed`` for this caller on the plan's rungs, in the ladder's order. A pure read.
@@ -2228,11 +2397,26 @@ class TaskServer(DAPBase):
           of a later rung. A
           dormant control (engine stopped on its idle timer) counts as
           registered: its spec stays readable and its next request restarts it.
+        - A source-less address is the default source of the version each
+          rung publishes (``_walk_by_default``): on that rung only the
+          default's run is the caller's control, and when it does not run
+          the rung's publication answers (and starts it). Other live sources
+          are reached by naming them.
         - A rung whose live sources are ambiguous (``TASK_SOURCE_REQUIRED``
-          from the control walk) is HELD at its place in that order: an
-          earlier rung's publication still answers first, and the refusal
-          stands where the rung's control would have stood. On ``@spec`` it
-          is raised at once (nothing comes before it).
+          from the control walk: no default is known there) is HELD at its
+          place in that order: an earlier rung's publication still answers
+          first, and the refusal stands where the rung's control would have
+          stood. On ``@spec`` it is raised at once (nothing comes before it).
+        - A held rung that publishes a version with no default is read again
+          among the live runs of that version (``_published_among``): a run
+          of another version is passed over, so the published version's one
+          live run answers, or its publication does when none runs; several
+          live sources of the published version still hold the refusal, and
+          a run of it the caller may not act on holds its permission refusal
+          there the same way.
+        - A rung whose publication's artifact cannot be read gives no
+          control: its pin keeps the rung's place, and its error is raised
+          when the caller reaches it, so an earlier publication answers first.
 
         Args:
             parsed: The parsed address.
@@ -2240,9 +2424,10 @@ class TaskServer(DAPBase):
             require: The permission the request needs.
             rungs: Filled with the rungs the control walk tried.
             plan: The rungs the target walks.
-            expect_version: A ``:N`` call's version: the control walk passes
-                over controls of every other version before it chooses a
-                source (``_walk_rungs``).
+            expect_pin: The publication a ``:N`` call read: the control walk
+                passes over controls of every other version before it
+                chooses a source (``_walk_rungs``), and a bare name means
+                that version's default (``_walk_by_default``).
 
         Returns:
             The candidates in answer order, each a ``TaskControl``, a ``Pin``
@@ -2252,28 +2437,48 @@ class TaskServer(DAPBase):
         Raises:
             TaskError: TASK_SOURCE_REQUIRED on ``@spec``.
             PermissionError: No permission, or outside the key's endpoints scope.
+            StorageError: The plan's publications cannot be read.
         """
-        # Step 1: the caller's registered control on the plan's rungs; an
-        # ambiguous rung is held at its place in the order (only @spec, which
-        # nothing precedes, raises at once)
+        # Step 1: the caller's registered control on the plan's rungs, a bare
+        # name read as each rung's default source; an ambiguous rung is held
+        # at its place in the order (only @spec, which nothing precedes,
+        # raises at once). What the walk reads is kept even when it raises,
+        # so a held rung reuses the publications it read
         held: Optional[TaskError] = None
+        reads = _BareNameReads()
         try:
-            live = self._walk_rungs(parsed, account_info, require, True, rungs, plan, expect_version=expect_version)
+            live, _pins = await self._walk_by_default(
+                parsed, account_info, require, True, rungs, plan, expect_pin=expect_pin, reads=reads
+            )
         except TaskError as e:
             if e.code != TaskError.SOURCE_REQUIRED or getattr(e, 'rung', '') == 'spec':
                 raise
             live, held = None, e
+        except StorageError:
+            # A rung's publication whose artifact cannot be read: its default is unknown, so the walk chose no
+            # control. Its pin keeps the rung's place below, and reaching it reads the same artifact and raises
+            # there, so an earlier publication still answers first. A failed read of the publications themselves
+            # has nothing to rank
+            if reads.pins is None:
+                raise
+            live = None
         if live is not None and live.rung in ('spec', 'me'):
             return [live]
 
-        # Step 2: the publications, merged with the control by rung rank
-        pins = (
-            (
-                await resolve_pins('pipe', account_info, build_address(*parsed), rungs=plan.published, teams=plan.teams)
-            ).pins
-            if plan.published
-            else ()
-        )
+        # Step 2: the publications (the ones the walk read for the defaults,
+        # when it read them), merged with the control by rung rank
+        if reads.pins is not None:
+            pins: Tuple[Pin, ...] = reads.pins
+        elif plan.published:
+            pins = tuple(
+                (
+                    await resolve_pins(
+                        'pipe', account_info, build_address(*parsed), rungs=plan.published, teams=plan.teams
+                    )
+                ).pins
+            )
+        else:
+            pins = ()
         probe = list(plan.teams)
 
         def _rank(rung: str, team_id: str) -> int:
@@ -2286,7 +2491,19 @@ class TaskServer(DAPBase):
                 return 2 + len(probe)
             return 3 + len(probe)
 
-        # The control, or the held refusal, takes the control's place
+        # Step 3: an ambiguous rung (one whose publication names no default, or that publishes nothing) is read
+        # again among the runs of the version it publishes. A run of a version no longer published stays live for
+        # the requests open on it and until it idles out, and is no source of the published version: it never
+        # makes the bare name ambiguous. A call that names its version (``expect_pin``) is not read again,
+        # because its control walk was already held to that version and a second walk would find the same runs
+        if held is not None and expect_pin is None:
+            live, held = self._published_among(
+                parsed, account_info, require, plan, tuple(pins) + reads.later_teams, held
+            )
+            if live is not None and live.rung == 'me':
+                return [live]
+
+        # Step 4: the control, or the held refusal, takes the control's place
         entry: Optional[Union[TaskControl, TaskError]] = live if live is not None else held
         if live is not None:
             entry_rank: Optional[int] = _rank(live.rung, live.owner_id)
@@ -2310,6 +2527,291 @@ class TaskServer(DAPBase):
             candidates.append(entry)
         return candidates
 
+    def _published_among(
+        self,
+        parsed: Address,
+        account_info: AccountInfo,
+        require: Optional[str],
+        plan: RungPlan,
+        pins: Tuple[Pin, ...],
+        held: TaskError,
+        *,
+        live_only: bool = True,
+        unattended: bool = False,
+    ) -> Tuple[Optional[TaskControl], Optional[TaskError]]:
+        """
+        The answer of a rung whose live sources are ambiguous, read among the runs of the version it publishes.
+
+        Reached only where no default source is known (``_walk_by_default``): a rung whose publication has
+        several sources and no default (a rung with a default resolves to that source's run alone), or a
+        rung that publishes nothing (its refusal stands). A source-less address is a call on the rung's
+        published version, so only the live runs of that
+        version are its sources: the rung is walked again held to the version (``_walk_rungs``'s
+        ``expect_version``, the rule a ``:N`` call on the published version already follows). A run of
+        another version is passed over, never stopped: the requests open on it finish on it, a call naming
+        its source still reaches it (and moves it, ``_start_from_pin``, when the published version has that
+        source), and it leaves on its idle timer like any other run.
+
+        Args:
+            parsed: The parsed address (no source).
+            account_info: The request's account.
+            require: The permission the request needs.
+            plan: The rungs the target walks.
+            pins: The serving publications of the plan's rungs, and of a later team the walk read for itself
+                (``_BareNameReads.later_teams``).
+            held: The ``TASK_SOURCE_REQUIRED`` the control walk raised, naming its rung and team.
+            live_only: Consider only live (or dormant) controls, as the control walk did.
+            unattended: An attach: the walk again falls back to the run with no caller (``_walk_rungs``).
+
+        Returns:
+            ``(control, None)`` when one live run of the published version answers; ``(None, None)`` when
+            none does (the rung's publication then answers, at its place among the candidates); and
+            ``(None, refusal)`` when the rung has no publication (``held`` stands), several live sources
+            of the published version answer (their own ``TASK_SOURCE_REQUIRED``), or, on a read or a start,
+            the caller may not act on its one live run (that ``TaskPermissionDenied``, given the rung and team
+            so it is held at the rung's place).
+
+        Raises:
+            PermissionError: On an attach, no permission, or outside the key's endpoints scope.
+        """
+        # Step 1: the publication of the ambiguous rung (on @team, of the team whose runs were ambiguous);
+        # a rung that publishes nothing has no version to choose by, and its refusal stands
+        rung, team_id = getattr(held, 'rung', ''), getattr(held, 'teamId', '')
+        pin = next((p for p in pins if p.rung == rung and (rung != 'team' or p.deployment.team == team_id)), None)
+        if pin is None:
+            return None, held
+
+        # Step 2: that one rung again, held to its published version; the rungs tried stay the first walk's
+        one_rung = RungPlan((rung,), (team_id,) if rung == 'team' else (), plan.root)
+        try:
+            control = self._walk_rungs(
+                parsed, account_info, require, live_only, [], one_rung, unattended, expect_version=pin.version
+            )
+            return control, None
+        except TaskPermissionDenied as e:
+            # An attach acts on the run it found, so the refusal is its answer. A read or a start ranks the rung
+            # after an earlier publication: the refusal is held at the rung's place, as the ambiguity it replaces
+            # was, and is raised only when the caller reaches it
+            if unattended:
+                raise
+            e.rung, e.teamId = rung, team_id
+            return None, e
+        except TaskError as e:
+            # Several live sources of the published version itself: the caller names one
+            if e.code != TaskError.SOURCE_REQUIRED:
+                raise
+            return None, e
+
+    async def _walk_by_default(
+        self,
+        parsed: Address,
+        account_info: AccountInfo,
+        require: Optional[str],
+        live_only: bool,
+        rungs: List[str],
+        plan: RungPlan,
+        *,
+        unattended: bool = False,
+        expect_pin: Optional[Pin] = None,
+        reads: Optional[_BareNameReads] = None,
+    ) -> Tuple[Optional[TaskControl], Optional[Tuple[Pin, ...]]]:
+        """
+        ``_walk_rungs`` with a two-segment address read as each publishing rung's default source.
+
+        A bare name means the default source of the version a rung publishes (``_published_default``): on
+        that rung only the default's run answers, and its other live sources are reached by naming them.
+        The publications and an artifact are read only for a rung that has controls under the bare name:
+        the walk stops there before checking any of them (``_DefaultUnread``), the rung's default is read,
+        and the walk runs again over the same rungs, in the same order, with the same checks. Where no
+        default is known the live sources decide as before (one answers, several raise
+        ``TASK_SOURCE_REQUIRED``): on ``@spec``, whose run keeps no author's default once started
+        (``_admit_spec`` stamps the run's own source on its pipeline), on a rung that publishes nothing,
+        for a publication with several sources and no default, and, on an attach, for a publication
+        whose artifact cannot be read and, on an attach that names no version, for publications that
+        cannot be read at all. On ``@team`` the default is the one of the team the walk stopped
+        at, a later team's included (``resolve_pins`` gives the first publishing team's alone). A ``:N``
+        call on the rung's published version (``expect_pin``) means that version's default, among
+        that version's runs, read from the publication the call read for it even when the rung has been
+        promoted or withdrawn since. An address that names its source walks as given.
+
+        Args:
+            parsed: The parsed address.
+            account_info: The request's account.
+            require: The permission the request needs.
+            live_only: Consider only live (or dormant) controls.
+            rungs: Filled with the rungs the last walk tried, in order.
+            plan: The rungs (and, on ``@team``, the teams) to walk.
+            unattended: An attach: fall back to the run with no caller (``_walk_rungs``), and read a
+                publication whose artifact cannot be read as one with no default (with no ``expect_pin``,
+                publications that cannot be read as well).
+            expect_pin: The publication a ``:N`` call read: the walk is held to its version
+                (``_walk_rungs``), and on its rung its version's default is the bare name's meaning.
+            reads: What the request has read so far, shared by its walks and filled by this one; None
+                reads afresh.
+
+        Returns:
+            The control the walk resolved (or None), and the plan's publications when the request has
+            read them (None when it has not).
+
+        Raises:
+            TaskError: TASK_SOURCE_REQUIRED.
+            PermissionError: No permission, or outside the key's endpoints scope.
+            StorageError: A start or a read on a publication whose artifact cannot be read.
+            Exception: The failed read of the publications themselves, except on an attach that names no
+                version.
+        """
+        # The version the call is held to, when it names one
+        expect_version = expect_pin.version if expect_pin is not None else None
+
+        # An address that names its source has no default to read
+        if parsed.source is not None:
+            control = self._walk_rungs(
+                parsed, account_info, require, live_only, rungs, plan, unattended, expect_version
+            )
+            return control, None
+
+        async def _pins_of(published: Tuple[str, ...], teams: Tuple[str, ...]) -> Tuple[Pin, ...]:
+            """
+            The serving publications of ``published`` (on ``@team``, of ``teams``) under the bare name.
+
+            An unversioned attach reads registered runs only, and before it learned what a bare name means it
+            read none: a lookup that fails there (the publication rows cannot be read) leaves every rung's
+            default unknown, so the live sources decide, as for an artifact that cannot be read
+            (``_published_default``). A start, a read and a call naming its version surface the failure.
+
+            Raises:
+                TaskError, PermissionError: The lookup's refusals, on every verb.
+                Exception: The failed lookup, except on an unversioned attach.
+            """
+            try:
+                found = await resolve_pins('pipe', account_info, build_address(*parsed), rungs=published, teams=teams)
+            except (TaskError, PermissionError):
+                raise
+            except Exception as e:
+                if not unattended or expect_pin is not None:
+                    raise
+                # Not remembered beyond this request: the next request reads the rows again
+                warning(
+                    f'The publications of {build_address(*parsed)} could not be read ({e}); '
+                    f'a bare name is read as having no default source'
+                )
+                return ()
+            return tuple(found.pins)
+
+        # Each pass reads the default of the one rung the walk stopped at; a rung is read once per request,
+        # so the passes are bounded by the plan's rungs. A call held to the published version means that
+        # version's default as an unpinned call does, among its runs alone
+        if reads is None:
+            reads = _BareNameReads()
+        while True:
+            try:
+                control = self._walk_rungs(
+                    parsed,
+                    account_info,
+                    require,
+                    live_only,
+                    rungs,
+                    plan,
+                    unattended,
+                    expect_version,
+                    defaults=reads.defaults,
+                )
+                return control, reads.pins
+            except _DefaultUnread as unread:
+                slot = unread.slot
+
+            # The plan's publications, read once per request (none known after a failed read on an attach)
+            if reads.pins is None:
+                reads.pins = await _pins_of(plan.published, plan.teams)
+
+            # The rung's default: none for a rung that publishes nothing (on @team, the team the walk stopped at)
+            rung, team_id = slot
+            pin = next(
+                (
+                    p
+                    for p in reads.pins + reads.later_teams
+                    if p.rung == rung and (rung != 'team' or p.deployment.team == team_id)
+                ),
+                None,
+            )
+
+            # @team's publications hold the first publishing team's alone: a later team the walk stopped at (the
+            # caller runs its publication and not the earlier one's) is read for itself, so its own default
+            # decides there, as it does for an address rooted at that team. With no @team publication at all, no
+            # team of the plan publishes
+            if pin is None and rung == 'team' and any(p.rung == 'team' for p in reads.pins):
+                later = await _pins_of(('team',), (team_id,))
+                reads.later_teams += later
+                pin = next(iter(later), None)
+
+            # A call held to a version means that version's default on the rung it read: the publication the call
+            # read decides, whatever the rung publishes by now (a promotion or a withdrawal since leaves that
+            # version's artifact, and so its default, as it was)
+            if expect_pin is not None and slot == (expect_pin.rung, expect_pin.deployment.team):
+                pin = expect_pin
+            reads.defaults[slot] = (
+                await self._published_default(pin, parsed, attach=unattended) if pin is not None else None
+            )
+
+    async def _published_default(self, pin: Pin, parsed: Address, *, attach: bool = False) -> Optional[str]:
+        """
+        The default source of the version ``pin`` publishes: what a bare name means on its rung.
+
+        Read from the publication's artifact by the one source decision a publication answers by
+        (``_artifact_source``), never from a live run's pipeline, whose ``source`` is the source that
+        run was started on. A version's artifact never changes, so its default is read once per process
+        (``_default_sources``, up to ``DEFAULT_SOURCE_CACHE_SIZE`` versions).
+
+        Args:
+            pin: The serving publication.
+            parsed: The parsed two-segment address (no source: the default does not depend on it).
+            attach: An attach (a stop, a monitor, a status), which reads registered runs only: an
+                artifact that cannot be read yields no default rather than refusing the call.
+
+        Returns:
+            The artifact's ``source``, else its one marked source; None when it has several sources
+            and no default, or, on an attach, when the artifact cannot be read.
+
+        Raises:
+            StorageError: The artifact cannot be read (a missing version or file, a sha256 mismatch), on a
+                start or a read: the publication that would answer it is broken, and the call says so.
+        """
+        # Deferred: the account singleton loads after this module
+        from ai.account import account
+
+        # Step 1: a version whose default was read before answers from memory; using it keeps it from
+        # being the next to leave
+        deployment = pin.deployment
+        key = (deployment.org_id, deployment.project_id, pin.version)
+        if key in _default_sources:
+            _default_sources.move_to_end(key)
+            return _default_sources[key]
+
+        # Step 2: the artifact. An attach never read one before it learned what a bare name means, so a
+        # broken artifact must not refuse a stop or a status of the caller's run: there it means no default
+        # is known, and the live sources decide. A start or a read surfaces the error, as the publication's
+        # own start would. The failure is logged without the artifact and never remembered, so a repaired
+        # artifact is read on the next call
+        try:
+            pipeline = await account.deployments_artifact(deployment.org_id, deployment.project_id, pin.version)
+        except StorageError as e:
+            if not attach:
+                raise
+            warning(
+                f'The artifact of {deployment.project_id} v{pin.version} could not be read ({e}); '
+                f'a bare name on its @{pin.rung} publication is read as having no default source'
+            )
+            return None
+
+        # Step 3: the default, by the one source decision a publication answers by
+        source, _present = self._artifact_source(pipeline, parsed)
+
+        # Step 4: remember it, the least recently used version leaving once the bound is passed
+        _default_sources[key] = source
+        while len(_default_sources) > DEFAULT_SOURCE_CACHE_SIZE:
+            _default_sources.popitem(last=False)
+        return source
+
     def _walk_rungs(
         self,
         parsed: Address,
@@ -2320,6 +2822,7 @@ class TaskServer(DAPBase):
         plan: RungPlan,
         unattended: bool = False,
         expect_version: Optional[int] = None,
+        defaults: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
     ) -> Optional[TaskControl]:
         """
         One walk of the plan's rungs over the registry indexes: the first hit, verified, or None.
@@ -2332,14 +2835,23 @@ class TaskServer(DAPBase):
         total, so there is no ambiguity), ``@org`` one probe
         (``org.<orgId>.<userId>.<address>``), and a two-segment address first
         reads the pipe's registered sources. The cost is O(caller's teams x
-        sources) whatever the registry holds. A two-segment address resolves
-        when exactly one source answers; several raise
+        sources) whatever the registry holds. With ``defaults``
+        (``_walk_by_default``) a two-segment address is the default source of
+        the version each rung publishes: on such a rung only that source's run
+        answers. Where no default is known (``@spec``, a rung that publishes
+        nothing, a publication with several sources and no default) it
+        resolves when exactly one source answers; several raise
         ``TASK_SOURCE_REQUIRED``. A run with no caller (a schedule, a
         run-now) is under ``-`` in its key and never answers a caller's data
         request; an attach (``unattended``: a monitor, a stop) falls back to
         it on the team and org rungs when the caller has no control of their
         own there, for a caller who may watch that run (plan 8.3: the team's
-        members with ``task.monitor``, the org's admins).
+        members with ``task.monitor``, the org's admins). A caller whose own
+        controls there are all of another source than the rung's default
+        gets no fallback: a start by the bare name would start the default
+        under their name, never answer with the unattended run, so the
+        attach finds no run of theirs, and their run is reached by naming
+        its source.
 
         Args:
             parsed: The parsed address.
@@ -2354,6 +2866,11 @@ class TaskServer(DAPBase):
                 one): controls of any other version are passed over before
                 the source is chosen, so version 1's live sources never make
                 a source-less call on version 2 ambiguous.
+            defaults: For a two-segment address, the default source of each
+                rung read so far, keyed ``(rung, team id or '')``; None (no
+                default) where the rung publishes nothing or its publication
+                names no default. None walks every source, as an address with
+                its source and ``@spec`` always do.
 
         Returns:
             The control the first answering rung resolved, or None.
@@ -2361,6 +2878,8 @@ class TaskServer(DAPBase):
         Raises:
             TaskError: TASK_SOURCE_REQUIRED.
             PermissionError: No permission, or outside the key's endpoints scope.
+            _DefaultUnread: With ``defaults``, a rung that has controls under
+                the two-segment address and whose default is not in it yet.
         """
         registry = self._task_control
         endpoints = getattr(account_info, 'endpoints', None)
@@ -2398,6 +2917,24 @@ class TaskServer(DAPBase):
                 )
             return candidates[0]
 
+        def _narrowed(found: List[TaskControl], rung: str, owner_id: str) -> List[TaskControl]:
+            """``found`` held to the rung's default source when the address names none and ``defaults`` is given."""
+            # An address with its source, a walk without defaults, and @spec (no publication) keep every source
+            if defaults is None or parsed.source is not None or rung == 'spec' or not found:
+                return found
+            # The rung's default is read before any of its controls is checked or chosen
+            slot = (rung, owner_id if rung == 'team' else '')
+            if slot not in defaults:
+                raise _DefaultUnread(slot)
+            # No default to read: every live source stays a candidate, and several still need a name
+            default = defaults[slot]
+            if default is None:
+                return found
+            return [c for c in found if c.source == default]
+
+        # The rungs (rung, owner id) where the caller has controls of their own, none of the default source
+        narrowed_away: Set[Tuple[str, str]] = set()
+
         def _exact(rung: str, owner_id: str) -> Optional[TaskControl]:
             """The caller's own control on ``rung`` under ``owner_id``: one index probe per full address, the most recent usable one."""
             found = []
@@ -2405,7 +2942,12 @@ class TaskServer(DAPBase):
                 usable = [c for c in registry.lookup(control_key(rung, owner_id, a, user_id)) if _usable(c)]
                 if usable:
                     found.append(usable[0])
-            return _pick(found, rung, owner_id if rung == 'team' else '')
+            # A caller whose own runs here are all of another source than the default is marked, so the
+            # attach's fallback to the unattended run is not taken on this rung
+            own = _narrowed(found, rung, owner_id)
+            if found and not own:
+                narrowed_away.add((rung, owner_id))
+            return _pick(own, rung, owner_id if rung == 'team' else '')
 
         def _no_caller(rung: str, owner_id: str) -> Optional[TaskControl]:
             """
@@ -2426,7 +2968,7 @@ class TaskServer(DAPBase):
                 ]
                 if usable:
                     found.append(usable[0])
-            return _pick(found, rung, owner_id if rung == 'team' else '')
+            return _pick(_narrowed(found, rung, owner_id), rung, owner_id if rung == 'team' else '')
 
         # Step 2: @spec, the caller's own presence. Attach-only, and skipped
         # for a scoped (machine) credential.
@@ -2452,7 +2994,10 @@ class TaskServer(DAPBase):
         if 'team' in plan.rungs:
             rungs.append('@team')
             for team_id in plan.teams:
-                control = _exact('team', team_id) or _no_caller('team', team_id)
+                # The unattended run answers an attach only where the caller has no run of their own
+                control = _exact('team', team_id)
+                if control is None and ('team', team_id) not in narrowed_away:
+                    control = _no_caller('team', team_id)
                 if control is not None and resolve_run_permissions(account_info, control):
                     check_endpoint_scope(endpoints, control.address)
                     return self._verify_control(control, account_info, require)
@@ -2462,10 +3007,10 @@ class TaskServer(DAPBase):
             rungs.append('@org')
             org_id = str((getattr(account_info, 'organization', None) or {}).get('id') or '')
             control = _exact('org', org_id) if org_id else None
-            if control is None and org_id:
+            if control is None and org_id and ('org', org_id) not in narrowed_away:
                 # The run with no caller answers only a caller who may watch it
-                # (the org's admins, plan 8.3; _no_caller filters by it); anyone
-                # else falls through
+                # (the org's admins, plan 8.3; _no_caller filters by it) and has
+                # no run of their own here; anyone else falls through
                 control = _no_caller('org', org_id)
             if control is not None:
                 check_endpoint_scope(endpoints, control.address)
@@ -2600,14 +3145,10 @@ class TaskServer(DAPBase):
         Returns:
             True for a listener or a scan, or a source whose kind cannot be read.
         """
-        from ai.account.node_deploy import pipeline_node_name
-
         component = next((c for c in components if c.get('id') == source), None)
         if component is None:
             return True
-        # A stored pipeline may name a platform node by its rail id (``rocketride.webhook``); the engine and
-        # the resolved nodes know it by its one form, and an unknown name would read as a source of no kind
-        provider = str(pipeline_node_name(component.get('provider')) or '')
+        provider = str(component.get('provider') or '')
         try:
             if nodes is None:
                 kind = provider_source_kind(provider)
@@ -2776,7 +3317,7 @@ class TaskServer(DAPBase):
         if pin.rung == 'team':
             perms = resolve_task_permissions(account_info, attribution.owner_id)
             if not perms or (require and require not in perms):
-                raise PermissionError(f'Permission {require or "task"!r} denied for this task')
+                raise TaskPermissionDenied(f'Permission {require or "task"!r} denied for this task')
         key = control_key(
             pin.rung, attribution.owner_id, address, attribution.caller_id, pin.version if pinned else None
         )
@@ -2853,7 +3394,7 @@ class TaskServer(DAPBase):
             # a caller's control already running is attached to above
             if self_driven and pin.rung == 'team':
                 if 'task.control' not in resolve_task_permissions(account_info, attribution.owner_id):
-                    raise PermissionError("Permission 'task.control' denied for this task")
+                    raise TaskPermissionDenied("Permission 'task.control' denied for this task")
             pipeline['source'] = source
             started = await start_server_task_as_team(
                 self,
@@ -3719,7 +4260,7 @@ class TaskServer(DAPBase):
             caller: The request's account (the connection's, the one the
                 binding's ``_caller`` is minted from): recorded with the
                 binding, so a node's doors resolve their scope for this
-                caller (``door_scope``). None for a binding with no caller.
+                caller (``ai.doors.scope``). None for a binding with no caller.
             dispatch: The request came on the trusted in-process deploy
                 dispatch's connection (``TaskConn.deploy_dispatch``), the one
                 start that holds no credential. Taken from the connection,
@@ -4193,219 +4734,127 @@ class TaskServer(DAPBase):
         """This server's node id (plan 7.4): the first segment of every wire traceId, taken once at startup."""
         return self._node_id
 
-    # ==== The egress service ======================================================
+    # ==== The outbound setting, the keyring and the doors ==========================
 
-    def start_egress(self) -> None:
+    def read_outbound_setting(self) -> None:
         """
-        Start the egress service with the server: it issues the engines' tokens and runs the doors on its core.
+        Read and check the operator's outbound proxy and CA file, and register the keyring: once, as the server starts.
 
-        The service opens the database doors' listener (R7) on its core, and
-        an engine's task file names its ``doors`` port. Configured by the optional ``egress`` section of the server
-        config (``{"enabled": bool, "host": str, "ports": {...}}``): on by
-        default, with 127.0.0.1 as its host. Enabled and not startable (a
-        malformed setting, such as a host that is neither loopback nor a
-        wildcard, or a core that does not start), it raises
-        :class:`EgressStartError` and the server does not boot. Only
-        ``enabled`` false runs the server without it: its engines get no
-        egress block in their task files.
+        ``RR_OUTBOUND_PROXY`` and ``RR_OUTBOUND_CA_FILE`` are checked here, so a value the nodes could not use
+        stops the start (the message names the variable, never the value). Each task reads the same two
+        variables from its own environment, under every runtime (``ai.node``).
+
+        A node's database, vector and graph doors are not started here: they start on the first door request
+        (``ai.doors.service.serve``), and nothing turns them on or off.
 
         Raises:
-            EgressStartError: The service is enabled and cannot start; the
-                message names the setting or the error.
+            OutboundStartError: A value the server cannot use; the message names the variable.
         """
-        # Step 1: the operator's settings; turned off, there is nothing to start
-        settings = self._config.get('egress')
-        if settings is None:
-            settings = {}
-        if not isinstance(settings, dict):
-            raise EgressStartError(f'the "egress" setting must be an object, not {type(settings).__name__}')
-        enabled = settings.get('enabled', True)
-        if not isinstance(enabled, bool):
-            raise EgressStartError('the "egress.enabled" setting must be true or false')
+        from ai.credentials.trust import OperatorBundleError, operator_roots, warn_retired_ca_variables
 
-        # The operator's outbound proxy and CA bundle: checked here, so a value the nodes could not use stops the
-        # start (the message names the variable, never the value). They reach the engines on the egress block
-        # alone, so with the service off they would reach none: refused rather than silently unused
         try:
+            # One form of both, in this process's environment: its tasks inherit what is written here, each
+            # started in a directory of its own, so the CA file is absolute and no symbolic link
+            normalize_environment()
             outbound = read_settings()
-        except OutboundSettingError as e:
+            # The same file as the doors trust it, and a CA variable they once read is named, never silently unread
+            warn_retired_ca_variables()
+            operator_roots()
+        except (OutboundSettingError, OperatorBundleError) as e:
             raise OutboundStartError(str(e)) from None
-        if outbound is not None and not enabled:
-            raise OutboundStartError(
-                'RR_OUTBOUND_PROXY or RR_OUTBOUND_CA_FILE is set, but the "egress.enabled" setting is false: the '
-                'setting reaches the engines only on their egress block; turn the service on or unset both'
-            )
-        # Nor does the block reach a task in a container or a pod yet (egress_admit), whose nodes would go out
-        # directly, around the proxy and without the CA bundle: refused the same way. The runtime is the one
-        # launcher() is built from, read here without building it
-        runtime = self._config.get('runtime') or 'spawn'
-        if outbound is not None and not _egress_reaches(runtime):
-            raise OutboundStartError(
-                f'RR_OUTBOUND_PROXY or RR_OUTBOUND_CA_FILE is set, but tasks run under --runtime={runtime}: the '
-                f'setting reaches the engines only on their egress block, which no {runtime} task gets yet; run '
-                'tasks with --runtime=spawn or unset both'
-            )
         self._outbound = outbound
 
-        # The proxy's password rides every engine's launch line and every node client's proxy URL, and the ambient
+        # The proxy's password is in every task's environment and every node client's proxy URL, and the ambient
         # proxy variables often hold the same one: all of them are masked in every control's text from now on
         credential_scrub.register_operator(outbound.proxy_auth if outbound is not None else '', os.environ)
 
-        # The keyring is the connections' store, whatever the egress setting: nodes read their connections
-        # through the credential call, which needs it
+        # The keyring is the connections' store: nodes read their connections through the credential call
         self._register_default_keyring()
 
-        # Settings of the removed egress proxy, which no longer apply: said once, never silently ignored
-        for removed in ('allow_private', 'refused_ranges'):
-            if removed in settings:
-                warning(f'The "egress.{removed}" setting no longer applies: the egress proxy is removed')
-        if not enabled:
-            # It once kept credentials out of engines (a credentialed node was refused at start); it no longer does
-            warning(
-                'The "egress.enabled" setting is false, which no longer keeps credentials out of engines: '
-                'a node reads its connection itself, whatever this setting says'
-            )
-            debug('The egress service is turned off by the server config')
-            return
-
-        # Step 2: build and start it. Imported here, so a module that cannot
-        # load is a service that does not start, not a server that cannot
-        # import its task module
-        try:
-            from ai.egress.service import EgressService
-
-            service = EgressService(
-                host=settings.get('host') or '127.0.0.1',
-                ports=settings.get('ports') or None,
-                hosted=_is_saas_engine(),
-                # The doors listener (R7) finds a token's engine here, for its bindings and their callers
-                engine_of=self._egress_engines.get,
-            )
-            service.start()
-        except Exception as e:
-            # A bad host, a core that does not start, a library missing: by its kind and text (a server setting,
-            # never a secret)
-            raise EgressStartError(f'{type(e).__name__}: {e}') from e
-
-        # Step 3: set only once it runs: task_file_block and register_engine assume a started service
-        self._egress = service
-        debug('The egress service started: it issues engine tokens and runs the doors listener')
-
-    async def _stop_egress(self) -> None:
-        """Stop the egress service, if one runs; every token it knows dies with it, and the keyring this server registered."""
-        # Step 1: the keyring this server registered goes with it; one an
-        # extension registered stays theirs
+    async def _stop_doors(self) -> None:
+        """Stop the doors, if a request ever started them, and drop the keyring this server registered."""
+        # The keyring this server registered goes; one an extension registered stays theirs
         self._unregister_default_keyring()
 
-        # Step 2: nothing running
-        service = self._egress
-        if service is None:
-            return
-
-        # Step 2: no launch may register on a service that is stopping
-        self._egress = None
-        self._egress_engines.clear()
-
-        # Step 3: stop blocks until the core's thread has ended, so off the loop
+        # Every door handle closes, rolling back
         try:
-            await asyncio.to_thread(service.stop)
+            from ai.doors import service as doors
+
+            await doors.stop()
         except Exception as e:
-            warning(f'The egress service did not stop cleanly: {e!r}')
+            warning(f'The doors did not stop cleanly: {e!r}')
 
     def _register_default_keyring(self) -> None:
         """
-        Give a server that has no keyring the OSS one: ``credentials.json`` beside the server's own state.
+        Give a server that has no keyring the OSS one: ``credentials.json`` in ``<home>/.rocketlib``.
 
-        The file sits in the engine's directory, beside the ``.env`` the OSS
-        account layer keeps the server's variables in; never under the task
-        data path, which every task's ``paths.base`` is. A keyring already
+        The file and its key file, ``credentials.key``, sit in the folder the
+        default account file store is under
+        (:func:`ai.account.store.rocketlib_folder`): the home folder of the
+        user the server runs as, which an engine upgrade leaves in place, and
+        never under the task data path, which every task's ``paths.base`` is.
+        Nodes reach a connection only through the credential call, never by
+        this file's path. Files an older engine kept beside its executable are
+        not read, copied or moved: when they are there and the home folder
+        holds neither file, one warning names both places. A keyring already
         registered (the SaaS extension's database) is kept. Imported here, so
         a module that cannot load is a server with no keyring, every
-        credential failing closed, not one that cannot start.
+        credential failing closed, not one that cannot start. So is a server
+        with no home folder (the temp folder the store falls back to is not
+        one to keep keys in), and, on POSIX, one whose ``.rocketlib`` folder
+        another user could have planted (``FileKeyringBackend`` refuses it).
         """
-        from ai.egress.keyring import keyring_backend, set_keyring_backend
+        from ai.account.store import home_rocketlib_folder
+        from ai.credentials.keyring import keyring_backend, set_keyring_backend
 
         # Step 1: an extension's keyring wins
         if keyring_backend() is not None:
             return
 
-        # Step 2: the file keyring; nothing is read or written until it is used
+        # Step 2: the file keyring in the home folder, which outlives an engine upgrade; nothing is read or
+        # written until it is used, and the first write makes the folder, owner-only (credentials_file). With no
+        # home folder there is none: another local user could make the shared temp folder's .rocketlib first
+        home = home_rocketlib_folder()
+        if home is None:
+            variable = 'USERPROFILE' if os.name == 'nt' else 'HOME'
+            warning(
+                'The server has no keyring, so no node can use a credential: saved connections are unavailable '
+                f'because the server has no home folder ({variable} is not set and none is known for its user)'
+            )
+            return
+        folder = str(home)
+        path = os.path.join(folder, 'credentials.json')
         try:
-            from ai.egress.credentials_file import FileKeyringBackend
+            from ai.credentials.credentials_file import FileKeyringBackend
 
-            backend = FileKeyringBackend(os.path.join(os.path.dirname(sys.executable), 'credentials.json'))
+            backend = FileKeyringBackend(path)
         except Exception as e:
             warning(f'The server has no keyring, so no node can use a credential: {e!r}')
             return
         set_keyring_backend(backend)
         self._default_keyring = backend
 
+        # Step 3: connections an older engine kept in its own folder are only named, never read, copied or
+        # moved, so an upgrade nobody moved them across does not leave an empty connection list unexplained
+        names = ('credentials.json', 'credentials.key')
+        engine_folder = os.path.dirname(sys.executable)
+        left = any(os.path.exists(os.path.join(engine_folder, name)) for name in names)
+        moved = any(os.path.exists(os.path.join(folder, name)) for name in names)
+        if left and not moved:
+            warning(
+                f'Saved connections are now read from {path}; {os.path.join(engine_folder, names[0])} is '
+                f'ignored until it is moved there by hand, with {names[1]} beside it'
+            )
+
     def _unregister_default_keyring(self) -> None:
         """Remove the keyring this server registered, if it is still the registered one."""
         backend, self._default_keyring = self._default_keyring, None
         if backend is None:
             return
-        from ai.egress.keyring import keyring_backend, set_keyring_backend
+        from ai.credentials.keyring import keyring_backend, set_keyring_backend
 
         if keyring_backend() is backend:
             set_keyring_backend(None)
-
-    def egress_admit(self, engine: TaskEngine, runtime: str) -> Optional[Dict[str, Any]]:
-        """
-        Register an engine launch with the egress service: the ``egress`` block of its task file.
-
-        The service mints the launch's token and keeps only its hash; the token
-        goes into the block and from there into the task file alone. The
-        launch is known by its engine id (``next_engine_id``), minted at every
-        start and never reused while the server runs, so the end of one launch
-        can never revoke the next launch of the same engine key.
-
-        Args:
-            engine: The engine being launched; its ``engine_id`` is this launch's.
-            runtime: The runtime launching it (``Launcher.name``).
-
-        Returns:
-            The block, or None with no egress service running or under a
-            runtime the service is not wired for yet (docker and k8s, which
-            also need the address map and, under k8s, TLS).
-        """
-        # Step 1: no egress service, or a runtime it does not serve yet: no block
-        service = self._egress
-        if service is None or not _egress_reaches(runtime):
-            return None
-
-        # Step 2: known before the token exists, so the doors' first question
-        # about this launch has its answer; egress_revoke forgets it
-        engine_id = str(engine.engine_id)
-        self._egress_engines[engine_id] = engine
-
-        # Step 3: the token, and the block that carries it with the addresses, and the operator's outbound
-        # proxy and CA bundle when set (its credentials in a member the task file leaves out)
-        token = service.register_engine(engine_id)
-        return {**service.task_file_block(token, runtime), **launch_members(self._outbound)}
-
-    def egress_revoke(self, engine: TaskEngine) -> None:
-        """
-        The engine launch ended: the egress service refuses its token from now on.
-
-        Called once per run by the engine's own end (``TaskEngine._terminated``),
-        however it ended. Never raises, so the end it is part of always runs.
-
-        Args:
-            engine: The engine whose launch ended.
-        """
-        # Step 1: a launch the egress service never registered has nothing to revoke
-        service = self._egress
-        engine_id = str(engine.engine_id)
-        if service is None or self._egress_engines.get(engine_id) is not engine:
-            return
-
-        # Step 2: forgotten here, then refused there
-        del self._egress_engines[engine_id]
-        try:
-            service.revoke_engine(engine_id)
-        except Exception as e:
-            warning(f'The egress service did not revoke engine {engine_id}: {e!r}')
 
     def retire_door_target(self, target_key: str) -> bool:
         """
@@ -4422,12 +4871,11 @@ class TaskServer(DAPBase):
 
         Returns:
             True when the doors run in this process and the end was posted;
-            False when no egress service or doors listener runs here.
+            False when no door request ever started them here.
         """
-        service = self._egress
-        if service is None:
-            return False
-        return service.retire_door_target(target_key)
+        from ai.doors import service as doors
+
+        return doors.retire_target(target_key)
 
     def _revoked_after(self, control: TaskControl, epoch: float) -> Optional[str]:
         """
@@ -5182,7 +5630,7 @@ class TaskServer(DAPBase):
             True unless the keyring answers the row as an active connection.
         """
         # Deferred: the keyring module loads its backend after this one
-        from ai.egress.keyring import is_internal_type, keyring_backend
+        from ai.credentials.keyring import is_internal_type, keyring_backend
 
         try:
             backend = keyring_backend()
@@ -5494,8 +5942,11 @@ class TaskServer(DAPBase):
         if args.get('env'):
             ignored.append('env')
 
-        # Extract TTL from args (use server-configured default if not provided)
+        # Extract TTL from args (use server-configured default if not provided); a value
+        # that is not a finite number of seconds, 0 or more, is refused before any work
         ttl = args.get('ttl', CONST_DEFAULT_TTL)
+        if ttl is not None:
+            ttl = parse_ttl(ttl)
 
         # The token argument overrides the pipeline-id segment of the address
         # (the spec's project_id). It is an identity choice inside the
@@ -5632,7 +6083,7 @@ class TaskServer(DAPBase):
         # Caller-side settings: they belong to the control and never enter
         # the engine key
         control.trigger = trigger
-        control.ttl = CONST_DEFAULT_TTL if ttl is None else int(ttl)
+        control.ttl = CONST_DEFAULT_TTL if ttl is None else ttl
         control.trace_level = args.get('pipelineTraceLevel')
         control.deployment = deployment
         control.version = version
@@ -5720,14 +6171,20 @@ class TaskServer(DAPBase):
             # a useExisting attach keeps the control's spec and says so
             if use_existing:
                 _note_attached(existing_control)
+            # An attach is activity on the control: its idle ttl runs from
+            # this call, before a dormant engine's start below can take long
+            existing_control.touch()
             # Reusing asks the account nothing about databases: the engine
             # holds none, and each handle a binding opens is authorized at
             # its open, with the binding's own caller (R7 §7.5)
             await self.ensure_engine(existing_control)
             # A wait on a start: a source that runs by itself and already
-            # finished cleanly started (TaskEngine.wait_for_running)
+            # finished cleanly started (TaskEngine.wait_for_running). The
+            # start has settled: the idle clock runs from here, not from
+            # before a start that may have outlasted the ttl
             if wait_for_running:
                 await existing_control.task.wait_for_running(start=True)
+                existing_control.touch()
             return _return_results(existing_control, reused=True)
 
         # The moment the deployment's state is known good: the dispatch's read,
@@ -5793,17 +6250,26 @@ class TaskServer(DAPBase):
             if reused is not None:
                 if use_existing:
                     _note_attached(reused)
+                # An attach is activity on the twin, as on a control found before the gate; once a start
+                # it waited on has settled, its idle clock runs from then
+                reused.touch()
                 if wait_for_running:
                     await reused.task.wait_for_running(start=True)
+                    reused.touch()
                 return _return_results(reused, reused=True)
 
             # A new control attached to an engine another holder already runs:
             # that engine's start told its own holders, not this one, so this
-            # start sends the control's begin, as a request's join does (R59)
+            # start sends the control's begin, as a request's join does (R59).
+            # The control is busy until the join settles, as through a request:
+            # the TTL pass never releases it before the call returns its token,
+            # and its idle clock runs from the join's end
             if not built:
+                control.begin_request()
                 try:
                     await self._announce_joined(control, control.task)
                 finally:
+                    control.end_request()
                     joining.set()
                     if control.restarting is joining:
                         control.restarting = None
@@ -5825,6 +6291,9 @@ class TaskServer(DAPBase):
                         address=control.address,
                         engineKey=control.task.engine_key,
                     ) from exc
+                # The start has settled: the idle clock runs from here, not from the registration before a start
+                # that may have outlasted the ttl
+                control.touch()
 
             # Return formatted results: this call created the control
             return _return_results(control)
@@ -5879,6 +6348,11 @@ class TaskServer(DAPBase):
                 pipeline without its format marker.
             ValueError: The source component is not in the pipeline.
         """
+        # Step 0: a note is no node. The control runs the pipeline without its
+        # notes, so nothing resolved, keyed, written to the task file or
+        # fetched for the run ever meets one (the stored document keeps them)
+        control.pipeline = without_notes(control.pipeline)
+
         # Step 1: the resolved source stamped, and a config for the source
         # component, so a stored pipeline and a started one read the same
         _apply_source_defaults(control.pipeline, control.source)
@@ -5974,12 +6448,6 @@ class TaskServer(DAPBase):
             PermissionError: A spec on ``@public`` declares roots, or names a
                 published node no rung serves its owner.
         """
-        from ai.account.node_deploy import with_node_names
-
-        # Step 0: a node of the platform's namespace is named in one form from here on: `rocketride.<type>`
-        # and `<type>` are the same node, and the engine loads it by its type
-        control.pipeline = with_node_names(control.pipeline)
-
         # The nodes the pipeline names, as the owner's rungs serve them: the published ones (``nodes``,
         # whose versions the server keeps apart on one disk) and the seeded ones (``platform_nodes``), both
         # handed to the run when it asks for its nodes over its data channel (node_fetch). Every lookup of
@@ -6237,7 +6705,7 @@ class TaskServer(DAPBase):
         self,
         control: TaskControl,
         *,
-        ttl: int,
+        ttl: float,
         trace_level: Optional[str],
         conn: Optional[TaskConn],
     ) -> None:
@@ -6255,20 +6723,24 @@ class TaskServer(DAPBase):
         # Step 1: the trace level its next opens bind at
         control.trace_level = trace_level
 
-        # Step 2: a new ttl reaches the hold on the engine of its spec (a
+        # Step 2: a restart is activity on the control, so its idle ttl (a new
+        # one or the one it kept) runs from the restart: dated from the
+        # control's last request, it could expire at the next pass. Only the
+        # control's own clock moves: the engine a moved control left only
+        # finishes requests there and keeps aging (``_apply_spec``)
+        control.last_activity = time.monotonic()
+
+        # Step 3: a new ttl reaches the hold on the engine of its spec (a
         # ttl-0 holder, like a deploy-rail one, keeps an engine from aging)
         # and its idle-expiry schedule; a new schedule entry makes the old one
-        # stale. A moved control's engine is one it moved off: a hold it still
-        # has there only finishes requests and keeps aging (``_apply_spec``),
-        # and the engine it moved to takes the new ttl with its hold
+        # stale (a ttl of 0 is never scheduled). A moved control's engine is
+        # one it moved off: a hold it still has there only finishes requests
+        # and keeps aging, and the engine it moved to takes the new ttl with
+        # its hold
         if ttl != control.ttl:
             control.ttl = ttl
             if control.task is not None and not control.moved and control.key in control.task.holds:
                 control.task.acquire(control.key, ttl, control.ages_engine)
-            # The new ttl runs from the restart, as its caller set it: dated
-            # from the control's last request, a shorter one could expire it
-            # at the next pass (a ttl of 0 is never scheduled)
-            control.last_activity = time.monotonic()
             self._schedule_control(control)
 
     @staticmethod
@@ -7092,7 +7564,9 @@ class TaskServer(DAPBase):
             PermissionError: The control is not the caller's, it was
                 removed while the checks ran, a scoped key restarts a
                 control of a publication that is not free, or a caller other
-                than the run's person sends a changed pipeline.
+                than the run's person sends a changed pipeline. All but the
+                scoped key's refusal carry ``TASK_PERMISSION_DENIED``
+                (``TaskPermissionDenied``).
             SubscriptionRequiredError: The control serves a paid publication
                 the caller's org holds no subscription to.
             TaskError: The spec cannot be keyed (engine_start_failed), breaks
@@ -7178,18 +7652,14 @@ class TaskServer(DAPBase):
             # and ``ttl`` are ignored, and the reply names them (``ignored``).
             # A run with no person (an unattended team, org or public run)
             # has no personal layer to keep
-            from ai.account.node_deploy import with_node_names
-
             launch_args = args
             kept_roots = None
             kept_nodes = None
             compared: Optional[str] = None
             ignored: Optional[List[str]] = None
             if not self._restarts_as_own_person(control, account_info):
-                # The control's pipeline names its nodes in their one form (``_build_spec``, step 0): the body
-                # is compared in that form, so ``rocketride.<type>`` for ``<type>`` is no change
                 compared = _canonical_pipeline(control.pipeline)
-                if _canonical_pipeline(with_node_names(candidate.pipeline)) != compared:
+                if _canonical_pipeline(candidate.pipeline) != compared:
                     raise TaskPermissionDenied(CONST_RESTART_OTHERS_CHANGED)
                 launch_args = self._spec_launch_args(control)
                 kept_roots = control.roots
@@ -7209,7 +7679,7 @@ class TaskServer(DAPBase):
             # restart) is read at step 6
             takes_ttl = 'ttl' in args and ignored is None
             if takes_ttl:
-                candidate.ttl = CONST_DEFAULT_TTL if args['ttl'] is None else int(args['ttl'])
+                candidate.ttl = CONST_DEFAULT_TTL if args['ttl'] is None else parse_ttl(args['ttl'])
             shape = await self._build_spec(
                 candidate,
                 launch_args,
@@ -7235,9 +7705,9 @@ class TaskServer(DAPBase):
             # Then the control as it is after the checks: one terminated
             # meanwhile has nothing left to restart, and one whose deployment
             # was revoked meanwhile goes the way the kill switch takes every
-            # hold
+            # hold. A control gone is refused as control_by_id refuses one, message and code
             if self._task_control.get(control.key) is not control:
-                raise PermissionError('Access denied: not your control, or it no longer exists')
+                raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
             # One a stop is ending (a terminate, an idle expiry) is refused: the
             # restart would move it onto an engine that stop never stops
             self._refuse_stopping(control)
@@ -7287,7 +7757,7 @@ class TaskServer(DAPBase):
                 # while the apply settled its drains (or is still ending the control); an omitted setting keeps the
                 # control's value as it is now
                 if self._task_control.get(control.key) is not control:
-                    raise PermissionError('Access denied: not your control, or it no longer exists')
+                    raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
                 self._refuse_stopping(control)
                 ttl = candidate.ttl if takes_ttl else control.ttl
                 trace_level = (

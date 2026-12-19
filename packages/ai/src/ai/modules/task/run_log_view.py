@@ -77,6 +77,7 @@ SHARED_COUNT_FIELDS = (
     'wordsSize',
     'currentObject',
     'currentSize',
+    'requestsInFlight',
 )
 
 #: The markers of the only stored lines the segment view parses

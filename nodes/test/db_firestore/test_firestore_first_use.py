@@ -148,7 +148,7 @@ def _retried(last):
 _PLUGIN = 'Getting metadata from plugin failed with error: '
 
 #: The egress proxy's UNAUTHENTICATED for a token trade Google refused, as the SDK raises it (google-api-core's
-#: Unauthenticated, its text "401 <details>"): Google's code kept (ai/egress/flows/_cached.py ``_mint``).
+#: Unauthenticated, its text "401 <details>"): Google's code kept (ai/credentials/flows/_cached.py ``_mint``).
 _RELAY_REFUSED = "401 Google refused the firestore connection's service account key ({})"
 
 

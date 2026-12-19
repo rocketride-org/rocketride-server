@@ -290,6 +290,24 @@ def _source_entry(entry: Optional[Mapping[str, Any]], class_types: List[str]) ->
     return 'data'
 
 
+def takes_data(entry: Optional[Mapping[str, Any]]) -> bool:
+    """
+    Whether a source its caller sends data to (an upload, a ``send``) is what its service declares.
+
+    It must be a ``request`` source (``source_kind``: a listener or a scan
+    drives itself and takes no caller's data) entered as data
+    (``_source_entry``: a source entered by tool calls, as the Tools endpoint
+    and the Pipeline Tool are, transfers none).
+
+    Args:
+        entry: The catalog entry for the source's provider, or None.
+
+    Returns:
+        True when callers can send the source data; False for an unknown provider.
+    """
+    return source_kind(entry) == 'request' and _source_entry(entry, _class_types(entry)) == 'data'
+
+
 def _source_lanes(entry: Optional[Mapping[str, Any]]) -> List[str]:
     """
     The lanes a source's service declares on ``_source``, in its order.

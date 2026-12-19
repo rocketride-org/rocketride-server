@@ -33,7 +33,7 @@ class _Obj:
 
     def __init__(self):
         self.response = {}
-        self.url = 'null://Stream/clip'
+        self.url = 'rocketride.null://Stream/clip'
         self.hasMetadata = False
         self.hasName = False
         self.hasPath = False

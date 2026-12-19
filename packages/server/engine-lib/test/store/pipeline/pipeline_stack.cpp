@@ -54,14 +54,14 @@ int indexOf(const engine::store::PipelineStack &stack, const std::string &id) {
 const auto CHAIN = R"({ "schema": 2,
     "source": "hook",
     "components": [
-        { "id": "hook", "provider": "webhook", "config": { "port": 1 } },
-        { "id": "parse", "provider": "parse",
+        { "id": "hook", "provider": "rocketride.webhook", "config": { "port": 1 } },
+        { "id": "parse", "provider": "rocketride.parse",
           "input": [ { "lane": "tags", "from": "hook" } ] },
-        { "id": "embed", "provider": "embedding",
+        { "id": "embed", "provider": "rocketride.embedding",
           "input": [ { "lane": "text", "from": "parse" } ] },
-        { "id": "store", "provider": "qdrant",
+        { "id": "store", "provider": "rocketride.qdrant",
           "input": [ { "lane": "documents", "from": "embed" } ] },
-        { "id": "llm", "provider": "llm_openai",
+        { "id": "llm", "provider": "rocketride.llm_openai",
           "input": [ { "lane": "questions", "from": "parse" },
                      { "lane": "questions", "from": "hook" } ] }
     ]
@@ -73,17 +73,17 @@ const auto CHAIN = R"({ "schema": 2,
 const auto CHAIN_SHUFFLED = R"({ "schema": 2,
     "source": "src_9",
     "components": [
-        { "id": "z_answer", "provider": "llm_openai", "name": "Answer",
+        { "id": "z_answer", "provider": "rocketride.llm_openai", "name": "Answer",
           "config": { "model": "gpt-5" }, "ui": { "position": { "x": 4 } },
           "input": [ { "from": "src_9", "lane": "questions" },
                      { "from": "a_parser", "lane": "questions" } ] },
-        { "id": "q_vectors", "provider": "qdrant", "config": { "host": "h" },
+        { "id": "q_vectors", "provider": "rocketride.qdrant", "config": { "host": "h" },
           "input": [ { "lane": "documents", "from": "m_embedder" } ] },
-        { "id": "a_parser", "provider": "parse",
+        { "id": "a_parser", "provider": "rocketride.parse",
           "input": [ { "lane": "tags", "from": "src_9" } ] },
-        { "id": "m_embedder", "provider": "embedding",
+        { "id": "m_embedder", "provider": "rocketride.embedding",
           "input": [ { "lane": "text", "from": "a_parser" } ] },
-        { "id": "src_9", "provider": "webhook", "config": { "port": 2 } }
+        { "id": "src_9", "provider": "rocketride.webhook", "config": { "port": 2 } }
     ]
 })"_json;
 
@@ -92,14 +92,14 @@ const auto CHAIN_SHUFFLED = R"({ "schema": 2,
 const auto SYMMETRIC = R"({ "schema": 2,
     "source": "chat",
     "components": [
-        { "id": "chat", "provider": "chat" },
-        { "id": "left_llm", "provider": "llm_openai",
+        { "id": "chat", "provider": "rocketride.chat" },
+        { "id": "left_llm", "provider": "rocketride.llm_openai",
           "input": [ { "lane": "questions", "from": "chat" } ] },
-        { "id": "right_llm", "provider": "llm_openai",
+        { "id": "right_llm", "provider": "rocketride.llm_openai",
           "input": [ { "lane": "questions", "from": "chat" } ] },
-        { "id": "left_out", "provider": "response_answers",
+        { "id": "left_out", "provider": "rocketride.response_answers",
           "input": [ { "lane": "answers", "from": "left_llm" } ] },
-        { "id": "right_out", "provider": "response_answers",
+        { "id": "right_out", "provider": "rocketride.response_answers",
           "input": [ { "lane": "answers", "from": "right_llm" } ] }
     ]
 })"_json;
@@ -108,15 +108,15 @@ const auto SYMMETRIC = R"({ "schema": 2,
 const auto SYMMETRIC_SWAPPED = R"({ "schema": 2,
     "source": "c",
     "components": [
-        { "id": "b2", "provider": "response_answers",
+        { "id": "b2", "provider": "rocketride.response_answers",
           "input": [ { "lane": "answers", "from": "a2" } ] },
-        { "id": "b1", "provider": "response_answers",
+        { "id": "b1", "provider": "rocketride.response_answers",
           "input": [ { "lane": "answers", "from": "a1" } ] },
-        { "id": "a2", "provider": "llm_openai",
+        { "id": "a2", "provider": "rocketride.llm_openai",
           "input": [ { "lane": "questions", "from": "c" } ] },
-        { "id": "a1", "provider": "llm_openai",
+        { "id": "a1", "provider": "rocketride.llm_openai",
           "input": [ { "lane": "questions", "from": "c" } ] },
-        { "id": "c", "provider": "chat" }
+        { "id": "c", "provider": "rocketride.chat" }
     ]
 })"_json;
 
@@ -125,14 +125,14 @@ const auto SYMMETRIC_SWAPPED = R"({ "schema": 2,
 const auto ASYMMETRIC = R"({ "schema": 2,
     "source": "chat",
     "components": [
-        { "id": "chat", "provider": "chat" },
-        { "id": "x", "provider": "llm_openai",
+        { "id": "chat", "provider": "rocketride.chat" },
+        { "id": "x", "provider": "rocketride.llm_openai",
           "input": [ { "lane": "questions", "from": "chat" } ] },
-        { "id": "y", "provider": "llm_openai",
+        { "id": "y", "provider": "rocketride.llm_openai",
           "input": [ { "lane": "questions", "from": "chat" } ] },
-        { "id": "x_out", "provider": "response_text",
+        { "id": "x_out", "provider": "rocketride.response_text",
           "input": [ { "lane": "answers", "from": "x" } ] },
-        { "id": "y_out", "provider": "response_answers",
+        { "id": "y_out", "provider": "rocketride.response_answers",
           "input": [ { "lane": "answers", "from": "y" } ] }
     ]
 })"_json;
@@ -141,14 +141,14 @@ const auto ASYMMETRIC = R"({ "schema": 2,
 const auto ASYMMETRIC_SWAPPED = R"({ "schema": 2,
     "source": "chat",
     "components": [
-        { "id": "chat", "provider": "chat" },
-        { "id": "y", "provider": "llm_openai",
+        { "id": "chat", "provider": "rocketride.chat" },
+        { "id": "y", "provider": "rocketride.llm_openai",
           "input": [ { "lane": "questions", "from": "chat" } ] },
-        { "id": "x", "provider": "llm_openai",
+        { "id": "x", "provider": "rocketride.llm_openai",
           "input": [ { "lane": "questions", "from": "chat" } ] },
-        { "id": "y_out", "provider": "response_text",
+        { "id": "y_out", "provider": "rocketride.response_text",
           "input": [ { "lane": "answers", "from": "y" } ] },
-        { "id": "x_out", "provider": "response_answers",
+        { "id": "x_out", "provider": "rocketride.response_answers",
           "input": [ { "lane": "answers", "from": "x" } ] }
     ]
 })"_json;
@@ -158,16 +158,16 @@ const auto ASYMMETRIC_SWAPPED = R"({ "schema": 2,
 const auto AGENT = R"({ "schema": 2,
     "source": "chat",
     "components": [
-        { "id": "chat", "provider": "chat" },
-        { "id": "agent", "provider": "agent_crewai",
+        { "id": "chat", "provider": "rocketride.chat" },
+        { "id": "agent", "provider": "rocketride.agent_crewai",
           "input": [ { "lane": "questions", "from": "chat" } ] },
-        { "id": "tool_b", "provider": "tool_http",
+        { "id": "tool_b", "provider": "rocketride.tool_http",
           "control": [ { "classType": "tool", "from": "agent" } ] },
-        { "id": "brain", "provider": "llm_openai",
+        { "id": "brain", "provider": "rocketride.llm_openai",
           "control": [ { "classType": "llm", "from": "agent" } ] },
-        { "id": "tool_a", "provider": "tool_python",
+        { "id": "tool_a", "provider": "rocketride.tool_python",
           "control": [ { "classType": "tool", "from": "agent" } ] },
-        { "id": "orphan", "provider": "llm_openai" }
+        { "id": "orphan", "provider": "rocketride.llm_openai" }
     ]
 })"_json;
 }  // namespace
@@ -224,10 +224,10 @@ TEST_CASE("store::pipelineStack") {
         // Each response follows its own llm in both
         for (const auto *stack : {&*first, &*second}) {
             for (const auto &entry : stack->components) {
-                if (entry.provider != "response_answers") continue;
+                if (entry.provider != "rocketride.response_answers") continue;
                 REQUIRE(entry.inputs.size() == 1);
                 REQUIRE(stack->components[entry.inputs[0].first].provider ==
-                        "llm_openai");
+                        "rocketride.llm_openai");
             }
         }
     }
@@ -250,8 +250,10 @@ TEST_CASE("store::pipelineStack") {
         auto stack = computePipelineStack(AGENT, "chat");
         REQUIRE_NO_ERROR(stack);
         REQUIRE(providersOf(*stack) ==
-                std::vector<std::string>{"chat", "agent_crewai", "llm_openai",
-                                         "tool_http", "tool_python"});
+                std::vector<std::string>{
+                    "rocketride.chat", "rocketride.agent_crewai",
+                    "rocketride.llm_openai", "rocketride.tool_http",
+                    "rocketride.tool_python"});
         REQUIRE(indexOf(*stack, "orphan") == -1);
 
         // The llm's control edge names the agent by its index
@@ -274,7 +276,7 @@ TEST_CASE("store::pipelineStack") {
     // A provider change is another shape
     SECTION("a provider change changes the hash") {
         auto changed = CHAIN;
-        changed["components"][4]["provider"] = "llm_anthropic";
+        changed["components"][4]["provider"] = "rocketride.llm_anthropic";
         auto first = computePipelineStack(CHAIN, "hook");
         auto second = computePipelineStack(changed, "hook");
         REQUIRE_NO_ERROR(first);
@@ -321,7 +323,7 @@ TEST_CASE("store::pipelineStack") {
         REQUIRE_NO_ERROR(stack);
         REQUIRE(indexOf(*stack, "z") < indexOf(*stack, "a"));
         REQUIRE(stack->components[indexOf(*stack, "z")].provider ==
-                "tool_http");
+                "rocketride.tool_http");
 
         auto original = computePipelineStack(AGENT, "chat");
         REQUIRE_NO_ERROR(original);

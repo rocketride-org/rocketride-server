@@ -47,7 +47,7 @@ def _llm_nodes() -> list:
     """Every node directory with an LLM or vision protocol, with its protocols."""
     nodes = []
     for node_dir in sorted(path for path in _NODES.iterdir() if path.is_dir()):
-        protocols = [p for p in _protocols(node_dir) if p.startswith(('llm_', 'image_vision_'))]
+        protocols = [p for p in _protocols(node_dir) if p.startswith(('rocketride.llm_', 'rocketride.image_vision_'))]
         if protocols:
             nodes.append((node_dir, protocols))
     return nodes
@@ -115,7 +115,10 @@ def test_each_llm_node_names_itself_on_its_usage_counters(node_dir, protocols):
     for protocol in protocols:
         named = usage_provider_name(protocol)
         assert named and not named.startswith(('llm_', 'image_', 'vision_')), (protocol, named)
-        assert named != 'openai' or protocol in ('llm_openai', 'image_vision_openai'), (protocol, named)
+        assert named != 'openai' or protocol in ('rocketride.llm_openai', 'rocketride.image_vision_openai'), (
+            protocol,
+            named,
+        )
 
     # The IGlobal builds its Chat with the node's own provider name
     assert _chat_gets_the_provider(node_dir / 'IGlobal.py'), node_dir.name
@@ -144,8 +147,8 @@ def test_only_a_providers_text_and_vision_nodes_share_a_name():
             by_name.setdefault(usage_provider_name(protocol), set()).add(protocol)
     shared = {name: sorted(protocols) for name, protocols in by_name.items() if len(protocols) > 1}
     assert shared == {
-        'gemini': ['image_vision_gemini', 'llm_gemini'],
-        'mistral': ['image_vision_mistral', 'llm_mistral'],
-        'ollama': ['image_vision_ollama', 'llm_ollama'],
-        'openai': ['image_vision_openai', 'llm_openai'],
+        'gemini': ['rocketride.image_vision_gemini', 'rocketride.llm_gemini'],
+        'mistral': ['rocketride.image_vision_mistral', 'rocketride.llm_mistral'],
+        'ollama': ['rocketride.image_vision_ollama', 'rocketride.llm_ollama'],
+        'openai': ['rocketride.image_vision_openai', 'rocketride.llm_openai'],
     }

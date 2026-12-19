@@ -22,12 +22,12 @@ Save this as `chat.pipe`:
   "components": [
     {
       "id": "source_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "config": {}
     },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": {
         "model": "gpt-4o-mini"
       },
@@ -37,7 +37,7 @@ Save this as `chat.pipe`:
     },
     {
       "id": "target_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {},
       "input": [
         { "lane": "answers", "from": "llm_1" }
@@ -58,7 +58,7 @@ requirement it recorded for `llm_1` and refuses an Anthropic connection.
 ```json
 {
   "id": "llm_1",
-  "provider": "llm_anthropic",
+  "provider": "rocketride.llm_anthropic",
   "config": {
     "model": "claude-sonnet-4-6"
   },
@@ -165,13 +165,48 @@ answer, a string that starts with `**LLM error**`, and the object has no
 `error` key, so also check the answer text. Each
 result list under `body` has one entry per result the response node collected.
 
+### Parameters
+
+The query string sets the pipeline's public parameters, the names its
+`parameters` map exposes (an SDK caller passes the same names as `params`).
+Every object the request sends runs with them. For a pipeline that exposes an
+integer `maxEdge` and a list of text `tags`:
+
+```bash
+curl -X POST "http://localhost:5565/webhook/rocketride.photos.source_1?maxEdge=1024&tags=red&tags=blue" \
+  -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
+  -F "file=@photo.jpg"
+```
+
+- Each value is converted to the type its parameter declares. An integer or
+  number parameter takes `5` or `0.25`; a boolean takes `true`, `false`, `1`,
+  `0`, `yes`, `no`, `on` or `off` in any case; a text parameter keeps the
+  value as sent (`?code=007` stays `007`).
+- For a list parameter, repeat the key: `?tags=red&tags=blue` is
+  `["red", "blue"]` and `?tags=red` is `["red"]`. Each item is converted to
+  the list's item type the same way. Any other parameter takes its key once;
+  a repeated key is refused.
+- An empty value (`?flag=`) on an integer, number or boolean parameter sets
+  nothing: the pipeline's configured value applies. On a text parameter it
+  is the empty string.
+- `teamId`, `runKind`, `auth` and `token` are not parameters. The address
+  rides the path and the key the `Authorization` header; a request that
+  carries one of these names is refused.
+
+A refusal before the pipeline is reached (a reserved name, a repeated key on
+a parameter that takes one value) answers `400` with `"status": "Error"` and
+a message naming the parameter. A value the parameter does not accept (text
+where it declares a number, a number out of its bounds, a name the pipeline
+does not expose) fails the object instead: the object gets an `error` whose
+`code` is `TASK_PARAM_REJECTED` and whose message names the parameter.
+
 ## Use the Chat UI variant
 
 Swap `webhook` for `chat` to get a browser-based chat window instead of a raw
 HTTP endpoint, no `curl` required:
 
 ```json
-{ "id": "source_1", "provider": "chat" }
+{ "id": "source_1", "provider": "rocketride.chat" }
 ```
 
 Restart the pipeline. `start` does not print an address. You chat with it in
@@ -197,7 +232,7 @@ Give the LLM a persona by adding a `prompt` node:
 ```json
 {
   "id": "prompt_1",
-  "provider": "prompt",
+  "provider": "rocketride.prompt",
   "config": {
     "instructions": ["You are a helpful assistant that answers questions concisely."]
   },

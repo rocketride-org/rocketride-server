@@ -52,13 +52,13 @@ function makePipeline(projectId: string) {
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
+				provider: 'rocketride.webhook',
 				name: 'Test webhook',
-				config: { hideForm: true, mode: 'Source', type: 'webhook' },
+				config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: 'response_1',
-				provider: 'response',
+				provider: 'rocketride.response',
 				config: { lanes: [] },
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
@@ -83,19 +83,19 @@ function makeScanPipeline(projectId: string) {
 		components: [
 			{
 				id: SCAN_SOURCE,
-				provider: 'filesys',
+				provider: 'rocketride.filesys',
 				name: 'Test files',
-				config: { mode: 'Source', type: 'filesys', include: [] },
+				config: { mode: 'Source', type: 'rocketride.filesys', include: [] },
 			},
 			{
 				id: 'parse_1',
-				provider: 'parse',
+				provider: 'rocketride.parse',
 				config: {},
 				input: [{ lane: 'tags', from: SCAN_SOURCE }],
 			},
 			{
 				id: 'response_1',
-				provider: 'response',
+				provider: 'rocketride.response',
 				config: { lanes: [] },
 				input: [{ lane: 'text', from: 'parse_1' }],
 			},
