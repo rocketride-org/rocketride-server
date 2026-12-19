@@ -581,3 +581,19 @@ def test_build_providers_shuts_down_tracer_when_metric_setup_fails(monkeypatch):
         build_providers(BridgeConfigStub(endpoint='https://collector:4318'))
 
     assert len(shut_down) == 1, 'tracer provider was left running after metric setup failed'
+
+
+def test_http_exporters_preserve_compression_encoding_over_conflicting_explicit_header(monkeypatch):
+    """Explicit Content-Encoding headers must not mislabel compressed OTLP/HTTP payloads."""
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_COMPRESSION', 'gzip')
+    config = BridgeConfigStub(
+        endpoint='https://collector:4318',
+        headers={'Content-Encoding': 'identity', 'x-api-key': 'k1'},
+    )
+    for builder in (_build_span_exporter, _build_metric_exporter):
+        exporter = builder(config)
+        hdrs = _exporter_headers(exporter)
+        encoding_keys = [k for k in hdrs if k.lower() == 'content-encoding']
+        assert encoding_keys == ['content-encoding']
+        assert hdrs['content-encoding'] == 'gzip'
+        assert hdrs['x-api-key'] == 'k1'

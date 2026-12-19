@@ -143,6 +143,15 @@ def _no_redirect_session() -> Any:
     return _NoRedirectSession()
 
 
+def _compression_header(exporter: Any) -> Optional[str]:
+    """Return the exporter's active compression encoding, or None when uncompressed."""
+    compression = getattr(exporter, '_compression', None)
+    comp_val = getattr(compression, 'value', None)
+    if isinstance(comp_val, str) and comp_val != 'none':
+        return comp_val
+    return None
+
+
 def _default_http_headers(exporter: Any) -> Dict[str, str]:
     """Return the OTLP/HTTP exporter's built-in transport headers (without env-var headers)."""
     try:
@@ -151,9 +160,8 @@ def _default_http_headers(exporter: Any) -> Dict[str, str]:
         defaults = {k.lower(): v for k, v in _OTLP_HTTP_HEADERS.items()}
     except ImportError:
         defaults = {'content-type': 'application/x-protobuf'}
-    compression = getattr(exporter, '_compression', None)
-    comp_val = getattr(compression, 'value', None)
-    if isinstance(comp_val, str) and comp_val != 'none':
+    comp_val = _compression_header(exporter)
+    if comp_val is not None:
         defaults['content-encoding'] = comp_val
     return defaults
 
@@ -185,7 +193,18 @@ def _replace_http_headers(exporter: Any, explicit_headers: Dict[str, str]) -> No
         return
 
     rebuilt = _default_http_headers(exporter)
-    rebuilt.update(explicit_headers)
+    for key, value in explicit_headers.items():
+        for existing in [ek for ek in rebuilt if ek.lower() == key.lower()]:
+            del rebuilt[existing]
+        rebuilt[key] = value
+    # Preserve the exporter's selected compression encoding: the HTTP exporter
+    # compresses the payload independently of the header, so explicit headers
+    # must not overwrite Content-Encoding and mislabel compressed bytes.
+    comp_val = _compression_header(exporter)
+    if comp_val is not None:
+        for existing in [ek for ek in rebuilt if ek.lower() == 'content-encoding']:
+            del rebuilt[existing]
+        rebuilt['content-encoding'] = comp_val
 
     old_keys = set(target.keys())
     target.clear()
