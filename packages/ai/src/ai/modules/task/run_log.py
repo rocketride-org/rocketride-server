@@ -2534,11 +2534,14 @@ class RunLogReader:
             # is decoded (state building needs them all) BEFORE range filters,
             # so a page that starts mid-segment still reconstructs correctly.
             decoder = SegmentDecoder()
-            for line in await self._read_segment_lines(int(seg['id'])):
+            for line in await self._read_segment_lines(int(seg['id']), uploaded=seg.get('state') == 'uploaded'):
                 try:
                     msg = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+                except json.JSONDecodeError as exc:
+                    from rocketlib import warning
+
+                    warning(f'Run-log segment {seg["id"]} of {self._stream} contains a corrupt line: {exc}')
+                    raise ValueError(f'Corrupt JSONL line in run-log segment {seg["id"]} of {self._stream}') from exc
 
                 # Keyframe preambles are container metadata, not events.
                 if msg.get('type') == 'keyframe':
@@ -2604,7 +2607,7 @@ class RunLogReader:
             return int(segments[idx + 1].get('seq') or 0) - 1
         return 2**62
 
-    async def _read_segment_lines(self, seg_id: int) -> List[str]:
+    async def _read_segment_lines(self, seg_id: int, *, uploaded: bool = True) -> List[str]:
         """
         Read the JSONL lines of one segment — spool first, store fallback.
 
@@ -2618,26 +2621,47 @@ class RunLogReader:
 
         Args:
             seg_id: Segment number within this stream.
+            uploaded: Whether the catalog marks this segment as durably uploaded.
+                Missing un-uploaded (crashed-process spool) segments return ``[]``;
+                missing uploaded segments and all non-not-found I/O errors warn and raise.
 
         Returns:
             The segment's non-empty lines (a segment is bounded at 16 MB,
             so whole-segment reads are the page ceiling by design).
         """
+        spool_err: Optional[OSError] = None
         local_path = self._spool_path(seg_id)
         if os.path.exists(local_path):
             LEASES.acquire(local_path)
             try:
                 with open(local_path, encoding='utf-8') as f:
                     return [line for line in f if line.strip()]
-            except OSError:
-                pass  # fall through to the store copy
+            except FileNotFoundError:
+                pass  # raced with delete after upload; fall through to store
+            except OSError as exc:
+                spool_err = exc  # fall through to the store copy if uploaded
             finally:
                 LEASES.release(local_path)
 
         try:
             raw = await self._store.read(self._segment_path(seg_id))
-        except Exception:
-            return []
+        except StorageNotFoundError as exc:
+            if spool_err is not None:
+                from rocketlib import warning
+
+                warning(f'Run-log segment {seg_id} of {self._stream} could not be read from spool: {spool_err}')
+                raise spool_err from None
+            if not uploaded:
+                return []
+            from rocketlib import warning
+
+            warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
+            raise
+        except Exception as exc:
+            from rocketlib import warning
+
+            warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
+            raise
         text = raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
         return [line for line in text.splitlines() if line.strip()]
 
@@ -2724,21 +2748,34 @@ class RunLogReader:
         Raises:
             FileNotFoundError: When the segment exists in neither location.
         """
+        spool_err: Optional[OSError] = None
         local_path = self._spool_path(seg_id)
         if os.path.exists(local_path):
             LEASES.acquire(local_path)
             try:
                 with open(local_path, 'rb') as f:
                     return f.read()
-            except OSError:
-                pass  # fall through to the store copy
+            except FileNotFoundError:
+                pass  # raced with delete after upload; fall through to store
+            except OSError as exc:
+                spool_err = exc  # fall through to the store copy if uploaded
             finally:
                 LEASES.release(local_path)
 
         try:
             raw = await self._store.read(self._segment_path(seg_id))
-        except Exception as e:
-            raise FileNotFoundError(f'segment {seg_id} not found in spool or store') from e
+        except StorageNotFoundError as exc:
+            if spool_err is not None:
+                from rocketlib import warning
+
+                warning(f'Run-log segment {seg_id} of {self._stream} could not be read from spool: {spool_err}')
+                raise spool_err from None
+            raise FileNotFoundError(f'segment {seg_id} not found in spool or store') from exc
+        except Exception as exc:
+            from rocketlib import warning
+
+            warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
+            raise
         return raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode('utf-8')
 
     # -------------------------------------------------------------------------
