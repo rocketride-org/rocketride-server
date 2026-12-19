@@ -2537,6 +2537,136 @@ def test_unrelated_cache_method_and_non_config_iglobal_attr_are_allowed(tmp_path
     assert rules(node) == []
 
 
+def test_list_slice_copy_is_allowed_while_slice_assign_and_index_mutation_are_refused(tmp_path):
+    allowed = write_node(
+        tmp_path,
+        {
+            'IInstance.py': (
+                '_ROWS = []\n'
+                'def f(row):\n'
+                '    _ROWS[:].append(row)\n'
+                '    copy = _ROWS[:]\n'
+                '    copy.append(row)\n'
+                '    return copy\n'
+            )
+        },
+    )
+    assert rules(allowed) == []
+
+    for idx, bad_source in enumerate(
+        (
+            '_ROWS = []\ndef f(row):\n    _ROWS[:] = [row]\n',
+            '_ROWS = [[]]\ndef f(row):\n    _ROWS[0].append(row)\n',
+        )
+    ):
+        sub = tmp_path / f'bad_{idx}'
+        sub.mkdir()
+        bad = write_node(sub, {'IInstance.py': bad_source})
+        assert rules(bad) == ['module-cache']
+
+
+def test_shadowed_namespace_builtins_are_allowed(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': (
+                'import sys\n'
+                'def f(self, globals, vars, setattr):\n'
+                "    globals()['tag'] = self.config.tag\n"
+                "    vars(sys.modules[__name__])['tag'] = self.config.tag\n"
+                "    setattr(sys.modules[__name__], 'tag', self.config.tag)\n"
+            )
+        },
+    )
+    assert rules(node) == []
+
+
+def test_nested_global_rebind_propagates_captured_config_taint_without_shadowed_params(tmp_path):
+    captured_dir = tmp_path / 'captured'
+    captured_dir.mkdir()
+    bad = write_node(
+        captured_dir,
+        {
+            'IInstance.py': (
+                "TAG = ''\n"
+                'def outer(self):\n'
+                '    value = self.config.tag\n'
+                '    def inner():\n'
+                '        global TAG\n'
+                '        label = value.strip()\n'
+                '        TAG = label\n'
+                '    inner()\n'
+            )
+        },
+    )
+    assert rules(bad) == ['module-cache']
+
+    shadowed_dir = tmp_path / 'shadowed'
+    shadowed_dir.mkdir()
+    shadowed = write_node(
+        shadowed_dir,
+        {
+            'IInstance.py': (
+                "TAG = ''\n"
+                'def outer(self):\n'
+                '    value = self.config.tag\n'
+                '    def inner(value):\n'
+                '        global TAG\n'
+                '        label = value.strip()\n'
+                '        TAG = label\n'
+                "    inner('const')\n"
+            )
+        },
+    )
+    assert rules(shadowed) == []
+
+
+def test_chained_iglobal_attr_and_aliased_memoised_function_are_refused(tmp_path):
+    chained_dir = tmp_path / 'chained'
+    chained_dir.mkdir()
+    chained = write_node(
+        chained_dir,
+        {
+            'IGlobal.py': (
+                'class IGlobal(IGlobalBase):\n'
+                '    def beginGlobal(self):\n'
+                '        self.raw = self.config.url\n'
+                "        self.url = self.raw.rstrip('/')\n"
+                '    def endGlobal(self):\n'
+                '        self.raw = self.url = None\n'
+            ),
+            'IInstance.py': (
+                'import functools\n'
+                '@functools.cache\n'
+                'def build(u):\n'
+                '    return u\n'
+                'get = build\n'
+                'def f(self):\n'
+                '    return get(self.IGlobal.url)\n'
+            ),
+        },
+    )
+    assert rules(chained) == ['module-cache']
+
+    shadowed_dir = tmp_path / 'shadowed_alias'
+    shadowed_dir.mkdir()
+    shadowed_alias = write_node(
+        shadowed_dir,
+        {
+            'IInstance.py': (
+                'import functools\n'
+                '@functools.cache\n'
+                'def build(u):\n'
+                '    return u\n'
+                'def f(self, build):\n'
+                '    get = build\n'
+                '    return get(self.config.tag)\n'
+            )
+        },
+    )
+    assert rules(shadowed_alias) == []
+
+
 def test_a_parameter_or_local_named_like_a_module_container_is_not_the_module(tmp_path):
     node = write_node(
         tmp_path,
