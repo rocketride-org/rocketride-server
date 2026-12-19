@@ -7610,6 +7610,14 @@ class TaskServer(DAPBase):
                 engineKey=engine_key,
             )
 
+        def _release_failed_error() -> TaskError:
+            return TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'Task "{control.id}" could not release retired resources on engine "{engine_key}"',
+                address=control.address,
+                engineKey=engine_key,
+            )
+
         async def _shield(task: asyncio.Task) -> bool:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -7636,14 +7644,16 @@ class TaskServer(DAPBase):
             if current is None:
                 continue
             if current.release is not None and current.release is not task:
-                await _shield(current.release)
+                if not await _shield(current.release) and drain.engine.state is EngineState.RUNNING:
+                    raise _release_failed_error()
                 continue
             retry = self._release_control_globals(drain.engine, control)
             if retry is not None:
                 control.draining = [
                     replace(d, release=retry) if d.engine is drain.engine else d for d in control.draining
                 ]
-                await _shield(retry)
+                if not await _shield(retry) and drain.engine.state is EngineState.RUNNING:
+                    raise _release_failed_error()
 
         pooled = self._engines.get(engine_key)
         if pooled is not None:
@@ -7661,14 +7671,13 @@ class TaskServer(DAPBase):
                     ok = await _shield(task)
                     if task.done() and bucket is not None:
                         bucket.discard(task)
-                        if not bucket:
+                        if not bucket and pending_map.get(pending_key) is bucket:
                             pending_map.pop(pending_key, None)
-                    if not ok:
-                        failed = True
+                    failed = not ok
             if failed and pooled.state is EngineState.RUNNING:
                 retry = self._release_control_globals(pooled, control)
-                if retry is not None:
-                    await _shield(retry)
+                if retry is not None and not await _shield(retry) and pooled.state is EngineState.RUNNING:
+                    raise _release_failed_error()
 
     @staticmethod
     def _restarts_as_own_person(control: TaskControl, account_info: Optional[AccountInfo]) -> bool:

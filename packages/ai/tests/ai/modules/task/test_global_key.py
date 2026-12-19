@@ -1026,3 +1026,83 @@ async def test_rejoin_release_loop_clears_already_done_pending_task_without_spin
 
     await asyncio.wait_for(ts._await_rejoin_releases(control, engine.engine_key), timeout=1.0)
     assert pending_key not in ts.__dict__.get('_pending_releases', {})
+
+
+@pytest.mark.asyncio
+async def test_rejoin_refuses_when_drain_release_and_retry_both_fail_on_running_engine(catalog, engines, monkeypatch):
+    """If both initial drain release and retry return False on a running engine, rejoin fails closed instead of taking the hold."""
+    from ai.modules.task.types import TaskError
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    first_engine = control.task
+    first_engine.admit_binding('held-pipe', control.key, _account('user-a'))
+    outcomes = [False, False, True]
+
+    async def flaky_release(self, control_id, global_key=None):
+        return outcomes.pop(0)
+
+    monkeypatch.setattr(TaskEngine, 'release_globals', flaky_release)
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+
+    rewired = _pipeline()
+    rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': rewired}}, conn=conn)
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': _pipeline()}}, conn=conn)
+
+    with pytest.raises(TaskError, match='could not release retired resources') as err:
+        await ts.ensure_engine(control)
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert err.value.address == control.address
+    assert err.value.engineKey == first_engine.engine_key
+    assert control.moved
+
+    # Once a later retry succeeds, rejoin proceeds onto the engine.
+    assert await ts.ensure_engine(control) is first_engine
+    assert not control.moved
+
+
+@pytest.mark.asyncio
+async def test_rejoin_pending_release_identity_check_preserves_concurrent_retry_bucket(catalog, engines, monkeypatch):
+    """A second waiter finishing an empty old pending bucket does not pop a newer retry bucket created by the first waiter."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    fail_gate = asyncio.Event()
+    retry_started = asyncio.Event()
+    retry_gate = asyncio.Event()
+    retries = 0
+
+    async def failing_initial():
+        await fail_gate.wait()
+        return False
+
+    async def gated_retry(self, control_id, global_key=None):
+        nonlocal retries
+        retries += 1
+        retry_started.set()
+        await retry_gate.wait()
+        return True
+
+    monkeypatch.setattr(TaskEngine, 'release_globals', gated_retry)
+    t_fail = asyncio.create_task(failing_initial())
+    pending_key = (id(engine), control.key)
+    ts.__dict__.setdefault('_pending_releases', {})[pending_key] = {t_fail}
+
+    w1 = asyncio.create_task(ts._await_rejoin_releases(control, engine.engine_key))
+    w2 = asyncio.create_task(ts._await_rejoin_releases(control, engine.engine_key))
+    await asyncio.sleep(0)
+
+    fail_gate.set()
+    await asyncio.wait_for(retry_started.wait(), timeout=2)
+    await asyncio.sleep(0)
+
+    # w1 created a retry in a new bucket; w2 must still wait for it rather than popping the new mapping and returning early.
+    assert pending_key in ts.__dict__['_pending_releases']
+    assert not w1.done() and not w2.done()
+
+    retry_gate.set()
+    await asyncio.wait_for(asyncio.gather(w1, w2), timeout=2)
+    assert retries == 1
+    assert pending_key not in ts.__dict__['_pending_releases']
