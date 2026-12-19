@@ -25,8 +25,9 @@
 // =============================================================================
 //
 // The browser twin of the SDK's Node-only `packPipe`: packs ONE pipeline from
-// the workspace store (the pipelines mount is `.projects/` in the user's or
-// team's tree) into the deploy zip the DEPLOY card sends beside the pipeline
+// the workspace store (wherever the pipe is: pipelines/ is `.projects/` in the
+// user's or team's tree, an app's folder is under `.projects/.appdev/`) into
+// the deploy zip the DEPLOY card sends beside the pipeline
 // dict. Packing is PER PIPE, BY REFERENCE: the pipe file at the zip root
 // under its basename, the readme and icon its `store` block declares, and
 // every file the README references (markdown images and links, HTML
@@ -43,14 +44,11 @@ import type { Zippable } from 'fflate';
 import type { RocketRideClient } from 'shell';
 import { defaultStoreBlock, normalizePosixPath, pipeStoreFiles, validateStoreBlock } from 'rocketride';
 import type { PipeStoreBlock } from 'rocketride';
-import { getStagedWorkspace, toScopedStorePath } from '../workspace/vfs/workspace';
+import { getStagedWorkspace, workspaceStorePath } from '../workspace/vfs/workspace';
 
 // =============================================================================
 // CONSTANTS
 // =============================================================================
-
-/** The store directory the pipelines mount maps to (the workspace VFS's own value). */
-const PROJECTS_DIR = '.projects';
 
 /** The server's receipt cap on zipped bytes (mirrors _ZIP_MAX_ZIPPED). */
 const MAX_ZIP_BYTES = 50 * 1024 * 1024;
@@ -96,17 +94,17 @@ export interface PackedPipe {
  * layer while the store keeps the committed text, so a file with a pending
  * change is refused by name instead of packed stale.
  *
- * @param pipeDir - The pipe's directory under the pipelines mount ('' at the root).
+ * @param pipeDir - The pipe's workspace directory (e.g. 'pipelines/chat').
  * @param rel - The file's path relative to the pipe's directory.
  * @returns The file's store path in the active scope.
  * @throws Error naming the file when it carries an uncommitted change.
  */
 function committedStorePath(pipeDir: string, rel: string): string {
 	const full = pipeDir ? `${pipeDir}/${rel}` : rel;
-	if (getStagedWorkspace().changedPaths().has(`pipelines/${full}`)) {
+	if (getStagedWorkspace().changedPaths().has(full)) {
 		throw new Error(`${rel} has an uncommitted change — commit it first (status bar: Commit all), then deploy.`);
 	}
-	return toScopedStorePath(`${PROJECTS_DIR}/${full}`);
+	return workspaceStorePath(full);
 }
 
 /**
@@ -115,7 +113,7 @@ function committedStorePath(pipeDir: string, rel: string): string {
  * file may be 10 MiB, so every file goes in a call of its own.
  *
  * @param client - The connected client.
- * @param pipeDir - The pipe's directory under the pipelines mount ('' at the root).
+ * @param pipeDir - The pipe's workspace directory.
  * @param rel - The file's path relative to the pipe's directory.
  * @returns The bytes.
  * @throws Error naming the file when it carries an uncommitted change or cannot be read.
@@ -133,7 +131,7 @@ async function readOne(client: RocketRideClient, pipeDir: string, rel: string): 
  * icon. The commit-first gate applies to the README as to every packed file.
  *
  * @param client - The connected client.
- * @param pipeDir - The pipe's directory under the pipelines mount ('' at the root).
+ * @param pipeDir - The pipe's workspace directory.
  * @returns The block to add.
  * @throws Error naming the README when it carries an uncommitted change.
  */
@@ -183,7 +181,7 @@ function requireUnderCap(rel: string, bytes: Uint8Array, cap: number): void {
  * carries the same block, so the dict and the zip's `.pipe` are one pipeline.
  *
  * @param client - The connected client (raw store reads).
- * @param pipePath - The document's path under the pipelines mount (`<dir>/<name>.pipe`).
+ * @param pipePath - The document's workspace path (`<dir>/<name>.pipe`), under pipelines/ or an app's folder.
  * @returns The pipe dict, its store block and the zip.
  * @throws Error when the pipe is not valid JSON, its `store` block is malformed,
  *   a packed file carries an uncommitted change (manual commit mode), a listed

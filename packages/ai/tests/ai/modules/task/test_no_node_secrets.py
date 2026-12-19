@@ -111,8 +111,6 @@ ALLOWED = (
     'msservices/services.sharepoint.json: parameters.clientSecret',
     'store_atlas/services.json: host',
     'store_elasticsearch/services.opensearch.json: basic.password',
-    'store_pinecone/services.json: apikey',
-    'store_weaviate/services.json: cloud.apikey',
     'telegram/services.json: parameters.botToken',
     'text_output/services.json: parameters.password',
     'tool_daytona/services.json: apikey',
@@ -327,7 +325,7 @@ def _resolve(specifier, local: dict, shared: dict):
 
     A bare string names a definition; a ``{"base": name, ...}`` merges its other members over that
     definition; any other object is inline (labelled ``inline``). A definition may itself be
-    ``{"base": other, ...}`` (llm_bedrock's keys over ``aws.*``, pinecone's over ``vector.apikey``): the chain
+    ``{"base": other, ...}`` (llm_bedrock's keys over ``aws.*``, qdrant's over ``vector.apikey``): the chain
     is followed to its end, each layer merged over the one it names. A chain that names a definition twice,
     or an unknown one, gives ``(None, label)``: the engine's load refuses it. A field with no ``name`` takes
     the name it was reached by.
@@ -771,8 +769,6 @@ def test_the_allow_list_names_exactly_these_folders():
         'msservices',
         'store_atlas',
         'store_elasticsearch',
-        'store_pinecone',
-        'store_weaviate',
         'telegram',
         'text_output',
         'tool_daytona',

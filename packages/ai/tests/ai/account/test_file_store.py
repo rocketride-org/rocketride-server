@@ -513,6 +513,43 @@ class TestHandleIO:
         handle_id2 = await fs.open_write('orphan.bin')
         await fs.close_write(handle_id2)
 
+    @staticmethod
+    def _fails_halfway(istore, monkeypatch):
+        """Make the backend's next chunk write store half of its bytes and then fail, as a full disk does."""
+        writing = istore.write_chunk
+
+        async def half_then_fails(path, context, data):
+            await writing(path, context, data[: len(data) // 2])
+            raise StorageError('No space left on device')
+
+        monkeypatch.setattr(istore, 'write_chunk', half_then_fails)
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_fails_partway_leaves_the_old_content(self, fs, istore, store, monkeypatch):
+        """write() raising partway saves none of it: the file keeps its old bytes, and no temporary is left."""
+        await fs.write('doc.bin', b'the old content')
+        stored = await istore.list_stored_files('')
+        self._fails_halfway(istore, monkeypatch)
+
+        with pytest.raises(StorageError, match='No space left'):
+            await fs.write('doc.bin', b'the new content, never finished')
+
+        assert await fs.read('doc.bin') == b'the old content'
+        assert await istore.list_stored_files('') == stored
+        assert not store._shared_handles and not store._shared_write_locks
+
+    @pytest.mark.asyncio
+    async def test_a_write_of_a_new_file_that_fails_partway_creates_nothing(self, fs, istore, store, monkeypatch):
+        """write() raising partway on a path with no file leaves no file there, partial or empty."""
+        self._fails_halfway(istore, monkeypatch)
+
+        with pytest.raises(StorageError, match='No space left'):
+            await fs.write('new.bin', b'the new content, never finished')
+
+        assert (await fs.stat('new.bin'))['exists'] is False
+        assert await istore.list_stored_files('') == []
+        assert not store._shared_handles and not store._shared_write_locks
+
     @pytest.mark.asyncio
     async def test_invalid_handle(self, fs):
         """Operations on invalid handles raise StorageError."""

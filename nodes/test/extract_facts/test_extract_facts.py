@@ -237,7 +237,7 @@ def _build_instance(
     IInstance, IGlobal = _load_iinstance_class()
 
     glob = IGlobal.__new__(IGlobal)
-    glob.glb = types.SimpleNamespace(logicalType='extract_facts', connConfig=config)
+    glob.glb = types.SimpleNamespace(logicalType='rocketride.extract_facts', connConfig=config)
     glob.beginGlobal()  # the control holds nothing: the call's settings carry every key
 
     inst = IInstance.__new__(IInstance)

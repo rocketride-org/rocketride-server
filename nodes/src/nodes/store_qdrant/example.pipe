@@ -2,11 +2,11 @@
   "components": [
     {
       "id": "webhook_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "webhook"
+        "type": "rocketride.webhook"
       },
       "ui": {
         "position": {
@@ -23,7 +23,7 @@
     },
     {
       "id": "parse_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "input": [
         {
@@ -46,7 +46,7 @@
     },
     {
       "id": "preprocessor_langchain_1",
-      "provider": "preprocessor_langchain",
+      "provider": "rocketride.preprocessor_langchain",
       "config": {"mode": "strlen", "splitter": "RecursiveCharacterTextSplitter", "strlen": 512},
       "input": [
         {
@@ -69,7 +69,7 @@
     },
     {
       "id": "embedding_transformer_1",
-      "provider": "embedding_transformer",
+      "provider": "rocketride.embedding_transformer",
       "config": {"profile": "miniLM"},
       "input": [
         {
@@ -92,7 +92,7 @@
     },
     {
       "id": "qdrant_1",
-      "provider": "qdrant",
+      "provider": "rocketride.qdrant",
       "config": {
         "collection": "documents"
       },
@@ -117,11 +117,11 @@
     },
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -138,7 +138,7 @@
     },
     {
       "id": "embedding_transformer_2",
-      "provider": "embedding_transformer",
+      "provider": "rocketride.embedding_transformer",
       "config": {"profile": "miniLM"},
       "input": [
         {
@@ -161,7 +161,7 @@
     },
     {
       "id": "qdrant_2",
-      "provider": "qdrant",
+      "provider": "rocketride.qdrant",
       "config": {
         "collection": "documents"
       },
@@ -186,7 +186,7 @@
     },
     {
       "id": "prompt_1",
-      "provider": "prompt",
+      "provider": "rocketride.prompt",
       "config": {
         "instructions": [
           "Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."
@@ -217,7 +217,7 @@
     },
     {
       "id": "llm_openai_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": {
         "model": "gpt-4o"
       },
@@ -242,7 +242,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {
         "laneName": "answers"
       },

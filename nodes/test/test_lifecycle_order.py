@@ -62,10 +62,10 @@ import uuid
 # purpose: dispatching in declaration order would flush the join before either
 # branch, so this ordering is what makes the test adversarial.
 COMPONENTS = [
-    {'id': 'webhook_1', 'provider': 'webhook', 'config': {}, 'input': []},
+    {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}, 'input': []},
     {
         'id': 'join_1',
-        'provider': 'prompt',
+        'provider': 'rocketride.prompt',
         'config': {'instructions': ['Merge every branch contribution.']},
         'input': [
             {'lane': 'questions', 'from': 'branch_a'},
@@ -74,19 +74,19 @@ COMPONENTS = [
     },
     {
         'id': 'response_1',
-        'provider': 'response_questions',
+        'provider': 'rocketride.response_questions',
         'config': {},
         'input': [{'lane': 'questions', 'from': 'join_1'}],
     },
     {
         'id': 'branch_a',
-        'provider': 'prompt',
+        'provider': 'rocketride.prompt',
         'config': {'instructions': ['Contribution from branch A.']},
         'input': [{'lane': 'questions', 'from': 'webhook_1'}],
     },
     {
         'id': 'branch_b',
-        'provider': 'prompt',
+        'provider': 'rocketride.prompt',
         'config': {'instructions': ['Contribution from branch B.']},
         'input': [{'lane': 'questions', 'from': 'webhook_1'}],
     },

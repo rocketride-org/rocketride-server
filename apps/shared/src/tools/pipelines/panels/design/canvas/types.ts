@@ -101,7 +101,7 @@ export type IServiceLane = (string | ILaneObject)[];
 export interface INodeData {
 	[key: string]: unknown;
 
-	/** Service provider key (e.g. "llm_openai"). */
+	/** Service provider key: the node's full name (e.g. "rocketride.llm_openai"). */
 	provider: string;
 
 	/** User-entered display name. */

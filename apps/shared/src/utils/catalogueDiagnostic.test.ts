@@ -50,7 +50,7 @@ test('the cause holds in every host: it names the reason and no extension file',
 });
 
 test('a healthy catalogue says nothing', () => {
-	assert.equal(catalogueDiagnostic({ services: { llm_openai: {} } }), null);
+	assert.equal(catalogueDiagnostic({ services: { 'rocketride.llm_openai': {} } }), null);
 });
 
 test('not being connected yet is a state, not a failure, and says nothing', () => {
@@ -71,7 +71,7 @@ test('the reporter says it again after the catalogue recovers', () => {
 	const failed = { services: {}, servicesError: 'HTTP 401' };
 
 	report(failed);
-	assert.equal(report({ services: { llm_openai: {} } }), null);
+	assert.equal(report({ services: { 'rocketride.llm_openai': {} } }), null);
 	assert.notEqual(report(failed), null);
 });
 

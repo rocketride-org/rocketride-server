@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_baidu_qianfan://",
+	"protocol": "rocketride.llm_baidu_qianfan://",
 	//
 	// Required:
 	//		Class type of the node - what it does

@@ -19,7 +19,7 @@ connection for the node. The pipeline itself names no key:
 
 ```json
 {
-  "provider": "llm_openai",
+  "provider": "rocketride.llm_openai",
   "config": {
     "model": "gpt-4o"
   }
@@ -42,8 +42,8 @@ ordinary text: nothing fills it, and its setting takes it as it takes any other
 text (a setting that must be a number refuses it). Write every other value (model name, URL, collection,
 prompt) in the node's settings. A value that should vary per request is a pipeline parameter,
 passed with each call, and only for a field the node marks as one; never a
-secret. The variables on your organization, team and user settings pages are
-still stored and shown there, but no pipeline reads them.
+secret. Stored organization, team and user environment variables have been
+removed: nothing reads them.
 
 Connections are chosen **per node**: a node gets only the connection chosen for
 it, and nodes do not share credential state.

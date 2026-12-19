@@ -72,8 +72,7 @@ def test_a_custom_model_id_resolves_through_the_engine(service_file, logical_typ
     paths = SchemaPaths(service.get('propertyDefinitions') or {}, service.get('properties') or [])
     # The framework's mock credentials, kept to the leaves this schema declares
     # (a local-endpoint node has no key to give)
-    package = service_file.split('/', 1)[0]
-    mock = {'apikey': 'mock-key', **_LLM_MOCK_CREDENTIALS.get(package, {})}
+    mock = {'apikey': 'mock-key', **_LLM_MOCK_CREDENTIALS.get(logical_type, {})}
     credentials = {key: value for key, value in mock.items() if key in paths.leaves}
 
     view = resolveConfig(schema, {**credentials, 'model': 'custom', 'custom': {'customModel': 'my-own-model'}})
