@@ -1,8 +1,35 @@
-from typing import Dict, Any, Optional
+import re
+from typing import Dict, Any, List, Optional, Tuple
 
 from rocketride.core.redaction import traced
 
 from . import DAPBase
+
+_SURROGATE_RE = re.compile(r'[\ud800-\udfff]')
+
+
+def reject_lone_surrogates(value: Any, root: str = 'arguments') -> None:
+    """Raise ``ValueError`` if ``value`` contains a lone UTF-16 surrogate (U+D800..U+DFFF)."""
+    stack: List[Tuple[str, Any]] = [(root, value)]
+    while stack:
+        path, cur = stack.pop()
+        if isinstance(cur, str):
+            if _SURROGATE_RE.search(cur):
+                raise ValueError(
+                    f'{path} contains a lone surrogate (U+D800 to U+DFFF), '
+                    'which UTF-8 cannot carry; fix the text encoding'
+                )
+        elif isinstance(cur, dict):
+            for k, v in cur.items():
+                if isinstance(k, str) and _SURROGATE_RE.search(k):
+                    raise ValueError(
+                        f'{path} key contains a lone surrogate (U+D800 to U+DFFF), '
+                        'which UTF-8 cannot carry; fix the text encoding'
+                    )
+                stack.append((f'{path}.{k}', v))
+        elif isinstance(cur, (list, tuple)):
+            for i, item in enumerate(cur):
+                stack.append((f'{path}[{i}]', item))
 
 
 class DAPConn(DAPBase):
@@ -80,7 +107,16 @@ class DAPConn(DAPBase):
 
             # Send response if handler provided one
             if response is not None:
-                await self.send(response)
+                try:
+                    await self.send(response)
+                except UnicodeEncodeError as exc:
+                    self.debug_message(f'Failed to encode response for {command!r}: {exc}')
+                    safe_request = (
+                        {**message, 'command': _SURROGATE_RE.sub('\ufffd', command)}
+                        if isinstance(command, str) and _SURROGATE_RE.search(command)
+                        else message
+                    )
+                    await self.send(self.build_error(safe_request, f'Response could not be encoded as UTF-8: {exc}'))
         else:
             # Handle non-request messages (responses, events, etc.)
             self.debug_message(traced(f'Unhandled message type: {message_type}', message))

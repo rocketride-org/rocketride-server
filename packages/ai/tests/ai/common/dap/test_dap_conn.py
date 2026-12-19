@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from ai.common.dap.dap_conn import DAPConn
+from ai.common.dap.dap_conn import DAPConn, reject_lone_surrogates
 
 
 # ---------------------------------------------------------------------------
@@ -194,3 +194,34 @@ async def test_send_error_builds_sends_and_returns_response():
     conn.build_error.assert_called_once_with(request, 'boom')
     conn._transport.send.assert_awaited_once_with(built)
     assert result is built
+
+
+def test_reject_lone_surrogates_allows_valid_and_bytes():
+    reject_lone_surrogates({'name': 'café 🚀', 'items': [1, None, b'\xed\xa0\x80']})
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        {'name': 'bad\ud800surr'},
+        {'nested': [{'comment': '\udfff'}]},
+        {'bad\ud800key': 'ok'},
+    ],
+)
+def test_reject_lone_surrogates_refuses_surrogates(payload):
+    with pytest.raises(ValueError, match='lone surrogate') as exc_info:
+        reject_lone_surrogates(payload)
+    str(exc_info.value).encode('utf-8')
+
+
+@pytest.mark.asyncio
+async def test_on_receive_sends_error_when_response_cannot_encode_utf8():
+    conn = _make_conn(call_method_result=(True, {'type': 'response', 'body': {'name': '\ud800'}}))
+    conn._transport.send.side_effect = [UnicodeEncodeError('utf-8', '\ud800', 0, 1, 'surrogates not allowed'), None]
+    msg = {'type': 'request', 'command': 'rrext_deploy', 'seq': 3}
+
+    await conn.on_receive(msg)
+
+    assert conn._transport.send.await_count == 2
+    conn.build_error.assert_called_once()
+    assert 'UTF-8' in conn.build_error.call_args[0][1]

@@ -87,6 +87,7 @@ from ai.account.pipe_bundle import (
     write_pipe_content,
 )
 from ai.common.dap import DAPConn, TransportBase
+from ai.common.dap.dap_conn import reject_lone_surrogates
 from ai.common.list_rows import paginate_rows, split_range_suffix
 
 from ..address import validate_component_ids, validate_segment
@@ -676,6 +677,7 @@ class _DeployBase(DAPConn):
             if not subcommand:
                 raise ValueError('Subcommand is required')
             if handler := handlers.get(subcommand):
+                reject_lone_surrogates(args)
                 response = await handler(request, args)
                 # Another principal gets no answer, while a refresh of the same person's session with the
                 # same rights still does. Only a read's refusal may say to send it again: a handler that
@@ -813,6 +815,7 @@ class DeployCommands(_DeployBase):
             if not isinstance(data, (bytes, bytearray)):
                 raise ValueError('data must be the pipeline bundle zip (binary frame), not text')
             bundle = read_pipe_bundle(bytes(data))
+            reject_lone_surrogates(bundle.pipeline, root='pipeline')
         pipeline = args.get('pipeline')
         if bundle is not None:
             # The packers fill a missing display name (pipe, then stem) with
