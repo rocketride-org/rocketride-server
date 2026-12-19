@@ -276,6 +276,16 @@ def test_dense_text_past_the_word_limit_is_still_read():
     assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
 
 
+def test_words_are_counted_in_the_chunk_gliner_reads():
+    """A hyphenated word cut at a chunk's start is two words to GLiNER; the count must see it the same way."""
+    text = 'x ' * 320 + 'p-q' + ' y' * 382 + ' ACME'
+    position = text.index('ACME')
+
+    results = make_recognizer(_TruncatingModel()).predict(text, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+
+
 # -----------------------------------------------------------------------------
 # Concurrency
 # -----------------------------------------------------------------------------

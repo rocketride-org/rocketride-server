@@ -23,7 +23,6 @@
 
 import os
 import re
-from bisect import bisect_right
 from concurrent.futures import as_completed
 from typing import Any, Dict, Mapping
 
@@ -143,7 +142,6 @@ class GliNERRecognizer:
         # GLiNER drops every word past its max_len (384 in the smallest shipped model),
         # so a chunk also ends at its MAX_WORDS-th word, counted with GLiNER's splitter.
         MAX_WORDS = 384
-        word_ends = [match.end() for match in _GLINER_WORD.finditer(text)]
 
         # Create overlapping chunks; each starts OVERLAP before the previous one's end
         chunks = []
@@ -151,9 +149,10 @@ class GliNERRecognizer:
         start = 0
         while start < len(text):
             end = min(start + CHUNK_SIZE, len(text))
-            last_word = bisect_right(word_ends, start) + MAX_WORDS - 1
-            if last_word < len(word_ends):
-                end = min(end, word_ends[last_word])
+            # Count in the chunk itself: a word cut at its start splits differently than in the full text.
+            word_ends = [match.end() for match in _GLINER_WORD.finditer(text, start, end)]
+            if len(word_ends) > MAX_WORDS:
+                end = word_ends[MAX_WORDS - 1]
             chunks.append(text[start:end])
             chunk_offsets.append(start)
             if end == len(text):
