@@ -178,8 +178,8 @@ Key flags:
 ### upload
 
 Use `upload` when you need to push one or more files through a pipeline. The
-command starts a new private pipeline task under a fresh pipeline id (or uses
-a running one via `--token`), uploads each file, and streams results back.
+command starts a pipeline task under the file's `project_id` (or uses a
+running one via `--token`), uploads each file, and streams results back.
 
 ```bash
 rocketride upload --pipeline ./extract.pipe ./invoice.pdf

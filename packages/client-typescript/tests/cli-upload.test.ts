@@ -305,3 +305,79 @@ describe('rocketride upload: an entry the system cannot stat costs nothing else'
 		expect(types).toEqual({ 'note.txt': 'text/plain', 'blob.unknownext999': 'application/octet-stream' });
 	});
 });
+
+describe('rocketride upload --pipeline: preserves project_id for connection choices', () => {
+	function stubPipelineClient(converged: 'started' | 'none' = 'started') {
+		const used: Array<Record<string, unknown>> = [];
+		const terminated: string[] = [];
+		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
+			return {
+				use: jest.fn(async (opts: Record<string, unknown>) => {
+					used.push(opts);
+					return { token: '=control/test-upload', converged };
+				}),
+				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) =>
+					files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))
+				),
+				terminate: jest.fn(async (token: string) => {
+					terminated.push(token);
+				}),
+			} as unknown as RocketRideClient;
+		});
+		return { used, terminated };
+	}
+
+	async function uploadWithPipeline(pipePath: string, ...files: string[]): Promise<void> {
+		const prevToken = process.env.ROCKETRIDE_TOKEN;
+		const prevPipe = process.env.ROCKETRIDE_PIPELINE;
+		delete process.env.ROCKETRIDE_TOKEN;
+		delete process.env.ROCKETRIDE_PIPELINE;
+		try {
+			const program = new Command();
+			registerTaskCommands(program);
+			await program.parseAsync(['upload', ...files, '--pipeline', pipePath], { from: 'user' });
+		} finally {
+			if (prevToken !== undefined) process.env.ROCKETRIDE_TOKEN = prevToken;
+			if (prevPipe !== undefined) process.env.ROCKETRIDE_PIPELINE = prevPipe;
+		}
+	}
+
+	it.each([
+		['flat', { schema: 2, project_id: 'my-rag', components: [] }],
+		['wrapped', { pipeline: { schema: 2, project_id: 'my-rag', components: [] } }],
+	])('omits token for %s pipeline with project_id and terminates started control', async (_kind, body) => {
+		const pipePath = write('rag.pipe', JSON.stringify(body));
+		const doc = write('doc.txt');
+		const { used, terminated } = stubPipelineClient('started');
+
+		await uploadWithPipeline(pipePath, doc);
+
+		expect(process.exitCode).toBe(0);
+		expect(used[0].token).toBeUndefined();
+		expect(terminated).toEqual(['=control/test-upload']);
+	});
+
+	it('leaves an already-running control alive when converged is none', async () => {
+		const pipePath = write('rag.pipe', JSON.stringify({ schema: 2, project_id: 'my-rag', components: [] }));
+		const doc = write('doc.txt');
+		const { used, terminated } = stubPipelineClient('none');
+
+		await uploadWithPipeline(pipePath, doc);
+
+		expect(process.exitCode).toBe(0);
+		expect(used[0].token).toBeUndefined();
+		expect(terminated).toEqual([]);
+	});
+
+	it('mints an upload-<uuid> token when pipeline omits project_id', async () => {
+		const pipePath = write('anon.pipe', JSON.stringify({ schema: 2, components: [] }));
+		const doc = write('doc.txt');
+		const { used, terminated } = stubPipelineClient('started');
+
+		await uploadWithPipeline(pipePath, doc);
+
+		expect(process.exitCode).toBe(0);
+		expect(String(used[0].token)).toMatch(/^upload-/);
+		expect(terminated).toEqual(['=control/test-upload']);
+	});
+});

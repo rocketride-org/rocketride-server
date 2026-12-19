@@ -353,17 +353,21 @@ export function registerTaskCommands(program: Command): void {
 				// step: resolve the task token (start a pipeline when asked to)
 				let taskToken: string | undefined = options.token;
 				const managePipeline = Boolean(options.pipeline) && !options.token;
+				let terminatePipeline = false;
 				if (managePipeline) {
 					const pipelineConfig = loadPipelineConfig(options.pipeline);
-					// A private run: its own pipeline id, so it neither attaches to nor
-					// collides with another run of the same pipe; terminated below.
+					// Keep the pipeline's own project_id so chosen Agent Connections (dev:<project_id>)
+					// resolve; only mint an upload-<uuid> id when an object pipeline omits project_id.
+					const hasObjectConfig = typeof pipelineConfig === 'object' && pipelineConfig !== null && !Array.isArray(pipelineConfig);
 					const useResult = await client.use({
 						pipeline: pipelineConfig,
 						threads: options.threads,
-						token: `upload-${randomUUID()}`,
+						...(hasObjectConfig && !pipelineConfig.project_id ? { token: `upload-${randomUUID()}` } : {}),
 						args: options.args || [],
 					});
 					taskToken = useResult.token;
+					// Only tear down a control this command created; leave an existing one running.
+					terminatePipeline = useResult.converged !== 'none';
 					// The private address, so a caller can follow or stop this run
 					out.line(`Token: ${taskToken}`);
 				}
@@ -387,7 +391,7 @@ export function registerTaskCommands(program: Command): void {
 				} finally {
 					// step: tear down a pipeline this command started — in a
 					// finally so a failed send never strands the pipeline
-					if (managePipeline && taskToken) {
+					if (terminatePipeline && taskToken) {
 						try {
 							await client.terminate(taskToken);
 						} catch (error) {

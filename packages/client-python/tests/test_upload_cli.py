@@ -48,9 +48,12 @@ cli_tasks = importlib.import_module('rocketride.cli.commands.tasks')
 class _FakeClient:
     """A connected client whose ``send_files`` answers every file complete; records the paths sent."""
 
-    def __init__(self):
+    def __init__(self, *, converged: str = 'started'):
         self.connected = False
         self.sent: List[str] = []
+        self.used: List[Dict[str, Any]] = []
+        self.terminated: List[str] = []
+        self.converged = converged
 
     def is_connected(self) -> bool:
         return self.connected
@@ -61,11 +64,16 @@ class _FakeClient:
     async def disconnect(self) -> None:
         self.connected = False
 
+    async def use(self, **kwargs) -> Dict[str, Any]:
+        self.used.append(kwargs)
+        return {'token': '=control/test-upload', 'converged': self.converged}
+
     async def send_files(self, files, token, max_concurrent=5) -> List[Dict[str, Any]]:
         self.sent.extend(files)
         return [{'action': 'complete', 'filepath': f, 'file_size': os.path.getsize(f)} for f in files]
 
     async def terminate(self, token) -> None:
+        self.terminated.append(token)
         return None
 
 
@@ -280,3 +288,65 @@ async def test_a_named_file_that_cannot_be_stat_is_reported_as_naming_no_file(mo
     err = capsys.readouterr().err
     assert 'No files found matching' in err and 'bad.txt' in err
     assert (run['connected'], client.sent) == (False, [])
+
+
+async def _upload_with_pipeline(monkeypatch, client: _FakeClient, pipe_path: Path, *files: str) -> int:
+    monkeypatch.delenv('ROCKETRIDE_TOKEN', raising=False)
+    monkeypatch.delenv('ROCKETRIDE_PIPELINE', raising=False)
+
+    async def fake_connect_client(uri, apikey='', on_event=None):
+        cli_common._active_clients.append(client)
+        await client.connect()
+        return client
+
+    monkeypatch.setattr(cli_tasks, 'connect_client', fake_connect_client)
+    parser = cli_main.setup_parser()
+    args = parser.parse_args(['upload', *files, '--pipeline', str(pipe_path), '--uri', 'http://engine.test'])
+    return await cli_main._dispatch(args)
+
+
+@pytest.mark.parametrize(
+    'pipe_body',
+    [
+        {'schema': 2, 'project_id': 'my-rag', 'components': []},
+        {'pipeline': {'schema': 2, 'project_id': 'my-rag', 'components': []}},
+    ],
+    ids=['flat', 'wrapped'],
+)
+async def test_upload_with_pipeline_keeps_project_id_for_connection_choices(monkeypatch, tmp_path, pipe_body):
+    import json
+
+    pipe_path = tmp_path / 'rag.pipe'
+    pipe_path.write_text(json.dumps(pipe_body))
+    doc = _write(tmp_path, 'doc.txt')
+    client = _FakeClient(converged='started')
+    code = await _upload_with_pipeline(monkeypatch, client, pipe_path, str(doc))
+    assert code == 0
+    assert 'token' not in client.used[0]
+    assert client.terminated == ['=control/test-upload']
+
+
+async def test_upload_with_pipeline_leaves_existing_control_running(monkeypatch, tmp_path):
+    import json
+
+    pipe_path = tmp_path / 'rag.pipe'
+    pipe_path.write_text(json.dumps({'schema': 2, 'project_id': 'my-rag', 'components': []}))
+    doc = _write(tmp_path, 'doc.txt')
+    client = _FakeClient(converged='none')
+    code = await _upload_with_pipeline(monkeypatch, client, pipe_path, str(doc))
+    assert code == 0
+    assert 'token' not in client.used[0]
+    assert client.terminated == []
+
+
+async def test_upload_with_pipeline_without_project_id_mints_upload_token(monkeypatch, tmp_path):
+    import json
+
+    pipe_path = tmp_path / 'anon.pipe'
+    pipe_path.write_text(json.dumps({'schema': 2, 'components': []}))
+    doc = _write(tmp_path, 'doc.txt')
+    client = _FakeClient(converged='started')
+    code = await _upload_with_pipeline(monkeypatch, client, pipe_path, str(doc))
+    assert code == 0
+    assert client.used[0]['token'].startswith('upload-')
+    assert client.terminated == ['=control/test-upload']

@@ -212,17 +212,28 @@ async def run_upload(args) -> int:
         # step: resolve the task token (start a pipeline when asked to)
         task_token = args.token
         manage_pipeline = bool(args.pipeline) and not args.token
+        terminate_pipeline = False
         if manage_pipeline:
             pipeline_config = load_pipeline_config(args.pipeline)
-            # A private run: its own pipeline id, so it neither attaches to nor
-            # collides with another run of the same pipe; terminated below.
-            use_result = await client.use(
-                pipeline=pipeline_config,
-                threads=args.threads,
-                token=f'upload-{uuid.uuid4().hex}',
-                args=args.pipeline_args or [],
-            )
+            # Keep the pipeline's own project_id so chosen Agent Connections (dev:<project_id>)
+            # resolve; only mint an upload-<uuid> id when a dict pipeline omits project_id.
+            use_kwargs: Dict[str, Any] = {
+                'pipeline': pipeline_config,
+                'threads': args.threads,
+                'args': args.pipeline_args or [],
+            }
+            if isinstance(pipeline_config, dict):
+                inner = (
+                    pipeline_config['pipeline']
+                    if isinstance(pipeline_config.get('pipeline'), dict)
+                    else pipeline_config
+                )
+                if not inner.get('project_id'):
+                    use_kwargs['token'] = f'upload-{uuid.uuid4().hex}'
+            use_result = await client.use(**use_kwargs)
             task_token = use_result.get('token', '')
+            # Only tear down a control this command created; leave an existing one running.
+            terminate_pipeline = use_result.get('converged') != 'none'
             # The private address, so a caller can follow or stop this run
             out.line(f'Token: {task_token}')
 
@@ -234,7 +245,7 @@ async def run_upload(args) -> int:
             results = await client.send_files(valid_files, task_token, max_concurrent=args.max_concurrent)
         finally:
             # step: tear down a pipeline this command started
-            if manage_pipeline and task_token:
+            if terminate_pipeline and task_token:
                 try:
                     await client.terminate(task_token)
                 except Exception as error:  # noqa: BLE001
