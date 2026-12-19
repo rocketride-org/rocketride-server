@@ -1285,6 +1285,70 @@ class _Doc:
         return json.dumps(content, indent=2).encode('utf-8') + b'\n'
 
 
+def _list_doc(
+    doc: _Doc,
+    *,
+    org_id: Optional[str] = None,
+    scope_kind: Optional[str] = None,
+    scope_id: Optional[str] = None,
+    provider: Optional[str] = None,
+    name: Optional[str] = None,
+    status: Optional[str] = None,
+) -> List[StoredAccount]:
+    """Filter one immutable document's accounts by every non-None filter."""
+    wanted = {
+        field: value
+        for field, value in (
+            ('org_id', org_id),
+            ('scope_kind', scope_kind),
+            ('scope_id', scope_id),
+            ('provider', provider),
+            ('name', name),
+            ('status', status),
+        )
+        if value is not None
+    }
+    return [_stored(account) for account in doc.accounts if all(account[f] == v for f, v in wanted.items())]
+
+
+class _FileSnapshot:
+    """
+    Point-in-time read-only view of one immutable ``_Doc`` snapshot.
+
+    Captured once under ``FileKeyringBackend._lock`` so multi-step reads (such
+    as listing visible scope layers and counting each account's ``usedBy``
+    choices) observe one consistent keyring version with a single ``os.stat()``.
+    """
+
+    def __init__(self, doc: _Doc) -> None:
+        self._doc = doc
+
+    def list(
+        self,
+        *,
+        org_id: Optional[str] = None,
+        scope_kind: Optional[str] = None,
+        scope_id: Optional[str] = None,
+        provider: Optional[str] = None,
+        name: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> List[StoredAccount]:
+        """The accounts in this snapshot that match every filter given."""
+        return _list_doc(
+            self._doc,
+            org_id=org_id,
+            scope_kind=scope_kind,
+            scope_id=scope_id,
+            provider=provider,
+            name=name,
+            status=status,
+        )
+
+    def choices_of(self, *, org_id: str, row_id: str) -> int:
+        """How many choices in this snapshot name one account."""
+        return self._doc.choice_counts.get((org_id, row_id), 0)
+
+
 # =============================================================================
 # The backend
 # =============================================================================
@@ -2019,21 +2083,36 @@ class FileKeyringBackend:
         Raises:
             CredentialsFileError: The keyring file cannot be read or is corrupt.
         """
-        wanted = {
-            field: value
-            for field, value in (
-                ('org_id', org_id),
-                ('scope_kind', scope_kind),
-                ('scope_id', scope_id),
-                ('provider', provider),
-                ('name', name),
-                ('status', status),
-            )
-            if value is not None
-        }
         with self._lock:
             doc = self._current()
-        return [_stored(account) for account in doc.accounts if all(account[f] == v for f, v in wanted.items())]
+        return _list_doc(
+            doc,
+            org_id=org_id,
+            scope_kind=scope_kind,
+            scope_id=scope_id,
+            provider=provider,
+            name=name,
+            status=status,
+        )
+
+    def snapshot(self) -> _FileSnapshot:
+        """
+        Capture one point-in-time read-only snapshot of the keyring.
+
+        Multi-step reads (such as listing every visible scope layer and each
+        row's ``usedBy`` choice count) call this once so every step observes
+        the same document version under concurrent writes.
+
+        Returns:
+            A read-only view implementing ``list`` and ``choices_of`` over the
+            captured immutable document.
+
+        Raises:
+            CredentialsFileError: The keyring file cannot be read or is corrupt.
+        """
+        with self._lock:
+            doc = self._current()
+        return _FileSnapshot(doc)
 
     # -------------------------------------------------------------------------
     # Reading

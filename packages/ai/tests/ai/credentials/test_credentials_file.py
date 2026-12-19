@@ -516,6 +516,27 @@ def test_choices_of_reads_preindexed_counts_across_updates_and_dangling_choices(
     assert ring._doc.choice_counts == {(ORG, second): 1}
 
 
+def test_snapshot_reads_consistent_accounts_and_choice_counts_across_concurrent_writes(ring):
+    first = ring.create(ORG, 'user', USER, 'openai', 'first', SECRET).id
+    second = ring.create(ORG, 'user', USER, 'openai', 'second', SECRET).id
+    ring.set_choice(**_choice_args(node_id='a'), row_id=first)
+
+    snap = ring.snapshot()
+
+    # Concurrent choice move and account creation do not tear the already-captured snapshot
+    ring.set_choice(**_choice_args(node_id='a'), row_id=second)
+    third = ring.create(ORG, 'user', USER, 'openai', 'third', SECRET).id
+
+    assert [row.id for row in snap.list(org_id=ORG)] == [first, second]
+    assert snap.choices_of(org_id=ORG, row_id=first) == 1
+    assert snap.choices_of(org_id=ORG, row_id=second) == 0
+
+    after = ring.snapshot()
+    assert [row.id for row in after.list(org_id=ORG)] == [first, second, third]
+    assert after.choices_of(org_id=ORG, row_id=first) == 0
+    assert after.choices_of(org_id=ORG, row_id=second) == 1
+
+
 def test_deleting_an_account_deletes_its_choices(ring, path):
     doomed = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
     kept = ring.create(ORG, 'user', USER, 'openai', 'kept', SECRET).id

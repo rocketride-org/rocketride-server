@@ -2191,16 +2191,19 @@ class CredentialsCommands(DAPConn):
         if status is not None and status not in STATUSES:
             raise _refuse('status', f'status is {", ".join(STATUSES)}')
 
-        # Step 2: the caller's levels, then the status asked for
+        # Step 2: the caller's levels, then the status asked for. Take one point-in-time snapshot when the
+        # backend supports it so every visible layer and every usedBy count come from the same keyring version.
         backend = _admin('list', 'list')
         reach = await self._credentials_reach(caller)
-        rows = await _visible(backend, reach, provider=kind, scope_kind=scope_kind)
+        snapshot_fn = getattr(backend, 'snapshot', None)
+        reader: Any = await asyncio.to_thread(snapshot_fn) if callable(snapshot_fn) else backend
+        rows = await _visible(reader, reach, provider=kind, scope_kind=scope_kind)
         if status is not None:
             rows = [row for row in rows if row.status == status]
 
         # Step 3: how many choices name each, counted off the loop in one pass
         def count() -> List[int]:
-            return [int(backend.choices_of(org_id=caller.org_id, row_id=row.id)) for row in rows]
+            return [int(reader.choices_of(org_id=caller.org_id, row_id=row.id)) for row in rows]
 
         used = await asyncio.to_thread(count)
         return self.build_response(

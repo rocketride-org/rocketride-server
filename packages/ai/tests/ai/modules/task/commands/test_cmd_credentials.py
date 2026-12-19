@@ -5472,3 +5472,47 @@ async def test_a_receipt_that_fails_still_reaches_the_live_controls(keyring, mon
         await _call(_egress_conn(server), subcommand, credentialId='own', **change)
 
     assert [(told['row_id'], told['revoked']) for told in server.changes] == [('own', True)]
+
+
+@pytest.mark.asyncio
+async def test_credentials_list_does_not_tear_used_by_when_a_choice_moves_mid_call(file_keyring, monkeypatch):
+    """A choice moving between rows while credentials.list() is running never tears usedBy across rows."""
+    secret = json.dumps({'apikey': APIKEY})
+    first = file_keyring.create(ORG, 'user', USER, 'openai', 'alpha', secret).id
+    second = file_keyring.create(ORG, 'user', USER, 'openai', 'beta', secret).id
+    file_keyring.set_choice(
+        org_id=ORG, owner_kind='user', owner_id=USER, pipeline_key=AGENT, node_id='llm_1', row_id=first
+    )
+
+    real_snapshot = file_keyring.snapshot
+    moved = False
+
+    def racing_snapshot():
+        snap = real_snapshot()
+        real_choices_of = snap.choices_of
+
+        def hooked_choices_of(*, org_id, row_id):
+            nonlocal moved
+            count = real_choices_of(org_id=org_id, row_id=row_id)
+            if not moved and row_id == first:
+                moved = True
+                # Simulate a concurrent choice move landing between per-row usedBy reads
+                file_keyring.set_choice(
+                    org_id=ORG, owner_kind='user', owner_id=USER, pipeline_key=AGENT, node_id='llm_1', row_id=second
+                )
+            return count
+
+        snap.choices_of = hooked_choices_of
+        return snap
+
+    monkeypatch.setattr(file_keyring, 'snapshot', racing_snapshot)
+
+    listed = await _call(_conn(), 'list')
+    by_id = {row['id']: row['usedBy'] for row in listed['credentials']}
+    assert moved
+    assert by_id == {first: 1, second: 0}
+    assert sum(by_id.values()) == 1
+
+    # Next list() sees the committed move cleanly as well
+    after = await _call(_conn(), 'list')
+    assert {row['id']: row['usedBy'] for row in after['credentials']} == {first: 0, second: 1}
