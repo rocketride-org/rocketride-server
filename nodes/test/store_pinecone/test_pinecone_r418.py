@@ -546,3 +546,43 @@ def test_render_holds_only_the_chunks_it_read():
 
     assert out == ['one two three']
     assert peak < 1024 * 1024
+
+
+class _QueryLimitedIndex:
+    """An index holding one document's chunks that answers a query as Pinecone does: top_k at most 10,000, result at most 4 MB."""
+
+    def __init__(self, contents):
+        self.records = [
+            {'score': 1.0, 'metadata': {'objectId': 'a', 'chunkId': chunk_id, 'isDeleted': False, 'content': content}}
+            for chunk_id, content in reversed(list(enumerate(contents)))
+        ]
+
+    def describe_index_stats(self):
+        return {'dimension': 2}
+
+    def query(self, vector, top_k, filter, include_metadata, include_values):
+        assert top_k <= 10000
+        bounds = {op: value for clause in filter['$and'] for op, value in clause.get('chunkId', {}).items()}
+        low, high = bounds.get('$gte', 0), bounds.get('$lte', float('inf'))
+        matches = [r for r in self.records if low <= r['metadata']['chunkId'] <= high][:top_k]
+        if sum(len(r['metadata']['content']) for r in matches) > 4 * 1024 * 1024:
+            raise RuntimeError('Response size exceeds the 4 MB limit')
+        return {'matches': matches}
+
+
+@pytest.mark.parametrize(
+    'contents',
+    [[f'{i},' for i in range(10001)], [str(i % 10) * 40000 for i in range(128)]],
+    ids=['more-than-10000-chunks', 'more-than-4-MB'],
+)
+def test_a_render_reads_every_chunk_within_pinecone_s_query_limits(contents):
+    """Each render query stays under top_k 10,000 and a 4 MB result, so no chunk is dropped and no query fails."""
+    store = _store()
+    store.doesCollectionExist = lambda *_args, **_kwargs: True
+    store.renderChunkSize = type(store).renderChunkSize
+    index = _QueryLimitedIndex(contents)
+    store._index = lambda: index
+
+    out, _peak = render_with_peak(store, 'a')
+
+    assert ''.join(out) == ''.join(contents)

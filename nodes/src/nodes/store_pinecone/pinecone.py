@@ -362,7 +362,8 @@ class Store(DocumentStoreBase):
     host: str = ''
     port: int = 0
     vectorSize: int = 0
-    renderChunkSize: int = 32 * 1024 * 1024
+    # Chunks per render query: 64 records of at most 40 KB metadata stay under Pinecone's 4 MB result
+    renderChunkSize: int = 64
     payload_limit: int = 32 * 1024 * 1024
     similarity: str = 'cosine'
     metric: str | None = None
@@ -1030,7 +1031,7 @@ class Store(DocumentStoreBase):
             chunk_range_objectId_filter = DocFilter()
             chunk_range_objectId_filter.objectIds = [objectId]
             chunk_range_objectId_filter.minChunkId = offset
-            chunk_range_objectId_filter.maxChunkId = offset + self.renderChunkSize
+            chunk_range_objectId_filter.maxChunkId = offset + self.renderChunkSize - 1
 
             # Perform the query
             chunks_in_range = self.get(chunk_range_objectId_filter)
@@ -1073,8 +1074,5 @@ class Store(DocumentStoreBase):
             # Call the output function
             callback(fullText)
 
-            # If we got less than we asked for, must be done
-            if numberOfItems < self.renderChunkSize:
-                break
-
+            # A group can end on a missing chunk, so only an empty group ends the document
             offset += self.renderChunkSize
