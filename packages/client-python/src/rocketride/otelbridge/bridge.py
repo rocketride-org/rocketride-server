@@ -126,6 +126,30 @@ async def _wait_for_stop(stop_event: asyncio.Event, timeout: float) -> None:
         pass
 
 
+async def _await_or_stop(coro: Any, stop_event: asyncio.Event) -> bool:
+    """Await ``coro`` unless ``stop_event`` is set first; return False if stopped."""
+    if stop_event.is_set():
+        coro.close()
+        return False
+    op = asyncio.create_task(coro)
+    stop = asyncio.create_task(stop_event.wait())
+    try:
+        done, _ = await asyncio.wait((op, stop), return_when=asyncio.FIRST_COMPLETED)
+        if op in done:
+            op.result()
+            return True
+        return False
+    finally:
+        for task in (op, stop):
+            if not task.done():
+                task.cancel()
+        for task in (op, stop):
+            try:
+                await task
+            except BaseException:
+                pass
+
+
 def _chain_shutdown(caller_shutdown: Callable[[], None], provider_shutdown: Callable[[], None]) -> Callable[[], None]:
     """
     Compose a caller-supplied shutdown with the bridge's own provider shutdown.
@@ -318,7 +342,8 @@ async def run_bridge(
         # -----------------------------------------------------------------
         if not client.is_connected():
             try:
-                await client.connect()
+                if not await _await_or_stop(client.connect(), stop_event):
+                    return 0
             except Exception as exc:
                 _log(f'unable to connect to RocketRide server: {exc}')
                 hint = getattr(exc, 'hint', None)
@@ -327,7 +352,8 @@ async def run_bridge(
                 return 2
 
         try:
-            await client.add_monitor(dict(MONITOR_KEY), list(MONITOR_TYPES))
+            if not await _await_or_stop(client.add_monitor(dict(MONITOR_KEY), list(MONITOR_TYPES)), stop_event):
+                return 0
         except Exception as exc:
             _log(f'monitor subscription failed: {exc}')
             return 2
@@ -347,7 +373,8 @@ async def run_bridge(
             else:
                 was_connected = False
                 try:
-                    await client.connect()
+                    if not await _await_or_stop(client.connect(), stop_event):
+                        break
                 except Exception as exc:
                     _log(f'reconnect failed, retrying in {backoff:.0f}s: {exc}')
                     await _wait_for_stop(stop_event, backoff)

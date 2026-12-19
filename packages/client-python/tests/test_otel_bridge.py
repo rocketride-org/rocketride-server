@@ -939,3 +939,84 @@ class TestProviderOwnership:
 
         assert code == 0
         assert build_calls == []
+
+
+class TestStopCancelsHungConnect:
+    """R15-C05-05-b1: stop_event must interrupt a hanging connect() promptly and flush spans."""
+
+    @pytest.mark.asyncio
+    async def test_stop_interrupts_hung_reconnect_and_closes_spans(self):
+        connect_started = asyncio.Event()
+        connect_cancelled = False
+
+        class HangingReconnectClient(FakeClient):
+            async def connect(self):
+                nonlocal connect_cancelled
+                self.connect_calls += 1
+                connect_started.set()
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    connect_cancelled = True
+                    raise
+
+        client = HangingReconnectClient(connected=True)
+        stop_event = asyncio.Event()
+        mapper = FakeMapper()
+        flushed = False
+
+        def shutdown():
+            nonlocal flushed
+            flushed = True
+
+        task = asyncio.create_task(
+            run_bridge(
+                client,
+                OtelConfig(no_metrics=True),
+                mapper_factory=lambda: mapper,
+                shutdown_fn=shutdown,
+                stop_event=stop_event,
+                install_signal_handlers=False,
+                poll_interval=0.01,
+            )
+        )
+        await _wait_until(lambda: client.monitor_calls)
+        client._connected = False
+        await asyncio.wait_for(connect_started.wait(), timeout=2.0)
+
+        stop_event.set()
+        rc = await asyncio.wait_for(task, timeout=2.0)
+        assert rc == 0
+        assert connect_cancelled is True
+        assert mapper.closed is True
+        assert flushed is True
+
+    @pytest.mark.asyncio
+    async def test_stop_interrupts_hung_startup_connect(self):
+        connect_started = asyncio.Event()
+
+        class HangingStartupClient(FakeClient):
+            async def connect(self):
+                self.connect_calls += 1
+                connect_started.set()
+                await asyncio.sleep(60)
+
+        client = HangingStartupClient(connected=False)
+        stop_event = asyncio.Event()
+        mapper = FakeMapper()
+
+        task = asyncio.create_task(
+            run_bridge(
+                client,
+                OtelConfig(no_metrics=True),
+                mapper_factory=lambda: mapper,
+                shutdown_fn=lambda: None,
+                stop_event=stop_event,
+                install_signal_handlers=False,
+            )
+        )
+        await asyncio.wait_for(connect_started.wait(), timeout=2.0)
+        stop_event.set()
+        rc = await asyncio.wait_for(task, timeout=2.0)
+        assert rc == 0
+        assert mapper.closed is True
