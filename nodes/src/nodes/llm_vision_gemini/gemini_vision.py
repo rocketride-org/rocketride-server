@@ -35,6 +35,7 @@ from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.utils import close_async_client
 from rocketlib import warning
 
@@ -161,7 +162,7 @@ class Chat(ChatBase):
             return 'Image was blocked by safety filters. Please try a different image.'
         if any(p in error_lower for p in ['internal server error', '500', '502', '503', '504']):
             return 'Google AI vision service is temporarily unavailable. Please try again later.'
-        return f'Google AI error: {error_msg}'
+        return f'Google AI error: {sanitize_provider_message(error_msg)}'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
@@ -286,5 +287,6 @@ class Chat(ChatBase):
                     continue
                 break
 
+        # Not chained: the sanitized sentence is the whole error, and no traceback shows the SDK's raw one
         user_friendly_error = self._format_user_error(str(last_error))
-        raise Exception(user_friendly_error) from last_error
+        raise Exception(user_friendly_error) from None

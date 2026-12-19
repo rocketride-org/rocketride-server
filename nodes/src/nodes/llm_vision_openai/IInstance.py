@@ -21,6 +21,8 @@
 # SOFTWARE.
 # =============================================================================
 
+import hashlib
+
 from .IGlobal import IGlobal
 from ai.common.egress_chat import sanitize_provider_message
 from ai.common.llm_base import LLMBase
@@ -38,10 +40,11 @@ class IInstance(LLMBase):
     image_data: bytearray | None = None
 
     # Cached answer and its source lane — used to avoid a second API call when both
-    # image and documents lanes carry the same frame. Cleared at AVI_ACTION.BEGIN so
-    # a late-arriving writeDocuments from frame N cannot bleed into frame N+1.
+    # image and documents lanes carry the same frame. Keyed on the sha256 of the frame's
+    # base64, so the other lane reuses it only for that frame, whichever lane arrives first.
     _cached_answer: str | None = None
     _cache_from_image: bool = False
+    _cached_frame: bytes | None = None
 
     def open(self, object):
         """Reset the per-object buffers so nothing from a previous caller's object carries over.
@@ -52,13 +55,12 @@ class IInstance(LLMBase):
         self.image_data = None
         self._cached_answer = None
         self._cache_from_image = False
+        self._cached_frame = None
 
     def writeImage(self, action: int, mimeType: str, buffer: bytes):
         """Handle AVI image protocol for streaming image frames."""
         if action == AVI_ACTION.BEGIN:
             self.image_data = bytearray()
-            self._cached_answer = None
-            self._cache_from_image = False
             return self.preventDefault()
         elif action == AVI_ACTION.WRITE:
             if self.image_data is None:
@@ -69,7 +71,12 @@ class IInstance(LLMBase):
             if self.image_data is None:
                 raise RuntimeError('AVI protocol error: END received while there is no data')
 
-            if self._cached_answer is not None:
+            import base64
+
+            # The frame as the documents lane carries it (base64): the cache answers only that frame
+            frame = base64.b64encode(bytes(self.image_data)).decode('utf-8')
+            key = hashlib.sha256(frame.encode()).digest()
+            if self._cached_answer is not None and not self._cache_from_image and self._cached_frame == key:
                 # writeDocuments already called OpenAI for this frame — reuse the result.
                 self.instance.writeText(self._cached_answer)
                 self._cached_answer = None
@@ -79,11 +86,9 @@ class IInstance(LLMBase):
             else:
                 # Only the image lane is connected; call OpenAI directly.
                 from ai.common.schema import Question
-                import base64
 
                 question = Question()
-                image_base64 = base64.b64encode(bytes(self.image_data)).decode('utf-8')
-                image_data_url = f'data:{mimeType};base64,{image_base64}'
+                image_data_url = f'data:{mimeType};base64,{frame}'
                 question.addContext(image_data_url)
                 question.addQuestion(self.settings.prompt)
 
@@ -91,10 +96,13 @@ class IInstance(LLMBase):
                     answer = self._question(question)
                     self._cached_answer = answer.getText()
                     self._cache_from_image = True
-                    self.instance.writeText(self._cached_answer)
+                    self._cached_frame = key
                 except Exception as e:
                     # The error's text may be the SDK's own: sanitized, as every line a caller sees is
                     warning(f'OpenAI Vision: inference failed on image lane: {sanitize_provider_message(str(e))}')
+                else:
+                    # Outside the try: a failure of the next node reaches the engine as it was raised
+                    self.instance.writeText(self._cached_answer)
 
             self.image_data = None
             return self.preventDefault()
@@ -113,7 +121,8 @@ class IInstance(LLMBase):
                 warning('OpenAI Vision: skipping Image document with empty content')
                 continue
 
-            if self._cached_answer is not None and self._cache_from_image:
+            key = hashlib.sha256(doc.page_content.encode()).digest()
+            if self._cached_answer is not None and self._cache_from_image and self._cached_frame == key:
                 # writeImage already called OpenAI for this frame — reuse the result.
                 answer_text = self._cached_answer
                 self._cached_answer = None
@@ -139,6 +148,7 @@ class IInstance(LLMBase):
 
                 answer_text = answer.getText()
                 self._cached_answer = answer_text
+                self._cached_frame = key
                 # _cache_from_image stays False — writeImage checks for this.
 
             self.instance.writeDocuments(
