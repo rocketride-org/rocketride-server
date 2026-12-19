@@ -252,21 +252,28 @@ rocketride deploy add pipelines/nightly-report.pipe --comment "v1"
 rocketride deploy publish <projectId> 1 --team <teamId>
 ```
 
-The app does not start this pipeline. It imports the `.pipe` for its
-identity only and asks the shell client for the running task's token
-(`getTaskToken`) to attach to the instance the team is running:
+The app does not start this pipeline. Keep the deployed pipeline's
+`project_id` as a constant inside the app folder and ask the shell client
+for the running task's token (`getTaskToken`) to attach to the instance
+the team is running:
 
 ```typescript
-import nightly from '../../../pipelines/nightly-report.pipe'; // identity only
-const projectId = String(nightly.project_id);
+// Matches `project_id` in pipelines/nightly-report.pipe (deployed separately)
+export const NIGHTLY_REPORT_PROJECT_ID = 'nightly-report';
 ```
+
+Do not import a `.pipe` file from outside the app folder unless you also
+list its folder in `appManifest.include`: a deploy packs only the app
+folder plus `include`, so an unincluded relative import fails the server
+build, and listing the folder in `include` packs that `.pipe` into the
+app artifact. Keeping the `project_id` as a constant inside the app lets
+the app build without carrying the pipeline, so deploy it on its own
+whenever it changes.
 
 When no run is active, there is no token. That is a normal state, not an
 error; show the feature as offline and check again later. A cron start and
 `ttl` do not define fixed opening hours: pipeline data requests extend a
-scheduled run's timeout, and a manual run has no timeout. Deploying the
-app does not carry this pipeline, so deploy it on its own whenever it
-changes.
+scheduled run's timeout, and a manual run has no timeout.
 
 Deployed runs do not inherit the default development idle timeout. To
 limit a scheduled run, configure `--ttl`: it stops after approximately

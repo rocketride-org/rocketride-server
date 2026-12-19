@@ -1545,21 +1545,20 @@ For a scheduled service shared by a team, deploy the pipeline as its own
 starting its own. Cron determines the start; `ttl` does not guarantee a
 fixed closing time because pipeline data requests extend it. The pieces:
 
-- **Identity without drift** — import the `.pipe` for its `project_id` (the
-  scaffold's build treats `.pipe` as JSON) and address the service as
-  `{ projectId, source, teamId }`. The import is identity only — the app
-  never calls `use()` on it. A Node SDK deploy (`addApp`) packs the
-  pipeline folder with the app as provenance when `appManifest.include`
-  lists it. The App Builder's deploy packs only the app folder and skips
-  `include`; there, keep the `project_id` as a constant in a `.ts` module
-  inside the app folder.
+- **Identity without drift** — keep the deployed pipeline's `project_id` as
+  a constant in a `.ts` module inside the app folder and address the service
+  as `{ projectId, source, teamId }` — the app never calls `use()` on it.
+  Do not import a `.pipe` from outside the app folder unless its folder is
+  listed in `appManifest.include`: a deploy packs only the app folder plus
+  `include`, so an unincluded relative import fails the server build, and
+  listing the folder in `include` packs that `.pipe` into the app artifact.
 - **Store the team NAME in settings, resolve the id at runtime** — names
   are portable across environments; a team GUID baked into a settings
   default dies on any other server. Resolve through the identity payload:
 
 ```typescript
-import filePipe from '../../../pipelines/file-to-text.pipe'; // identity only
-const PROJECT_ID = String(filePipe.project_id);
+// Matches `project_id` in pipelines/file-to-text.pipe (deployed separately)
+const PROJECT_ID = 'file-to-text';
 
 const teamName = String(settings['acme.droptext.teamName'] ?? 'Prod');
 const team = identity?.organization?.teams.find(
