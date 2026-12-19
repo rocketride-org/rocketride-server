@@ -394,9 +394,10 @@ async def test_list_running_pipelines_strips_pipeline_spec(fake_engine):
         'status': 'running',
         'engineState': 'running',
         'pipeline': {
+            'schema': 2,
             'components': [
                 {'id': 'llm_1', 'provider': 'rocketride.llm_bedrock', 'config': {'secretKey': 'SUPER-SECRET'}}
-            ]
+            ],
         },
     }
     fake_engine._tasks = [original]

@@ -2658,3 +2658,24 @@ async def test_a_keyframe_after_an_oversized_status_carries_that_statuss_counts(
     assert (status.get('completedCount'), status.get('failedCount'), status.get('state')) == (7, 2, 3)
     assert status.get('errors') == ['the one real error']
     await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_recover_spool_root_preserves_stale_folder_when_salvage_fails(tmp_path, monkeypatch):
+    """A stale spool folder whose salvage returned False is kept instead of swept by the 24h rmtree."""
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stale_dir = tmp_path / f'rocketride-log-spool-{dead_pid()}-s{run_log._store_tag()}-aabbccdd'
+    stale_dir.mkdir()
+    seg = stale_dir / f'{SCOPE_ID}.{STREAM}.000000.jsonl'
+    seg.write_text('{"event":"output","body":{"logSeq":1,"eventTime":1.0,"output":"x"}}\n', encoding='utf-8')
+    old = time.time() - run_log._FLAT_SPOOL_STALE_SECONDS - 3600
+    os.utime(seg, (old, old))
+    os.utime(stale_dir, (old, old))
+
+    class _CorruptControlStore:
+        async def read(self, _path):
+            return b'{corrupt json'
+
+    await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: _CorruptControlStore())
+    assert seg.exists()

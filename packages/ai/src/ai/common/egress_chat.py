@@ -142,12 +142,12 @@ _LABELLED_NAME = (
 _LABELLED_GUARD = r'(?!<|' + _SCHEMES + r'(?=\s|$))'
 
 #: Complete quoted values after a label, run before :data:`_SCHEME` so a scheme token inside a quoted secret
-#: cannot insert ``<redacted>`` and cut the quoted match short. After a bare space or ``is``, pure-word and
-#: pure-number quoted strings are skipped so a scheme credential ending in a label word (``foo-token "password": ...``)
-#: never consumes the next quoted label.
+#: cannot insert ``<redacted>`` and cut the quoted match short. After a bare space or ``is``, pure-word,
+#: pure-number, and key-separator quoted strings (``"api_key":``) are skipped so a scheme credential ending in
+#: a label word (``foo-token "api_key": ...``) never consumes the next quoted label.
 _LABELLED_QUOTED = re.compile(
     _LABELLED_NAME
-    + r'(["\']?\s*[:=：]\s*|(?:(?:\s+is\s+|\s+)(?!["\'](?:[A-Za-z]+|\d+)["\'])))'
+    + r'(["\']?\s*[:=：]\s*|(?:(?:\s+is\s+|\s+)(?!["\'](?:[A-Za-z]+|\d+)["\']|["\'][^"\'\n]{1,64}["\']\s*[:=：])))'
     + _LABELLED_GUARD
     + r'("[^"\n<>]{1,200}"|\'[^\'\n<>]{1,200}\''
     + r'|"(?![^"\n]{0,200}")[^"<>]{1,200}"|\'(?![^\'\n]{0,200}\')[^\'<>]{1,200}\')',

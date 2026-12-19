@@ -971,17 +971,20 @@ async def recover_spool_root(
             grouped.setdefault((f'={kind}/{ident}', ident, project_id, source, run_kind, version), []).append(
                 (int(seg_str), fpath)
             )
+        preserved = False
         for (owner, ident, project_id, source, run_kind, version), files in grouped.items():
             try:
-                await _salvage_stream(owner, ident, project_id, source, run_kind, version, files, store_factory)
+                if not await _salvage_stream(owner, ident, project_id, source, run_kind, version, files, store_factory):
+                    preserved = True
             except Exception as exc:
+                preserved = True
                 logging.getLogger(__name__).warning(
                     'run-log recovery: failed to salvage %s/%s.%s.%s: %s', owner, project_id, source, run_kind, exc
                 )
         try:
             os.rmdir(path)
         except OSError:
-            if now - _spool_dir_mtime(path, status.st_mtime) >= _FLAT_SPOOL_STALE_SECONDS:
+            if not preserved and now - _spool_dir_mtime(path, status.st_mtime) >= _FLAT_SPOOL_STALE_SECONDS:
                 shutil.rmtree(path, ignore_errors=True)
     _sweep_flat_and_legacy(root, now)
 

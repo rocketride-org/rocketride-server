@@ -699,6 +699,16 @@ def test_the_sanitizer_redacts_discord_bot_tokens_and_keeps_ordinary_bot_text():
         == 'Authorization: Bearer <redacted> "password": "<redacted>"'
     )
     assert (
+        sanitize_provider_message('Authorization: Bearer foo-token "api_key": "hunter2"')
+        == 'Authorization: Bearer <redacted> "api_key": "<redacted>"'
+    )
+    assert (
+        sanitize_provider_message(
+            f'Authorization: Bearer foo-token "access_token": "prefix Bot {short_token} suffix123"'
+        )
+        == 'Authorization: Bearer <redacted> "access_token": "<redacted>"'
+    )
+    assert (
         sanitize_provider_message("Authorization: Bearer foo-token 'unclosed password: hunter2")
         == "Authorization: Bearer <redacted> 'unclosed password: <redacted>"
     )
