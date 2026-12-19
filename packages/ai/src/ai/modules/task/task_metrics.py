@@ -2915,6 +2915,7 @@ class TaskMetrics:
 
                 async with self._metrics_lock:
                     # Sample current metrics
+                    prev_cpu_at = self._last_child_sample
                     if self._sampler is not None:
                         self._apply_sampler_reading(reading)
                         read = reading is not None
@@ -2930,8 +2931,10 @@ class TaskMetrics:
                     billed = read and (self._sampler is None or not self._ended_before_ready(reading))
                     if billed:
                         ready = self._ready_seconds(last_sample_time, current_time)
-                        if self._sampler is None:
-                            self._scale_psutil_cpu(ready, current_time - last_sample_time)
+                        if self._sampler is None and tree is not None:
+                            cpu_start = prev_cpu_at if prev_cpu_at is not None else last_sample_time
+                            cpu_ready = self._ready_seconds(cpu_start, tree.at)
+                            self._scale_psutil_cpu(cpu_ready, tree.at - cpu_start)
                         self._accumulate_sample(ready, busy)
                         busy = None
                     elif reading is not None:
@@ -3781,9 +3784,13 @@ class TaskMetrics:
                 return
             # As in the loop: whether the sample was busy is taken before the read is awaited
             busy = self._take_busy()
-            if not self._apply_process_tree(await asyncio.to_thread(self._read_process_tree)):
+            prev_cpu_at = self._last_child_sample
+            tree = await asyncio.to_thread(self._read_process_tree)
+            if not self._apply_process_tree(tree):
                 return
-            self._scale_psutil_cpu(interval, now - last)
+            cpu_start = prev_cpu_at if prev_cpu_at is not None else last
+            cpu_ready = self._ready_seconds(cpu_start, tree.at)
+            self._scale_psutil_cpu(cpu_ready, tree.at - cpu_start)
             self._accumulate_sample(interval, busy)
         except Exception as e:
             # The final report still runs on what was sampled before

@@ -6264,6 +6264,71 @@ async def test_a_psutil_gap_spanning_readiness_bills_only_post_ready_cpu(fake_ps
     assert tm._cpu_seconds == pytest.approx(0.5 * cpu_per_tick)
 
 
+async def test_psutil_readiness_opening_while_worker_queued_bills_post_ready_cpu(fake_psutil, monkeypatch):
+    """When set_service_up(True) fires while to_thread(_read_process_tree) is queued, tree.at preserves post-ready CPU."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+
+    # Monitor loop path: sample 1 at t=1000 (pre-ready baseline), sample 2 starts at t=1001,
+    # readiness opens at t=1001.5 while worker is queued, reading lands at tree.at=1002.0 with 1.0s CPU delta.
+    tm, _ = _make_metrics(fake_psutil, sample_interval=_TICK)
+    tm._own_source = True
+    reads = 0
+
+    async def fake_to_thread(fn):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return task_metrics.ProcessTreeReading(10.0, 64.0, 0.0, 1000.0, [])
+        clock[0] = 1001.5
+        tm.set_service_up(True)
+        clock[0] = 1002.0
+        return task_metrics.ProcessTreeReading(50.0, 64.0, 1.0, 1002.0, [])
+
+    monkeypatch.setattr(asyncio, 'to_thread', fake_to_thread)
+
+    class _TwoTicks(asyncio.Event):
+        waits = 0
+
+        async def wait(self):
+            self.waits += 1
+            if self.waits == 1:
+                clock[0] = 1000.0
+            elif self.waits == 2:
+                clock[0] = 1001.0
+            else:
+                self.set()
+            return await super().wait()
+
+    tm._stop_monitoring = _TwoTicks()
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    # Interval [1000.0, 1002.0] = 2.0s, ready [1001.5, 1002.0] = 0.5s -> 0.5/2.0 of 1.0s CPU = 0.25s.
+    assert tm._cpu_seconds == pytest.approx(0.25)
+
+    # Final sample path: same race when readiness opens while final to_thread is queued.
+    clock[0] = 2000.0
+    tm2, _ = _make_metrics(fake_psutil, sample_interval=_TICK)
+    tm2._own_source = True
+    tm2._root_cpu_s = 0.0
+    tm2._last_child_sample = 2000.0
+    tm2._last_sample_time = 2000.0
+
+    async def fake_final_to_thread(fn):
+        clock[0] = 2001.0
+        tm2.set_service_up(True)
+        clock[0] = 2002.0
+        return task_metrics.ProcessTreeReading(50.0, 64.0, 2.0, 2002.0, [])
+
+    monkeypatch.setattr(asyncio, 'to_thread', fake_final_to_thread)
+    clock[0] = 2000.5
+    await tm2._final_sample()
+
+    # Interval [2000.0, 2002.0] = 2.0s, ready [2001.0, 2002.0] = 1.0s -> 1.0/2.0 of 2.0s CPU = 1.0s.
+    assert tm2._cpu_seconds == pytest.approx(1.0)
+
+
 @pytest.mark.parametrize(
     'window_end, cpu_seconds',
     [
