@@ -47,7 +47,7 @@ Starts a workflow when a RocketRide pipeline calls in — a branded replacement 
 | Field | Notes |
 | --- | --- |
 | **Base URL** | Your RocketRide HTTP gateway, e.g. `http://localhost:5567`. |
-| **API Key** | Your RocketRide API key (`rr_…`): an account key, which reaches every pipeline your account may call, or a key scoped to one pipeline endpoint, minted from that pipeline's endpoint info. Sent as a Bearer token. Runs are billed to the key's account. |
+| **API Key** | Your RocketRide API key (`rr_…`), sent as a Bearer token. Prefer a key scoped to one pipeline endpoint, minted from that pipeline's Endpoint Info; an account key also works but reaches every pipeline your account may call (keep it to your own automation and do not share it). Runs are billed to the key's account. |
 | **Ignore SSL Issues** | Only for a self-signed local HTTPS gateway. |
 
 > The credential test calls the authenticated `GET /status`, so it checks the Base URL and the key together.
