@@ -123,7 +123,7 @@ describe('createAppWorkspace', () => {
 
 		const wsYaml = read('pnpm-workspace.yaml');
 		expect(wsYaml).toMatch(/^\s*- 'apps\/\*'/m);
-		expect(wsYaml).toMatch(/^allowBuilds:\n  core-js: false$/m);
+		expect(wsYaml).toMatch(/^allowBuilds:\n {2}core-js: false$/m);
 		const ignore = read('.gitignore').split(/\r?\n/);
 		for (const entry of ['.env', '.env.*', '*.env', '.envrc', '.flaskenv', '.rocketride/', '**/node_modules/', '**/dist/', ...TEMPLATE_REINCLUDES]) {
 			expect(ignore).toContain(entry);

@@ -1673,6 +1673,7 @@ def _seed_running_task(ts):
         owner_id='user-1',
         owner='=user/user-1',
         roots=(),
+        credentials={},
         pipeline=_launch_pipeline(),
         # The launch identity names no org
         orgId=None,

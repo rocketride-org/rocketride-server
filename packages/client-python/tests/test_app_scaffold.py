@@ -78,7 +78,7 @@ class TestCreateAppWorkspaceFolder(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(ws, 'apps', 'clock')))
             with open(os.path.join(ws, 'pnpm-workspace.yaml'), encoding='utf-8') as f:
                 ws_yaml = f.read()
-            self.assertRegex(ws_yaml, r"(?m)^allowBuilds:\n  core-js: false$")
+            self.assertRegex(ws_yaml, r'(?m)^allowBuilds:\n  core-js: false$')
 
     def test_stamps_a_working_copy_project_id_at_creation(self) -> None:
         """Like the TypeScript scaffold, the appManifest carries a projectId from creation."""

@@ -43,8 +43,18 @@ export function coerceJsonObject(value: unknown): IDataObject {
 const ADDRESS_PATTERN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?(:[1-9][0-9]*)?$/;
 const RETIRED_AT_ROOTS = new Set(['team', 'user']);
 const ID_ROOT_KINDS = new Set(['team', 'org']);
-const IDENTITY_FORBIDDEN = /[\\/~?#%\s\x00-\x1f\x7f]/;
-const TEAM_NAME_FORBIDDEN = /[\\/\x00-\x1f\x7f]/;
+const IDENTITY_FORBIDDEN = /[\\/~?#%\s]/;
+const TEAM_NAME_FORBIDDEN = /[\\/]/;
+
+function hasControlChar(value: string): boolean {
+	for (let i = 0; i < value.length; i++) {
+		const code = value.charCodeAt(i);
+		if (code <= 0x1f || code === 0x7f) {
+			return true;
+		}
+	}
+	return false;
+}
 
 /**
  * Validate and encode a pipeline target for the `/webhook/` path:
@@ -70,6 +80,7 @@ function formatTargetPath(trimmed: string): string | null {
 			name.startsWith('@') ||
 			name.startsWith('=') ||
 			TEAM_NAME_FORBIDDEN.test(name) ||
+			hasControlChar(name) ||
 			RETIRED_AT_ROOTS.has(name.toLowerCase())
 		) {
 			return null;
@@ -89,7 +100,8 @@ function formatTargetPath(trimmed: string): string | null {
 			id.startsWith('@') ||
 			id.startsWith('=') ||
 			id.startsWith('.') ||
-			IDENTITY_FORBIDDEN.test(id)
+			IDENTITY_FORBIDDEN.test(id) ||
+			hasControlChar(id)
 		) {
 			return null;
 		}

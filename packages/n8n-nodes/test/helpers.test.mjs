@@ -144,6 +144,10 @@ describe('webhookUrl', () => {
 			'acme.docBrain:0',
 			'acme.docBrain:abc',
 			'acme.docBrain:',
+			'@Team\x00/acme.docBrain',
+			'@Team\x7f/acme.docBrain',
+			'=team/id\x01/acme.docBrain',
+			'=team/id\x7f/acme.docBrain',
 		]) {
 			expect(() => webhookUrl('http://h:5567', bad)).toThrow('is not a pipeline address');
 		}
