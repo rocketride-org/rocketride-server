@@ -34,13 +34,210 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, Dict, List, Optional, Union
+from typing import Annotated, Any, Dict, List, Optional, Union
 
 from rocketlib import ToolDescriptor
 
 from ai.common.agent import AgentBase, AgentContext
 
 from ai.common.utils import safe_str
+
+
+# Context window, in tokens, told to CrewAI when the model node cannot say. CrewAI's
+# own fallback is 4,096, which is smaller than one agent's system text with its tools,
+# so it would compact (summarise and drop) the conversation before every model call.
+_FALLBACK_CONTEXT_TOKENS = 128_000
+# Share of the window CrewAI may fill before it compacts, the ratio its own models use:
+# its token count is an estimate, and the reply needs room too.
+_USABLE_CONTEXT_RATIO = 0.85
+
+
+# ────────────────────────────────────────────────────────────────────────────────
+# TOOL SCHEMAS SHOWN TO THE MODEL
+# ────────────────────────────────────────────────────────────────────────────────
+
+# Keywords that make a property more than one plain type: only these are worth showing in full.
+_DETAILED_KEYWORDS = frozenset(
+    ('$ref', 'additionalProperties', 'allOf', 'anyOf', 'const', 'enum', 'items', 'oneOf', 'prefixItems', 'properties')
+)
+# Schemas one property may expand to, so a chain of references that doubles at each step cannot fill the prompt.
+_MAX_SHOWN_SCHEMAS = 500
+# Bound extra detail across a tool. Even a small reference graph can repeat a long enum many times.
+_MAX_TOOL_DETAIL_CHARS = 32_768
+
+
+def _conflicts_with_renderer(value: Any) -> bool:
+    """Detect JSON data that CrewAI would rewrite as schema keywords."""
+    if isinstance(value, dict):
+        kind = value.get('type')
+        if kind == 'object' or (isinstance(kind, list) and 'null' in kind):
+            return True
+        if isinstance(value.get('format'), str):
+            return True
+        return any(k in ('anyOf', 'oneOf', '$ref') or _conflicts_with_renderer(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_conflicts_with_renderer(item) for item in value)
+    return False
+
+
+def _filter_shown_default(schema: Dict[str, Any]) -> None:
+    """Pydantic adds optional defaults outside the annotated schema. Keep the runtime value intact."""
+    if _conflicts_with_renderer(schema.get('default')):
+        schema.pop('default')
+
+
+def _detail_size(schema: Dict[str, Any], remaining: int) -> Optional[int]:
+    """Estimate extra prompt characters, stopping as soon as this argument exceeds the budget."""
+    size = 0
+    try:
+        for chunk in json.JSONEncoder(indent=2).iterencode(schema):
+            size += len(chunk)
+            if size > remaining:
+                return None
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return size
+
+
+def _lookup_ref(ref: str, root: Dict[str, Any]) -> Any:
+    """Return what a local reference (``#/$defs/Guest``) points to in ``root``; raises when it points nowhere."""
+    if not ref.startswith('#/'):
+        raise ValueError(f'not a local reference: {ref}')
+    node: Any = root
+    for part in ref[2:].split('/'):
+        node = node[part.replace('~1', '/').replace('~0', '~')]
+    return node
+
+
+class _ExpansionBudget:
+    """Bound work before copying descriptions, following references or formatting literals."""
+
+    def __init__(self) -> None:
+        # Allow a few failed expansions without losing all detail on later arguments.
+        self.remaining = 4 * _MAX_TOOL_DETAIL_CHARS
+
+    def start_argument(self) -> None:
+        """Limit each argument to one prompt budget, including its repeated references."""
+        self.allowance = min(self.remaining, _MAX_TOOL_DETAIL_CHARS)
+
+    def charge(self, value: Any) -> None:
+        """Count input characters and entries without allocating a serialized copy."""
+        cost = 1 + (len(value) if isinstance(value, str) else 0)
+        if cost > self.allowance:
+            raise ValueError('schema expansion budget exceeded')
+        self.allowance -= cost
+        self.remaining -= cost
+        if isinstance(value, dict):
+            for key, child in value.items():
+                self.charge(key)
+                self.charge(child)
+        elif isinstance(value, list):
+            for child in value:
+                self.charge(child)
+
+
+def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any], budget: _ExpansionBudget) -> Optional[Dict[str, Any]]:
+    """
+    Return the JSON Schema of one tool argument as the model should read it.
+
+    Nested fields, allowed values and item types are kept. Local references are
+    replaced by what they point to, because the property is shown without the
+    ``$defs`` of the tool's schema. Preserve the required fields when CrewAI
+    renders an object and label its optional fields for the model.
+
+    Args:
+        prop: The argument's schema, from the tool's ``inputSchema``.
+        root: The whole ``inputSchema``, where references are looked up.
+        budget: Work shared across the tool, including arguments that fall back.
+
+    Returns:
+        A new schema, or ``None`` when the argument has nothing to add to its
+        plain type or its schema cannot be shown (a reference that points
+        nowhere or also declares fields, or a schema that is too large).
+    """
+    if not any(key in prop for key in _DETAILED_KEYWORDS):
+        return None
+    shown = 0
+
+    def expand(node: Any, open_refs: frozenset, ref_hints: Optional[List[str]] = None) -> Dict[str, Any]:
+        nonlocal shown
+        shown += 1
+        if shown > _MAX_SHOWN_SCHEMAS:
+            raise ValueError('schema too large to show')
+        if node is False:
+            # JSON Schema false is equivalent to the negation of the empty schema.
+            return {'not': {}, 'description': 'No value is allowed.'}
+        if not isinstance(node, dict):
+            return {}  # `true`, or a malformed entry: any value
+        out: Dict[str, Any] = {}
+        # A local description may override the referenced description. Collect
+        # choices along this reference chain and append them once after merging.
+        hints = ref_hints if ref_hints is not None else []
+        ref = node.get('$ref')
+        if isinstance(ref, str):
+            if 'properties' in node or 'required' in node:
+                raise ValueError('a reference that also declares fields is not merged')
+            target = _lookup_ref(ref, root)
+            budget.charge(target)
+            if ref in open_refs:  # a type that holds itself: name its type and stop
+                out = {k: target[k] for k in ('type', 'description') if k in target}
+            else:
+                out = expand(target, open_refs | {ref}, hints)
+        for key, value in node.items():
+            if key == 'properties' and isinstance(value, dict):
+                # CrewAI walks property maps as if they were schemas. A field named
+                # anyOf or oneOf makes its renderer iterate strings as union branches.
+                # Keep this argument shallow so the rest of the tool still renders.
+                if 'anyOf' in value or 'oneOf' in value:
+                    raise ValueError('field name conflicts with the CrewAI schema renderer')
+                required = node.get('required')
+                required = set(required) if isinstance(required, list) else set()
+                out[key] = {}
+                for name, child in value.items():
+                    field = expand(child, open_refs)
+                    if name not in required and field.get('not') != {}:
+                        field['description'] = f'Optional. {field.get("description") or ""}'.strip()
+                    out[key][name] = field
+            elif key in ('items', 'additionalProperties') and isinstance(value, dict):
+                out[key] = expand(value, open_refs)
+            elif key in ('allOf', 'anyOf', 'oneOf', 'prefixItems') and isinstance(value, list):
+                branches = [expand(child, open_refs) for child in value]
+                if key in ('anyOf', 'oneOf'):
+                    # CrewAI narrows an empty branch to types that exclude arrays.
+                    # A description keeps the branch unrestricted in both renderers.
+                    for branch in branches:
+                        if not branch:
+                            branch['description'] = 'Any JSON value, including arrays.'
+                out[key] = branches
+            elif key == '$ref':
+                continue  # replaced above
+            elif key in ('const', 'default', 'enum', 'examples'):
+                if not _conflicts_with_renderer(value):
+                    out[key] = value
+                elif key in ('enum', 'const'):
+                    # Keep the exact choices in text, where CrewAI cannot change the JSON data.
+                    label = 'Allowed values are' if key == 'enum' else 'The value must equal'
+                    hints.append(f'{label} {json.dumps(value)}.')
+            elif key in ('required', 'type') or not isinstance(value, (dict, list)):
+                out[key] = value
+        if ref_hints is None and hints:
+            out['description'] = ' '.join([out.get('description') or '', *hints]).strip()
+        # CrewAI can make every field required and forbid extra keys on "type": "object".
+        # JSON Schema allows extra keys when additionalProperties is absent. Use the
+        # equivalent type array to preserve both rules in the rendered prompt.
+        if out.get('type') == 'object' and (
+            out.get('additionalProperties') is not False
+            or any(name not in out.get('required', ()) for name in out.get('properties', {}))
+        ):
+            out['type'] = ['object']
+        return out
+
+    try:
+        budget.start_argument()
+        budget.charge(prop)
+        return expand(prop, frozenset())
+    except (KeyError, IndexError, TypeError, ValueError, RecursionError):
+        return None
 
 
 # ────────────────────────────────────────────────────────────────────────────────
@@ -246,9 +443,25 @@ class CrewBase(AgentBase):
         outer_context = context
         outer_role = role
 
+        # CrewAI counts the conversation before every model call and, when it is
+        # larger than the model's window, asks the model for a summary and throws the
+        # conversation away (Agent.respect_context_window, on by default). A custom
+        # BaseLLM that states no window gets CrewAI's fixed 4,096 tokens, so every
+        # step after a tool call was a summary call that lost the question, the
+        # exact values and the tool results. State the real window, read once here
+        # from the model node this context talks to (a sub-agent's own node for a
+        # sub-agent).
+        window = self.model_context_length(context) or _FALLBACK_CONTEXT_TOKENS
+        usable_tokens = int(window * _USABLE_CONTEXT_RATIO)
+
         class HostInvokeLLM(BaseLLM):
             def __init__(self):
                 super().__init__(model='RocketRide-host-llm', temperature=None)
+
+            def get_context_window_size(self) -> int:
+                # Overridden, not passed as BaseLLM's `context_window_size`: CrewAI 1.14
+                # has no such field, and every check it makes goes through this method.
+                return usable_tokens
 
             def call(
                 self,
@@ -335,7 +548,7 @@ class CrewBase(AgentBase):
         `self.call_tool(context, name, args)`.
         """
         from crewai.tools import BaseTool
-        from pydantic import BaseModel, ConfigDict, Field, create_model
+        from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, create_model
 
         outer_self = self
         outer_context = context
@@ -345,9 +558,10 @@ class CrewBase(AgentBase):
         # (crewai/tools/structured_tool.py format_description_for_llm), so an
         # untyped model shows the LLM argument names with no types at all. Typing the
         # fields also lets pydantic coerce "123" -> 123 instead of rejecting it.
-        # Nesting stays shallow on purpose: CrewAI only renders and filters the top
-        # level, and a deep model would reject payloads the host tool accepts through
-        # its own `extra` passthrough.
+        # Validation stays shallow on purpose: CrewAI only filters the top level, and
+        # a deep model would reject payloads the host tool accepts through its own
+        # `extra` passthrough. What the model reads is not shallow: _shown_schema adds
+        # the nested fields and allowed values to the rendered schema only.
         _JSON_TYPE_MAP: Dict[str, Any] = {
             'string': str,
             'integer': int,
@@ -396,6 +610,8 @@ class CrewBase(AgentBase):
             required = input_schema.get('required') or []
             required_keys = set(required) if isinstance(required, (list, tuple, set)) else set()
 
+            remaining = _MAX_TOOL_DETAIL_CHARS
+            budget = _ExpansionBudget()
             field_defs: Dict[str, Any] = {}
             for key, prop in props.items():
                 if not isinstance(key, str) or not key:
@@ -404,6 +620,11 @@ class CrewBase(AgentBase):
                     prop = {}
                 desc = prop.get('description', '')
                 annotation = _annotation_for(prop)
+                shown = _shown_schema(prop, input_schema, budget) if remaining else None
+                if shown is not None and (size := _detail_size(shown, remaining)) is not None:
+                    remaining -= size
+                    desc = shown.get('description') or desc
+                    annotation = Annotated[annotation, WithJsonSchema(shown)]
                 if key in required_keys:
                     field_defs[key] = (annotation, Field(..., description=desc))
                 else:
@@ -411,7 +632,7 @@ class CrewBase(AgentBase):
                     # models routinely send "field": null for "not applicable".
                     field_defs[key] = (
                         Optional[annotation],
-                        Field(default=prop.get('default', None), description=desc),
+                        Field(default=prop.get('default'), description=desc, json_schema_extra=_filter_shown_default),
                     )
             if not field_defs:
                 return _NoArgsInput

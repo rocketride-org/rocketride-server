@@ -303,6 +303,8 @@ class DeepAgentDriver(AgentBase):
     """
 
     FRAMEWORK = 'deepagent'
+    # They go in the system prompt, which stays when the library summarizes a long conversation
+    INSTRUCTIONS_ON_QUESTION = False
 
     def __init__(self, iGlobal: Any, *, process: Any) -> None:
         """Initialise the DeepAgents driver.

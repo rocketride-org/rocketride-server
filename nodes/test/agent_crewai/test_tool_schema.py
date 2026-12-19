@@ -36,6 +36,7 @@ schema text, and the exact empty-dict regression.
 from __future__ import annotations
 
 import importlib
+import json
 import sys
 import types
 from collections.abc import Iterator
@@ -215,6 +216,341 @@ def _is_typed(prop: dict) -> bool:
     if 'type' in prop:
         return True
     return any('type' in variant for variant in prop.get('anyOf', []))
+
+
+# ---------------------------------------------------------------------------
+# Nested fields and allowed values reach the prompt
+# ---------------------------------------------------------------------------
+
+_GUEST = {
+    'type': 'object',
+    'required': ['name'],
+    'properties': {
+        'name': {'type': 'string'},
+        'loyalty_id': {'type': 'string', 'description': 'Loyalty number.'},
+    },
+}
+_BOOKING = {
+    'type': 'object',
+    'required': ['guest', 'room'],
+    'properties': {
+        'guest': _GUEST,
+        'room': {'type': 'string', 'enum': ['DLX', 'STD'], 'description': 'Room code.'},
+        'extras': {
+            'type': 'array',
+            'items': {'type': 'object', 'required': ['code'], 'properties': {'code': {'enum': ['PARKING', 'SPA']}}},
+        },
+    },
+}
+
+
+def _shown(input_schema, name):
+    """What the generated model shows for one argument, with the null branch of an optional one removed."""
+    prop = _schema_of(input_schema).model_json_schema()['properties'][name]
+    return next((v for v in prop.get('anyOf', []) if v.get('type') != 'null'), prop)
+
+
+class TestNestedSchema:
+    """CrewAI showed a nested object as ``{"type": "object"}``, so the model left its fields out."""
+
+    def test_nested_fields_are_shown(self):
+        guest = _shown(_BOOKING, 'guest')
+        assert guest['properties']['name'] == {'type': 'string'}
+        assert guest['properties']['loyalty_id']['type'] == 'string'
+
+    def test_an_optional_nested_field_says_so(self):
+        """Keep the hint alongside the schema's actual required list."""
+        guest = _shown(_BOOKING, 'guest')
+        assert guest['properties']['loyalty_id']['description'] == 'Optional. Loyalty number.'
+        assert 'description' not in guest['properties']['name']
+
+    def test_optional_fields_and_maps_survive_crewai_strict_schema_rewriting(self):
+        # CrewAI only forces required fields and closes maps on the string form of the object type.
+        options = {'type': 'object', 'properties': {'preferences': {'type': 'object', 'additionalProperties': True}}}
+        schema = {
+            'type': 'object',
+            'properties': {
+                'guest': _GUEST,
+                'guests': {'type': 'array', 'items': {'$ref': '#/$defs/Guest'}},
+                'options': options,
+            },
+            '$defs': {'Guest': _GUEST},
+        }
+        for guest in (_shown(schema, 'guest'), _shown(schema, 'guests')['items']):
+            assert guest['type'] == ['object']
+            assert guest['required'] == ['name']
+        shown = _shown(schema, 'options')
+        assert shown['type'] == ['object']
+        assert 'required' not in shown
+        assert shown['properties']['preferences']['type'] == ['object']
+        assert shown['properties']['preferences']['additionalProperties'] is True
+        assert _shown(_BOOKING, 'extras')['items']['type'] == ['object']
+        assert _schema_of(schema).model_validate({'guest': {'name': 'Maria'}}).guest == {'name': 'Maria'}
+
+    @pytest.mark.parametrize('via_ref', [False, True])
+    def test_extra_keys_are_allowed_unless_explicitly_forbidden(self, via_ref):
+        """Preserve an open object even when every named field is required."""
+        options = {'type': 'object', 'properties': {'id': {'type': 'string'}}, 'required': ['id']}
+        schema = {
+            'type': 'object',
+            'properties': {'options': {'$ref': '#/$defs/Options'} if via_ref else options},
+            'required': ['options'],
+            '$defs': {'Options': options},
+        }
+        shown = _shown(schema, 'options')
+        assert shown['type'] == ['object']
+        assert 'additionalProperties' not in shown
+        assert shown['required'] == ['id']
+        args = {'options': {'id': 'x', 'extra': 1}}
+        assert _schema_of(schema).model_validate(args).model_dump() == args
+
+        options['additionalProperties'] = False
+        closed = _shown(schema, 'options')
+        assert closed['type'] == 'object'
+        assert closed['additionalProperties'] is False
+
+    def test_allowed_values_are_shown(self):
+        assert _shown(_BOOKING, 'room')['enum'] == ['DLX', 'STD']
+
+    def test_array_items_are_shown(self):
+        items = _shown(_BOOKING, 'extras')['items']
+        assert items['properties']['code']['enum'] == ['PARKING', 'SPA']
+
+    @pytest.mark.parametrize('name', ['anyOf', 'oneOf'])
+    def test_union_keyword_as_field_name_leaves_only_that_argument_shallow(self, name):
+        # CrewAI mistakes the field for a union and falls back to a description without any arguments.
+        filters = {'type': 'object', 'properties': {name: {'type': 'array', 'items': {'type': 'string'}}}}
+        schema = {'type': 'object', 'properties': {'filters': filters, 'guest': _GUEST}}
+
+        assert 'properties' not in _shown(schema, 'filters')
+        assert _shown(schema, 'filters')['type'] == 'object'
+        assert 'loyalty_id' in _shown(schema, 'guest')['properties']
+        args = {'filters': {name: ['x']}}
+        assert _schema_of(schema).model_validate(args).filters == args['filters']
+
+    @pytest.mark.parametrize('keyword', ['anyOf', 'oneOf'])
+    def test_union_keyword_as_schema_is_shown(self, keyword):
+        choice = {keyword: [{'type': 'string'}, {'type': 'integer'}]}
+        schema = {'type': 'object', 'properties': {'filters': {'type': 'object', 'properties': {'x': choice}}}}
+        assert _shown(schema, 'filters')['properties']['x'][keyword] == choice[keyword]
+
+    @pytest.mark.parametrize(
+        'key,value',
+        [
+            ('examples', [{'anyOf': ['sale', 'clearance']}]),
+            ('examples', [{'oneOf': 1}]),
+            ('examples', [{'$ref': '#/$defs/Discount'}]),
+            ('examples', [{'type': 'object'}]),
+            ('examples', [{'format': 'blue'}]),
+            ('default', {'type': ['number', 'null']}),
+            ('enum', [{'type': 'object'}]),
+            ('const', {'meta': {'type': 'object'}}),
+            ('default', {'tags': {'oneOf': ['sale']}}),
+            ('const', {'anyOf': ['sale']}),
+            ('enum', [{'anyOf': ['sale']}]),
+        ],
+    )
+    def test_literals_that_look_like_schemas_do_not_reach_the_renderer(self, key, value):
+        # CrewAI also walks JSON data as schemas. A literal union key can hide every argument.
+        tags = {'type': 'object', 'additionalProperties': True, key: value}
+        filters = {'type': 'object', 'properties': {'tags': tags, 'kind': {'enum': ['sale', 'clearance']}}}
+        schema = {'type': 'object', 'properties': {'filters': filters, 'guest': _GUEST}}
+
+        shown = _shown(schema, 'filters')['properties']
+        assert key not in shown['tags']
+        if key in ('const', 'enum'):
+            assert json.dumps(value) in shown['tags']['description']
+        assert shown['kind']['enum'] == ['sale', 'clearance']
+        assert 'loyalty_id' in _shown(schema, 'guest')['properties']
+        assert tags[key] == value
+
+    @pytest.mark.parametrize('keyword,choice', [('enum', [{'type': 'object'}]), ('const', {'type': 'object'})])
+    def test_reference_description_preserves_literal_choices(self, keyword, choice):
+        """Apply choice hints after the nearest description in a reference chain wins."""
+        schema = {
+            'type': 'object',
+            'required': ['mode'],
+            'properties': {'mode': {'$ref': '#/$defs/Alias', 'description': 'Choose a mode.'}},
+            '$defs': {
+                'Alias': {'$ref': '#/$defs/Mode', 'description': 'Alias.'},
+                'Mode': {'type': 'object', keyword: choice, 'description': 'Original.'},
+            },
+        }
+        shown = _shown(schema, 'mode')
+        assert shown['description'].startswith('Choose a mode.')
+        assert shown['description'].count(json.dumps(choice)) == 1
+        assert keyword not in shown
+
+    def test_object_choices_remain_visible_without_becoming_schemas(self):
+        """Preserve the original description and literal choices without changing validation."""
+        values = [{'type': 'object'}, {'type': 'text'}]
+        prop = {'type': 'object', 'enum': values, 'description': 'Choose a mode.'}
+        schema = {'type': 'object', 'properties': {'mode': prop}, 'required': ['mode']}
+        shown = _shown(schema, 'mode')
+
+        assert 'enum' not in shown
+        assert shown['description'] == f'Choose a mode. Allowed values are {json.dumps(values)}.'
+        assert _schema_of(schema).model_validate({'mode': values[0]}).mode == values[0]
+
+    @pytest.mark.parametrize(
+        'value', [{'anyOf': ['sale']}, {'oneOf': 1}, {'$ref': '#/$defs/Discount'}, {'type': 'object'}]
+    )
+    def test_unsafe_optional_default_is_hidden_but_still_used(self, value):
+        filters = {'type': 'object', 'properties': {'category': {'type': 'string'}}, 'default': value}
+        model = _schema_of({'type': 'object', 'properties': {'filters': filters, 'guest': _GUEST}})
+        props = model.model_json_schema()['properties']
+
+        assert 'default' not in props['filters']
+        assert 'category' in props['filters']['anyOf'][0]['properties']
+        assert 'guest' in props
+        assert model.model_validate({}).filters == value
+        assert model.model_validate({'filters': {'category': 'other'}}).filters == {'category': 'other'}
+
+    def test_safe_literals_are_still_shown(self):
+        tag = {'type': 'object', 'properties': {'code': {'type': 'string'}}, 'default': {'code': 'sale'}}
+        tag['examples'] = [{'code': 'sale'}, {'code': 'clearance'}]
+        model = _schema_of({'type': 'object', 'properties': {'tag': tag}})
+        shown = model.model_json_schema()['properties']['tag']
+
+        assert shown['default'] == tag['default']
+        assert shown['anyOf'][0]['examples'] == tag['examples']
+
+    def test_boolean_fields_keep_their_meaning(self):
+        options = {'type': 'object', 'properties': {'blocked': False, 'free': True}}
+        schema = {'properties': {'options': options}, 'required': ['options']}
+        props = _shown(schema, 'options')['properties']
+        assert props['blocked']['not'] == {}
+        assert 'Optional' not in props['blocked']['description']
+        assert props['free'] == {'description': 'Optional.'}
+
+    @pytest.mark.parametrize('keyword', ['anyOf', 'oneOf'])
+    @pytest.mark.parametrize('unrestricted', [{}, True, {'$ref': '#/$defs/Anything'}])
+    def test_unrestricted_union_branch_is_not_rewritten_by_crewai(self, keyword, unrestricted):
+        choice = {keyword: [unrestricted, {'type': 'null'}]}
+        schema = {'properties': {'value': choice}, 'required': ['value'], '$defs': {'Anything': {}}}
+        model = _schema_of(schema)
+        branches = model.model_json_schema()['properties']['value'][keyword]
+        assert branches[0] == {'description': 'Any JSON value, including arrays.'}
+        assert branches[1] == {'type': 'null'}
+        assert model.model_validate({'value': [1]}).value == [1]
+
+    def test_expansion_stops_before_formatting_an_oversized_referenced_literal(self, monkeypatch):
+        monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 256)
+        schema = {
+            'properties': {'item': {'$ref': '#/$defs/Item'}, 'room': {'enum': ['STD', 'DLX']}},
+            '$defs': {'Item': {'const': {'anyOf': ['x' * 300]}}},
+            'required': ['item', 'room'],
+        }
+
+        def unexpected_formatting(value):
+            pytest.fail('oversized literal reached the renderer')
+
+        budget = crewai_base._ExpansionBudget()
+        with monkeypatch.context() as patch:
+            patch.setattr(crewai_base, '_conflicts_with_renderer', unexpected_formatting)
+            assert crewai_base._shown_schema(schema['properties']['item'], schema, budget) is None
+        assert crewai_base._shown_schema(schema['properties']['room'], schema, budget) == {'enum': ['STD', 'DLX']}
+
+    def test_failed_expansions_share_the_work_budget_across_arguments(self, monkeypatch):
+        monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 100)
+        schema = {'$defs': {'Long': {'enum': ['x' * 70]}}}
+        prop = {'anyOf': [{'$ref': '#/$defs/Long'}, {'$ref': '#/$defs/Long'}]}
+        budget = crewai_base._ExpansionBudget()
+        for _ in range(16):
+            assert crewai_base._shown_schema(prop, schema, budget) is None
+        assert crewai_base._shown_schema({'enum': ['short']}, schema, budget) is None
+
+    def test_budget_limits_repeated_reference_text_across_arguments(self, monkeypatch):
+        # Even a handful of references can repeat a long description or enum across the prompt.
+        monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 1000)
+        ref = {'type': 'string', '$ref': '#/$defs/Code'}
+        schema = {
+            'type': 'object',
+            'properties': {'first': ref, 'second': ref, 'room': {'type': 'string', 'enum': ['STD', 'DLX']}},
+            '$defs': {'Code': {'type': 'string', 'enum': ['x' * 600]}},
+        }
+
+        assert 'enum' in _shown(schema, 'first')
+        assert 'enum' not in _shown(schema, 'second')
+        assert _shown(schema, 'second')['type'] == 'string'
+        assert _shown(schema, 'room')['enum'] == ['STD', 'DLX']
+
+    def test_small_reference_graph_cannot_repeat_a_long_enum_throughout_the_prompt(self):
+        defs = {
+            f'D{i}': {'type': 'object', 'properties': {k: {'$ref': f'#/$defs/D{i + 1}'} for k in ('left', 'right')}}
+            for i in range(6)
+        }
+        defs['D6'] = {'type': 'string', 'enum': [f'product-classification-{i:03}' for i in range(100)]}
+        schema = {
+            'type': 'object',
+            'properties': {'filters': {'$ref': '#/$defs/D0'}, 'guest': _GUEST},
+            'required': ['filters', 'guest'],
+            '$defs': defs,
+        }
+
+        model = _schema_of(schema)
+        props = model.model_json_schema()['properties']
+        assert 'properties' not in props['filters']
+        assert 'loyalty_id' in props['guest']['properties']
+        args = {'filters': {'left': {'right': 'x'}}, 'guest': {'name': 'Maria'}}
+        assert model.model_validate(args).model_dump() == args
+
+    def test_references_are_replaced(self):
+        schema = {
+            'type': 'object',
+            'required': ['guest'],
+            'properties': {'guest': {'$ref': '#/$defs/Guest'}},
+            '$defs': {'Guest': {**_GUEST, 'description': 'Who stays.'}},
+        }
+        guest = _shown(schema, 'guest')
+        assert guest['properties']['name'] == {'type': 'string'}
+        assert guest['description'] == 'Who stays.'
+        assert '$ref' not in str(guest)
+
+    def test_a_type_that_holds_itself_ends(self):
+        schema = {
+            'type': 'object',
+            'properties': {'tree': {'$ref': '#/$defs/Node'}},
+            '$defs': {
+                'Node': {
+                    'type': 'object',
+                    'properties': {'children': {'type': 'array', 'items': {'$ref': '#/$defs/Node'}}},
+                }
+            },
+        }
+        assert _shown(schema, 'tree')['properties']['children']['items'] == {'type': ['object']}
+
+    @pytest.mark.parametrize('ref', ['#/$defs/Missing', 'https://example.com/guest.json'])
+    def test_a_reference_that_cannot_be_followed_leaves_the_plain_type(self, ref):
+        schema = {'type': 'object', 'required': ['guest'], 'properties': {'guest': {'type': 'object', '$ref': ref}}}
+        assert _shown(schema, 'guest')['type'] == 'object'
+        assert '$ref' not in str(_shown(schema, 'guest'))
+
+    def test_a_reference_that_also_declares_fields_leaves_the_plain_type(self):
+        """Both sets of fields apply: showing only one would hide the other from the model."""
+        guest = {'$ref': '#/$defs/Guest', 'properties': {'tag': {'type': 'string'}}, 'required': ['tag']}
+        schema = {'type': 'object', 'required': ['guest'], 'properties': {'guest': guest}, '$defs': {'Guest': _GUEST}}
+        assert 'properties' not in _shown(schema, 'guest')
+
+    def test_references_that_double_at_each_step_are_not_expanded(self):
+        defs = {
+            f'D{i}': {'type': 'object', 'properties': {k: {'$ref': f'#/$defs/D{i + 1}'} for k in ('a', 'b')}}
+            for i in range(40)
+        }
+        defs['D40'] = {'type': 'string'}
+        schema = {'type': 'object', 'required': ['x'], 'properties': {'x': {'$ref': '#/$defs/D0'}}, '$defs': defs}
+        assert 'properties' not in _shown(schema, 'x')
+        assert _schema_of(schema).model_validate({'x': {'a': 1}}).x == {'a': 1}
+
+    def test_validation_stays_as_loose_as_before(self):
+        """The host tool judges nested values: refusing them here would hide its own message."""
+        given = {'guest': {'loyalty_id': 7, 'extra': True}, 'room': 'PENTHOUSE', 'extras': [{'code': 'x'}]}
+        assert _schema_of(_BOOKING).model_validate(given).model_dump() == given
+
+    def test_the_tools_own_schema_is_not_changed(self):
+        before = json.dumps(_BOOKING)
+        _schema_of(_BOOKING).model_json_schema()
+        assert json.dumps(_BOOKING) == before
 
 
 # ---------------------------------------------------------------------------
