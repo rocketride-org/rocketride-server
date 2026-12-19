@@ -261,6 +261,45 @@ def test_cli_headers_flag_beats_all_header_env_vars(monkeypatch):
     assert _exporter_headers(exporter).get('x-api-key') == 'explicit'
 
 
+def test_cli_headers_replace_ambient_env_headers_on_http(monkeypatch):
+    """Explicit --headers replaces both generic and signal-specific OTEL_EXPORTER_OTLP_*HEADERS on HTTP."""
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_TRACES_COMPRESSION', raising=False)
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_METRICS_COMPRESSION', raising=False)
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_COMPRESSION', 'gzip')
+
+    # Case 1: generic OTEL_EXPORTER_OTLP_HEADERS only (signal-specific vars unset)
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_TRACES_HEADERS', raising=False)
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_METRICS_HEADERS', raising=False)
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_HEADERS', 'x-gen=1,Authorization=Basic dXNlcjpwYXNz')
+
+    config = _config_from_cli('x-which=cli')
+    for hdrs in (
+        _exporter_headers(_build_span_exporter(config)),
+        _exporter_headers(_build_metric_exporter(config)),
+    ):
+        assert hdrs.get('x-which') == 'cli'
+        assert 'authorization' not in hdrs
+        assert 'x-gen' not in hdrs
+        assert hdrs.get('content-type') == 'application/x-protobuf'
+        assert hdrs.get('content-encoding') == 'gzip'
+        assert 'user-agent' in hdrs
+
+    # Case 2: signal-specific header vars set alongside generic
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_TRACES_HEADERS', 'x-which=traces,x-trace-secret=s1')
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_METRICS_HEADERS', 'x-which=metrics,x-metric-secret=s2')
+
+    for hdrs in (
+        _exporter_headers(_build_span_exporter(config)),
+        _exporter_headers(_build_metric_exporter(config)),
+    ):
+        assert hdrs.get('x-which') == 'cli'
+        assert 'x-trace-secret' not in hdrs
+        assert 'x-metric-secret' not in hdrs
+        assert 'authorization' not in hdrs
+        assert hdrs.get('content-type') == 'application/x-protobuf'
+        assert hdrs.get('content-encoding') == 'gzip'
+
+
 # =========================================================================
 # PROVIDER CONSTRUCTION
 # =========================================================================
