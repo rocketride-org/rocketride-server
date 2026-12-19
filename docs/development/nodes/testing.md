@@ -62,7 +62,7 @@ The same tests run with every task in a container or a Kubernetes Job (`--runtim
 | -------- | ---- | -------- | ----------- |
 | `requires` | `string[]` | No | Environment variables that must be set. Test is skipped (reason `[env]`) if any are missing. |
 | `profiles` | `string[]` | No | Profile names from `preconfig.profiles` to test. Each profile runs as a separate test. |
-| `controls` | `string[]` | No | Control node providers to attach (e.g., `["llm_openai"]`). |
+| `controls` | `string[]` | No | Control node providers to attach (e.g., `["rocketride.llm_openai"]`). |
 | `chain` | `string[]` | No | Pipeline chain. Use `*` for the node under test. Default: `["*"]` |
 | `outputs` | `string[]` | No | Output lanes to capture. If omitted, automatically inferred from the `expect` keys in your test cases. |
 | `timeout` | `number` | No | Per-test limit in seconds. It only takes effect above the suite default (`timeout = 600` in `pyproject.toml`); lower values change nothing. |
@@ -426,7 +426,7 @@ Content matchers and `property` can be used together -- content matchers check t
     "test": {
         "requires": ["ROCKETRIDE_OPENAI_KEY"],
         "profiles": ["openai-gpt4"],
-        "controls": ["llm_openai"],
+        "controls": ["rocketride.llm_openai"],
         "cases": [
             {
                 "questions": "What is 2+2?",
@@ -446,7 +446,7 @@ Content matchers and `property` can be used together -- content matchers check t
     "test": {
         "requires": ["MILVUS_URI"],
         "profiles": ["default"],
-        "chain": ["preprocessor_langchain", "embedding_transformer", "*"],
+        "chain": ["rocketride.preprocessor_langchain", "rocketride.embedding_transformer", "*"],
         "cases": [
             {
                 "questions": "What is machine learning?",
@@ -569,7 +569,7 @@ everything its `test` task runs:
 
 | Task | Runs first | Then |
 | --- | --- | --- |
-| `nodes:test-full` | the full node tests (`test_*_full.py`: the `fulltest` profiles, below), then the node tests marked `full` (`nodes/test`, and the static checks in `tests/`), then the doors' tests of the ai package (`packages/ai/tests/ai/egress/doors`), their `slow` cases each in a process of its own | `nodes:test` |
+| `nodes:test-full` | the full node tests (`test_*_full.py`: the `fulltest` profiles, below), then the node tests marked `full` (`nodes/test`, and the static checks in `tests/`), then the doors' tests of the ai package (`packages/ai/tests/ai/doors`), their `slow` cases each in a process of its own | `nodes:test` |
 | `ai:test-full` | the ai tests marked `full` (each one marked in its file, and every test of the files listed in `packages/ai/tests/conftest.py`), then the ones marked `slow`, each in a process of its own | `ai:test` |
 | `client-python:test-full` | the Python client's tests marked `full`, on a test server | `client-python:test` |
 | `client-typescript:test-full` | the TypeScript client's `*.full.test.*` files, on a test server | `client-typescript:test` |
@@ -584,6 +584,9 @@ the selection names node tests. To run the doors' tests, or some of them, by the
 ./builder ai:run-pytest-doors
 ./builder ai:run-pytest-doors --pytest=-k --pytest=test_values
 ```
+
+That step builds nothing: on a fresh checkout run `./builder ai:build nodes:build` first, the builds
+`ai:test` runs before its tests.
 
 A TypeScript test of this kind is not marked: it is moved, unchanged, to a sibling
 `<name>.full.test.ts`, which the module's `test` task leaves out.

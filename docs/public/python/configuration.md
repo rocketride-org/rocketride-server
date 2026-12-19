@@ -24,7 +24,7 @@ client = RocketRideClient(
 | --- | --- | --- | --- |
 | `uri` | `str` | RocketRide Cloud (`https://api.rocketride.ai`) | Server URI. Falls back to `ROCKETRIDE_URI` from the environment, then to the Cloud endpoint. See [URI scheme](/clients/python/connection#uri-scheme). |
 | `auth` | `str` | `None` | API key. Falls back to `ROCKETRIDE_APIKEY`. Omitting it leaves the client unauthenticated until [`connect(credential)`](/clients/python/connection) or `login()` supplies one. |
-| `env` | `dict` | — | Override the environment map the client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from, for its own connection only; nothing from it is sent to a run. If omitted, the client copies `os.environ` and then merges `.env` underneath it — **process environment wins** over `.env` values. |
+| `env` | `dict` | — | Override the environment map the client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from, for its own connection only; nothing from it is sent to a run. If omitted, the client copies `os.environ` and then merges `.env` underneath it — **process environment wins** over `.env` values, even when empty, except that a connection setting (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`, `ROCKETRIDE_DEPLOY_URI`, `ROCKETRIDE_DEPLOY_APIKEY`) set to nothing (or whitespace alone) counts as unset, so `.env` fills it. Whitespace around the key is never sent. |
 | `module` | `str` | `CLIENT-0`, `CLIENT-1`, … | Client name for logging. |
 | `request_timeout` | `float` | — | Default timeout in **ms** for DAP requests. Prevents a single call from hanging. |
 | `max_retry_time` | `float` | — | Deprecated: accepted but **ignored** — reconnection never gives up. See [Reconnection](#reconnection). |

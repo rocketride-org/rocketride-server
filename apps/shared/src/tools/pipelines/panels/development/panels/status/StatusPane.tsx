@@ -258,7 +258,7 @@ function formatIdleDuration(seconds: number): string {
 }
 
 /** Tile captions, shared by the live report card and the dead-zone ghost. */
-const TILE_LABELS = ['Completions', 'Data processed', 'Tokens charged', 'Peak GPU', 'Avg / completion', 'Longest idle'];
+const TILE_LABELS = ['Completions', 'Data processed', 'Tokens charged', 'Avg / completion', 'Longest idle'];
 
 // =============================================================================
 // COMPONENT
@@ -347,7 +347,6 @@ export const StatusPane: React.FC<IStatusPaneProps> = ({ status, chapters, chapt
 	const failed = status.failedCount ?? 0;
 	const data = formatBytes(status.completedSize ?? 0);
 	const tokensTotal = status.tokens?.total ?? 0;
-	const peakGpuMb = status.metrics?.peak_gpu_memory_mb ?? 0;
 	const completionSeconds = status.completionSeconds ?? 0;
 	const avgCompletion = completions > 0 && completionSeconds > 0 ? completionSeconds / completions : null;
 	const slowest = status.slowestDocs ?? [];
@@ -380,15 +379,6 @@ export const StatusPane: React.FC<IStatusPaneProps> = ({ status, chapters, chapt
 					label="Data processed"
 				/>
 				<MiniCard value={Math.round(tokensTotal).toLocaleString()} label="Tokens charged" />
-				<MiniCard
-					value={
-						<span style={styles.valueRow}>
-							{peakGpuMb >= 1024 ? (peakGpuMb / 1024).toFixed(1) : Math.round(peakGpuMb)}{' '}
-							<span style={styles.valueUnit}>{peakGpuMb >= 1024 ? 'GB' : 'MB'}</span>
-						</span>
-					}
-					label="Peak GPU"
-				/>
 				<MiniCard
 					value={
 						<span style={styles.valueRow}>

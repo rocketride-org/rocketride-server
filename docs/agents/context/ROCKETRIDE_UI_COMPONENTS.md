@@ -205,7 +205,7 @@ import { Explorer, NOOP_VFS } from 'shell';
 	vfs={NOOP_VFS}
 	config={{ title: 'Pipelines', extensions: ['.pipe'] }}
 	entries={[
-		{ path: 'chat.pipe', children: [{ id: 'webhook', name: 'Webhook', provider: 'webhook' }] },
+		{ path: 'chat.pipe', children: [{ id: 'webhook', name: 'Webhook', provider: 'rocketride.webhook' }] },
 		{ path: 'ingest/analyze.pipe' },
 	]}
 	isConnected={isConnected}

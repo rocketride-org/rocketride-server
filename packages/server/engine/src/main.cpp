@@ -22,7 +22,9 @@
 // =============================================================================
 
 // -----------------------------------------------------------------------------
-// The engine launcher - the engine itself lives in engine.dll behind engine_run()
+// The engine launcher - the engine itself lives in the engine module behind
+// engine_run(): engine.dll on Windows, libengine.so on Linux, libengine.dylib
+// on macOS
 // -----------------------------------------------------------------------------
 
 #include <engine.h>

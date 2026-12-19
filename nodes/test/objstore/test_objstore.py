@@ -20,12 +20,12 @@ from pathlib import Path
 import pytest
 import rocketlib
 
-from ai.egress.keyring import AccountRef
+from ai.credentials.keyring import AccountRef
 from ai.modules.task.state_key import state_key_rule
 from ai.modules.task.task_credentials import fill_state_key
 
 #: The two services, both on the one library.
-_SERVICES = ('objstore', 'aws')
+_SERVICES = ('rocketride.objstore', 'rocketride.aws')
 
 #: The repository root (this file is nodes/test/objstore/).
 REPO = Path(__file__).resolve().parents[3]

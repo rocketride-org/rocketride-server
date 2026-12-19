@@ -426,6 +426,21 @@ def _unlisted(version):
     return {'version': version, 'metadata': {'manifest': {'name': 'Plain'}}}
 
 
+@pytest.mark.parametrize(
+    ('entries', 'version', 'expected'),
+    [
+        ([{'version': 3, 'state': 'failed'}], 3, True),
+        ([{'version': 3, 'state': 'ready'}, {'version': 2, 'state': 'failed'}], 3, False),
+        ([{'version': 2, 'state': 'failed'}], 3, False),
+        ([{'version': '3', 'state': 'failed'}], 3, True),
+        ([], 3, False),
+    ],
+)
+def test_a_version_deploy_failed_only_when_its_own_entry_is_failed(entries, version, expected):
+    """Only the asked version's own entry decides; an unlisted version did not fail."""
+    assert pipe_deploy_mod.version_deploy_failed(entries, version) is expected
+
+
 def test_the_host_app_is_one_named_constant():
     """Every agent tile opens rocketride.playground (G2): one constant, never chosen per pipe."""
     from ai.constants import CONST_PIPE_HOST_APP_ID

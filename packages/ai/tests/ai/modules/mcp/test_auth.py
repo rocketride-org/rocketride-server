@@ -290,6 +290,19 @@ def test_looks_like_jwt_accepts_a_real_token(keypair):
     assert auth.looks_like_jwt(make_token(keypair)) is True
 
 
+def test_looks_like_jwt_refuses_a_header_nested_too_deeply():
+    """A header json.loads cannot read for its depth (RecursionError, not ValueError) is no JWT: it never raises."""
+    import base64
+
+    depth = 10_000
+    header = base64.urlsafe_b64encode(('[' * depth + ']' * depth).encode()).decode().rstrip('=')
+    try:
+        answer = auth.looks_like_jwt(f'{header}.e30.sig')
+    except RecursionError:
+        answer = 'raised'
+    assert answer is False
+
+
 # --- credential stashing -------------------------------------------------
 
 

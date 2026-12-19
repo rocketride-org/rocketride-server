@@ -12,14 +12,14 @@ Two services share this node's code:
 
 | Service | Protocol | Role |
 |---|---|---|
-| **Web Scraper Source** | `scraper_beautifulsoup_source://` | pipeline source that fetches configured sources and emits normalized rows |
-| **Web Scraper** | `scraper_beautifulsoup://` | agent tools: read a page, extract items, read a feed, call a JSON API |
+| **Web Scraper Source** | `rocketride.scraper_beautifulsoup_source://` | pipeline source that fetches configured sources and emits normalized rows |
+| **Web Scraper** | `rocketride.scraper_beautifulsoup://` | agent tools: read a page, extract items, read a feed, call a JSON API |
 
 The source needs no input, so it can start a **scheduled deployment**: each fire fetches every enabled source once and then completes. Wire its `answers` lane into a SQL node such as `rocketride_sql` or `db_postgres` to load a table with no LLM in between. Each row carries a `url_hash` so you can deduplicate across runs. Choose the tool service when an agent should decide what to read. Choose `tool_firecrawl` instead when you need JavaScript-rendered pages, and a search node (`tool_tavily`, `tool_exa_search`) when you need to find pages rather than read known ones.
 
 ## Lanes
 
-Web Scraper Source (`scraper_beautifulsoup_source://`):
+Web Scraper Source (`rocketride.scraper_beautifulsoup_source://`):
 
 | Lane in | Lane out | Description |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ A blocked or failed request raises an error that names the reason: a non-public 
 
 ## Configuration
 
-### Web Scraper Source (`scraper_beautifulsoup_source://`)
+### Web Scraper Source (`rocketride.scraper_beautifulsoup_source://`)
 
 Most of the work is the **Sources (JSON)** field. The network fields below it have safe defaults.
 
@@ -120,7 +120,7 @@ The source and the tools share these fields:
 - **User agent**: some sites, such as Reddit, reject generic agents.
 - **URL allow-list**: optional regex patterns. When any are set, every URL and every redirect target must match one. It is the node's setting in both services, never a per-call parameter, so a call cannot widen where the node reaches. A pattern is matched from the start of the URL. It must begin with the literal scheme and an exact host (or `[^/]+` for any host), closed by `/`, `\?`, `(?=/|$)` or `$`. For example, `^https://news\.ycombinator\.com/` is valid. `news\.ycombinator\.com` is rejected (a warning when the node is saved that names the pattern, an error when the source runs, and for the tool service a failed pipeline start that names the setting), because it would also match `https://evil.example/?u=news.ycombinator.com`. Patterns are matched against the URL exactly as it is sent, and a URL with a `.` or `..` path segment (also percent-encoded) is refused, so a path-scoped pattern such as `^https://api\.example\.com/public/` cannot be escaped with `/public/../private`.
 
-### Web Scraper (`scraper_beautifulsoup://`)
+### Web Scraper (`rocketride.scraper_beautifulsoup://`)
 
 Leave the defaults for general page reading. Add allow-list patterns when an agent should only reach a fixed set of sites. The tool service has no **Sources (JSON)** field. Timeout, Max response size, Delay between requests to one host, Max item body characters, Max characters per tool result and User agent are per-call parameters an agent cannot set; the URL allow-list is the node's setting, read when the pipeline starts.
 

@@ -24,10 +24,10 @@
 // SETTINGS BUILT-INS — the section sources the shell itself registers
 // =============================================================================
 //
-// Agent Connections (order 25, between Environment Variables and
-// Integrations): the connection each agent node uses, per person, team and
-// workspace, over the realm's connected client. A global group like
-// Environment Variables, not any one app's, so the shell registers its source
+// Agent Connections (order 25, between Account and Integrations): the
+// connection each agent node uses, per person, team and workspace, over the
+// realm's connected client. A global group, not any one app's, so the shell
+// registers its source
 // once per realm, through the same registry an app's source would use
 // (registerSettingsSections). SettingsProvider, which every SettingsPage
 // comes from, imports this module, so the cloud's Settings overlay and VS

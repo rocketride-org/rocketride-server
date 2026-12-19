@@ -755,8 +755,9 @@ class CallerSession:
         asked = time.monotonic()
         with self._state.lock(f'tool_tenki.file.{digest}'):
             # Step 3: held for the whole change, read and write alike, each file call ending inside the lease
-            ends = asked + STATE_LOCK_LEASE - _LEASE_MARGIN_SECS
-            with calls_until(session, ends, lambda call: FileLockExpiredError(path, call)):
+            with calls_until(
+                session, asked, STATE_LOCK_LEASE - _LEASE_MARGIN_SECS, lambda call: FileLockExpiredError(path, call)
+            ):
                 yield
 
     def release(self) -> None:

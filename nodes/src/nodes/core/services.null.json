@@ -7,7 +7,7 @@
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
-	"protocol": "null://",
+	"protocol": "rocketride.null://",
 	//
 	// Required:
 	//		Class type of the node - what it does

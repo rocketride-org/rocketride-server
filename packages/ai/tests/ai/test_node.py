@@ -907,6 +907,22 @@ def test_a_run_installs_the_nodes_the_rail_serves_it_and_names_their_folders(mon
     assert sorted(os.listdir(rail.nodes_dir)) == ['acme__echo', 'llm_x']
 
 
+def test_a_node_written_into_the_engines_nodes_folder_is_not_one_of_the_runs_nodes(monkeypatch, tmp_path):
+    """A folder no rung serves is not named to the load, whatever it holds: a custom node goes on the rail or in --nodes.
+
+    The nodes folder beside the engine holds what runs downloaded, for whichever owner; a run that loaded a
+    folder by name alone would run a node, or a version of one, the rail does not serve its owner.
+    """
+    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x'}, ['llm_x', 'my_node'])
+    custom = rail.nodes_dir / 'my_node'
+    custom.mkdir(parents=True)
+    for name, data in _node_files('my_node').items():
+        (custom / name).write_bytes(data)
+
+    # The run loads the shared core and llm_x; my_node is left to the node sources, or refused by name
+    assert node._install_nodes() == ['llm_x']
+
+
 @pytest.mark.parametrize('installed', ['this-version', 'another-version'])
 def test_a_node_in_the_nodes_folder_is_kept_only_at_the_version_served(monkeypatch, tmp_path, installed):
     from ai.common import node_packages
@@ -1261,10 +1277,6 @@ def _run_in_order(monkeypatch, order, server):
     monkeypatch.setattr(ai, 'install_node_baseline', lambda: order.append('baseline'), raising=False)
     monkeypatch.setattr(rocketlib, 'monitorStatus', lambda message: None, raising=False)
     monkeypatch.setattr(rocketlib, 'processArguments', lambda argv: order.append('load'), raising=False)
-    # run() closes the tests' way into the egress gateway for good; later tests still need it
-    import rocketlib.gateway
-
-    monkeypatch.setattr(rocketlib.gateway, '_seal_test_gateway', lambda: None)
 
 
 def test_a_run_compiles_its_requirements_before_the_engine_loads_its_nodes(monkeypatch):
@@ -1343,6 +1355,60 @@ def test_a_run_writes_its_nodes_requirement_files_as_carried_and_installs_into_i
     assert node._nodes_dir() == str(env / 'nodes')
 
 
+def test_a_run_that_holds_its_nodes_imports_a_node_unpacked_into_a_folder_made_after_the_engine_started(
+    monkeypatch, tmp_path
+):
+    """A container's ``<env>`` does not exist as its engine starts, so the engine never put it on the path."""
+    import importlib
+
+    env, _ = _environment(monkeypatch, tmp_path, lambda env: env / 'nodes', {'llm_x': {'requirements.txt': 'a\n'}})
+    assert not env.exists()
+    before = list(sys.path)
+
+    node._prepare_environment()
+
+    # Right after the run's own packages, ahead of everything the engine put there
+    assert sys.path == [str(env / 'site-libs'), str(env), *before]
+    # A node unpacked there later (_install_nodes) imports as nodes.<name>
+    probe = env / 'nodes' / 'acme_probe_4527'
+    probe.mkdir()
+    (probe / '__init__.py').write_text('VALUE = 4527\n', encoding='utf-8')
+    package = sys.modules.get('nodes')
+    importlib.invalidate_caches()
+    try:
+        assert importlib.import_module('nodes.acme_probe_4527').VALUE == 4527
+    finally:
+        sys.modules.pop('nodes.acme_probe_4527', None)
+        if package is None:
+            sys.modules.pop('nodes', None)
+        else:
+            vars(package).pop('acme_probe_4527', None)
+
+    # Prepared twice, the folder is still on the path once
+    node._prepare_environment()
+    assert sys.path.count(str(env)) == 1
+
+
+def test_a_run_whose_folder_the_engine_put_on_the_path_under_another_spelling_does_not_add_it_again(
+    monkeypatch, tmp_path
+):
+    """A spawned task's ``<env>`` exists as its engine starts, which puts it on the path resolved."""
+    env, _ = _environment(monkeypatch, tmp_path, lambda env: env / 'nodes', {'llm_x': {'requirements.txt': 'a\n'}})
+    resolved = tmp_path / 'resolved'
+    resolved.mkdir()
+    env.parent.mkdir(parents=True)
+    try:
+        env.symlink_to(resolved, target_is_directory=True)
+    except OSError:
+        pytest.skip('this system does not let the test make a link')
+    sys.path.append(str(resolved))
+    before = list(sys.path)
+
+    node._prepare_environment()
+
+    assert sys.path == [str(env / 'site-libs'), *before]
+
+
 def test_a_run_of_a_server_with_node_sources_installs_for_the_source_folders(monkeypatch, tmp_path):
     sources = tmp_path / 'sources'
     (sources / 'llm_x').mkdir(parents=True)
@@ -1361,6 +1427,8 @@ def test_a_run_of_a_server_with_node_sources_installs_for_the_source_folders(mon
     assert not (env / 'nodes' / 'llm_x').exists()
     assert (node._env_dir, node._env_holds_nodes) == (str(env), False)
     assert node._nodes_dir() != str(env / 'nodes')
+    # Its nodes import from the sources and from beside the engine, never from its own folder
+    assert str(env) not in sys.path
 
 
 def test_a_run_started_with_no_node_folder_resolves_its_nodes_in_its_own_folder_all_the_same(monkeypatch, tmp_path):
@@ -1377,6 +1445,7 @@ def test_a_run_started_with_no_node_folder_resolves_its_nodes_in_its_own_folder_
     # The node itself is unpacked beside the engine, which in a container is this run's alone
     assert (node._env_dir, node._env_holds_nodes) == (str(env), False)
     assert node._nodes_dir() != str(env / 'nodes')
+    assert str(env) not in sys.path
 
 
 def test_a_run_given_no_folder_of_its_own_prepares_nothing(monkeypatch, tmp_path):
