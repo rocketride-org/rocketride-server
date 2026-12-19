@@ -461,3 +461,40 @@ async def test_init_keeps_every_other_line_of_an_existing_env(workspace):
     lines = _env_lines(workspace)
     assert lines[:2] == ['# mine', 'OTHER=1']
     assert f'ROCKETRIDE_APIKEY={KEY}' in lines
+
+
+async def test_init_discards_rejected_stored_apikey_before_signing_in_again(workspace, monkeypatch, capsys):
+    """When stored credentials are rejected, init discards the rejected key and prompts for a new one."""
+    from rocketride.cli.utils.output import Output
+
+    bad_key = 'rr_rejected_key'
+    (workspace / '.env').write_text(f'ROCKETRIDE_URI={URI}\nROCKETRIDE_APIKEY={bad_key}\n', encoding='utf-8')
+    load_dot_env(str(workspace))
+
+    attempts = []
+    prompted = []
+
+    async def connect(uri, apikey='', on_event=None):
+        attempts.append((uri, apikey))
+        if apikey == bad_key:
+            raise RuntimeError('Invalid API key')
+        return _StubClient()
+
+    async def server_info(uri, timeout=None):
+        return {'capabilities': [], 'version': '4.0.0'}
+
+    def fake_prompt_hidden(question):
+        prompted.append(question)
+        return KEY
+
+    monkeypatch.setattr(auth, 'connect_client', connect)
+    monkeypatch.setattr(RocketRideClient, 'get_server_info', staticmethod(server_info))
+    monkeypatch.setattr(Output, 'interactive', property(lambda self: True))
+    monkeypatch.setattr(auth, 'prompt_hidden', fake_prompt_hidden)
+
+    await auth.run_init(_args())
+
+    assert prompted == ['API key']
+    assert attempts == [(URI, bad_key), (URI, KEY), (URI, KEY)]
+    assert 'signing in again' in capsys.readouterr().out
+    assert f'ROCKETRIDE_APIKEY={KEY}' in _env_lines(workspace)

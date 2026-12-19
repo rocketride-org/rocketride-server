@@ -411,4 +411,37 @@ describe('rocketride init .env', () => {
 		expect(lines.slice(0, 2)).toEqual(['# mine', 'OTHER=1']);
 		expect(lines).toContain(`ROCKETRIDE_APIKEY=${KEY}`);
 	});
+
+	it('discards a rejected stored API key instead of re-sending it on re-login', async () => {
+		const { Output } = await import('../src/cli/output');
+		const badKey = 'rr_rejected_key';
+		fs.writeFileSync(path.join(workDir, '.env'), `ROCKETRIDE_URI=${URI}\nROCKETRIDE_APIKEY=${badKey}\n`);
+		loadDotEnv(workDir);
+
+		const attempts: Array<{ uri?: string; apikey?: string }> = [];
+		jest.spyOn(common, 'connectClient').mockImplementation(async (opts) => {
+			attempts.push({ uri: opts.uri, apikey: opts.apikey });
+			if (opts.apikey === badKey) throw new Error('Invalid API key');
+			return {
+				disconnect: async () => {},
+				getServices: async () => {
+					throw new Error('no services in this test');
+				},
+			} as unknown as RocketRideClient;
+		});
+		jest.spyOn(RocketRideClient, 'getServerInfo').mockImplementation(async () => ({ capabilities: [], version: '4.0.0' }) as unknown as Awaited<ReturnType<typeof RocketRideClient.getServerInfo>>);
+		jest.spyOn(Output.prototype, 'interactive', 'get').mockReturnValue(true);
+		const promptSpy = jest.spyOn(common, 'promptHidden').mockResolvedValue(KEY);
+
+		await init();
+
+		expect(promptSpy).toHaveBeenCalledWith('API key');
+		expect(attempts).toEqual([
+			{ uri: URI, apikey: badKey },
+			{ uri: URI, apikey: KEY },
+			{ uri: URI, apikey: KEY },
+		]);
+		expect(printed.join('\n')).toContain('signing in again');
+		expect(envLines()).toContain(`ROCKETRIDE_APIKEY=${KEY}`);
+	});
 });
