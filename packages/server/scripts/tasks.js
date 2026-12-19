@@ -87,7 +87,13 @@ const {
 const { runCompilerSetup } = require('../../../scripts/compiler');
 const cmake = require('../../../scripts/lib/cmake');
 const vcpkg = require('../../vcpkg/scripts/tasks');
-const { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems } = require('./runtime-libs');
+const {
+	parseNmSymbols,
+	multiarchLibDir,
+	realCompiler,
+	embeddedPythonProblems,
+	embeddedPythonBuildProblems,
+} = require('./runtime-libs');
 
 // Paths
 const PACKAGES_DIR = path.join(PROJECT_ROOT, 'packages');
@@ -1320,8 +1326,8 @@ function makeCheckRuntimeLibsAction() {
 	};
 }
 
-// The embedded Python's direct binding, checked in the staged engine (see
-// embeddedPythonProblems)
+// The embedded Python's direct binding and its ThinLTO build, checked in the
+// staged engine (see embeddedPythonProblems and embeddedPythonBuildProblems)
 async function checkEmbeddedPython() {
 	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
 	const engineLib = path.join(DIST_DIR, 'libengine.so');
@@ -1338,6 +1344,7 @@ async function checkEmbeddedPython() {
 		throw new Error(reason);
 	}
 
+	const fs = require('fs');
 	const { execFile } = require('child_process');
 	const { promisify } = require('util');
 	const read = async (flag) => {
@@ -1346,17 +1353,35 @@ async function checkEmbeddedPython() {
 		return stdout;
 	};
 	const problems = embeddedPythonProblems(await read('-d'), await read('-r'));
-	if (problems.length) {
-		throw new Error(`${engineLib} does not bind its embedded Python directly:\n  ${problems.join('\n  ')}`);
+	// The current version's dir: staging keeps an old version's dir after a Python bump
+	const pythonLib = await getPythonLibDest();
+	const sysconfig = await glob('_sysconfigdata_*.py', { cwd: pythonLib, absolute: true, nodir: true });
+	const staged =
+		sysconfig.length === 1
+			? embeddedPythonBuildProblems(fs.readFileSync(sysconfig[0], 'utf8'))
+			: [`Expected one staged _sysconfigdata in ${pythonLib}, found ${sysconfig.length}`];
+	problems.push(...staged);
+	if (!problems.length) return { checked: true };
+
+	let next = '';
+	// A compiled engine is marked built only after its Python is staged (engine:mark-built).
+	// One whose staged Python fails here was marked by a build from before that step, or the
+	// Python was changed by hand: unmark it, so the next build stages again instead of
+	// skipping to this check
+	if (staged.length && !(await getState('server.downloadHash'))) {
+		await setState('server.buildHash', null);
+		next = `\n  The engine in ${DIST_DIR} is now marked as not built: the next build stages its Python again`;
 	}
-	return { checked: true };
+	throw new Error(`The embedded Python staged in ${DIST_DIR} fails the check:\n  ${problems.join('\n  ')}${next}`);
 }
 
 function makeCheckEmbeddedPythonAction() {
 	return {
 		run: async (ctx, task) => {
 			const result = await checkEmbeddedPython();
-			task.output = result.checked ? 'libengine.so binds its embedded Python directly' : result.reason;
+			task.output = result.checked
+				? 'libengine.so binds its embedded Python directly; the Python is built with ThinLTO'
+				: result.reason;
 		},
 	};
 }
@@ -1497,14 +1522,29 @@ function makeCompileEngineAction(options = {}) {
 			await requireEngineDigest(digest, 'before the compile');
 			await syncFile(ENGINE_DIGEST_BUILD, ENGINE_DIGEST_DIST, packed);
 
-			// Save the signature after successful compilation
-			await setState('server.buildHash', ctx.engineSignature);
+			// Marked as built by engine:mark-built, once what the engine needs is staged
+			ctx.engineCompiled = ctx.engineSignature;
 			// A local compile supersedes any prior downloaded-engine marker;
 			// clear it so `server:test` doesn't read a stale `downloadHash` and
 			// wrongly skip the test block for a freshly-compiled engine.
 			await setState('server.downloadHash', null);
 
 			task.output = `Compiled v${version}`;
+		},
+	};
+}
+
+/**
+ * Marks dist/server's engine as built from the signature engine:compile compiled
+ * (engine:mark-built). engine:fetch takes an engine marked so as ready and skips
+ * every step that stages what it needs, so this runs after them.
+ */
+function makeMarkBuiltAction() {
+	return {
+		run: async (ctx, task) => {
+			if (!ctx.engineCompiled) throw new Error('No engine was compiled in this run: nothing to mark as built');
+			await setState('server.buildHash', ctx.engineCompiled);
+			task.output = `Engine marked as built (${ctx.engineCompiled.slice(0, 16)})`;
 		},
 	};
 }
@@ -1919,6 +1959,9 @@ function makeEngineBuildCoreAction() {
 					parallel(['engine:setup-python', 'engine:setup-jre'], 'Setup dependencies'),
 					parallel(['engine:setup-runtime-libs', 'engine:setup-samba'], 'Setup runtime'),
 					'java:submodule-build',
+					// Last: a ready engine skips every step above, so a build stopped
+					// before here leaves the engine to be staged again
+					'engine:mark-built',
 				],
 			}),
 		],
@@ -1962,8 +2005,8 @@ function makeBuildAction() {
 			// at its first use in a run
 			'server:check-runtime-libs',
 			// Linux: the engine's Python calls its own functions and reads its
-			// thread state directly. A lost setting only makes it slower, so
-			// nothing else would fail
+			// thread state directly, and is built with ThinLTO. A lost setting
+			// only makes it slower, so nothing else would fail
 			'server:check-embedded-python',
 			// After sync, the engine's own requirement files are in the dist, so depends()
 			// has the engine's constraint set — install the test/runtime deps through it.
@@ -2069,7 +2112,8 @@ function makeBuildAllAction() {
 function makeCompileAction() {
 	return {
 		description: 'Compiling server',
-		steps: ['engine:configure', 'engine:setup-python', 'engine:compile'],
+		// The Python is staged after the compile, whose CMake run can reinstall it
+		steps: ['engine:configure', 'engine:compile', 'engine:setup-python', 'engine:mark-built'],
 	};
 }
 
@@ -2440,6 +2484,7 @@ const engineModule = {
 		{ name: 'engine:setup-runtime-libs', action: makeSetupRuntimeLibsAction },
 		{ name: 'engine:setup-samba', action: makeSetupSambaAction },
 		{ name: 'engine:compile', action: makeCompileEngineAction },
+		{ name: 'engine:mark-built', action: makeMarkBuiltAction },
 		{ name: 'engine:compile-tests', action: makeCompileEngineTestsAction },
 		{ name: 'engine:run-aptest', action: makeRunAptestAction },
 		{ name: 'engine:run-engtest', action: makeRunEngtestAction },
