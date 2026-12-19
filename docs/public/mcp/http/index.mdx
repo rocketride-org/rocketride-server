@@ -100,7 +100,7 @@ Two things to know when working with the tools:
   on the engine host, so only a loopback-bound local engine offers it — see
   its [reference entry](/connect/mcp/http/tools#send_files).)
 - **Credential names, never values** — integration-readiness tools report which
-  environment variables are configured; the values never transit MCP.
+  connection a node needs and whether you have one; a secret never transits MCP.
 - **Audience-enforced OAuth** — tokens must be minted for this resource;
   task-scoped keys and PKCE codes are rejected outright.
 - **Per-caller identity** — every request acts as the account behind the

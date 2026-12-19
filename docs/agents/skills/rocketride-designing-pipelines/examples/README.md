@@ -14,11 +14,11 @@ Flow: `chat_1 → embedding_1 → qdrant_1 → llm_1 → response_1`
 
 | Node | provider | lane in → out | why |
 |---|---|---|---|
-| chat_1 | chat (source) | `_source` → `questions` | conversational input (`client.chat()`) |
-| embedding_1 | embedding_transformer | `questions` → `questions` | vectorize the query (profile `miniAll`) |
-| qdrant_1 | qdrant (search) | `questions` → `questions` | retrieve context (collection `docs`, written in; its server is a connection) |
-| llm_1 | llm_openai | `questions` → `answers` | answer with context (profile `openai-4o`) |
-| response_1 | response_answers | `answers` → — | return the answer |
+| chat_1 | rocketride.chat (source) | `_source` → `questions` | conversational input (`client.chat()`) |
+| embedding_1 | rocketride.embedding_transformer | `questions` → `questions` | vectorize the query (profile `miniAll`) |
+| qdrant_1 | rocketride.qdrant (search) | `questions` → `questions` | retrieve context (collection `docs`, written in; its server is a connection) |
+| llm_1 | rocketride.llm_openai | `questions` → `answers` | answer with context (model `gpt-4o`) |
+| response_1 | rocketride.response_answers | `answers` → — | return the answer |
 
 Notes: the query embedding model must match the one used to ingest the docs. The LLM key is an
 OpenAI connection, chosen for `llm_1` in Settings > Agent Connections. Ingest the docs first with
@@ -34,11 +34,11 @@ Flow: `webhook_1 → parse_1 → preprocessor_1 → embedding_1 → qdrant_1`  (
 
 | Node | provider | lane in → out | why |
 |---|---|---|---|
-| webhook_1 | webhook (source) | `_source` → `tags` | file upload (`client.send_files()`) |
-| parse_1 | parse | `tags` → `text` | extract text from files |
-| preprocessor_1 | preprocessor_langchain | `text` → `documents` | chunk (profile `recursive`) |
-| embedding_1 | embedding_transformer | `documents` → `documents` | add vectors (profile `miniAll`) |
-| qdrant_1 | qdrant (ingest) | `documents` → — | store (terminal) |
+| webhook_1 | rocketride.webhook (source) | `_source` → `tags` | file upload (`client.send_files()`) |
+| parse_1 | rocketride.parse | `tags` → `text` | extract text from files |
+| preprocessor_1 | rocketride.preprocessor_langchain | `text` → `documents` | chunk (splitter `RecursiveCharacterTextSplitter`, `strlen` 512) |
+| embedding_1 | rocketride.embedding_transformer | `documents` → `documents` | add vectors (profile `miniAll`) |
+| qdrant_1 | rocketride.qdrant (ingest) | `documents` → — | store (terminal) |
 
 Notes: ingestion ends in the **store** — no `response_*` node. Embedding is mandatory before the
 store. Use the **same** embedding profile here and in the RAG query pipeline.
@@ -55,11 +55,11 @@ agent via their own `control` arrays.
 
 | Node | provider | wiring | why |
 |---|---|---|---|
-| chat_1 | chat (source) | → questions | input |
-| agent_1 | agent_rocketride | `input: questions from chat_1` | plans + synthesizes |
-| llm_1 | llm_openai | `control: [{classType: llm, from: agent_1}]` | the agent's LLM (required, exactly 1) |
-| memory_1 | memory_internal | `control: [{classType: memory, from: agent_1}]` | the agent's memory (required, exactly 1) |
-| response_1 | response_answers | `input: answers from agent_1` | return the answer |
+| chat_1 | rocketride.chat (source) | → questions | input |
+| agent_1 | rocketride.agent_rocketride | `input: questions from chat_1` | plans + synthesizes |
+| llm_1 | rocketride.llm_openai | `control: [{classType: llm, from: agent_1}]` | the agent's LLM (required, exactly 1) |
+| memory_1 | rocketride.memory_internal | `control: [{classType: memory, from: agent_1}]` | the agent's memory (required, exactly 1) |
+| response_1 | rocketride.response_answers | `input: answers from agent_1` | return the answer |
 
 Notes: the `control` array goes on the **controlled** node (llm/memory), pointing back at the
 agent — never on the agent. `agent_rocketride` requires exactly 1 llm and exactly 1 memory; tools

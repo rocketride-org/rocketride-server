@@ -41,7 +41,7 @@ import { getClient, TurnController } from 'shell';
 import type { ChatCard, ChatCardAction, ChatMessage, ChatTurn, TextResult } from 'shell';
 import { provenAbsent } from '../vfs/staging';
 import { findAgentHost, getAgentHost } from './host';
-import { DEFAULT_MODEL, modelAmong, parseModelChoice, type ModelChoice, type Provider } from './model';
+import { modelAmong, parseModelChoice, type ModelChoice, type Provider } from './model';
 import { openChatModel, turnModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent } from './run';
@@ -70,6 +70,9 @@ function routeChunks(onStatus?: AgentCallback): { callback: AgentCallback; resul
 	};
 	return { callback, results };
 }
+
+/** A turn of a conversation that has no model yet, when the engine's models could not be read to give it one. */
+export const NO_MODEL_MESSAGE = "The agent could not read the engine's models to choose this chat's model. Try again, or pick a model.";
 
 // =============================================================================
 // AGENT SESSION
@@ -184,8 +187,11 @@ export class AgentSession {
 	private unwatch: (() => void) | null = null;
 	/** The request a card button answered, while its reply is on the way. */
 	private claimed: string | null = null;
-	/** The conversation's model, which only setModel changes. */
-	private chosen: ModelChoice;
+	/**
+	 * The conversation's model, which setModel changes. Unset while nothing was picked, until its first
+	 * turn takes the model the providers give it (modelAmong), which it then keeps.
+	 */
+	private chosen: ModelChoice | undefined;
 	/** The last save, so saves land in order. */
 	private saving: Promise<void> = Promise.resolve();
 	/** The latest turn that ran, with its Undo record. In memory only: a reload starts with none. */
@@ -218,7 +224,7 @@ export class AgentSession {
 		this.scopeKey = scopeKey;
 		this.turns = turns;
 		this.runsStarted = runsStarted;
-		this.chosen = parseModelChoice(model) ?? findAgentHost()?.lastModel?.read() ?? DEFAULT_MODEL;
+		this.chosen = parseModelChoice(model) ?? findAgentHost()?.lastModel?.read();
 		this.group = group;
 	}
 
@@ -447,18 +453,18 @@ export class AgentSession {
 		}).then(() => this.saving);
 	}
 
-	/** The conversation's model. The same object until setModel, so the picker can read it directly. */
-	get model(): ModelChoice {
+	/** The conversation's model, unset before anything gave it one. The same object until it changes, so the picker can read it directly. */
+	get model(): ModelChoice | undefined {
 		return this.chosen;
 	}
 
 	/** What a turn falls back through when the conversation's model is out of reach: its own, then the last pick. */
-	private get wanted(): [ModelChoice, ModelChoice | undefined] {
+	private get wanted(): [ModelChoice | undefined, ModelChoice | undefined] {
 		return [this.chosen, findAgentHost()?.lastModel?.read()];
 	}
 
 	/** The model a turn asks among the providers the user can reach (modelAmong): the picker shows this one. */
-	modelAmong(providers: readonly Provider[]): ModelChoice {
+	modelAmong(providers: readonly Provider[]): ModelChoice | undefined {
 		return modelAmong(providers, this.wanted) ?? this.chosen;
 	}
 
@@ -514,7 +520,9 @@ export class AgentSession {
 		this.running++;
 		// the turn holds its model, so a pick during it changes neither what it asks nor what it reports
 		const { choice, listed } = await turnModel(getClient, this.wanted);
-		const report = turnReport(findAgentHost()?.report, { turnId, conversationId: this.sessionId, model: choice.model, modelListed: listed });
+		// step: a conversation that had no model keeps the one its first turn asks, so another conversation's pick never moves it
+		if (choice && !this.chosen) this.chosen = choice;
+		const report = turnReport(findAgentHost()?.report, { turnId, conversationId: this.sessionId, model: choice?.model ?? '', modelListed: listed });
 		const opening = turn.history.length;
 		let result: TurnResult | undefined;
 		let started = false;
@@ -568,8 +576,8 @@ export class AgentSession {
 		});
 	}
 
-	/** The body of execute: scope rule, title, key check, then the run (`starting` fires just before it) on the turn's model, reporting to `report`. */
-	private async run(text: string, onStatus: AgentCallback | undefined, turn: ChatTurn, turnId: string, choice: ModelChoice, report: TurnReport, starting: () => void, undo: (record: UndoRecord) => void): Promise<{ results: TextResult[]; turn: TurnResult }> {
+	/** The body of execute: scope rule, title, key check, model check, then the run (`starting` fires just before it) on the turn's model, reporting to `report`. */
+	private async run(text: string, onStatus: AgentCallback | undefined, turn: ChatTurn, turnId: string, choice: ModelChoice | undefined, report: TurnReport, starting: () => void, undo: (record: UndoRecord) => void): Promise<{ results: TextResult[]; turn: TurnResult }> {
 		// step: a conversation runs in the scope it started in; the chat shows the refusal as an error
 		const host = getAgentHost();
 		const scopeKey = host.scopeKey;
@@ -596,6 +604,8 @@ export class AgentSession {
 		// step: a request that looks like it holds a key, or that screen() sent without one, never reaches the model
 		const kind = looksLikeCredential(text) ?? this.withheld.get(text);
 		if (kind) throw new Error(pastedKeyMessage(kind));
+		// step: a conversation with no model of its own, when no model could be read to give it one, asks nothing
+		if (!choice) throw new Error(NO_MODEL_MESSAGE);
 		// step: this message is the user's reply to an open needs-you request, so it answers it, and the model reads which
 		const answering = this.takeRequest(turnId);
 		starting();
@@ -839,7 +849,7 @@ export class AgentSession {
 			...(this.scopeKey !== undefined ? { scopeKey: this.scopeKey } : {}),
 			turns: redactDeep(this.turns),
 			runsStarted: redactDeep(this.runsStarted),
-			model: this.chosen,
+			...(this.chosen ? { model: this.chosen } : {}),
 			...(this.group !== undefined ? { group: this.group } : {}),
 		};
 		const write = this.saving.then(() => saveSession(file, options));

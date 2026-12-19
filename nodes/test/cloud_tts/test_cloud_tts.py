@@ -384,9 +384,9 @@ class TestInputLimit:
 
 #: Each registration: its credential type, its API base and the header its key rides in.
 _CONNECTIONS = {
-    'tts_openai': ('openai', 'https://api.openai.com/v1/', 'authorization', 'Bearer tts-key'),
-    'tts_elevenlabs': ('elevenlabs', 'https://api.elevenlabs.io', 'xi-api-key', 'tts-key'),
-    'tts_rime': ('rime', 'https://users.rime.ai', 'authorization', 'Bearer tts-key'),
+    'rocketride.tts_openai': ('openai', 'https://api.openai.com/v1/', 'authorization', 'Bearer tts-key'),
+    'rocketride.tts_elevenlabs': ('elevenlabs', 'https://api.elevenlabs.io', 'xi-api-key', 'tts-key'),
+    'rocketride.tts_rime': ('rime', 'https://users.rime.ai', 'authorization', 'Bearer tts-key'),
 }
 
 
@@ -423,7 +423,7 @@ class TestConnection:
     def test_a_refused_fetch_fails_the_start(self):
         server = StandInServer({'rime': {'apikey': 'tts-key'}})
         server.refuse('rime', 'not_chosen', 'No connection is chosen for this node')
-        g = self._global('tts_rime', server)
+        g = self._global('rocketride.tts_rime', server)
         with pytest.raises(CredentialRefused, match='No connection is chosen'):
             g.beginGlobal()
         assert g._client is None
@@ -431,4 +431,4 @@ class TestConnection:
     def test_the_node_imports_nothing_of_the_egress_proxy(self):
         for path in _DIR.glob('*.py'):
             source = path.read_text(encoding='utf-8')
-            assert 'ai.egress' not in source and 'egress_chat' not in source, path.name
+            assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name

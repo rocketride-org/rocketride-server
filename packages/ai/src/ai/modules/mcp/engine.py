@@ -9,7 +9,112 @@ without touching any tool code.
 
 import asyncio
 import os
-from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
+import weakref
+from typing import Any, Dict, List, Optional, Protocol, Tuple, runtime_checkable
+from urllib.parse import urlsplit
+
+from ai.common.server_env import server_api_key
+from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
+
+# The URI schemes the RocketRide client connects over TLS. It connects every
+# other scheme, and a URI with none, as plain ws://.
+_ENCRYPTED_SCHEMES = ('https', 'wss')
+
+# The engine admits at most CONST_MAX_UNAUTHED_CONNS_PER_IP sockets from one
+# address that have not authenticated yet, and closes any past it (1008). Every
+# per-caller client this module builds connects from this server's one address
+# and holds such a slot from its socket's open until its login is answered, so
+# a burst of concurrent tool calls would trip the guard. Handshakes queue for
+# one of these slots instead; half the engine's allowance leaves the rest to
+# the host's other clients (an IDE, a CLI, another MCP server).
+MAX_CONCURRENT_HANDSHAKES = CONST_MAX_UNAUTHED_CONNS_PER_IP // 2
+
+# One handshake gate per event loop: an asyncio primitive is bound to the loop
+# it first waits on, and the gate dies with its loop.
+_HANDSHAKE_GATES: 'weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]' = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _handshake_gate() -> asyncio.Semaphore:
+    """Return the running loop's gate on concurrent connect-and-login handshakes.
+
+    Returns:
+        asyncio.Semaphore: ``MAX_CONCURRENT_HANDSHAKES`` slots, shared by every
+        ``WsEngineClient`` on this loop.
+
+    Raises:
+        RuntimeError: No event loop is running.
+    """
+    loop = asyncio.get_running_loop()
+    gate = _HANDSHAKE_GATES.get(loop)
+    # The loop's first handshake creates its gate
+    if gate is None:
+        gate = _HANDSHAKE_GATES[loop] = asyncio.Semaphore(MAX_CONCURRENT_HANDSHAKES)
+    return gate
+
+
+def client_transport(uri: str) -> Tuple[bool, str]:
+    """Read an engine URI's scheme and transport the way the RocketRide client does.
+
+    Mirrors the scheme steps of ``ConnectionMixin.normalize_uri`` and
+    ``_get_websocket_uri`` in the Python client: a bare port names that port
+    on ``localhost``, a URI without ``://`` gets ``http://`` prepended, the
+    scheme is compared lower-cased (``urlsplit`` lower-cases it, as the
+    client's ``urlparse`` does), and only ``https``/``wss`` connect with TLS.
+
+    The client's default-port step is NOT mirrored: a URI with no port is
+    returned with no port. The client connects such a URI on its default
+    port 5565 (a ``rocketride.ai`` host excepted), so the URI returned here
+    names the host the client reaches, not always its port.
+
+    Args:
+        uri: The engine URI as configured.
+
+    Returns:
+        Tuple[bool, str]: Whether the client connects over TLS, and the URI
+        with the scheme the client assumes when it has none (its port, or
+        lack of one, as written).
+    """
+    # A bare port is that port on this host, as the client reads it
+    if uri.isdigit():
+        uri = f'localhost:{uri}'
+    # No scheme separator: the client prepends http://, a cleartext connection
+    if '://' not in uri:
+        uri = f'http://{uri}'
+    # Any scheme other than https/wss, including an unknown one, connects plain
+    return urlsplit(uri).scheme in _ENCRYPTED_SCHEMES, uri
+
+
+def http_base_url(uri: str) -> str:
+    """Return the HTTP(S) base of the engine REST surface for an engine URI.
+
+    The scheme follows the transport the client uses (``https`` when it
+    connects with TLS, ``http`` otherwise); host, port and path stay as
+    written, without a trailing slash. A ``user:password@`` in the URI is
+    dropped: the base is what callers are handed (the file-drop page link,
+    the widget CSP origin), and the operator's credential never goes with it.
+
+    A URI with no port gives a base with no port, which is the scheme's own
+    default port (443 or 80): the public origin a TLS proxy serves, as an
+    ``MCP_RESOURCE_IDENTIFIER``-derived ``wss://<host>`` is documented to be
+    (docs/public/mcp/http/self-hosting.md). The client's WebSocket to the same
+    port-less URI goes to its default port 5565 instead (``client_transport``),
+    so an engine URI whose REST links and connection must meet carries an
+    explicit port.
+
+    Args:
+        uri: The engine URI as configured.
+
+    Returns:
+        str: The HTTP(S) base URL.
+    """
+    # Same reading as the connection itself, so the REST calls match its transport
+    encrypted, normalized = client_transport(uri)
+    # The authority without its userinfo, then the path (and anything after it) as written
+    authority = urlsplit(normalized).netloc
+    rest = normalized.partition('://')[2][len(authority) :]
+    return f'{"https" if encrypted else "http"}://{authority.rpartition("@")[2]}{rest}'.rstrip('/')
 
 
 class LogNotFound(KeyError):
@@ -102,7 +207,6 @@ class EngineClient(Protocol):
     async def log_trace(
         self, project_id: str, source: str, team_id: str = '', *, begin_seq: int = 0
     ) -> Dict[str, Any]: ...
-    async def get_environment_keys(self) -> List[str]: ...
     async def credential_types(self) -> List[Dict[str, Any]]: ...
     async def credential_list(self) -> List[Dict[str, Any]]: ...
     async def credential_context(self) -> Dict[str, Any]: ...
@@ -144,21 +248,25 @@ class WsEngineClient:
         """HTTP(S) base for the engine REST surface, derived from the WS/HTTP uri.
 
         The data-ingress endpoint (`/task/data`) is HTTP, but the engine URI
-        may be a ``ws://`` URL. Normalize the scheme and strip any trailing slash.
+        may be a ``ws://`` URL, or have no scheme at all. See ``http_base_url``.
         """
-        uri = self._uri
-        if uri.startswith('ws://'):
-            uri = 'http://' + uri[len('ws://') :]
-        elif uri.startswith('wss://'):
-            uri = 'https://' + uri[len('wss://') :]
-        return uri.rstrip('/')
+        return http_base_url(self._uri)
 
     async def _ensure_connected(self) -> None:
+        """Connect and log in once, queueing the handshake behind the loop's gate.
+
+        The wait for a gate slot and the handshake itself run inside the
+        caller's own ``wait_for`` budget, so a call that cannot get a slot in
+        time times out as any slow engine call does instead of failing at once.
+        """
         if self._connected:
             return
         async with self._connect_lock:
             if not self._connected:
-                await self._client.connect()
+                # The socket is unauthenticated until connect() returns (its
+                # login answered): hold a gate slot for exactly that window
+                async with _handshake_gate():
+                    await self._client.connect()
                 self._connected = True
 
     def _note_transport_error(self, exc: BaseException) -> None:
@@ -434,9 +542,6 @@ class WsEngineClient:
         finally:
             session.close_event_stream()
 
-    async def get_environment_keys(self) -> List[str]:
-        return await self._guarded(lambda: self._client.account.get_environment_keys())
-
     async def credential_types(self) -> List[Dict[str, Any]]:
         # The credential types this server serves (rrext_credentials types);
         # a node whose type is not among them cannot run here
@@ -475,7 +580,9 @@ def make_engine_client(config: Dict[str, Any]) -> EngineClient:
     """
     config = config or {}
     uri = config.get('rocketride_uri') or os.environ.get('RR_MCP_ENGINE_URI') or ''
-    auth = config.get('rocketride_auth') or os.environ.get('RR_MCP_ENGINE_AUTH') or os.environ.get('RR_APIKEY') or ''
+    # The server's own key is read as the server compares it (server_api_key: no whitespace around it), so a
+    # key mounted from a secret file with a line break still opens this engine
+    auth = config.get('rocketride_auth') or os.environ.get('RR_MCP_ENGINE_AUTH') or server_api_key() or ''
     if not uri:
         raise ValueError('Missing engine URI: set config rocketride_uri or env RR_MCP_ENGINE_URI')
     if not auth:

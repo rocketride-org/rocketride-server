@@ -33,7 +33,7 @@ namespace engine::store::filter::zip {
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "zip"_itv;
+_const auto Type = "rocketride.zip"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details

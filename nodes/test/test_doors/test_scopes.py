@@ -117,7 +117,7 @@ def probe():
             # Each node id is its own probe node (its own import), built once per test
             for node_id in node_ids:
                 if node_id not in replicas:
-                    replicas[node_id] = Replica(server, PROBE_DIR, 'test_doors', node_id)
+                    replicas[node_id] = Replica(server, PROBE_DIR, 'rocketride.test_doors', node_id)
             return _reports(run(calls, [replicas[node_id] for node_id in node_ids]))
 
         try:
@@ -170,7 +170,7 @@ def test_two_callers_of_one_team_deployment_never_see_each_others_state_or_files
     assert [_value(result) for result in reports[2]] == ['carol', 'carol']
 
     # On disk: Carol's own .node-storage; nothing in Dave's, nothing in the deployment's team
-    assert _on_disk(server) == ['users/carol/files/.node-storage/probe/note.txt']
+    assert _on_disk(server) == ['users/carol/files/.node-storage/org-a/probe/note.txt']
     assert sorted(server.state._scopes) == ['org-a/%3Duser%2Fcarol', 'org-a/%3Duser%2Fdave']
 
 
@@ -337,8 +337,8 @@ def test_a_caller_from_another_org_reaches_their_own_orgs_data(probe):
         'orgs/org-b/files/.node-storage/probe/o.txt',
         'teams/b-team/files/.node-storage/probe/t.txt',
         'teams/dev/files/.node-storage/probe/t.txt',
-        'users/bob/files/.node-storage/probe/me.txt',
-        'users/carol/files/.node-storage/probe/me.txt',
+        'users/bob/files/.node-storage/org-b/probe/me.txt',
+        'users/carol/files/.node-storage/org-a/probe/me.txt',
     ]
 
 
@@ -373,7 +373,9 @@ def test_a_run_with_no_caller_reaches_the_rung_it_was_started_from(probe, kind):
             assert 'DoorError' in _refusal(report[index]), word
         else:
             _value(report[index])
-            expected.append(f'{scope}/files/.node-storage/probe/{index}.txt')
+            # A person's folder is one an org
+            org = '/org-a' if scope.startswith('users/') else ''
+            expected.append(f'{scope}/files/.node-storage{org}/probe/{index}.txt')
     assert _on_disk(server) == sorted(expected)
 
     # No caller, no membership to check: a team name is refused
@@ -529,7 +531,7 @@ def test_a_rename_never_carries_a_file_out(probe):
     _value(report[0])
     for result in report[1:]:
         assert 'DoorError' in _refusal(result)
-    assert _on_disk(server) == ['users/carol/files/.node-storage/probe/inside.txt']
+    assert _on_disk(server) == ['users/carol/files/.node-storage/org-a/probe/inside.txt']
 
 
 def test_a_door_bound_to_a_scope_refuses_a_path_naming_another(probe):

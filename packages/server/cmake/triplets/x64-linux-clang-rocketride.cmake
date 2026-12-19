@@ -45,6 +45,14 @@ set(VCPKG_C_FLAGS "")
 set(VCPKG_CXX_FLAGS "${VCPKG_CXX_FLAGS} -DCATCH_CONFIG_NO_POSIX_SIGNALS")
 set(VCPKG_C_FLAGS "${VCPKG_C_FLAGS} -DCATCH_CONFIG_NO_POSIX_SIGNALS")
 
+# Python: libengine.so, which embeds it, is loaded at program start, so the
+# interpreter can read its thread state without calling __tls_get_addr.
+# CFLAGS_NODIST builds only Python itself with the flag: extensions compiled
+# later against this Python do not inherit it.
+if ("${PORT}" STREQUAL "python3")
+	set(VCPKG_MAKE_CONFIGURE_OPTIONS "CFLAGS_NODIST=-ftls-model=initial-exec")
+endif()
+
 set(VCPKG_LINKER_FLAGS "-stdlib=libc++")
 
 # Python: the engine exports its symbols for the embedded interpreter (see the flags);

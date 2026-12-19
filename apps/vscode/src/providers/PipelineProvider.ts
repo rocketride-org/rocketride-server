@@ -10,8 +10,8 @@
  * The editor webview is a BUS REALM: boot state rides host.pipeline.load,
  * per-document state rides the pipeline:doc:<doc> topics, engine access is
  * request('client.*'). NOTHING rides postMessage any more: publish is an
- * op, the subscribe overlay is a per-doc signal, and subscription state is
- * derived realm-side from the mirrored account.
+ * op. Running needs no subscription: the server refuses a run when the org
+ * has no tokens, and that refusal is shown like any other failed run.
  *
  * NOTE: the viewType stays 'rocketride.page.project' on purpose — it is
  * VS Code's tab-restore identity; renaming it orphans every user's open
@@ -20,7 +20,7 @@
 
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { GenericEvent, ConnectionState, ConnectionStatus, PIPE_BUILDER_APP_ID } from '../shared/types';
+import { GenericEvent, ConnectionState, ConnectionStatus } from '../shared/types';
 import { PIPELINE_PARTITION } from 'shared/tools/pipelines/types';
 import { resolveDefaultPipelineDir } from '../shared/util/pipelineSave';
 import { SHORT_ID_PATTERN } from '../shared/util/pipeFileDecision';
@@ -42,7 +42,6 @@ import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-acti
 import { openToolDocKey, openToolTitle, pipelineNameOfText } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
 import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
-import { isSubscribed } from '../shared/util/subscriptionGate';
 import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
 import { offerConnectionsOnAuthRequired } from '../shared/util/authRequiredOffer';
 import { NOTHING_TO_RESTART, restartSource } from 'shared/tools/pipelines/restartSource';
@@ -239,9 +238,6 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			}
 		};
 		this.connectionManager.on('shell:event', onShellEvent);
-
-		// Subscription state is NOT pushed: every realm mirrors shell:account
-		// and derives it with isAppSubscribed. The host only GATES run.
 
 		// Connection + services state ride the framework's retained topics
 		// ('shell:status' / 'shell:services' — busHost.startMirrors) and the
@@ -641,18 +637,16 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	}
 
 	/**
-	 * Run/restart with the host's policy: subscription gate (pushes
-	 * checkout:required to the panel), save-first (untitled documents drive
+	 * Run/restart with the host's policy: save-first (untitled documents drive
 	 * the OS Save dialog; cancelling cancels the run), and the save-for-run
 	 * suppression window pipelineFiles.isSaveForRun reads. A Run is Play
 	 * (`use()`); a Restart puts the saved pipeline on the running control in
 	 * place (`restart()`), as the sidebar's restart does.
 	 *
 	 * @returns Whether the action went through: a run started, or a restart
-	 *   reached a running control. False when the connection, the
-	 *   subscription gate, the save (cancelled or failed), the start or the
-	 *   restart stopped it. The canvas's Open in Playground stops waiting on a
-	 *   false.
+	 *   reached a running control. False when the connection, the save
+	 *   (cancelled or failed), the start or the restart stopped it. The
+	 *   canvas's Open in Playground stops waiting on a false.
 	 */
 	private async runFromRealm(editorState: EditorState, action: 'run' | 'restart', source?: string): Promise<boolean> {
 		// Step 1: the connection both a run and a restart go through
@@ -663,16 +657,7 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			return false;
 		}
 
-		// Step 2: the subscription gate, for a run and a restart alike
-		const sub = isSubscribed(runClient, PIPE_BUILDER_APP_ID);
-		if (!sub) {
-			// A one-shot "open the Subscribe overlay" — a SIGNAL, not state:
-			// replaying it after a later subscribe would reopen the overlay.
-			this.busHost.retained.signal(`pipeline:doc:${document.uri.toString()}:checkout`, { required: true });
-			return false;
-		}
-
-		// Step 3: the save this action makes must not prompt the sidebar's
+		// Step 2: the save this action makes must not prompt the sidebar's
 		// restart-on-save, so the document's URI is marked for the window
 		const uriKey = document.uri.toString();
 		let savedKey: string | undefined;
@@ -707,12 +692,12 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				started = action === 'restart' ? await this.restartFromRealm(runClient, pipeline) : await this.runPipeline({ pipeline }, pipeName);
 			}
 		} catch (error: unknown) {
-			// Step 4: a failed save, parse or restart is said in the action's own words
+			// Step 3: a failed save, parse or restart is said in the action's own words
 			const message = error instanceof Error ? error.message : String(error);
 			vscode.window.showErrorMessage(`Failed to ${action} pipeline: ${message}`);
 		}
 
-		// Step 5: the save's file events have landed by now; the marks go
+		// Step 4: the save's file events have landed by now; the marks go
 		setTimeout(() => {
 			this.savesForRun.delete(uriKey);
 			if (savedKey) this.savesForRun.delete(savedKey);
@@ -745,7 +730,6 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				project,
 				viewState: { mode: 'design' },
 				statuses: {},
-				isSubscribed: true,
 				isReadonly: true,
 				isDirty: false,
 				isNew: false,
@@ -771,7 +755,6 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 		// reading, or a fresh window restores every editor to defaults.
 		await this.busHost.prefs.ensurePartition(PIPELINE_PARTITION);
 		const layout = (this.busHost.prefs.appStateFor(PIPELINE_PARTITION)[doc] as Record<string, unknown> | undefined) ?? {};
-		const client = this.connectionManager.getClient();
 
 		// Seed the doc's dirty topic alongside the load so late subscribers
 		// replay a current value.
@@ -787,7 +770,6 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			project,
 			viewState: { mode: 'design', ...layout },
 			statuses: editorState.cachedStatuses,
-			isSubscribed: isSubscribed(client, PIPE_BUILDER_APP_ID),
 			isDirty: document.isDirty,
 			isNew: document.isUntitled,
 			// The OAuth broker only allows https://*.rocketride.ai redirect URLs,
@@ -967,9 +949,8 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 
 		webview.onDidReceiveMessage(async (data) => {
 			switch (data.type) {
-				// Checkout rides the bus (client.billing.* ops + host.stripeKey)
-				// — no checkout:* request handling here. checkout:required and
-				// checkout:subscriptionUpdate remain host-originated pushes.
+				// The pipeline editor sells nothing: no checkout:* messages
+				// are handled or sent here.
 
 			}
 		});

@@ -52,7 +52,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import { Button, Card, ChatView, ConnectionManager, getClient, useChatMessages, useShellConnection, useWorkspace, commonStyles } from 'shell';
+import { Card, ChatView, ConnectionManager, ToggleGroup, getClient, useChatMessages, useShellConnection, useWorkspace, commonStyles } from 'shell';
 import type { ChatCardAction, DevToolProps } from 'shell';
 import { AgentWatchSlot } from '../../components/agent-watch/AgentWatchSlot';
 import { AgentSession } from '../../modules/agent/agent';
@@ -174,26 +174,26 @@ const styles: Record<string, CSSProperties> = {
 // APPROVAL MODE SWITCH
 // =============================================================================
 
-/** What the switch says in each mode, and what a click does. Its hover text is the settings row's, so the two never drift. */
-const MODES: Readonly<Record<ApprovalMode, { label: string; click: string }>> = {
-	ask: { label: 'Ask first', click: 'Click to stop asking.' },
-	auto: { label: "Don't ask (still blocks account and billing)", click: 'Click to ask first.' },
-};
+/** The two approval modes as the switch names them; the stored values are the ids. */
+const MODE_OPTIONS: Array<{ id: ApprovalMode; label: string }> = [
+	{ id: 'ask', label: 'Ask before edits' },
+	{ id: 'auto', label: 'Auto' },
+];
 
 /**
- * The chat's switch for the agent's approval mode. One click flips it for
- * every agent chat. Switching to Don't ask while a card waits approves that
- * card, since the run hears the setting change.
+ * The chat's two-part switch for the agent's approval mode. A choice applies to
+ * every agent chat. Choosing Auto while a card waits approves that card, since
+ * the run hears the setting change. Its hover text is the settings row's, so
+ * the two never drift.
  *
  * @param props.controls - The host's approval handle for UI code.
  */
 const ApprovalModeSwitch: React.FC<{ controls: ApprovalControls }> = ({ controls }) => {
 	const { mode } = useSyncExternalStore(controls.subscribe, controls.read);
-	const { label, click } = MODES[mode];
 	return (
-		<Button variant="ghost" small pressed={mode === 'auto'} title={`${APPROVAL_MODE_TEXT[mode]} ${click}`} onClick={() => controls.setMode(mode === 'ask' ? 'auto' : 'ask')}>
-			{label}
-		</Button>
+		<span title={APPROVAL_MODE_TEXT[mode]}>
+			<ToggleGroup options={MODE_OPTIONS} value={mode} onChange={controls.setMode} />
+		</span>
 	);
 };
 
@@ -363,17 +363,19 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	);
 
 	// step: the connection also redraws the picker, since nothing can be read before it
-	const beforeComposer = (
-		<>
-			{approvals && <ApprovalModeSwitch controls={approvals} />}
-			<ModelPicker session={session} disabled={isTyping} offers={readOffers} refreshKey={`${ends}:${isConnected}`} onOpenSettings={openSettings} />
-		</>
+	// The composer's first row: the approval switch at the left edge, the model picker at the right
+	const composerControls = useMemo(
+		() => ({
+			start: approvals && <ApprovalModeSwitch controls={approvals} />,
+			end: <ModelPicker session={session} disabled={isTyping} offers={readOffers} refreshKey={`${ends}:${isConnected}`} onOpenSettings={openSettings} />,
+		}),
+		[approvals, session, isTyping, ends, isConnected]
 	);
 
 	return (
 		<div style={styles.root}>
 			{watch && <AgentWatchSlot place={watch} variant="strip" />}
-			<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={welcome} leadingInputSlot={beforeComposer} turn={controls} onCardAction={handleCardAction} />
+			<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={welcome} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} />
 		</div>
 	);
 };

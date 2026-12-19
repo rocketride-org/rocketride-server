@@ -16,12 +16,11 @@ whose traffic passes a TLS-inspecting gateway, names both once on the server:
 
 The server reads them once at start and refuses to start on a value it cannot
 use, naming the variable and never the value (the proxy URL can carry a
-password). It hands them to each engine it launches on the launch line's
-egress section, as three members: ``outboundProxy`` (the URL without its
-credentials), ``outboundProxyToken`` (``user:password``, a secret by the
-engine's rule for a member's name, so never in the task file and masked in a
-log line) and ``outboundCaPem`` (the certificates' text, so an engine on
-another host needs no shared path).
+password). Each task it launches gets the same two variables in its own
+environment and reads them as the server does (``ai.node``): they are on the
+task's environment allowlist, and under docker and k8s the launcher puts the
+CA file in the task and points the variable at it. No launch line carries
+them.
 
 Nothing here reads the engine's environment: a node's client takes the
 operator's setting through :func:`httpx_kwargs`, :func:`requests_kwargs` or
@@ -59,9 +58,8 @@ __all__ = [
     'OutboundSettingError',
     'PROXY_VARIABLE',
     'current',
-    'from_section',
     'httpx_kwargs',
-    'launch_members',
+    'normalize_environment',
     'outbound_session',
     'read_settings',
     'requests_kwargs',
@@ -81,21 +79,14 @@ PROXY_VARIABLE = 'RR_OUTBOUND_PROXY'
 #: The server's variable naming the operator's CA bundle (a PEM file).
 CA_FILE_VARIABLE = 'RR_OUTBOUND_CA_FILE'
 
-#: The launch line's egress members that carry the setting to an engine. The token's name holds "token",
-#: so the task file leaves it out and the engine masks it in a log line (``isSecretKey``, egress.cpp).
-PROXY_MEMBER = 'outboundProxy'
-PROXY_AUTH_MEMBER = 'outboundProxyToken'
-CA_MEMBER = 'outboundCaPem'
-
 _PROXY_FORM = 'http(s)://[user:password@]host:port'
 _PEM_BEGIN = '-----BEGIN CERTIFICATE-----'
 
-#: One PEM certificate block: the only text of the CA file that is carried to engines.
+#: One PEM certificate block: the only text of the CA file that is kept.
 _CERTIFICATE = re.compile(r'-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----', re.DOTALL)
 
-#: The most certificate text the setting carries. It rides every launch line, which the engine caps at
-#: 1 MiB (launch.hpp), beside the launch's other secrets; a larger bundle would start the server and then
-#: have every launch refused, so it is refused at start instead.
+#: The most certificate text the setting holds: every task loads it into each client it builds, and under
+#: k8s it travels in every task's start stream.
 MAX_CA_BYTES = 256 * 1024
 
 
@@ -171,8 +162,8 @@ def _ca_pem(path: str) -> str:
     """
     The operator's certificates, as PEM text of their CERTIFICATE blocks alone, once they are known to load.
 
-    Only the certificate blocks are kept: the text rides every launch line and
-    a temporary bundle, and anything else in the file (a comment, an
+    Only the certificate blocks are kept: the text goes into a temporary
+    bundle, and anything else in the file (a comment, an
     explanatory header) is left behind. A file that also holds a private key
     is refused rather than trimmed: it was named by mistake, and its key must
     never be carried anywhere.
@@ -198,7 +189,7 @@ def _ca_pem(path: str) -> str:
     pem = '\n'.join(block.replace('\r\n', '\n') for block in blocks) + '\n'
     if len(pem) > MAX_CA_BYTES:
         raise OutboundSettingError(
-            f'{CA_FILE_VARIABLE} names {len(pem)} bytes of certificates; the most a launch carries is '
+            f'{CA_FILE_VARIABLE} names {len(pem)} bytes of certificates; the most the setting holds is '
             f'{MAX_CA_BYTES} bytes (keep only the CAs the outbound traffic needs)'
         )
     try:
@@ -208,6 +199,31 @@ def _ca_pem(path: str) -> str:
             f'{CA_FILE_VARIABLE} names a file whose certificates do not load ({type(e).__name__})'
         ) from None
     return pem
+
+
+def normalize_environment(environ: Any = os.environ) -> None:
+    """
+    Put the two variables in the one form every reader takes, in the environment they are read from.
+
+    The server calls it as it starts and a task as it starts, before either reads the setting. The proxy is
+    stripped of surrounding space. The CA file is stripped, made absolute against this process's working
+    directory and resolved to the file a symbolic link names: a task is started in another directory than the
+    server, a container is handed the path as it is written here, and the engine's C++ reader follows no link.
+    A value of spaces alone is no value: the variable is removed.
+
+    Args:
+        environ: The environment, changed in place.
+    """
+    for name in (PROXY_VARIABLE, CA_FILE_VARIABLE):
+        if name not in environ:
+            continue
+        value = str(environ[name] or '').strip()
+        if not value:
+            del environ[name]
+        elif name == CA_FILE_VARIABLE:
+            environ[name] = os.path.realpath(value)
+        else:
+            environ[name] = value
 
 
 def read_settings(environ: Mapping[str, str] = os.environ) -> Optional[Outbound]:
@@ -231,72 +247,29 @@ def read_settings(environ: Mapping[str, str] = os.environ) -> Optional[Outbound]
     return Outbound(proxy=parts.proxy, proxy_auth=parts.proxy_auth, ca_pem=_ca_pem(ca_path) if ca_path else '')
 
 
-def launch_members(outbound: Optional[Outbound]) -> Dict[str, str]:
-    """
-    The launch line's egress members that carry the setting to an engine; none when it is unset.
-
-    Args:
-        outbound: The server's setting.
-
-    Returns:
-        ``outboundProxy``, ``outboundProxyToken`` and ``outboundCaPem``, each only when set.
-    """
-    if outbound is None:
-        return {}
-    members = {PROXY_MEMBER: outbound.proxy, PROXY_AUTH_MEMBER: outbound.proxy_auth, CA_MEMBER: outbound.ca_pem}
-    return {name: value for name, value in members.items() if value}
-
-
 # =============================================================================
-# THE ENGINE: read once from the launch line, taken by every node's own client
+# THE TASK: set once from its own environment, taken by every node's own client
 # =============================================================================
 
-
-def from_section(section: Any) -> Optional[Outbound]:
-    """
-    The setting a launch's egress section carries; None when it carries none.
-
-    Args:
-        section: The launch line's egress section (``engLib.launchEgress()``), or None.
-
-    Returns:
-        The setting, or None. A member of the wrong type is taken as absent (the server checked them).
-    """
-    if not isinstance(section, Mapping):
-        return None
-
-    def text(name: str) -> str:
-        value = section.get(name)
-        return value if isinstance(value, str) else ''
-
-    outbound = Outbound(proxy=text(PROXY_MEMBER), proxy_auth=text(PROXY_AUTH_MEMBER), ca_pem=text(CA_MEMBER))
-    return outbound if outbound.proxy or outbound.ca_pem else None
-
-
-_UNREAD = object()
-_current: Any = _UNREAD
+_current: Optional[Outbound] = None
 
 
 def current() -> Optional[Outbound]:
     """
-    This engine's setting, read once from its launch line; None outside an engine or when unset.
+    This process's setting; None when it is unset, or the process set none.
+
+    A task sets it once as it starts, from the two variables its environment
+    holds (``ai.node``, with :func:`read_settings`). The server's own process
+    sets none, so its own outbound calls are as they were.
 
     Returns:
         The setting, or None.
     """
-    global _current
-    if _current is _UNREAD:
-        try:
-            import engLib  # the engine's own module, present only inside an engine process
-
-            _current = from_section(engLib.launchEgress())
-        except (ImportError, AttributeError):
-            _current = None
     return _current
 
 
 def set_current(outbound: Optional[Outbound]) -> None:
-    """Set this process's setting, in place of reading the launch line: for tests, and a process with no engine."""
+    """Set this process's setting: a task as it starts, and the tests."""
     global _current
     _current = outbound
     _bundle_path.cache = None  # type: ignore[attr-defined]

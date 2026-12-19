@@ -42,7 +42,7 @@ import { getLogger } from '../shared/util/output';
 import { icons } from '../shared/util/icons';
 import { ConnectionManager } from '../connection/connection';
 import { getIntegrationSetting } from '../workspaceSettingsBridge';
-import { GITIGNORE_ENTRIES, installDocsBundle, toHttpBase } from '../../../../packages/client-common/typescript/src/provision';
+import { GITIGNORE_ENTRIES, checkWorkspaceCache, installDocsBundle, toHttpBase } from '../../../../packages/client-common/typescript/src/provision';
 import { BaseAgentInstaller } from './base-installer';
 import { CursorInstaller } from './cursor-installer';
 import { ClaudeCodeInstaller } from './claude-code-installer';
@@ -200,8 +200,16 @@ export class AgentManager {
 
 	/**
 	 * Install docs + stubs for all detected agents in the workspace.
+	 *
+	 * @param workspaceRoot - The workspace folder.
+	 * @throws ServiceCatalogSyncRefused when `.rocketride` or its schema folder is a link, not a folder, or resolves
+	 *   elsewhere; nothing was installed.
 	 */
 	async installAll(workspaceRoot: vscode.Uri): Promise<void> {
+		// The command a person runs is told when .rocketride is a link (or not a
+		// folder of its own): it throws, and nothing is installed, the stubs read
+		// from it included. The automatic installs only log it and go on
+		checkWorkspaceCache(workspaceRoot.fsPath);
 		await this.installDocs(workspaceRoot);
 		await this.ensureGitignore(workspaceRoot);
 
@@ -232,9 +240,13 @@ export class AgentManager {
 	}
 
 	/**
-	 * Uninstall stubs for all agents in the workspace.
+	 * Uninstall stubs for all agents in the workspace, then the docs and the
+	 * catalog under .rocketride.
+	 *
+	 * @param workspaceRoot - The workspace folder.
+	 * @returns Undefined when everything went; otherwise why .rocketride was left in place (the stubs went).
 	 */
-	async uninstallAll(workspaceRoot: vscode.Uri): Promise<void> {
+	async uninstallAll(workspaceRoot: vscode.Uri): Promise<string | undefined> {
 		const logger = getLogger();
 
 		for (const installer of this.installers) {
@@ -242,6 +254,15 @@ export class AgentManager {
 			if (removed) {
 				logger.output(`${icons.info} Removed ${installer.name} agent stub`);
 			}
+		}
+
+		// A linked .rocketride would carry these recursive removals to where it points: the stubs alone go
+		try {
+			checkWorkspaceCache(workspaceRoot.fsPath);
+		} catch (err) {
+			const reason = err instanceof Error ? err.message : String(err);
+			logger.output(`${icons.warning} ${reason}`);
+			return reason;
 		}
 
 		// Remove .rocketride/docs/ directory
@@ -270,6 +291,7 @@ export class AgentManager {
 		} catch {
 			// File doesn't exist — nothing to do
 		}
+		return undefined;
 	}
 
 	/**
@@ -301,6 +323,8 @@ export class AgentManager {
 		// the exact code the CLI's `rocketride init` runs. Non-fatal: with
 		// an unreachable bundle the existing workspace docs are kept.
 		try {
+			// A linked .rocketride would carry the docs sweep and unpack to where it points: refused, as the sync is
+			checkWorkspaceCache(workspaceRoot.fsPath);
 			await installDocsBundle(workspaceRoot.fsPath, toHttpBase(baseUrl), (line) => logger.output(`${icons.info} ${line}`));
 		} catch (err) {
 			logger.output(`${icons.warning} Agent docs sync failed: ${err} — keeping existing docs`);

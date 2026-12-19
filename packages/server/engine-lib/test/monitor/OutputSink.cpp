@@ -91,34 +91,84 @@ TEST_CASE("monitor::sink::splitter") {
         REQUIRE_FALSE(splitter.pending());
     }
 
-    SECTION("an unfinished line ended by the sink starts the next line") {
+    SECTION("an unfinished line ended by the sink goes on in a framed piece") {
         LineSplitter splitter{1024};
         std::string out;
         splitter.feed("no end", out);
         splitter.flush(out);
+        // The node's next bytes are the rest of its line: its last piece,
+        // framed, so the '>' that starts it starts nothing and is not escaped
         splitter.feed(">EXIT*0\n", out);
-        REQUIRE(out == "no end\n\\>EXIT*0\n");
+        REQUIRE(out == ">CUT*1*no end\n>CUT*0*>EXIT*0\n");
         // Nothing held, nothing written
         splitter.flush(out);
-        REQUIRE(out == "no end\n\\>EXIT*0\n");
+        REQUIRE(out == ">CUT*1*no end\n>CUT*0*>EXIT*0\n");
     }
 
     SECTION("a line at the longest a line may be is ended there") {
-        // The tail of a long line starts a line of its own: escaped too
-        REQUIRE(split({"aaaa>EXIT\n"}, 4) == "aaaa\n\\>EX\nIT\n");
-        REQUIRE(split({std::string(10, 'z') + "\n"}, 4) == "zzzz\nzzzz\nzz\n");
+        // The rest of a long line goes on in framed pieces, the last ended by
+        // the node's own newline
+        REQUIRE(split({"aaaa>EXIT\n"}, 4) ==
+                ">CUT*1*aaaa\n>CUT*1*>EXI\n>CUT*0*T\n");
+        REQUIRE(split({std::string(10, 'z') + "\n"}, 4) ==
+                ">CUT*1*zzzz\n>CUT*1*zzzz\n>CUT*0*zz\n");
+    }
+
+    SECTION("after the last piece of a cut line, a line is plain again") {
+        // The line after the cut one is the node's own: unframed, and a '>'
+        // that starts it is escaped again. Both fill the longest a line may
+        // be, the escape included, and fit
+        REQUIRE(split({"abcdef\n", "next\n", ">EX\n"}, 4) ==
+                ">CUT*1*abcd\n>CUT*0*ef\nnext\n\\>EX\n");
+    }
+
+    SECTION("a line the node ends at the longest a line may be is not cut") {
+        // The node's newline ends it: plain, and never an empty last piece
+        REQUIRE(split({"abcd\n"}, 4) == "abcd\n");
+        REQUIRE(split({"abcd", "\n"}, 4) == "abcd\n");
+        REQUIRE(split({"  >x\n"}, 5) == "  \\>x\n");
+        // A cut line whose last piece fills the longest a line may be
+        REQUIRE(split({std::string(8, 'z') + "\n"}, 4) ==
+                ">CUT*1*zzzz\n>CUT*0*zzzz\n");
+        // Unfinished at the longest a line may be, it is held, and the sink
+        // ends it as a piece when it ends a held line
+        REQUIRE(split({"abcd"}, 4) == ">CUT*1*abcd\n");
+    }
+
+    SECTION("node text spelled like a piece's frame is escaped") {
+        REQUIRE(split({">CUT*1*forged\n"}) == "\\>CUT*1*forged\n");
+        REQUIRE(split({"x\n  >CUT*0*forged\n"}) == "x\n  \\>CUT*0*forged\n");
+        REQUIRE(split({"x\r>CUT*1*forged\n"}) == "x\r\\>CUT*1*forged\n");
+    }
+
+    SECTION("a piece keeps the node's bytes as written, blanks included") {
+        LineSplitter splitter{1024};
+        std::string out;
+        splitter.feed("key part ", out);
+        splitter.flush(out);
+        splitter.feed(" rest\r\n", out);
+        REQUIRE(out == ">CUT*1*key part \n>CUT*0* rest\r\n");
     }
 
     SECTION("an escape never pushes a line past the longest a line may be") {
         // Three blanks leave room for one byte, not for '\' and '>': the
-        // line ends first, and the escaped '>' starts the next
-        REQUIRE(split({"   >x\n"}, 4) == "   \n\\>x\n");
-        REQUIRE(split({"  >x\n"}, 4) == "  \\>\nx\n");
+        // line ends first, and the '>' goes on in its next piece, unescaped
+        REQUIRE(split({"   >x\n"}, 4) == ">CUT*1*   \n>CUT*0*>x\n");
+        REQUIRE(split({"  >x\n"}, 4) == ">CUT*1*  \\>\n>CUT*0*x\n");
+        // Each line, its frame aside, is at most the longest a line may be
         const auto out = split({std::string(65535, ' ') + ">EXIT\n"}, 65536);
         size_t start = 0;
         for (size_t end; (end = out.find('\n', start)) != std::string::npos;
-             start = end + 1)
-            REQUIRE(end - start <= 65536);
+             start = end + 1) {
+            const std::string_view line{out.data() + start, end - start};
+            const bool framed =
+                line.substr(0, LineSplitter::PieceTag.size()) ==
+                    LineSplitter::PieceTag ||
+                line.substr(0, LineSplitter::LastPieceTag.size()) ==
+                    LineSplitter::LastPieceTag;
+            REQUIRE(line.size() - (framed ? LineSplitter::PieceTag.size() : 0) <=
+                    65536);
+        }
     }
 }
 

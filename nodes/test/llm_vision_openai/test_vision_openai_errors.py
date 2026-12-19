@@ -104,7 +104,7 @@ def _refused_call(monkeypatch):
     cls.server = StandInServer({'openai': {'apikey': KEY}})
     glb = cls()
     glb.glb = SimpleNamespace(
-        controlId='c1', id='llm_1', name='llm_1', logicalType='image_vision_openai', physicalType='python',
+        controlId='c1', id='llm_1', name='llm_1', logicalType='rocketride.image_vision_openai', physicalType='python',
         capabilities=0, connConfig={},
     )  # fmt: skip
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
@@ -115,7 +115,9 @@ def _refused_call(monkeypatch):
         question = Question()
         question.addContext('data:image/png;base64,AAAA')
         question.addQuestion('What is in this image?')
-        with chat.calling(chat.resolve_call(resolveConfig(rocketlib.getServiceSchema('image_vision_openai'), {}))):
+        with chat.calling(
+            chat.resolve_call(resolveConfig(rocketlib.getServiceSchema('rocketride.image_vision_openai'), {}))
+        ):
             with pytest.raises(Exception) as raised:
                 chat.chat(question)
     finally:

@@ -36,7 +36,7 @@ import dataclasses
 
 import pytest
 
-from ai.egress.keyring import AccountRef
+from ai.credentials.keyring import AccountRef
 from ai.modules.task.task_credentials import with_connection
 
 from . import test_credentials as credentials_tests

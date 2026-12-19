@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from ai.egress.keyring import AccountRef
+from ai.credentials.keyring import AccountRef
 from ai.modules.task import state_key
 from ai.modules.task.task_credentials import _plain_field, fill_state_key
 
@@ -43,9 +43,9 @@ REPO = Path(__file__).resolve().parents[6]
 
 #: The services files that carry a rule, each with its node type.
 RULE_FILES = {
-    'nodes/src/nodes/azure/services.json': 'azure',
-    'nodes/src/nodes/objstore/services.aws.json': 'aws',
-    'nodes/src/nodes/objstore/services.objstore.json': 'objstore',
+    'nodes/src/nodes/azure/services.json': 'rocketride.azure',
+    'nodes/src/nodes/objstore/services.aws.json': 'rocketride.aws',
+    'nodes/src/nodes/objstore/services.objstore.json': 'rocketride.objstore',
 }
 
 S3_RULE = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}', 'storeWhenEmpty': ['.amazonaws.com']}
