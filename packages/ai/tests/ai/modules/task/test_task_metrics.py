@@ -6216,6 +6216,54 @@ async def test_a_spawn_task_bills_its_last_values_when_a_sample_fails(fake_psuti
     assert tm._cpu_seconds == pytest.approx(40.0 * 2 * _TICK / 100.0)
 
 
+async def test_a_psutil_gap_spanning_readiness_bills_only_post_ready_cpu(fake_psutil, monkeypatch):
+    """R06-C05-06-b1: unreadable psutil samples spanning readiness do not bill startup CPU."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    cpu_per_tick = 0.5 * _TICK
+    plan = [True, False, False, False, False, False, True]
+    total = [0.0]
+    calls = [0]
+
+    process = fake_psutil.Process.return_value
+
+    def cpu_percent(interval=None):
+        calls[0] += 1
+        if calls[0] > 1 and not plan[calls[0] - 2]:
+            raise _AccessDenied()
+        return 50.0
+
+    process.cpu_percent.side_effect = cpu_percent
+    process.memory_info.return_value = SimpleNamespace(rss=0)
+    process.cpu_times.side_effect = lambda: SimpleNamespace(user=total[0], system=0.0)
+    process.children.return_value = []
+
+    tm, _ = _make_metrics(fake_psutil, sample_interval=_TICK)
+    tm._own_source = True
+
+    class _Tick(asyncio.Event):
+        waits = 0
+
+        async def wait(self):
+            self.waits += 1
+            clock[0] += 0.5 * _TICK
+            if self.waits == len(plan):
+                tm.set_service_up(True)
+            clock[0] += 0.5 * _TICK
+            if self.waits <= len(plan):
+                total[0] += cpu_per_tick
+            else:
+                self.set()
+            return await super().wait()
+
+    tm._stop_monitoring = _Tick()
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    assert tm._duration_seconds == pytest.approx(0.5 * _TICK)
+    assert tm._cpu_seconds == pytest.approx(0.5 * cpu_per_tick)
+
+
 @pytest.mark.parametrize(
     'window_end, cpu_seconds',
     [
