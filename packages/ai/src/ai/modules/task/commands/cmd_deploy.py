@@ -455,7 +455,7 @@ class _DeployBase(DAPConn):
         self.verify_team_permission(audience.id, perm)
         return team_audience(audience.id)
 
-    async def _require_publish_target(self, args: Dict[str, Any], org_id: str, project_id: str) -> str:
+    async def _require_publish_target(self, args: Dict[str, Any], org_id: str, project_id: str) -> Tuple[str, str]:
         """
         The deploy target of a verb that publishes: ``_require_team`` with the publish permission of the
         artifact's own kind (``PUBLISH_PERMISSIONS``).
@@ -471,7 +471,7 @@ class _DeployBase(DAPConn):
             project_id: The registry name being published.
 
         Returns:
-            The target's audience, as ``_require_team`` returns it.
+            ``(audience, kind)``: the target's audience and the registry kind (``'pipe'`` or ``'node'``).
 
         Raises:
             PermissionError: The caller lacks the kind's publish permission where it is needed.
@@ -482,7 +482,7 @@ class _DeployBase(DAPConn):
         permission = PUBLISH_PERMISSIONS.get(kind, PUBLISH_PERMISSIONS['pipe'])
         if kind == 'node' and not self._teams_with(permission):
             raise PermissionError(f"Permission '{permission}' denied")
-        return self._require_team(args, permission)
+        return self._require_team(args, permission), kind
 
     def _is_org_admin(self) -> bool:
         """True for org.admin on the caller's org — and for the sys.admin /
@@ -626,7 +626,9 @@ class _DeployBase(DAPConn):
             return team_audience(audience.id)
         raise PermissionError(f'No membership in team {audience.id!r}')
 
-    async def _notify_deploy_changed(self, org_id: str, team_id: str, project_id: str, action: str) -> None:
+    async def _notify_deploy_changed(
+        self, org_id: str, team_id: str, project_id: str, action: str, kind: str = 'pipe'
+    ) -> None:
         """Push an org-scoped invalidation event for a deployment mutation.
 
         Delegates to the ONE shared builder (``deploy_events``) so the
@@ -638,10 +640,10 @@ class _DeployBase(DAPConn):
         # Disable/remove is the kill switch: every run resolved through the
         # deployment releases its hold before anyone is told
         await release_deployment_holds(self._server, org_id, team_id, project_id, action)
-        # A public binding moved (a version published, repointed, enabled, disabled or removed there): on the
-        # platform's org, the credential types its nodes declare are read again from the rows. A schedule, a
-        # source's configuration and a run are a pipeline's and move no binding: they read nothing again
-        if team_id == PUBLIC_AUDIENCE and action in ('deploy', 'enabled', 'disabled', 'removed'):
+        # Only a node's public binding change can change declared credential types.
+        # Pipe mutations on @public never alter node declarations and must not trigger
+        # a full-org node scan.
+        if kind == 'node' and team_id == PUBLIC_AUDIENCE and action in ('deploy', 'enabled', 'disabled', 'removed'):
             from .. import node_store
 
             await node_store.public_binding_changed(org_id)
@@ -1071,7 +1073,8 @@ class DeployCommands(_DeployBase):
             )
             self._scheduler.sync(org_id, dep)
             body['deployment'] = self._describe(dep)
-            await self._notify_deploy_changed(org_id, deploy_team, project_id, 'deploy')
+            kind = str(entry.get('kind') or artifact.get('kind') or 'pipe')
+            await self._notify_deploy_changed(org_id, deploy_team, project_id, 'deploy', kind=kind)
             self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=body)
 

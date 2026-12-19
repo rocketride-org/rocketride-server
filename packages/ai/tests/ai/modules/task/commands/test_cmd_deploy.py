@@ -1466,14 +1466,18 @@ class TestPublicDeploy:
 
         # A schedule, a source's configuration and a run are a pipeline's: no binding moved
         for action in ('schedule', 'schedule_pause', 'schedule_resume', 'source_config', 'run'):
-            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action)
+            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action, kind='node')
         changed.assert_not_awaited()
         # A team's binding is not the public one
-        await conn._notify_deploy_changed('org-1', '=team/team-1', 'acme.proj-1', 'deploy')
+        await conn._notify_deploy_changed('org-1', '=team/team-1', 'acme.proj-1', 'deploy', kind='node')
+        changed.assert_not_awaited()
+        # A pipe's public binding change never alters node credential declarations (R01-C07-02-b2)
+        for action in ('deploy', 'enabled', 'disabled', 'removed'):
+            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action, kind='pipe')
         changed.assert_not_awaited()
 
         for action in ('deploy', 'enabled', 'disabled', 'removed'):
-            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action)
+            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action, kind='node')
         assert [call.args for call in changed.await_args_list] == [('org-1',)] * 4
 
     @pytest.mark.asyncio

@@ -338,7 +338,7 @@ class DeployPipeCommands(_DeployBase):
 
         # The target, with the publish permission of the artifact's own kind:
         # a pipeline's or a node's, which only the registry tells apart
-        team_id = await self._require_publish_target(args, org_id, project_id)
+        team_id, kind = await self._require_publish_target(args, org_id, project_id)
 
         # The billing decision happens HERE, at pointer time (absolute):
         # team audiences bill themselves; @me stamps the publisher's dev
@@ -378,7 +378,7 @@ class DeployPipeCommands(_DeployBase):
             request_data={'projectId': project_id, 'teamId': team_id, 'version': version},
             org_id=org_id,
         )
-        await self._notify_deploy_changed(org_id, team_id, project_id, 'deploy')
+        await self._notify_deploy_changed(org_id, team_id, project_id, 'deploy', kind=kind)
         self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
@@ -461,7 +461,7 @@ class DeployPipeCommands(_DeployBase):
         standing, actor = self._session_snapshot()
         # Enabling, disabling and removing a publication are publishing: the
         # publish permission of the artifact's own kind, on the target
-        team_id = await self._require_publish_target(args, org_id, project_id)
+        team_id, kind = await self._require_publish_target(args, org_id, project_id)
         self._require_same_session(standing)
 
         dep = await account.deployments_set_state(org_id, team_id, project_id, state, actor)
@@ -473,7 +473,7 @@ class DeployPipeCommands(_DeployBase):
             request_data={'projectId': project_id, 'teamId': team_id},
             org_id=org_id,
         )
-        await self._notify_deploy_changed(org_id, team_id, project_id, state)
+        await self._notify_deploy_changed(org_id, team_id, project_id, state, kind=kind)
         self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
