@@ -150,6 +150,95 @@ def _object_failed(body: Any) -> bool:
     return isinstance(body, dict) and 'error' in body
 
 
+def _object_error_text(body: Any) -> str:
+    """Extract the failure message from a close or process body carrying ``error``."""
+    if not isinstance(body, dict) or 'error' not in body:
+        return ''
+    err = body.get('error')
+    if isinstance(err, dict):
+        return str(err.get('message') or err.get('error') or '')
+    return str(err or '')
+
+
+def is_object_runtime_error(exc: Exception) -> bool:
+    """True for uncoded pipeline node RuntimeErrors, False for coded refusals (cancellation, billing, task errors)."""
+    from ai.account.base import SubscriptionRequiredError
+
+    from ..types import TaskError
+
+    return isinstance(exc, RuntimeError) and not isinstance(
+        exc, (TaskError, OutOfCreditsError, SubscriptionRequiredError)
+    )
+
+
+async def record_object_error(
+    server: Any,
+    control: 'TaskControl',
+    engine: 'TaskEngine',
+    message: str,
+    trace_id: str = '',
+) -> None:
+    """
+    Record a failed pipeline object's error where the run is watched (private status.errors + output/run log).
+
+    Best-effort: never masks or alters the request's reply or exception, never mutates a shared engine's
+    engine-level status, and never leaks an error to another holder or to OPS.
+    """
+    if (
+        not message
+        or not callable(getattr(engine, '_forward_task_event', None))
+        or not callable(getattr(engine, 'build_event', None))
+    ):
+        return
+    if getattr(engine, '_is_terminating', False):
+        return
+    try:
+        from rocketride import EVENT_TYPE
+
+        from ai.constants import CONST_STATUS_HISTORY_LIMIT
+
+        from .. import credential_scrub
+        from ..task_engine import cap_status_message
+
+        masked = credential_scrub.mask(message, [control.key])
+        if not masked:
+            return
+
+        shared = bool(getattr(engine, 'shared', False))
+        holds = getattr(engine, '_holds', ())
+        owners = getattr(server, 'trace_owners', None)
+        owner = owners.owner(trace_id) if (trace_id and owners is not None) else None
+        owns_trace = bool(
+            owner is not None
+            and owner.control_key == control.key
+            and owner.control_key in holds
+            and not getattr(owner, 'late', False)
+        )
+
+        if not shared:
+            if control.key not in holds:
+                return
+            runs_here = engine._runs_here(control.key)
+            if runs_here:
+                status = getattr(engine, '_status', None)
+                if status is not None and isinstance(getattr(status, 'errors', None), list):
+                    status.errors.append(cap_status_message(masked))
+                    if len(status.errors) > CONST_STATUS_HISTORY_LIMIT:
+                        status.errors = status.errors[-CONST_STATUS_HISTORY_LIMIT:]
+                    engine._status_updated = True
+            can_route = owns_trace or runs_here
+        else:
+            can_route = owns_trace
+
+        if can_route:
+            body: Dict[str, Any] = {'category': 'console', 'output': f'{masked}\n'}
+            if owns_trace:
+                body['traceId'] = trace_id
+            await engine._forward_task_event(EVENT_TYPE.OUTPUT, engine.build_event('output', body=body))
+    except Exception:
+        pass
+
+
 def _answered_trace(body: Any) -> str:
     """
     The wire traceId a response body names, or ``''`` when it names none.
@@ -362,6 +451,21 @@ class DataCommands(DAPConn):
                 try:
                     body = await self._forward(control, frame, request, arguments)
                     succeeded = True
+                    if subcommand in ('close', 'process') and _object_failed(body):
+                        err_text = _object_error_text(body)
+                        if err_text:
+                            err_trace = (
+                                (frame.record.trace_id if frame.record is not None else '')
+                                or claimed
+                                or _answered_trace(body)
+                                or ''
+                            )
+                            await record_object_error(self._server, control, frame.engine, err_text, err_trace)
+                except RuntimeError as exc:
+                    if subcommand in ('close', 'process') and is_object_runtime_error(exc):
+                        err_trace = (frame.record.trace_id if frame.record is not None else '') or claimed or ''
+                        await record_object_error(self._server, control, frame.engine, str(exc), err_trace)
+                    raise
                 finally:
                     if subcommand == 'close' and frame.record is not None:
                         # Transport success is not object success: a close the

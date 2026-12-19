@@ -309,3 +309,410 @@ async def test_direct_report_tree_forwards_the_thread(monkeypatch, arguments, ex
     await CProfileCommands.on_rrext_cprofile_report_tree(conn, {'arguments': arguments})
 
     assert report_tree.call_args.kwargs['thread'] == expected
+
+
+# ---------------------------------------------------------------------------
+# Proxied session ownership (R14-C10-09-b3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_proxy_injects_connection_owner_and_overwrites_client_spoof():
+    """Proxy forwards the real client connection id as _owner, never trusting a caller-supplied value."""
+    control = _running_control()
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=42)
+    req = {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET, 'session': 's', '_owner': 'task:1'}}
+
+    await CProfileCommands.on_rrext_cprofile_start(conn, req)
+
+    forwarded = control.task._send_data.await_args.args[0]
+    assert forwarded['arguments']['_owner'] == 'task:42'
+    # Original caller dict is untouched
+    assert req['arguments']['_owner'] == 'task:1'
+
+
+@pytest.mark.asyncio
+async def test_proxy_status_reports_owned_flag_per_connection():
+    """Status adds owned=True only for the connection whose owner id matches."""
+    control = _running_control()
+    control.task._send_data = AsyncMock(
+        return_value={'body': {'active': True, 'owner': 'task:11', 'session': 'held-by-A', 'runtime': 1.2}}
+    )
+    server = _server_for(control)
+
+    conn_a = _make_conn(account_info=_account_info(), server=server, connection_id=11)
+    conn_b = _make_conn(account_info=_account_info(), server=server, connection_id=12)
+
+    status_a = (await CProfileCommands.on_rrext_cprofile_status(conn_a, {'arguments': {'target': TARGET}}))['body']
+    status_b = (await CProfileCommands.on_rrext_cprofile_status(conn_b, {'arguments': {'target': TARGET}}))['body']
+
+    assert status_a['owned'] is True
+    assert status_b['owned'] is False
+
+
+@pytest.mark.asyncio
+async def test_data_conn_enforces_forwarded_owner_on_start_and_stop(monkeypatch):
+    """Engine subprocess DataConn attributes sessions to _owner so a second client cannot stop them."""
+    from ai.common.cprofile_manager import CProfileManager
+    from ai.modules.data import data_conn as data_conn_mod
+
+    local_profiler = CProfileManager()
+    monkeypatch.setattr(data_conn_mod, 'profiler', local_profiler)
+
+    dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
+    dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
+
+    start_a = (
+        await data_conn_mod.DataConn.on_rrext_cprofile_start(
+            dc, {'arguments': {'session': 'held-by-A', '_owner': 'task:11'}}
+        )
+    )['body']
+    assert start_a['status'] == 'started'
+    assert start_a['owner'] == 'task:11'
+
+    stop_b = (await data_conn_mod.DataConn.on_rrext_cprofile_stop(dc, {'arguments': {'_owner': 'task:12'}}))['body']
+    assert stop_b['status'] == 'error'
+    assert 'task:11' in stop_b['message'] and 'task:12' in stop_b['message']
+
+    stop_a = (await data_conn_mod.DataConn.on_rrext_cprofile_stop(dc, {'arguments': {'_owner': 'task:11'}}))['body']
+    assert stop_a['status'] == 'completed'
+
+
+# ---------------------------------------------------------------------------
+# Disconnect releases proxied task profiling sessions (R14-C10-09-b4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_release_profiler_releases_proxied_task_session_on_disconnect():
+    """Disconnecting a client that started a proxied session sends a _release stop to that engine."""
+    import asyncio
+
+    control = _running_control()
+    server = _server_for(control)
+    bg_tasks = []
+    server._in_background = lambda coro, _what: bg_tasks.append(asyncio.ensure_future(coro))
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=19)
+
+    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET, 'session': 'abandoned'}})
+    control.task._send_data.reset_mock()
+
+    CProfileCommands.release_profiler(conn)
+    assert len(bg_tasks) == 1
+    await asyncio.gather(*bg_tasks)
+
+    control.task._send_data.assert_awaited_once()
+    sent = control.task._send_data.await_args.args[0]
+    assert sent['command'] == 'rrext_cprofile_stop'
+    assert sent['arguments'] == {'_owner': 'task:19', '_release': True}
+
+
+@pytest.mark.asyncio
+async def test_normal_stop_untracks_target_and_strips_client_release_flag():
+    """Explicit stop strips any client-supplied _release flag and clears tracking so disconnect is a no-op."""
+    control = _running_control()
+    control.task._send_data = AsyncMock(
+        side_effect=[{'body': {'status': 'started'}}, {'body': {'status': 'completed'}}]
+    )
+    server = _server_for(control)
+    server._in_background = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=21)
+
+    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+    await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET, '_release': True}})
+
+    stop_sent = control.task._send_data.await_args_list[1].args[0]
+    assert '_release' not in stop_sent['arguments']
+
+    CProfileCommands.release_profiler(conn)
+    server._in_background.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_data_conn_release_stops_only_matching_owner(monkeypatch):
+    """DataConn _release=True releases the owning session without generating a report, ignoring other owners."""
+    from ai.common.cprofile_manager import CProfileManager
+    from ai.modules.data import data_conn as data_conn_mod
+
+    local_profiler = CProfileManager()
+    monkeypatch.setattr(data_conn_mod, 'profiler', local_profiler)
+
+    dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
+    dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
+
+    await data_conn_mod.DataConn.on_rrext_cprofile_start(
+        dc, {'arguments': {'session': 'abandoned', '_owner': 'task:31'}}
+    )
+    # Wrong owner is a no-op
+    await data_conn_mod.DataConn.on_rrext_cprofile_stop(dc, {'arguments': {'_owner': 'task:32', '_release': True}})
+    assert local_profiler.status()['active'] is True
+
+    # Matching owner releases cleanly without producing a report
+    res = (
+        await data_conn_mod.DataConn.on_rrext_cprofile_stop(dc, {'arguments': {'_owner': 'task:31', '_release': True}})
+    )['body']
+    assert res == {'status': 'released'}
+    st = local_profiler.status()
+    assert st['active'] is False and st['has_report'] is False
+
+
+@pytest.mark.asyncio
+async def test_release_profiler_skips_completed_or_terminating_engines():
+    """Disconnect cleanup does not send stop frames to already-completed or terminating engines."""
+    control_done = _running_control()
+    control_done.task.is_task_complete = lambda: True
+    control_dead = _running_control()
+    control_dead.task.is_live = False
+    control_term = _running_control()
+    control_term.task._is_terminating = True
+
+    server = MagicMock()
+    server._in_background = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=25)
+    conn._proxied_profile_tasks = {'t1': control_done.task, 't2': control_dead.task, 't3': control_term.task}
+
+    CProfileCommands.release_profiler(conn)
+    server._in_background.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_during_inflight_start_releases_once_start_completes():
+    """If release_profiler runs while on_rrext_cprofile_start is in flight, the session is released immediately."""
+    import asyncio
+
+    control = _running_control()
+    server = _server_for(control)
+    bg_tasks = []
+    server._in_background = lambda coro, _what: bg_tasks.append(asyncio.ensure_future(coro))
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=27)
+
+    async def slow_start(req):
+        # Simulate disconnect arriving before the engine replies to start
+        CProfileCommands.release_profiler(conn)
+        return {'body': {'status': 'started'}}
+
+    control.task._send_data = AsyncMock(side_effect=slow_start)
+    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+    assert len(bg_tasks) == 1
+    control.task._send_data = AsyncMock(return_value={'body': {'status': 'released'}})
+    await asyncio.gather(*bg_tasks)
+
+    control.task._send_data.assert_awaited_once()
+    assert control.task._send_data.await_args.args[0]['arguments'] == {'_owner': 'task:27', '_release': True}
+
+
+@pytest.mark.asyncio
+async def test_detached_proxied_session_outlives_disconnect_and_can_be_stopped_by_another_conn(monkeypatch):
+    """CLI `profile start --token` uses detached=True so separate invocations can inspect and stop it."""
+    from ai.common.cprofile_manager import CProfileManager
+    from ai.modules.data import data_conn as data_conn_mod
+
+    local_profiler = CProfileManager()
+    monkeypatch.setattr(data_conn_mod, 'profiler', local_profiler)
+
+    dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
+    dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
+
+    async def route_to_dataconn(req):
+        cmd = req['command']
+        handler = getattr(data_conn_mod.DataConn, f'on_{cmd}')
+        return await handler(dc, req)
+
+    control = _running_control()
+    control.task._send_data = AsyncMock(side_effect=route_to_dataconn)
+    server = _server_for(control)
+    server._in_background = MagicMock()
+
+    # Invocation 1: profile start --token (detached=True), then disconnects
+    conn_start = _make_conn(account_info=_account_info(), server=server, connection_id=101)
+    started = (
+        await CProfileCommands.on_rrext_cprofile_start(
+            conn_start,
+            {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET, 'session': 'ts-cli', 'detached': True}},
+        )
+    )['body']
+    assert started['status'] == 'started'
+    assert started['owner'].startswith('data:')
+
+    CProfileCommands.release_profiler(conn_start)
+    server._in_background.assert_not_called()
+
+    # Invocation 2: profile status --token on a brand new connection
+    conn_status = _make_conn(account_info=_account_info(), server=server, connection_id=102)
+    status = (
+        await CProfileCommands.on_rrext_cprofile_status(
+            conn_status,
+            {'command': 'rrext_cprofile_status', 'arguments': {'target': TARGET}},
+        )
+    )['body']
+    assert status['active'] is True
+    assert status['session'] == 'ts-cli'
+    assert status['owned'] is True
+
+    # Invocation 3: profile stop --token on a third connection
+    conn_stop = _make_conn(account_info=_account_info(), server=server, connection_id=103)
+    stopped = (
+        await CProfileCommands.on_rrext_cprofile_stop(
+            conn_stop,
+            {'command': 'rrext_cprofile_stop', 'arguments': {'target': TARGET}},
+        )
+    )['body']
+    assert stopped['status'] == 'completed'
+    assert stopped['session'] == 'ts-cli'
+
+
+@pytest.mark.asyncio
+async def test_control_move_retains_previous_engine_for_disconnect_release():
+    """Starting profiling after a control moves to a new engine still releases the old draining engine."""
+    import asyncio
+
+    control_1 = _running_control()
+    control_2 = _running_control()
+    current = {'control': control_1}
+    server = MagicMock()
+    server.control_by_id = MagicMock(side_effect=lambda *_args, **_kw: current['control'])
+    server.ensure_engine = AsyncMock(side_effect=lambda ctrl, **_kw: ctrl.task)
+    bg_tasks = []
+    server._in_background = lambda coro, _what: bg_tasks.append(asyncio.ensure_future(coro))
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=41)
+
+    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+    current['control'] = control_2
+    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+
+    control_1.task._send_data.reset_mock()
+    control_2.task._send_data.reset_mock()
+
+    CProfileCommands.release_profiler(conn)
+    assert len(bg_tasks) == 2
+    await asyncio.gather(*bg_tasks)
+
+    control_1.task._send_data.assert_awaited_once()
+    control_2.task._send_data.assert_awaited_once()
+    assert control_1.task._send_data.await_args.args[0]['arguments'] == {'_owner': 'task:41', '_release': True}
+    assert control_2.task._send_data.await_args.args[0]['arguments'] == {'_owner': 'task:41', '_release': True}
+
+
+@pytest.mark.asyncio
+async def test_stale_stop_completion_does_not_untrack_newer_start():
+    """A stop whose reply suspends while a newer start runs must not untrack the newer session."""
+    import asyncio
+
+    control = _running_control()
+    server = _server_for(control)
+    bg_tasks = []
+    server._in_background = lambda coro, _what: bg_tasks.append(asyncio.ensure_future(coro))
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=42)
+
+    stop_entered = asyncio.Event()
+    release_stop = asyncio.Event()
+
+    async def send_data(req):
+        if req.get('command') == 'rrext_cprofile_stop':
+            stop_entered.set()
+            await release_stop.wait()
+            return {'body': {'status': 'completed'}}
+        return {'body': {'status': 'started'}}
+
+    control.task._send_data = AsyncMock(side_effect=send_data)
+    await CProfileCommands.on_rrext_cprofile_start(
+        conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+    )
+
+    stop_task = asyncio.create_task(
+        CProfileCommands.on_rrext_cprofile_stop(
+            conn, {'command': 'rrext_cprofile_stop', 'arguments': {'target': TARGET}}
+        )
+    )
+    await stop_entered.wait()
+
+    # A new start arrives before the suspended stop returns
+    await CProfileCommands.on_rrext_cprofile_start(
+        conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+    )
+    release_stop.set()
+    await stop_task
+
+    control.task._send_data = AsyncMock(return_value={'body': {'status': 'released'}})
+    CProfileCommands.release_profiler(conn)
+    assert len(bg_tasks) == 1
+    await asyncio.gather(*bg_tasks)
+    control.task._send_data.assert_awaited_once()
+    assert control.task._send_data.await_args.args[0]['arguments'] == {'_owner': 'task:42', '_release': True}
+
+
+@pytest.mark.asyncio
+async def test_failed_disconnect_release_is_recovered_on_next_proxied_command(monkeypatch):
+    """When disconnect release fails transiently, the abandoned owner is drained on the next command."""
+    import asyncio
+
+    from ai.modules.task.commands import cmd_cprofile as cmd_cprofile_mod
+
+    monkeypatch.setattr(cmd_cprofile_mod, '_PROXIED_RELEASE_RETRY_DELAYS', ())
+
+    control = _running_control()
+    server = _server_for(control)
+    bg_tasks = []
+    server._in_background = lambda coro, _what: bg_tasks.append(asyncio.ensure_future(coro))
+
+    conn_a = _make_conn(account_info=_account_info(), server=server, connection_id=51)
+    await CProfileCommands.on_rrext_cprofile_start(
+        conn_a, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+    )
+
+    # Disconnect release fails
+    control.task._send_data = AsyncMock(side_effect=RuntimeError('pipe temporarily busy'))
+    CProfileCommands.release_profiler(conn_a)
+    assert len(bg_tasks) == 1
+    await asyncio.gather(*bg_tasks)
+    assert 'task:51' in control.task._abandoned_profile_owners
+
+    # Next connection recovers the abandoned release before forwarding its own start
+    calls = []
+
+    async def healthy_send(req):
+        calls.append(req)
+        if req['arguments'].get('_release'):
+            return {'body': {'status': 'released'}}
+        return {'body': {'status': 'started', 'owner': req['arguments'].get('_owner')}}
+
+    control.task._send_data = AsyncMock(side_effect=healthy_send)
+    conn_b = _make_conn(account_info=_account_info(), server=server, connection_id=52)
+    started = (
+        await CProfileCommands.on_rrext_cprofile_start(
+            conn_b, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+        )
+    )['body']
+    assert started['status'] == 'started'
+    assert started['owner'] == 'task:52'
+    assert calls[0]['command'] == 'rrext_cprofile_stop'
+    assert calls[0]['arguments'] == {'_owner': 'task:51', '_release': True}
+    assert calls[1]['command'] == 'rrext_cprofile_start'
+    assert calls[1]['arguments']['_owner'] == 'task:52'
+    assert not control.task._abandoned_profile_owners
+
+
+@pytest.mark.asyncio
+async def test_failed_start_send_keeps_tracking_so_disconnect_still_releases():
+    """If a non-detached start raises after reaching the engine, disconnect still sends idempotent release."""
+    import asyncio
+
+    control = _running_control()
+    control.task._send_data = AsyncMock(side_effect=RuntimeError('reply lost'))
+    server = _server_for(control)
+    bg_tasks = []
+    server._in_background = lambda coro, _what: bg_tasks.append(asyncio.ensure_future(coro))
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=61)
+
+    with pytest.raises(RuntimeError, match='reply lost'):
+        await CProfileCommands.on_rrext_cprofile_start(
+            conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+        )
+
+    control.task._send_data = AsyncMock(return_value={'body': {'status': 'released'}})
+    CProfileCommands.release_profiler(conn)
+    assert len(bg_tasks) == 1
+    await asyncio.gather(*bg_tasks)
+    control.task._send_data.assert_awaited_once()
+    assert control.task._send_data.await_args.args[0]['arguments'] == {'_owner': 'task:61', '_release': True}

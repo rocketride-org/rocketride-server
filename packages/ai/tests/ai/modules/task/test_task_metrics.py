@@ -1003,6 +1003,138 @@ def test_usage_unwritten_at_the_engines_end_is_carried_on_and_written_later(fake
     assert not task_metrics._CARRIED.waiting
 
 
+@pytest.mark.parametrize('carrier_fails_once', [False, True], ids=['recovers-first-try', 'fails-then-recovers'])
+def test_carrier_handoff_preserves_outage_start_and_logs_single_recovery(monkeypatch, carrier_fails_once):
+    """Handing unwritten usage to the carrier keeps outage state: one start line, one recovery line, total attempts."""
+    monkeypatch.setattr(task_metrics, '_CARRIED', None)
+    monkeypatch.setattr(task_metrics, '_CARRIER_TASK', None)
+    monkeypatch.setattr(task_metrics, 'CONST_BILLING_REPORT_INTERVAL', 0.01)
+    logs = []
+    for lvl in ('error', 'warning', 'debug'):
+        monkeypatch.setattr(task_metrics, lvl, lambda msg, lvl=lvl: logs.append((lvl, msg)))
+
+    fail_for = 3 if carrier_fails_once else 2
+    state = {'attempts': 0, 'writes': []}
+
+    async def post(**row):
+        state['attempts'] += 1
+        if state['attempts'] <= fail_for:
+            raise ConnectionError('ledger down')
+        state['writes'].append(row)
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+    sink.post(_usage(1), {'tokens': 1.0})
+
+    async def run():
+        await sink.flush(force=True)
+        await sink.flush(force=True)
+        task_metrics.carry_unwritten(sink)
+        assert sink._outage is None and sink._backoff == 0 and sink._skips == 0
+        await asyncio.wait_for(task_metrics._CARRIER_TASK, timeout=5)
+
+    asyncio.run(run())
+
+    starts = [m for lvl, m in logs if lvl == 'error' and 'writes are failing' in m]
+    recoveries = [m for lvl, m in logs if lvl == 'warning' and 'recovered' in m]
+    assert state['attempts'] == fail_for + 1
+    assert len(starts) == 1
+    assert len(recoveries) == 1
+    assert f'after {fail_for} failed attempt(s)' in recoveries[0]
+    assert sum(w['amount'] for w in state['writes']) == 1.0
+
+
+def test_adopt_merges_two_failing_sinks_outage_and_backoff():
+    """Adopting a second failing sink merges outage start (earliest since), summed failures, and max backoff."""
+    carrier = task_metrics.UsageSink(post=AsyncMock())
+    a = task_metrics.UsageSink(post=AsyncMock())
+    b = task_metrics.UsageSink(post=AsyncMock())
+    a.post(_usage(1), {'tokens': 1.0})
+    b.post(_usage(2), {'tokens': 2.0})
+    a._outage, a._backoff, a._skips = {'since': 100.0, 'failures': 2}, 4, 3
+    b._outage, b._backoff, b._skips = {'since': 80.0, 'failures': 3}, 2, 1
+
+    assert carrier.adopt(a) == 1
+    assert carrier.adopt(b) == 1
+    assert carrier._outage == {'since': 80.0, 'failures': 5}
+    assert carrier._backoff == 4
+    assert a._outage is None and a._backoff == 0 and a._skips == 0
+    assert b._outage is None and b._backoff == 0 and b._skips == 0
+
+
+@pytest.mark.asyncio
+async def test_flush_keeps_adopted_outage_state_until_adopted_increments_finish(monkeypatch):
+    """Adopting a failing sink mid-flush must not let the finishing flush clear the adopted outage early."""
+    warnings = []
+    monkeypatch.setattr(task_metrics, 'warning', lambda msg: warnings.append(msg))
+
+    failing = task_metrics.UsageSink(post=AsyncMock())
+    failing.post(_usage(2), {'tokens': 5.0})
+    failing._outage, failing._backoff, failing._skips = {'since': 50.0, 'failures': 3}, 2, 1
+
+    adopted_during_write = False
+    written = []
+
+    async def post(**row):
+        nonlocal adopted_during_write
+        written.append(row)
+        if not adopted_during_write:
+            adopted_during_write = True
+            carrier.adopt(failing)
+        return True
+
+    carrier = task_metrics.UsageSink(post=post)
+    carrier.post(_usage(1), {'tokens': 1.0})
+
+    # First flush writes increment 1 while adopting failing's increment 2 + outage mid-await
+    await carrier.flush(force=True)
+    assert carrier._outage is not None
+    assert carrier._outage['failures'] == 3
+    assert carrier.waiting is True
+    assert warnings == []
+
+    # Second flush writes the adopted increment 2 and then announces recovery
+    await carrier.flush(force=True)
+    assert carrier._outage is None
+    assert carrier.waiting is False
+    assert len(written) == 2
+    assert len(warnings) == 1 and 'recovered' in warnings[0]
+
+
+def test_a_hung_ledger_write_times_out_logs_outage_and_recovers(monkeypatch):
+    """A ledger post that never answers times out instead of wedging reporting, logs the outage, and retries cleanly."""
+    monkeypatch.setattr(task_metrics, 'CONST_BILLING_REPORT_INTERVAL', 0.05)
+    logs = []
+    for lvl in ('error', 'warning', 'debug'):
+        monkeypatch.setattr(task_metrics, lvl, lambda msg, lvl=lvl: logs.append((lvl, msg)))
+
+    state = {'attempts': 0, 'writes': []}
+
+    async def post(**row):
+        state['attempts'] += 1
+        if state['attempts'] == 1:
+            await asyncio.sleep(3600)
+        state['writes'].append(row)
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+    sink.post(_usage(1), {'tokens': 2.5}, requests=1)
+
+    async def run():
+        await asyncio.wait_for(sink.flush(), timeout=2.0)
+        assert sink.waiting and len(sink.unconfirmed) == 1
+        await asyncio.wait_for(sink.flush(force=True), timeout=2.0)
+        assert not sink.waiting
+
+    asyncio.run(run())
+
+    starts = [m for lvl, m in logs if lvl == 'error' and 'writes are failing' in m]
+    recoveries = [m for lvl, m in logs if lvl == 'warning' and 'recovered' in m]
+    assert len(starts) == 1 and 'timed out' in starts[0]
+    assert len(recoveries) == 1 and 'after 1 failed attempt(s)' in recoveries[0]
+    assert [(w['amount'], w['request_count']) for w in state['writes']] == [(2.5, 1)]
+
+
 def test_unwritten_usage_is_carried_on_before_a_stalled_ops_stream_names_the_refused(fake_psutil, monkeypatch):
     """CodeRabbit (#3750): the ops stream stalls while the last flush's refusal is named; the unwritten usage is carried on first.
 

@@ -45,8 +45,8 @@ Usage:
     # Create client with event handling
     client = RocketRideClient("ws://localhost:8080", "your_api_key", on_event=handle_upload_progress)
 
-    # Subscribe to specific event types
-    await client.set_events(token, ['apaevt_status_upload', 'apaevt_status_processing'])
+    # Subscribe to specific event categories
+    await client.set_events(token, ['SUMMARY', 'TASK'])
 """
 
 import asyncio
@@ -553,6 +553,16 @@ class EventMixin(DAPClient):
         """Remove a request-scoped SSE callback, once the request is answered."""
         self._sse_request_callbacks.pop(request_seq, None)
 
+    @staticmethod
+    def _validate_monitor_types(types: Any, name: str = 'types') -> List[str]:
+        """Validate that monitor/event types are a sequence of strings, never a bare string."""
+        if isinstance(types, (str, bytes)) or not isinstance(types, (list, tuple, set, frozenset)):
+            raise TypeError(f"{name} must be a sequence of event type names, not {type(types).__name__}; e.g. ['task']")
+        type_list = list(types)
+        if not all(isinstance(t, str) for t in type_list):
+            raise TypeError(f'{name} must contain only string event type names')
+        return type_list
+
     async def set_events(self, token: str, event_types: List[str], pipe_id: int = None) -> None:
         """
         Subscribe to specific types of events from the server.
@@ -571,33 +581,32 @@ class EventMixin(DAPClient):
         Raises:
             RuntimeError: If event subscription fails
 
-        Available Event Types:
-            - 'apaevt_status_upload': File upload progress and completion
-            - 'apaevt_status_processing': Pipeline processing updates
-            - 'apaevt_status_completion': Operation completion events
-            - 'apaevt_status_error': Error and warning notifications
-            - 'apaevt_status_pipeline': Pipeline lifecycle events
+        Available Event Types (EVENT_TYPE names, case-insensitive):
+            - 'SUMMARY': Periodic consolidated status updates
+            - 'DETAIL': Real-time detailed processing events
+            - 'TASK': Pipeline lifecycle events (begin, end, restart, running)
+            - 'FLOW': Pipeline execution flow and trace events
+            - 'OUTPUT': Standard output and logging messages
+            - 'SSE': Server-sent events from streaming nodes
+            - 'DEBUGGER': Debug protocol events
+            - 'BILLING': Billing events
+            - 'DEPLOY': Deploy rail events
+            - 'ALL': All standard event categories (excludes OPS)
+            - 'NONE': Unsubscribe from all events
 
         Example:
-            # Subscribe to upload and processing events
-            await client.set_events(token, [
-                'apaevt_status_upload',
-                'apaevt_status_processing'
-            ])
+            # Subscribe to status summaries and task lifecycle events
+            await client.set_events(token, ['SUMMARY', 'TASK'])
 
             # Now upload files and receive progress events
             results = await client.send_files(files, token)
 
-            # Subscribe to all status events
-            await client.set_events(token, [
-                'apaevt_status_upload',
-                'apaevt_status_processing',
-                'apaevt_status_completion',
-                'apaevt_status_error'
-            ])
+            # Subscribe to summaries, flow traces, and SSE
+            await client.set_events(token, ['SUMMARY', 'FLOW', 'SSE'])
         """
         # Build event subscription args
-        args: Dict[str, Any] = {'types': event_types}
+        validated = self._validate_monitor_types(event_types, 'event_types')
+        args: Dict[str, Any] = {'types': validated}
         if pipe_id is not None:
             args['pipeId'] = pipe_id
 
@@ -627,6 +636,7 @@ class EventMixin(DAPClient):
                  publishes under its own key).
             types: Event types to subscribe to (e.g. ``['summary', 'flow']``).
         """
+        validated = self._validate_monitor_types(types, 'types')
         key_str = self._monitor_key_to_string(key)
         ref_counts = self._monitor_keys.get(key_str)
         if ref_counts is None:
@@ -637,7 +647,7 @@ class EventMixin(DAPClient):
         self._monitor_add_id += 1
         call = self._monitor_add_id
         owners = self._monitor_adds.setdefault(key_str, {})
-        for t in types:
+        for t in validated:
             ref_counts[t] = ref_counts.get(t, 0) + 1
             owners.setdefault(t, []).append(call)
 
@@ -658,7 +668,7 @@ class EventMixin(DAPClient):
             # once the key's requests drain the server is brought to the
             # registry's set if it holds another (a request that carried these
             # types may land)
-            self._take_back_monitor_add(key_str, types, call)
+            self._take_back_monitor_add(key_str, validated, call)
             self._monitor_drained(key_str, key, session)
             raise
 
@@ -696,6 +706,7 @@ class EventMixin(DAPClient):
             key: Monitor key (must match the key used in add_monitor).
             types: Event types to unsubscribe from.
         """
+        validated = self._validate_monitor_types(types, 'types')
         key_str = self._monitor_key_to_string(key)
         ref_counts = self._monitor_keys.get(key_str)
         if ref_counts is None:
@@ -704,7 +715,7 @@ class EventMixin(DAPClient):
         # Decrement reference counts; each gives up the oldest reference whose
         # add landed, or the oldest when none has (F77, N2)
         owners = self._monitor_adds.get(key_str, {})
-        for t in types:
+        for t in validated:
             current = ref_counts.get(t, 0)
             if current <= 1:
                 ref_counts.pop(t, None)

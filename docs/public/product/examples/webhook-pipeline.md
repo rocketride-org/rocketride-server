@@ -87,9 +87,15 @@ names `llm_1` with `no OpenAI connection yet: create one` when you have no
 OpenAI connection, or `no connection chosen` when you have one but have not
 chosen it for this node. That is expected: it still records what the pipeline needs.
 
-Add an OpenAI connection in Settings > Agent Connections if you have none and
-choose it for `llm_1` (for the Claude variant, choose an Anthropic connection
-for `llm_1` instead), validate again (it now reports `valid`), then start it:
+Open Settings > Agent Connections in the RocketRide VS Code extension or the
+RocketRide web app (a local engine serves it at its own address, such as
+`http://localhost:5565/` — open Settings from the sidebar footer), add an
+OpenAI connection if you have none, and choose it for `llm_1` (for the Claude
+variant, choose an Anthropic connection for `llm_1` instead). From code, use
+`client.credentials.create()` and `client.credentials.choose()` (see
+[Python](/clients/python/credentials) or
+[TypeScript](/clients/typescript/credentials)). Validate again (it now reports
+`valid`), then start it:
 
 ```bash
 rocketride start --pipeline ./chat.pipe
@@ -243,6 +249,40 @@ Give the LLM a persona by adding a `prompt` node:
 ```
 
 Then wire `llm_1` to receive from `prompt_1` instead of `source_1`.
+
+## Publish and share it
+
+To serve the pipeline by address without keeping a dev `rocketride start` run
+alive, deploy a version and publish it to yourself (`@me`) or a team
+(`@<team>`):
+
+```bash
+rocketride deploy add ./chat.pipe --comment "v1"
+rocketride deploy publish webhook-example 1 --team @me
+```
+
+Stop any dev run (`rocketride stop --token <token>`), then choose the node's
+connection again for the published pipeline. Development runs use the agent
+key `dev:webhook-example`, while a published pipeline resolves connections
+under `<developerId>.webhook-example` (`rocketride.webhook-example` on a
+local engine). Open **Settings > Agent Connections**, select the published
+agent, and choose a connection for `llm_1` (to set a team-level choice,
+choose a team-owned connection — personal connections cannot be chosen for a
+team). From code, use `client.credentials.choose()` with the agent key from
+`client.credentials.agents()`.
+
+Once chosen, call the same webhook URL — the server starts the published
+pipeline on the first request:
+
+```bash
+curl -X POST "http://localhost:5565/webhook/rocketride.webhook-example.source_1" \
+  -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
+  -H "Content-Type: application/rocketride-question" \
+  -d '{"type":"question","questions":[{"text":"What is RocketRide?"}]}'
+```
+
+See [CLI reference: `deploy`](/connect/cli#deploy) for team targets,
+versioning, and schedules.
 
 ## Next steps
 

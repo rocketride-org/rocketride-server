@@ -83,7 +83,16 @@ from ai.constants import (
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
 from ai.account.store import StorageNotFoundError
-from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
+from .run_log_seal import (
+    ESCAPE,
+    SEAL_STAMP,
+    SEAL_VERSION,
+    TOKEN_END,
+    TOKEN_START,
+    escape,
+    escape_record,
+    is_sealed_record,
+)
 from .task_home import _is_link_status, _server_running
 
 if TYPE_CHECKING:
@@ -1488,11 +1497,16 @@ class RunLogWriter:
 
         # Status snapshots are sampled: at most one per interval keeps coarse
         # post-hoc metrics without bloating the log. The task's FINAL zeroed
-        # snapshot (body.final) always lands — it is the stream's last word
-        # on utilization and must never be sampled away.
+        # snapshot (body.final) and state/readiness transitions always land so
+        # replay reflects lifecycle state immediately.
         if event_type == 'apaevt_status_update':
-            now = (message.get('body') or {}).get('eventTime') or time.time()
-            if not message.get('body', {}).get('final'):
+            body = message.get('body') if isinstance(message.get('body'), dict) else {}
+            now = body.get('eventTime') or time.time()
+            prev = self._kf_prev_status
+            state_changed = isinstance(prev, dict) and (
+                body.get('state') != prev.get('state') or body.get('serviceUp') != prev.get('serviceUp')
+            )
+            if not body.get('final') and not state_changed:
                 if now - self._last_status_logged < CONST_LOG_STATUS_SAMPLE_SECONDS:
                     return
             self._last_status_logged = now
@@ -1688,12 +1702,30 @@ class RunLogWriter:
 
         # ---- Lifecycle: run boundaries reset the accumulated state ----------
         if event == 'apaevt_log_lifecycle' and isinstance(body, dict):
-            if body.get('action') == 'run-begin':
+            action = body.get('action')
+            if action == 'run-begin':
                 self._kf_chapter = {'beginSeq': body.get('logSeq'), 'beginTime': body.get('eventTime')}
                 self._kf_open.clear()
                 self._kf_docs.clear()
                 self._kf_closed.clear()
                 self._kf_console.clear()
+                self._kf_by_pipe = {}
+            elif action == 'run-end':
+                etime = float(body.get('eventTime') or 0)
+                for pid, info in list(self._kf_docs.items()):
+                    self._kf_closed.append(
+                        {
+                            'doc': info.get('doc'),
+                            'id': pid,
+                            'beginSeq': info.get('beginSeq'),
+                            'beginTime': info.get('beginTime'),
+                            'elapsed': max(0.0, etime - float(info.get('beginTime') or etime)),
+                            'calls': info.get('calls', 0),
+                            'touched': sorted(info.get('touched', ())),
+                        }
+                    )
+                self._kf_open.clear()
+                self._kf_docs.clear()
                 self._kf_by_pipe = {}
             return msg
 
@@ -1723,7 +1755,7 @@ class RunLogWriter:
                 doc_info.setdefault('touched', set()).add(seg_id)
 
             if op == 'begin':
-                self._kf_docs[pid] = {
+                doc_entry: Dict[str, Any] = {
                     'doc': component,
                     'calls': 0,
                     'beginTime': etime,
@@ -1731,7 +1763,12 @@ class RunLogWriter:
                     # (slot ids recycle; the seq never does).
                     'beginSeq': body.get('logSeq'),
                     'touched': {seg_id},
+                    'pipes': list(body.get('pipes') or []),
                 }
+                for key in ('traceId', 'controlId', 'userId', 'runKind', 'audience', 'version', 'pinned', 'rung'):
+                    if key in body and body[key] is not None:
+                        doc_entry[key] = body[key]
+                self._kf_docs[pid] = doc_entry
                 self._kf_open[pid] = []
                 self._kf_by_pipe[pid] = body.get('pipes') or []
                 return msg
@@ -2098,6 +2135,30 @@ class RunLogWriter:
         # Above everything this continuum was OFFERED (a status it sampled
         # away was still sent under its seq), not only what it recorded
         self._raise_seq_floor(self.last_offered_seq + 1)
+        # Close any traces still open when the run ends (e.g. task-engine crash
+        # or mid-flight termination) so replay tools and trace viewers see them
+        # terminated with the run's outcome instead of forever in flight.
+        if self._kf_docs:
+            err_msg = exit_message or (f'run {outcome} ({reason})' if reason else f'run ended ({outcome})')
+            escaped_err = escape(err_msg)
+            escaped_project = escape(self._project_id)
+            escaped_source = escape(self._source)
+            for pid, info in list(self._kf_docs.items()):
+                end_body: Dict[str, Any] = {
+                    'id': pid,
+                    'op': 'end',
+                    'pipes': list(info.get('pipes') or ([info['doc']] if info.get('doc') is not None else [])),
+                    'component': info.get('doc'),
+                    'trace': {'result': 'error', 'error': escaped_err},
+                    'project_id': escaped_project,
+                    'source': escaped_source,
+                }
+                for key in ('traceId', 'controlId', 'userId', 'runKind', 'audience', 'version', 'pinned', 'rung'):
+                    if key in info:
+                        end_body[key] = info[key]
+                self._append_event(
+                    self._stamp({'type': 'event', 'event': 'apaevt_flow', 'body': end_body, SEAL_STAMP: SEAL_VERSION})
+                )
         end = self._stamp(
             _lifecycle_event('run-end', outcome=outcome, detail=exit_message, **({'reason': reason} if reason else {}))
         )
@@ -2529,11 +2590,14 @@ class RunLogReader:
             # is decoded (state building needs them all) BEFORE range filters,
             # so a page that starts mid-segment still reconstructs correctly.
             decoder = SegmentDecoder()
-            for line in await self._read_segment_lines(int(seg['id'])):
+            for line in await self._read_segment_lines(int(seg['id']), uploaded=seg.get('state') == 'uploaded'):
                 try:
                     msg = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+                except json.JSONDecodeError as exc:
+                    from rocketlib import warning
+
+                    warning(f'Run-log segment {seg["id"]} of {self._stream} contains a corrupt line: {exc}')
+                    raise ValueError(f'Corrupt JSONL line in run-log segment {seg["id"]} of {self._stream}') from exc
 
                 # Keyframe preambles are container metadata, not events.
                 if msg.get('type') == 'keyframe':
@@ -2599,7 +2663,7 @@ class RunLogReader:
             return int(segments[idx + 1].get('seq') or 0) - 1
         return 2**62
 
-    async def _read_segment_lines(self, seg_id: int) -> List[str]:
+    async def _read_segment_lines(self, seg_id: int, *, uploaded: bool = True) -> List[str]:
         """
         Read the JSONL lines of one segment — spool first, store fallback.
 
@@ -2613,26 +2677,47 @@ class RunLogReader:
 
         Args:
             seg_id: Segment number within this stream.
+            uploaded: Whether the catalog marks this segment as durably uploaded.
+                Missing un-uploaded (crashed-process spool) segments return ``[]``;
+                missing uploaded segments and all non-not-found I/O errors warn and raise.
 
         Returns:
             The segment's non-empty lines (a segment is bounded at 16 MB,
             so whole-segment reads are the page ceiling by design).
         """
+        spool_err: Optional[OSError] = None
         local_path = self._spool_path(seg_id)
         if os.path.exists(local_path):
             LEASES.acquire(local_path)
             try:
                 with open(local_path, encoding='utf-8') as f:
                     return [line for line in f if line.strip()]
-            except OSError:
-                pass  # fall through to the store copy
+            except FileNotFoundError:
+                pass  # raced with delete after upload; fall through to store
+            except OSError as exc:
+                spool_err = exc  # fall through to the store copy if uploaded
             finally:
                 LEASES.release(local_path)
 
         try:
             raw = await self._store.read(self._segment_path(seg_id))
-        except Exception:
-            return []
+        except StorageNotFoundError as exc:
+            if spool_err is not None:
+                from rocketlib import warning
+
+                warning(f'Run-log segment {seg_id} of {self._stream} could not be read from spool: {spool_err}')
+                raise spool_err from None
+            if not uploaded:
+                return []
+            from rocketlib import warning
+
+            warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
+            raise
+        except Exception as exc:
+            from rocketlib import warning
+
+            warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
+            raise
         text = raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
         return [line for line in text.splitlines() if line.strip()]
 
@@ -2719,21 +2804,34 @@ class RunLogReader:
         Raises:
             FileNotFoundError: When the segment exists in neither location.
         """
+        spool_err: Optional[OSError] = None
         local_path = self._spool_path(seg_id)
         if os.path.exists(local_path):
             LEASES.acquire(local_path)
             try:
                 with open(local_path, 'rb') as f:
                     return f.read()
-            except OSError:
-                pass  # fall through to the store copy
+            except FileNotFoundError:
+                pass  # raced with delete after upload; fall through to store
+            except OSError as exc:
+                spool_err = exc  # fall through to the store copy if uploaded
             finally:
                 LEASES.release(local_path)
 
         try:
             raw = await self._store.read(self._segment_path(seg_id))
-        except Exception as e:
-            raise FileNotFoundError(f'segment {seg_id} not found in spool or store') from e
+        except StorageNotFoundError as exc:
+            if spool_err is not None:
+                from rocketlib import warning
+
+                warning(f'Run-log segment {seg_id} of {self._stream} could not be read from spool: {spool_err}')
+                raise spool_err from None
+            raise FileNotFoundError(f'segment {seg_id} not found in spool or store') from exc
+        except Exception as exc:
+            from rocketlib import warning
+
+            warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
+            raise
         return raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode('utf-8')
 
     # -------------------------------------------------------------------------

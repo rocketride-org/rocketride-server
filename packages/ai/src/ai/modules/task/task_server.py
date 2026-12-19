@@ -1264,6 +1264,8 @@ class TaskServer(DAPBase):
 
                 # An engine left running that has ended by itself since is let go of, not kept until a revocation
                 self._stopping_engines()
+                if self._launcher is not None and hasattr(self._launcher, 'cleanup_leftovers'):
+                    self._launcher.cleanup_leftovers()
 
             except Exception as e:
                 # Log cleanup errors but continue operation to maintain system stability
@@ -4538,7 +4540,7 @@ class TaskServer(DAPBase):
         self.debug_message(f'Task status for "{control.id}" removed')
         return control
 
-    def engine_crashed(self, engine: TaskEngine) -> None:
+    def engine_crashed(self, engine: TaskEngine) -> Optional[Dict[str, Any]]:
         """
         An engine exited abnormally after it had confirmed running.
 
@@ -4555,6 +4557,9 @@ class TaskServer(DAPBase):
 
         Args:
             engine: The crashed engine.
+
+        Returns:
+            A listener-restart notice dict when a listener restart was scheduled or capped, else None.
         """
         # Step 1: out of the pool, so the next start under the key builds anew
         self._drop_engine(engine)
@@ -4571,7 +4576,8 @@ class TaskServer(DAPBase):
         # requests, so it is restarted here; a request/response engine waits
         # for a request
         if engine.holds and not engine.ages:
-            self._schedule_listener_restart(engine)
+            return self._schedule_listener_restart(engine)
+        return None
 
     # ==== Listener auto-restart ==================================================
 
@@ -4605,33 +4611,72 @@ class TaskServer(DAPBase):
         recent.append(now)
         return delay
 
-    def _schedule_listener_restart(self, engine: TaskEngine) -> None:
+    def _schedule_listener_restart(
+        self, engine: TaskEngine, *, after_failure: bool = False
+    ) -> Optional[Dict[str, Any]]:
         """
         Schedule the automatic restart of a crashed listener engine, or leave it dormant at the cap.
 
         At the cap the engine stays stopped: its holders stay dormant and are
-        listed ``stopped``, and their next request (if any) still restarts it.
+        listed ``stopped``, its status explains that automatic restarts stopped,
+        and their next request (if any) still restarts it.
 
         Args:
             engine: The crashed engine (still held by its dormant controls).
+            after_failure: True when called after an automatic restart attempt raised.
+
+        Returns:
+            A notice dict for the caller to route to the owner's output/run log and OPS stream, or None when sealed.
         """
         # The server is stopping: nothing restarts behind the seal (stop_listener_restarts)
         if getattr(self, '_restarts_stopped', False):
-            return
+            return None
         delay = self._listener_restart_delay(engine.engine_key)
         if delay is None:
-            # TODO(C.9): route this to the OPS stream and the owner's run log
             message = (
                 f'Engine "{engine.engine_key}" crashed again: {CONST_ENGINE_RESTART_MAX_PER_HOUR} automatic '
                 'restarts in the last hour, leaving it stopped'
             )
+            owner_message = (
+                f'Stopped unexpectedly: {CONST_ENGINE_RESTART_MAX_PER_HOUR} automatic '
+                'restarts in the last hour, leaving it stopped'
+            )
             warning(message)
             self.debug_message(message)
-            return
+            status = engine.get_status()
+            status.status = owner_message
+            status.exitMessage = owner_message
+            return {
+                'capped': True,
+                'owner_message': owner_message,
+                'ops_message': message,
+                'restarts': CONST_ENGINE_RESTART_MAX_PER_HOUR,
+            }
         self.debug_message(f'Engine "{engine.engine_key}" is a listener; restarting it in {delay:g}s')
         task = asyncio.ensure_future(self._restart_listener(engine, delay))
         self._restart_tasks.add(task)
         task.add_done_callback(self._restart_tasks.discard)
+        owner_message = (
+            f'Automatic restart failed; retrying in {delay:g}s'
+            if after_failure
+            else f'Listener crashed; automatic restart scheduled in {delay:g}s'
+        )
+        return {
+            'capped': False,
+            'delay': delay,
+            'owner_message': owner_message,
+        }
+
+    def _dormant_listener_holders(self, engine: TaskEngine) -> List[TaskControl]:
+        """Return controls still dormant and unmoved on ``engine``."""
+        return [
+            control
+            for key in sorted(engine.holds)
+            if (control := self._task_control.get(key)) is not None
+            and control.task is engine
+            and control.dormant
+            and not control.moved
+        ]
 
     async def _restart_listener(self, engine: TaskEngine, delay: float) -> None:
         """
@@ -4654,14 +4699,7 @@ class TaskServer(DAPBase):
         # Step 2: the holders still dormant on this engine. A control a
         # restart moved to another engine is not one: its spec comes back on
         # its own next request, never by the listener's automatic restart
-        holders = [
-            control
-            for key in sorted(engine.holds)
-            if (control := self._task_control.get(key)) is not None
-            and control.task is engine
-            and control.dormant
-            and not control.moved
-        ]
+        holders = self._dormant_listener_holders(engine)
         if not holders or engine.ages:
             return
 
@@ -4671,7 +4709,23 @@ class TaskServer(DAPBase):
                 await self.ensure_engine(control)
         except Exception as e:
             self.debug_message(f'Automatic restart of engine "{engine.engine_key}" failed: {e}')
-            self._schedule_listener_restart(engine)
+            # Re-check whether any dormant, non-aging holder still remains on this engine:
+            # if the listener was stopped/removed/moved mid-restart, do not consume a slot or emit notices
+            if not self._dormant_listener_holders(engine) or engine.ages:
+                return
+            notice = self._schedule_listener_restart(engine, after_failure=True)
+            if isinstance(notice, dict):
+                await engine._emit_listener_restart_notice(notice)
+                if notice.get('capped') and any(engine._runs_here(k) for k in engine.holds):
+                    try:
+                        final_body = engine.get_status().model_dump()
+                        final_body['final'] = True
+                        await engine._forward_task_event(
+                            EVENT_TYPE.SUMMARY,
+                            engine.build_event('apaevt_status_update', id=engine.id, body=final_body),
+                        )
+                    except Exception as emit_err:
+                        self.debug_message(f'Listener restart-cap status emit failed: {emit_err}')
 
     async def stop_engine(self, key: str, reason: str = 'ops') -> None:
         """
@@ -5076,7 +5130,7 @@ class TaskServer(DAPBase):
                             self.stop_task(control.key, reason='connection revoked'), f'stop of {control.key}'
                         )
                 if may_see(control):
-                    named.append(control.id)
+                    named.append(control.control_id)
             except Exception as error:  # noqa: BLE001 - the release went; only this control's counts are short
                 self.debug_message(f'Connection row {row_id}: a control could not be counted ({type(error).__name__})')
 
@@ -5801,8 +5855,9 @@ class TaskServer(DAPBase):
 
         A SPEC call (plan 3.3, 3.4): the caller's control with the same
         ``(rung, project_id, hash(resolved config))`` is reused (with
-        ``useExisting``, their live control of that ``project_id`` whatever
-        its configuration); otherwise one is created and holds the engine
+        ``useExisting``, preferring a matching spec and otherwise attaching to
+        their most recently active live control of that ``project_id``);
+        otherwise one is created and holds the engine
         for the spec's shape, started when none is live. A spec whose config differs under the same
         ``project_id`` is simply another control on the same engine. An
         ``env`` the call sends (an older client's) is applied to nothing and
@@ -5934,7 +5989,8 @@ class TaskServer(DAPBase):
         # request with no pipeline, refused by the guard below.
         args = request.get('arguments') or {}
         # useExisting: attach to the caller's live @spec control of this
-        # project_id whatever its configuration (the running spec is kept)
+        # project_id, preferring an exact spec match and otherwise falling back
+        # to the most recently active live control (the running spec is kept)
         use_existing = bool(args.get('useExisting', False))
 
         # An env an older client still sends fills nothing (the server fills
@@ -6142,16 +6198,15 @@ class TaskServer(DAPBase):
         # configuration, or the same configs rewired (another engine), is
         # left alone, another control. A deployment run is one per index
         # key: the pin path attaches before it starts
+        fallback_control: Optional[TaskControl] = None
+        matched_control: Optional[TaskControl] = None
+        stopping_engines: List[TaskEngine] = []
         for existing_control in self._task_control.lookup(control.index_key):
             engine = existing_control.task
             if engine.state is EngineState.STOPPING and not existing_control.dormant:
-                # A listener its stop left running still takes the input: no second one starts beside it
-                self._require_not_left_running(engine, control.address)
-                # Its engine is in teardown: it takes no new hold, and a reused
-                # control would hand out an id the teardown is about to retire.
-                # It stays registered meanwhile: the terminal events and the
-                # run-log close are delivered through it, and the stop that
-                # began the teardown removes it once they are
+                # Defer the left-running refusal until after the scan so an older
+                # stopping control cannot block reuse of an eligible live control.
+                stopping_engines.append(engine)
                 continue
             if engine.is_task_complete() and not existing_control.dormant:
                 # Its engine is done: replaced. Its subscriptions stay: they
@@ -6163,29 +6218,42 @@ class TaskServer(DAPBase):
                 continue
             if control.rung != 'spec':
                 raise ValueError(f'Pipeline is already running (task {existing_control.id}); stop it and run again.')
-            if not use_existing and not _same_spec(existing_control):
-                continue
+            if _same_spec(existing_control):
+                matched_control = existing_control
+                break
+            if use_existing and fallback_control is None:
+                fallback_control = existing_control
+
+        reused_control = matched_control if matched_control is not None else fallback_control
+        if reused_control is None:
+            # No reusable control: a listener whose stop left it running still
+            # takes the input, so refuse before creating a replacement engine.
+            for stopping_engine in stopping_engines:
+                self._require_not_left_running(stopping_engine, control.address)
+        if reused_control is not None:
             # The same identity, or useExisting on the caller's live control
-            # of this project_id: a dormant control's engine starts again
-            # under its key, and the caller gets the control it already has;
-            # a useExisting attach keeps the control's spec and says so
+            # of this project_id (preferring an exact spec match when several
+            # are live, else the most recently active): a dormant control's
+            # engine starts again under its key, and the caller gets the
+            # control it already has; a useExisting attach keeps the control's
+            # spec and says so
             if use_existing:
-                _note_attached(existing_control)
+                _note_attached(reused_control)
             # An attach is activity on the control: its idle ttl runs from
             # this call, before a dormant engine's start below can take long
-            existing_control.touch()
+            reused_control.touch()
             # Reusing asks the account nothing about databases: the engine
             # holds none, and each handle a binding opens is authorized at
             # its open, with the binding's own caller (R7 §7.5)
-            await self.ensure_engine(existing_control)
+            await self.ensure_engine(reused_control)
             # A wait on a start: a source that runs by itself and already
             # finished cleanly started (TaskEngine.wait_for_running). The
             # start has settled: the idle clock runs from here, not from
             # before a start that may have outlasted the ttl
             if wait_for_running:
-                await existing_control.task.wait_for_running(start=True)
-                existing_control.touch()
-            return _return_results(existing_control, reused=True)
+                await reused_control.task.wait_for_running(start=True)
+                reused_control.touch()
+            return _return_results(reused_control, reused=True)
 
         # The moment the deployment's state is known good: the dispatch's read,
         # or now for a run that resolved no deployment
@@ -6210,13 +6278,20 @@ class TaskServer(DAPBase):
             # caller gets that control and takes no hold of its own, never a
             # second control of the same spec; useExisting attaches to it as
             # it runs. A deployment run reads as already running, as above
+            fallback_twin: Optional[TaskControl] = None
             for twin in self._task_control.lookup(control.index_key):
                 # A live twin on this engine, of this spec (or any spec, for useExisting)
                 if twin.task is not engine or not twin.live or not (use_existing or _same_spec(twin)):
                     continue
                 if control.rung != 'spec':
                     raise ValueError(f'Pipeline is already running (task {twin.id}); stop it and run again.')
-                reused = twin
+                if _same_spec(twin):
+                    reused = twin
+                    return
+                if fallback_twin is None:
+                    fallback_twin = twin
+            if fallback_twin is not None:
+                reused = fallback_twin
                 return
             # A deployment disabled or removed while the artifact loaded or the
             # engine started never gets a registered control (plan 7.2)

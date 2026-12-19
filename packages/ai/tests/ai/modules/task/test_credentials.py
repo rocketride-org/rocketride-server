@@ -84,6 +84,7 @@ from ai.modules.task.task_credentials import (
     pipeline_requirements,
     read_scopes,
     record_requirements,
+    resolve_credentials,
     select_account,
 )
 from ai.modules.task.types import TaskError
@@ -2169,7 +2170,36 @@ async def test_an_llm_node_with_no_connection_chosen_cannot_start(catalog, engin
     missing = [{'node': 'llm_1', 'type': kind, 'reason': REASON_NOT_CHOSEN, 'scopes': []}]
     assert _wire(refused.value) == {'missing': missing, 'pipelineKey': DEV_KEY}
     assert '"llm_1"' in str(refused.value) and REASON_NOT_CHOSEN in str(refused.value)
+    assert f'(agent "{DEV_KEY}")' in str(refused.value)
     assert len(ts._task_control) == 0 and len(ts._engines) == 0
+
+
+@pytest.mark.asyncio
+async def test_unchosen_refusal_names_published_agent_key_distinct_from_dev_key(catalog, stores):
+    """A published run's TASK_AUTH_REQUIRED refusal names its own agent key, distinct from the dev:<pid> key."""
+    ring = _Keyring(AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read')))
+    set_keyring_backend(ring)
+    dev_ctl = _control(_node('store_1'))
+    dev_ctl.config = [c.get('config', {}) for c in dev_ctl.pipeline['components']]
+    pub_ctl = _control(_node('store_1'))
+    pub_ctl.config = [c.get('config', {}) for c in pub_ctl.pipeline['components']]
+    pub_ctl.rung = 'me'
+    pub_ctl.run_kind = 'deploy'
+    published_key = 'acme.docBrain'
+    try:
+        with pytest.raises(TaskError) as dev_refused:
+            await resolve_credentials(dev_ctl, told=_caller('user-a'))
+        with pytest.raises(TaskError) as pub_refused:
+            await resolve_credentials(pub_ctl, told=_caller('user-a'))
+    finally:
+        set_keyring_backend(None)
+
+    assert dev_refused.value.code == pub_refused.value.code == TaskError.AUTH_REQUIRED
+    assert dev_refused.value.wire_fields()['pipelineKey'] == DEV_KEY
+    assert pub_refused.value.wire_fields()['pipelineKey'] == published_key
+    assert f'(agent "{DEV_KEY}")' in str(dev_refused.value)
+    assert f'(agent "{published_key}")' in str(pub_refused.value)
+    assert str(dev_refused.value) != str(pub_refused.value)
 
 
 # =============================================================================

@@ -502,15 +502,19 @@ class CProfileManager:
                 'start_time': self._start_time,
             }
 
-    def stop(self, owner_id: str) -> Dict[str, Any]:
+    def stop(self, owner_id: str, *, detached_owner: Optional[str] = None) -> Dict[str, Any]:
         """
         Stop the active profiling session and generate reports.
 
-        Only the owning connection may stop the session.  The generated
-        report and structured stats are stored for later retrieval.
+        Only the owning connection may stop the session unless the session is
+        owned by ``detached_owner`` (a server-to-subprocess link for detached
+        CLI profiling).  The generated report and structured stats are stored
+        for later retrieval.
 
         Args:
             owner_id: Must match the owner that started the session.
+            detached_owner: Optional link-level owner identifier that any
+                authorized caller routed over that link may stop.
 
         Returns:
             Dict with status, session name, and runtime on success,
@@ -524,8 +528,8 @@ class CProfileManager:
                     'message': 'No active profiling session',
                 }
 
-            # Only the owner can stop
-            if self._owner_id != owner_id:
+            # Only the owner (or any authorized caller for a detached link session) can stop
+            if self._owner_id != owner_id and (detached_owner is None or self._owner_id != detached_owner):
                 return {
                     'status': 'error',
                     'message': f'Session owned by {self._owner_id}, not {owner_id}',

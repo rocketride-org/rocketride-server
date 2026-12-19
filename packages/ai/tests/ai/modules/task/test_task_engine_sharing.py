@@ -563,6 +563,94 @@ async def test_use_existing_attaches_to_the_live_control_of_the_project_whatever
 
 
 @pytest.mark.asyncio
+async def test_use_existing_prefers_matching_spec_over_newer_other_control(catalog, engines):
+    """When several controls share a project_id, useExisting prefers the exact spec match before falling back."""
+    ts = _server()
+    spec_a = _pipeline(instructions=['Alpha.'])
+    spec_b = _pipeline(instructions=['Beta.'])
+    spec_c = _pipeline(instructions=['Gamma.'])
+
+    a = await _start(ts, spec_a, user='user-a')
+    b = await _start(ts, spec_b, user='user-a')
+
+    async def _use_existing(pipeline):
+        return await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline, 'useExisting': True}},
+            MagicMock(),
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='acme',
+        )
+
+    # Asking for the older spec_a matches a with nothing ignored (even with b strictly more recent)
+    a.last_activity = b.last_activity - 10.0
+    got_a = await _use_existing(spec_a)
+    assert (got_a['token'], got_a['reused'], got_a['ignored']) == (a.control_id, True, [])
+
+    # Asking for spec_b still matches b when a is strictly more recently active
+    b.last_activity = a.last_activity - 10.0
+    got_b = await _use_existing(spec_b)
+    assert (got_b['token'], got_b['reused'], got_b['ignored']) == (b.control_id, True, [])
+
+    # Asking for an unmatched spec_c falls back to the most recently active control (b) and reports ignored=['pipeline']
+    a.last_activity = b.last_activity - 10.0
+    got_c = await _use_existing(spec_c)
+    assert (got_c['token'], got_c['reused'], got_c['ignored']) == (b.control_id, True, ['pipeline'])
+
+
+@pytest.mark.asyncio
+async def test_use_existing_reuses_live_fallback_even_with_older_stopping_left_running_control(
+    catalog, engines, monkeypatch
+):
+    """An older STOPPING control whose listener was left running must not block reuse of a usable live control."""
+    from ai.modules.task.task_engine import EngineState
+
+    ts = _server()
+    spec_old = _pipeline(instructions=['Old.'])
+    spec_live = _pipeline(instructions=['Live.'])
+    spec_new = _pipeline(instructions=['New.'])
+
+    old_ctrl = await _start(ts, spec_old, user='user-a', threads=2)
+    live_ctrl = await _start(ts, spec_live, user='user-a', threads=3)
+    assert old_ctrl.task is not live_ctrl.task
+
+    # Older control is in STOPPING with a left-running refusal; live_ctrl is newer and healthy
+    old_ctrl.task.state = EngineState.STOPPING
+    old_ctrl.last_activity = live_ctrl.last_activity - 10.0
+
+    def _refuse_left_running(engine, _address):
+        if engine is old_ctrl.task:
+            raise RuntimeError('listener still running after stop')
+
+    monkeypatch.setattr(ts, '_require_not_left_running', _refuse_left_running)
+
+    got = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': spec_new, 'useExisting': True}},
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+    )
+    assert (got['token'], got['reused'], got['ignored']) == (live_ctrl.control_id, True, ['pipeline'])
+
+    # Without useExisting (creating a replacement engine), the stopping left-running refusal still fires
+    with pytest.raises(RuntimeError, match='listener still running after stop'):
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': spec_new, 'useExisting': False}},
+            MagicMock(),
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='acme',
+        )
+
+
+@pytest.mark.asyncio
 async def test_specs_differing_only_in_parameters_share_one_engine(catalog, engines):
     """The parameters map is per control: one engine, each control keeps its own map."""
     ts = _server()
@@ -3749,6 +3837,144 @@ async def test_a_crashed_listener_restarts_with_backoff_up_to_the_hourly_cap(cat
     # An hour later the budget is back and the backoff starts over
     clock.advance(3601)
     assert ts._listener_restart_delay(listener.task.engine_key) == 5.0
+
+
+@pytest.mark.asyncio
+async def test_a_listener_restart_cap_notifies_owner_status_output_run_log_and_ops(catalog, engines, clock, restarts):
+    """When the hourly listener restart cap is hit, owner status, output events, run log, and OPS all report it."""
+    ts = _server()
+    task_events: List[tuple] = []
+    server_events: List[tuple] = []
+
+    async def capture_task_event(event_type, key, event, *args, **kwargs):
+        task_events.append((event_type, key, event))
+
+    async def capture_server_event(event_type, event, *args, **kwargs):
+        server_events.append((event_type, event))
+
+    ts.broadcast_task_event = capture_task_event
+    ts.broadcast_server_event = capture_server_event
+
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+
+    # First 5 crashes schedule automatic restarts; status stays 'Stopped unexpectedly' and output notes the delay
+    pending_status = None
+    for idx in range(5):
+        crashed = listener.task
+        crashed._crash = 'SIGKILL (code 9)'
+        await _crash(crashed)
+        if idx == 0:
+            pending_status = (crashed.get_status().status, crashed.get_status().exitMessage)
+        await _settle(ts)
+    assert pending_status == ('Stopped unexpectedly', 'Stopped unexpectedly')
+    assert any(
+        ev.get('event') == 'output' and 'automatic restart' in (ev.get('body') or {}).get('output', '').lower()
+        for _, _, ev in task_events
+    )
+
+    # Attach a mock run-log writer before the 6th (capped) crash so we verify both output append and run-end detail
+    task_events.clear()
+    server_events.clear()
+    capped_engine = listener.task
+    capped_engine._crash = 'SIGKILL (code 9)'
+    appended: List[dict] = []
+    writer = SimpleNamespace(
+        is_live=True,
+        is_opening=False,
+        last_offered_seq=0,
+        mark_ending=MagicMock(),
+        append=appended.append,
+        end_run=AsyncMock(return_value=True),
+    )
+    capped_engine._run_logs[listener.key] = writer
+
+    await _crash(capped_engine)
+    await _settle(ts)
+
+    # Status and exitMessage distinguish capped stop from a crash awaiting restart
+    capped_status = (capped_engine.get_status().status, capped_engine.get_status().exitMessage)
+    assert capped_status != pending_status
+    assert 'leaving it stopped' in capped_status[0].lower()
+    assert 'automatic restarts' in capped_status[1].lower()
+
+    # Live owner output event and run log both record the give-up
+    outputs = [(ev.get('body') or {}).get('output', '') for _, _, ev in task_events if ev.get('event') == 'output']
+    assert any('leaving it stopped' in line.lower() for line in outputs)
+    assert any(
+        'leaving it stopped' in ((ev.get('body') or {}).get('output', '')).lower()
+        for ev in appended
+        if ev.get('event') == 'output'
+    )
+    writer.end_run.assert_awaited_once()
+    assert 'leaving it stopped' in writer.end_run.await_args.args[1].lower()
+
+    # OPS stream receives listener_restart_stopped
+    ops = [ev for ev_type, ev in server_events if ev_type == EVENT_TYPE.OPS and ev.get('event') == 'apaevt_ops']
+    assert any(
+        (ev.get('body') or {}).get('kind') == 'listener_restart_stopped'
+        and 'leaving it stopped' in ((ev.get('body') or {}).get('message', '')).lower()
+        for ev in ops
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_listener_restart_failure_cap_and_mid_restart_stop(catalog, engines, clock, restarts, monkeypatch):
+    """Failed restart attempts retry up to the cap and notify owner + OPS; stopping mid-restart emits nothing."""
+    ts = _server()
+    task_events: List[tuple] = []
+    server_events: List[tuple] = []
+
+    async def capture_task_event(event_type, key, event, *args, **kwargs):
+        task_events.append((event_type, key, event))
+
+    async def capture_server_event(event_type, event, *args, **kwargs):
+        server_events.append((event_type, event))
+
+    ts.broadcast_task_event = capture_task_event
+    ts.broadcast_server_event = capture_server_event
+
+    # Case 1: listener crashes once, then every ensure_engine attempt raises until the hourly cap is reached
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+    monkeypatch.setattr(ts, 'ensure_engine', AsyncMock(side_effect=RuntimeError('boom')))
+    listener.task._crash = 'SIGKILL (code 9)'
+    await _crash(listener.task)
+    await _settle(ts)
+
+    assert restarts.slept == [5.0, 10.0, 20.0, 40.0, 80.0]
+    view = listener.status_view()
+    assert 'leaving it stopped' in view['status'].lower()
+    assert any(
+        ev.get('event') == 'output' and 'automatic restart failed' in (ev.get('body') or {}).get('output', '').lower()
+        for _, _, ev in task_events
+    )
+    ops_kinds = [
+        (ev.get('body') or {}).get('kind')
+        for ev_type, ev in server_events
+        if ev_type == EVENT_TYPE.OPS and ev.get('event') == 'apaevt_ops'
+    ]
+    assert 'listener_restart_stopped' in ops_kinds
+    assert 'output' not in ops_kinds
+
+    # Case 2: listener is stopped while ensure_engine is in flight -> no extra retry slot, no OPS leak
+    task_events.clear()
+    server_events.clear()
+    restarts.slept.clear()
+    ts2 = _server()
+    ts2.broadcast_task_event = capture_task_event
+    ts2.broadcast_server_event = capture_server_event
+    listener2 = await _start(ts2, _pipeline(), user='user-a', ttl=0)
+
+    async def stop_during_restart(control):
+        await ts2.stop_task(control.key)
+        raise RuntimeError('stopped mid-restart')
+
+    monkeypatch.setattr(ts2, 'ensure_engine', stop_during_restart)
+    listener2.task._crash = 'SIGKILL (code 9)'
+    await _crash(listener2.task)
+    await _settle(ts2)
+
+    assert restarts.slept == [5.0]
+    assert not any(ev_type == EVENT_TYPE.OPS for ev_type, _ in server_events)
 
 
 @pytest.mark.asyncio

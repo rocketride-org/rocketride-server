@@ -1,7 +1,7 @@
 ---
 title: Build a pipeline in your IDE
 sidebar_label: Build in your IDE
-description: The visual canvas in the VS Code extension is the fastest way to author a .pipe file. Start from zero and finish with a running Chat to LLM pipeline.
+description: The visual canvas in the VS Code extension is the fastest way to author a .pipe file. Start from zero and finish with a running Chat to LLM to Return Answers pipeline.
 ---
 
 import ThemedImage from '@theme/ThemedImage';
@@ -10,7 +10,7 @@ import { LuPlay } from 'react-icons/lu';
 # Build a pipeline in your IDE
 
 The visual canvas in the VS Code extension is the fastest way to author a `.pipe` file.
-This walkthrough starts from zero and finishes with a running `Chat → LLM` pipeline you
+This walkthrough starts from zero and finishes with a running `Chat → LLM → Return Answers` pipeline you
 can talk to.
 
 ## 1. Install the extension
@@ -36,21 +36,24 @@ visually.
 
 ## 4. Build a simple chat pipeline
 
-Every pipeline starts with a **source node**:
+Every pipeline starts with a **source node** and returns results through a **response node**:
 
 1. Add a **Chat** source node: an interactive conversational interface.
-2. Add an **LLM** node: pick a provider (OpenAI, Anthropic, Google, …) and set your API key.
-3. Connect the Chat source's output lane to the LLM's input lane.
+2. Add an **LLM** node and pick a provider (OpenAI, Anthropic, Google, …).
+3. Add a **Return Answers** (`response_answers`) response node.
+4. Connect the Chat source's `questions` output lane to the LLM's `questions` input lane, and connect the LLM's `answers` output lane to **Return Answers**.
 
-The result is a `Chat → LLM` pipeline; the LLM's response routes back to the chat interface
-automatically.
+The result is a `Chat → LLM → Return Answers` pipeline: **Return Answers** collects the LLM's
+answer and sends it back to the chat interface.
 
 ## 5. Run it
 
-Press the **<LuPlay className="rr-inline-icon" /> Run button** on the source node, or launch
-from the **RocketRide sidebar**. Open the chat interface, send a message, and watch
-the LLM respond in real time. Use the **Server Monitor** page to trace call trees, token usage,
-and memory consumption.
+Press the **<LuPlay className="rr-inline-icon" /> Run button** on the source node (or validate the
+pipeline) so the server records the LLM node's credential requirement. If no connection is chosen
+yet, open **Settings > Agent Connections** to pick a connection for the LLM node, then press
+**<LuPlay className="rr-inline-icon" /> Run** again. Open the chat interface, send a message, and
+watch the LLM respond in real time. Use the **Server Monitor** page to trace call trees, token
+usage, and memory consumption.
 
 Save the `.pipe` file, you'll run it from code in the next walkthrough.
 

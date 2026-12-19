@@ -2639,9 +2639,14 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
         for index, entry in enumerate(missing):
             entry['text'] = missing_text(entry, details.get(index))
         nodes = ', '.join(entry['text'] for entry in missing)
+        message = f'The pipeline needs a credential for {nodes}'
+        if key and any(
+            entry['reason'] in (REASON_NOT_CHOSEN, REASON_NONE, REASON_CHOICE_UNUSABLE) for entry in missing
+        ):
+            message = f'{message} (agent "{key}")'
         raise TaskError(
             TaskError.AUTH_REQUIRED,
-            f'The pipeline needs a credential for {nodes}',
+            message,
             missing=missing,
             pipelineKey=key,
         )

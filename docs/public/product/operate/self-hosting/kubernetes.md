@@ -66,7 +66,7 @@ release as the engine image it deploys.
 | Value | What it does |
 | --- | --- |
 | `engine.image.repository` / `engine.image.tag` | Engine image; pin a version tag in production |
-| `engine.env` | Plain environment for the pods (goes into a ConfigMap): log level, worker threads, and any non-secret engine settings |
+| `engine.env` | Plain environment for the pods (goes into a ConfigMap): non-secret engine settings such as `RR_STORE_URL`, `RR_BASE_URL`, or `RR_SWITCH_INTERVAL_MS` |
 | `engine.secrets` | Secret engine environment — rendered into a Kubernetes Secret. It holds the engine's own secrets (e.g. `RR_STORE_SECRET_KEY`, `RR_SIGNING_KEY`). No pipeline reads a value from it: nothing fills a `${...}` placeholder in a pipeline, a node's key is its connection, chosen in Settings > Agent Connections, and a node with no connection takes its key in its own setting |
 | `engine.existingSecret` (+ `existingSecretChecksum`) | Use a secret you manage instead of chart-created; bump the checksum on rotation to force a rollout |
 | `engine.store` | The account file store's volume when `engine.env` sets no `RR_STORE_URL`: mount path, and `persistence` for a PersistentVolumeClaim instead of an `emptyDir` (see [Where the engine writes](#where-the-engine-writes)) |
@@ -80,18 +80,16 @@ capabilities dropped.
 
 ## Example values files
 
-Four ready-made examples under
+Two ready-made examples under
 [`deploy/helm/examples/`](https://github.com/rocketride-org/rocketride-server/tree/develop/deploy/helm/examples)
-show the common setups:
+show GPU setups:
 
-- **`external-postgres.yaml`**: wire the engine to an external Postgres:
+- **`gpu-values.yaml`**: GPU resource requests, node selection, tolerations (combine with your credentials values file so the chart's secret check passes):
 
   ```bash
-  helm install rocketride deploy/helm/rocketride/ -f deploy/helm/examples/external-postgres.yaml
+  helm install rocketride deploy/helm/rocketride/ -f my-values.yaml -f deploy/helm/examples/gpu-values.yaml
   ```
 
-- **`external-chroma.yaml`**: external Chroma vector store.
-- **`gpu-values.yaml`**: GPU resource requests, node selection, tolerations.
 - **`keda-gpu-scaling.yaml`**: autoscale GPU workloads with KEDA instead of
   the built-in HPA (CPU/memory HPA is a poor fit for GPU inference). Not a
   values file, a `ScaledObject` you `kubectl apply` alongside the release.
@@ -99,9 +97,14 @@ show the common setups:
 ## Databases are external
 
 The chart deliberately bundles no databases. Point pipelines at your own
-Postgres, vector store, or graph database through `engine.env` /
-`engine.secrets`; the [production topology page](/operate/self-hosting/production)
-covers co-location and sizing.
+Postgres, vector store, or graph database through a connection in Settings >
+Agent Connections (or the node's own settings) — pipelines do not read database
+connection settings from `engine.env` or `engine.secrets` (though the chart
+injects both into the engine environment, and allowlisted engine variables such
+as `RR_OUTBOUND_PROXY` reach task subprocesses; see the
+[security page](/operate/security)). The
+[production topology page](/operate/self-hosting/production) covers co-location
+and sizing.
 
 ## Health probes
 

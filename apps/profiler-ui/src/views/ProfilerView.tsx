@@ -41,6 +41,8 @@ import { commonStyles } from 'shell';
 import type { ProfileThreadInfo, ProfileThreadsResponse, ProfileTreeNode, ProfileTreeResponse, VizStyle } from './visualizations/types';
 import type { ProfilerAction, ProfilerControlsState, ProfilerFrameChannel } from '../profilerBridge';
 import type { ProfilerEngine } from '../engine';
+import { extractProfilerError, formatStatusLine } from '../profilerStatus';
+import type { CProfileStatus } from '../profilerStatus';
 import ReportText from './visualizations/ReportText';
 import FlameGraph from './visualizations/FlameGraph';
 import SunburstChart from './visualizations/SunburstChart';
@@ -49,15 +51,6 @@ import StatsTable from './visualizations/StatsTable';
 // =============================================================================
 // TYPES
 // =============================================================================
-
-/** Status response from rrext_cprofile_status. */
-interface CProfileStatus {
-	active: boolean;
-	owner: string | null;
-	session: string | null;
-	runtime: number | null;
-	has_report?: boolean;
-}
 
 /** A running task entry from rrext_get_tasks. */
 interface TaskEntry {
@@ -338,6 +331,7 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	const [tasks, setTasks] = useState<TaskEntry[]>([]);
 	const [target, setTarget] = useState<string | null>(null);
 	const [error, setError] = useState<string>('');
+	const [statusError, setStatusError] = useState<string>('');
 
 	// Viz state — snakeviz controls
 	const [vizStyle, setVizStyle] = useState<VizStyle>('sunburst');
@@ -377,8 +371,11 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	const statusIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 	const tasksIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-	// Guard against stale async responses when target changes mid-flight
+	// Guard against stale async responses when target changes mid-flight or polls overtake each other
 	const fetchIdRef = useRef<number>(0);
+	const statusIdRef = useRef<number>(0);
+	const lastAppliedStatusIdRef = useRef<number>(0);
+	const targetGenRef = useRef<number>(0);
 
 	// Guard so an existing server-side report is rehydrated at most once per target
 	const rehydratedTargetRef = useRef<string | null | undefined>(undefined);
@@ -390,13 +387,22 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	/** Fetch profiling status for the selected target. */
 	const fetchStatus = useCallback(async () => {
 		if (!engine.ready) return;
+		const targetGen = targetGenRef.current;
+		const id = ++statusIdRef.current;
 		try {
 			const args: Record<string, unknown> = {};
 			if (target) args.target = target;
 			const result = await engine.call<CProfileStatus>('rrext_cprofile_status', args);
+			if (targetGenRef.current !== targetGen || id <= lastAppliedStatusIdRef.current) return;
+			lastAppliedStatusIdRef.current = id;
 			setStatus(result);
+			setStatusError('');
 		} catch (err) {
 			console.log('[ProfilerView] Status fetch failed:', err);
+			if (targetGenRef.current !== targetGen || id <= lastAppliedStatusIdRef.current) return;
+			lastAppliedStatusIdRef.current = id;
+			setStatus(null);
+			setStatusError(extractProfilerError(err, 'Failed to fetch profiling status'));
 		}
 	}, [engine, target]);
 
@@ -576,12 +582,14 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	/** Start a new profiling session on the selected target. */
 	const handleStart = async (session: string) => {
 		if (!engine.ready) return;
+		const targetGen = targetGenRef.current;
 		try {
 			const args: Record<string, unknown> = {};
 			if (target) args.target = target;
 			if (session.trim()) args.session = session.trim();
 
 			const result = await engine.call<{ status: string; message?: string }>('rrext_cprofile_start', args);
+			if (targetGenRef.current !== targetGen) return;
 			if (result.status === 'error') {
 				setError(result.message || 'Failed to start profiling');
 			} else {
@@ -601,27 +609,32 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 			}
 			await fetchStatus();
 		} catch (err: unknown) {
-			setError(err instanceof Error ? err.message : 'Failed to start profiling');
+			if (targetGenRef.current !== targetGen) return;
+			setError(extractProfilerError(err, 'Failed to start profiling'));
 		}
 	};
 
 	/** Stop the active profiling session and fetch the report. */
 	const handleStop = async () => {
 		if (!engine.ready) return;
+		const targetGen = targetGenRef.current;
 		try {
 			const args: Record<string, unknown> = {};
 			if (target) args.target = target;
 
 			const result = await engine.call<{ status: string; message?: string }>('rrext_cprofile_stop', args);
+			if (targetGenRef.current !== targetGen) return;
 			if (result.status === 'error') {
 				setError(result.message || 'Failed to stop profiling');
 			} else {
 				setError('');
 				await fetchReport();
+				if (targetGenRef.current !== targetGen) return;
 			}
 			await fetchStatus();
 		} catch (err: unknown) {
-			setError(err instanceof Error ? err.message : 'Failed to stop profiling');
+			if (targetGenRef.current !== targetGen) return;
+			setError(extractProfilerError(err, 'Failed to stop profiling'));
 		}
 	};
 
@@ -643,22 +656,19 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	// Publish the session-controls state on every relevant change. The channel
 	// replays the latest snapshot to a late-attaching panel.
 	useEffect(() => {
-		const statusLine = !status
-			? ''
-			: isActive
-				? `Profiling "${status.session}" (owned by ${status.owner}, ${status.runtime?.toFixed(1)}s)`
-				: `Idle${status.has_report ? ' (report available)' : ''}`;
+		const statusLine = formatStatusLine(status);
 		const state: ProfilerControlsState = {
 			connected: isConnected,
 			active: isActive,
+			ownedByOther: isActive && status?.owned === false,
 			statusLine,
 			hasReport: status?.has_report === true,
-			error,
+			error: error || statusError,
 			targets: tasks.map((t) => ({ token: t.token, label: `${t.name} (${t.status})` })),
 			target: target ?? '',
 		};
 		channel.publishState(state);
-	}, [channel, isConnected, isActive, status, error, tasks, target]);
+	}, [channel, isConnected, isActive, status, error, statusError, tasks, target]);
 
 	// Apply panel actions. The subscription is stable per channel; the handler
 	// ref always sees the latest closures (start/stop/fetch bind live state).
@@ -666,7 +676,31 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	useEffect(() => {
 		actionRef.current = (action) => {
 			switch (action.op) {
-				case 'setTarget': setTarget(action.target || null); break;
+				case 'setTarget': {
+					const nextTarget = action.target || null;
+					if (nextTarget !== target) {
+						// Invalidate in-flight requests and clear the previous target's state
+						// so a refused target never displays another target's status or report.
+						targetGenRef.current++;
+						fetchIdRef.current++;
+						statusIdRef.current++;
+						lastAppliedStatusIdRef.current = statusIdRef.current;
+						rehydratedTargetRef.current = undefined;
+						setStatus(null);
+						setStatusError('');
+						setError('');
+						setReport('');
+						setTreeData(null);
+						setOriginalRoot(null);
+						setVizRoot(null);
+						setCallStack([]);
+						setThreads([]);
+						setSelectedThread(null);
+						setShowReportModal(false);
+						setTarget(nextTarget);
+					}
+					break;
+				}
 				case 'start': void handleStart(action.session); break;
 				case 'stop': void handleStop(); break;
 				case 'viewReport':

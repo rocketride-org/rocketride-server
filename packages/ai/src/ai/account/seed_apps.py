@@ -144,11 +144,7 @@ def load_manifest_entries() -> List[Dict[str, Any]]:
     Raises:
         FileNotFoundError: If apps.json cannot be found (broken build).
     """
-    apps_json_path = find_apps_json()
-    debug(f'[seed_apps] loading {apps_json_path}')
-    with open(apps_json_path, 'r', encoding='utf-8') as f:
-        data = json.load(f)
-    return data.get('apps', [])
+    return seed_manifest_entries(find_apps_json(), 'apps')
 
 
 def seed_manifest_entries(path: str, key: str) -> List[Dict[str, Any]]:
@@ -174,7 +170,12 @@ def seed_manifest_entries(path: str, key: str) -> List[Dict[str, Any]]:
     debug(f'[seed] loading {os.path.abspath(path)}')
     with open(path, 'r', encoding='utf-8') as handle:
         data = json.load(handle)
-    return data.get(key, [])
+    if not isinstance(data, dict):
+        raise ValueError(f'{os.path.basename(path)} at {path} is malformed: expected a JSON object')
+    entries = data.get(key, [])
+    if not isinstance(entries, list):
+        raise ValueError(f'{os.path.basename(path)} at {path} is malformed: expected {key!r} to be a list')
+    return entries
 
 
 # =============================================================================
@@ -875,8 +876,8 @@ async def seed_apps_from_manifest(
     """
     try:
         entries = load_manifest_entries()
-    except FileNotFoundError as exc:
-        debug(f'[seed_apps] skipping: {exc}')
+    except (OSError, ValueError) as exc:
+        warning(f'[seed_apps] failed to load seed/apps.json: {exc}')
         return {'total': 0, 'seeded': 0, 'skipped': 0, 'failed': 0, 'error': str(exc)}
     if not entries:
         debug('[seed_apps] apps.json is empty — nothing to seed')

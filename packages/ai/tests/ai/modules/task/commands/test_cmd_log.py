@@ -790,3 +790,28 @@ class TestStreamsVisibility:
         conn = _conn('task.data')
         conn.verify_permission.side_effect = _data_key
         assert [s['runKind'] for s in await _streams(conn)] == ['dev']
+
+    @pytest.mark.asyncio
+    async def test_corrupt_team_stream_is_withheld_without_suppressing_healthy_streams(
+        self, real_store, tmp_path, monkeypatch
+    ):
+        """A corrupt line in one own-lines candidate stream must not wipe out healthy streams in discovery."""
+        import rocketlib
+
+        await _write_run('dev', real_store, tmp_path)
+        await _write_team_run_of('user-2', real_store, tmp_path)
+
+        # Corrupt the team stream's segment 0 so scanning it raises ValueError
+        seg_files = [f for f in await real_store.list_files('') if TEAM_UUID in f and f.endswith('.jsonl')]
+        assert seg_files
+        await real_store.write_bytes(seg_files[0], b'{not valid json\n')
+
+        warnings = []
+        monkeypatch.setattr(rocketlib, 'warning', lambda msg: warnings.append(msg))
+
+        conn = _conn('task.data')
+        conn.verify_permission.side_effect = _data_key
+        streams = await _streams(conn)
+
+        assert [s['runKind'] for s in streams] == ['dev']
+        assert any('corrupt' in w.lower() or 'unreadable' in w.lower() for w in warnings)

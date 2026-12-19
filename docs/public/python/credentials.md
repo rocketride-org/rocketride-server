@@ -112,6 +112,17 @@ level's own connections, active and of the node's type; `None` clears the level'
 choice. Every level and connection is checked before any choice is kept. Returns
 the node's choices as they now are.
 
+**Agent keys.** Choices are stored per agent key, so a published pipeline has
+its own choices separate from your dev runs:
+
+- Dev spec runs (`use()` / `submit(pipeline=...)`): `dev:<project_id>`
+- Published pipelines (`submit(name=...)` / deployed runs): `<developerId>.<project_id>`
+- App pipes run by reference (`use(app=...)`): `app:<appId>/<project_id>`
+
+When a run is refused with `TASK_AUTH_REQUIRED`, `e.pipelineKey` holds the exact
+agent key the run read its choices under (also named in the refusal message when
+no connection is chosen), which you can pass directly to `choose()`.
+
 `allow(credential_id, scopes)` adds scopes or targets to what a connection allows,
 keeping the ones it has. When a run is refused because a chosen connection lacks
 access, the refusal (`TASK_AUTH_REQUIRED`, one `missing` entry per node) names the

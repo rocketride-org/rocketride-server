@@ -218,6 +218,8 @@ class DeployFailureData(TypedDict, total=False):
     # the publishing side started, or the server's own refusal of a
     # scheduled run. Absent on a crash and an error exit.
     text: str
+    # On a crash (``stopped_unexpectedly``), the OS signal or crash reason when known.
+    signal: str
     # On a failed start, in place of ``text``, when a caller outside the
     # publishing team started the engine. Absent on every other kind.
     startedBy: str

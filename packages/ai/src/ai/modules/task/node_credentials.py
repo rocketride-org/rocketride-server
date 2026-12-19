@@ -469,6 +469,81 @@ async def _credential_get(task: 'TaskEngine', arguments: Dict[str, Any], data: O
         raise _refused('internal', 'the credential could not be read') from None
 
 
+async def _report_refusal(
+    task: 'TaskEngine',
+    control: 'TaskControl',
+    node_id: str,
+    type_name: str,
+    refusal: ChannelRefused,
+    correlation_id: Any,
+) -> None:
+    """
+    Record a credential refusal where the run is watched (status errors on private engines, output + run log).
+
+    Best-effort: never alters the ``ChannelRefused`` raised to the node, never mutates a shared engine's status,
+    and never leaks a refusal to another holder or to OPS.
+    """
+    if not callable(getattr(task, '_forward_task_event', None)) or not callable(getattr(task, 'build_event', None)):
+        return
+    try:
+        from rocketride import EVENT_TYPE
+
+        from ai.constants import CONST_STATUS_HISTORY_LIMIT
+
+        from .task_engine import cap_status_message
+
+        reason = str(refusal)
+        prefix = f'{COMMAND}: '
+        if reason.startswith(prefix):
+            reason = reason[len(prefix) :]
+        message = f'Node "{node_id}" ({type_name}): {reason}'
+
+        trace_id: Optional[str] = None
+        if isinstance(correlation_id, str) and correlation_id:
+            bindings = getattr(task, '_bindings', None)
+            binding = bindings.get(correlation_id) if isinstance(bindings, dict) else None
+            if (
+                binding is not None
+                and getattr(binding, 'trace_id', None) is not None
+                and callable(getattr(task, 'trace_ref', None))
+            ):
+                trace_id = task.trace_ref(binding.trace_id)
+
+        shared = bool(getattr(task, 'shared', False))
+        holds = getattr(task, '_holds', ())
+        control_key = getattr(control, 'key', None)
+        server = getattr(task, '_server', None)
+        owners = getattr(server, 'trace_owners', None)
+        owner = owners.owner(trace_id) if (trace_id and owners is not None) else None
+        owns_trace = bool(
+            owner is not None
+            and owner.control_key == control_key
+            and owner.control_key in holds
+            and not getattr(owner, 'late', False)
+        )
+
+        if not shared:
+            if control_key not in holds:
+                return
+            status = getattr(task, '_status', None)
+            if status is not None and isinstance(getattr(status, 'errors', None), list):
+                status.errors.append(cap_status_message(message))
+                if len(status.errors) > CONST_STATUS_HISTORY_LIMIT:
+                    status.errors = status.errors[-CONST_STATUS_HISTORY_LIMIT:]
+                task._status_updated = True
+            can_route = owns_trace or any(task._runs_here(k) for k in holds)
+        else:
+            can_route = owns_trace
+
+        if can_route:
+            body: Dict[str, Any] = {'category': 'console', 'output': f'{message}\n'}
+            if trace_id:
+                body['traceId'] = trace_id
+            await task._forward_task_event(EVENT_TYPE.OUTPUT, task.build_event('output', body=body))
+    except Exception as e:
+        debug(f'Task {getattr(task, "id", "?")}: {COMMAND} refusal report failed: {type(e).__name__}')
+
+
 async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelReply:
     """The steps of :func:`_credential_get`."""
     node_id, type_name = arguments.get('node'), arguments.get('type')
@@ -488,33 +563,37 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # everything read below (the declaration, the start's choice, a caller's choice) is kept by the control's own
     node_id = _author_node(task, control, node_id)
 
-    # Step 2: the node's declaration, from the control's own pipeline
-    decl, stored = _declaration(control, node_id, type_name)
+    try:
+        # Step 2: the node's declaration, from the control's own pipeline
+        decl, stored = _declaration(control, node_id, type_name)
 
-    # Step 3: the row: the control's start-time choice for its own caller, the ladder walked again for any other
-    entry = (control.credentials or {}).get(node_id)
-    if entry is None or entry.account.provider != type_name:
-        raise _refused(*_NO_CONNECTION)
-    own = _speaks_for_control(control, caller)
-    account = entry.account if own else await _callers_account(control, caller, node_id, decl, stored, entry.scopes)
+        # Step 3: the row: the control's start-time choice for its own caller, the ladder walked again for any other
+        entry = (control.credentials or {}).get(node_id)
+        if entry is None or entry.account.provider != type_name:
+            raise _refused(*_NO_CONNECTION)
+        own = _speaks_for_control(control, caller)
+        account = entry.account if own else await _callers_account(control, caller, node_id, decl, stored, entry.scopes)
 
-    # Step 4: the row's fields as stored, read now; the hosted server's TLS rule for a login applied
-    from .task_engine import _is_saas_engine
+        # Step 4: the row's fields as stored, read now; the hosted server's TLS rule for a login applied
+        from .task_engine import _is_saas_engine
 
-    # Another caller's own row is recorded on the control BEFORE the read, so a write of it that lands while the row
-    # is read still reaches the IGlobal built here (TaskServer.connection_changed); a read that is then refused leaves
-    # a record whose release does nothing. The control's own row is its start-time choice, which that reaches anyway.
-    # A control that keeps no such record is served the same
-    if not own and isinstance(getattr(control, 'caller_rows', None), set):
-        control.caller_rows.add(account.row_id)
-    # The engine keeps the row too, for the same reason and as early: its controls go when it stops, and one a
-    # stop left running still holds the secret (TaskServer.connection_changed signals its stop again on a
-    # revocation). A read that is then refused leaves a record whose revocation at most signals a stop again
-    task.handed_rows.add(account.row_id)
-    read = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
-    if read is None:
-        raise _refused('unavailable', 'the connection is gone, inactive or of another type now')
-    fields, secret_names = read
+        # Another caller's own row is recorded on the control BEFORE the read, so a write of it that lands while the row
+        # is read still reaches the IGlobal built here (TaskServer.connection_changed); a read that is then refused leaves
+        # a record whose release does nothing. The control's own row is its start-time choice, which that reaches anyway.
+        # A control that keeps no such record is served the same
+        if not own and isinstance(getattr(control, 'caller_rows', None), set):
+            control.caller_rows.add(account.row_id)
+        # The engine keeps the row too, for the same reason and as early: its controls go when it stops, and one a
+        # stop left running still holds the secret (TaskServer.connection_changed signals its stop again on a
+        # revocation). A read that is then refused leaves a record whose revocation at most signals a stop again
+        task.handed_rows.add(account.row_id)
+        read = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
+        if read is None:
+            raise _refused('unavailable', 'the connection is gone, inactive or of another type now')
+        fields, secret_names = read
+    except ChannelRefused as refused:
+        await _report_refusal(task, control, node_id, type_name, refused, arguments.get('correlationId'))
+        raise
 
     # Step 4b: the binding is still the control's, read again after the read above with no await before the
     # registration below: a control that ended meanwhile (its values already dropped) is handed nothing

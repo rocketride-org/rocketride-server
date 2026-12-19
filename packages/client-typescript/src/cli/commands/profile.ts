@@ -341,7 +341,9 @@ export function registerProfileCommands(program: Command): void {
 					return failWithoutToken(out, 'start');
 				}
 				const client = await connectClient(options);
-				const started = await client.cprofileStart(options.token, options.session);
+				const startArgs: Record<string, unknown> = { target: options.token, detached: true };
+				if (options.session) startArgs.session = options.session;
+				const started = await client.call<CProfileStatusResponse>('rrext_cprofile_start', startArgs);
 				if (started.status === 'error') {
 					return out.fail(started.message || 'Profiling did not start');
 				}
@@ -397,7 +399,14 @@ export function registerProfileCommands(program: Command): void {
 				// the wait would otherwise leave a task profiling with nobody to stop it
 				const interrupt = armInterrupt();
 				try {
-					const started = await client.cprofileStart(options.token, options.session);
+					let started: CProfileStatusResponse;
+					if (options.token) {
+						const startArgs: Record<string, unknown> = { target: options.token, detached: true };
+						if (options.session) startArgs.session = options.session;
+						started = await client.call<CProfileStatusResponse>('rrext_cprofile_start', startArgs);
+					} else {
+						started = await client.cprofileStart(options.token, options.session);
+					}
 					if (started.status === 'error') {
 						return out.fail(started.message || 'Profiling did not start');
 					}
