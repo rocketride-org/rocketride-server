@@ -995,7 +995,10 @@ class FilesystemStore(IStore):
         """
         Read data from file.
 
-        Uses shared locking to prevent reading while write is in progress.
+        On POSIX every writer replaces the target atomically (``os.replace``), so reads open
+        the file directly without creating or locking files in ``.rr-locks`` (allowing a
+        read-only store root to serve reads). On Windows reads take a shared lock when the
+        store is writable and fall back to an unlocked read on a read-only root.
         """
         try:
             full_path = self._get_full_path(filename)
@@ -1003,28 +1006,22 @@ class FilesystemStore(IStore):
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
 
-            # Create lock file for this resource
-            lock_path = self._lock_path(full_path)
-
-            # Ensure parent directory exists
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # Open/create lock file
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-
+            lock_fd = self._try_open_read_lock(full_path)
             try:
-                # Acquire shared lock (allows multiple concurrent reads)
-                await self._acquire_lock(lock_fd, shared=True)
+                if lock_fd is not None:
+                    await self._acquire_lock(lock_fd, shared=True)
 
-                # Read file while holding shared lock (on Windows sharing delete, so a replace is not held off)
+                # Read file (on Windows sharing delete, so a replace is not held off)
                 async with _open_shared(full_path, 'r', encoding='utf-8') as f:
                     return await f.read()
 
             finally:
-                # Release lock
-                await self._release_lock(lock_fd)
-                os.close(lock_fd)
+                if lock_fd is not None:
+                    await self._release_lock(lock_fd)
+                    os.close(lock_fd)
 
+        except FileNotFoundError:
+            raise StorageNotFoundError(f'File not found: {filename}') from None
         except StorageError:
             raise
         except Exception as e:
@@ -1034,7 +1031,8 @@ class FilesystemStore(IStore):
         """
         Read data from file with metadata.
 
-        Uses shared locking to prevent reading while write is in progress.
+        Reads the modification time from the open file descriptor so content and version match
+        the same file even without taking a lock on POSIX or on a read-only store root.
         """
         try:
             full_path = self._get_full_path(filename)
@@ -1042,33 +1040,26 @@ class FilesystemStore(IStore):
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
 
-            # Create lock file for this resource
-            lock_path = self._lock_path(full_path)
-
-            # Ensure parent directory exists
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # Open/create lock file
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-
+            lock_fd = self._try_open_read_lock(full_path)
             try:
-                # Acquire shared lock (allows multiple concurrent reads)
-                await self._acquire_lock(lock_fd, shared=True)
+                if lock_fd is not None:
+                    await self._acquire_lock(lock_fd, shared=True)
 
-                # Read file while holding shared lock; the version is the modification time of the file
-                # just read (its open descriptor), not of whatever the name points at by now: a writer
-                # that replaces the file without this lock cannot pair the old content with its version. On
-                # Windows the read shares delete, so a replace is not held off (_open_shared)
+                # The version is the modification time of the open descriptor just read, not
+                # whatever the name points at afterwards, so content and version always match.
+                # On Windows the read shares delete, so a replace is not held off (_open_shared).
                 async with _open_shared(full_path, 'r', encoding='utf-8') as f:
                     content = await f.read()
                     mtime = os.fstat(f.fileno()).st_mtime
                 return (content, str(mtime))
 
             finally:
-                # Release lock
-                await self._release_lock(lock_fd)
-                os.close(lock_fd)
+                if lock_fd is not None:
+                    await self._release_lock(lock_fd)
+                    os.close(lock_fd)
 
+        except FileNotFoundError:
+            raise StorageNotFoundError(f'File not found: {filename}') from None
         except StorageError:
             raise
         except Exception as e:
@@ -1318,8 +1309,9 @@ class FilesystemStore(IStore):
         """
         Replace the file with ``data`` only while it is at ``expected_version`` (its modification time); absent is a mismatch.
 
-        Under the file's exclusive lock (the lock ``write_file_atomic``,
-        ``read_file_with_metadata`` and ``delete_file`` take), so the check and
+        Under the file's exclusive lock (the lock ``write_file_atomic`` and
+        ``delete_file`` take, plus ``read_file_with_metadata`` on writable
+        Windows roots), so the check and
         the write cannot interleave with another of those on any process
         sharing the volume: of two writers holding one version exactly one
         succeeds. The write is ``write_object``'s whole-file replace, so a
@@ -1824,12 +1816,25 @@ class FilesystemStore(IStore):
 
         return full_path
 
+    def _try_open_read_lock(self, full_path: Path) -> Optional[int]:
+        """Open a path's lock file for a shared read lock on Windows, or return None on POSIX / read-only roots."""
+        if sys.platform != 'win32':
+            return None
+        try:
+            lock_path = self._lock_path(full_path)
+            return os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+        except OSError as e:
+            if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+                return None
+            raise
+
     def _lock_path(self, full_path: Path) -> Path:
         """
         The lock file of one store path: in the store's own lock folder, named by a hash of the path.
 
-        Every locked operation on a path (``read_file``, ``read_file_with_metadata``, ``write_file_atomic``,
-        ``write_object_if_version``, ``delete_file``) takes the same file, on every process sharing the volume.
+        Every locked operation on a path (``write_file_atomic``, ``write_object_if_version``,
+        ``delete_file``, plus ``read_file`` and ``read_file_with_metadata`` on writable Windows
+        roots) takes the same file, on every process sharing the volume.
         It lives under ``_LOCK_DIR`` at the store root, outside every user tree, so a client never sees, moves,
         reads or deletes it. A lock file is never removed: one removed while another caller waits on it would let
         a newcomer lock a new file while the waiter locks the old one, both inside one critical section. Each is
