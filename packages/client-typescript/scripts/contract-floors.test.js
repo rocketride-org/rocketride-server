@@ -707,7 +707,11 @@ test('readFloorsAt reads a ref name through the tree it names', () => {
 	// A lightweight tag on a tree is a ref like a branch, with no commit
 	// identity needed. Every read names the resolved tree, not the ref.
 	const { root, tree } = gitFixture({ '1.6': 'one\n', '2.0': 'two\n' });
-	execFileSync('git', ['tag', 'base', tree], { cwd: root, stdio: 'ignore' });
+	execFileSync('git', ['-c', 'tag.gpgsign=false', 'tag', 'base', tree], {
+		cwd: root,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+	});
 	assert.deepEqual(
 		[...readFloorsAt(root, 'contract/versions', 'base').entries()],
 		[
