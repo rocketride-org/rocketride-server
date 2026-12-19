@@ -6200,6 +6200,20 @@ class TaskServer(DAPBase):
                     'submitted pipeline, which differs from the running one. Restart the task to apply it.'
                 )
 
+        async def _wait_started(target: TaskControl) -> None:
+            """Block until ``target``'s engine confirms running (or a self-driven source finishes cleanly); a timeout is ``ENGINE_START_FAILED``."""
+            engine = target.task
+            try:
+                await engine.wait_for_running(start=True)
+            except TimeoutError as exc:
+                raise TaskError(
+                    TaskError.ENGINE_START_FAILED,
+                    f'The engine {engine.engine_key!r} did not confirm running: {exc}',
+                    address=target.address,
+                    engineKey=engine.engine_key,
+                ) from exc
+            target.touch()
+
         # The caller's controls under the same index key (rung, owner,
         # address): on @spec the one with the same configuration ON THE
         # ENGINE OF THIS SHAPE is REUSED (plan 3.4); a finished one is
@@ -6245,8 +6259,7 @@ class TaskServer(DAPBase):
                 # start has settled: the idle clock runs from here, not from
                 # before a start that may have outlasted the ttl
                 if wait_for_running:
-                    await existing_control.task.wait_for_running(start=True)
-                    existing_control.touch()
+                    await _wait_started(existing_control)
             except TaskError as exc:
                 if (
                     exc.code in (TaskError.ENGINE_UNAVAILABLE, TaskError.STOPPED)
@@ -6343,8 +6356,7 @@ class TaskServer(DAPBase):
                 reused.touch()
                 try:
                     if wait_for_running:
-                        await reused.task.wait_for_running(start=True)
-                        reused.touch()
+                        await _wait_started(reused)
                 except TaskError as exc:
                     if (
                         exc.code in (TaskError.ENGINE_UNAVAILABLE, TaskError.STOPPED)
@@ -6392,18 +6404,7 @@ class TaskServer(DAPBase):
                 # runs by itself completed cleanly (a fast scan started and
                 # finished); an engine that never does (no event for
                 # CONST_MAX_READY_TIME) is engine_start_failed
-                try:
-                    await control.task.wait_for_running(start=True)
-                except TimeoutError as exc:
-                    raise TaskError(
-                        TaskError.ENGINE_START_FAILED,
-                        f'The engine {control.task.engine_key!r} did not confirm running: {exc}',
-                        address=control.address,
-                        engineKey=control.task.engine_key,
-                    ) from exc
-                # The start has settled: the idle clock runs from here, not from the registration before a start
-                # that may have outlasted the ttl
-                control.touch()
+                await _wait_started(control)
 
             # Return formatted results: this call created the control
             return _return_results(control)

@@ -4041,3 +4041,76 @@ async def test_ttl_does_not_release_control_while_open_pipe_is_within_reap_timeo
     await ts._ttl_cycle()
     await asyncio.gather(*list(ts._ttl_stops))
     assert control.key not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_callers_attaching_to_a_timed_out_start_get_engine_start_failed(catalog, engines, monkeypatch):
+    """Both attach paths (existing control and twin reuse) wrap wait_for_running TimeoutError as ENGINE_START_FAILED."""
+    ts = _server()
+    in_start = asyncio.Event()
+    finish_start = asyncio.Event()
+    wait_calls = 0
+    all_waiting = asyncio.Event()
+    release_wait = asyncio.Event()
+    gate_entries = 0
+
+    real_acquire = ts._acquire_engine
+
+    async def counting_acquire(*args, **kwargs):
+        nonlocal gate_entries
+        gate_entries += 1
+        return await real_acquire(*args, **kwargs)
+
+    async def slow_start(self):
+        self.state = EngineState.STARTING
+        in_start.set()
+        await finish_start.wait()
+
+    async def timed_out_wait(self, *, start=False):
+        nonlocal wait_calls
+        wait_calls += 1
+        if wait_calls >= 4:
+            all_waiting.set()
+        await release_wait.wait()
+        raise TimeoutError('No subprocess events received')
+
+    monkeypatch.setattr(ts, '_acquire_engine', counting_acquire)
+    monkeypatch.setattr(TaskEngine, 'start_task', slow_start)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', timed_out_wait)
+
+    def _call(pipeline):
+        return ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline)}},
+            MagicMock(),
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            run_kind='dev',
+            developer_id='acme',
+            wait_for_running=True,
+        )
+
+    # t0 holds the engine start_lock in slow_start so t1 and t2 (same spec, different project from t0)
+    # both pass the empty lookup and queue on the gate, forcing t2 onto the `reused` twin branch.
+    t0 = asyncio.create_task(_call(_copy()))
+    await asyncio.wait_for(in_start.wait(), timeout=5)
+    t1 = asyncio.create_task(_call(_pipeline()))
+    t2 = asyncio.create_task(_call(_pipeline()))
+    while gate_entries < 3:
+        await asyncio.sleep(0)
+    finish_start.set()
+    # Wait for t0, t1, t2 to reach wait_for_running (t1's control is now registered), then t3 takes existing_control
+    while wait_calls < 3:
+        await asyncio.sleep(0)
+    t3 = asyncio.create_task(_call(_pipeline()))
+    await asyncio.wait_for(all_waiting.wait(), timeout=5)
+    assert gate_entries == 3  # t0, t1, t2 entered the gate; t3 took the pre-gate existing_control path
+    release_wait.set()
+
+    results = await asyncio.gather(t0, t1, t2, t3, return_exceptions=True)
+    for err in results:
+        assert isinstance(err, TaskError), f'expected TaskError, got {type(err).__name__}: {err}'
+        assert err.code == TaskError.ENGINE_START_FAILED
+        assert err.engineKey
+        assert err.address
