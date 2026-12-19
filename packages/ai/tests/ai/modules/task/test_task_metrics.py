@@ -1062,6 +1062,40 @@ def test_adopt_merges_two_failing_sinks_outage_and_backoff():
     assert b._outage is None and b._backoff == 0 and b._skips == 0
 
 
+def test_a_hung_ledger_write_times_out_logs_outage_and_recovers(monkeypatch):
+    """A ledger post that never answers times out instead of wedging reporting, logs the outage, and retries cleanly."""
+    monkeypatch.setattr(task_metrics, 'CONST_BILLING_REPORT_INTERVAL', 0.05)
+    logs = []
+    for lvl in ('error', 'warning', 'debug'):
+        monkeypatch.setattr(task_metrics, lvl, lambda msg, lvl=lvl: logs.append((lvl, msg)))
+
+    state = {'attempts': 0, 'writes': []}
+
+    async def post(**row):
+        state['attempts'] += 1
+        if state['attempts'] == 1:
+            await asyncio.sleep(3600)
+        state['writes'].append(row)
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+    sink.post(_usage(1), {'tokens': 2.5}, requests=1)
+
+    async def run():
+        await asyncio.wait_for(sink.flush(), timeout=2.0)
+        assert sink.waiting and len(sink.unconfirmed) == 1
+        await asyncio.wait_for(sink.flush(force=True), timeout=2.0)
+        assert not sink.waiting
+
+    asyncio.run(run())
+
+    starts = [m for lvl, m in logs if lvl == 'error' and 'writes are failing' in m]
+    recoveries = [m for lvl, m in logs if lvl == 'warning' and 'recovered' in m]
+    assert len(starts) == 1 and 'timed out' in starts[0]
+    assert len(recoveries) == 1 and 'after 1 failed attempt(s)' in recoveries[0]
+    assert [(w['amount'], w['request_count']) for w in state['writes']] == [(2.5, 1)]
+
+
 def test_unwritten_usage_is_carried_on_before_a_stalled_ops_stream_names_the_refused(fake_psutil, monkeypatch):
     """CodeRabbit (#3750): the ops stream stalls while the last flush's refusal is named; the unwritten usage is carried on first.
 

@@ -800,12 +800,16 @@ class UsageSink:
         from ai.account.base import UsageRefusedError
 
         key = pending['row']['idempotency_key']
+        timeout = max(CONST_BILLING_REPORT_INTERVAL, 1e-9)
         try:
-            await post(
-                amount=pending['amount'],
-                request_count=pending['request_count'],
-                increment_id=increment_id,
-                **pending['row'],
+            await asyncio.wait_for(
+                post(
+                    amount=pending['amount'],
+                    request_count=pending['request_count'],
+                    increment_id=increment_id,
+                    **pending['row'],
+                ),
+                timeout=timeout,
             )
         except UsageRefusedError as e:
             # Refused for good (its validation): every retry would be refused
@@ -830,6 +834,9 @@ class UsageSink:
                 f'{pending["amount"]} {pending["row"].get("resource")}, {pending["request_count"]} request(s): {e}'
             )
             return True
+        except asyncio.TimeoutError:
+            self._failed(key, increment_id, TimeoutError(f'ledger write timed out after {timeout:g} s'))
+            return False
         except Exception as e:
             self._failed(key, increment_id, e)
             return False
