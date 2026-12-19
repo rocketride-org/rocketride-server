@@ -2149,6 +2149,8 @@ class LogEventStream:
                     entry['touched'].append(seg.id)
             if op == 'begin':
                 begin_key: Any = (control_id, pid) if control_id is not None else pid
+                if entry is not None and key != begin_key:
+                    open_map.pop(key, None)
                 open_map[begin_key] = {
                     'id': pid,
                     # The trace's PERMANENT identity — what get_trace resolves.

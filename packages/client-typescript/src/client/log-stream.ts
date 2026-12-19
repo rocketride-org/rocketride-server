@@ -1895,6 +1895,9 @@ export class LogEventStream {
 			}
 			if (op === 'begin') {
 				const beginKey: number | string = hasControl ? `${String(controlId)}\0${String(pid)}` : pid;
+				if (tracked && key !== beginKey) {
+					open.delete(key);
+				}
 				open.set(beginKey, {
 					id: pid,
 					// The trace's PERMANENT identity — what getTrace resolves.

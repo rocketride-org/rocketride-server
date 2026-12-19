@@ -381,4 +381,38 @@ describe('LogEventStream disk first', () => {
 		expect(detail.events.map((e) => e.body.logSeq)).toEqual([2, 3]);
 		session.closeEventStream();
 	});
+
+	it('reconciles a bare-slot keyframe entry when a control-scoped begin reuses the slot', async () => {
+		const client = new HarnessClient();
+		client.timeline = {
+			chapters: [{ beginTime: BASE, beginSeq: 1 } as LogChaptersResult['chapters'][number]],
+			segments: [{ id: 0, startTime: BASE, endTime: BASE + 2, seq: 1, chapterStart: true }],
+			horizonSeq: 1,
+			completed: false,
+		};
+		const kf = JSON.stringify({
+			type: 'keyframe',
+			ver: 2,
+			status: {},
+			openFrames: [{ id: 0, enterSeq: 1, doc: 'stale.txt', enterTime: BASE }],
+			closedRecent: [],
+			console: { lines: [] },
+		});
+		client.segments.set(
+			0,
+			[
+				kf,
+				JSON.stringify({ type: 'event', event: 'apaevt_flow', body: { id: 0, op: 'begin', component: 'fresh.txt', pipes: ['fresh.txt'], controlId: '=control/1', logSeq: 2, eventTime: BASE + 1 } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_flow', body: { id: 0, op: 'end', component: 'fresh.txt', pipes: ['fresh.txt'], controlId: '=control/1', logSeq: 3, eventTime: BASE + 2 } }),
+			].join('\n') + '\n',
+		);
+		const { session } = open(client);
+
+		await session.seek(BASE + 2);
+		const traces = await session.getTraces(50);
+		expect(traces.open).toEqual([]);
+		expect(traces.closed).toHaveLength(1);
+		expect(traces.closed[0]).toMatchObject({ beginSeq: 2, open: false, elapsed: 1 });
+		session.closeEventStream();
+	});
 });

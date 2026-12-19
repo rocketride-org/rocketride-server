@@ -831,68 +831,144 @@ class TestCrashedRunTraces:
 
         base = 1700000000.0
         # Recording with NO synthetic end event on run 1 (e.g. abrupt server crash or legacy segment)
-        seg0 = '\n'.join(
-            [
-                _json.dumps(
-                    {'type': 'keyframe', 'ver': 2, 'status': {}, 'openFrames': [], 'closedRecent': [], 'console': {'lines': []}}
-                ),
-                _json.dumps(
-                    {'type': 'event', 'event': 'apaevt_log_lifecycle', 'body': {'action': 'run-begin', 'logSeq': 1, 'eventTime': base}}
-                ),
-                _json.dumps(
-                    {
-                        'type': 'event',
-                        'event': 'apaevt_flow',
-                        'body': {'id': 0, 'op': 'begin', 'component': 'a.txt', 'pipes': ['a.txt'], 'controlId': '=control/1', 'logSeq': 2, 'eventTime': base + 1},
-                    }
-                ),
-                _json.dumps(
-                    {
-                        'type': 'event',
-                        'event': 'apaevt_flow',
-                        'body': {'id': 0, 'op': 'enter', 'component': 'n1', 'pipes': ['a.txt', 'n1'], 'controlId': '=control/1', 'logSeq': 3, 'eventTime': base + 2},
-                    }
-                ),
-                # Interleaved event from a different control on the same slot must be ignored
-                _json.dumps(
-                    {
-                        'type': 'event',
-                        'event': 'apaevt_flow',
-                        'body': {'id': 0, 'op': 'end', 'component': 'other.txt', 'pipes': ['other.txt'], 'controlId': '=control/other', 'logSeq': 4, 'eventTime': base + 2.5},
-                    }
-                ),
-                _json.dumps(
-                    {'type': 'event', 'event': 'apaevt_log_lifecycle', 'body': {'action': 'run-end', 'outcome': 'error', 'logSeq': 5, 'eventTime': base + 3}}
-                ),
-            ]
-        ) + '\n'
-        seg1 = '\n'.join(
-            [
-                _json.dumps(
-                    {'type': 'keyframe', 'ver': 2, 'status': {}, 'openFrames': [], 'closedRecent': [], 'console': {'lines': []}}
-                ),
-                _json.dumps(
-                    {'type': 'event', 'event': 'apaevt_log_lifecycle', 'body': {'action': 'run-begin', 'logSeq': 6, 'eventTime': base + 10}}
-                ),
-                _json.dumps(
-                    {
-                        'type': 'event',
-                        'event': 'apaevt_flow',
-                        'body': {'id': 0, 'op': 'begin', 'component': 'b.txt', 'pipes': ['b.txt'], 'controlId': '=control/2', 'logSeq': 7, 'eventTime': base + 11},
-                    }
-                ),
-                _json.dumps(
-                    {
-                        'type': 'event',
-                        'event': 'apaevt_flow',
-                        'body': {'id': 0, 'op': 'end', 'component': 'b.txt', 'pipes': ['b.txt'], 'controlId': '=control/2', 'logSeq': 8, 'eventTime': base + 12},
-                    }
-                ),
-                _json.dumps(
-                    {'type': 'event', 'event': 'apaevt_log_lifecycle', 'body': {'action': 'run-end', 'outcome': 'ok', 'logSeq': 9, 'eventTime': base + 13}}
-                ),
-            ]
-        ) + '\n'
+        seg0 = (
+            '\n'.join(
+                [
+                    _json.dumps(
+                        {
+                            'type': 'keyframe',
+                            'ver': 2,
+                            'status': {},
+                            'openFrames': [],
+                            'closedRecent': [],
+                            'console': {'lines': []},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_log_lifecycle',
+                            'body': {'action': 'run-begin', 'logSeq': 1, 'eventTime': base},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'begin',
+                                'component': 'a.txt',
+                                'pipes': ['a.txt'],
+                                'controlId': '=control/1',
+                                'logSeq': 2,
+                                'eventTime': base + 1,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'enter',
+                                'component': 'n1',
+                                'pipes': ['a.txt', 'n1'],
+                                'controlId': '=control/1',
+                                'logSeq': 3,
+                                'eventTime': base + 2,
+                            },
+                        }
+                    ),
+                    # Interleaved event from a different control on the same slot must be ignored
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'end',
+                                'component': 'other.txt',
+                                'pipes': ['other.txt'],
+                                'controlId': '=control/other',
+                                'logSeq': 4,
+                                'eventTime': base + 2.5,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_log_lifecycle',
+                            'body': {'action': 'run-end', 'outcome': 'error', 'logSeq': 5, 'eventTime': base + 3},
+                        }
+                    ),
+                ]
+            )
+            + '\n'
+        )
+        seg1 = (
+            '\n'.join(
+                [
+                    _json.dumps(
+                        {
+                            'type': 'keyframe',
+                            'ver': 2,
+                            'status': {},
+                            'openFrames': [],
+                            'closedRecent': [],
+                            'console': {'lines': []},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_log_lifecycle',
+                            'body': {'action': 'run-begin', 'logSeq': 6, 'eventTime': base + 10},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'begin',
+                                'component': 'b.txt',
+                                'pipes': ['b.txt'],
+                                'controlId': '=control/2',
+                                'logSeq': 7,
+                                'eventTime': base + 11,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'end',
+                                'component': 'b.txt',
+                                'pipes': ['b.txt'],
+                                'controlId': '=control/2',
+                                'logSeq': 8,
+                                'eventTime': base + 12,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_log_lifecycle',
+                            'body': {'action': 'run-end', 'outcome': 'ok', 'logSeq': 9, 'eventTime': base + 13},
+                        }
+                    ),
+                ]
+            )
+            + '\n'
+        )
 
         class _FakeReader:
             async def chapters(self):
@@ -902,8 +978,22 @@ class TestCrashedRunTraces:
                         {'beginSeq': 6, 'beginTime': base + 10, 'endTime': base + 13, 'outcome': 'ok'},
                     ],
                     'segments': [
-                        {'id': 0, 'startTime': base, 'endTime': base + 3, 'seq': 1, 'state': 'uploaded', 'bytes': len(seg0)},
-                        {'id': 1, 'startTime': base + 10, 'endTime': base + 13, 'seq': 6, 'state': 'uploaded', 'bytes': len(seg1)},
+                        {
+                            'id': 0,
+                            'startTime': base,
+                            'endTime': base + 3,
+                            'seq': 1,
+                            'state': 'uploaded',
+                            'bytes': len(seg0),
+                        },
+                        {
+                            'id': 1,
+                            'startTime': base + 10,
+                            'endTime': base + 13,
+                            'seq': 6,
+                            'state': 'uploaded',
+                            'bytes': len(seg1),
+                        },
                     ],
                     'horizonSeq': 1,
                     'completed': True,
@@ -946,35 +1036,63 @@ class TestCrashedRunTraces:
         )
         # No run-end in seg0; trace at seq 2 is followed by a recycled begin at seq 4 on the same slot,
         # and trace at seq 4 is left open when chapter 1 ends abruptly (closed via chapter.endTime).
-        seg0 = '\n'.join(
-            [
-                kf,
-                _json.dumps(
-                    {'type': 'event', 'event': 'apaevt_log_lifecycle', 'body': {'action': 'run-begin', 'logSeq': 1, 'eventTime': base}}
-                ),
-                _json.dumps(
-                    {
-                        'type': 'event',
-                        'event': 'apaevt_flow',
-                        'body': {'id': 0, 'op': 'begin', 'component': 'first.txt', 'pipes': ['first.txt'], 'logSeq': 2, 'eventTime': base + 1},
-                    }
-                ),
-                _json.dumps(
-                    {
-                        'type': 'event',
-                        'event': 'apaevt_flow',
-                        'body': {'id': 0, 'op': 'enter', 'component': 'n1', 'pipes': ['first.txt', 'n1'], 'logSeq': 3, 'eventTime': base + 1.5},
-                    }
-                ),
-                _json.dumps(
-                    {
-                        'type': 'event',
-                        'event': 'apaevt_flow',
-                        'body': {'id': 0, 'op': 'begin', 'component': 'second.txt', 'pipes': ['second.txt'], 'logSeq': 4, 'eventTime': base + 2},
-                    }
-                ),
-            ]
-        ) + '\n'
+        seg0 = (
+            '\n'.join(
+                [
+                    kf,
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_log_lifecycle',
+                            'body': {'action': 'run-begin', 'logSeq': 1, 'eventTime': base},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'begin',
+                                'component': 'first.txt',
+                                'pipes': ['first.txt'],
+                                'logSeq': 2,
+                                'eventTime': base + 1,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'enter',
+                                'component': 'n1',
+                                'pipes': ['first.txt', 'n1'],
+                                'logSeq': 3,
+                                'eventTime': base + 1.5,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'begin',
+                                'component': 'second.txt',
+                                'pipes': ['second.txt'],
+                                'logSeq': 4,
+                                'eventTime': base + 2,
+                            },
+                        }
+                    ),
+                ]
+            )
+            + '\n'
+        )
         fetched_segs = []
 
         class _CrashReader:
@@ -985,8 +1103,22 @@ class TestCrashedRunTraces:
                         {'beginSeq': 10, 'beginTime': base + 20, 'endTime': base + 25, 'outcome': 'ok'},
                     ],
                     'segments': [
-                        {'id': 0, 'startTime': base, 'endTime': base + 5, 'seq': 1, 'state': 'uploaded', 'bytes': len(seg0)},
-                        {'id': 1, 'startTime': base + 20, 'endTime': base + 25, 'seq': 10, 'state': 'uploaded', 'bytes': 100},
+                        {
+                            'id': 0,
+                            'startTime': base,
+                            'endTime': base + 5,
+                            'seq': 1,
+                            'state': 'uploaded',
+                            'bytes': len(seg0),
+                        },
+                        {
+                            'id': 1,
+                            'startTime': base + 20,
+                            'endTime': base + 25,
+                            'seq': 10,
+                            'state': 'uploaded',
+                            'bytes': 100,
+                        },
                     ],
                     'horizonSeq': 1,
                     'completed': True,
@@ -1016,4 +1148,87 @@ class TestCrashedRunTraces:
         assert tr['open'] == []
         assert len(tr['closed']) == 1 and tr['closed'][0]['beginSeq'] == 4
         assert tr['closed'][0]['elapsed'] == pytest.approx(3.0)
+        session.close_event_stream()
+
+    @pytest.mark.asyncio
+    async def test_keyframe_bare_slot_is_reconciled_when_reused_by_control_begin(self):
+        """A later begin with controlId replaces an unended keyframe entry seeded under the bare slot id."""
+        import json as _json
+
+        base = 2000.0
+        seg0 = (
+            '\n'.join(
+                [
+                    _json.dumps(
+                        {
+                            'type': 'keyframe',
+                            'ver': 2,
+                            'status': {},
+                            'openFrames': [{'id': 0, 'enterSeq': 1, 'doc': 'stale.txt', 'enterTime': base}],
+                            'closedRecent': [],
+                            'console': {'lines': []},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'begin',
+                                'component': 'fresh.txt',
+                                'pipes': ['fresh.txt'],
+                                'controlId': '=control/1',
+                                'logSeq': 2,
+                                'eventTime': base + 1,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'end',
+                                'component': 'fresh.txt',
+                                'pipes': ['fresh.txt'],
+                                'controlId': '=control/1',
+                                'logSeq': 3,
+                                'eventTime': base + 2,
+                            },
+                        }
+                    ),
+                ]
+            )
+            + '\n'
+        )
+
+        class _KeyframeReuseReader:
+            async def chapters(self):
+                return {
+                    'chapters': [{'beginSeq': 1, 'beginTime': base, 'endTime': None, 'outcome': None}],
+                    'segments': [
+                        {
+                            'id': 0,
+                            'startTime': base,
+                            'endTime': base + 2,
+                            'seq': 1,
+                            'state': 'uploaded',
+                            'bytes': len(seg0),
+                        }
+                    ],
+                    'horizonSeq': 1,
+                    'completed': False,
+                }
+
+            async def segment_raw(self, seg_id, offset=0, max_bytes=None):
+                raw = seg0.encode('utf-8')
+                return {'data': raw[offset:].decode('utf-8'), 'size': len(raw), 'nextOffset': None, 'final': True}
+
+        session = open_session(_KeyframeReuseReader())
+        await session.seek(base + 2)
+        tr = await session.get_traces(50)
+        assert tr['open'] == []
+        assert len(tr['closed']) == 1 and tr['closed'][0]['beginSeq'] == 2
         session.close_event_stream()
