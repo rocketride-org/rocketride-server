@@ -426,3 +426,17 @@ def test_resolve_implied_source_and_node_name_problem_use_node_store_served():
         assert resolve_implied_source(pipeline) == 'src_1'
         problem = node_name_problem(pipeline)
         assert problem is not None and 'acme.custom_source' in problem
+
+    base_mode_node = {
+        'entry': {},
+        'definition': {'classType': ['source'], 'properties': ['type', {'base': 'acme.mode'}]},
+    }
+    filter_pipeline = {
+        'schema': 2,
+        'components': [
+            {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}},
+            {'id': 'flt_1', 'provider': 'acme.mode_node', 'config': {'mode': 'Filter'}},
+        ],
+    }
+    with node_store.using({'acme.mode_node': base_mode_node}):
+        assert resolve_implied_source(filter_pipeline) == 'hook_1'

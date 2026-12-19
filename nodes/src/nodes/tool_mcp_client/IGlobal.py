@@ -232,8 +232,6 @@ class IGlobal(IGlobalBase):
     _http: Optional[httpx.Client] = None
     #: The connection mode's token and origin, set on the instance in that mode only; None in every other mode
     connection: Optional[Connection] = None
-    #: The protocol version the server negotiated at startup (or latest session start); None when the transport has none
-    negotiated_protocol_version: Optional[str] = None
 
     def beginGlobal(self) -> None:
         """Read the transport and its settings, then read the catalog once on a session ended at once."""
@@ -297,9 +295,6 @@ class IGlobal(IGlobalBase):
             probe = self.new_client()
             try:
                 probe.start()
-                pv = getattr(probe, 'protocol_version', None)
-                if pv:
-                    self.negotiated_protocol_version = pv
                 self._cache_tools(probe.list_tools())
             finally:
                 probe.stop()
@@ -320,7 +315,6 @@ class IGlobal(IGlobalBase):
         self._tools_by_original = {}
         self._close_http()
         self.__dict__.pop('connection', None)
-        self.__dict__.pop('negotiated_protocol_version', None)
 
     def _connection(self, cfg, bearer: str) -> Optional[Connection]:
         """

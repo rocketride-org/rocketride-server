@@ -920,7 +920,8 @@ def test_streamable_http_sends_negotiated_mcp_protocol_version_after_initialize(
     finally:
         http_client.close()
 
-    # IInstance kept-session rejoin preserves 2025-06-18 against a spec-strict 2025-06-18 server
+    # IInstance kept-session rejoin binds 2025-06-18 to the session in caller state and preserves it
+    # even after a fresh IGlobal probes a server upgraded to 2025-11-25 or another caller starts one.
     server_version = '2025-06-18'
     seen.clear()
     monkeypatch.setattr(
@@ -928,12 +929,12 @@ def test_streamable_http_sends_negotiated_mcp_protocol_version_after_initialize(
     )
     g = _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}})
     try:
-        assert g.negotiated_protocol_version == '2025-06-18'
         state = _FakeState()
         r1 = _request(g, state=state)
         r1._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
         r1.endInstance()
         assert state.get(_key(g)) == 's-1'
+        assert state.get(f'{_key(g)}.protocol') == {'session_id': 's-1', 'protocol_version': '2025-06-18'}
 
         seen.clear()
         r2 = _request(g, state=state)
@@ -942,6 +943,65 @@ def test_streamable_http_sends_negotiated_mcp_protocol_version_after_initialize(
         assert seen == [('POST', 'tools/call', '2025-06-18')]
     finally:
         g.endGlobal()
+
+    # After server rollout to 2025-11-25 + new IGlobal catalog probe, the still-live s-1 session
+    # keeps sending its own bound 2025-06-18 version (never overwritten by the newer probe).
+    versions_by_sid = {'s-1': '2025-06-18'}
+    next_sid = itertools.count(2)
+
+    def rollout_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content) if req.content else {}
+        method = body.get('method')
+        pv = req.headers.get('MCP-Protocol-Version')
+        sid = req.headers.get('Mcp-Session-Id')
+        seen.append((req.method, method, sid, pv))
+        if method == 'initialize':
+            new_sid = f's-{next(next_sid)}'
+            versions_by_sid[new_sid] = '2025-11-25'
+            return httpx.Response(
+                200,
+                json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'protocolVersion': '2025-11-25'}},
+                headers={'Mcp-Session-Id': new_sid},
+            )
+        expected = versions_by_sid.get(sid)
+        if expected and pv != expected:
+            return httpx.Response(400, json={'error': f'session {sid} expects {expected}, got {pv!r}'})
+        if req.method == 'DELETE':
+            return httpx.Response(200)
+        if method == 'notifications/initialized':
+            return httpx.Response(202)
+        if method == 'tools/call':
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'content': []}})
+        return httpx.Response(
+            200,
+            json={
+                'jsonrpc': '2.0',
+                'id': body['id'],
+                'result': {'tools': [{'name': 'echo', 'inputSchema': {'type': 'object'}}]},
+            },
+        )
+
+    monkeypatch.setattr(
+        iglobal_module, '_open_http', lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(rollout_handler))
+    )
+    g2 = _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}})
+    try:
+        seen.clear()
+        r3 = _request(g2, state=state)
+        r3._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        r3.endInstance()
+        assert seen == [('POST', 'tools/call', 's-1', '2025-06-18')]
+
+        # A losing concurrent start that negotiated 2025-11-25 rejoins the winning s-1 with 2025-06-18.
+        seen.clear()
+        r4 = _request(g2, state=state)
+        rejoined = r4._start(seen=None)
+        assert rejoined.session_id == 's-1'
+        assert rejoined.protocol_version == '2025-06-18'
+        rejoined.call_tool(name='echo', arguments={})
+        assert ('POST', 'tools/call', 's-1', '2025-06-18') in seen
+    finally:
+        g2.endGlobal()
 
 
 def test_the_node_passes_its_lints():

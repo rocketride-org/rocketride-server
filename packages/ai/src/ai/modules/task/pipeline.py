@@ -459,8 +459,13 @@ def _declares_top_level_mode(definition: Dict[str, Any]) -> bool:
     for prop in definition.get('properties') or []:
         if isinstance(prop, str) and (prop == 'mode' or prop.endswith('.mode')):
             return True
-        if isinstance(prop, dict) and prop.get('name') == 'mode':
-            return True
+        if isinstance(prop, dict):
+            name = prop.get('name')
+            if name == 'mode':
+                return True
+            base = prop.get('base')
+            if not name and isinstance(base, str) and (base == 'mode' or base.endswith('.mode')):
+                return True
     return False
 
 
