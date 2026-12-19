@@ -788,6 +788,8 @@ Error IFilterInstance::closing() noexcept {
     LOGPIPE();
 
     if (m_parsing) {
+        m_parsing = false;
+
         // Set that object data is completed
         ccode = m_buffer.setComplete() || ccode;
 
@@ -815,7 +817,48 @@ Error IFilterInstance::closing() noexcept {
                "because the file is empty");
     }
 
+    m_canParse = false;
+
     // Call the parent
     return Parent::closing() || ccode;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Closes the target object. When closing() was skipped (e.g. the
+///		request was cancelled or an earlier filter failed in closing()),
+///		releases the tika thread from m_buffer and drops queued callbacks
+///		before Parent::close() clears currentEntry
+///	@returns
+///		Error
+//-------------------------------------------------------------------------
+Error IFilterInstance::close() noexcept {
+    Error ccode;
+
+    LOGPIPE();
+
+    if (m_parsing) {
+        m_parsing = false;
+
+        // Complete the buffer so tika leaves readData() and finishes with
+        // currentEntry before Parent::close() clears it
+        ccode = m_buffer.setComplete();
+
+        // Wait for tika to finish the current object
+        ccode = ccode || m_tikaEndObjectEvent.wait();
+
+        // Drop queued callbacks from the aborted parse so the next open()
+        // starts with an empty queue
+        std::queue<TikaCallback> dropped;
+        {
+            auto guard = m_tikaCallbackLock.acquire();
+            std::swap(dropped, m_tikaCallbackQueue);
+        }
+    }
+
+    m_canParse = false;
+
+    // Call the parent
+    return Parent::close() || ccode;
 }
 }  // namespace engine::store::filter::parse

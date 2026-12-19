@@ -127,6 +127,7 @@ public:
     virtual Error open(Entry &object) noexcept override;
     virtual Error writeTag(const TAG *pTag) noexcept override;
     virtual Error closing() noexcept override;
+    virtual Error close() noexcept override;
     virtual Error endFilterInstance() noexcept override;
 
 private:

@@ -377,6 +377,70 @@ TEST_CASE("store::parse") {
 
         REQUIRE_NO_ERROR(filter.disconnect());
     }
+
+    //-----------------------------------------------------------------
+    // Cancelling an open stream skips closing() in Binder::callMethods
+    // and runs only close(): parse must still complete m_buffer, wait
+    // for the tika thread, and drop queued callbacks so reusing the
+    // pipe slot does not hang or leak callbacks (R10-C09-01-b1)
+    //-----------------------------------------------------------------
+    SECTION("cancel with open stream does not poison pipe slot") {
+        ParseFilterTest filter;
+        REQUIRE_NO_ERROR(filter.connect());
+
+        auto cancelAndReuse = [&](bool setSize, TextView partial,
+                                  TextView nextBody) {
+            auto cancelled = filter.getDummyEntry("aborted.txt"_tv);
+            cancelled.flags(Entry::FLAGS::INDEX);
+            if (setSize)
+                cancelled.size(partial.size() + 64);
+            else
+                cancelled.size.reset();
+
+            auto pipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            const auto slotId = (*pipe)->pipeId;
+            REQUIRE_NO_ERROR((*pipe)->open(cancelled));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, cancelled));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+            if (!partial.empty())
+                REQUIRE_NO_ERROR(filter.writeTagData(*pipe, partial.size(),
+                                                     partial.data()));
+
+            REQUIRE((*pipe)->requestCancel());
+            REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled);
+            REQUIRE_NO_ERROR(filter.putPipe(*pipe));
+
+            // Reuse the same pipe slot: must complete without hanging and
+            // must contain only the new object's text
+            auto next = filter.getDummyEntry("next.txt"_tv);
+            next.flags(Entry::FLAGS::INDEX);
+            next.size(nextBody.size());
+
+            auto pipe2 = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe2);
+            REQUIRE((*pipe2)->pipeId == slotId);
+            REQUIRE_NO_ERROR((*pipe2)->open(next));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe2, next));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe2));
+            REQUIRE_NO_ERROR(filter.writeTagData(*pipe2, nextBody.size(),
+                                                 nextBody.data()));
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe2));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe2));
+            REQUIRE_FALSE(next.objectFailed());
+
+            auto text = filter.getText(next);
+            REQUIRE(text.contains(nextBody));
+            if (!partial.empty()) REQUIRE_FALSE(text.contains(partial));
+        };
+
+        cancelAndReuse(true, "aborted-sized-chunk"_tv, "fresh sized body"_tv);
+        cancelAndReuse(false, "aborted-unsized-chunk"_tv,
+                       "fresh unsized body"_tv);
+        cancelAndReuse(true, ""_tv, "fresh after empty cancel"_tv);
+
+        REQUIRE_NO_ERROR(filter.disconnect());
+    }
 }
 
 /*------------------------------------------------------------------
