@@ -69,7 +69,13 @@ const DOORS_TESTS_DIR = path.join(TESTS_DIR, 'ai', 'doors');
 // each in a process of its own
 const SUITES = {
 	// ai:test: the quick tests
-	quick: { dir: TESTS_DIR, ignore: [DOORS_TESTS_DIR], markers: 'not slow and not full', coverage: true, slow: false },
+	quick: {
+		dir: TESTS_DIR,
+		ignore: [DOORS_TESTS_DIR],
+		markers: 'not slow and not full',
+		coverage: false,
+		slow: false,
+	},
 	// ai:test-full's own part: the tests marked `full`, and the ones marked `slow`
 	full: { dir: TESTS_DIR, ignore: [DOORS_TESTS_DIR], markers: 'full and not slow', coverage: false, slow: true },
 	// nodes:test-full's part: the doors' tests, their slow ones included
