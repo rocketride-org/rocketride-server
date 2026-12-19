@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict
 
 import pytest
 
-from ._sys_modules_guard import _is_stub_module
+from ._sys_modules_watch import rules
 
 _NODES_SRC = Path(__file__).resolve().parents[1] / 'src' / 'nodes'
 _REAL_PACKAGES = ('langchain_core', 'langchain', 'pydantic')
@@ -65,7 +65,7 @@ def real_langchain_or_skip() -> Callable[[], None]:
     stubs = {
         name: module
         for name, module in sys.modules.items()
-        if any(name == p or name.startswith(p + '.') for p in _REAL_PACKAGES) and _is_stub_module(module)
+        if any(name == p or name.startswith(p + '.') for p in _REAL_PACKAGES) and rules.is_stand_in(module)
     }
     for name in stubs:
         del sys.modules[name]

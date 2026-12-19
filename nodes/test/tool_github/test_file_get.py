@@ -20,6 +20,7 @@ import pytest
 import requests
 
 from ._stubs import scoped_stubs
+from ._fake_github import install
 
 TOKEN = 'sentinel-private-token-2464'
 HEADERS = {
@@ -49,7 +50,7 @@ def response(data, status=200, headers=None) -> requests.Response:
 def node(monkeypatch):
     """A PAT node in read-only mode with only ``requests.request`` mocked."""
     with scoped_stubs():
-        from tool_github import IInstance
+        from tool_github.IInstance import IInstance
         from tool_github import github_client
 
         inst = IInstance()
@@ -57,12 +58,21 @@ def node(monkeypatch):
             auth_type='pat',
             token=TOKEN,
             private_key_pem='',
+            get_token=Mock(return_value=TOKEN),
+            redactor=github_client.Redactor(),
+            session=github_client.no_cookie_session(),
+        )
+        # The options the call gathers: its own settings and its control's gates
+        inst._call_options = SimpleNamespace(
             default_repo='owner/repo',
             read_only=True,
-            get_token=Mock(return_value=TOKEN),
+            tools=frozenset(),
+            graphql_max_bytes=github_client.DEFAULT_GRAPHQL_MAX_BYTES,
+            graphql_allow_mutations=False,
+            retry_policy=github_client.RetryPolicy(),
         )
         request = Mock()
-        monkeypatch.setattr(github_client.requests, 'request', request)
+        install(monkeypatch, request)
         yield inst, request, github_client
 
 

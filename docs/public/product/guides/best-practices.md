@@ -9,33 +9,44 @@ Practical guidance for building reliable, maintainable RocketRide pipelines.
 
 ## Credential management
 
-**Store API keys in environment variables, never in `.pipe` files.**
+**Keep API keys out of `.pipe` files.**
 
-A `.pipe` file is plain JSON. If you hard-code an API key, it will end up in
-version control. Use `${ENV_VAR}` substitution in the config instead:
+A `.pipe` file is plain JSON, and anything written in it ends up in version
+control. Most nodes that call a service (the LLM, embedding and vector store
+nodes, among others) take their key from a connection: add each key once in
+Settings > Agent Connections, where it is stored encrypted, and choose that
+connection for the node. The pipeline itself names no key:
 
 ```json
 {
-  "provider": "llm_openai",
+  "provider": "rocketride.llm_openai",
   "config": {
-    "profile": "openai-4o",
-    "openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }
+    "model": "gpt-4o"
   }
 }
 ```
 
-`${...}` references are expanded server-side when the run is submitted: the SDK
-sends `ROCKETRIDE_`-prefixed variables from the client environment, the server
-merges them over its stored secrets, and only `ROCKETRIDE_`-prefixed references
-are substituted. References to any other variable (such as `${OPENAI_API_KEY}`)
-are replaced with `<REDACTED>`, not passed through.
+A pipeline saved with an `apikey` in the config of a node that now takes its key
+from a connection (such as `llm_openai` or `llm_anthropic`) is refused when it is
+validated, started or published, naming `apikey` as a setting the node does not
+declare: remove it from the file and choose a connection for the node.
 
-Credentials are **per-node**: each node holds only its own key, and nodes do not
-share credential state. A compromised node config does not expose keys belonging
-to other nodes in the pipeline.
+A few nodes can sign in either with their own key field or with a connection
+(for example `tool_n8n`'s `apiKey` and `telegram`'s `botToken`, chosen by the
+node's `authMode`). In a pipeline you share, set `authMode` to `"connection"`,
+leave the node's own key empty and choose an n8n or Telegram connection for the
+node, never the key itself.
 
-For production deployments, inject keys via a secrets manager (AWS Secrets
-Manager, HashiCorp Vault, Doppler) rather than a `.env` file.
+Nothing fills a `${ROCKETRIDE_...}` placeholder. A `${...}` in a pipeline is
+ordinary text: nothing fills it, and its setting takes it as it takes any other
+text (a setting that must be a number refuses it). Write every other value (model name, URL, collection,
+prompt) in the node's settings. A value that should vary per request is a pipeline parameter,
+passed with each call, and only for a field the node marks as one; never a
+secret. Stored organization, team and user environment variables have been
+removed: nothing reads them.
+
+Connections are chosen **per node**: a node gets only the connection chosen for
+it, and nodes do not share credential state.
 
 ## Choosing a preprocessor
 

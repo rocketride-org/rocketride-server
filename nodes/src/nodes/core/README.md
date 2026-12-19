@@ -8,9 +8,9 @@ The shared-services module of the RocketRide engine: it registers the built-in p
 
 The directory holds three kinds of content:
 
-- **Concrete service definitions**: `services.filesys.json`, `services.indexer.json`, `services.zip.json`, and `services.null.json` each register one engine service (title, protocol, class type, capabilities, lanes, and config shape).
+- **Concrete service definitions**: `services.filesys.json`, `services.zip.json`, and `services.null.json` each register one engine service (title, protocol, class type, capabilities, lanes, and config shape).
 - **Shared field libraries**: the `services.common*.json` files define reusable field groups (cloud-provider credentials, include/exclude path forms, vector-store settings, LLM access, anonymization, remote processing) that are merged into other service definitions as required.
-- **Shared code and assets**: `google_access.py` (the access/scope resolver used by Google tool nodes), `gcp_auth.py` (ADC and service-account credentials for GCP nodes), and the SVG icons displayed in the UI for connector and processing nodes (Amazon S3, Azure Blob, Google Drive, OneDrive, SharePoint, Outlook, Gmail, Confluence, Slack, SMB, and others).
+- **Shared code and assets**: `google_access.py` (the access/scope resolver used by Google tool nodes), `gcp_auth.py` (ADC and service-account credentials for GCP nodes), and the SVG icons displayed in the UI for connector and processing nodes (Amazon S3, Azure Blob, Google Drive, OneDrive, SharePoint, Gmail, Confluence, Slack, SMB, and others).
 
 ---
 
@@ -18,10 +18,10 @@ The directory holds three kinds of content:
 
 | Service | File | Protocol | Class type | Lanes |
 |---------|------|----------|------------|-------|
-| Local File System | `services.filesys.json` | `filesys://` | `source` | `_source` → `tags` |
-| Word indexer | `services.indexer.json` | `indexer://` | (empty, internal, not selectable) | none |
-| ZIP Creation | `services.zip.json` | `zip://` | `target` (internal) | none |
-| Null | `services.null.json` | `null://` | (empty, internal) | `source` → `tags` |
+| Local File System | `services.filesys.json` | `rocketride.filesys://` | `source` | `_source` → `tags` |
+| Word indexer | `../indexer/services.json` | `rocketride.indexer://` | (empty, internal, not selectable) | none |
+| ZIP Creation | `services.zip.json` | `rocketride.zip://` | `target` (internal) | none |
+| Null | `services.null.json` | `rocketride.null://` | (empty, internal) | `source` → `tags` |
 
 ### Local File System
 
@@ -44,7 +44,7 @@ Enables full-text indexing inside the engine. Registered with capability `intern
 
 ### ZIP Creation
 
-An internal target service (protocol `zip://`) that streams processed objects into a ZIP archive. Supported actions: `export`, `delete`, `download`. Its target parameters are `storePath` (destination folder, see path formats in the Local File System section) and `url` (read-only, default `https://`).
+An internal target service (protocol `rocketride.zip://`) that streams processed objects into a ZIP archive. Supported actions: `export`, `delete`, `download`. Its target parameters are `storePath` (destination folder, see path formats in the Local File System section) and `url` (read-only, default `https://`).
 
 ### Null
 
@@ -100,7 +100,6 @@ These files define common fields that are merged into a service definition as re
 | Field | Type | Description |
 |-------|------|-------------|
 | `google.authType` | enum `service` / `user`, default `service` | Selects service-account vs user OAuth flow. |
-| `google.customerId` | string | Google Workspace Customer ID (service auth). |
 | `google.adminEmail` | string | Administrator e-mail with admin privileges (service auth). |
 | `google.serviceKey` | data-url (`.json` upload) | Service-account JSON key file (service auth). |
 | `google.oAuthButton` | string, optional | "Login with Google" OAuth widget (user auth). |
@@ -129,8 +128,6 @@ These files define common fields that are merged into a service definition as re
 | `vector.score` | number 0-1, default `0.7` | Minimum retrieval score, from `0.0` "All results" to `1.0` "Almost identical". |
 | `vector.top_k` | integer or string 1-1000, optional | Chroma only: overrides the caller's retrieval limit (25 on the data lane) in either direction for semantic and keyword search. Unset keeps the caller's limit. |
 | `vector.apikey` | string, secure | API key. |
-| `vectorizer.embedding` | combo `embedding` | Embedding provider selector. |
-| `vectorizer.store` | combo `store` | Vector-store provider selector. |
 
 ### Anonymization (`services.common.anonymize.json`)
 
@@ -139,19 +136,6 @@ These files define common fields that are merged into a service definition as re
 | `anonymize` | boolean, default `false` (hidden) | Master toggle: mask classified/sensitive data in the text. |
 | `anonymizeChar` | single character, default `█` | Mask character; `"SSN: 064 70 6733"` becomes `"SSN: ███████████"`. |
 | `anonymizeAll` | boolean, default `false` | Collapse masked runs to a fixed length (`"SSN: ***"` instead of `"SSN: ***********"`). |
-
-### Combined provider selectors (`services.all.json`)
-
-Combines services into single selectable types for pipelines that pick one provider per slot:
-
-| Field | Combo | Default |
-|-------|-------|---------|
-| `all.preprocessor` | `preprocessor` | `preprocessor_langchain` |
-| `all.embedding` | `embedding` | `embedding_transformer` |
-| `all.store` | `store` | `qdrant` |
-| `all.llm` | `llm` | `openai` |
-
----
 
 ### Google access helper (`google_access.py`)
 
@@ -200,15 +184,6 @@ The internal Word indexer, ZIP Creation, and null endpoint are protocol-bearing 
 
 ## Schema
 
-### `services.all.json`
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `all.embedding` |  | **Embedding** | `"embedding_transformer"` |
-| `all.llm` |  | **LLM** | `"openai"` |
-| `all.preprocessor` |  | **Preprocessor** | `"preprocessor_langchain"` |
-| `all.store` |  | **Vector Store** | `"qdrant"` |
-
 ### `services.common.anonymize.json`
 
 | Field | Type | Description | Default |
@@ -239,7 +214,6 @@ The internal Word indexer, ZIP Creation, and null endpoint are protocol-bearing 
 |---|---|---|---|
 | `google.adminEmail` | `string` | **Administrator E-mail**<br/>Enter the email address of a Google Workspace administrator.<br/><br/>This email should belong to a user with administrative privileges in your Google Workspace domain. |  |
 | `google.authType` | `string` | **Authentication Type** | `"service"` |
-| `google.customerId` | `string` | **Customer ID**<br/>Enter your Google Workspace Customer ID.<br/><br/>This unique identifier is assigned to your organization by Google. It is used to specify the particular Google Workspace domain you want to manage. |  |
 | `google.oAuthButton` | `string` | **Login with Google** |  |
 | `google.serviceKey` | `string` | **Service Account Key File**<br/>Upload the JSON key file for your Google Workspace service account.<br/><br/>This file contains the credentials necessary to authenticate API requests. |  |
 | `google.userToken` | `string` | **Access Token**<br/>It is a long term token that allows you to get new access tokens to access the Google API. |  |
@@ -296,11 +270,8 @@ The internal Word indexer, ZIP Creation, and null endpoint are protocol-bearing 
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `microsoft.authType` | `string` | **Authentication Type** | `"service"` |
-| `microsoft.clientId` | `string` | **Client ID**<br/>Application (client) ID of your Entra app registration. |  |
-| `microsoft.clientSecret` | `string` | **Client Secret**<br/>Client secret of your Entra app registration. The app needs Microsoft Graph application permissions for this service, with admin consent granted. |  |
 | `microsoft.oAuthButton` | `string` | **Login with Microsoft** |  |
-| `microsoft.tenantId` | `string` | **Tenant ID**<br/>Enter your Microsoft Entra ID tenant (directory) ID.<br/><br/>Found in the Azure portal under Microsoft Entra ID > Overview. |  |
-| `microsoft.userPrincipalName` | `string` | **Acting User (UPN)**<br/>User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}; this is required for App authentication. |  |
+| `microsoft.userPrincipalName` | `string` | **Acting User (UPN)**<br/>User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}; this is required for App authentication. It must be one of the users the node's Microsoft 365 users connection lists, spelled exactly as the connection spells it (Settings > Agent Connections). |  |
 | `microsoft.userToken` | `string` | **Access Token**<br/>It is a long-term token that allows you to get new access tokens to access the Microsoft Graph API. |  |
 
 ### `services.common.remote.json`
@@ -330,8 +301,6 @@ The internal Word indexer, ZIP Creation, and null endpoint are protocol-bearing 
 | `vector.port` | `number` | **Port**<br/>Enter the port number |  |
 | `vector.score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
 | `vector.top_k` | `integer,string` | **Top K**<br/>Chroma only: overrides the caller's retrieval limit in either direction (raising or lowering it) for semantic and keyword search; an integer or integer string from 1 to 1000, and when left unset the caller's own limit applies. |  |
-| `vectorizer.embedding` |  | **Embedding** |  |
-| `vectorizer.store` |  | **Vector Store** |  |
 
 ### Local File System (`services.filesys.json`)
 

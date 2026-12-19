@@ -24,7 +24,7 @@
 
 import { TransportBase } from './TransportBase.js';
 import { DAPMessage } from '../types/index.js';
-import { CONST_DEFAULT_SERVICE, CONST_SOCKET_TIMEOUT, CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT } from '../constants.js';
+import { CONST_DEFAULT_SERVICE, CONST_SOCKET_TIMEOUT, CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT, STREAM_EVENT } from '../constants.js';
 
 let NodeWebSocket: typeof import('ws') | undefined;
 let NodeWebSocketPromise: Promise<typeof import('ws') | undefined> | null = null;
@@ -48,6 +48,13 @@ async function ensureNodeWebSocket(): Promise<typeof import('ws') | undefined> {
 
 type NodeWsInstance = import('ws').WebSocket;
 type UniversalWebSocket = WebSocket | NodeWsInstance;
+
+/**
+ * The largest WebSocket message the server takes and may send: its
+ * `CONST_WEB_WS_MAX_SIZE`, the Python SDK's `CONST_WS_MAX_SIZE` (250 MiB). A
+ * message over it makes the server close the connection (code 1009).
+ */
+const WS_MAX_MESSAGE_BYTES = 250 * 1024 * 1024;
 
 interface ConnectionEpoch {
 	readonly generation: number;
@@ -86,6 +93,9 @@ export class TransportWebSocket extends TransportBase {
 	private _pingInterval?: ReturnType<typeof setInterval>;
 	private _messageTasks = new Set<Promise<void>>();
 	private _cleanupOperations = new Set<Promise<void>>();
+
+	// The largest message sent or (in Node) received: the server's own limit
+	private _maxMessageBytes = WS_MAX_MESSAGE_BYTES;
 
 	constructor(uri = CONST_DEFAULT_SERVICE) {
 		super();
@@ -163,6 +173,7 @@ export class TransportWebSocket extends TransportBase {
 		try {
 			let socket: UniversalWebSocket;
 			if (epoch.isBrowser) {
+				// The browser's WebSocket takes no receive limit: it accepts what the browser does
 				socket = new WebSocket(epoch.uri);
 				(socket as WebSocket).binaryType = 'arraybuffer';
 			} else {
@@ -171,7 +182,9 @@ export class TransportWebSocket extends TransportBase {
 				if (!nodeWs) {
 					throw new Error('WebSocket library (ws) not available in Node.js environment. Install it with: npm install ws');
 				}
-				socket = new (nodeWs as unknown as new (url: string) => NodeWsInstance)(epoch.uri);
+				// ws closes on a message over its maxPayload (100 MiB by default): it takes the
+				// server's limit, so an answer the server may send is never refused here
+				socket = new (nodeWs as unknown as new (url: string, options: { maxPayload: number }) => NodeWsInstance)(epoch.uri, { maxPayload: this._maxMessageBytes });
 			}
 
 			if (!this._owns(epoch)) {
@@ -302,10 +315,9 @@ export class TransportWebSocket extends TransportBase {
 		if (!this._ownsSocket(epoch, socket)) return;
 
 		if (!epoch.established) {
-			await this._handlePreOpenFailure(
-				epoch,
-				new Error(epoch.isBrowser ? `Failed to connect to ${epoch.uri}` : `Failed to connect to ${epoch.uri}: ${error.message}`),
-			);
+			// Node reports a host with several addresses (localhost) as an AggregateError with an empty message
+			const detail = error.message || ((error as { errors?: Error[] }).errors ?? []).map((e) => e.message).join(', ');
+			await this._handlePreOpenFailure(epoch, new Error(epoch.isBrowser ? `Failed to connect to ${epoch.uri}` : `Failed to connect to ${epoch.uri}: ${detail}`));
 			return;
 		}
 
@@ -582,7 +594,10 @@ export class TransportWebSocket extends TransportBase {
 		}
 
 		let binaryData: Uint8Array | undefined;
-		const args = message.arguments || {};
+		// A write_stream event carries its data in `body`, as a DAP event carries its fields.
+		// Only that event: another event's body may hold a `data` member that is plain JSON
+		const holder: 'arguments' | 'body' = message.event === STREAM_EVENT && message.body !== undefined && 'data' in message.body ? 'body' : 'arguments';
+		const args = message[holder] || {};
 
 		try {
 			if ('data' in args) {
@@ -598,29 +613,36 @@ export class TransportWebSocket extends TransportBase {
 				// the receive path — otherwise every send pays for a walk it throws away.
 				if (this._onCallerDebugProtocol) {
 					const debugMessage = { ...message };
-					if (debugMessage.arguments) {
-						debugMessage.arguments = { ...debugMessage.arguments, data: `<${binaryData.length} bytes>` };
+					if (debugMessage[holder]) {
+						debugMessage[holder] = { ...debugMessage[holder], data: `<${binaryData.length} bytes>` };
 					}
 					this._debugProtocol(`SEND: ${JSON.stringify(this._redactProtocolMessage(debugMessage))}`);
 				}
 
 				const headerMessage = { ...message };
-				if (headerMessage.arguments) {
-					headerMessage.arguments = { ...headerMessage.arguments };
-					delete headerMessage.arguments.data;
+				if (headerMessage[holder]) {
+					const fields = { ...headerMessage[holder] };
+					delete fields.data;
+					headerMessage[holder] = fields;
 				}
 
 				const jsonHeader = new TextEncoder().encode(JSON.stringify(headerMessage));
+				// Refused before the frame is built: one over the server's limit would close the connection
+				this._refuseOverLimit(jsonHeader.length + 1 + binaryData.length);
 				const combinedMessage = new Uint8Array(jsonHeader.length + 1 + binaryData.length);
 				combinedMessage.set(jsonHeader);
 				combinedMessage.set([10], jsonHeader.length);
 				combinedMessage.set(binaryData, jsonHeader.length + 1);
 				socket.send(combinedMessage);
 			} else {
+				// UTF-8 takes at most 3 bytes per UTF-16 unit: only a text that may be over the
+				// server's limit is encoded to be measured, and one that is over is refused
+				const text = JSON.stringify(message);
+				if (text.length * 3 > this._maxMessageBytes) this._refuseOverLimit(new TextEncoder().encode(text).length);
 				if (this._onCallerDebugProtocol) {
 					this._debugProtocol(`SEND: ${JSON.stringify(this._redactProtocolMessage(message))}`);
 				}
-				socket.send(JSON.stringify(message));
+				socket.send(text);
 			}
 		} catch (error) {
 			if (error instanceof Error && error.name === 'NetworkError') {
@@ -630,5 +652,20 @@ export class TransportWebSocket extends TransportBase {
 			this._debugMessage(`Failed to send message: ${error}`);
 			throw error;
 		}
+	}
+
+	/**
+	 * Refuse a message the server would not take, before it is sent.
+	 *
+	 * The server closes the connection on a message over its limit (code 1009),
+	 * which fails every request on it with no word of why; refused here, only
+	 * this message fails and the connection stays up.
+	 *
+	 * @param size - The message's size in bytes, as it would go on the wire
+	 * @throws RangeError naming the size and the limit when the message is over it
+	 */
+	private _refuseOverLimit(size: number): void {
+		if (size <= this._maxMessageBytes) return;
+		throw new RangeError(`The message is ${size} bytes; the server takes at most ${this._maxMessageBytes} bytes in one WebSocket message: send it in parts under the limit (several pipe writes, or several fsWrite calls)`);
 	}
 }

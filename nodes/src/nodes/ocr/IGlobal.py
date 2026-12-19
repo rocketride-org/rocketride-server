@@ -26,7 +26,6 @@ import io
 import threading
 from typing import List, Tuple, Any
 from rocketlib import IGlobalBase, debug, warning
-from ai.common.config import Config
 
 from depends import depends
 
@@ -162,11 +161,17 @@ class ModelServerOCR(OCRInstance):
                 # Call model server OCR (or local fallback)
                 _diag(f'[DIAG] Calling self.ocr.read() with engine={self.engine}')
                 result = self.ocr.read(image_bytes)
-                # count when boxes are present (one record per recognised word); the
-                # full result only when there are none, which is the case worth seeing
+                # The result's shape, never its words: the text was read from a caller's document
                 boxes = result.get('boxes') if isinstance(result, dict) else None
                 n_boxes = len(boxes) if isinstance(boxes, list) else 0
-                _diag(f'[DIAG] OCR result: {n_boxes} boxes' if n_boxes else f'[DIAG] OCR result: {result}')
+                if n_boxes:
+                    _diag(f'[DIAG] OCR result: {n_boxes} boxes')
+                elif isinstance(result, dict):
+                    text = result.get('text')
+                    size = len(text) if isinstance(text, str) else 0
+                    _diag(f'[DIAG] OCR result: no boxes, keys {sorted(map(str, result))}, {size} chars of text')
+                else:
+                    _diag(f'[DIAG] OCR result: no boxes, a {type(result).__name__}')
 
                 # Convert to EasyOCR-compatible format
                 page_results = self._format_to_easyocr(result, image.shape)
@@ -403,21 +408,21 @@ class IGlobal(IGlobalBase):
         bag = self.IEndpoint.endpoint.bag
 
         # Get this node's config
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        config = self.config
 
         # No node-side lock: in-process inference waits for device memory inside the OCR
         # engine (ai.common.models.device_budget); with --modelserver the server batches
 
         # Initialize the OCR reader
-        self.reader = Reader(self.glb.logicalType, config, bag)
+        self.reader = Reader(self.config.node.provider, config, bag)
 
         self.io = io
         self.Img2TableImage = Img2TableImage
 
         # Get table OCR settings
         # script_family determines languages for EasyOCR, table_engine selects OCR backend
-        script_family = config.get('script_family', 'latin')
-        table_engine = config.get('table_engine', 'doctr').lower()
+        script_family = config['script_family']
+        table_engine = config['table_engine']
 
         # Import script families from ocr module
         from .ocr import SCRIPT_FAMILIES

@@ -23,27 +23,148 @@
 """
 The Launcher seam: how a task process is started, reached, stopped and measured.
 
-``Task`` builds a ``LaunchSpec`` and calls ``Launcher.start``; everything that
+``TaskEngine`` builds a ``LaunchSpec`` and calls ``Launcher.start``; everything that
 differs between runtimes (a local subprocess, a container) stays behind it.
 The ``Launch`` it returns behaves like ``asyncio.subprocess.Process`` for what
-``Task`` uses, so the stdio reader and the exit-code bookkeeping do not change.
+``TaskEngine`` uses, so the stdio reader and the exit-code bookkeeping do not change.
 """
 
 from __future__ import annotations
 
 import abc
 import asyncio
+import json
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Dict, List, Optional, TypeVar
 
-from hosting import HOSTED_FLAG, SHARED_HOST_FLAG
+from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
+from hosting import (
+    HOSTED_FLAG,
+    MEDIA_FFMPEG_FLAG,
+    MEDIA_FFMPEG_TIMEOUT_FLAG,
+    MODEL_SERVER_FLAG,
+    OAUTH_BROKER_FLAG,
+    SHARED_HOST_FLAG,
+)
+
+T = TypeVar('T')
 
 # Task subprocesses of a hosted engine get these flags on their command line
-# (see the hosting module): --hosted always, --shared-host when the task shares
-# the engine's host. Pipeline-supplied args can add flags but not remove these,
+# (see the hosting module): --hosted and --shared-host, whatever the runtime
+# (TaskEngine._shares_host). Pipeline-supplied args can add flags but not remove these,
 # so the task can rely on them.
 CONST_HOSTED_CHILD_FLAG = HOSTED_FLAG
 CONST_SHARED_HOST_CHILD_FLAG = SHARED_HOST_FLAG
+
+#: Exit when the engine's end of stdin closes: engLib core/init.cpp:34 (the task's C++ options, first wins)
+CONST_AUTOTERM_FLAG = '--autoterm'
+#: The monitor the engine reads the task's events in: engLib monitor/init.cpp:42 (C++, first wins)
+CONST_MONITOR_FLAG = '--monitor='
+#: The task's /task/data port, address and channel-token hash: ai/node.py (Python argparse, first wins)
+CONST_DATA_PORT_FLAG = '--data_port='
+CONST_DATA_HOST_FLAG = '--data_host='
+CONST_DATA_TOKEN_FLAG = '--data_token_sha256='
+
+# The engine's option saying a launch line is due on its stdin
+# (engLib/core/init.cpp): it waits for the line, and refuses to run without it
+CONST_LAUNCH_LINE_FLAG = '--launch-line'
+
+#: The folder of node sources a node is looked for in before the installed nodes: apLib application/api.cpp
+#: (C++ option, first wins). The server passes on the folder it was started with; a pipeline's own copy would
+#: have its task load code from a folder the pipeline names, so it never reaches the task
+CONST_NODES_SOURCE_FLAG = '--nodes='
+
+#: The variable every runtime sets for its task: the launch's own folder, as the task sees it
+#: (``LaunchSpec.env_dir``). Set by the runtime last, so no value from the engine's environment replaces it
+CONST_ENV_DIR_ENV = 'RR_ENV_DIR'
+
+#: The folder under the engine's that holds one folder per launch: ``<engine dir>/envs/<engine id>/``
+CONST_ENVS_DIR = 'envs'
+
+#: The folder inside a launch's own that its nodes are unpacked into: ``<env dir>/nodes``
+CONST_ENV_NODES_DIR = 'nodes'
+
+#: The engine's folder inside the task image (its WORKDIR): a container's or a pod's launch folder is under it
+CONST_CONTAINER_ENGINE_DIR = '/opt/rocketride'
+
+# The launch line's format; the engine refuses any other version
+LAUNCH_LINE_VERSION = 1
+
+#: Every option ``task_argv`` sets for a task, by name (no ``=``), but ``--hosted``, ``--shared-host`` and
+#: ``--modelserver``: a pipeline's own copy of one never reaches the task (task_engine
+#: ``CONST_OPERATOR_ONLY_ARGS``). The two hosting flags only make a task stricter, and ``--modelserver`` is the
+#: pipeline's on a self-hosted engine that names none (task_engine ``CONST_SHARED_ENGINE_ONLY_ARGS``).
+#: ``--launch-line`` is the server's alone: a pipeline's own would have the engine wait for a line on stdin
+#: that no launch sends.
+CONST_ENGINE_SET_ARGS = frozenset(
+    flag.rstrip('=')
+    for flag in (
+        CONST_AUTOTERM_FLAG,
+        CONST_MONITOR_FLAG,
+        CONST_DATA_PORT_FLAG,
+        CONST_DATA_HOST_FLAG,
+        CONST_DATA_TOKEN_FLAG,
+        OAUTH_BROKER_FLAG,
+        MEDIA_FFMPEG_FLAG,
+        MEDIA_FFMPEG_TIMEOUT_FLAG,
+        CONST_LAUNCH_LINE_FLAG,
+        CONST_NODES_SOURCE_FLAG,
+    )
+)
+
+
+def is_secret_egress_key(name: str) -> bool:
+    """
+    Whether a member of the task file's ``egress`` section is a secret.
+
+    The rule ``egress.cpp``'s ``isSecretKey`` masks by: the name holds
+    token, secret or key, in any case. A secret member rides the launch line,
+    never the task file.
+
+    Args:
+        name: The member's name.
+
+    Returns:
+        True when the member is a secret.
+    """
+    lower = name.lower()
+    return 'token' in lower or 'secret' in lower or 'key' in lower
+
+
+@dataclass
+class LaunchLine:
+    """
+    What one launch's engine reads on its stdin and its task file never carries (R293, R294).
+
+    ``TaskEngine._build_task`` puts the secret here: this launch's whole
+    ``egress`` section, its token included. The engine merges it into the
+    task it loaded, in memory (``engLib/launch``). No field shows in a repr,
+    so a log line of the object carries nothing of it.
+    """
+
+    # The task's egress section as the egress service gave it, token included; None without the service
+    egress: Optional[Dict[str, Any]] = field(default=None, repr=False)
+
+    @property
+    def due(self) -> bool:
+        """Whether this launch has a line to deliver: an egress section."""
+        return self.egress is not None
+
+    def encode(self) -> bytes:
+        """
+        The line as it is written to the engine's stdin.
+
+        ``{"v": 1, "egress": {...}}`` and one newline: compact JSON, ASCII
+        only, so no byte of a value can end the line early. ``egress`` is
+        left out when there is none.
+
+        Returns:
+            The line, its newline included.
+        """
+        line: Dict[str, Any] = {'v': LAUNCH_LINE_VERSION}
+        if self.egress is not None:
+            line['egress'] = self.egress
+        return json.dumps(line, separators=(',', ':'), ensure_ascii=True).encode('ascii') + b'\n'
 
 
 @dataclass
@@ -52,8 +173,10 @@ class LaunchSpec:
 
     # The task's id, for names and labels
     task_id: str
-    # The resolved task file; secrets are in it, so it is never logged
-    task_file: bytes
+    # The resolved task file; never logged, and not in a repr (a self-driven
+    # engine's component configs are in it, R286). The egress token is not:
+    # it rides launch_line
+    task_file: bytes = field(repr=False)
     # SHA-256 of the run's /task/data token (the token itself never leaves Task)
     token_sha256: str
     # The task's environment, already filtered by the allowlist
@@ -62,16 +185,71 @@ class LaunchSpec:
     args: List[str] = field(default_factory=list)
     # The model server address EAS was started with, if any
     modelserver: Optional[str] = None
+    # The server's own settings a task needs, read from the server's environment
+    # (ai.common.server_env): no task gets them in its environment, each rides
+    # its own flag (see the hosting module). None leaves the flag off
+    # The operator's self-hosted OAuth broker (RR_OAUTH_BROKER_URL): --oauth-broker=
+    oauth_broker: Optional[str] = None
+    # The FFmpeg executable the media nodes run (RR_MEDIA_FFMPEG): --media-ffmpeg=
+    media_ffmpeg: Optional[str] = None
+    # The bound on each FFmpeg encode, as text (RR_MEDIA_FFMPEG_TIMEOUT): --media-ffmpeg-timeout=
+    media_ffmpeg_timeout: Optional[str] = None
     # The engine is hosted (--saas): the task gets --hosted
     hosted: bool = False
-    # The task shares the engine's host: it gets --shared-host
+    # The guards for a shared host apply (TaskEngine._shares_host): the task gets --shared-host
     shared_host: bool = False
     # Attach the VS Code debugger to the task (subprocess runtime only)
     debug_attach: bool = False
+    # The launch line (LaunchLine.encode), written to the task's stdin right
+    # after it starts; None when the launch has none. Never logged
+    launch_line: Optional[bytes] = field(default=None, repr=False)
+    # The launch's own folder as the task sees it, ``<engine dir>/envs/<engine id>``: the task installs its
+    # packages and unpacks its nodes there, so no two launches share either. The runtime tells the task
+    # with RR_ENV_DIR. None leaves the task as it was started before launches had one
+    env_dir: Optional[str] = None
+
+
+def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
+    """
+    Refuse, before anything starts, a launch line the runtime cannot deliver.
+
+    There is no fallback: a line that cannot reach the engine's stdin is
+    never written anywhere else, so the start is refused. A runtime that
+    does not say it delivers the line (``Launcher.delivers_launch_line``)
+    cannot. The messages name the runtime, or the size and the cap, never a
+    value of the line.
+
+    Args:
+        launcher: The runtime that would start the task.
+        line: The launch line, its newline included; None when the launch has none.
+
+    Raises:
+        RuntimeError: The runtime cannot deliver a line, or the line is over
+            ``CONST_LAUNCH_LINE_MAX_BYTES``.
+    """
+    if line is None:
+        return
+    if not getattr(launcher, 'delivers_launch_line', False):
+        runtime = getattr(launcher, 'name', '') or type(launcher).__name__
+        raise RuntimeError(
+            f"Refusing to run: the {runtime} runtime cannot deliver the launch line on the engine's stdin, "
+            "and the engine's secrets go nowhere else"
+        )
+    size = len(line) - 1 if line.endswith(b'\n') else len(line)
+    if size > CONST_LAUNCH_LINE_MAX_BYTES:
+        raise RuntimeError(
+            f'Refusing to run: the launch line is {size} bytes, over its cap of {CONST_LAUNCH_LINE_MAX_BYTES}'
+        )
 
 
 def task_argv(
-    spec: LaunchSpec, script: str, task_file: str, port: int, host: str, modelserver: Optional[str]
+    spec: LaunchSpec,
+    script: str,
+    task_file: str,
+    port: int,
+    host: str,
+    modelserver: Optional[str],
+    nodes_source: Optional[str] = None,
 ) -> List[str]:
     """
     The task's argv after the executable.
@@ -83,17 +261,22 @@ def task_argv(
         port: The port the task's ``/task/data`` listens on.
         host: The address it binds.
         modelserver: The model server address as the task dials it, if any.
+        nodes_source: The folder the task looks for a node in first (``--nodes=<folder>``), as the task sees
+            it: the node sources the server was started with, or, for a server started with none, the
+            launch's own nodes folder (``<env dir>/nodes``). None or '' passes no folder.
 
     Returns:
-        The argument list.
+        The argument list: the engine's own options first, the pipeline's (``spec.args``) last. Every parser
+        of a task's options takes the FIRST occurrence (the C++ options, rocketlib's ``hosting``, ``ai.node``),
+        and the engine drops a pipeline's own copy of each it sets besides (``CONST_ENGINE_SET_ARGS``).
     """
     # --autoterm: exit when parent dies (stdin closes)
-    args = [script, task_file, '--autoterm', '--monitor=app']
+    args = [script, task_file, CONST_AUTOTERM_FLAG, f'{CONST_MONITOR_FLAG}app']
     args.extend(
         [
-            f'--data_port={port}',
-            f'--data_host={host}',
-            f'--data_token_sha256={spec.token_sha256}',
+            f'{CONST_DATA_PORT_FLAG}{port}',
+            f'{CONST_DATA_HOST_FLAG}{host}',
+            f'{CONST_DATA_TOKEN_FLAG}{spec.token_sha256}',
         ]
     )
     if spec.hosted:
@@ -101,9 +284,62 @@ def task_argv(
     if spec.shared_host:
         args.append(CONST_SHARED_HOST_CHILD_FLAG)
     if modelserver:
-        args.append(f'--modelserver={modelserver}')
+        args.append(f'{MODEL_SERVER_FLAG}{modelserver}')
+    # The node sources the server looks in first: its tasks look in the same folder. A server with none
+    # passes the launch's own nodes folder
+    if nodes_source:
+        args.append(f'{CONST_NODES_SOURCE_FLAG}{nodes_source}')
+    # The server's settings for its tasks, each only when the operator set it
+    for flag, value in (
+        (OAUTH_BROKER_FLAG, spec.oauth_broker),
+        (MEDIA_FFMPEG_FLAG, spec.media_ffmpeg),
+        (MEDIA_FFMPEG_TIMEOUT_FLAG, spec.media_ffmpeg_timeout),
+    ):
+        if value:
+            args.append(f'{flag}{value}')
+    # The flag only, never the line: the engine waits for it on stdin
+    if spec.launch_line is not None:
+        args.append(CONST_LAUNCH_LINE_FLAG)
     args.extend(spec.args)
     return args
+
+
+async def wait_through_cancels(future: asyncio.Future[Any]) -> None:
+    """
+    Wait for ``future`` to end, through every cancel of the caller meanwhile.
+
+    For a caller that must not end before what it started has ended: a
+    runtime's start that removes what it made, a create the runtime answers.
+    The caller's cancels are taken here, not raised: it raises its own.
+
+    Args:
+        future: What to wait for.
+    """
+    while not future.done():
+        try:
+            await asyncio.wait([future])
+        except asyncio.CancelledError:
+            pass
+
+
+async def finish_through_cancels(work: Awaitable[T]) -> T:
+    """
+    Run ``work`` to its end in a task of its own, through every cancel of the caller meanwhile.
+
+    For a rollback: a stop cancels a start once, and one that comes while a
+    start that failed undoes what it made would cut that short, with nothing
+    left to give back what stays. The cancels are taken here; the caller
+    raises its own failure after.
+
+    Args:
+        work: What to run, not started yet.
+
+    Returns:
+        Its result; its own error is raised.
+    """
+    running = asyncio.ensure_future(work)
+    await wait_through_cancels(running)
+    return running.result()
 
 
 class Launch(abc.ABC):
@@ -136,6 +372,30 @@ class Launch(abc.ABC):
     def returncode(self) -> Optional[int]:
         """The task's exit code, or None while it runs."""
 
+    @property
+    def lost(self) -> Optional[str]:
+        """What the runtime saw of a task it lost, for the task's console; else None.
+
+        Read for a task that ended without reporting it (no ``>EXIT``) and that
+        nobody asked to stop.
+        """
+        return None
+
+    async def oom_killed(self) -> bool:
+        """Whether the kernel's out-of-memory killer ended the task, as only a container's runtime can tell.
+
+        Asked only of a task that ended by SIGKILL without reporting it.
+        """
+        return False
+
+    @property
+    def ended_before_kill(self) -> bool:
+        """Whether the task had ended by itself when the engine's kill came, so its exit code is its own.
+
+        Only a runtime that looks before it kills can tell; the others say no.
+        """
+        return False
+
     @abc.abstractmethod
     async def wait(self) -> int:
         """Wait for the task to exit and return its exit code."""
@@ -162,6 +422,21 @@ class Launcher(abc.ABC):
 
     # The runtime's name, as given to --runtime
     name: str = ''
+
+    # Whether the runtime writes the launch line to the task's stdin. A
+    # runtime that cannot is refused every launch that has one
+    # (check_launch_line): no runtime says so by default. docker delivers it
+    # through the attached `start -a -i`, k8s through `kubectl attach -i`
+    # after the start stream
+    delivers_launch_line: bool = False
+
+    # The task cannot see the engine's files, so TaskEngine says what it needs from them.
+    # A CLI process carries its stdio, so the task can be cut off from the engine while it runs.
+    # Its runtime reports a signal that ended the task, a Linux process, as 128 plus the signal's number
+    isolated: bool = False
+
+    async def prepare(self) -> None:
+        """One-time work before the first task; ``TaskServer`` runs it at start."""
 
     @property
     @abc.abstractmethod

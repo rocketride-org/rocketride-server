@@ -12,22 +12,32 @@ The node has no data lanes and exposes a creation call plus a follow-up refineme
 
 ## As a tool
 
-The prefix defaults to `v0`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_v0_1.generate_ui` for a node with id `tool_v0_1`).
 
 | Function | Description |
 |---|---|
-| `v0.generate_ui` | Generate UI from required natural-language `prompt`. |
-| `v0.refine_ui` | Send required `prompt` and required `chat_id` to refine an earlier generation. |
+| `generate_ui` | Generate UI from required natural-language `prompt`. |
+| `refine_ui` | Send required `prompt` and required `chat_id` to refine an earlier generation. |
 
 Both functions return `success`, `chat_id`, primary `code`, all `files`, and `demo_url`. Keep the returned chat ID for later refinements. Missing or blank required arguments raise validation errors; an API error, non-JSON response, unexpected payload, or response with no files raises an error instead of returning a success payload.
 
 ## Configuration
 
-The only configuration is the API key. The server name comes from the service prefix and does not need routine adjustment.
+The node takes no configuration of its own: choose a v0 connection for it (see Authentication).
 
 ## Authentication
 
-Set `apikey` to the Vercel v0 API key used in the Authorization Bearer header. Keep it secret; without it the node cannot call the API.
+The node has no `apikey` field and holds no key. Its service declares a `v0` credential,
+so the key is the one held by an **Agent Connections** connection of the v0 type: add one
+in Settings → Agent Connections with your Vercel v0 API key, then choose it for the node
+(for yourself, your team or the workspace). The node fetches its key when the pipeline
+starts; `ROCKETRIDE_V0_APIKEY` is not read. A pipeline started with no connection chosen for the node is refused with
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+
+Each request attempt has a 120-second timeout; timeouts, connection errors, 429 and 5xx
+responses are retried (four attempts in all, with exponential waits). A redirect is not
+followed: a 3xx from v0 raises as a tool error. The `chat_id` a refinement sends is
+escaped as one path segment, so it can only ever name a chat.
 
 ## Upstream docs
 
@@ -38,13 +48,11 @@ Set `apikey` to the Vercel v0 API key used in the Authorization Bearer header. K
 
 ## Schema
 
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `tool_v0.apikey` | `string` | **API Key**<br/>Vercel v0 API key | `""` |
+_No configuration fields._
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

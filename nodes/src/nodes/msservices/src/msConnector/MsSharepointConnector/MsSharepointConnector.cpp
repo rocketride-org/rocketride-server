@@ -27,7 +27,7 @@ namespace engine::store::filter::msNode::msSharepointNode {
 MsSharepointNode::MsSharepointNode() : MsNode() {}
 
 MsSharepointNode::MsSharepointNode(std::shared_ptr<MsConfig> msConfig)
-    : MsNode(msConfig, nullptr) {}
+    : MsNode(msConfig) {}
 
 MsSharepointNode::~MsSharepointNode() {}
 
@@ -99,10 +99,11 @@ ErrorOr<Text> MsSharepointNode::getUploadSession(
     web::json::value values = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (!hasField(values, "uploadUrl"))
+    if (auto ccode = graphObject(values, "an upload session")) return ccode;
+    if (!values.has_string_field(U_STRING_T("uploadUrl")))
         return MONERR(warning, Ec::Warning, "request failed to upload");
 
-    return getValue(values, "uploadUrl").as_string();
+    return Text{graphText(values, "uploadUrl")};
 }
 
 //------------------------------------------------------------------
@@ -244,9 +245,11 @@ ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadInChunksFile(
     const Text &url) noexcept {
     unsigned short int retries = 0;
     web::http::status_code statusCode;
+    // A download link that is not an http(s) URL (empty, say) fails the
+    // object, never std::terminate
+    auto downloadClient = graphClient(U_STRING_T(url), "a download link");
+    if (!downloadClient) return downloadClient.ccode();
     while (retries < SHAREPOINT_MAX_RETRIES) {
-        http_client downloadClient(U_STRING_T(url));
-
         m_endOfByte = m_startOfByte + SharePointDownloadDefaultPartSize;
         m_endOfByte = m_endOfByte <= m_totalSize ? m_endOfByte : m_totalSize;
 
@@ -258,14 +261,49 @@ ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadInChunksFile(
                        U_STRING_T("-") +
                        U_STRING_T(std::to_string(m_endOfByte - 1)));
 
-        auto ccode = request(downloadClient, methods::GET, header);
-        if (ccode.hasCcode()) return ccode.ccode();
+        auto ccode = request(**downloadClient, methods::GET, header);
+        // This loop counts the download's OWN tries. The overload makes one
+        // attempt now, so a part that could not reach Graph is retried here
+        // instead of failing the download on the first refused connection,
+        // which is what the overload's own retries did before
+        if (ccode.hasCcode()) {
+            if (++retries >= SHAREPOINT_MAX_RETRIES) return ccode.ccode();
+            waitBeforeNextRequest();
+            continue;
+        }
         http_response response = ccode.value();
         statusCode = response.status_code();
         // response code can be 200 or 206
         if (!(statusCode == status_codes::OK ||
               statusCode == status_codes::PartialContent)) {
+            // A REFUSAL IS NOT A FAILED ATTEMPT, here as in
+            // requestWithCallBack: Graph read this range request and said no
+            // (a download link that has expired, a permission the app does
+            // not have, an item that is gone), and the parts' own budget of
+            // asks gets the same answer each time while the object waits. A
+            // 408 and a 429 keep their retries, which is what a throttled
+            // download needs, and so does every 5xx
+            if (isDefinitiveRefusal(statusCode))
+                return APERR(Ec::Failed,
+                             "Download of file refused with response:",
+                             statusCode);
+
             retries++;
+
+            // AND IT WAITS BEFORE TRYING AGAIN. This branch counted a try and
+            // looped straight back, which was survivable only while the
+            // overload retried underneath it and waited there. With the
+            // overload making one attempt, ten throttled answers burned the
+            // whole budget in the time of ten round trips and the download
+            // failed - so a throttled Graph refused every part rather than
+            // slowing down. Retry-After decides the wait where the service
+            // sent one, as it does in requestWithCallBack
+            if (retries < SHAREPOINT_MAX_RETRIES) {
+                if (statusCode == status_codes::TooManyRequests)
+                    waitBeforeNextRequestThrottled(response);
+                else
+                    waitBeforeNextRequest();
+            }
         } else {
             m_startOfByte = m_endOfByte;
 
@@ -318,8 +356,9 @@ ErrorOr<Text> MsSharepointNode::getDownloadUrl(const Entry &entry) noexcept {
     web::json::value data = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (data.has_field(U_STRING_T("@microsoft.graph.downloadUrl"))) {
-        return data[U_STRING_T("@microsoft.graph.downloadUrl")].as_string();
+    if (auto ccode = graphObject(data, "a download link")) return ccode;
+    if (data.has_string_field(U_STRING_T("@microsoft.graph.downloadUrl"))) {
+        return Text{graphText(data, "@microsoft.graph.downloadUrl")};
     }
     return APERR(Ec::InvalidDocument, "Does not exists");
 }
@@ -342,7 +381,10 @@ ErrorOr<Text> MsSharepointNode::getDownloadUrl(const Entry &entry) noexcept {
 Error MsSharepointNode::uploadFileInParts(const Text &url,
                                           memory::Data<Byte> &body) noexcept {
     m_endOfByte += body.size();
-    http_client uploadClient(U_STRING_T(url));
+    // An upload link that is not an http(s) URL (empty, say) fails the
+    // object, never std::terminate
+    auto uploadClient = graphClient(U_STRING_T(url), "an upload link");
+    if (!uploadClient) return uploadClient.ccode();
     http_headers header;
     header.add(U_STRING_T("Content-Range"),
                utility::string_t() + U_STRING_T("bytes ") +
@@ -355,7 +397,7 @@ Error MsSharepointNode::uploadFileInParts(const Text &url,
     const RequestCallBack requestCallBack =
         [this, &uploadClient, &body,
          &header]() -> ErrorOr<const http_response> {
-        return request(uploadClient, methods::PUT, body, header);
+        return request(**uploadClient, methods::PUT, body, header);
     };
 
     auto ccode = requestWithCallBack(requestCallBack, CODES_FOR_FILE_CREATED,
@@ -408,48 +450,71 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
 
     auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK,
                                      SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Site id failed");
+    // WITH THE CAUSE, and the cause's own code. "Site id failed" alone threw
+    // away everything the request had to say - a refused connection, a
+    // tenant that is not this source's, a permission the app does not have -
+    // and left a person with a sentence naming no reason at all
+    if (ccode.hasCcode())
+        return MONERR(warning, ccode.ccode().code(),
+                      "the site id could not be read:",
+                      ccode.ccode().message());
 
     response = ccode.value();
 
     web::json::value responseValues = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (!hasField(responseValues, "value")) {
-        return MONERR(warning, Ec::Warning, "There are no sites");
-    }
-    web::json::array values = getValue(responseValues, "value").as_array();
-    for (auto &value : values) {
+    auto values = graphValues(responseValues, "the list of sites");
+    if (!values) return values.ccode();
+    for (auto &value : *values) {
         Text siteId = findSiteId(value, siteName);
         if (!siteId.empty()) return siteId;
     }
-    while (hasField(responseValues, "@odata.nextLink")) {
-        http_client tempClient(
-            getValue(responseValues, "@odata.nextLink").as_string(),
-            getHttpConfig());
+    // Each page names the next: the loop reads the page it just fetched (it
+    // read the first page's link forever before, so a site past page one
+    // was fetched without end), up to a cap
+    size_t pages = 1;
+    while (responseValues.has_string_field(U_STRING_T("@odata.nextLink"))) {
+        if (++pages > SHAREPOINT_MAX_PAGES)
+            return MONERR(warning, Ec::Warning,
+                          "Site lookup stopped after", SHAREPOINT_MAX_PAGES,
+                          "pages of sites without finding", siteName);
+        auto tempClient =
+            graphClient(graphText(responseValues, "@odata.nextLink"),
+                        "a next page's link", getHttpConfig());
+        if (!tempClient) return tempClient.ccode();
         http_response responseNextLink;
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(tempClient, methods::GET);
+            return request(**tempClient, methods::GET);
         };
 
         auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
                                          SHAREPOINT_MAX_RETRIES);
+        // With the cause, as the first page's read above
         if (ccode.hasCcode())
-            return MONERR(warning, Ec::Warning, "Site id failed");
+            return MONERR(warning, ccode.ccode().code(),
+                          "a next page of sites could not be read:",
+                          ccode.ccode().message());
 
         response = ccode.value();
 
-        web::json::value responseValues = extract_data<web::json::value>(
+        responseValues = extract_data<web::json::value>(
             response, [](http_response &res) { return res.extract_json(); });
-
-        values = getValue(responseValues, "value").as_array();
-        for (auto &value : values) {
+        values = graphValues(responseValues, "the list of sites");
+        if (!values) return values.ccode();
+        for (auto &value : *values) {
             Text siteId = findSiteId(value, siteName);
             if (!siteId.empty()) return siteId;
         }
     }
-    return MONERR(warning, Ec::Warning, "Site with name:", siteName,
+    // A next link of another type: the list goes on past it, so the site
+    // was not looked for in all of it, never "not found"
+    if (graphNextLinkMalformed(responseValues))
+        return APERR(Ec::InvalidJson,
+                     "Microsoft Graph's answer to the list of sites names a "
+                     "next link that is not a string");
+    return MONERR(warning, Ec::NotFound, "Site with name:", siteName,
                   " not found");
 }
 
@@ -478,11 +543,12 @@ ErrorOr<Text> MsSharepointNode::getDriveRoot(const Text &siteId,
     web::json::value values = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (!hasField(values, "id")) {
+    if (auto ccode = graphObject(values, "a drive's root")) return ccode;
+    if (!values.has_string_field(U_STRING_T("id"))) {
         return MONERR(warning, Ec::Warning, "Root does not exists for ",
                       siteId);
     }
-    return getValue(values, "id").as_string();
+    return Text{graphText(values, "id")};
 }
 
 //-----------------------------------------------------------------
@@ -559,28 +625,32 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
     web::json::value responseValues = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (!hasField(responseValues, "value")) {
-        return APERR(Ec::Failed, "There are no sites");
-    }
+    auto values = graphValues(responseValues, "a list of items");
+    if (!values) return values.ccode();
 
-    web::json::array values = getValue(responseValues, "value").as_array();
-
-    for (auto &value : values) {
-        if (!hasField(value, "id")) {
+    for (auto &value : *values) {
+        if (!value.has_string_field(U_STRING_T("id"))) {
             continue;
         }
-        ids.push_back(getValue(value, "id").as_string());
+        ids.push_back(graphText(value, "id"));
     }
 
-    while (hasField(responseValues, "@odata.nextLink")) {
+    // Each page names the next: the loop reads the page it just fetched (the
+    // first page's link was read forever before), up to a cap
+    size_t pages = 1;
+    while (responseValues.has_string_field(U_STRING_T("@odata.nextLink"))) {
+        if (++pages > SHAREPOINT_MAX_PAGES)
+            return MONERR(warning, Ec::Warning, "Item lookup stopped after",
+                          SHAREPOINT_MAX_PAGES, "pages");
         http_request requestNextLink(methods::GET);
-        http_client tempClient(
-            getValue(responseValues, "@odata.nextLink").as_string(),
-            getHttpConfig());
+        auto tempClient =
+            graphClient(graphText(responseValues, "@odata.nextLink"),
+                        "a next page's link", getHttpConfig());
+        if (!tempClient) return tempClient.ccode();
         http_response responseNextLink;
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
-            return request(tempClient, methods::GET);
+            return request(**tempClient, methods::GET);
         };
 
         auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
@@ -589,17 +659,23 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
             return MONERR(warning, Ec::Warning, "Items not found");
         response = ccode.value();
 
-        web::json::value responseValues = extract_data<web::json::value>(
+        responseValues = extract_data<web::json::value>(
             response, [](http_response &res) { return res.extract_json(); });
-
-        values = getValue(responseValues, "value").as_array();
-        for (auto &value : values) {
-            if (!hasField(value, "id")) {
+        values = graphValues(responseValues, "a list of items");
+        if (!values) return values.ccode();
+        for (auto &value : *values) {
+            if (!value.has_string_field(U_STRING_T("id"))) {
                 continue;
             }
-            ids.push_back(getValue(value, "id").as_string());
+            ids.push_back(graphText(value, "id"));
         }
     }
+    // A next link of another type: the list goes on past it, never a short
+    // list taken as all of it
+    if (graphNextLinkMalformed(responseValues))
+        return APERR(Ec::InvalidJson,
+                     "Microsoft Graph's answer to a list of items names a "
+                     "next link that is not a string");
     return ids;
 }
 
@@ -666,16 +742,15 @@ void MsSharepointNode::clearSizes() noexcept {
 //------------------------------------------------------------------
 Text MsSharepointNode::findSiteId(web::json::value &value,
                                   const Text &siteName) noexcept {
-    if (!hasField(value, "id")) {
+    if (!value.has_string_field(U_STRING_T("id"))) {
         return {};
     }
     if (hasField(value, "displayName")) {
-        if (0 == Utf8icmp(siteName,
-                          Text(getValue(value, "displayName").as_string())))
-            return getValue(value, "id").as_string();
+        if (0 == Utf8icmp(siteName, Text(graphText(value, "displayName"))))
+            return graphText(value, "id");
     } else if (hasField(value, "name")) {
-        if (0 == Utf8icmp(siteName, Text(getValue(value, "name").as_string())))
-            return getValue(value, "id").as_string();
+        if (0 == Utf8icmp(siteName, Text(graphText(value, "name"))))
+            return graphText(value, "id");
     }
     return {};
 }
@@ -699,6 +774,26 @@ Error MsSharepointNode::getItemsAndFolders(
     // Get the siteName, path format "/siteName/filepath"
     Text siteName = path.at(SITENAME_POS);
     MsContainer allItems;
+
+    // A FAILED DRIVE'S PENDING ENTRIES NEVER REACH THE NEXT DRIVE. `entries`
+    // belongs to the SITE: the caller passes one list through every drive of
+    // the site in turn. This call pushes the drive's own entry before the
+    // first request, so a drive that failed early (no root, a refused
+    // listing) left that entry in the list, and the NEXT drive's call handed
+    // it out with its own - a drive's container appearing inside another
+    // drive's listing. Anything this call added and did not hand out is
+    // removed when it fails. Success is left exactly as it was
+    struct Pending {
+        std::list<Entry> &list;
+        size_t keep;
+        bool failed = true;
+
+        ~Pending() {
+            if (failed)
+                while (list.size() > keep) list.pop_back();
+        }
+    } pending{entries, entries.size()};
+
     Entry driveEntry = getDriveInfo(siteId, driveInfo);
     entries.push_back(driveEntry);
     // Create a root entry, root entry name is changed at the end to siteId
@@ -726,9 +821,10 @@ Error MsSharepointNode::getItemsAndFolders(
         if (auto ccode =
                 getParents(siteId, driveInfo, itemId, path, parentsContainer))
             return ccode;
-        entries.splice(entries.end(),
-                       getEntries(parentsContainer, rootUniqueId, path.str(),
-                                  driveEntry.uniqueName()));
+        auto parents = getEntries(parentsContainer, rootUniqueId, path.str(),
+                                  driveEntry.uniqueName());
+        if (!parents) return parents.ccode();
+        entries.splice(entries.end(), *parents);
     }
 
     auto syncTokenPath = getSyncToken(itemId);
@@ -736,8 +832,11 @@ Error MsSharepointNode::getItemsAndFolders(
 
     // call back to add entries
     const ScanCallBack &callbackfn = [&](MsContainer &msContainer) -> Error {
+        // A page with an item it cannot name fails the listing, none of the
+        // page handed out
         auto valuesPath = getEntries(msContainer, rootUniqueId, path.str(),
                                      driveEntry.uniqueName(), itemId);
+        if (!valuesPath) return valuesPath.ccode();
 
         // Set the delta type for root
         if (entries.size())
@@ -745,7 +844,7 @@ Error MsSharepointNode::getItemsAndFolders(
                                                 ? Entry::SyncScanType::DELTA
                                                 : Entry::SyncScanType::FULL);
 
-        entries.splice(entries.end(), valuesPath);
+        entries.splice(entries.end(), *valuesPath);
         // for all entries call the callback
         while (!entries.empty()) {
             if (auto ccode = callback(entries.front())) {
@@ -765,6 +864,7 @@ Error MsSharepointNode::getItemsAndFolders(
 
     setSyncToken(itemId, itemValues.syncToken());
 
+    pending.failed = false;
     return {};
 }
 ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(
@@ -776,12 +876,27 @@ ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(
     http_headers header;
     header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=1000"));
 
-    auto ccode = requestValues(methods::GET,
-                               Text("sites/" + siteId + "/drives"), header);
+    // A 404 is ACCEPTED here, so it reaches the check below. Without that it
+    // was retried ten times as a failure and arrived as a plain error with
+    // the status gone, and the NotFound branch below - the whole point of
+    // this fix - could never run
+    auto ccode =
+        requestValues(methods::GET, Text("sites/" + siteId + "/drives"), header,
+                      CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA);
     if (ccode.hasCcode()) return ccode.ccode();
 
     MsContainer values = ccode.value();
     if (values.getStatusCode() != status_codes::OK) {
+        // GRAPH'S 404 FOR A SITE'S DRIVE LIST IS AN ABSENCE, NOT A FAILURE.
+        // Every non-OK status answered Ec::Failed, so a site Graph has no
+        // drive list for failed the whole scan - while the caller already has
+        // a branch for exactly that case ("No drives found in site", then on
+        // to the next site), and it reaches that branch only on Ec::NotFound.
+        // Any OTHER status is still a failure, and a sign-in that failed no
+        // longer arrives anywhere as NotFound either, so this code now means
+        // absence and nothing else
+        if (values.getStatusCode() == status_codes::NotFound)
+            return APERR(Ec::NotFound, "The site has no drive list:", siteId);
         return APERR(Ec::Failed,
                      "Request failed with error code:", values.getStatusCode());
     }
@@ -789,9 +904,10 @@ ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(
     for (auto &allValues : values.getValues()) {
         for (auto &it : allValues) {
             DriveInfo drive;
-            if (hasField(it, "id") && hasField(it, "name")) {
-                drive.driveId = it[U_STRING_T("id")].as_string();
-                drive.driveName = it[U_STRING_T("name")].as_string();
+            if (it.has_string_field(U_STRING_T("id")) &&
+                it.has_string_field(U_STRING_T("name"))) {
+                drive.driveId = graphText(it, "id");
+                drive.driveName = graphText(it, "name");
                 drives.push_back(drive);
             }
         }
@@ -824,9 +940,10 @@ ErrorOr<const std::list<SiteInfo>> MsSharepointNode::getAllSites() noexcept {
     for (auto &allValues : values.getValues()) {
         for (auto &it : allValues) {
             SiteInfo site;
-            if (hasField(it, "id") && hasField(it, "displayName")) {
-                site.siteId = it[U_STRING_T("id")].as_string();
-                site.siteName = it[U_STRING_T("displayName")].as_string();
+            if (it.has_string_field(U_STRING_T("id")) &&
+                it.has_string_field(U_STRING_T("displayName"))) {
+                site.siteId = graphText(it, "id");
+                site.siteName = graphText(it, "displayName");
                 sites.push_back(site);
             }
         }
@@ -850,6 +967,12 @@ Error MsSharepointNode::getAllSitesAndItems(
     const msNode::GetSyncTokenCallBack &getSyncToken) noexcept {
     auto sites = getAllSites();
     if (sites.hasCcode()) return sites.ccode();
+
+    // A drive whose listing failed (its first page, a later one, or the
+    // list of a site's drives): the other sites and drives are scanned,
+    // then the scan reports the first failure rather than succeed without
+    // it. Graph's 404 (Ec::NotFound) is an empty drive, not a failure
+    Error failed;
     for (auto site : sites.value()) {
         // skip the onedrive, if siteId contains my.sharepoint.com then it is
         // onedrive
@@ -860,6 +983,8 @@ Error MsSharepointNode::getAllSitesAndItems(
         entries.push_back(siteEntry);
         auto allDrives = getAllDrives(site.siteId);
         if (allDrives.hasCcode()) {
+            if (!(allDrives.ccode() == Ec::NotFound) && !failed)
+                failed = allDrives.ccode();
             MONERR(warning, Ec::Warning,
                    "No drives found in site:", site.siteName);
             continue;
@@ -867,11 +992,13 @@ Error MsSharepointNode::getAllSitesAndItems(
         for (auto drive : allDrives.value()) {
             if (auto ccode =
                     getItemsAndFolders(entries, drive, path, site.siteId,
-                                       callback, setSyncToken, getSyncToken))
+                                       callback, setSyncToken, getSyncToken)) {
+                if (!(ccode == Ec::NotFound) && !failed) failed = ccode;
                 continue;
+            }
         }
     }
-    return {};
+    return failed;
 }
 
 //-----------------------------------------------------------------
@@ -960,7 +1087,8 @@ ErrorOr<Entry> MsSharepointNode::getMetaData(const Text &siteId,
     auto requests = requestValue(methods::GET, urlMeta);
     if (requests.hasCcode()) return requests.ccode();
     auto itemEntry = MsSharepointNode::getEntries(requests.value());
-    if (itemEntry.size() == 1) return itemEntry.back();
+    if (!itemEntry) return itemEntry.ccode();
+    if (itemEntry->size() == 1) return itemEntry->back();
     return APERR(Ec::RequestFailed, "Item not found", itemId);
 }
 
@@ -987,34 +1115,49 @@ ErrorOr<Text> MsSharepointNode::getItemPath(const Text &siteId,
         return request(methods::GET, urlMeta);
     };
 
+    // A request that failed (retries spent) is an error stat fails the
+    // object with; Graph's answer that the item is not where it was is
+    // Ec::NotFound, which alone stat reports deleted
     auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
                                      SHAREPOINT_MAX_RETRIES);
     if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not found");
+        return MONERR(warning, Ec::Warning,
+                      "Item lookup failed:", ccode.ccode().message());
     response = ccode.value();
     if (response.status_code() != status_codes::OK) {
-        return MONERR(warning, Ec::Warning, "Items not found",
+        return MONERR(warning, Ec::NotFound, "Items not found",
                       response.status_code());
     }
     web::json::value value = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    web::json::value parentIdObject;
-    if (value.has_field(U_STRING_T("parentReference")))
-        parentIdObject = value[U_STRING_T("parentReference")];
-    else
-        return MONERR(warning, Ec::Warning, "Items not found");
+    // An answer that is not an object is a failed lookup, not "not there"
+    // Graph answering 200 says the item is there: an answer without its
+    // parentReference.path (or one with no "root:" in it) cannot place it,
+    // and is a failed lookup, never "not there" (only its 404 is)
+    if (auto ccode = graphObject(value, "an item's lookup")) return ccode;
+    const auto noPath = [] {
+        return APERR(Ec::InvalidJson,
+                     "Microsoft Graph's answer to an item's lookup holds no "
+                     "parentReference.path under its drive's root");
+    };
+    if (!value.has_object_field(U_STRING_T("parentReference"))) return noPath();
+    const auto &parentIdObject = value.at(U_STRING_T("parentReference"));
+    if (!parentIdObject.has_string_field(U_STRING_T("path"))) return noPath();
 
-    if (parentIdObject.has_field(U_STRING_T("path"))) {
-        Text tempUrl = parentIdObject[U_STRING_T("path")].as_string();
-        auto pos = tempUrl.find(":");
-        // set the path as url, so that it is picked up by scan
-        if (pos == tempUrl.length() - 1)
-            return MONERR(warning, Ec::Warning, "Items not found");
-        else
-            return tempUrl.substr(pos + 1);
-    }
-    return MONERR(warning, Ec::Warning, "Items not found");
+    // The path names the drive's root, "/drive/root:" or "/drives/<id>/
+    // root:" (a segment "root:", whatever is before it), then the folders:
+    // none for an item at the drive's root, which is found, not "not found"
+    // (that read every root-level file as deleted), or "/" and the folders.
+    // Any other path (a colon after another name, "invalid:", or folders not
+    // after a "/") cannot place the item: a failed lookup, never the root
+    Text tempUrl = graphText(parentIdObject, "path");
+    const TextView rootMark = "root:";
+    auto pos = tempUrl.find(rootMark);
+    if (pos == Text::npos || (pos && tempUrl[pos - 1] != '/')) return noPath();
+    Text folders{tempUrl.substr(pos + rootMark.size())};
+    if (!folders.empty() && folders[0] != '/') return noPath();
+    return folders;
 }
 
 //------------------------------------------------------------------
@@ -1168,16 +1311,30 @@ ErrorOr<Text> MsSharepointNode::getItemId(const Text &siteId,
 
     auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
                                      SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode() ||
-        ccode.value().status_code() != web::http::status_codes::OK)
-        return MONERR(warning, Ec::Warning, "Item not found", siteId, path);
+    // Graph's 404 is "not there" (Ec::NotFound, which the scan does not
+    // report as a failure); a request that failed is the scan's error
+    if (ccode.hasCcode())
+        return MONERR(warning, Ec::Warning, "Item lookup failed:", path, "-",
+                      ccode.ccode().message());
+    if (ccode.value().status_code() != web::http::status_codes::OK)
+        return MONERR(warning, Ec::NotFound, "Item not found", siteId, path);
     response = ccode.value();
 
     web::json::value jsonData = extract_data<web::json::value>(
         response, [](http_response &res) { return res.extract_json(); });
 
-    if (hasField(jsonData, "id")) return getValue(jsonData, "id").as_string();
-    return {};
+    if (auto ccode = graphObject(jsonData, "an item's lookup by path"))
+        return ccode;
+    // Graph answering 200 names the item: an id missing, not a string or
+    // empty is a malformed answer, never an empty id (whose listing was
+    // then asked for at items//delta)
+    Text id{graphText(jsonData, "id")};
+    if (id.empty())
+        return APERR(Ec::InvalidJson,
+                     "Microsoft Graph's answer to an item's lookup by path "
+                     "holds no id:",
+                     path);
+    return id;
 }
 
 //-----------------------------------------------------------------
@@ -1220,16 +1377,20 @@ Error MsSharepointNode::getParents(const Text &siteId, const DriveInfo &drive,
         web::json::value values = extract_data<web::json::value>(
             response, [](http_response &res) { return res.extract_json(); });
 
-        if (!hasField(values, "parentReference")) {
+        if (auto ccode = graphObject(values, "a folder's lookup by path"))
+            return ccode;
+        if (!values.has_object_field(U_STRING_T("parentReference"))) {
             return MONERR(warning, Ec::Warning,
                           "Path does not exists: ", path.str());
         }
-        auto parentObject = getValue(values, "parentReference").as_object();
+        const auto parentId =
+            graphText(values.at(U_STRING_T("parentReference")), "id");
 
         web::json::value value = web::json::value::array(1);
         folderName.append("/");
         folderName.append(path.at(i));
-        values[U_STRING_T("parentFolderId")] = parentObject[U_STRING_T("id")];
+        values[U_STRING_T("parentFolderId")] =
+            web::json::value::string(parentId);
         values[U_STRING_T("url")] =
             web::json::value::string(U_STRING_T(folderName));
 
@@ -1277,7 +1438,8 @@ ErrorOr<Entry> MsSharepointNode::getMetaDataUsingPath(
     if (ccode.hasCcode()) return ccode.ccode();
     auto request = ccode.value();
     auto itemEntry = MsSharepointNode::getEntries(request);
-    if (itemEntry.size() == 1) return itemEntry.back();
+    if (!itemEntry) return itemEntry.ccode();
+    if (itemEntry->size() == 1) return itemEntry->back();
     return {};
 }
 }  // namespace engine::store::filter::msNode::msSharepointNode

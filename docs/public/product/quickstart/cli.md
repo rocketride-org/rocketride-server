@@ -22,7 +22,7 @@ them on every command:
 
 ```bash
 # Local engine: set the key the engine was started with. If the engine was
-# started without ROCKETRIDE_APIKEY, any non-empty value works. With no key at
+# started without RR_APIKEY, any non-empty value works. With no key at
 # all, commands fail with "No authorization provided".
 export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local
@@ -49,8 +49,8 @@ in the next steps.
 ```
 Starting pipeline from ./my-pipeline.pipe...
 Pipeline started.
-Token: tk_...
-Stop it with: rocketride stop --token tk_...
+Token: =control/1234abcd...
+Stop it with: rocketride stop --token =control/1234abcd...
 ```
 
 ## 3. Upload files through a pipeline

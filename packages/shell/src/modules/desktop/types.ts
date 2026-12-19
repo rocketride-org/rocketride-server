@@ -14,7 +14,8 @@
 // overrides, desktop remove, unsubscribe, subscription status — through an
 // internal default adapter; hosts only supply the app list and chrome.
 
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
+import type { IGuidedTourStop } from '../../components/guided-tour/GuidedTour';
 
 // =============================================================================
 // APP SHAPE
@@ -45,6 +46,16 @@ export interface DesktopApp {
 	registryVersion?: number;
 	/** True when the entry is a dev-overlay override (live watch build). */
 	dev?: boolean;
+	/**
+	 * `'pipe'` on an AGENT tile: a published pipeline (plan 9.1). The tile
+	 * opens `hostAppId` bound to `pipe` (`?pipe=<address>`); `id` is the
+	 * address and `moduleId` the host's module. Absent on an app.
+	 */
+	kind?: 'app' | 'pipe';
+	/** An agent tile's address `developerId.pipeId`. */
+	pipe?: string;
+	/** The app an agent tile opens. */
+	hostAppId?: string;
 }
 
 // =============================================================================
@@ -115,12 +126,41 @@ export interface DesktopAdapter {
 	 * 'reload-required' when only a fresh boot can register the change.
 	 */
 	applyVersionOverride?(appId: string, moduleId: string, override: DesktopVersionOverride | null): string | void;
-	/** Remove an app from the user's desktop (keeps any subscription). */
-	removeApp?(appId: string): void;
+	/**
+	 * Add a reachable app to the user's desktop (the first-use answer starts a
+	 * desktop with this). A returned promise that rejects tells the desktop the
+	 * add failed, and it names the app to the person.
+	 */
+	addApp?(appId: string): void | Promise<void>;
+	/**
+	 * Remove an app from the user's desktop (keeps any subscription). The
+	 * first-use answer waits for a returned promise; the tile's Remove does not.
+	 */
+	removeApp?(appId: string): void | Promise<void>;
 	/** Cancel a paid app's subscription (also removes it from the desktop). */
 	unsubscribeApp?(appId: string): void;
 	/** Subscription status for an app ('past_due' blocks launch). */
 	getStatus?(appId: string): string | undefined;
+}
+
+// =============================================================================
+// FIRST USE
+// =============================================================================
+
+/**
+ * What a host turns on for a user's first visit to the desktop. The guided
+ * tour always runs, once; what the workspace remembers about it is the
+ * shell's first-use record (components/workspace/firstUse).
+ */
+export interface DesktopFirstUse {
+	/**
+	 * Ask "How will you use RocketRide?" before the tour and start the
+	 * desktop from the answer (firstUseApps.ts). A host whose server already
+	 * fills a new desktop with everything it has leaves this off.
+	 */
+	askMode?: boolean;
+	/** Tour stops for the HOST's own chrome (its nav, its account menu), shown after the desktop's own. */
+	tourStops?: readonly IGuidedTourStop[];
 }
 
 // =============================================================================
@@ -132,8 +172,11 @@ export interface DesktopViewProps {
 	/** Apps to show, in render order (hosts filter/sort before passing). */
 	apps: DesktopApp[];
 	/**
-	 * Launch handler. Default: emit `shell:switchApp` on the connection
-	 * manager — correct for every in-shell host.
+	 * Launch handler for APP tiles. Default: emit `shell:switchApp` on the
+	 * connection manager — correct for every in-shell host. An agent tile
+	 * always opens its host app bound to its pipe (`shell:switchApp` with
+	 * `{ appId: hostAppId, params: { pipe } }`): an app id alone cannot
+	 * carry the binding.
 	 */
 	onLaunch?: (appId: string) => void;
 	/** First name for the greeting; omitted → the nameless greeting pools. */
@@ -161,8 +204,18 @@ export interface DesktopViewProps {
 	 * placing the version drop list (absent → the viewport top).
 	 */
 	popoverBoundarySelector?: string;
+	/** The line under the greeting while the desktop has tiles (default: "What do you want to do today?"). */
+	subtitle?: string;
 	/** Message for the zero-apps state. */
 	emptyMessage?: string;
+	/**
+	 * Opens the host's Catalog. Given, the grid ends with an "Add apps and
+	 * agents" tile that calls it, so an empty desktop still shows the way to
+	 * fill it.
+	 */
+	onAddApps?: () => void;
+	/** The first-run experience; omitted, the desktop shows none. */
+	firstUse?: DesktopFirstUse;
 	/**
 	 * Extra attributes spread onto the greeting heading — the one element
 	 * that carries the user's real first name. Hosts whose telemetry uses
@@ -173,4 +226,6 @@ export interface DesktopViewProps {
 	greetingAttrs?: Record<string, string>;
 	/** Extra styles merged onto the root (padding/width belong to the host). */
 	style?: CSSProperties;
+	/** Content the host shows above the app cards, at the page's width: for example the org's plan and token balance. Nothing is rendered when it is absent. */
+	aboveApps?: ReactNode;
 }

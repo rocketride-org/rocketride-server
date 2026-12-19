@@ -1,2 +1,4 @@
-# ChromaDB HTTP client only (not the full embedded database)
-chromadb-client
+# ChromaDB HTTP client only (not the full embedded database). Pinned: client.py sets
+# this version's Settings fields by name, and its CA file is read while this version
+# builds the client
+chromadb-client==1.5.9

@@ -114,18 +114,20 @@ def _write_pipe(tmp_path, name, obj):
 def _old_pipe():
     """A small but complete pipeline: webhook -> chat, with layout and version."""
     return {
+        'schema': 2,
         'version': 1,
         'viewport': {'x': 0, 'y': 0, 'zoom': 1},
         'components': [
             {
                 'id': 'a',
-                'provider': 'webhook',
+                'provider': 'rocketride.webhook',
                 'config': {'mode': 'Source'},
                 'ui': {'position': {'x': 0, 'y': 0}},
             },
             {
                 'id': 'b',
-                'provider': 'chat',
+                'provider': 'rocketride.chat',
+                # old shape on purpose: the diff compares configs; never started
                 'config': {'default': {'strlen': 512}},
                 'input': [{'lane': 'text', 'from': 'a'}],
                 'ui': {'position': {'x': 10, 'y': 10}},
@@ -141,7 +143,7 @@ def _new_pipe():
     pipe['components'].append(
         {
             'id': 'c',
-            'provider': 'qdrant',
+            'provider': 'rocketride.qdrant',
             'config': {},
             'input': [{'lane': 'vec', 'from': 'b'}],
             'ui': {'position': {'x': 20, 'y': 20}},
@@ -184,7 +186,7 @@ async def test_two_file_changes_exit_1(tmp_path, capsys):
     out = capsys.readouterr().out
     assert code == 1
     assert 'Nodes' in out
-    assert '+ c (qdrant)' in out
+    assert '+ c (rocketride.qdrant)' in out
     assert '+ b --vec--> c' in out
     assert 'config.default.strlen' in out
 
@@ -216,7 +218,7 @@ async def test_git_mode_diffs_against_ref(tmp_path, capsys, monkeypatch):
 
     out = capsys.readouterr().out
     assert code == 1
-    assert '+ c (qdrant)' in out
+    assert '+ c (rocketride.qdrant)' in out
 
 
 @pytest.mark.asyncio
@@ -391,7 +393,7 @@ async def test_json_output_is_pure_and_parseable(tmp_path, capsys):
     assert code == 1
     # stdout must be exactly one JSON document, nothing else.
     doc = json.loads(captured.out)
-    assert set(doc.keys()) == {'nodes', 'edges', 'viewport', 'summary'}
+    assert set(doc.keys()) == {'nodes', 'edges', 'pipeline', 'viewport', 'summary'}
     assert doc['summary']['has_semantic_changes'] is True
     # Without --include-layout the viewport is never enumerated.
     assert doc['viewport'] == []
@@ -489,7 +491,7 @@ async def test_exit_zero_forces_success_on_changes(tmp_path, capsys):
     out = capsys.readouterr().out
     # Changes are still reported, but the exit code is forced to 0 for non-gating use.
     assert code == 0
-    assert '+ c (qdrant)' in out
+    assert '+ c (rocketride.qdrant)' in out
 
 
 @pytest.mark.asyncio
@@ -508,7 +510,13 @@ async def test_exit_zero_does_not_mask_errors(tmp_path, capsys):
 
 def _nested_pipe_json(depth, leaf=0):
     """Construct real nested JSON without depending on the encoder's limit."""
-    return '{"components":[{"id":"n","provider":"p","config":{"deep":' + '[' * depth + str(leaf) + ']' * depth + '}}]}'
+    return (
+        '{"schema": 2, "components":[{"id":"n","provider":"p","config":{"deep":'
+        + '[' * depth
+        + str(leaf)
+        + ']' * depth
+        + '}}]}'
+    )
 
 
 def _cli_subprocess(tmp_path, arguments, *, limit=1000, prelude='', output_encoding='utf-8'):
@@ -688,7 +696,7 @@ def test_deep_one_sided_nesting_never_tracebacks_or_misreports(tmp_path, depth, 
     # error branch ran (the injection tests above prove that). Depth 2000 is beyond
     # the budget on every supported interpreter, so it must be refused.
     ordinary = tmp_path / 'ordinary.pipe'
-    ordinary.write_text('{"components":[{"id":"n","provider":"p","config":{}}]}', encoding='utf-8')
+    ordinary.write_text('{"schema": 2, "components":[{"id":"n","provider":"p","config":{}}]}', encoding='utf-8')
     nested = tmp_path / 'nested.pipe'
     nested.write_text(_nested_pipe_json(depth), encoding='utf-8')
     paths = [str(nested), str(ordinary)] if side == 'old' else [str(ordinary), str(nested)]
@@ -761,7 +769,7 @@ def test_deep_historical_nesting_never_tracebacks_or_misreports(tmp_path, exit_z
     path = tmp_path / 'pipeline.pipe'
     path.write_text(_nested_pipe_json(981), encoding='utf-8')
     init_repo(tmp_path, 'pipeline.pipe', message='nested fixture')
-    path.write_text('{"components":[{"id":"n","provider":"p","config":{}}]}', encoding='utf-8')
+    path.write_text('{"schema": 2, "components":[{"id":"n","provider":"p","config":{}}]}', encoding='utf-8')
 
     result = _cli_subprocess(tmp_path, ['--git', 'HEAD', str(path), '--json', *(['--exit-zero'] if exit_zero else [])])
 
@@ -829,7 +837,7 @@ def _text_pipe(tmp_path, name, value_literal):
     """Write a .pipe whose config value is the JSON string literal ``value_literal`` (escapes kept as text)."""
     path = tmp_path / name
     path.write_text(
-        '{"components":[{"id":"n","provider":"p","config":{"v":' + value_literal + '}}]}',
+        '{"schema": 2, "components":[{"id":"n","provider":"p","config":{"v":' + value_literal + '}}]}',
         encoding='utf-8',
     )
     return str(path)
@@ -1079,7 +1087,7 @@ async def test_dispatch_routes_diff_to_run_diff(tmp_path, capsys):
 
     out = capsys.readouterr().out
     assert code == 1
-    assert '+ c (qdrant)' in out
+    assert '+ c (rocketride.qdrant)' in out
 
 
 # =========================================================================
@@ -1115,7 +1123,7 @@ def _assert_one_safe_line(stderr):
 
 def _crafted_pipe(tmp_path, name, components):
     path = tmp_path / name
-    path.write_text(json.dumps({'components': components}), encoding='utf-8')
+    path.write_text(json.dumps({'schema': 2, 'components': components}), encoding='utf-8')
     return str(path)
 
 
@@ -1322,7 +1330,7 @@ def test_fail_leaves_text_that_is_already_safe_alone(capsys):
 
 def test_crafted_ids_reach_stderr_as_escapes_through_the_real_entry_point(tmp_path):
     (tmp_path / 'a.pipe').write_text(
-        json.dumps({'components': [{'id': _CRAFTED, 'provider': 'p'}, {'id': _CRAFTED, 'provider': 'p'}]}),
+        json.dumps({'schema': 2, 'components': [{'id': _CRAFTED, 'provider': 'p'}, {'id': _CRAFTED, 'provider': 'p'}]}),
         encoding='utf-8',
     )
 

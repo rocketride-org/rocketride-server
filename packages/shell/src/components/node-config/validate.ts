@@ -1,0 +1,367 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// =============================================================================
+
+// =============================================================================
+// NODE-CONFIG — descriptor validation (the browser half of rocketlib's resolver)
+// =============================================================================
+//
+// `rocketlib.resolveConfig` is the one validator the server runs at validate,
+// start and publish. The form runs the SAME rules inline so what the user sees
+// is what the server will say: required / type / enum / min / max / minLength /
+// maxLength / minItems / maxItems on every REACHABLE leaf, a stale selector
+// value is an error, an unknown key is an error, and a key under a branch that
+// is not selected is tolerated (kept, not validated).
+// =============================================================================
+
+import type { ServiceProperty } from 'rocketride';
+
+import { credentialFieldPaths, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
+import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, isFlagged, isGroup, isReachable, isSelector, splitPath } from './model';
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/** One validation problem, anchored to a leaf path where there is one. */
+export interface IConfigProblem {
+	/** The leaf path (empty for a problem with no single leaf, e.g. an unknown key's parent). */
+	path: string;
+	/** The human-readable message, in the server's wording. */
+	message: string;
+	/** The stored key has no place in the schema at all (the server's
+	 *  resolver refuses it the same way). */
+	unknownKey?: true;
+}
+
+// =============================================================================
+// Leaf validation
+// =============================================================================
+
+/** The longest value a schema's `pattern` is tested against when the leaf names
+ *  no maxLength of its own — rocketlib's `_PATTERN_SEARCH_LIMIT`, in the same
+ *  number, so the two halves refuse the same values. A search costs time in the
+ *  length of the value; past this the length is the answer and nothing is
+ *  searched. The longest patterned setting this tree ships is 65 characters. */
+const PATTERN_SEARCH_LIMIT = 1024;
+
+/**
+ * Checks one value against a leaf descriptor — the exact rules of rocketlib's
+ * `_validate_value`.
+ *
+ * Step 1: a required leaf needs a value. Step 2: a placeholder-bearing value
+ * is typed only once expanded, so it passes here. Step 3: type, enum, bounds.
+ *
+ * @param descriptor - The leaf (or param) descriptor.
+ * @param value - The effective value (stored ?? default).
+ * @returns The problem message, or null when the value fits.
+ */
+export function validateLeafValue(descriptor: Record<string, unknown>, value: unknown): string | null {
+	const kind = typeof descriptor.type === 'string' ? descriptor.type : '';
+
+	if (value === undefined || value === null || value === '') {
+		if (isFlagged(descriptor, 'required') && !UNCHECKED_TYPES.has(kind)) return 'is required';
+		return null;
+	}
+	if (UNCHECKED_TYPES.has(kind)) return null;
+
+	const mismatch = typeMismatch(kind, value);
+	if (mismatch) return mismatch;
+
+	const allowed = enumValues(descriptor);
+	if (allowed !== null && !allowed.includes(value)) return `must be one of ${allowed.map(String).join(', ')}`;
+
+	if (kind === 'number' || kind === 'integer') {
+		const numeric = value as number;
+		if (typeof descriptor.minimum === 'number' && numeric < descriptor.minimum) return `must be >= ${descriptor.minimum}`;
+		if (typeof descriptor.maximum === 'number' && numeric > descriptor.maximum) return `must be <= ${descriptor.maximum}`;
+		// The exclusive bounds, in the same words the engine refuses them with, so this form
+		// cannot approve a value the save rejects.
+		if (typeof descriptor.exclusiveMinimum === 'number' && numeric <= descriptor.exclusiveMinimum) {
+			return `must be > ${descriptor.exclusiveMinimum}`;
+		}
+		if (typeof descriptor.exclusiveMaximum === 'number' && numeric >= descriptor.exclusiveMaximum) {
+			return `must be < ${descriptor.exclusiveMaximum}`;
+		}
+	} else if (kind === 'string') {
+		const text = value as string;
+		// Counted in code points, the way the engine's len() counts them. A character outside the
+		// BMP is one character to Python and two units to a JavaScript string, so text.length
+		// would have this form refuse a name of 64 characters that the save takes.
+		const characters = [...text].length;
+		if (typeof descriptor.minLength === 'number' && characters < descriptor.minLength) return `must be at least ${descriptor.minLength} characters`;
+		if (typeof descriptor.maxLength === 'number' && characters > descriptor.maxLength) return `must be at most ${descriptor.maxLength} characters`;
+		// The form the schema asks for, in the same words the engine refuses it with, so this form
+		// cannot approve a value the save rejects. The length is bounded before the search for the
+		// reason the engine bounds it: a search costs time in the length of the value.
+		const pattern = typeof descriptor.pattern === 'string' ? descriptor.pattern : '';
+		if (pattern) {
+			if (typeof descriptor.maxLength !== 'number' && characters > PATTERN_SEARCH_LIMIT) {
+				return `must be at most ${PATTERN_SEARCH_LIMIT} characters`;
+			}
+			let matched = true;
+			try {
+				// `u`, because the patterns spell their characters \uNNNN and \xNN: without it a
+				// pair standing for one character outside the BMP is read as two, and a class
+				// would match half of one.
+				matched = new RegExp(pattern, 'u').test(text);
+			} catch {
+				// A pattern that does not compile is the schema's defect, not this value's, and
+				// refusing the value over it would be worse than checking nothing. It is caught
+				// where it can be fixed: a test compiles every pattern every node ships, in both
+				// engines.
+				matched = true;
+			}
+			if (!matched) {
+				// A leaf says its form in words with `patternDescription`, and that is what the
+				// field shows; the pattern is the fallback. Same words as the engine.
+				const says = descriptor.patternDescription;
+				return typeof says === 'string' && says ? says : `must have the form ${pattern}`;
+			}
+		}
+	} else if (kind === 'array') {
+		const list = value as unknown[];
+		if (typeof descriptor.minItems === 'number' && list.length < descriptor.minItems) return `must have at least ${descriptor.minItems} items`;
+		if (typeof descriptor.maxItems === 'number' && list.length > descriptor.maxItems) return `must have at most ${descriptor.maxItems} items`;
+		const item = arrayItem(descriptor as ServiceProperty);
+		if (item && typeof item.type === 'string' && item.type !== 'array' && item.type !== 'object') {
+			for (let index = 0; index < list.length; index++) {
+				const problem = validateLeafValue(item, list[index]);
+				if (problem) return `item ${index + 1} ${problem}`;
+			}
+		}
+	}
+	return null;
+}
+
+/**
+ * Type check in the server's terms.
+ *
+ * @param kind - The declared type.
+ * @param value - The value.
+ * @returns The mismatch message, or null.
+ */
+function typeMismatch(kind: string, value: unknown): string | null {
+	const checks: Record<string, (candidate: unknown) => boolean> = {
+		string: (candidate) => typeof candidate === 'string',
+		boolean: (candidate) => typeof candidate === 'boolean',
+		integer: (candidate) => typeof candidate === 'number' && Number.isInteger(candidate),
+		number: (candidate) => typeof candidate === 'number' && Number.isFinite(candidate),
+		array: (candidate) => Array.isArray(candidate),
+		object: (candidate) => candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate),
+	};
+	const check = checks[kind];
+	if (!check || check(value)) return null;
+	return `expects ${kind}`;
+}
+
+// =============================================================================
+// Whole-config validation
+// =============================================================================
+
+/**
+ * Validates a node's stored config against its resolved schema — the rules of
+ * `rocketlib.resolveConfig`, minus the flatten (the form never needs the view).
+ *
+ * Step 0: a declared credential's fields are the credential's, typed in its
+ * Add form and kept in the keyring, so they are not the node's to validate.
+ * Step 1: every stored key must have a place in the schema (a leaf or a
+ * group/branch prefix); root `name` and a retired root key an old pipe may
+ * still carry (`RETIRED_ROOT_KEYS`) are tolerated.
+ * Step 2: a reachable selector must hold a declared branch.
+ * Step 3: every reachable leaf validates against its descriptor. A secret
+ * held securely elsewhere is the form's to excuse (its `heldSecrets`): the
+ * config alone never says a value is held.
+ *
+ * @param schema - The service's resolved schema (or the full service definition).
+ * @param config - The node's stored config.
+ * @returns The problems, empty when the config is valid.
+ */
+export function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined, provider?: string): IConfigProblem[] {
+	const declared = schema?.properties;
+	if (!schema || !Array.isArray(declared)) return [];
+
+	// Step 0: the node's own properties, without a declared credential's fields
+	const credentials = credentialsDeclOf(schema);
+	const properties = credentials ? withoutCredentialFields({ properties: declared, credentials }).properties : declared;
+	const problems: IConfigProblem[] = [];
+
+	const leaves = flattenLeaves(properties);
+	const byPath = new Map<string, ILeafEntry>(leaves.map((entry) => [entry.path, entry]));
+	const dotted = dottedNames(properties);
+	const { prefixes, names } = collectPrefixes(properties, leaves, dotted);
+
+	// Step 1: unknown keys
+	walkStored(config ?? {}, '', byPath, prefixes, names, problems, provider);
+
+	// Step 2: stale selector values
+	const stale = new Set<string>();
+	for (const entry of leaves) {
+		if (!isSelector(entry.property) || !isReachable(config, entry, byPath, dotted)) continue;
+		const choice = effectiveValue(config, entry.property, dotted);
+		const branches = enumValues(entry.property) ?? [];
+		if (!branches.includes(choice)) {
+			stale.add(entry.path);
+			problems.push({ path: entry.path, message: `is set to ${JSON.stringify(choice)}, which is not one of its options ${branches.map(String).join(', ')}` });
+		}
+	}
+
+	// Step 3: reachable leaves (a stale selector is already reported)
+	for (const entry of leaves) {
+		if (stale.has(entry.path) || !isReachable(config, entry, byPath, dotted)) continue;
+		const message = validateLeafValue(entry.property, effectiveValue(config, entry.property, dotted));
+		if (message) problems.push({ path: entry.path, message });
+	}
+
+	return problems;
+}
+
+/**
+ * Validates one leaf in context (used for the inline message under a field).
+ *
+ * @param schema - The service's resolved schema.
+ * @param config - The node's stored config.
+ * @param path - The leaf path.
+ * @returns The problem message, or null.
+ */
+export function validateLeafAt(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined, path: string): string | null {
+	return validateConfig(schema, config).find((problem) => problem.path === path)?.message ?? null;
+}
+
+// =============================================================================
+// Values left under a credential's fields
+// =============================================================================
+
+/**
+ * Whether a problem is a value still stored under one of the node's
+ * credential's own fields, left by a config written before the field moved to
+ * the connection (Qdrant's `url`). It stays an unknown key in
+ * {@link validateConfig}, as the server's resolver sees it. Only a save
+ * passes over it: the node's form has no field to clear it from, so it must
+ * not keep the node's own fields from saving.
+ *
+ * @param schema - The node's resolved schema (or the full service definition).
+ * @param problem - A problem {@link validateConfig} reported.
+ * @returns Whether the problem is such a value.
+ */
+export function isStaleCredentialValue(schema: Partial<INodeSchema> | undefined, problem: IConfigProblem): boolean {
+	if (!problem.unknownKey) return false;
+	const credentials = credentialsDeclOf(schema);
+	return credentials !== undefined && credentialFieldPaths(credentials).has(problem.path);
+}
+
+/**
+ * The config a save asks the server to validate: the stored config without
+ * the values {@link isStaleCredentialValue} passes over, which the server's
+ * resolver would refuse as unknown keys. The node keeps them (removing one
+ * is an edit of the pipeline file); only the check leaves them out.
+ *
+ * @param schema - The node's resolved schema (or the full service definition).
+ * @param config - The node's config.
+ * @returns The config without them (the same object when it holds none).
+ */
+export function withoutStaleCredentialValues(schema: Partial<INodeSchema> | undefined, config: IConfigTree): IConfigTree {
+	const stale = validateConfig(schema, config).filter((problem) => isStaleCredentialValue(schema, problem));
+	if (stale.length === 0) return config;
+	return stale.reduce((next, problem) => deleteAtPath(next, problem.path), config);
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/**
+ * Every prefix that may hold a stored block (group names, branch names, every
+ * ancestor of every leaf path) and every declared OWN name (so a dotted key
+ * that IS a declared name, such as a branch "gpt-5.2", is one segment).
+ */
+function collectPrefixes(properties: ServiceProperty[], leaves: ILeafEntry[], dotted: ReadonlySet<string>): { prefixes: Set<string>; names: Set<string> } {
+	const prefixes = new Set<string>();
+	const names = new Set<string>();
+	for (const { path, property } of leaves) {
+		const parts = splitPath(path, dotted);
+		for (let depth = 1; depth < parts.length; depth++) prefixes.add(parts.slice(0, depth).join('.'));
+		names.add(typeof property.name === 'string' && property.name ? property.name : parts[parts.length - 1]);
+	}
+	const walk = (list: ServiceProperty[] | undefined, prefix: string): void => {
+		for (const property of list ?? []) {
+			if (!property || typeof property !== 'object') continue;
+			if (isGroup(property)) {
+				const name = typeof property.name === 'string' ? property.name : '';
+				const groupPrefix = name ? `${prefix}${name}` : prefix.replace(/\.$/, '');
+				if (name) {
+					prefixes.add(groupPrefix);
+					names.add(name);
+				}
+				walk(property.properties as ServiceProperty[], name ? `${groupPrefix}.` : prefix);
+			} else if (isSelector(property) && typeof property.path === 'string') {
+				const level = property.path.includes('.') ? property.path.slice(0, property.path.lastIndexOf('.') + 1) : '';
+				for (const [value, branch] of Object.entries(property.enum as Record<string, { properties?: ServiceProperty[] }>)) {
+					prefixes.add(`${level}${value}`);
+					names.add(value);
+					walk(branch?.properties, `${level}${value}.`);
+				}
+			}
+		}
+	};
+	walk(properties, '');
+	return { prefixes, names };
+}
+
+/** Reports stored keys the schema has no place for (rocketlib `_flatten_conn_config`). */
+function walkStored(node: unknown, prefix: string, byPath: Map<string, ILeafEntry>, prefixes: Set<string>, names: Set<string>, problems: IConfigProblem[], provider?: string): void {
+	if (node === null || typeof node !== 'object' || Array.isArray(node)) {
+		if (node !== null && node !== undefined) problems.push({ path: prefix.replace(/\.$/, ''), message: 'must be a group of settings' });
+		return;
+	}
+	for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+		const path = `${prefix}${key}`;
+		// Several segments written as one flat dotted key are not what a reader
+		// addressed by path descends to: the value under a flat key is never
+		// reached, so the server's resolver refuses the flat form and only the
+		// nested shape is accepted (a dotted key that IS a declared name is one
+		// segment). The engine's sealing walk was the reader this rule was first
+		// written for, and a flat key left its secret unsealed; that walk is
+		// going, and the rule stands on the resolver.
+		if (key.includes('.') && !names.has(key)) {
+			problems.push({ path, message: `config key "${path}" must be written nested, not as one dotted key` });
+			continue;
+		}
+		if (byPath.has(path)) continue;
+		if (prefixes.has(path)) {
+			if (value !== null && value !== undefined) walkStored(value, `${path}.`, byPath, prefixes, names, problems, provider);
+			continue;
+		}
+		if (!prefix && (EDITOR_OWNED_KEYS.has(key) || RETIRED_ROOT_KEYS.has(key))) continue;
+		// A root `type` that only echoes the component's own provider, or is null, is what the
+		// server's resolver skips rather than refuses: many saved pipelines carry that echo, and
+		// refusing it here marked a node misconfigured for a pipeline the server runs. The echo
+		// is left out of the resolve and the stored config is not changed, so this editor does
+		// not add it and does not drop it either. A node that DECLARES `type` -- every source,
+		// and search_exa with its search mode -- never reaches this line, because a declared
+		// name is in `byPath` or `prefixes` above and is read and checked as its own setting.
+		// Any other value is still an unknown key, in the same words the resolver uses, and
+		// with no provider known only null is skipped.
+		if (!prefix && key === 'type' && (value === null || (!!provider && value === provider))) continue;
+		problems.push({ path, message: `unknown config key "${path}"`, unknownKey: true });
+	}
+}

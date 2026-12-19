@@ -43,9 +43,10 @@ import pytest
 
 tenki = pytest.importorskip('luxor_ai')  # the SDK's implementation package is still tenki_sandbox
 
+import grpc  # a dependency of luxor-ai, so installed with it
 from tenki_sandbox import errors as sdk_errors
 from tenki_sandbox._pb import pb
-from tenki_sandbox._transport import _STREAMING_OUT, GrpcConfig, GrpcSandboxRPC
+from tenki_sandbox._transport import _STREAMING_OUT, CHANNEL_OPTIONS, GrpcConfig, GrpcSandboxRPC
 from tenki_sandbox.client import build_create_session_request
 from tenki_sandbox import data_plane as data_plane_module
 from tenki_sandbox.data_plane import DataPlaneCredentialManager, GrpcDataPlaneRPC
@@ -170,6 +171,63 @@ def test_the_client_takes_an_explicit_key_endpoint_and_deadline_and_refuses_a_ke
         not {'create_session', 'get_session', 'resume_session', 'terminate_session', 'git_operation'} & _STREAMING_OUT
     )
     assert 'git_operation' not in GrpcDataPlaneRPC._methods
+
+
+class _Channel:
+    """In place of a gRPC channel: hands the stub inert methods, notes its close, and has no network."""
+
+    def __init__(self, built):
+        self._built = built
+
+    def close(self):
+        self._built.append(('closed', ()))
+
+    def __getattr__(self, name):
+        return lambda *args, **kwargs: None
+
+
+@pytest.mark.parametrize(
+    ('base_url', 'constructor'),
+    [('https://api.luxor.example', 'secure_channel'), ('http://api.localhost:9000', 'insecure_channel')],
+)
+def test_a_client_given_the_nodes_control_plane_builds_no_channel_of_its_own_and_follows_no_environment_proxy(
+    monkeypatch, base_url, constructor
+):
+    """The node's control plane reaches grpc's own channel constructor with the proxy lookup off, the SDK's kept."""
+    # Only grpc's channel constructors are replaced: they note what each channel was built with, and dial nothing
+    built = []
+
+    def recorder(name):
+        def build(target, *args, options=(), **kwargs):
+            built.append((name, tuple(options)))
+            return _Channel(built)
+
+        return build
+
+    for name in ('secure_channel', 'insecure_channel'):
+        monkeypatch.setattr(grpc, name, recorder(name))
+
+    rpc = shims.control_plane_rpc(auth_token='lx_mock-placeholder', base_url=base_url, timeout=60)
+    client = tenki.Client(auth_token='lx_mock-placeholder', base_url=base_url, timeout=60, rpc=rpc)
+    # One channel, the node's: given rpc, the client builds none of its own and sends every control-plane call there
+    assert [name for name, _ in built] == [constructor] and client._rpc is rpc
+    options = built[0][1]
+    assert ('grpc.enable_http_proxy', 0) in options
+    assert set(CHANNEL_OPTIONS) <= set(options)  # the SDK's keepalive, user agent and reply size still apply
+    client.close()
+    assert built[-1][0] == 'closed'
+
+
+def test_a_key_the_sdk_refuses_opens_no_control_plane_channel(monkeypatch):
+    """The SDK's own key check runs before the node's connection is built: a refused key opens nothing."""
+    built = []
+    for name in ('secure_channel', 'insecure_channel'):
+        monkeypatch.setattr(grpc, name, lambda *args, _name=name, **kwargs: built.append(_name) or _Channel([]))
+
+    # The SDK's own refusal (tenki_sandbox/_transport.py _validate_auth_token), not an import or attribute error
+    with pytest.raises(sdk_errors.InvalidAuthTokenError):
+        shims.control_plane_rpc(auth_token='not-a-tenki-key', base_url='https://api.luxor.example', timeout=60)
+    assert built == [], 'a channel was opened for a key the SDK refuses'
 
 
 def test_create_accepts_every_option_the_node_sends_and_none_it_must_not():
@@ -458,7 +516,7 @@ def test_a_run_counts_as_ended_once_its_exit_or_error_is_in_before_the_sdk_ends_
 
 
 def test_a_commands_first_answer_spares_file_calls_the_sdks_unbounded_check_and_a_resume_brings_it_back():
-    # Why the node runs a no-op command after every create and resume (IGlobal._warm_up).
+    # Why the node runs a no-op command after every create and resume (CallerSession._warm_up).
     plane = _DataPlane()
     session = _session(plane, verified=False)
     session.fs.stat('/home/tenki')
@@ -483,7 +541,7 @@ class _DeadlineExceeded(Exception):
 
 
 def test_a_resume_resets_the_data_plane_and_one_past_its_deadline_raises_resume_wait_timeout():
-    # A resume moves the session's data plane, so the node warms the session up again (IGlobal._warm_up).
+    # A resume moves the session's data plane, so the node warms the session up again (CallerSession._warm_up).
     class _Control:
         def resume_session(self, request):
             return pb.ResumeSessionResponse(session=pb.SandboxSession(id=request.session_id))
@@ -492,7 +550,7 @@ def test_a_resume_resets_the_data_plane_and_one_past_its_deadline_raises_resume_
     session._data_plane_rpc, session._data_plane_verified = _DataPlane(), True
     session.resume()
     assert session._data_plane_rpc is None and session._data_plane_verified is False
-    # Past the deadline it is not a CommandTimeoutError, which IGlobal._call checks for, so the node names it too.
+    # Past the deadline it is not a CommandTimeoutError, which CallerSession._call checks for, so the node names it too.
     session = tenki.Sandbox(
         SimpleNamespace(_rpc=SimpleNamespace(resume_session=lambda r: _raise(_DeadlineExceeded()))),
         tenki.SandboxInfo(id='sb-contract'),

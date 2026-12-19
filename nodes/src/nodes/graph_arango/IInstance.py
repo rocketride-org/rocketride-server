@@ -26,12 +26,12 @@ Instance-level state for the ArangoDB database node.
 
 Handles pipeline lane traffic (questions, table, answers), translates
 natural-language questions to AQL via the connected LLM, executes queries,
-and returns rows. Read-only by design.
+and returns rows. Read-only by design, except the ``execute`` tool, which runs
+raw AQL only when the node's ``allow_execute`` setting is on.
 """
 
 from __future__ import annotations
 
-import json
 from typing import Any, Dict, Optional
 
 from rocketlib import IInstanceBase, tool_function, error, warning
@@ -41,6 +41,14 @@ from rocketlib.types import IInvokeLLM
 
 from .IGlobal import DEFAULT_MAX_EXECUTE_ROWS, IGlobal
 from .utils import _parse_is_valid
+
+# What the caller gets for a question failure whose text the node did not write; the cause goes to
+# the log only, since an exception's text can carry the LLM's reply or a driver's internals
+_QUESTION_FAILED = 'Failed to answer the question'
+
+
+class _QuestionFailed(RuntimeError):
+    """A question failure with a message this node wrote for the caller, raised when no lane can carry it."""
 
 
 class IInstance(IInstanceBase):
@@ -107,7 +115,7 @@ class IInstance(IInstanceBase):
 
         aql = aql_result['aql']
         try:
-            rows = self.IGlobal._run_query(aql)
+            rows = self.IGlobal._run_query(aql, max_rows=self.settings['max_execute_rows'])
         except Exception as e:
             return {'error': str(e), 'aql': aql, 'rows': []}
         return {'rows': rows[:limit], 'aql': aql, 'row_limit': limit}
@@ -222,12 +230,94 @@ class IInstance(IInstanceBase):
             return {'error': result['error'], 'aql': aql, 'valid': False}
         return {'answer': aql, 'valid': False}
 
+    @tool_function(
+        input_schema={
+            'type': 'object',
+            'required': ['query'],
+            'properties': {'query': {'type': 'string', 'description': 'Raw AQL statement to execute.'}},
+        },
+        output_schema={
+            'type': 'object',
+            'properties': {
+                'rows': {'type': 'array', 'items': {'type': 'object'}},
+                'affected_rows': {'type': 'integer'},
+            },
+        },
+        description=(
+            'Execute a raw AQL statement against this ArangoDB database. '
+            'Bypasses LLM translation and the read-only gate, so writes are possible. '
+            'Disabled unless the node owner enables allow_execute.'
+        ),
+    )
+    def execute(self, args):
+        """Execute a raw AQL statement, bypassing translation and the read-only gate.
+
+        Args:
+            args (dict): ``query`` (str) — the raw statement; ``sql`` is accepted
+                in its place, which is the key ``client.database.query`` sends.
+
+        Returns:
+            dict: ``{'rows': [...], 'affected_rows': int}``.
+
+        Raises:
+            ValueError: execute is disabled for this node, the statement is
+                missing, or the call carries ``params``, a ``session_id`` or a
+                ``row_mode`` other than ``'object'`` (this node binds no values
+                and holds no transaction).
+        """
+        if args is not None and not isinstance(args, dict):
+            raise ValueError('Tool input must be a JSON object')
+        args = args or {}
+
+        # The gate is the node's setting on the IGlobal, never the call's
+        # settings, so a caller cannot turn raw AQL on for itself. A disabled
+        # node reports that first, whatever the arguments are.
+        if not self.IGlobal.allow_execute:
+            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+
+        key = 'sql' if 'query' not in args and 'sql' in args else 'query'
+        statement = args.get(key)
+        if not statement or not isinstance(statement, str) or not statement.strip():
+            raise ValueError(f'"{key}" is required and must be a non-empty string')
+
+        # client.database.query also forwards these options; refuse them rather
+        # than run the statement without its values or in another row shape.
+        if args.get('params'):
+            raise ValueError(
+                'execute: "params" is not supported by the ArangoDB node; write the values into the statement'
+            )
+        if args.get('session_id'):
+            raise ValueError('execute: the ArangoDB node has no transactions, so "session_id" is not supported')
+        if (args.get('row_mode') or 'object') != 'object':
+            raise ValueError('execute: the ArangoDB node returns row objects, so "row_mode" must be \'object\'')
+
+        # The row cap is the call's: a statement returning more rows fails rather than streaming them all
+        result = self.IGlobal._run_query_raw(statement, max_rows=self.settings['max_execute_rows'])
+        return {'rows': result.get('rows', []), 'affected_rows': result.get('affected_rows', 0)}
+
+    @tool_function(
+        input_schema={'type': 'object', 'properties': {}},
+        output_schema={
+            'type': 'object',
+            'properties': {'dialect': {'type': 'string', 'description': 'Graph engine identifier.'}},
+        },
+        description='Return the graph engine dialect (arango).',
+    )
+    def dialect(self, args):
+        """Return the graph engine dialect, so an SDK caller can tell it is talking to ArangoDB."""
+        return {'dialect': 'arango'}
+
     # ------------------------------------------------------------------
     # Pipeline lane handlers
     # ------------------------------------------------------------------
 
     def writeQuestions(self, question: Question) -> None:
-        """Translate a natural-language question to AQL, execute it, emit results."""
+        """Translate a natural-language question to AQL, execute it, emit results.
+
+        Every question takes this path whatever its ``QuestionType``: the
+        dialect and raw AQL are the ``dialect`` and ``execute`` tools, not
+        question types.
+        """
         question_text = question.questions[0].text if question.questions else None
 
         if not question_text:
@@ -236,39 +326,9 @@ class IInstance(IInstanceBase):
 
         lanes = self.instance.getListeners()
 
-        # DIALECT: dialect-discovery request — emit {'dialect': 'arango'} on the
-        # answers lane so SDK callers can tell they're talking to ArangoDB.
-        if question.type == QuestionType.DIALECT:
-            if 'answers' in lanes:
-                answer = Answer()
-                answer.setAnswer(json.dumps({'dialect': 'arango'}))
-                self.instance.writeAnswers(answer)
-            return
-
-        # EXECUTE: caller passes raw AQL; bypass LLM translation + safety check.
-        if question.type == QuestionType.EXECUTE:
-            if not self.IGlobal.allow_execute:
-                warning('QuestionType.EXECUTE is disabled for this node (set allow_execute=true to enable).')
-                return
-            try:
-                execute_result = self.IGlobal._run_query_raw(question_text)
-                rows = execute_result['rows']
-                affected = execute_result['affected_rows']
-                markdown = self._formatResultAsMarkdown(rows) if rows else None
-
-                if 'text' in lanes:
-                    self.instance.writeText(markdown if markdown else f'{affected} rows affected')
-
-                if 'table' in lanes and rows:
-                    self.instance.writeTable(markdown)
-
-                if 'answers' in lanes:
-                    answer = Answer()
-                    answer.setAnswer(json.dumps(execute_result, default=str))
-                    self.instance.writeAnswers(answer)
-            except Exception as e:
-                error(f'Error handling execute question: {e}')
-            return
+        # The lanes this question's answer has already reached: a failure after
+        # them goes only to the others, never after a real answer on the same lane
+        written = set()
 
         try:
             query_json = self._buildAqlQuery(question_text)
@@ -279,17 +339,24 @@ class IInstance(IInstanceBase):
             executed = is_valid and bool(aql)
 
             if executed:
-                result = self.IGlobal._run_query(aql)
+                result = self.IGlobal._run_query(aql, max_rows=self.settings['max_execute_rows'])
+            elif query_json.get('error'):
+                # Exhausted validation -> the EXPLAIN error, reported as the failure
+                # it is (never the rejected query as an answer)
+                self._emitFailure(str(query_json['error']), lanes, written)
+                return
             else:
-                # Off-topic question -> the LLM's text answer; exhausted validation
-                # -> the EXPLAIN error (don't emit the rejected query as an answer).
-                result = query_json.get('error') or aql
+                # Off-topic question -> the LLM's text answer
+                result = aql
 
+            # Each lane is recorded once its write has gone out
             if 'text' in lanes:
                 self.instance.writeText(str(result))
+                written.add('text')
 
             if 'table' in lanes and executed and result:
                 self.instance.writeTable(self._formatResultAsMarkdown(result))
+                written.add('table')
 
             if 'answers' in lanes:
                 answer = Answer()
@@ -298,9 +365,49 @@ class IInstance(IInstanceBase):
                 else:
                     answer.setAnswer(str(result))
                 self.instance.writeAnswers(answer)
+                written.add('answers')
 
         except Exception as e:
+            # A rejection above already failed the question with its own message
+            if isinstance(e, _QuestionFailed):
+                raise
+
+            # Any other failure: the cause goes to the log, and the caller learns the
+            # question failed, on the wired lanes the answer has not reached yet or
+            # (with none left to carry it) by the raise
             error(f'Error handling question: {e}')
+            self._emitFailure(_QUESTION_FAILED, [lane for lane in lanes if lane not in written])
+
+    def _emitFailure(self, message: str, lanes, written=None) -> None:
+        """
+        Report a failed question on the wired text and answers lanes.
+
+        Args:
+            message: The sentence the caller reads.
+            lanes: The wired output lanes.
+            written: When given, each lane is added to it once its write returned, so a
+                failure of a later write is not reported again on a lane this message reached.
+
+        Raises:
+            _QuestionFailed: Neither the text nor the answers lane is wired, so no
+                lane carries the failure; the question fails with ``message``
+                instead of completing with no output.
+        """
+        # A table carries no error: with no text or answers lane the object itself fails
+        if 'text' not in lanes and 'answers' not in lanes:
+            raise _QuestionFailed(message)
+
+        # The message goes out the way this node writes any text answer; each lane is recorded once its
+        # write has gone out, as an answer's lanes are
+        written = written if written is not None else set()
+        if 'text' in lanes:
+            self.instance.writeText(message)
+            written.add('text')
+        if 'answers' in lanes:
+            answer = Answer()
+            answer.setAnswer(message)
+            self.instance.writeAnswers(answer)
+            written.add('answers')
 
     # ------------------------------------------------------------------
     # AQL query building
@@ -312,7 +419,9 @@ class IInstance(IInstanceBase):
         last_error: Optional[str] = None
         result: Dict = {}
 
-        for attempt in range(self.IGlobal.max_validation_attempts):
+        # The retry budget is this call's: each attempt is an LLM round trip
+        max_attempts = self.settings['max_attempts']
+        for attempt in range(max_attempts):
             result = self._buildAqlQueryOnce(
                 question_text,
                 limit=limit,
@@ -333,15 +442,11 @@ class IInstance(IInstanceBase):
             if ok:
                 return result
 
-            warning(
-                f'AQL validation attempt {attempt + 1}/{self.IGlobal.max_validation_attempts} failed: {explain_error}'
-            )
+            warning(f'AQL validation attempt {attempt + 1}/{max_attempts} failed: {explain_error}')
             previous_aql = aql
             last_error = explain_error
 
-        warning(
-            f'AQL validation failed after {self.IGlobal.max_validation_attempts} attempt(s); marking the query invalid.'
-        )
+        warning(f'AQL validation failed after {max_attempts} attempt(s); marking the query invalid.')
         # Retries exhausted: the query never passed EXPLAIN, so it is NOT valid.
         # Flag it (and carry the last error) so callers report a failure rather
         # than treating a rejected query as valid.
@@ -394,8 +499,9 @@ class IInstance(IInstanceBase):
         question: Question = Question(type=QuestionType.QUESTION, role='You are a technical assistant.')
         question.addQuestion(question_text)
 
-        if self.IGlobal.db_description:
-            question.addContext(f'Database description: {self.IGlobal.db_description}')
+        db_description = self.settings['db_description']
+        if db_description:
+            question.addContext(f'Database description: {db_description}')
 
         if schema_description:
             question.addContext(schema_description)
@@ -466,8 +572,8 @@ class IInstance(IInstanceBase):
         data = []
 
         if isinstance(result, list) and result:
-            first = result[0]
-            if isinstance(first, dict):
+            # Columns only when every row has them: a projection returns null for a missing field
+            if all(isinstance(row, dict) for row in result):
                 # Union of keys across all rows (first-seen order) — ArangoDB is
                 # schemaless, so later rows may carry fields the first row lacks.
                 headers = []
@@ -476,7 +582,7 @@ class IInstance(IInstanceBase):
                         if key not in headers:
                             headers.append(key)
                 data = [[str(row.get(key, '')) for key in headers] for row in result]
-            elif isinstance(first, (list, tuple)):
+            elif all(isinstance(row, (list, tuple)) for row in result):
                 data = [[str(cell) for cell in row] for row in result]
             else:
                 data = [[str(row)] for row in result]

@@ -9,6 +9,13 @@ them into the pipeline on the `tags` lane, and can export, download or delete
 blobs as a target. It is marked internal, so it is not offered on the canvas and
 is reached through task or pipeline configuration only.
 
+The node's saved configuration holds no account key and no endpoint: what it
+keeps is an account label, the containers it may read, and which connection to
+ask for. When it opens, it asks the server for that **connection** (see
+Authentication below), builds its Blob client from the connection's own key and
+endpoint, and talks to the storage account directly. The key lives in that
+client for as long as the client does, and nowhere else.
+
 ## Lanes
 
 | Input | Output | Description |
@@ -17,15 +24,112 @@ is reached through task or pipeline configuration only.
 
 ## Configuration
 
-The account is addressed by name and shared key, and paths take the form
-`container/folder/*`. The first path component is always the container, and a
-wildcard there scans every container in the account.
+Paths take the form `container/folder/*`. The first path component is always
+the container, and it must be one of the node's containers.
 
-### Endpoint suffix
+### Account label
 
-Defaults to `blob.core.windows.net`, which the account name is prefixed to.
-Change it for a sovereign or government cloud whose accounts live under a
-different host.
+The name the node's object paths start with (`/<account>/<container>/...`), in
+a storage account's form: 3 to 24 lowercase letters and digits. It is a label
+only: the storage account itself is the connection's.
+
+### Containers
+
+The containers the node reads. Each include path starts with one of them, and
+the node's connection must allow each. A pattern (`*`) is not a container: list
+each container by name. The account's root, which used to list every container
+in the account, scans the listed containers instead.
+
+## Authentication
+
+The node uses a connection of the **Azure Blob Storage** type (`azure_blob`),
+which holds the account's Blob endpoint (`https://<account>.blob.core.windows.net`,
+or a sovereign cloud's), its name, one of its access keys, and the containers
+the connection may reach.
+
+Connections are added under **Settings › Agent Connections**. A connection
+belongs to one level: a person, a team or the workspace. Each level chooses, per
+node of an agent, one of its own connections; a run uses the person's own
+choice, else their home team's, else the workspace's. A run with no choice for
+this node, or whose connection does not allow the node's containers, does not
+start: the refusal names the node and what is missing.
+
+The key is the connection's, kept encrypted in the server's keyring. The node
+asks the server for it over the engine's own channel when it opens an endpoint,
+and the server answers with the connection's fields; the request names the node,
+from the record the server put in the node's configuration, so the server
+decides which connection answers it. The key lives only in the client the node
+builds from it, and never in a log, an error message or the pipeline's data.
+
+**The containers the node may reach are its own `containers`**, and that is
+checked on every operation that names one - a scan, a read, a write, a stat, a
+change check, a delete and a permissions read - before any request is built. A
+container the node does not list never leaves it, whatever named it. The
+account's own container list is not read either: the account's root scans the
+listed containers instead.
+
+The node ignores `HTTPS_PROXY` and `HTTP_PROXY` in the engine's environment and
+keeps TLS verification on. The Blob client retries a timeout, a throttle (429)
+or a server error (500, 502, 503, 504) up to three times; the account's own
+refusal (401 or 403) fails at once. An account that could not be reached, or
+that did not answer, is said so, and because the commonest cause a person can
+act on is a certificate the engine does not trust, that error names the
+connection's field that settles it: **CA certificate (optional)**, for an
+account behind a private CA or a self-signed one (a self-signed certificate is
+its own CA). The account's certificate is always verified: there is no switch
+to turn the check off, and the error ends "Certificate verification can no
+longer be turned off". A CA field holding no certificate that can be read fails
+the start, naming the field.
+
+A connection that names **no** CA is verified against whatever its SDK's
+transport trusts by default - the platform's own roots - and the engine's
+bundle is not involved at all. The rules below are about a connection that
+names one.
+
+A connection's CA is trusted **beside** the usual roots, never instead of them:
+the node writes the engine's roots plus that certificate to one file of its own
+and points the SDK at it. Where the engine ships no roots file and the platform
+has none to read - a Windows engine, whose system trust is a certificate store
+that cannot be read into a PEM - the connection's certificate is what is
+trusted, which is what the SDK would do with it in any case.
+Each client owns its trust file for as long as the client lives.
+
+Only the storage account's own 404 for the blob reads as a blob that is gone:
+error code `BlobNotFound`, or no code while the blob's container is there (asked
+once per container). A missing container (`ContainerNotFound`: deleted, renamed
+or mistyped), a refusal (401 or 403), any other status and a transport failure
+are errors, never a deletion, so nothing that syncs deletions acts on files that
+are still there. A refusal whose answer carries no body to explain it - a HEAD's
+does not - says what its status means and what to check, rather than handing on
+a bare number.
+
+### Paths, targets and endpoint keys
+
+A node whose include path starts with a pattern, or with a container its listed
+containers leave out, is refused.
+
+An account's system containers (`$root`, `$web`, `$logs`) are containers like
+any other: list them in `containers` and in the node's connection by those
+names.
+
+A target (an export) whose `containers` is empty is refused when it is
+validated or started, and the node names the container its store path writes
+into; list it in `containers` and in the node's connection.
+
+A new node's endpoint is keyed by the account label and the node's id. A node
+that already holds an endpoint key in its hidden `stateKey` keeps it, and its
+objects keep their URLs, while the node's connection is for the account and
+endpoint suffix that key names; a connection for another account or suffix keys
+the node anew, and its objects get new URLs. The node keeps no delta state of
+its own (it is not a sync source).
+
+### Save-time validation
+
+When the configuration is saved, the node checks the account label (3 to 24
+lowercase letters and digits) and each container's name (3 to 63 lowercase
+letters, digits and single hyphens), and checks both again when it starts. Nothing
+is probed: the account is reached only through the connection, which a save
+does not open. Access is checked when the pipeline runs.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

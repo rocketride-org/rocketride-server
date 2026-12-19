@@ -23,14 +23,16 @@
 
 import os
 from rocketlib import IGlobalBase
-from ai.common.config import Config
 from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
+    """The Mistral Vision chat of one caller, built from the key of the node's ``mistral`` connection."""
+
     chat: ChatBase | None = None
 
     def beginGlobal(self):
+        """Fetch the node's Mistral connection and build the chat from its key."""
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -39,10 +41,15 @@ class IGlobal(IGlobalBase):
 
         # Shared runtime state
         bag = self.IEndpoint.endpoint.bag
+        # The node's connection: the key comes from its fields
+        creds = self.server.credentials('mistral')
         # Get this node's config
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        config = self.config
         # Get a chat to interface
-        self._chat = Chat(self.glb.logicalType, config, bag)
+        self._chat = Chat(self.config.node.provider, config, bag, creds.fields['apikey'])
 
     def endGlobal(self):
-        self._chat = None
+        """Close the chat's client and clear the chat."""
+        chat, self._chat = getattr(self, '_chat', None), None
+        if chat is not None:
+            chat.close()

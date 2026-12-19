@@ -22,7 +22,7 @@
 // (BusHost.broadcastEmitOp) — a page registers local handlers for those.
 // =============================================================================
 
-import type { ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
+import type { ShellOpMap, ShellOpSpec } from 'shell/core';
 
 // =============================================================================
 // SETTINGS PAYLOADS
@@ -80,15 +80,10 @@ export interface SettingsPayload {
  *  pull covers open-with-args racing the realm attach, push covers an
  *  already-open page). */
 export interface SettingsOpenArgs {
-	/** Settings section to activate (e.g. 'deployment', 'environment'). */
+	/** Settings section to activate (e.g. 'deployment', 'account:billing'). */
 	focus?: string;
 	/** Auth-failure banner text, when opened because a connection was rejected. */
 	authError?: string;
-	/** The pre-run env gate's missing variable keys — the Environment
-	 *  Variables section seeds them as empty required rows. Replaced on
-	 *  EVERY open (an absent value clears any previous gate — the old
-	 *  standalone page's never-cleared prefill bug is gone by construction). */
-	envPrefill?: string[];
 }
 
 // =============================================================================

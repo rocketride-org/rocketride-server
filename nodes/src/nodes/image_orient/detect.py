@@ -33,7 +33,6 @@ scores are compared with a margin rather than taken at face value.
 import hashlib
 import os
 import tempfile
-import urllib.request
 
 from ai.common.opencv import cv2
 from rocketlib import debug, warning
@@ -89,7 +88,13 @@ def _fetch(url: str, target: str) -> None:
     Raises:
         OSError: If the response runs past the size bound.
     """
-    with urllib.request.urlopen(url, timeout=_FETCH_TIMEOUT) as response:  # noqa: S310 — fixed https URL
+    # The outbound helper's opener, NOT urllib's default: left to itself urllib follows HTTP(S)_PROXY
+    # from the engine's environment, and a model this node then runs would come from wherever that
+    # named. It goes through the operator's proxy and trusts the operator's CA when the install names
+    # them, and the checksum still decides whether the file is used (resolve_model).
+    from ai.common.utils.outbound import urllib_opener
+
+    with urllib_opener().open(url, timeout=_FETCH_TIMEOUT) as response:  # noqa: S310 — fixed https URL
         with open(target, 'wb') as fh:
             written = 0
             for chunk in iter(lambda: response.read(1 << 16), b''):
@@ -143,8 +148,8 @@ def build_detector(min_confidence: float):
     Create the YuNet detector.
 
     Args:
-        min_confidence: Score below which a detection is discarded by the model itself, so a weak
-            face never reaches the vote.
+        min_confidence: The score threshold the detector starts with; ``detect_rotations`` sets
+            each call's own before it detects.
 
     Returns:
         The detector, or None if the model could not be obtained — the node then abstains on
@@ -157,7 +162,7 @@ def build_detector(min_confidence: float):
         return None
 
 
-def detect_rotations(detector, lock, image):
+def detect_rotations(detector, lock, image, min_confidence: float):
     """
     Run the detector on all four rotations of one image.
 
@@ -165,6 +170,8 @@ def detect_rotations(detector, lock, image):
         detector: The YuNet detector.
         lock: Guards the detector, which is shared across concurrently processed objects.
         image: The downscaled BGR array to analyse.
+        min_confidence: This call's score threshold: a detection below it is discarded by the
+            model itself, so a weak face never reaches the vote.
 
     Returns:
         tuple: ``(detections, areas)``, each a list of four entries parallel to
@@ -175,9 +182,10 @@ def detect_rotations(detector, lock, image):
         frame = image if code is None else cv2.rotate(image, code)
         height, width = frame.shape[:2]
         found = []
-        # setInputSize is per-frame, not per-detector: 90 and 270 swap the dimensions. It also
-        # mutates state shared between concurrent objects, hence the lock.
+        # setInputSize is per-frame, not per-detector: 90 and 270 swap the dimensions. It and the
+        # call's score threshold mutate state shared between concurrent objects, hence the lock.
         with lock:
+            detector.setScoreThreshold(min_confidence)
             detector.setInputSize((width, height))
             _, faces = detector.detect(frame)
         if faces is not None:

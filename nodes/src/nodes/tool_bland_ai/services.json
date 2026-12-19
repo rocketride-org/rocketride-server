@@ -1,6 +1,7 @@
 {
 	"title": "Bland AI",
-	"protocol": "tool_bland_ai://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_bland_ai://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -9,37 +10,30 @@
 	"prefix": "bland",
 	"icon": "bland-ai.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_bland_ai",
-	"description": ["Make and manage AI-powered phone calls via Bland AI.", "The agent can initiate outbound calls, retrieve call transcripts, and analyze completed calls.", "Requires a Bland AI API key from https://www.bland.ai"],
+	"description": ["Make and manage AI-powered phone calls via Bland AI.", "The agent can initiate outbound calls, retrieve call transcripts, and analyze completed calls.", "The API key is the node's Bland AI connection's (Agent Connections): the node fetches its key when the pipeline starts."],
 	"tile": ["Tool: ${parameters.bland_ai.serverName}"],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Default",
-				"serverName": "bland"
-			}
-		}
-	},
-	"fields": {
-		"bland_ai.serverName": {
-			"hidden": true,
+	//
+	// Optional:
+	//		Local property definitions. The server name is a pinned constant (the tool
+	//		namespace); the call defaults are each call's.
+	//
+	"propertyDefinitions": {
+		"bland_ai.apikey": {
 			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
+		"bland_ai.serverName": {
+			"type": "constant",
 			"title": "Server name",
 			"description": "Namespace prefix for the tools: <serverName>.make_call, <serverName>.get_call, <serverName>.analyze_call",
 			"default": "bland"
 		},
-		"bland_ai.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Bland AI API key (org_xxx). Get one at https://www.bland.ai",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
-		},
 		"bland_ai.voice": {
+			"param": true,
 			"type": "string",
 			"title": "Default Voice",
 			"description": "Default AI voice for calls",
@@ -54,6 +48,8 @@
 			]
 		},
 		"bland_ai.maxDuration": {
+			"param": true,
+			"tool": false,
 			"type": "integer",
 			"title": "Max Call Duration (minutes)",
 			"description": "Maximum call length in minutes (positive integer)",
@@ -61,6 +57,8 @@
 			"minimum": 1
 		},
 		"bland_ai.record": {
+			"param": true,
+			"tool": false,
 			"type": "boolean",
 			"title": "Record Calls",
 			"default": true,
@@ -70,6 +68,7 @@
 			]
 		},
 		"bland_ai.language": {
+			"param": true,
 			"type": "string",
 			"title": "Language",
 			"default": "en",
@@ -83,11 +82,17 @@
 			]
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Bland AI Voice Agent",
-			"properties": ["type", "bland_ai.apikey", "bland_ai.voice", "bland_ai.maxDuration", "bland_ai.language", "bland_ai.record"]
-		}
-	]
+	"properties": ["type", "bland_ai.serverName", "bland_ai.voice", "bland_ai.maxDuration", "bland_ai.language", "bland_ai.record"],
+	//
+	// Optional:
+	//		The fields of this node's Bland AI connection: its API key. They
+	//		are this node's own fields, defined above; beginGlobal reads them
+	//		with self.server.credentials('bland').
+	//
+	"credentials": {
+		"type": "bland",
+		"label": "Bland AI",
+		"description": "The Bland AI API, with an API key.",
+		"properties": ["bland_ai.apikey"]
+	}
 }

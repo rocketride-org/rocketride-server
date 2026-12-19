@@ -62,7 +62,7 @@ const SITE_AGENTS = [
 	'- Pricing for RocketRide Cloud: https://cloud.rocketride.ai/pricing.',
 ];
 // Pages in llms-start.txt: quickstart, coding agents, concepts, connect/MCP,
-// clients overview and the CLI. Ids missing from the
+// clients overview, the CLI and the agent templates. Ids missing from the
 // manifest are skipped here; llms.test.mjs asserts each one exists in the spine.
 const START_IDS = [
 	'quickstart/coding-agents',
@@ -72,6 +72,7 @@ const START_IDS = [
 	'clients',
 	'connect/mcp/http',
 	'connect/cli',
+	'examples/agent-templates',
 ];
 // Absolute base for llms.txt links. The llms.txt format specifies URLs, and an
 // agent that fetched the file on its own has no base to resolve against.
@@ -143,7 +144,7 @@ const ANATOMY_PROSE = [
 	'| Field | Purpose |',
 	'| --- | --- |',
 	'| `title` | Display name on the canvas and in this catalog. |',
-	"| `protocol` | The node's URL scheme, e.g. `llm_openai://`. |",
+	"| `protocol` | The node's URL scheme, e.g. `rocketride.llm_openai://`. |",
 	'| `classType` | The kind of work the node does (`llm`, `store`, `tool`, …). ' +
 		'Governs how it wires into the graph. |',
 	'| `capabilities` | Flags that change engine behaviour, e.g. `invoke`. |',

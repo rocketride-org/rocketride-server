@@ -41,7 +41,12 @@ using Catch::Matchers::StartsWith;
 //-----------------------------------------------------------------------------
 // A couple very useful macros to check to make sure that a result, if it
 // is an Errror type, that it did not get an error, or the an ErrorOr type
-// also did not get an error but actually received a value
+// also did not get an error but actually received a value.
+//
+// Each records one Catch assertion when it passes (a SUCCEED naming the
+// check), as REQUIRE does: without it a case written with these moves no
+// assertion count and prints nothing under -s, so a count cannot show that
+// the case ran
 //-----------------------------------------------------------------------------
 
 inline const Error &__toError(const Error &err) { return err; }
@@ -50,12 +55,20 @@ inline const Error &__toError(const ErrorOr<T> &val) {
     return val.check();
 }
 
-#define REQUIRE_NO_ERROR(cond)                     \
-    do {                                           \
-        if (auto ccode = __toError(cond)) {        \
-            INFO("REQUIRE_NO_ERROR( " #cond " )"); \
-            FAIL_MSG(ccode);                       \
-        }                                          \
+// The variable is named __noError, not ccode, because `ccode` is what this
+// codebase calls an Error everywhere: REQUIRE_NO_ERROR(ccode) expanded to
+// `auto ccode = __toError(ccode)`, which uses the name before it is
+// initialised - a compile error in the caller's file naming a variable the
+// caller cannot see. REQUIRE_ERROR below already prefixes its own two for
+// the same reason
+#define REQUIRE_NO_ERROR(cond)                        \
+    do {                                              \
+        if (auto __noError = __toError(cond)) {       \
+            INFO("REQUIRE_NO_ERROR( " #cond " )");    \
+            FAIL_MSG(__noError);                      \
+        } else {                                      \
+            SUCCEED("REQUIRE_NO_ERROR( " #cond " )"); \
+        }                                             \
     } while (false)
 
 #define REQUIRE_ERROR(COND, CODE, ...)                                       \
@@ -67,18 +80,25 @@ inline const Error &__toError(const ErrorOr<T> &val) {
                                              __expectedError.message())) {   \
             INFO("REQUIRE_ERROR( " #COND ", " #CODE ", " #__VA_ARGS__ " )"); \
             FAIL_MSG(__actualError);                                         \
+        } else {                                                             \
+            SUCCEED("REQUIRE_ERROR( " #COND ", " #CODE ", " #__VA_ARGS__     \
+                    " )");                                                   \
         }                                                                    \
     } while (false)
 
+// Prefixed for the same reason as the two above: `err` and `ccode` are both
+// names a caller naturally has in hand, and either passed as `cond` would
+// expand to a self-initialising declaration. Nobody has written
+// REQUIRE_VALUE(err) yet, which is luck rather than safety
 #define REQUIRE_VALUE(cond, val)                          \
     do {                                                  \
-        auto err = (cond);                                \
-        if (auto ccode = err.check()) {                   \
+        auto __result = (cond);                           \
+        if (auto __valueCode = __result.check()) {        \
             INFO("REQUIRE_VALUE( " #cond ", " #val " )"); \
-            FAIL_MSG(ccode);                              \
+            FAIL_MSG(__valueCode);                        \
         } else {                                          \
             INFO("REQUIRE_VALUE( " #cond ", " #val " )"); \
-            REQUIRE(err.value() == val);                  \
+            REQUIRE(__result.value() == val);             \
         }                                                 \
     } while (false)
 

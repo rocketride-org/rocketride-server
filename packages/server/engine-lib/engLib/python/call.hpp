@@ -83,47 +83,73 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
     } catch (const py::error_already_set &e) {
         std::string errorMessage;
         Ec errorCode = Ec::NoErr;
+        bool formatted = false;
 
-        // Get the stack trace
-        auto trace = e.trace();
+        // Reading the exception runs Python code (its __str__ and its
+        // attributes) that can raise again. Nothing may leave this
+        // handler since __call is noexcept, so if reading it fails, report
+        // its type with a fixed message instead
+        try {
+            // Get the exception type
+            std::string exception_type =
+                py::hasattr(e.type(), "__name__")
+                    ? std::string(py::str(e.type().attr("__name__")))
+                    : "<Unknown>";
 
-        // Get the exception type
-        std::string exception_type =
-            py::hasattr(e.type(), "__name__")
-                ? std::string(py::str(e.type().attr("__name__")))
-                : "<Unknown>";
+            // An int outside Ec reads past EcNames when the error is printed
+            auto toEc = [](const py::object &value) {
+                const int code = py::cast<int>(value);
+                return code >= 0 && code < static_cast<int>(Ec::_end)
+                           ? static_cast<Ec>(code)
+                           : Ec::Exception;
+            };
 
-        // Has it already been formatted?
-        if (py::hasattr(e.value(), "__formatted")) {
-            // If we have already formatted it, get its values
-            errorCode = (Ec)py::cast<int>(e.value().attr("code"));
-            errorMessage = py::cast<std::string>(e.value().attr("message"));
-            excPath = py::cast<std::string>(e.value().attr("filename"));
-            excFunction = py::cast<std::string>(e.value().attr("function"));
-            excLineno = py::cast<int>(e.value().attr("line"));
-        } else {
-            // If this is our custom APERR exception
-            if (exception_type == "APERR") {
-                if (py::hasattr(e.value(), "ec")) {
-                    py::object ec_obj = e.value().attr("ec");
-                    errorCode = static_cast<Ec>(
-                        py::cast<int>(ec_obj));  // Assuming `ec` is an integer
-                } else {
-                    errorCode = Ec::Exception;
-                }
-
-                if (py::hasattr(e.value(), "msg")) {
-                    errorMessage = std::string(py::str(e.value().attr("msg")));
-                } else {
-                    errorMessage = "Unknown APERR exception";
-                }
+            // Has it already been formatted?
+            if (py::hasattr(e.value(), "__formatted")) {
+                // If we have already formatted it, get its values
+                errorCode = toEc(e.value().attr("code"));
+                errorMessage = py::cast<std::string>(e.value().attr("message"));
+                excPath = py::cast<std::string>(e.value().attr("filename"));
+                excFunction = py::cast<std::string>(e.value().attr("function"));
+                excLineno = py::cast<int>(e.value().attr("line"));
+                formatted = true;
             } else {
-                // Use the exception Ec
-                errorCode = Ec::Exception;
+                // If this is our custom APERR exception
+                if (exception_type == "APERR") {
+                    if (py::hasattr(e.value(), "ec")) {
+                        errorCode = toEc(e.value().attr("ec"));
+                    } else {
+                        errorCode = Ec::Exception;
+                    }
 
-                // Get the actual error message
-                errorMessage = std::string(py::str(e.value()));
+                    if (py::hasattr(e.value(), "msg")) {
+                        errorMessage =
+                            std::string(py::str(e.value().attr("msg")));
+                    } else {
+                        errorMessage = "Unknown APERR exception";
+                    }
+                } else {
+                    // Use the exception Ec
+                    errorCode = Ec::Exception;
+
+                    // Get the actual error message
+                    errorMessage = std::string(py::str(e.value()));
+                }
             }
+        } catch (...) {
+            // tp_name is a C string, reading it runs no Python code
+            auto type = (PyTypeObject *)e.type().ptr();
+            errorCode = Ec::Exception;
+            errorMessage =
+                std::string("The Python exception ") +
+                (type && type->tp_name ? type->tp_name : "<Unknown>") +
+                " could not be read";
+            formatted = false;
+        }
+
+        if (!formatted) {
+            // Get the stack trace
+            auto trace = e.trace();
 
             // Store the error exception info
             excPath = "<Unknown>";

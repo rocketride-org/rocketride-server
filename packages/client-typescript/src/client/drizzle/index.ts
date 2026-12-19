@@ -33,8 +33,8 @@ import { DefaultLogger } from 'drizzle-orm/logger';
 import { PgDatabase, PgDialect } from 'drizzle-orm/pg-core';
 import { createTableRelationsHelpers, extractTablesRelationalConfig, type RelationalSchemaConfig, type TablesRelationalConfig } from 'drizzle-orm/relations';
 import type { DrizzleConfig } from 'drizzle-orm/utils';
-import type { DrizzleDatabaseLike } from '../database.js';
-import { PipesSession, type PipesQueryResultHKT, type PipesTransport } from './session.js';
+import type { DatabaseTransaction, DrizzleDatabaseLike } from '../database.js';
+import { PipesSession, type PipesQueryResultHKT, type PipesTransactionTransport, type PipesTransport } from './session.js';
 
 export * from './session.js';
 
@@ -70,44 +70,98 @@ function assertPositionalRows(rows: readonly unknown[]): asserts rows is unknown
 	}
 }
 
-function makeTransport(db: DrizzleDatabaseLike, token: string, nodeId?: string, sessionId?: string): PipesTransport {
+/** What `db.transaction()` answers when the transport handed to `drizzle()` cannot open a transaction. */
+const NO_TRANSACTION =
+	'This database transport has no transaction(): a transaction runs on a pipe of its own, which ' +
+	'client.database.transaction() opens. Pass client.database as drizzle({ client }).';
+
+/** What a begin on a transaction's own transport answers: Drizzle nests with savepoints, never a second begin. */
+const ALREADY_IN_TRANSACTION =
+	'A transaction is already open on this pipe: nest with tx.transaction(), which takes a savepoint.';
+
+/** One statement as both transports send it: the SQL, its bind values, and positional rows when asked for. */
+type StatementRunner = (options: { sql: string; params?: unknown[]; rowMode?: 'array' }) => Promise<{ rows: unknown[]; affected_rows: number }>;
+
+/**
+ * Run one Drizzle statement through either transport, in the row shape the statement's mapper reads.
+ *
+ * @param run - Sends the statement: standalone (`db.query`) or on a transaction's pipe (`tx.query`).
+ * @param sqlText - The statement.
+ * @param params - Its bind values.
+ * @param method - `'all'` for positional rows (selects), `'execute'` for object rows.
+ * @returns The rows and the affected-row count.
+ */
+async function runStatement(run: StatementRunner, sqlText: string, params: unknown[], method: 'all' | 'execute'): Promise<{ rows: unknown[]; affectedRows: number }> {
+	// Step 1: no params key when there is nothing to bind
+	const options = { sql: sqlText, params: params.length > 0 ? params : undefined };
+
+	// Step 2: selects map positionally, so their rows must come back as arrays (and an engine that ignores
+	// row_mode must fail loudly, not map every column to undefined)
+	if (method === 'all') {
+		const res = await run({ ...options, rowMode: 'array' });
+		assertPositionalRows(res.rows);
+		return { rows: res.rows, affectedRows: res.affected_rows ?? 0 };
+	}
+
+	// Step 3: everything else reads object rows and the affected count
+	const res = await run(options);
+	return { rows: res.rows, affectedRows: res.affected_rows ?? 0 };
+}
+
+/**
+ * The transport of one transaction: its statements run on the transaction's pipe.
+ *
+ * @param tx - The begun transaction.
+ * @returns A transport whose `commit`/`rollback` end the transaction and close its pipe.
+ */
+function makeTransactionTransport(tx: DatabaseTransaction): PipesTransactionTransport {
 	return {
-		async query(sqlText, params, method) {
-			const options = {
-				token,
-				sql: sqlText,
-				nodeId,
-				sessionId,
-				params: params.length > 0 ? params : undefined,
-			};
-			if (method === 'all') {
-				const res = await db.query({ ...options, rowMode: 'array' });
-				assertPositionalRows(res.rows);
-				return { rows: res.rows, affectedRows: res.affected_rows ?? 0 };
-			}
-			const res = await db.query(options);
-			return { rows: res.rows, affectedRows: res.affected_rows ?? 0 };
-		},
+		query: (sqlText, params, method) => runStatement((options) => tx.query(options), sqlText, params, method),
 		async begin() {
-			return (await db.beginTransaction({ token, nodeId })).session_id;
+			// Drizzle's nested transactions are savepoints (PipesTransaction.transaction); a second begin is a bug
+			throw new Error(ALREADY_IN_TRANSACTION);
 		},
-		async commit(sessionId) {
-			await db.commit({ token, sessionId, nodeId });
+		async commit() {
+			await tx.commit();
 		},
-		async rollback(sessionId) {
-			await db.rollback({ token, sessionId, nodeId });
+		async rollback() {
+			await tx.rollback();
 		},
-		withSession(sid) {
-			return makeTransport(db, token, nodeId, sid);
+	};
+}
+
+/**
+ * The transport of a Drizzle database: standalone statements, and a pipe of its own per transaction.
+ *
+ * @param db - The SDK transport (`client.database`).
+ * @param token - Pipeline token every statement and transaction targets.
+ * @param nodeId - Target database node id ('' or undefined broadcasts).
+ * @returns The transport.
+ */
+function makeTransport(db: DrizzleDatabaseLike, token: string, nodeId?: string): PipesTransport {
+	return {
+		query: (sqlText, params, method) => runStatement((options) => db.query({ token, nodeId, ...options }), sqlText, params, method),
+		async begin() {
+			// Step 1: only a transport that opens transactions on a pipe can begin one; the session-id members are refused
+			if (typeof db.transaction !== 'function') {
+				throw new Error(NO_TRANSACTION);
+			}
+
+			// Step 2: the transaction's own pipe, begun; its statements ride the transport returned
+			return makeTransactionTransport(await db.transaction({ token, nodeId }));
 		},
 	};
 }
 
 /**
  * Build a Drizzle ORM instance that transports its SQL over a RocketRide
- * pipeline (via the `execute`/`begin`/`commit`/`rollback` tool functions)
- * instead of a TCP socket. Full transaction support: `db.transaction()`,
- * isolation/access-mode config, and nested savepoints.
+ * pipeline (via the `execute` tool function) instead of a TCP socket. Full
+ * transaction support: each `db.transaction()` runs on a pipe of its own
+ * (`client.database.transaction()`: `begin`, its statements, then `commit` or
+ * `rollback`, then the pipe's close), with isolation/access-mode config and
+ * nested savepoints, which the database node maps onto nested transactions.
+ * A transaction's pipe is reaped by the server after 60 seconds without a
+ * call, rolling it back; the driver sends no keepalive.
  *
  * The target database node must have `allow_execute: true` in its pipeline
  * configuration; the same flag gates transactions.

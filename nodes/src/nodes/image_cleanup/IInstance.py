@@ -23,7 +23,7 @@
 
 from rocketlib import IInstanceBase
 from rocketlib import AVI_ACTION
-from ai.common.avi.descriptor import descriptor_from_payload, forward_enriched_image
+from ai.common.avi.descriptor import description_from_payload, forward_enriched_image, next_stream_index
 from .IGlobal import IGlobal
 
 
@@ -51,7 +51,7 @@ class IInstance(IInstanceBase):
         # Handle AVI_BEGIN action
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor, not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self.image_data = bytearray()
 
         # Handle AVI_WRITE action (appending chunks of the image)
@@ -61,13 +61,19 @@ class IInstance(IInstanceBase):
         # Handle AVI_END action (finalizing the image processing)
         elif action == AVI_ACTION.END:
             # Preprocess it
-            mimeType, image = self.IGlobal.process(mimeType, bytes(self.image_data))
+            mimeType, image = self.IGlobal.cleanup(mimeType, bytes(self.image_data))
 
             # Release the orginal image
             self.image_data = None
 
             # Output the image to the next pipe, carrying nested source provenance.
-            forward_enriched_image(self.instance, self._source_descriptor, mimeType, image)
+            forward_enriched_image(
+                self.instance,
+                self._source_descriptor,
+                mimeType,
+                image,
+                stream_index=next_stream_index(self, 'image'),
+            )
 
         # We are re-writing the image, so don't do the default
         return self.preventDefault()

@@ -175,43 +175,42 @@ def _is_swapped_output(out: Optional[int], ctx: Optional[int]) -> bool:
 
 def find_swapped_output_profiles(
     profiles: Dict[str, Any],
-    confirmed_models: Optional[set] = None,
-    native_only: bool = False,
+    confirmed_models: Optional[Dict[str, int]] = None,
 ) -> List[Tuple[str, int]]:
     """
     Return active profiles whose ``modelOutputTokens`` equals ``modelTotalTokens``.
 
     On a provider that caps completions below its window, such a profile sends
     the whole window as ``max_tokens`` and the call is rejected with a 400.
+    Every model branch of a node is called through that node's own provider,
+    whichever source first listed it (a branch records no source), so each one
+    counts.
 
-    Deprecated profiles and placeholder profiles (no model ID, e.g. "custom")
-    are never reported: the first are unreachable, the second carry no limits.
+    Deprecated profiles and placeholder profiles (no model ID) are never
+    reported: the first are unreachable, the second carry no limits.
 
     Args:
-        profiles: The "preconfig.profiles" mapping from a services.json.
-        confirmed_models: Model IDs with an explicit entry in
-            ``model_output_tokens.overrides``. A human has stated the value, so
-            equality there is a confirmed limit rather than a suspect one.
-        native_only: Restrict to profiles discovered through the provider's own
-            API (``modelSource: provider``). OpenRouter and LiteLLM aliases are
-            served elsewhere and are not bound by this provider's limit.
+        profiles: model id -> profile, as ``patcher.get_profiles`` reads a node.
+        confirmed_models: model id -> its ``model_output_tokens.overrides`` value.
+            A human has stated that output limit, so a branch STORING exactly it
+            is confirmed rather than suspect. A branch storing anything else is
+            still checked: an override that was never written (held, or not yet
+            synced) confirms nothing about the value the file holds.
 
     Returns:
         List of (profile_key, shared_token_value), sorted by key.
     """
-    confirmed = confirmed_models or set()
+    confirmed = confirmed_models or {}
     found: List[Tuple[str, int]] = []
     for key, profile in profiles.items():
         if not isinstance(profile, dict):
             continue
         if profile.get('deprecated') or not profile.get('model'):
             continue
-        if profile.get('model') in confirmed:
-            continue
-        if native_only and profile.get('modelSource') != 'provider':
-            continue
         total = profile.get('modelTotalTokens')
         output = profile.get('modelOutputTokens')
+        if profile.get('model') in confirmed and confirmed[profile['model']] == output:
+            continue
         if isinstance(total, int) and total == output:
             found.append((key, total))
     return sorted(found)
@@ -529,10 +528,10 @@ def merge(
     deprecation_source: str = 'provider API',
     deprecation_source_key: str = 'provider',
     retired_models: Dict[str, str] | None = None,
-    revived_models: Optional[set] = None,
     derive_title_fn=None,
     output_limit_below_context: bool = False,
     token_lookup_id_fn=None,
+    profile_key_fn=None,
 ) -> tuple[Dict[str, Any], MergeResult]:
     """
     Perform a smart merge of current profiles against the provider API model list.
@@ -570,14 +569,19 @@ def merge(
             reported as gone. Unlike absence from a listing, that answer is
             evidence regardless of which source discovered the profile, so it
             deprecates without an authority check.
-        revived_models: model IDs whose call passed while the profile still
-            carried a call-made mark. Only this lifts one — the listing path
-            cannot, since the model was never missing from a listing.
         token_lookup_id_fn: Optional callable mapping a model ID to the ID under
             which OpenRouter and LiteLLM file it. Only those lookups use it;
             config overrides stay keyed by the ID stored in services.json. A host
             serving another vendor's model (``"openai/gpt-5.2"`` on GMI Cloud)
             maps it to the vendor's own ID so the vendor's limits are found.
+        profile_key_fn: Optional callable mapping a new model's ID to its profile
+            key. Default ``_make_profile_key``. A B6 node keys its branches by
+            model ID, so its sync passes the identity: the key of a new profile
+            is the branch it becomes. With it, a listed model matches a branch
+            only by its exact ID or by the provider's declared normalisation
+            (``normalize_profile_model_id``); the derived-key collision fallback
+            is for derived-key callers only, since ``vendor/model_v1`` and a
+            distinct ``vendor/model-v1`` derive to one key.
 
     Returns:
         Tuple of (updated_profiles dict, MergeResult describing what changed)
@@ -588,6 +592,9 @@ def merge(
     _use_litellm = 'litellm' in model_sources
 
     _norm = normalize_profile_model_id  # short alias; None = identity
+    _key_for = profile_key_fn or _make_profile_key
+    # Keys derived from model IDs collide by design; model IDs themselves never do
+    _derived_keys = profile_key_fn is None
 
     # Build lookup: model_id → api entry
     api_lookup: Dict[str, Dict[str, Any]] = {m['id']: m for m in api_models}
@@ -645,8 +652,10 @@ def merge(
         # existing profile even though the stored model IDs differ (e.g. the API
         # exposes alias "devstral-medium" while the profile stores the dated form
         # "devstral-medium-2507").  In this case treat the profile as existing —
-        # update token limits only; preserve title and model field.
-        if profile_key is None:
+        # update token limits only; preserve title and model field. Only where keys are
+        # derived: a B6 branch is keyed by its model ID, and a listed ID in another
+        # spelling may be a different model, so it becomes a branch of its own.
+        if profile_key is None and _derived_keys:
             candidate_key = _make_profile_key(model_id)
             if candidate_key in updated_profiles:
                 if candidate_key in exact_matched_profiles:
@@ -821,7 +830,7 @@ def merge(
                 total_tokens_src = 'estimated'
                 is_estimated = True
 
-            profile_key = _make_profile_key(model_id)
+            profile_key = _key_for(model_id)
             new_profile = build_new_profile(
                 model_id=model_id,
                 total_tokens=total_tokens,
@@ -987,17 +996,10 @@ def merge(
     # absence from a listing — which is why it bypasses _source_is_authoritative:
     # a profile discovered through OpenRouter is still unusable once the provider
     # it routes to has retired the model, and OpenRouter will happily keep listing
-    # it. Marked as the sync's own so a later run can lift it if the model returns.
+    # it. Stamped CALL_VERIFIED, outside SOURCE_KEYS, so no listing lifts it; only
+    # a human does.
     for profile_key, profile in updated_profiles.items():
         if not isinstance(profile, dict):
-            continue
-        # A call that passes clears a mark a call made. Nothing else does.
-        if profile.get('deprecated') and profile.get('deprecatedBy') == CALL_VERIFIED:
-            if profile.get('model', '') in (revived_models or set()):
-                updated_profiles[profile_key].pop('deprecated', None)
-                updated_profiles[profile_key].pop('deprecatedBy', None)
-                updated_profiles[profile_key].pop('migration', None)
-                updated_fields.append((profile_key, 'deprecated', True, None))
             continue
         reason = (retired_models or {}).get(profile.get('model', ''))
         if not reason or profile.get('deprecated'):

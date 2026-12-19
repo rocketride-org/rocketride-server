@@ -28,7 +28,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 from pathlib import Path
-from rocketlib import AVI_ACTION, warning, debug
+from rocketlib import AVI_ACTION, warning
 from ._support.instance import MediaInstance
 from ._support import media as common_media
 from ._support.config import as_bool
@@ -62,7 +62,23 @@ class IInstance(MediaInstance):
         return operation(ctx, source, local, media)
 
     def _stills(self, ctx: dict, source: str, local: Path, media: dict) -> dict:
-        """Stream selected JPEGs; report each invalid request without losing valid images."""
+        """
+        Stream selected JPEGs; report each invalid request without losing valid images.
+
+        Args:
+            ctx: The request's values as text; ``stills`` is the JSON array of entries.
+            source: The name of the input stream the stills are cut from.
+            local: The input's scratch file.
+            media: The input's probe.
+
+        Returns:
+            dict: The stills manifest: ``files``, ``failed`` and ``streamed`` by label.
+
+        Raises:
+            ValueError: No entries were asked for, or no image sink is connected.
+            RuntimeError: Not one still could be cut; the message names each
+                entry and its reason.
+        """
         entries = media_lib.parse_stills(ctx.get('stills'))
         if not entries:
             raise ValueError(f'{NODE}: stills needs a non-empty stills array')
@@ -71,6 +87,8 @@ class IInstance(MediaInstance):
         quality = common_media.parse_count(ctx.get('quality'), media_lib.STILL_QUALITY) or media_lib.STILL_QUALITY
         quality = max(2, min(31, quality))
         files, failed, streamed = {}, [], []
+        # Each failed entry's reason, for the error when none succeeds
+        reasons = []
         self._status('stills', source=source, stills=len(entries))
         for index, row in enumerate(entries):
             name = row.get('id') if isinstance(row, dict) else None
@@ -79,14 +97,23 @@ class IInstance(MediaInstance):
                 if not media.get('has_video'):
                     raise ValueError('The file has no video track')
                 label, at_ms, crop, width = media_lib.still_entry(row)
-                data = media_lib.cut_still(local, at_ms, crop, media=media, width=width, quality=quality)
+                data = media_lib.cut_still(
+                    local, at_ms, crop, process=self.process, media=media, width=width, quality=quality
+                )
             except Exception as exc:  # noqa: BLE001 — one invalid still does not discard others
                 warning(f'{NODE}: no still for {label}: {exc}')
                 failed.append(label)
+                reasons.append(f'{label}: {exc}')
                 continue
             self._stream_picture(f'{label}.jpg', data)
             files[label] = f'{label}.jpg'
             streamed.append(label)
+
+        # Every entry failed: the object produced nothing it was asked for, so it
+        # fails with each reason (ffmpeg missing, an unreadable file) instead of
+        # completing with an empty picture lane
+        if not streamed:
+            raise RuntimeError(f'{NODE}: no still could be cut: ' + '; '.join(reasons))
         result = {
             'schema_version': SCHEMA_VERSION,
             'kind': media_lib.STILLS_KIND,
@@ -124,23 +151,29 @@ class IInstance(MediaInstance):
 
         One stream per picture is what every image node expects (the stock
         frame grabber emits frames the same way), so a consumer sees N images
-        rather than one N-frame stream. The BEGIN carries the enrichment when
-        the engine's descriptor helpers are importable and an empty payload
-        when they are not.
+        rather than one N-frame stream, numbered on this lane in the order they
+        are sent. The BEGIN carries the whole descriptor, always: there is no
+        longer an engine behind it to build one, so a picture sent without one
+        reaches a receiver describing nothing.
         """
         self._emit_text_line(name)
-        try:
-            from ai.common.avi.descriptor import image_begin_payload, image_dims
-
-            width, height = image_dims(data)
-            payload = image_begin_payload(
-                None, size=len(data), width=width, height=height, name=name, origin='extracted'
-            )
-        except Exception as exc:  # noqa: BLE001
-            debug(f'{NODE}: no image descriptor for {name}: {exc}')
-            payload = b''
         mime = 'image/jpeg'
-        chunk_bytes = self.IGlobal.config['chunk_bytes']
+        # Imported here rather than at module scope: `ai.common.avi` pulls its frame
+        # extractor in its package __init__, which imports rocketlib's own names, and a
+        # module-level import breaks a standalone load of this node outright
+        from ai.common.avi.descriptor import description_to_payload, image_dims, next_stream_index
+
+        width, height = image_dims(data)
+        payload = description_to_payload(
+            size=len(data),
+            source_mime=mime,
+            stream_index=next_stream_index(self, 'image'),
+            width=width,
+            height=height,
+            name=name,
+            origin='extracted',
+        )
+        chunk_bytes = int(self.settings.chunk_kb) * 1024
         self.instance.writeImage(AVI_ACTION.BEGIN, mime, payload)
         try:
             for at in range(0, len(data), chunk_bytes):
@@ -159,7 +192,7 @@ class IInstance(MediaInstance):
         which on a long recording is the difference between a second and a
         minute per ten minutes of picture.
         """
-        cfg = self.IGlobal.config
+        cfg = self.settings
         span = common_media.parse_range(ctx.get('range')) or (0, int(media.get('duration_ms') or 0))
         windows = common_media.parse_ranges(ctx.get('ranges'))
         wanted = as_bool(ctx.get('scan'), True)
@@ -176,6 +209,7 @@ class IInstance(MediaInstance):
             scan = levels_lib.scan_levels(
                 local,
                 work,
+                process=self.process,
                 start_ms=span[0],
                 end_ms=span[1],
                 silence_db=float(ctx.get('silence_db') or cfg['silence_db']),
@@ -189,7 +223,7 @@ class IInstance(MediaInstance):
             )
             if windows:
                 scan['ranges'] = (
-                    levels_lib.measure_ranges(local, windows)
+                    levels_lib.measure_ranges(local, windows, process=self.process)
                     if media.get('has_audio')
                     else [{'start': a, 'end': b, 'rms_db': None} for a, b in windows]
                 )

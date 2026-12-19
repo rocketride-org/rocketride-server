@@ -24,17 +24,18 @@ Save this as `rag.pipe`:
 
 ```json
 {
+  "schema": 2,
   "project_id": "rag-example",
   "source": "source_1",
   "components": [
     {
       "id": "source_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "config": {}
     },
     {
       "id": "parser_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "input": [
         { "lane": "tags", "from": "source_1" }
@@ -42,26 +43,16 @@ Save this as `rag.pipe`:
     },
     {
       "id": "prep_1",
-      "provider": "preprocessor_langchain",
-      "config": {
-        "profile": "default",
-        "default": {
-          "mode": "strlen",
-          "splitter": "RecursiveCharacterTextSplitter",
-          "strlen": 512
-        }
-      },
+      "provider": "rocketride.preprocessor_langchain",
+      "config": {},
       "input": [
         { "lane": "text", "from": "parser_1" }
       ]
     },
     {
       "id": "embed_1",
-      "provider": "embedding_openai",
-      "config": {
-        "profile": "text-embedding-3-small",
-        "apikey": "${ROCKETRIDE_OPENAI_API_KEY}"
-      },
+      "provider": "rocketride.embedding_openai",
+      "config": {},
       "input": [
         { "lane": "documents", "from": "prep_1" },
         { "lane": "questions", "from": "source_1" }
@@ -69,14 +60,9 @@ Save this as `rag.pipe`:
     },
     {
       "id": "store_1",
-      "provider": "qdrant",
+      "provider": "rocketride.qdrant",
       "config": {
-        "profile": "local",
-        "local": {
-          "host": "localhost",
-          "port": 6333,
-          "collection": "rag-docs"
-        }
+        "collection": "rag-docs"
       },
       "input": [
         { "lane": "documents", "from": "embed_1" },
@@ -85,10 +71,9 @@ Save this as `rag.pipe`:
     },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": {
-        "profile": "openai-4o",
-        "apikey": "${ROCKETRIDE_OPENAI_API_KEY}"
+        "model": "gpt-4o"
       },
       "input": [
         { "lane": "questions", "from": "store_1" }
@@ -96,7 +81,7 @@ Save this as `rag.pipe`:
     },
     {
       "id": "target_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {},
       "input": [
         { "lane": "answers", "from": "llm_1" }
@@ -110,26 +95,37 @@ Save this as `rag.pipe`:
 
 | Node | Provider | Role |
 | --- | --- | --- |
-| `source_1` | `webhook` | Exposes an HTTP endpoint. Incoming documents arrive on the `tags` lane; incoming questions arrive on the `questions` lane. |
-| `parser_1` | `parse` | Converts each uploaded file (PDF, Word, etc.) into clean text on the `text` lane. |
-| `prep_1` | `preprocessor_langchain` | Splits the text into chunks and emits them on the `documents` lane. |
-| `embed_1` | `embedding_openai` | Turns document chunks into vectors using `text-embedding-3-small` and emits `documents` (vectors + metadata). Also embeds incoming questions before retrieval. |
-| `store_1` | `qdrant` | Upserts vectors from `embed_1` into the `rag-docs` collection. When an embedded question arrives, it retrieves the top matching chunks and re-emits them as `questions` with context injected. |
-| `llm_1` | `llm_openai` | Receives the question + retrieved context and generates an answer using GPT-4o. |
-| `target_1` | `response_answers` | Returns the answer to the caller. |
+| `source_1` | `rocketride.webhook` | Exposes an HTTP endpoint. Incoming documents arrive on the `tags` lane; incoming questions arrive on the `questions` lane. |
+| `parser_1` | `rocketride.parse` | Converts each uploaded file (PDF, Word, etc.) into clean text on the `text` lane. |
+| `prep_1` | `rocketride.preprocessor_langchain` | Splits the text into chunks and emits them on the `documents` lane. |
+| `embed_1` | `rocketride.embedding_openai` | Turns document chunks into vectors using `text-embedding-3-small` and emits `documents` (vectors + metadata). Also embeds incoming questions before retrieval. |
+| `store_1` | `rocketride.qdrant` | Upserts vectors from `embed_1` into the `rag-docs` collection. When an embedded question arrives, it retrieves the top matching chunks and re-emits them as `questions` with context injected. |
+| `llm_1` | `rocketride.llm_openai` | Receives the question + retrieved context and generates an answer using GPT-4o. |
+| `target_1` | `rocketride.response_answers` | Returns the answer to the caller. |
 
-To answer with Claude, replace `llm_1` with an `llm_anthropic` node and also
-export `ROCKETRIDE_ANTHROPIC_KEY` (your Anthropic key) in the next step. The
-embedding node stays `embedding_openai`, so `ROCKETRIDE_OPENAI_API_KEY` is
-still needed for the vectors:
+The Qdrant server and its API key are not in the pipeline: they belong to a
+Qdrant connection. Add one in Settings > Agent Connections with your Qdrant URL
+and key, list the `rag-docs` collection in it, and choose it for `store_1`. The
+connection grants the collections it lists: this pipeline always uses
+`rag-docs`, the collection `store_1` names, so the connection must list it. A
+collection the connection does not list is refused.
+
+The OpenAI key is a connection too: add an OpenAI connection in Settings > Agent
+Connections and choose it for `embed_1` and `llm_1`. The pipeline names no key.
+
+To answer with Claude, replace `llm_1` with an `llm_anthropic` node and choose
+an Anthropic connection for it. Save and validate the edited `rag.pipe` before
+you choose: until then, Agent Connections keeps the OpenAI requirement it
+recorded for `llm_1` and refuses an Anthropic connection. The embedding node
+stays `embedding_openai`, so the OpenAI connection is still needed for the
+vectors:
 
 ```json
 {
   "id": "llm_1",
-  "provider": "llm_anthropic",
+  "provider": "rocketride.llm_anthropic",
   "config": {
-    "profile": "claude-sonnet-4-6",
-    "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
+    "model": "claude-sonnet-4-6"
   },
   "input": [
     { "lane": "questions", "from": "store_1" }
@@ -139,30 +135,55 @@ still needed for the vectors:
 
 ## Start the pipeline
 
-```bash
-# The engine's key. Replace rr_local with the key your engine was started with.
-# For a local engine started without a key, any non-empty value works.
-export ROCKETRIDE_APIKEY=rr_local
-export ROCKETRIDE_OPENAI_API_KEY=sk-...
+Validate the pipeline first. Validating records which connection each node
+needs, so the pipeline then appears in Settings > Agent Connections:
 
+```bash
+# The key the CLI sends. Replace rr_local with the key your engine requires (its
+# RR_APIKEY). A local engine started without a key accepts any non-empty value.
+export ROCKETRIDE_APIKEY=rr_local
+
+rocketride validate ./rag.pipe
+```
+
+The first `validate` reports the file as `invalid`, names each node that has no
+connection, and exits with status 1. A node shows `no OpenAI connection yet:
+create one` when you have no connection of its type, or `no connection chosen`
+when you have one but have not chosen it for this node. That is expected: it
+still records what the pipeline needs.
+
+Choose the Qdrant and OpenAI connections described above (for the Claude
+variant, OpenAI for `embed_1` and Anthropic for `llm_1`), validate again (it
+now reports `valid`), then start it:
+
+```bash
 rocketride start --pipeline ./rag.pipe
 ```
 
-The CLI sends your `ROCKETRIDE_*` variables to the engine, which fills the
-`${ROCKETRIDE_OPENAI_API_KEY}` placeholders in the pipeline. `start` prints a
-task token and exits; it does not print an address:
+`start` prints the run's token and exits; it does not print an address:
 
 ```text
 Starting pipeline from ./rag.pipe...
 Pipeline started.
-Token: <task-token>
-Stop it with: rocketride stop --token <task-token>
+Token: =control/1234abcd...
+Stop it with: rocketride stop --token =control/1234abcd...
 ```
 
-The webhook is on the engine port, at `/webhook/<project_id>/<source>`, which is
-`/webhook/rag-example/source_1` for this pipeline. Requests carry the engine's
-API key (`ROCKETRIDE_APIKEY`) as a bearer token. See the
-[webhook pipeline](/examples/webhook-pipeline) for details.
+The webhook is on the engine port, at `/webhook/<address>`. The address is
+`developerId.pipelineId.source` in one path segment: this pipeline's
+`project_id` (`rag-example`) and source (`source_1`), under your developer id.
+On a local engine the developer id is `rocketride`, so this pipeline is reached
+at:
+
+```text
+http://localhost:5565/webhook/rocketride.rag-example.source_1
+```
+
+In the Builder, the source node's Endpoint Info shows the same URL. Requests
+authenticate with an API key (`rr_...`) as a bearer token: on a local engine,
+the key the engine requires, which is the `ROCKETRIDE_APIKEY` you set for the
+CLI. See [Endpoint authentication](/operate/security#endpoint-authentication)
+and the [webhook pipeline](/examples/webhook-pipeline) for details.
 
 ## Ingest documents
 
@@ -171,7 +192,7 @@ reads the key from your shell, not from `.env`. It is the `ROCKETRIDE_APIKEY` yo
 exported before `start`:
 
 ```bash
-curl -X POST http://localhost:5565/webhook/rag-example/source_1 \
+curl -X POST http://localhost:5565/webhook/rocketride.rag-example.source_1 \
   -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
   -F "file=@./my-document.pdf"
 ```
@@ -183,7 +204,7 @@ that it arrives on the `questions` lane (plain text is not treated as a
 question):
 
 ```bash
-curl -X POST http://localhost:5565/webhook/rag-example/source_1 \
+curl -X POST http://localhost:5565/webhook/rocketride.rag-example.source_1 \
   -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
   -H "Content-Type: application/rocketride-question" \
   -d '{"type":"question","questions":[{"text":"What does the document say about refund policy?"}]}'

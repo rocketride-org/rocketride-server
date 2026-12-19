@@ -70,9 +70,24 @@ _REPLACED = (
     _tag_with('meta', 'property', 'article:published_time'),
     _tag_with('meta', 'property', 'article:modified_time'),
 )
+# The replaced tags, after a script or style element: tried first at each
+# position, such an element is matched whole and kept, so its text (a
+# '<title>' string in a script) is never taken for a tag.
+_REMOVED = re.compile(
+    rf'(?P<kept><(?P<raw>script|style)(?=[\s/>]){_ATTR_UNIT}*>.*?</(?P=raw)\s*>)|'
+    + '|'.join(p.pattern for p in _REPLACED),
+    _FLAGS,
+)
 _HEAD_OPEN = re.compile(r'<head\b[^>]*>', re.IGNORECASE)
 _CHARSET = re.compile(r'<meta\b[^>]*?(?:\bcharset\s*=|\bhttp-equiv\s*=\s*["\']?content-type\b)[^>]*>', re.IGNORECASE)
 _VIEWPORT = _tag_with('meta', 'name', 'viewport')
+# The viewport tag, after a script or style element: as in _REMOVED, such an
+# element is matched whole first, so a viewport tag written in a script's
+# text is never taken for the document's own.
+_VIEWPORT_OR_RAW = re.compile(
+    rf'(?P<kept><(?P<raw>script|style)(?=[\s/>]){_ATTR_UNIT}*>.*?</(?P=raw)\s*>)|(?P<viewport>{_VIEWPORT.pattern})',
+    _FLAGS,
+)
 _HEAD_SPAN = re.compile(r'<head\b[^>]*>.*?</head\s*>', _FLAGS)
 _BODY_OPEN = re.compile(r'<body\b', re.IGNORECASE)
 _HTML_OPEN = re.compile(r'<html\b[^>]*>', re.IGNORECASE)
@@ -190,8 +205,8 @@ def inject_head(
         The document with the new block in its head.
     """
     # Only the head's tags are replaced: an inline SVG <title> in the body,
-    # or a '<title>' string in a script, is content. Without a <head>, the
-    # region before <body> stands in for it.
+    # or a '<title>' string in a script (in the head too), is content.
+    # Without a <head>, the region before <body> stands in for it.
     span = _HEAD_SPAN.search(document)
     if span:
         start, end = span.span()
@@ -200,9 +215,7 @@ def inject_head(
         body = _BODY_OPEN.search(document)
         if body:
             end = body.start()
-    region = document[start:end]
-    for pattern in _REPLACED:
-        region = pattern.sub('', region)
+    region = _REMOVED.sub(lambda m: m.group('kept') or '', document[start:end])
     document = document[:start] + region + document[end:]
     parts = [
         f'<title>{html.escape(title, quote=False)}</title>',
@@ -223,7 +236,9 @@ def inject_head(
     document = document[:at] + block + document[at:]
     preload_block = ''.join(responsive_preloads)
     if preload_block:
-        viewport = _VIEWPORT.search(document, start, start + len(region) + len(block))
+        # The first viewport tag that is markup, not text inside a script or style
+        found = _VIEWPORT_OR_RAW.finditer(document, start, start + len(region) + len(block))
+        viewport = next((m for m in found if m.group('viewport')), None)
         preload_at = viewport.end() if viewport else at + len(block)
         document = document[:preload_at] + preload_block + document[preload_at:]
     return document

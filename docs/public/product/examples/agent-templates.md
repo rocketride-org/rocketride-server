@@ -8,8 +8,8 @@ description: "Six runnable agent templates: support triage, a write-and-review l
 Six agent templates you can run as they are. Each is one `.pipe` file in
 [`examples/agent-templates`](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates)
 and uses the `agent_rocketride` node, `llm_anthropic` with the `claude-haiku-4-5`
-profile, and `memory_internal`. To use another model, change the `profile` value
-(and the key under it) to any model listed in the `llm_anthropic` node page.
+model, and `memory_internal`. To use another model, change the `model` value
+to any model listed in the `llm_anthropic` node page.
 
 | Template | What it does |
 | --- | --- |
@@ -23,27 +23,48 @@ profile, and `memory_internal`. To use another model, change the `profile` value
 ## Run a template
 
 Start an engine (see the [quickstart](/quickstart)), then install the Python SDK
-in a virtual environment and set the engine connection and the Anthropic key:
+in a virtual environment and set the engine connection:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install rocketride
 export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local          # any non-empty value for a local engine started without a key
-export ROCKETRIDE_ANTHROPIC_KEY=sk-ant-...
 ```
 
-Each template's `llm_anthropic` node reads its key from
-`${ROCKETRIDE_ANTHROPIC_KEY}`. The SDK sends the `ROCKETRIDE_*` variables from
-your environment, or from a `.env` file in the working directory, with each run.
-
-Get the templates, check one, and run it with the shared runner script
-([`run.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/run.py)):
+Get the templates and check one. Validating records which connection each node
+needs, so the template then appears in Settings > Agent Connections:
 
 ```bash
 git clone --depth 1 https://github.com/rocketride-org/rocketride-server
 cd rocketride-server/examples/agent-templates
 rocketride validate support-triage.pipe
+```
+
+The first validate reports that `llm_1` needs an Anthropic connection, prints
+`support-triage.pipe: invalid` and exits 1. That is expected: the template has
+no connection chosen yet, and the validate added it to Settings > Agent
+Connections.
+
+The Anthropic key is a connection, not part of the template. Open Settings >
+Agent Connections in the RocketRide VS Code extension or the RocketRide web app
+(the engine serves it at its own address, http://localhost:5565 for the engine
+above), add an Anthropic connection and choose it for the template's `llm_1` node. From
+code, the Python SDK does the same with `client.credentials.create()` and
+`client.credentials.choose()`. Then validate again; it now prints
+`support-triage.pipe: valid`:
+
+```bash
+rocketride validate support-triage.pipe
+```
+
+The choice is kept per template (each `.pipe` has its own `project_id`), so do
+this for each template you run. A run whose node has no connection chosen is
+refused (`TASK_AUTH_REQUIRED`). Then run the template with the shared runner
+script
+([`run.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/run.py)):
+
+```bash
 python run.py support-triage.pipe "I was charged twice for my Pro plan this month."
 ```
 
@@ -76,9 +97,10 @@ specialist's reply. Ask about a 500 error on a CSV export and it starts with
 
 ## Tested runs
 
-Recorded on engine 3.6 with `claude-haiku-4-5`, with the Anthropic key from
-`ROCKETRIDE_ANTHROPIC_KEY`. These runs predate the current review-loop instructions
-and the HTTP tool method settings in research assistant and nightly report:
+Recorded on engine 3.6 with `claude-haiku-4-5`, before Agent Connections, when the
+Anthropic key came from an environment variable. These runs were not repeated on
+the current engine, and they predate the current review-loop instructions and the
+HTTP tool method settings in research assistant and nightly report:
 
 | Template | Message | Result |
 | --- | --- | --- |

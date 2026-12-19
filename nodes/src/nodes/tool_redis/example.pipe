@@ -4,10 +4,10 @@
   "components": [
     {
       "id": "tools_1",
-      "provider": "tools",
+      "provider": "rocketride.tools",
       "config": {
         "mode": "Source",
-        "type": "tools"
+        "type": "rocketride.tools"
       },
       "input": [],
       "name": "Redis tools",
@@ -22,7 +22,7 @@
     },
     {
       "id": "redis_1",
-      "provider": "tool_redis",
+      "provider": "rocketride.tool_redis",
       "config": {
         "key_prefix": "rr:demo:",
         "allow_writes": false
@@ -45,5 +45,6 @@
       }
     }
   ],
+  "schema": 2,
   "version": 1
 }

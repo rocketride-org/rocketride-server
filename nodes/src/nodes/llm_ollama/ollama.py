@@ -26,9 +26,11 @@ Ollame binding for the ChatLLM.
 """
 
 from typing import Any, Dict
-from ai.common.chat import ChatBase
-from ai.common.config import Config
+from ai.common.chat import KEYLESS_API_KEY, ChatBase, UNBOUND_MODEL
+from rocketlib import warning
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
+from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 
 
 class Chat(ChatBase):
@@ -50,42 +52,86 @@ class Chat(ChatBase):
         super().__init__(provider, connConfig, bag)
 
         # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        config = self._config
 
-        # Get the api key, don't save it
-        apikey = config.get('apikey', 'dummy-key')
+        # Get the api key, don't save it. Ollama takes any key, so an unset or blank
+        # one becomes the fixed local key: given None, ChatOpenAI and the openai SDK
+        # would read OPENAI_API_KEY
+        apikey = config.get('apikey')
+        if not isinstance(apikey, str) or not apikey.strip():
+            apikey = KEYLESS_API_KEY
 
-        # Get the api key, don't save it
-        serverbase = config.get('serverbase', None)
+        # Get the server address, always passed to ChatOpenAI: left out, it would
+        # read OPENAI_API_BASE or OPENAI_BASE_URL
+        serverbase = config['serverbase']
 
         if not serverbase.rstrip('/').endswith('/v1'):
             serverbase = serverbase.rstrip('/') + '/v1'
 
-        # Reasoning models (gpt-oss, deepseek-r1, qwen3, qwq, ...) loop at temperature 0 and
-        # spend the whole output budget on hidden reasoning, returning empty content — which
-        # breaks expectJson agent steps. Detect them via the stamped reasoning capability or
-        # the model name, then default to a non-zero temperature + low reasoning_effort so they
-        # emit the final answer. Both are overridable from the pipe config; non-reasoning models
-        # (llama/qwen2.5/mistral) keep temperature 0 and send no reasoning_effort.
-        model_name = (self._model or '').lower()
-        is_reasoning = bool(self._is_reasoning) or any(hint in model_name for hint in self.REASONING_HINTS)
+        # The chat's own HTTP client, closed by close(): without one LangChain hands every
+        # chat on the same URL one shared client. The server is the user's own, so its
+        # certificate is checked against the system's trust store, not a bundled one. The
+        # async client the SDK takes for async calls is built the same way, and closed with it
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
-        temperature = config['temperature'] if 'temperature' in config else (1.0 if is_reasoning else 0)
-        if 'reasoning_effort' in config:
-            reasoning_effort = config.get('reasoning_effort')
-        else:
-            reasoning_effort = 'low' if is_reasoning else None
-        model_kwargs = {'reasoning_effort': reasoning_effort} if reasoning_effort else {}
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(system_store=True), cookies=no_cookies())
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(system_store=True), cookies=no_cookies())
 
-        # Get the llm
-        self._llm = ChatOpenAI(
-            model=self._model,
-            base_url=serverbase,
-            api_key=apikey,
-            temperature=temperature,
-            max_tokens=self._modelOutputTokens,
-            model_kwargs=model_kwargs,
-        )
+            # Get the llm: one for every call, each request binds its model,
+            # max_tokens, temperature and reasoning effort
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                base_url=serverbase,
+                api_key=apikey,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
+            )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except Exception:
+            self.close()
+            raise
 
-        # Save our chat class into the bag
-        bag['chat'] = self
+    def close(self) -> None:
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
+
+    def call_kwargs(self) -> Dict[str, Any]:
+        """
+        Return this call's request values, its temperature and reasoning effort included.
+
+        Reasoning models (gpt-oss, deepseek-r1, qwen3, qwq, ...) loop at temperature 0 and
+        spend the whole output budget on hidden reasoning, returning empty content — which
+        breaks expectJson agent steps. Detect them via the stamped reasoning capability or
+        the model name, then default to a non-zero temperature + low reasoning_effort so they
+        emit the final answer. Both are the call's to override; non-reasoning models
+        (llama/qwen2.5/mistral) keep temperature 0 and send no reasoning_effort.
+        """
+        call = self.call
+        kwargs = super().call_kwargs()
+        model_name = (call.model or '').lower()
+        is_reasoning = call.reasoning or any(hint in model_name for hint in self.REASONING_HINTS)
+
+        # Both leaves have no schema default on purpose: unset means model-dependent.
+        temperature = call.settings.get('temperature')
+        kwargs['temperature'] = (1.0 if is_reasoning else 0) if temperature is None else temperature
+        reasoning_effort = call.settings.get('reasoning_effort') or ('low' if is_reasoning else None)
+        if reasoning_effort:
+            kwargs['reasoning_effort'] = reasoning_effort
+        return kwargs

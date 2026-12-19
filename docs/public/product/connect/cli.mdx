@@ -66,8 +66,9 @@ which also read from the environment so you can set them once:
 
 Two task options read the environment the same way, on the commands that take
 them: `--pipeline <path>` (`start` and `upload`) defaults to
-`ROCKETRIDE_PIPELINE`, and `--token <token>` (`start`, `stop`, and `upload`)
-defaults to `ROCKETRIDE_TOKEN`. A variable exported in your shell takes
+`ROCKETRIDE_PIPELINE`, and `--token <token>` (`stop` and `upload`, where it
+names a running task) defaults to `ROCKETRIDE_TOKEN`. On `start`, `--token`
+overrides the pipeline id of the new run's address and reads no variable. A variable exported in your shell takes
 precedence over the same one in `.env`.
 
 Against a [Cloud](/operate/cloud) endpoint use an `https://`/`wss://` URI so the
@@ -95,6 +96,7 @@ is set: set `ROCKETRIDE_DEPLOY_APIKEY` or pass `--apikey`.
 | `store`  | File-store operations: `dir`, `type`, `write`, `rm`, `mkdir`, `stat`.     |
 | `profile` | Find where the server or a running pipeline spends its time.             |
 | `app`    | Create, preview, check, deploy, and publish apps. The Python CLI has only `create`, `verify`, and `deploy`. |
+| `pipe`   | Scaffold a new pipeline with its store listing (`pipe new`). Needs no connection. |
 | `deploy` | Version pipelines in the server's registry, point teams at a version, and schedule runs. `source-config` is TypeScript CLI only. |
 
 ### init and login
@@ -120,9 +122,19 @@ key. A self-hosted server takes an API key, from `--apikey` or a
 prompt. The credentials go to `.env` as the development pair. They also go to
 the deployment pair, unless you pass `--no-deploy` or `.env` already has a
 deployment pair for a different server, which both commands leave alone.
-`init` writes credentials only when it signs you in. If the development pair
-already in `.env` works, `init` reuses it and writes nothing. To set or change
-the deployment pair in either case, run `rocketride login --deploy --uri <uri>`.
+`init` writes credentials only when it signs you in, or when `.env` has no
+development pair at all. If the development pair already in `.env` works,
+`init` reuses it and writes nothing. A working pair passed as `--uri` and
+`--apikey` or exported in your shell is saved to a `.env` that has no
+development pair, as the development pair alone. When `.env` holds a
+different pair, `init` uses yours for that run, leaves `.env` as it is, and
+says so; `rocketride login` replaces the pair in `.env`. To set or change the
+deployment pair in either case, run `rocketride login --deploy --uri <uri>`.
+
+Neither command writes a key into a `.env` that git tracks, because the next
+commit would publish it: untrack the file (`git rm --cached .env`) and run
+`login` again. On Linux and macOS a `.env` that either command creates is
+readable by you alone (mode 600).
 
 Without `--apikey`, `login` first tries the development key from `.env` or your
 shell. If the server rejects that key, for example after a command reports
@@ -161,13 +173,13 @@ Key flags:
 | --- | --- |
 | `--pipeline <path>` | Path to the `.pipe` JSON file. |
 | `--threads <n>` | Number of worker threads. Default 4. |
-| `--token <token>` | Supply a custom task token for the new run (the server generates one if not provided). A pipeline file is still required; to find tasks that are already running, use `list`. |
+| `--token <id>` | Override the pipeline-id segment of the run's address (the pipeline's `project_id`): the run is addressed `developerId.<id>.source`. One segment of letters, digits, `_` and `-`; not a credential. A pipeline file is still required; to find tasks that are already running, use `list`. |
 
 ### upload
 
 Use `upload` when you need to push one or more files through a pipeline. The
-command starts a new pipeline task (or reuses one via `--token`), uploads each
-file, and streams results back.
+command starts a new private pipeline task under a fresh pipeline id (or uses
+a running one via `--token`), uploads each file, and streams results back.
 
 ```bash
 rocketride upload --pipeline ./extract.pipe ./invoice.pdf
@@ -179,13 +191,23 @@ rocketride upload --pipeline ./extract.pipe ./docs/*.pdf --max-concurrent 4
 rocketride upload --token <task-token> ./report-q1.pdf ./report-q2.pdf
 ```
 
+Each argument is a file, a folder (every file under it), or a wildcard. An
+argument that matches no file stops the command with an error naming it,
+before anything is uploaded. A folder leaves out hidden files and folders
+(names starting with `.`, such as `.git` or `.env`) and says on stderr how
+many it left out; a wildcard matches a hidden name only when it spells the
+leading dot, as in a shell. A hidden file named on the command line is
+uploaded. A folder under it that cannot be read, such as a `lost+found` you
+have no permission for, is left out too, and the same stderr line says how
+many.
+
 Key flags:
 
 | Flag | Description |
 | --- | --- |
 | `--pipeline <path>` | Path to the `.pipe` file. Required unless `--token` is given. |
 | `--token <token>` | Send files to an existing task instead of starting a new one. |
-| `--max-concurrent <n>` | Maximum number of files to upload in parallel. Default 5. The Python CLI accepts this flag but ignores it. |
+| `--max-concurrent <n>` | Maximum number of files to upload in parallel. Default 5. |
 
 ### stop
 
@@ -214,6 +236,14 @@ unknown `input`/`control` lanes, dangling `from` references, a `source` that
 names no component. Provider availability and lane compatibility are runtime
 concerns and are not reported here.
 
+The server also checks the connections a run would need, for the user signed
+in: a node that needs a connection and has none chosen for it (in Settings >
+Agent Connections, for the pipeline's `project_id` and that node) is an error,
+listed beside the other findings, and the file is `invalid`, as a run would be
+refused. The same validate records what the nodes need, so the pipeline then
+appears in Settings > Agent Connections; choose a connection there and validate
+again.
+
 ```bash
 # Validate a single pipeline
 rocketride validate ./rag.pipe
@@ -231,7 +261,7 @@ Key flags:
 | --- | --- |
 | `<files...>` | One or more `.pipe` files or glob patterns. |
 | `--source <id>` | Override the source component ID used for validation. |
-| `--json` | Print a machine-readable JSON report (`files` + `summary`) to stdout. |
+| `--json` | Print a machine-readable JSON report (`files` + `summary`) to stdout (`--json -` is stdout too). `--json=<file>` writes it to `<file>` instead, and is refused when `<file>` is one of the `.pipe` files being validated. |
 
 Exit codes: `0`: all files valid; `1`: at least one file failed validation
 (a file that cannot be read or parsed counts as invalid); `2`: usage error,
@@ -285,7 +315,7 @@ Key flags:
 | Flag | Description |
 | --- | --- |
 | `<old.pipe> <new.pipe>` | The two files to compare (positional). Omit one and pass `--git` instead. |
-| `--git <ref>` | Diff the single working-tree `FILE` against `<ref>` via `git show <ref>:<FILE>`, looking the file up under the path given. `<ref>` must not be empty. If the file does not exist in `<ref>`, everything is reported as added, plus a version change from `null` when the file has a `version`, and `layout changed` when its `viewport` is non-empty. A symlink committed as a symlink, the file itself or any directory on its path, is compared through the target it had at `<ref>`, wherever it points today. An absolute target inside the checkout, or one that climbs out of the repository and back in through its root (`../<repo>/x.pipe`), is read at `<ref>` like any other link; a target that ends outside the repository, or a loop of links, is an error. On POSIX systems `lnk/../x` follows `lnk` as it was committed at `<ref>`, and a relative `FILE` typed inside a directory link is looked up under the link as the shell spells it (`$PWD`). On a case-insensitive filesystem, a differently cased spelling of a tracked file or of any directory on its path is compared against that file. |
+| `--git <ref>` | Diff the single working-tree `FILE` against `<ref>` via `git show <ref>:<FILE>`, looking the file up under the path given. `<ref>` must not be empty. If the file does not exist in `<ref>`, everything is reported as added (its nodes, edges and top-level pipeline fields), plus a version change from `null` when the file has a `version`, and `layout changed` when its `viewport` is non-empty. A symlink committed as a symlink, the file itself or any directory on its path, is compared through the target it had at `<ref>`, wherever it points today. An absolute target inside the checkout, or one that climbs out of the repository and back in through its root (`../<repo>/x.pipe`), is read at `<ref>` like any other link; a target that ends outside the repository, or a loop of links, is an error. On POSIX systems `lnk/../x` follows `lnk` as it was committed at `<ref>`, and a relative `FILE` typed inside a directory link is looked up under the link as the shell spells it (`$PWD`). On a case-insensitive filesystem, a differently cased spelling of a tracked file or of any directory on its path is compared against that file. |
 | `--include-layout` | Enumerate the layout churn that is hidden by default (each node's `ui` block as `ui.*` changes on that node, and the top-level `viewport` as `viewport.*` changes) and count it, so a layout-only edit then exits `1`. |
 | `--json` | Emit a single JSON document to stdout (mutually exclusive with `--markdown`). |
 | `--markdown` | Emit compact, PR-comment-friendly Markdown to stdout (mutually exclusive with `--json`). |
@@ -334,9 +364,13 @@ line-separator characters taken from the inputs written as `\xNN`/`\uNNNN` escap
   right, matched by `id`: its `ui` is layout, its wiring is edges, and its
   provider and config changes are reported on the child. Moving a node into or
   out of a group is layout.
-- **Everything else at the top level is ignored.** `diff` reads exactly
-  `components`, `version` and `viewport`; `project_id`, `isLocked`, and any key a
-  later schema adds are editor/session metadata, so editing one never reports a
+- **Pipeline**, the top-level fields a run reads, is always reported and always
+  counts: `schema` (the format marker), `source` (the entry component),
+  `project_id`, `roots`, `parameters` and `avoidMocks`, deep-diffed into paths
+  that start with the field name (`schema`, `parameters.query`).
+- **Everything else at the top level is ignored.** `isLocked`, `name`,
+  `description`, `store`, `kind`, and any key a later schema adds are editor,
+  display or deploy metadata that no run reads, so editing one never reports a
   change.
 
 #### Output modes
@@ -354,9 +388,9 @@ Config
 Layout: changed (ui/viewport)
 ```
 
-`--json` emits one stable document with sorted keys (`edges`, `nodes`, a
-`summary` block with counts and the overall `has_semantic_changes` flag, and
-`viewport`), ideal for feeding another tool:
+`--json` emits one stable document with sorted keys (`edges`, `nodes`,
+`pipeline`, a `summary` block with counts and the overall `has_semantic_changes`
+flag, and `viewport`), ideal for feeding another tool:
 
 ```json
 {
@@ -374,6 +408,7 @@ Layout: changed (ui/viewport)
     ],
     "removed": []
   },
+  "pipeline": [],
   "summary": {
     "config_changes": 1,
     "edges_added": 0,
@@ -383,6 +418,7 @@ Layout: changed (ui/viewport)
     "nodes_added": 0,
     "nodes_changed": 1,
     "nodes_removed": 0,
+    "pipeline_changes": 0,
     "provider_changes": 0,
     "version_change": null,
     "viewport_changes": 0
@@ -391,12 +427,15 @@ Layout: changed (ui/viewport)
 }
 ```
 
-The top-level `viewport` array carries the same
-`{"path", "kind", "old", "new"}` shape as a config change and is populated only
-under `--include-layout`; `summary.viewport_changes` is its length.
+The top-level `pipeline` array carries the top-level field changes (`schema`,
+`source`, ...) in the same `{"path", "kind", "old", "new"}` shape as a config
+change; `summary.pipeline_changes` is its length. The top-level `viewport` array
+has that shape too and is populated only under `--include-layout`;
+`summary.viewport_changes` is its length.
 
 `--markdown` emits a compact, PR-comment-friendly report: a one-line summary,
-bullet lists for nodes and edges, and a table for config changes (with `|`,
+bullet lists for nodes and edges, and tables for config and top-level pipeline
+field changes (with `|`,
 backticks, and control, bidi, zero-width and non-ASCII space characters escaped so
 untrusted values can't break, reorder or hide anything in the comment):
 
@@ -599,7 +638,7 @@ Sub-commands:
 | --- | --- |
 | `dir <path>` | List directory contents at `<path>`. |
 | `type <path>` | Print the contents of the file at `<path>`. |
-| `write <path> --file <local>` | Upload `<local>` to the store at `<path>`. |
+| `write <path> --file <local>` | Upload `<local>` to the store at `<path>`. A missing or unreadable `<local>` leaves the store file as it was. An upload cut off partway (a lost connection) is not saved: the server discards an unfinished write when the connection ends, so the store file keeps its previous content. Run the write again. |
 | `write <path> --content <text>` | Write inline text to the store at `<path>`. |
 | `rm <path>` | Delete a file from the store. |
 | `mkdir <path>` | Create a directory in the store. |
@@ -657,11 +696,11 @@ Sub-commands:
 
 | Sub-command | Description |
 | --- | --- |
-| `create <slug>` | Scaffold a new app under `./apps/<slug>-ui`. |
+| `create <slug>` | Scaffold a new app under `./apps/<slug>-ui`, vendor the platform packages from the development server, and run `pnpm install`. When no server answers and `.rocketride/` does not already hold them, the install is skipped and the command says so: run `rocketride init` against a server, then `pnpm install`. |
 | `dev [app]` | Serve a live preview. `--open` opens it in your browser. |
-| `verify [app]` | Check the manifest, the declared assets, and the pack size. Needs no connection. `--store` adds the public store-submission checks. |
-| `deploy [app]` | Pack the source and deploy it as the next registry version. `--publish <target>` waits for the server build and publishes the new version. |
-| `publish [app] [version]` | Publish a version to `--to @me` (the default), `@team/<name>`, or `@public`. |
+| `verify [app]` | Check the app against what the server's deploy step refuses: the manifest (its id, and the types of its listing fields and `mode`), the declared assets, the format marker of every pipe, and the pack against the server's caps (100 MB unpacked, 2000 files). Needs no connection. Your organization's developer id is checked only at deploy. `--store` adds the public store-submission checks. |
+| `deploy [app]` | Pack the source and deploy it as the next registry version. An `appManifest.include` entry or app folder that leads outside the workspace is refused; anything else that resolves outside it is left out of the pack, named by `--verbose` as it packs and listed by `app verify` either way — but only where the walk reaches it, since a directory the ignore rules exclude is never visited. `--publish <target>` waits for the server build and publishes the new version. |
+| `publish [app] [version]` | Publish a version to `--to @me` (the default), `@<team>` (a team by name) or `=team/<tid>`, or `@public`. The retired `@team/<name>` and `@user` are refused. |
 | `unpublish [app]`, `disable [app]` | Stop serving the audience given by `--from`. `disable` keeps it listed, switched off. |
 | `versions [app]` | List versions, newest first, with build status and audiences. |
 | `where [app]` | Show which audiences serve which version. |
@@ -670,13 +709,36 @@ Sub-commands:
 | `reply [app] [version] -m <text>` | Post on the store review thread. |
 | `developer status`, `developer register <id>` | Show or register your organization's developer id. |
 
+### pipe
+
+Use `pipe new` to start a pipeline that the store can list: it writes
+`pipelines/<id>/<id>.pipe` with its default `store` block (tagline,
+categories, tags, readme, links, mode, billing), a `README.md` stub, and an
+empty `assets/` directory. The block names no icon and no icon file is
+written; set `store.icon` when the pipeline has one. It needs no connection.
+Deploy the result with `deploy add`.
+
+```bash
+rocketride pipe new ingest --name "Document ingest"   # scaffold ./pipelines/ingest/
+rocketride deploy add pipelines/ingest/ingest.pipe    # deploy it
+```
+
+Sub-commands:
+
+| Sub-command | Description |
+| --- | --- |
+| `new <id>` | Scaffold a new pipeline under `./pipelines/<id>/`. `--name <text>` sets the display name; `--dir <dir>` picks another pipelines directory. |
+
 ### deploy
 
 Use `deploy` to version pipelines in the server's registry, point teams at a
-version, and schedule runs. `--team` takes `@me`, a team name, or a team id.
+version, and schedule runs. `--team` takes `@me`, `@<team>` (a team by name), `=team/<tid>`, or
+`@public`; a bare team id is refused. The listings (`list`, `versions`,
+`history`, `failures`) print every row: the command reads the server's pages
+in turn.
 
 ```bash
-rocketride deploy add pipelines/ingest.pipe --comment "v2 parse"   # next registry version
+rocketride deploy add pipelines/ingest/ingest.pipe --comment "v2 parse"   # next registry version
 rocketride deploy publish <projectId> 3 --team @me                  # point a team at version 3
 rocketride deploy schedule set <projectId> <sourceId> "0 9 * * 1-5" --team @me
 rocketride deploy list
@@ -686,16 +748,17 @@ Sub-commands:
 
 | Sub-command | Description |
 | --- | --- |
-| `add <file>` | Deploy a `.pipe` file as the next registry version. `--deploy-to <team>` also points that team at it. |
+| `add <file>` | Deploy a `.pipe` file as the next registry version, packing the readme, icon and README-referenced files its `store` block names. A folder is refused. `--deploy-to <team>` also points that team at it. |
 | `list` | List deployments. |
 | `get <project>` | Show one deployment's state and schedules. |
 | `versions <project>` | List registry versions. |
 | `history <project>` | Show the deploy and publish audit trail. |
 | `publish <project> <version>` | Point a team at a version. |
-| `run <project> <source>` | Run a source now. |
+| `run <project> <source>` | Run a source now. A request source (webhook, chat, dropper, tools) is refused: its callers start it. |
 | `artifact <project> <version>` | Print one version's artifact JSON. |
 | `enable <project>`, `disable <project>`, `remove <project>` | Switch a deployment on or off, or remove it. Versions and history survive `remove`. |
-| `schedule set <project> <source> <cron>` | Set a source's schedule (five-field cron), or `none` to clear it. `--ttl <seconds>` sets a fixed run window. |
+| `delete <project> <version>` | Delete one deployed version from the server (apps and pipes). Refused while a rung pins it, it is in review, or its build runs. Asks for confirmation; `--yes` skips it. The number is never reused. |
+| `schedule set <project> <source> <cron>` | Set a source's schedule (five-field cron), or `none` to clear it. `--ttl <seconds>` sets a fixed run window. A request source takes no schedule; a listener (Telegram, Discord) needs `--ttl`. |
 | `schedule pause <project> <source>`, `schedule resume <project> <source>` | Pause or resume a schedule. |
 | `schedule preview <cron>` | Check a cron expression and list its next firings. |
 | `source-config <project> <source>` | Set a source's run settings, such as `--trace-level`. TypeScript CLI only. |

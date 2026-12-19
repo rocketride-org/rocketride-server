@@ -55,7 +55,7 @@ if '--saas' in _sys.argv:
     # Raises ImportError loudly if the extension overlay was not deployed.
     from extension.saas import Account  # type: ignore[import]
 else:
-    # OSS mode — authenticate via ROCKETRIDE_APIKEY environment variable.
+    # OSS mode — authenticate via the RR_APIKEY environment variable.
     from .oss import Account  # type: ignore[assignment]
 
 # Instantiate the single shared Account object used by the entire process.
@@ -63,7 +63,6 @@ else:
 account: Account = Account()
 
 # Re-export supporting subsystems so callers only need one import.
-from .keystore import KeyStore
 from .report import Reporter
 from .store import (
     Store,
@@ -81,7 +80,6 @@ __all__ = [
     'AccountInfo',
     'resolve_team_permissions',
     'account',
-    'KeyStore',
     'Reporter',
     'Store',
     'RequestContext',

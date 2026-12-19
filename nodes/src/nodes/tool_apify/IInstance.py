@@ -27,7 +27,10 @@
 Apify tool node instance.
 
 Exposes ``run_actor`` (run an Actor and return its dataset) and
-``get_dataset_items`` (read an existing dataset) as agent tools.
+``get_dataset_items`` (read an existing dataset) as agent tools. The bounds
+of a run (max items, run timeout, max cost) are the node's configuration, read
+once by the control (``self.IGlobal``), so a call cannot raise what a run may
+take or spend on the builder's Apify account.
 """
 
 from __future__ import annotations
@@ -95,12 +98,16 @@ class IInstance(IInstanceBase):
         limit = _clamp_limit(args.get('limit'), self.IGlobal.max_items)
 
         # Bound run time, item count and cost so an agent-chosen Actor can't hang or overspend.
+        # No logger: the SDK's default copies the whole run log (the caller's input and the
+        # scraped content) to the engine's stderr through a logger it reconfigures for the
+        # process, from two threads of its own. With None the SDK only waits for the run.
         run = self.IGlobal.client.actor(actor_id).call(
             run_input=run_input,
             max_items=limit,
             max_total_charge_usd=self.IGlobal.max_cost_usd,
             run_timeout=timedelta(seconds=self.IGlobal.run_timeout_secs),
             wait_duration=timedelta(seconds=self.IGlobal.run_timeout_secs),
+            logger=None,
         )
         dataset_id = run.default_dataset_id if run else None
         if not dataset_id:

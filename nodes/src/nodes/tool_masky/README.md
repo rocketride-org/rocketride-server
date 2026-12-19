@@ -35,7 +35,7 @@ The incoming text is not passed through. Empty records are skipped without a req
 
 ## As a tool
 
-The server name defaults to `masky`, registering the functions below as `masky.<function>`. Agent calls ignore **Pipeline Action** and its settings: an argument a call leaves out takes the default documented below (720p draft, 5 s, 24 fps, 16:9, literal text mode, default engines, private share), never a pipeline setting. Default Avatar, Language, the cost cap and the timeouts do apply to agent calls. Default Look applies only to `speak` and `create_conversation`; `generate_video`, `set_stream_identity` and `set_conversation_look` use a look only when the call passes one. Render functions return a receipt: `{generation_id, kind, status: queued|running|done|failed, media: {mime, url?, url_expires_at?}, estimated_credits, credits_charged, elapsed_sec, warnings, error?}`. With **Include Media URLs in Tool Results** off, `url` and `url_expires_at` are removed from every result.
+The server name defaults to `masky`, registering the functions below as `masky.<function>`. Pipeline agents address them as `<node id>.<server name>.<function>`, where the node id is this node's id in the pipeline (for example `tool_masky_1.masky.generate_video` for a node with id `tool_masky_1`). Agent calls ignore **Pipeline Action** and its settings: an argument a call leaves out takes the default documented below (720p draft, 5 s, 24 fps, 16:9, literal text mode, default engines, private share), never a pipeline setting. Default Avatar, Language, the cost cap and the timeouts do apply to agent calls. Default Look applies only to `speak` and `create_conversation`; `generate_video`, `set_stream_identity` and `set_conversation_look` use a look only when the call passes one. Render functions return a receipt: `{generation_id, kind, status: queued|running|done|failed, media: {mime, url?, url_expires_at?}, estimated_credits, credits_charged, elapsed_sec, warnings, error?}`. With **Include Media URLs in Tool Results** off, `url` and `url_expires_at` are removed from every result.
 
 | Function | Description |
 |---|---|
@@ -163,7 +163,7 @@ Pass `slug` or `conversation_id`, plus required `text` (up to 500 characters). O
 - `mode`: `chat` (the avatar answers, the default) or `speak` (it says the text).
 - `output`: `audio` (the default) or `video`.
 - `reinterpret`: speak mode only; lets the avatar rewrite the text in its own voice.
-- `wait_for_agent`: wait until the turn renders. Waiting needs the slug (or a conversation created in this run); with only an unknown `conversation_id`, the result says it did not wait.
+- `wait_for_agent`: wait until the turn renders. Waiting needs the slug (or a conversation created or looked up by slug in this call); with only an unknown `conversation_id`, the result says it did not wait.
 
 Turns are charged after they render, with the same formula as `speak`. Chat and reinterpreted turns are estimated as if the avatar writes 500 characters, because their length is unknown (0.8755 credits for a video turn, 0.0505 for audio). `credits_charged` is null for now: Masky's turn record shows 0 even after the charge lands, so the node does not pass that on. Returns `{turn_id, role, status, user_text, avatar_text, media, share_url, created_at, credits_charged, estimated_credits, conversation_slug, warnings?}`.
 
@@ -173,7 +173,7 @@ Required `slug`. Optional `since` (a `turn_id`, or a `createdAt` value in epoch 
 
 ### `masky.set_conversation_look`
 
-Pass `slug` or `conversation_id`, plus `look_id` or `look_url`. Optional `avatar_id` when the conversation was not created in this run. Returns `{ok, look_id}`.
+Pass `slug` or `conversation_id`, plus `look_id` or `look_url`. Optional `avatar_id` when the conversation was not created in this call. Returns `{ok, look_id}`.
 
 ### `masky.delete_conversation`
 
@@ -211,6 +211,10 @@ Supply the API key, choose the pipeline action, and set the defaults used when a
 - **Scene video:** Quality, Aspect Ratio, Frame Rate, Duration, Seed, Silent, Expand Prompt, Share Page, Source Image URL and Speech Line. The record is the prompt, up to 2,000 characters.
 - **Image:** Generation Engine, Edit Engine and Source Image URL. The record is the prompt, or the edit instruction when a source image is set.
 - **Live:** Conversation, Turn Mode, Turn Output and Wait for Each Turn.
+
+### The node's own settings
+
+**Max Credits per Call**, **Read-only mode**, **Allow deletion**, **Allow public sharing** and the scene video **Share Page** are the node's configuration, read once when the pipeline starts, never parameters of a call: each widens what a call may do with the account's key (spend more credits, write, delete, publish), so a pipeline cannot hand them to its callers, and a call that sends one as a parameter is refused: remove it from the call to complete it. A switch the stored configuration leaves unset takes its default: read-only mode is off (writes allowed), and deletion and public sharing are off. Read-only mode is off only when `readOnly` is `false`, and deletion and public sharing are on only when theirs are `true`. A credit cap that is not a finite number of 0 or more, or a share page other than Private or Public, fails the pipeline's start. The output settings (action, quality, duration, frame rate, aspect ratio, timeouts and the rest) stay parameters of the call.
 
 ### Max Credits per Call
 
@@ -252,11 +256,15 @@ Scene video only: up to 300 characters spoken in the Default Avatar's voice. Whe
 
 ### Conversation
 
-Live only: an existing conversation slug (`c-..`). Blank creates one conversation per pipeline run and reuses it for every record. Each record is split at sentence boundaries into turns of at most 500 characters.
+Live only: an existing conversation slug (`c-..`); every record of every caller goes to it. Blank gives each caller a conversation of their own (see [The caller's live conversation](#the-callers-live-conversation)). Each record is split at sentence boundaries into turns of at most 500 characters.
 
 ## Authentication
 
-Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. If the field is blank, the node reads `ROCKETRIDE_MASKY_KEY` from the engine host's environment; in a pipeline file you can also write `"apikey": "${ROCKETRIDE_MASKY_KEY}"`, which resolves from the server's environment and your stored secrets. The node does not start without a key, never logs it, and clears it when the pipeline ends.
+Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. The node reads no environment variable for it: the key is written in the field (a secure setting), or kept in a Masky connection. Leave the field blank to use a Masky connection instead (below). The node never logs the key, and clears it when the pipeline ends. The key is sent as written: a `${...}` in the field is text nothing fills, so Masky refuses it as an invalid key. A field holding `<REDACTED>` (a key taken out of a shared pipeline) fails the start, naming the setting. A base URL may be `http://` or `https://`; over `http://` the key travels unencrypted, so use `https://` for anything but a local test server.
+
+### Agent Connections
+
+With **API Key** empty, the node holds no key of its own: it uses the one a **Masky** connection holds (Settings → Agent Connections → Add connection → Masky, then choose it for the node, for yourself, your team or the workspace). The connection holds the key and, optionally, a custom endpoint (another Masky API, such as a staging environment; empty is Masky's own API). The node fetches the connection when the pipeline starts and keeps its client, for that caller only, until the pipeline ends; the key goes only to the connection's endpoint, and a caller's live conversations are kept under the connection's account. On a connection the endpoint is the connection's: a base URL set on the node (other than Masky's own) fails the start saying so. A pipeline whose node has neither a key nor a connection fails to start with a sentence naming what to do. Every pipeline saved with a key runs exactly as before and asks for no connection.
 
 ## Notes
 
@@ -266,7 +274,11 @@ Masky's media links are signed and expire after about an hour. The pipeline step
 
 ### Looks and job ids
 
-A look's `look_id` is Masky's asset id. The avatar's primary profile image has none, so the node derives one from a hash of the image URL. Job ids carry their kind (`speak:<id>`, `video:<id>`, `image:<id>`) because Masky polls each kind at a different endpoint. Image results are returned immediately and can't be looked up later: an `image:` id resolves only within the run that created it.
+A look's `look_id` is Masky's asset id. The avatar's primary profile image has none, so the node derives one from a hash of the image URL. Job ids carry their kind (`speak:<id>`, `video:<id>`, `image:<id>`) because Masky polls each kind at a different endpoint. Image results are returned immediately and can't be looked up later: an `image:` id resolves only within the call that created it (see [What a call keeps](#what-a-call-keeps)).
+
+### What a call keeps
+
+A call is one request through the pipeline: one agent run, or one call of the pipeline with its records. Each call keeps its own image receipts, the details of the jobs it started, the conversations it created or looked up and the avatar owners it resolved, and they last only as long as the call. Callers whose node configuration is identical (the same key and base URL) share one Masky client and one read of Masky's public pricing, because both come from that configuration, but never each other's images, jobs or conversations. The live action's own conversation is the one thing kept past the call, in the caller's node state (see [The caller's live conversation](#the-callers-live-conversation)). A later call still checks a speak or video job with `get_generation`, which asks Masky; its receipt then has `estimated_credits` null, and a video's `elapsed_sec` is 0, because those came from the call that started the job.
 
 ### Cost and speed
 
@@ -275,6 +287,10 @@ A look's `look_id` is Masky's asset id. The avatar's primary profile image has n
 - **Images:** a default-engine image cost 0.005 and returned in about 3.5 s.
 - **Live turns:** each rendered turn is charged with the same formula as speech; a speak-mode audio turn finished in about 14 s. Masky's turn record currently shows 0 for the charge (a Masky bug), so receipts report `credits_charged` as null; the real charge is in the credit ledger on masky.ai.
 - **Failed video with audio:** when a talking-head video fails but its audio rendered, Masky charges only the audio.
+
+### The caller's live conversation
+
+With **Conversation** blank, the live action's conversation is the caller's working area. The node creates it on the caller's first record and keeps its slug and id in the caller's node state (key `tool_masky.conversation.<digest of the account, Default Avatar and Default Look>`), so all of that caller's requests, in any pipeline with the same Masky account, avatar and look, go to the same conversation, and no other caller's ever do. Each request finds it again by its slug, and a conversation Masky no longer has (deleted, for example with `delete_conversation`) is replaced by a new one, saved in its place. The read, the check and the save run under the state's lock, so two requests of one caller starting together make one conversation. The saved conversation is kept for seven days after its last use, the longest node state keeps a value; after that the caller's next record starts a new one. A configured **Conversation** always wins and nothing is saved for the caller.
 
 ### Live conversations
 
@@ -298,6 +314,24 @@ The automated tests make no paid calls. To check renders by hand:
 1. Start a pipeline `webhook → tool_masky → response` (one response per output lane) with a Default Avatar set.
 2. Send one short line with talking_head, then with image, scene_video (720p draft, 5 s) and live.
 3. Each check costs well under one credit at those settings. Compare each receipt's `size_bytes` with the bytes received.
+
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On `audio`, `video` or `image`, for whatever the provider returns:
+
+- `source_mime` — the emitted stream's own mime type; this node's own, not the provider's declared type: fixed for audio and video, and for an image taken from the result URL's extension, defaulting to PNG
+- `size` — the stream's byte length; always known: the result is complete before it is sent
+- `origin` — how the stream came about; always `generated`
+- `stream_index` — which stream of this object, on this lane, counting from 0; the lane's count
+- `duration` — playing time in seconds; MEASURED from the downloaded bytes, not taken from the provider, and absent when it cannot be read or does not apply
+- `width` — pixel width; measured the same way, and absent the same way
+- `height` — pixel height; the same
+- `format` — container or codec short name; for audio, `mp3`
+- `name` — a name for this output; the job id with the kind's extension, on the `audio` and `video` lanes. The image path sends none, so its name is derived from the object
 
 ## Upstream docs
 

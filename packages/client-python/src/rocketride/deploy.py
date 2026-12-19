@@ -28,7 +28,7 @@ Teams-as-environments deployments over two DAP commands (dispatched by
 
   - ``rrext_deploy`` — the GENERIC, kind-agnostic rail door: ``add`` deploys
     any kind (pipe|app|node) as an IMMUTABLE, sha256-locked registry version;
-    ``versions``/``artifact``/``history`` read the rail.
+    ``versions``/``artifact``/``history``/``failures`` read the rail.
   - ``rrext_deploy_pipe`` — PIPE-specific control: ``deploy`` points a TEAM at
     a published version. Teams ARE the environments (Staging, Production, ...):
     promotion and rollback are this same pointer move aimed at a different
@@ -36,15 +36,15 @@ Teams-as-environments deployments over two DAP commands (dispatched by
     Plus its lifecycle, scheduling (``set_schedule``/pause/resume), and
     run-now dispatch (``run``).
   - Every deploy and pointer change lands in an immutable audit history.
-  - ``list``/``versions``/``history`` return the standard list envelope
+  - ``list``/``versions``/``history``/``failures`` return the standard list envelope
     ({rows, total, page, pageSize}) with page/search/filter/sort arguments.
 
 Usage:
     result = await client.deploy.add(my_pipeline, comment='v2 prompt fix')
-    await client.deploy.deploy('proj-1', result['artifact']['version'], 'team-staging')
+    await client.deploy.deploy('proj-1', result['artifact']['version'], '@Staging')
     live = await client.deploy.list()
-    await client.deploy.set_schedule('proj-1', 'webhook_1', '*/15 * * * *', team_id='team-staging')
-    await client.deploy.pause_schedule('proj-1', 'webhook_1', 'team-staging')
+    await client.deploy.set_schedule('proj-1', 'webhook_1', '*/15 * * * *', team_id='@Staging')
+    await client.deploy.pause_schedule('proj-1', 'webhook_1', '@Staging')
 """
 
 from __future__ import annotations
@@ -53,9 +53,12 @@ import asyncio
 import os
 from typing import TYPE_CHECKING, Any
 
+from ._json_numbers import refuse_nonfinite
 from .types.deploy import (
     AppVerifyReport,
+    DeployDeleteResult,
     Deployment,
+    DeployFailuresResult,
     DeployHistoryResult,
     DeployListResult,
     DeployVersionsResult,
@@ -157,15 +160,23 @@ class DeployApi:
             metadata: Optional metadata blob (e.g. projectId provenance,
                 appRoot for workspace-relative app zips).
             comment: Optional "what changed" note kept in the registry.
-            deploy_to: Optional team id to deploy the new version to
+            deploy_to: Optional target to deploy the new version to (``'@me'``,
+                ``'@<team>'``, ``'=team/<tid>'``, ``'@public'``)
                 immediately (one-step add+deploy; pipes only).
 
         Returns:
             ``{'artifact': ...}`` plus ``'deployment'`` when ``deploy_to``
             was given.
+
+        Raises:
+            ValueError: The pipeline holds NaN, inf or -inf (named by its
+                path, before anything is sent).
         """
         kwargs: dict = {'subcommand': 'add', 'kind': kind, 'comment': comment or ''}
         if pipeline is not None:
+            # json.dumps would send a non-finite setting as a NaN/Infinity literal the server
+            # accepts, so it would be deployed: refused, by where it is, before the call
+            refuse_nonfinite(pipeline, subject='the pipeline')
             kwargs['pipeline'] = pipeline
         if data is not None:
             kwargs['data'] = data
@@ -192,7 +203,7 @@ class DeployApi:
         Packing follows the exact App Builder rules (workspace-rooted zip
         layout, ``appManifest.include`` honored, hierarchical gitignore
         filtering with the hard baseline node_modules/dist/.git, symlink
-        containment, 50MB zipped / 512MB uncompressed caps); every step can
+        containment, 50MB zipped / 100MB uncompressed caps); every step can
         narrate through ``on_progress``. Deploying never activates anything
         — bind an audience with
         :meth:`~rocketride.mixins.apps.AppsMixin.publish_app` afterwards.
@@ -217,7 +228,7 @@ class DeployApi:
             The artifact entry for the new version.
         """
         # step: pack with the shared rules (raises ValueError on a missing
-        # folder, a bad include entry, or a breached size cap)
+        # folder, a bad include entry, a .env file, or a breached size cap)
         from ._app_pack import pack_app_source, read_project_id_at
 
         root = workspace_root or os.getcwd()
@@ -236,6 +247,51 @@ class DeployApi:
             data=packed.data,
             metadata=merged,
             comment=comment,
+        )
+
+    async def add_pipe(
+        self,
+        pipe_path: str,
+        *,
+        comment: str | None = None,
+        deploy_to: str | None = None,
+    ) -> PublishResult:
+        """
+        Pack one pipeline and deploy it as the next immutable registry
+        version — the call behind the DEPLOY card and the CLI's
+        ``deploy add <pipe>`` (plan 9).
+
+        The pipe rides as the artifact; the zip beside it carries the pipe
+        at its root plus the readme and icon its ``store`` block declares and
+        every file the README references, laid out relative to the pipe
+        file's directory. A pipe without a ``store`` block is packed with the
+        default block added (its ``readme`` kept only when README.md sits
+        beside the pipe); the file on disk is left as it is. A declared or
+        referenced file that is missing, or that resolves outside the pipe's
+        directory, is refused by name before any call; :meth:`add` with
+        ``kind='pipe'`` stays the raw door for a pipeline dict. Mirrors the
+        TypeScript ``client.deploy.addPipe``.
+
+        Args:
+            pipe_path: The ``.pipe`` file.
+            comment: Optional "what changed" note kept in the registry.
+            deploy_to: Optional target to deploy the new version to (``'@me'``,
+                ``'@<team>'``, ``'=team/<tid>'``, ``'@public'``) immediately
+                (one-step add+deploy), as :meth:`add` takes it; a bare team
+                id is refused.
+
+        Returns:
+            The artifact entry, plus the deployment when ``deploy_to`` was given.
+        """
+        from ._pipe_bundle import pack_pipe
+
+        packed = pack_pipe(pipe_path)
+        return await self.add(
+            packed.pipeline,
+            kind='pipe',
+            data=packed.data,
+            comment=comment,
+            deploy_to=deploy_to,
         )
 
     async def create_app(
@@ -270,10 +326,10 @@ class DeployApi:
                 (default: the current working directory).
             template: 'Blank' (default) or 'Dashboard'.
             display_name: Display name (default: the slug, title-cased).
-            developer_id: Developer id for the app-id namespace (default:
-                this client's organization developer id, else 'local' —
-                the same resolution as the New App wizard and
-                ``rocketride app create``).
+            developer_id: Deprecated and ignored. It was the namespace an
+                SDK 1.x caller typed; the namespace now comes from the
+                organization that deploys the app. The argument stays so
+                that code written for 1.x still calls.
             sidebar: Two-column frame with a navigation sidebar.
             status_footer: Status bar across the bottom of the app.
             doc_tabs: Document tab strip across the content area.
@@ -292,7 +348,7 @@ class DeployApi:
             ``installed``).
 
         Raises:
-            ValueError: On an invalid slug/developer id/template or an
+            ValueError: On an invalid slug/template or an
                 existing folder.
         """
         # step: scaffold with the shared templates (lazy imports mirror
@@ -311,12 +367,6 @@ class DeployApi:
             if uri:
                 base = to_http_base(uri)
 
-        # step: the app-id namespace defaults to the connected org's
-        # developer id (off the cached login result — no extra call)
-        if developer_id is None:
-            organization = (self._client.get_account_info() or {}).get('organization') or {}
-            developer_id = organization.get('developerId') or None
-
         # step: the scaffold blocks for minutes (two artifact downloads
         # plus `pnpm install`), so it runs on a worker thread instead of
         # stalling the event loop that services this client's socket
@@ -326,7 +376,6 @@ class DeployApi:
             slug,
             template=template,
             display_name=display_name,
-            developer_id=developer_id,
             sidebar=sidebar,
             status_footer=status_footer,
             doc_tabs=doc_tabs,
@@ -334,6 +383,47 @@ class DeployApi:
             server_base_url=base,
             on_progress=on_progress,
         )
+
+    async def create_pipe(
+        self,
+        pipe_id: str,
+        *,
+        workspace_root: str | None = None,
+        name: str | None = None,
+        dir: str = 'pipelines',
+    ) -> dict:
+        """
+        Scaffold a new pipeline in the workspace — the programmatic twin of
+        ``rocketride pipe new`` and :meth:`create_app`'s pipeline
+        counterpart. Writes ``<dir>/<pipe_id>/<pipe_id>.pipe`` carrying the
+        default ``store`` block, a ``README.md`` stub and an empty
+        ``assets/`` directory; no icon file is written. Scaffolding
+        only — nothing is deployed; the normal lifecycle (edit ->
+        :meth:`add_pipe` -> publish) follows. Mirrors the TypeScript
+        ``client.deploy.createPipe``.
+
+        Args:
+            pipe_id: The pipeline id: one dot-free segment of letters,
+                digits, ``_`` or ``-``. The file carries the id alone; the
+                organization that deploys the pipe attaches its developer id.
+            workspace_root: The workspace folder (default: the current
+                working directory).
+            name: Display name (default, and when empty: the id).
+            dir: The pipelines directory, workspace-relative
+                (default ``pipelines``).
+
+        Returns:
+            The created pipeline, with the same camelCase keys as the
+            TypeScript ``CreatedPipe``: ``folder``, ``pipePath`` and
+            ``files`` (workspace-relative POSIX paths).
+
+        Raises:
+            ValueError: On an invalid id, a ``dir`` outside the workspace,
+                or an existing output file (the pipe, the README).
+        """
+        from ._pipe_bundle import scaffold_pipe
+
+        return scaffold_pipe(workspace_root or os.getcwd(), pipe_id, name=name, dir=dir)
 
     async def verify_app(self, app_root: str, *, workspace_root: str | None = None) -> AppVerifyReport:
         """
@@ -363,16 +453,25 @@ class DeployApi:
 
     async def deploy(self, project_id: str, version: int, team_id: str) -> Deployment:
         """
-        Point a team at a published version.
+        Point an audience at a published version.
 
         Promotion (Staging -> Production) and rollback (v3 -> v2) are both
-        this call — the team's pointer moves, nothing else changes. The team
-        is always explicit; requires ``task.control`` on it.
+        this call — the audience's pointer moves, nothing else changes. The
+        audience is always explicit: a team (requires ``task.control`` on
+        it), ``'@me'`` (your own space), or ``'@public'`` (the store: on a
+        server that reviews, only an approved ``'ready'`` version; your
+        organization needs a developer id). When its schedules or a run-now
+        fire a pointer, the run is billed by its rung (plan 8.3): an
+        ``'@me'`` pointer to your development team as stamped when you
+        published it; a team's to that team; an ``'@public'`` (or ``'@org'``)
+        one to the organization, with no ledger team.
 
         Args:
             project_id: The project whose artifact to deploy.
-            version: The registry version to point the team at.
-            team_id: The target team (the environment).
+            version: The registry version to point the audience at.
+            team_id: The target (plan 2.5): ``'@me'``, ``'@<team>'`` (a team by name),
+                ``'=team/<tid>'`` (or a row's ``teamId``, its audience, passed back unchanged)
+                or ``'@public'``; a bare team id is refused.
 
         Returns:
             The updated deployment record, registry-joined.
@@ -399,9 +498,10 @@ class DeployApi:
         Deployments visible to the caller, as the standard list envelope.
 
         Args:
-            team_id: Restrict to one team; omitted = the visibility model:
-                the caller's member teams plus their own personal space, and
-                the whole org for an org admin.
+            team_id: Restrict to one team, ``'@me'`` or ``'@public'``; omitted
+                = the visibility model: the caller's member teams, their own
+                personal space and the organization's store rows
+                (``teamId: '@public'``), and the whole org for an org admin.
             page: 1-based page number.
             page_size: Rows per page (server-clamped).
             search: Free-text search over projectId/pipelineName/teamId.
@@ -463,10 +563,14 @@ class DeployApi:
         """
         Start one deployed source NOW (manual trigger).
 
-        The same trusted team dispatch the scheduler uses — the run
-        executes as the team and carries NO human identity; billing
-        attributes to the org and team, and who fired it is recorded only
-        in the deployment's audit history. The deployment must be enabled.
+        The same trusted dispatch the scheduler uses — the run has no
+        CALLER: who fired it is recorded only in the deployment's audit
+        history, never as the run's identity. Its owner and ledger follow
+        the rung it runs on (plan 8.3): a team publication is that team's
+        (billed to it, no ledger user); an ``@org`` or ``@public`` one is the
+        org's, with no ledger team and no user; an ``@me`` one is the
+        publisher's, who is its ledger user, billed to the team stamped when
+        it was published. The deployment must be enabled.
 
         Args:
             project_id: The deployed project.
@@ -474,7 +578,9 @@ class DeployApi:
             team_id: The team whose deployment to run.
 
         Returns:
-            ``{'token', 'version'}`` of the started run.
+            ``{'token', 'address', 'version'}`` of the started run: ``token``
+            is the control id (opaque, transient, valid for the life of the
+            control; never persist it), ``address`` rides beside it.
         """
         return await self._client.call(
             'rrext_deploy_pipe', subcommand='run', projectId=project_id, sourceId=source_id, teamId=team_id
@@ -535,6 +641,59 @@ class DeployApi:
             kwargs['teamId'] = team_id
         return await self._client.call('rrext_deploy', **_list_args(kwargs, page, page_size, search, filters, sort))
 
+    async def failures(
+        self,
+        project_id: str,
+        version: int | None = None,
+        *,
+        page: int | None = None,
+        page_size: int | None = None,
+        search: str | None = None,
+        filters: dict[str, Any] | None = None,
+        sort: list[dict[str, str]] | None = None,
+    ) -> DeployFailuresResult:
+        """
+        A deployment's failure record, newest first, as the standard list
+        envelope: why its shared engine failed to start, stopped
+        unexpectedly or exited with an error, or why its schedule was
+        refused.
+
+        Each row is a history row (action ``engine_failed``) with its record
+        in ``data``: ``kind``, ``sentence``, ``text`` (the engine's own text
+        of a failed start the publishing side started, or the server's own
+        refusal of a scheduled run) or ``startedBy`` (in its place, on a
+        failed start a caller outside the publishing team started),
+        ``audience``, ``source`` and ``repeated``. A crash or an error exit
+        carries neither ``text`` nor ``startedBy``. ``history`` shows the same
+        rows without ``data``.
+
+        A version's rows are readable by an org admin. Any other caller
+        needs ``task.monitor`` on at least one team, and then reads a
+        version it published itself, or every version of a deployment that
+        someone else pointed (a deploy or a rollback) at a team it monitors;
+        a pointer the caller set does not count. With ``version``, a caller
+        who may not read it is answered as for a version that does not
+        exist; without it, the rows are those of every version the caller
+        may read.
+
+        Args:
+            project_id: The project whose failures to read.
+            version: Restrict to one registry version.
+            page: 1-based page number.
+            page_size: Rows per page (server-clamped).
+            search: Free-text search.
+            filters: Column filters; ``at__gte``/``at__lte`` take epoch
+                seconds.
+            sort: ``[{'field': ..., 'dir': 'asc'|'desc'}]`` sorters.
+
+        Returns:
+            ``{'rows', 'total', 'page', 'pageSize'}``.
+        """
+        kwargs: dict = {'subcommand': 'failures', 'projectId': project_id}
+        if version is not None:
+            kwargs['version'] = version
+        return await self._client.call('rrext_deploy', **_list_args(kwargs, page, page_size, search, filters, sort))
+
     # =========================================================================
     # STATE — enable / disable / soft remove
     # =========================================================================
@@ -585,6 +744,32 @@ class DeployApi:
         return await self._client.call('rrext_deploy_pipe', subcommand='remove', projectId=project_id, teamId=team_id)
 
     # =========================================================================
+    # DELETE — remove one deployed version from the server
+    # =========================================================================
+
+    async def delete(self, project_id: str, version: int) -> DeployDeleteResult:
+        """
+        Delete one deployed version from the server (apps and pipes alike).
+
+        Allowed only while nothing points at the version: refused with a
+        clear message when any rung pins it (unpublish it first), when it is
+        in the review queue (withdraw it first), or while its build is
+        queued or running. What goes is ALL of the version's server storage
+        (the registry JSON, its content dir, its registry entry); the
+        history keeps the deploy line and gains a delete line, and the
+        version number is never reused. ``deploy.versions`` rows carry
+        ``deletable`` — whether this call would succeed right now.
+
+        Args:
+            project_id: The project (a pipe's short id, or an app id).
+            version: The registry version to delete.
+
+        Returns:
+            ``{'projectId', 'version', 'kind', 'sha256', 'deleted', 'orgId'}``.
+        """
+        return await self._client.call('rrext_deploy', subcommand='delete', projectId=project_id, version=version)
+
+    # =========================================================================
     # SCHEDULES
     # =========================================================================
 
@@ -598,18 +783,22 @@ class DeployApi:
         ttl: int | None = None,
     ) -> Deployment:
         """
-        Set (or clear) one source's schedule on a team deployment.
+        Set (or clear) one source's schedule on a deployment: a team's, ``'@me'``, ``'@org'`` or ``'@public'``.
 
-        The paused flag is untouched — editing cron/ttl preserves it (a new
-        schedule starts unpaused); :meth:`pause_schedule` /
-        :meth:`resume_schedule` own it.
+        Any publication of the pipe can run on a schedule. Attribution follows
+        the rung, as for :meth:`run`: a team's schedule bills that team, an
+        ``@org`` or ``@public`` one is the org's with no ledger team, an
+        ``@me`` one bills the team stamped when it was published. The paused
+        flag is untouched — editing
+        cron/ttl preserves it (a new schedule starts unpaused);
+        :meth:`pause_schedule` / :meth:`resume_schedule` own it.
 
         Args:
             project_id: The project.
             source_id: The pipeline source the schedule fires.
             schedule: 5-field cron expression; ``None`` or ``'manual'``
                 clears the schedule.
-            team_id: The team whose deployment to schedule.
+            team_id: The deployment to schedule: a target as for :meth:`deploy`.
             ttl: Run window in seconds ('fixed window'); ``None`` runs each
                 task until the pipeline finishes.
 

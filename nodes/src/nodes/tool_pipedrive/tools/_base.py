@@ -182,17 +182,26 @@ class PipedriveToolsBase:
         """The ``/api/v2`` base. Search tools only — see ``BASE_URL_V2``."""
         return self.IGlobal.base_url_v2
 
+    # -- the write gate ----------------------------------------------------
+
     def _require_write(self) -> None:
+        """Refuse a write when the node is read-only.
+
+        The gate is the node's setting (``IGlobal.read_only``), never a call's, so no call can turn writes on.
+
+        Raises:
+            ValueError: If the node is configured in read-only mode.
+        """
         if self.IGlobal.read_only:
             raise ValueError('This operation is not permitted: the node is configured in read-only mode')
 
     # -- requests ---------------------------------------------------------
 
     def _call(self, method: str, path: str, **kwargs: Any) -> Any:
-        return call(self._token(), method, path, base_url=self._base(), **kwargs)
+        return call(self._token(), method, path, session=self.IGlobal.session, base_url=self._base(), **kwargs)
 
     def _call_envelope(self, method: str, path: str, **kwargs: Any) -> Any:
-        return call_envelope(self._token(), method, path, base_url=self._base(), **kwargs)
+        return call_envelope(self._token(), method, path, session=self.IGlobal.session, base_url=self._base(), **kwargs)
 
     def _call_envelope_v2(self, method: str, path: str, **kwargs: Any) -> Any:
         """Same as :meth:`_call_envelope` but against ``/api/v2``.
@@ -201,7 +210,9 @@ class PipedriveToolsBase:
         routes normally — a blanket swap would break the many endpoints that have
         no v2 equivalent yet.
         """
-        return call_envelope(self._token(), method, path, base_url=self._base_v2(), **kwargs)
+        return call_envelope(
+            self._token(), method, path, session=self.IGlobal.session, base_url=self._base_v2(), **kwargs
+        )
 
     def _list(self, path: str, args: dict, cleaner, *, extra: dict | None = None, max_limit: int = MAX_LIMIT) -> dict:
         """GET a collection with offset pagination and return cleaned items + cursor."""

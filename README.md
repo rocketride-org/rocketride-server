@@ -96,10 +96,10 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 ## What you should know before choosing RocketRide
 
 - **Engine:** pipelines run in a separate engine process; the VS Code extension starts one, `docker run` or RocketRide Cloud host it.
-- **Agents:** they plan, call tools and hand off to other agents. Not yet: resuming after the engine stops, or pausing for a person ([Agents and tools](https://docs.rocketride.ai/concepts/agents-tools-skills)).
+- **Agents:** they plan, call tools and hand off to other agents. Not yet: resuming after the engine stops, or pausing for a person ([How agents run](https://docs.rocketride.ai/concepts/how-agents-run)).
 - **Portable:** a `.pipe` file uses the same format locally, self-hosted and on Cloud; a few nodes work on only one side ([Portability](https://docs.rocketride.ai/operate/portability)).
 - **Webhooks:** one request, one answer, no retries; read failures in the response body.
-- **Debugging and releases:** [observability](https://docs.rocketride.ai/guides/observability), [error handling](https://docs.rocketride.ai/guides/error-handling), [versioning](https://docs.rocketride.ai/support/versioning-and-stability), [CHANGELOG](CHANGELOG.md).
+- **Testing, debugging, status:** [pytest guide](https://docs.rocketride.ai/guides/testing-pipelines), [debugging](https://docs.rocketride.ai/guides/debugging), [versioning](https://docs.rocketride.ai/support/versioning-and-stability), [CHANGELOG](CHANGELOG.md).
 
 ## Quick Start
 
@@ -137,14 +137,13 @@ rocketride login --uri https://api.rocketride.ai
 
 ### With Docker
 
-Run the engine in Docker. The engine reads its key from `ROCKETRIDE_APIKEY`, and clients send the same `rr_` key as `ROCKETRIDE_APIKEY`. The built-in MCP server needs that key; engine images 3.6.0 and earlier also need `ROCKETRIDE_URI`, which is safe to set on any version:
+Run the engine in Docker. The engine reads its key from `RR_APIKEY`; clients send the same `rr_` key as `ROCKETRIDE_APIKEY`:
 
 ```bash
 docker run -d --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
-  -e ROCKETRIDE_APIKEY=rr_local \
-  -e ROCKETRIDE_URI=ws://127.0.0.1:5565 \
+  -e RR_APIKEY=rr_local \
   ghcr.io/rocketride-org/rocketride-engine:latest
 ```
 
@@ -166,7 +165,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 1. **Run it locally.** Clone this repo and open it in your IDE. Follow the [Quick Start](#quick-start) and pick **Local** when asked. With Docker, connect the IDE to it with **Direct Connect** (host `localhost:5565`, key `rr_local`).
 
-2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) routes a support ticket to a billing or technical specialist agent. Its `llm_1` node reads the Anthropic key from `${ROCKETRIDE_ANTHROPIC_KEY}`. In the IDE, add `ROCKETRIDE_ANTHROPIC_KEY` under Settings > Environment Variables, then open `support-triage.pipe` and press ▶. For the Python SDK (step 3), also add `ROCKETRIDE_ANTHROPIC_KEY=<your key>` to `.env` in the clone's root: the SDK sends `ROCKETRIDE_` variables from `.env` with the run ([credential management](https://docs.rocketride.ai/guides/best-practices#credential-management)). [More templates](https://docs.rocketride.ai/examples/agent-templates/).
+2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) routes a support ticket to a billing or technical specialist agent. Open `support-triage.pipe` and press ▶. When it asks, click **Choose connections**, add an Anthropic connection and pick it for `llm_1`. The key is a connection, not part of the file. [More templates](https://docs.rocketride.ai/examples/agent-templates/).
 
 3. **Call it from your code.**
 
@@ -197,15 +196,15 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
    asyncio.run(main())
    ```
 
-   TypeScript works the same way, except it does not read `.env`: export `ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY` and `ROCKETRIDE_ANTHROPIC_KEY` first, or it connects to Cloud and has no model key ([SDK docs](https://docs.rocketride.ai/clients/typescript)).
+   TypeScript works the same way, except it does not read `.env`: export `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` first, or it connects to Cloud ([SDK docs](https://docs.rocketride.ai/clients/typescript)).
 
    No model key yet? [`examples/document-processor.pipe`](examples/document-processor.pipe) runs on local models: it reads a PDF or image, finds personal data and returns the text with that data anonymized.
 
 **Next steps, one at a time:**
 
-- **Try another agent.** The [agent templates](https://docs.rocketride.ai/examples/agent-templates/) page lists the other agents in [`examples/agent-templates/`](examples/agent-templates/) and the keys each one needs.
+- **Try another agent.** The [agent templates](https://docs.rocketride.ai/examples/agent-templates/) page lists the other agents in [`examples/agent-templates/`](examples/agent-templates/) and the connections each one needs.
 - **Give it tools.** An **agent** node is an LLM allowed to call tools and other nodes in a loop until it's done. [`examples/agent-workflow.pipe`](examples/agent-workflow.pipe) shows the shape.
-- **Search by meaning.** [`examples/rag-pipeline.pipe`](examples/rag-pipeline.pipe) is the standard "ask questions about my documents" pattern. Needs one LLM API key and a vector database ([Qdrant](https://qdrant.tech/) can run locally).
+- **Search by meaning.** [`examples/rag-pipeline.pipe`](examples/rag-pipeline.pipe) is the standard "ask questions about my documents" pattern. Needs an LLM connection and a vector database ([Qdrant](https://qdrant.tech/) can run locally).
 
 <details>
 <summary><strong>Words you'll see, translated</strong></summary>

@@ -22,7 +22,7 @@ Two identities matter, and they do different jobs:
 
 | Identity | What it is | What it's for |
 | --- | --- | --- |
-| **Task token** (`tk_...`) | The live control handle a run returns when started | Send data, poll status, terminate — dies with the run |
+| **Control id** (`token`) | The opaque live handle `use()` returns beside the run's address (`developerId.pipelineId.source`) | Send data, poll status, terminate — dies with the control; never persist it |
 | **`projectId` + `source` (+ `teamId`)** | The pipeline's durable log identity | Monitoring subscriptions and everything recorded — outlives the run, works after it finished |
 
 Omitting `teamId` addresses your own **dev stream**; passing it addresses
@@ -55,8 +55,8 @@ gets recorded (and emitted live as flow events):
 | --- | --- | --- |
 | `none` | Lifecycle, status, console only — **no traces** | None |
 | `metadata` | Component enter/leave, object identities | Minimal |
-| `summary` | Above, plus the final answers | Modest; the usual choice for debugging |
-| `full` | Payloads: text and table lanes cut at 2,000 characters, audio, image and video as type and size only | Can slow runs and swell the log |
+| `summary` | Above, plus the final answers | Modest — the debugging sweet spot |
+| `full` | Payloads: text and table lanes cut at 2,000 UTF-8 bytes, audio, image and video as type and size only | Can slow runs and swell the log |
 
 **The default depends on where you start the run** — each surface picks what
 its users typically want, so don't assume:
@@ -72,10 +72,16 @@ traces are empty, which is the most common "why can't I replay this?" answer.
 
 ## Retention
 
-Runs are kept **7 days (dev streams) / 30 days (deploy continuums)** on a
-bounded (~1 GB) ring, evicted earlier under storage pressure. Reads below the
-horizon fail explicitly (`TraceExpired` on MCP, truncation markers in the
-SDKs) rather than returning partial silence.
+Runs are kept **7 days (dev streams) / 30 days (deploy continuums)**, within a
+size budget of ~1 GB per stream: past it the oldest data is evicted first
+(a run larger than the budget keeps its newest part). A stream also holds at
+most 4,096 segments, and every run end seals at least one: once 4,096 runs (or
+fewer) have ended, the oldest runs' data is evicted even under the size budget
+and the age limit. The chapter index is shorter still: it lists only the newest
+512 runs, so an older run whose data is still held has no chapter to open it
+by. Reads below the
+horizon fail explicitly (`TraceExpired` on MCP, truncation markers in the SDKs)
+rather than returning partial silence.
 
 ## Which surface, when
 
@@ -94,8 +100,11 @@ SDKs) rather than returning partial silence.
   or a DVR session's `get_traces()` and `get_trace()` (Python) or
   `getTraces()` and `getTrace()` (TypeScript).
 - **Cost:** a status snapshot carries a `tokens` block of compute credits
-  (CPU, CPU memory, GPU memory and GPU inference) next to resource metrics and
-  object counts. These are billing credits for compute, not LLM tokens.
+  (CPU, GPU and GPU memory, 100 credits = $1; CPU memory is not charged) next to
+  resource metrics and object counts. These are billing credits for compute, not
+  LLM tokens, and the block is a status total, not the amount debited from the owner. On a shared
+  engine the block holds your control's own charges, not the engine total, and
+  a run log read by anyone other than that control's user leaves it out.
 - **OpenTelemetry export:** `rocketride otel` ships with the Python client
   (`pip install 'rocketride[otel]'`) and exports live traces and metrics from a
   running engine over OTLP to any collector, including Jaeger, Grafana Tempo,

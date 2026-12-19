@@ -34,8 +34,11 @@
 // system browser with a LOOPBACK redirect (the CLI's native client — the
 // registration proven for random-port 127.0.0.1 redirects), exchanged over
 // a throwaway client connection. Nothing is persisted anywhere in the
-// extension; the returned session key travels only down the preview's
-// retained :session lane, and the preview shell keeps it frame-local.
+// extension; the returned session key is kept in memory for its app and the
+// host's identity (appdev/previewSessions.ts) until the preview signs out,
+// the host signs out or changes account, or the panel closes, is handed to
+// the page only through host.preview.session, and the preview shell keeps
+// it frame-local.
 // =============================================================================
 
 import * as http from 'http';

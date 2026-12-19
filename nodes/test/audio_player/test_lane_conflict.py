@@ -12,10 +12,39 @@ from __future__ import annotations
 import sys
 import threading
 import types
+
+import pytest
 from pathlib import Path
 
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'audio_player'
 _AI_SRC = Path(__file__).resolve().parent.parent.parent.parent / 'packages' / 'ai' / 'src'
+
+
+def _stood_in_here(name: str) -> bool:
+    """A name this file stands in: sounddevice, and the audio_player package alias with the node modules under it."""
+    return name in ('sounddevice', 'audio_player') or name.startswith('audio_player.')
+
+
+@pytest.fixture(autouse=True)
+def _modules_as_found():
+    """
+    Each test leaves the names it stands in as it found them.
+
+    The sounddevice stand-in, the audio_player package alias and the node
+    modules imported under it are this test's own, never the next test's (or
+    another file's). A real module the node imported for the first time
+    (rocketlib, the ai modules) stays cached, as any import leaves it.
+    """
+    saved = {name: module for name, module in sys.modules.items() if _stood_in_here(name)}
+    yield
+    for name in [name for name in sys.modules if _stood_in_here(name) and name not in saved]:
+        # A real sounddevice imported for the first time is not this file's stand-in
+        if name == 'sounddevice' and getattr(sys.modules[name], '__file__', None):
+            continue
+        del sys.modules[name]
+    for name, module in saved.items():
+        if sys.modules.get(name) is not module:
+            sys.modules[name] = module
 
 
 def _install_stubs():
@@ -157,9 +186,10 @@ def test_failed_begin_does_not_wedge_the_other_lane():
     """
     import pytest
     from rocketlib import AVI_ACTION
-    from audio_player.IInstance import LaneConflictError
 
+    # The package alias is installed by _fresh_instance(): import from it after
     inst = _fresh_instance()
+    from audio_player.IInstance import LaneConflictError
 
     def _boom(action, mimeType, buffer):
         raise RuntimeError('simulated start failure')
@@ -229,3 +259,40 @@ def test_repeated_audio_begin_is_rejected_not_deadlocked():
 
 def test_repeated_video_begin_is_rejected_not_deadlocked():
     _assert_repeated_begin_is_rejected_not_deadlocked('video')
+
+
+def test_failed_end_does_not_wedge_the_lane():
+    """
+    If writeAVI(END) raises (Player.stop() failing), the device is released
+    all the same, so the lane must not stay marked active: every later BEGIN
+    on this binding would be rejected as a conflict. Failing first: the lane
+    was cleared only after writeAVI returned.
+    """
+    import pytest
+    from rocketlib import AVI_ACTION
+
+    inst = _fresh_instance()
+    from audio_player.IInstance import LaneConflictError
+
+    calls = []
+
+    def _write(action, mimeType, buffer):
+        calls.append(action)
+        if action == AVI_ACTION.END:
+            raise RuntimeError('simulated stop failure')
+
+    inst._audio.writeAVI = _write
+
+    inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
+    assert inst._active_lane == 'audio'
+    with pytest.raises(RuntimeError, match='simulated stop failure'):
+        inst.writeAudio(AVI_ACTION.END, 'audio/wav', b'')
+    assert inst._active_lane is None, 'a failed END must not leave the lane marked active'
+
+    # The next stream on the same binding begins, on either lane
+    try:
+        inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    except LaneConflictError as e:  # pragma: no cover - the failure this test exists for
+        pytest.fail(f'a BEGIN after a failed END was rejected as a lane conflict: {e}')
+    assert inst._active_lane == 'video'
+    assert calls == [AVI_ACTION.BEGIN, AVI_ACTION.END, AVI_ACTION.BEGIN]

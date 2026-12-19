@@ -27,13 +27,17 @@
  * Commands:
  *   setup - Sync source files to server dist (for server's internal use)
  *   build - Build Python wheel and sdist (for distribution)
- *   test  - Run pytest (starts test server automatically)
+ *   test  - Run pytest (starts test server automatically), without the tests marked full
+ *   test-full - The tests marked full (long-running or real-time-dependent), then test
  *   clean - Remove build artifacts
  */
 const path = require('path');
 const {
 	execCommand,
 	runPytest,
+	runPartition,
+	namesMarkers,
+	pytestPatternArgs,
 	syncDir,
 	formatSyncStats,
 	removeDirs,
@@ -53,6 +57,7 @@ const {
 	saveSourceHash,
 	setState,
 	parseServerAddress,
+	capXdistArgs,
 } = require('../../../scripts/lib');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
@@ -226,7 +231,8 @@ function makeStartTestServerAction(options = {}) {
 				// expect a shared API key between server and client. Default to the
 				// same local-dev key used by tests when ROCKETRIDE_APIKEY is unset.
 				env: {
-					ROCKETRIDE_APIKEY: apikey,
+					// The server's own key (RR_APIKEY); the tests send it as ROCKETRIDE_APIKEY
+					RR_APIKEY: apikey,
 				},
 				onOutput: (text) => {
 					if (taskComplete) return;
@@ -277,17 +283,34 @@ function makeSetupTestDepsAction() {
 		description: 'Install client-python test deps via depends',
 		run: async (ctx, task) => {
 			task.output = `Installing client-python test deps (${TEST_REQUIREMENTS})...`;
-			// engine.exe uses an isolated environment - cwd must be dist/server
+			// engine.exe uses an isolated environment - cwd must be dist/server.
+			// shared: the packages are for the test run that follows, so they go
+			// into the engine's packages or this step fails
 			await execCommand(
 				ENGINE,
-				['-c', 'import sys; from depends import depends; depends(sys.argv[1])', TEST_REQUIREMENTS],
+				[
+					'-c',
+					'import sys; from depends import depends; depends(sys.argv[1], shared=True)',
+					TEST_REQUIREMENTS,
+				],
 				{ task, cwd: SERVER_DIR }
 			);
 		},
 	};
 }
 
-function makeRunPytestAction(options = {}) {
+/**
+ * Run the Python SDK's tests against the server the test bracket started.
+ *
+ * The tests marked `full` (long-running or real-time-dependent) are left out, or are the only
+ * ones run (`full`); a caller who gives `-m` through `--pytest` has made the selection instead.
+ *
+ * @param {object} [options]  Builder options: `pytest` (arguments, one per value)
+ *                            and `pytestPattern` (a `-k` expression).
+ * @param {boolean} [full]    Run the tests marked `full` instead of the others.
+ * @returns {object} The action, its run step.
+ */
+function makeRunPytestAction(options = {}, full = false) {
 	return {
 		run: async (ctx, task) => {
 			// Load .env for test configuration
@@ -312,16 +335,32 @@ function makeRunPytestAction(options = {}) {
 			// Use absolute paths since cwd is dist/server
 			const testsDir = TESTS_DIR;
 			const extraArgs = ['-v', '--rootdir', PACKAGE_DIR];
+			if (!namesMarkers(options.pytest)) extraArgs.push('-m', full ? 'full' : 'not full');
+			// --pytest values pass through as given, one argument each
 			if (options.pytest) {
-				extraArgs.push(...options.pytest);
+				// A worker count given there is held to MAX_TEST_WORKERS (scripts/lib/test-workers.js)
+				extraArgs.push(...capXdistArgs(options.pytest));
 			}
+			// --pytest-pattern goes last, so it wins over a -k given through --pytest
+			extraArgs.push(...pytestPatternArgs(options));
 
-			// engine.exe uses an isolated environment - cwd must be dist/server
-			await runPytest({
-				engine: ENGINE,
-				testsDir,
-				extraArgs,
-				execOpts: { task, cwd: SERVER_DIR, env: testEnv },
+			// engine.exe uses an isolated environment - cwd must be dist/server.
+			// A selection of the caller's own may name tests of one pass only (the ones marked full, or
+			// the rest): the pass that holds none is let through, and the last one, client-python:test's
+			// own, fails only when neither ran a test (runPartition)
+			const selects = !!(options.pytest?.length || options.pytestPattern);
+			await runPartition({
+				ctx,
+				key: '_clientPythonTestsRan',
+				selects,
+				last: !full,
+				run: () =>
+					runPytest({
+						engine: ENGINE,
+						testsDir,
+						extraArgs,
+						execOpts: { task, cwd: SERVER_DIR, env: testEnv },
+					}),
 			});
 		},
 	};
@@ -346,6 +385,7 @@ module.exports = {
 		{ name: 'client-python:stop-server', action: makeStopTestServerAction },
 		{ name: 'client-python:setup-test-deps', action: makeSetupTestDepsAction },
 		{ name: 'client-python:run-pytest', action: makeRunPytestAction },
+		{ name: 'client-python:run-pytest-full', action: (options) => makeRunPytestAction(options, true) },
 
 		// Public actions (have descriptions)
 		{
@@ -382,6 +422,24 @@ module.exports = {
 						teardown: makeStopTestServerAction(),
 						steps: ['client-python:run-pytest'],
 					}),
+				],
+			}),
+		},
+		{
+			name: 'client-python:test-full',
+			action: (options) => ({
+				description: 'Testing client-python, the long-running tests first',
+				steps: [
+					'server:build',
+					parallel(['nodes:build', 'ai:build', 'client-python:build'], 'Build dependencies'),
+					'client-python:setup-test-deps',
+					bracket({
+						name: 'py-test-server',
+						setup: makeStartTestServerAction(options),
+						teardown: makeStopTestServerAction(),
+						steps: ['client-python:run-pytest-full'],
+					}),
+					'client-python:test',
 				],
 			}),
 		},

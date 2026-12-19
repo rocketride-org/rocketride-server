@@ -19,7 +19,8 @@ is not offered (see its entry). This page is the full reference; the
   failures come back in-band as
   `{ok: false, error_type, message, hint}` with the MCP `isError` flag set:
   `BadRequest` (bad or missing arguments), `Timeout` (one engine call ran past
-  its budget; the hint says how to recover), `NotFound`/`TraceExpired` (log
+  its budget; the hint says how to recover), `UploadFailed` (`send_files`: a
+  file the task refused), `NotFound`/`TraceExpired` (log
   tools), `Unavailable` (a local-engine-only tool called on a deployed engine),
   `UnknownTool`. Hard failures (lost engine connection, auth) surface
   as MCP protocol errors with the original message preserved.
@@ -27,7 +28,7 @@ is not offered (see its entry). This page is the full reference; the
   execution tools (`run_pipeline`, `run_dropper_pipe`, `send_data`,
   `send_files`, `terminate`) get 120 seconds per engine call.
 - **Per-caller identity.** Tools act as the account behind your credential and use
-  that account's store, deployments, environment variables and run logs.
+  that account's store, deployments, connections and run logs.
 - **Pipelines are inline-only.** Every `pipeline` parameter takes the pipeline
   JSON itself (a `{"pipeline": {...}}` wrapper is auto-unwrapped). File paths
   are rejected; the client reads its own `.pipe` file and sends the contents.
@@ -43,20 +44,18 @@ is not offered (see its entry). This page is the full reference; the
 
 ### list_components
 
-List the components ready to use right now: every engine service definition,
-minus credentialed integrations that are not fully configured (call
-[`list_integrations`](#list_integrations) to see those and how to finish their
-setup).
+List the components you can add right now: every engine service definition,
+minus the nodes that run on an Agent Connections connection you do not have one
+of yet (call [`list_integrations`](#list_integrations) to see those and how to
+finish their setup). A node that takes its secret in its own setting is listed,
+but it can still require setup: fill its secret setting in its config
+([`describe_component`](#describe_component) names each one).
 
 - **Parameters:** none.
-- **Returns:** `{ok, components: [{name, category, summary, wiring?}], note?}`.
-  `wiring` (a config-path → `${ENV_VAR}` map) appears only for configured
-  credentialed integrations; `note` appears when unconfigured integrations were
-  omitted.
-- **Notable:** on an engine that runs `llm_openai` on RocketRide-hosted models
-  (the engine reports the `hosted-models:openai` capability), `llm_openai` is
-  listed even when you saved no key, with an empty `wiring`: leave `apikey`
-  empty. A key you saved still wires as usual.
+- **Returns:** `{ok, components: [{name, category, summary, connection?}], note?}`.
+  `connection` (a credential type) appears for a node that runs on an Agent
+  Connections connection, listed only when you have one of that type; `note`
+  appears when such nodes were omitted.
 
 ### describe_component
 
@@ -67,22 +66,28 @@ integration.
 - **Parameters:** `name` (string, required): a component name from
   `list_components`.
 - **Returns:** the engine's whole service definition at top level, plus
-  `ok: true` and, for integrations, `credentials: {status, missing, candidates,
-  wiring | setup}`.
+  `ok: true` and, for a node that runs on a connection,
+  `credentials: {status, connection, scopes, setup}`, or for a node that takes
+  its secret in its own setting, `credentials: {status: "set on the node",
+  setup}`, its `setup` naming each secret setting by `title` and `path`.
 
 ### resolve_config
 
-Show what a component config resolves to at load; the engine applies profile
-and default merging, so the `.pipe` rarely says what the node actually
-receives.
+Show what a component config resolves to at load; the engine applies the
+schema defaults and flattens the selected branch, so the `.pipe` rarely says
+what the node actually receives.
 
 - **Parameters:** `provider` (string, required): a provider from
   `list_components`; `config` (object, optional): the component's config
   block, omitted for pure defaults.
-- **Returns:** the resolved config the node would receive, plus `ok: true`.
-- **Notable:** keys the resolver discarded (for example a key written beside
-  `profile` instead of inside it) are reported with a `hint` explaining where
-  to move them: a silent drop a schema cannot express.
+- **Returns:** `provider`, `resolved` (the config the node would receive, by
+  key), `paths` (where each key is stored in the config tree), `params` and
+  `paramKeys`, plus `ok: true` and a `hint` when the node has per-call
+  parameters.
+- **Notable:** a config that does not fit the schema (an unknown key, a value
+  out of range, a selector set to an option that does not exist) is an error
+  naming the key — the same check that stops the node at start. Per-call
+  parameters come with a `hint`: their resolved value is only the default.
 
 ### list_integrations
 
@@ -93,22 +98,32 @@ node on the connected engine are listed.
 - **Parameters:** `name` (string, optional): request full field detail for one
   integration.
 - **Returns (bare call):** `{ok, integrations: [{name, title, status,
-  missing_count, hosted?}], note}` with status one of `configured`, `available`
-  (needs setup, no matching variables found), or `unconfirmed` (candidate
-  variables found for you to confirm, or the variable read failed).
-- **Returns (with `name`):** `{ok, name, title, fields, caller_variables,
-  status, missing, candidates, wiring | setup, hosted?, note?}`; `setup`
-  carries the suggested variable names, instructions to relay to the user, and
-  a docs link.
-- **Hosted models:** on an engine that reports the `hosted-models:openai`
-  capability, `llm_openai` with no saved key is `configured` with an empty
-  `wiring`, `hosted: true` and a one-line `note` to relay: the node runs on
-  RocketRide-hosted models when `apikey` is left empty, except in a pipeline
-  deployed to a team, which needs its own key. A saved key still wins and
-  wires as usual. No other integration changes.
-- **Notable:** only environment-variable **names** are read and reported.
-  Values never transit MCP. Wiring values are emitted as `${VAR}` placeholder
-  strings for use in a pipeline config.
+  connection?}], note}`.
+- **Returns (with `name`):** `{ok, name, title, fields, status, setup}`, plus
+  `connection` and `scopes` for a node that runs on a connection; `fields`
+  lists each secret setting by `path`, `title` and `required`.
+- **Nodes that take their secret in their own setting:** a node with no
+  `credentials` block and a setting flagged secret is `set on the node`: its
+  secret is written in the node's config and stored with the pipeline. Its
+  `setup` is `{settings: [{title, path, required}], how, docs}`, never a value.
+  It is never `configured`: whether a pipeline sets it is not something the
+  catalog can see. Should the node gain a `credentials` block, it is listed as
+  a node that runs on a connection instead.
+- **Nodes that run on a connection:** a node whose definition has a
+  `credentials` block (the converted LLM providers, Qdrant and others) takes
+  its key from an Agent Connections connection, not a variable. Its row adds
+  `connection` (the credential type), and its status is `connected` (you have
+  at least one usable connection of the type that serves your own runs: your
+  own, your home team's or the workspace's), `available` (none), `unconfirmed` (your connections could not
+  be read) or `unavailable here` (this server does not serve the type). It is
+  never `configured`: the connection is chosen per pipeline. With `name`, it
+  returns `{ok, name, title, fields, status, connection, scopes, setup}`;
+  `setup` says to add a connection of the
+  type in Settings > Agent Connections and choose it for the node, and lists
+  your usable connections by `id`, `name` and `level` only.
+- **Notable:** only connection ids, names and levels and secret setting
+  titles and paths are reported. Values never transit MCP, and no reply
+  proposes a placeholder: nothing fills a `${...}` in a pipeline.
 
 ## Author pipelines
 
@@ -184,24 +199,41 @@ Load a previously saved pipeline template.
 ## Run pipelines
 
 The three start/send tools share these optional start parameters: `ttl`
-(integer: task TTL in seconds, 0 = no timeout), `use_existing` (boolean,
-reuse an already-running task), `source` (string, source label), `threads`
+(number: the task's idle TTL in seconds, a fraction allowed, 0 = no timeout;
+a negative, infinite or non-numeric value is refused), `use_existing` (boolean,
+attach to your live run of the pipeline's `project_id`), `source` (string, source label), `threads`
 (integer), and `pipelineTraceLevel` (`none | metadata | summary | full`).
 Runs default to `summary` tracing so the [replay tools](#replay-past-runs)
 have content.
 
+Both start tools answer `reused`: `false` when the call started the run,
+`true` when the engine answered with a run you already had. Without
+`use_existing` that is your live run of the same pipeline (the same
+configuration); a different configuration under the same `project_id`
+starts a run of its own. With `use_existing` the engine attaches to your
+live run of that `project_id` whatever its configuration, so when that run's
+configuration (pipeline, threads or roots) differs from the one you passed
+the call fails with a `BadRequest` saying the live run has a different
+configuration and naming its address, sends nothing and leaves that run as it is: call again
+without `use_existing` to run your pipeline, or `terminate` the other run
+first.
+
 ### run_pipeline
 
-Start a pipeline from an inline definition, returning a `task_token`;
-optionally send data in the same call and get the result back synchronously.
+Start a pipeline from an inline definition, returning its `address`
+(`developerId.pipelineId.source`); optionally send data in the same call and
+get the result back synchronously.
 
 - **Parameters:** `pipeline` (object, required); `inputs` (string, optional:
   data to send immediately after start); plus the shared start parameters.
-- **Returns:** `{ok, task_token, projectId, source, result?}`: `result` only
-  when `inputs` was passed. Keep `projectId` and `source`: they key the
-  [replay tools](#replay-past-runs).
+- **Returns:** `{ok, address, reused, projectId, source, result?, terminated?,
+  terminate_error?}`: `result` only when `inputs` was passed. A run this
+  call started is then ended: `terminated: true` says it was; `terminated:
+  false` with `terminate_error` says the terminate failed and the task may
+  still be running until its ttl (call `terminate` yourself). Keep
+  `projectId` and `source`: they key the [replay tools](#replay-past-runs).
 - **Notable:** if the initial send times out, the error hint still reports the
-  token so you can `monitor` the task instead of losing it.
+  address so you can `monitor` the task instead of losing it.
 
 ### run_dropper_pipe
 
@@ -210,27 +242,64 @@ separate HTTP channel (bytes cannot ride an MCP tool call).
 
 - **Parameters:** `pipeline` (object, required); plus the shared start
   parameters (no `inputs`).
-- **Returns:** `{ok, task_token, upload_url, dropper_url, projectId, source}`.
-  `upload_url` accepts programmatic multipart POSTs; `dropper_url` is a
-  browser page where a person can drag and drop files into the running
-  pipeline.
-- **Notable:** the URLs embed only the task's public key (`pk_`); the control
-  token never appears in a URL. If the pipeline has no data-ingress source, the
-  task is cleaned up and the call fails with a `BadRequest` instead of leaving
-  an orphaned run. In MCP Apps hosts the result renders as the
-  [file-dropper widget](/connect/mcp/http/resources-and-widgets#widgets).
+- **Returns:** `{ok, address, reused, upload_url, dropper_url, projectId, source}`.
+  `upload_url` is the MCP server's own one-time upload link,
+  `/mcp/upload/<nonce>`: a multipart `POST` to it (no `Authorization`
+  header, no query credential) forwards the files into the task as the
+  caller who started it, so the upload is billed to that caller exactly as a
+  `send_data` call would be. The nonce is single-use and bound to the RUN
+  that minted it (the control id `use()` answered, not the address): the
+  response is the engine envelope `{status, data}` plus the **next**
+  `upload_url`, and the link answers `404` once used, after `terminate`
+  through MCP, once a fresh launch through MCP has replaced the run at that
+  address (`run_pipeline`/`run_dropper_pipe` without `use_existing`; an
+  attach with `use_existing` keeps the link), or on another MCP server. A
+  run restarted or terminated outside MCP (DAP, another client) never
+  reaches the MCP server, so each upload first asks the engine, once, for
+  the status of the control id the link was minted for: when the engine
+  refuses it as no longer served (`TASK_PERMISSION_DENIED`) the upload
+  answers `404`, nothing is forwarded, and every other link for that run
+  dies with it; when the status call gets no answer (connection lost,
+  timeout) or any other engine error, the upload answers `503` and the link
+  is NOT spent, so the same `upload_url` retries. The link
+  names the MCP server itself (the only holder of the nonce),
+  not the engine the tools run on. One request may carry at most 100 MiB; a
+  larger body answers `413` with a link to retry with once the drop is split.
+  One MCP server holds live links for at most 256 runs at once, and at most
+  32 of them for one caller (one credential), so no caller can take every
+  slot. A run's link counts as live for 15 minutes after it was issued, or
+  for the run's own `ttl` when it was started with a shorter one (the engine
+  ends an idle run at its ttl), and every accepted upload issues the next
+  one. A link for one more run, past either limit, is refused with an
+  `UploadLinksFull` error naming the limit rather than taken from another caller (a run the
+  call started is then terminated; one it attached to with `use_existing`
+  keeps running), and a run holding a live link is never dropped from the server's task bookkeeping to
+  make room for another. `dropper_url` opens the Playground on that pipe
+  (`?appid=rocketride.playground&pipe=<address>`), where a person signs in and
+  drags files into the running pipeline.
+- **Notable:** neither URL carries a credential; `upload_url` carries only
+  the nonce, `dropper_url` only the address. Files reach a run only through
+  a source its callers send data to (a dropper, webhook or chat source).
+  When the run's source is not one (a source that runs by itself, such as a
+  file-system scan or a listener, or a Tools endpoint, which takes tool calls
+  and no data), the call fails with a `BadRequest` naming the source and
+  returns no links, and a run the call started is terminated rather than left
+  running to its ttl. In MCP Apps hosts the
+  result renders as the
+  [file-dropper widget](/connect/mcp/http/resources-and-widgets#widgets),
+  which uploads through the same link.
 
 ### send_data
 
 Send data to a running task and return its result.
 
-- **Parameters:** `task_token` (string, required); `input` (string, required).
+- **Parameters:** `address` (string, required); `input` (string, required).
 - **Returns:** `{ok, result}`.
 
 ### send_files
 
 Upload files from the engine host's local filesystem to a running task by
-token.
+address.
 
 - **Availability:** local engines only: the engine binds a loopback host
   (`localhost`, `127.0.0.1`, `::1`), so the engine host is your own machine.
@@ -238,16 +307,19 @@ token.
   `Unavailable` without looking at the paths. To get files into a pipeline on
   a deployed engine (including RocketRide Cloud), use `run_dropper_pipe` and
   its `upload_url`.
-- **Parameters:** `task_token` (string, required); `files` (array of paths on
+- **Parameters:** `address` (string, required); `files` (array of paths on
   the engine host's filesystem, at least one, required).
 - **Returns:** `{ok, result}`: per-file upload results (status, timing,
-  processing results).
+  processing results). When the task refused any file (an address that is
+  not a running task, say), `ok` is `false` with
+  `error_type: 'UploadFailed'`, a `message` naming each refused file with the server's
+  reason, and the same per-file `result`.
 
 ### terminate
 
-Terminate a running task by token, also the way to stop a runaway run.
+Terminate a running task by address, also the way to stop a runaway run.
 
-- **Parameters:** `task_token` (string, required).
+- **Parameters:** `address` (string, required).
 - **Returns:** `{ok, terminated}`.
 
 ## Watch what's running
@@ -256,21 +328,28 @@ Terminate a running task by token, also the way to stop a runaway run.
 
 Poll a task until it reaches a terminal state or the timeout elapses, then
 return a status snapshot. This is bounded polling, not an event stream; it
-always returns within the timeout.
+returns within the timeout plus at most one second for a status call under
+way at the deadline, whatever the `interval`.
 
-- **Parameters:** `task_token` (string, required); `timeout` (number, optional,
+- **Parameters:** `address` (string, required); `timeout` (number, optional,
   default 30, clamped to 0–300 seconds); `interval` (number, optional, default
   1, minimum 0.25 seconds).
-- **Returns:** `{ok, task_token, state, state_label, completed, terminal,
+- **Returns:** `{ok, address, state, state_label, completed, terminal,
   status, counts: {completedCount, failedCount, totalCount}, errors, warnings,
-  polls, poll_timed_out?}`.
+  polls, poll_timed_out?, ended?}`.
 - **Notable:** `state` is an integer enum (0 none, 1 starting,
   2 initializing, 3 running, 4 stopping, 5 completed, 6 cancelled);
   `state_label` is the readable form. Long-lived pipelines (webhook sources)
   legitimately sit at `running` forever; a timeout then returns the current
-  snapshot with `terminal: false`, which is not an error. Once `monitor`
-  reports a terminal state, the server drops the token from its own task
-  registry; that is in-memory bookkeeping, not a change to the task.
+  snapshot with `terminal: false`, which is not an error. A run removed from
+  the engine while `monitor` watches it (terminated by another call or
+  client, or its ttl expired) is reported at the next poll with
+  `terminal: true` and `ended: true`, carrying the last status it reported;
+  that is read only from the engine's `TASK_PERMISSION_DENIED` refusal of
+  the run's control id, and any other error from a status call is returned
+  as an error with the run still tracked.
+  Once `monitor` reports a terminal state, the server drops the token from its
+  own task registry; that is in-memory bookkeeping, not a change to the task.
 
 ### list_running_pipelines
 
@@ -334,21 +413,22 @@ everything after that acts on one team's deployment, addressed by
 3. `deploy_set_schedule` for each source that should run on a cron.
 
 `project_id` is the pipeline's `project_id` (`projectId` on `deploy_list`
-rows). `team_id` is `teamId` on a `deploy_list` row, or `"@me"` for your
-personal space. Every tool here returns records as the engine sends them,
+rows). `team_id` is `teamId` on a `deploy_list` row (its audience, passed back
+unchanged), `"@<team>"` (a team of yours by name), or `"@me"` for your personal
+space; a bare team id is refused. Every tool here returns records as the engine sends them,
 with camelCase fields (`projectId`, `teamId`, `version`, `state`, `schedules`).
 
 ### deploy_add
 
 Register an inline pipeline as the next version of its project.
 
-- **Parameters:** `pipeline` (object, required: must carry `name` and
+- **Parameters:** `pipeline` (object, required, must carry `name` and
   `project_id`); `comment` (string, optional: a "what changed" note kept with
-  the version); `deploy_to` (string, optional: a team id to point at the new
-  version in the same call).
+  the version); `deploy_to` (string, optional: a target to point at the new
+  version in the same call: `"@me"`, `"@<team>"`, a row's `teamId`, or `"@public"`;
+  a bare team id is refused).
 - **Returns:** `{ok, artifact}`: `artifact.version` is the new version
-  number, plus `deployment` when `deploy_to` was given, and `warnings` as
-  for `deploy_to_team`.
+  number, plus `deployment` when `deploy_to` was given.
 - **Notable:** every call registers a new version, so it is not idempotent.
   After a timeout, call `deploy_versions` before retrying.
 
@@ -392,11 +472,7 @@ are all this call. Deploying to a removed deployment revives it.
 
 - **Parameters:** `project_id` (string, required); `version` (integer,
   required); `team_id` (string, required).
-- **Returns:** `{ok, deployment}`, plus `warnings` (a list of sentences to
-  relay) when the deploy went through but the pipeline will fail on that team:
-  on an engine with RocketRide-hosted models, a team (not `"@me"`) whose
-  version has an OpenAI node with no API key, since hosted models don't cover
-  team deployments yet.
+- **Returns:** `{ok, deployment}`.
 
 ### deploy_set_schedule
 
@@ -468,7 +544,7 @@ List per-object trace summaries, one per file or document that traveled the
 pipeline, for the latest run or a specific past run.
 
 - **Parameters:** the key parameters; `n` (integer, optional, default 20,
-  clamped 1 to 100); `chapterBeginSeq` (integer, optional: address a specific
+  clamped 1–50); `chapterBeginSeq` (integer, optional: address a specific
   past run by its chapter `beginSeq` from `log_chapters`).
 - **Returns:** `{ok, traces, open, context, note?}`: `traces` are finished
   journeys, `open` are still in flight; each summary carries `beginSeq`, the
@@ -495,7 +571,7 @@ does.
 
 | Tool | `readOnlyHint` | `destructiveHint` | `openWorldHint` | Reason |
 | --- | --- | --- | --- | --- |
-| `list_components` | true | false | false | Reads the engine catalog and the caller's variable names; writes nothing; bounded to this engine and account. |
+| `list_components` | true | false | false | Reads the engine catalog and the caller's keyring connections (types, list and context); writes nothing; bounded to this engine and account. |
 | `describe_component` | true | false | false | Reads one service definition and its credential readiness; writes nothing. |
 | `resolve_config` | true | false | false | Computes the merged config the engine would load for a component; nothing is saved. |
 | `validate_pipeline` | false | true | true | Whole-pipeline validation is a static engine check, but the accepted single-component form `{version, component}` runs that provider's own configuration probe inside the engine: LLM nodes send a small completion request to the configured endpoint, a charge that cannot be undone, and store nodes connect to the configured database with the supplied credentials. Destinations are caller-configured, so the tool is open-world. No run is started and nothing is saved. |
@@ -527,4 +603,4 @@ does.
 | `log_traces` | true | false | false | Reads trace summaries from the persisted run log. |
 | `log_trace` | true | false | false | Reads one trace's events from the persisted run log. |
 | `scaffold_node` | true | false | false | Renders node file contents for the caller to write; the server writes nothing. |
-| `list_integrations` | true | false | false | Reports credential setup status by variable name; values never transit MCP; nothing is stored. |
+| `list_integrations` | true | false | false | Reports credential setup status by connection id, name and level and by secret setting title and path; values never transit MCP; nothing is stored. |

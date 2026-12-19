@@ -49,12 +49,17 @@
  * - `*.rrapp` markers always pack — deploy provenance, not user content.
  * - A pack root the user NAMED wins over rules that would exclude it.
  *
+ * A `.env` file that survives the filtering ({@link isEnvFile}) refuses the
+ * whole pack, naming the file: an upload never carries one. So does an
+ * `.npmrc` holding a registry credential ({@link npmrcHoldsToken}).
+ *
  * This module statically imports Node built-ins and adm-zip/ignore — it is
  * exported ONLY on the `rocketride/app-pack` subpath so browser bundles of
  * the main client never see it.
  */
 
 import * as fs from 'fs';
+import { appSlugOf } from '../client/deploy-helpers.js';
 import * as path from 'path';
 import AdmZip from 'adm-zip';
 import ignore from 'ignore';
@@ -63,15 +68,26 @@ import { registerAppPack } from '../client/app-pack-registry.js';
 import { renderTemplate, TEMPLATE_NAMES } from '../app-scaffold/index.js';
 import type { TemplateName } from '../app-scaffold/index.js';
 import { ensureAppTrigger, ensureProjectId, markerPathOf, readAppListing, readProjectId, saveAppListing } from './marker.js';
-import { appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMAGE_BYTES, probeAppFolder, scanAppMarkers } from './scan.js';
-import { ensureDependencyWiring, ensureWorkspaceFile, ensureWorkspaceGitignore, extractInstallCause, isTransientLockError, runRootInstall, vendorPlatformPackages } from './vendor.js';
+import { appAssetFile, appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMAGE_BYTES, probeAppFolder, scanAppMarkers } from './scan.js';
+import { defaultStoreBlock, normalizeBillingPlan, normalizePosixPath, PIPE_ICON_SVG, pipeReadmeStub, pipeStoreFiles, scanReadmeReferences, STORE_KEYS, STORE_MODES, validateStoreBlock } from '../client/pipe-store.js';
+import { MAX_PIPE_README_BYTES, packPipe, scaffoldPipe } from './pipe-bundle.js';
+import { PIPELINE_FORMAT_SCHEMA } from '../client/types/pipeline.js';
+import { ensureDependencyWiring, ensureWorkspaceFile, ensureWorkspaceGitignore, extractInstallCause, isTransientLockError, missingPlatformTarballs, runRootInstall, vendorPlatformPackages } from './vendor.js';
+import { envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, npmrcTokenRefusal } from './env-files.js';
 
+export { envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, npmrcTokenRefusal } from './env-files.js';
 export { ensureAppTrigger, ensureProjectId, markerPathOf, readAppListing, readProjectId, saveAppListing } from './marker.js';
-export type { AppListing, BillingPlan } from './marker.js';
+export type { AppListing, AppListingPatch } from './marker.js';
 export { appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMAGE_BYTES, probeAppFolder, scanAppMarkers } from './scan.js';
 export type { AppRef, ScannedApp } from './scan.js';
 export { ensureDependencyWiring, ensureWorkspaceFile, ensureWorkspaceGitignore, extractInstallCause, isTransientLockError, runRootInstall, vendorPlatformPackages } from './vendor.js';
 export type { PlatformVendorResult, VendorLog, VendorPlatformOptions } from './vendor.js';
+// The pipeline store block rules are pure (client/pipe-store.ts) and ride
+// the main entry too; re-exported here so a packer host imports one path.
+export { defaultStoreBlock, normalizeBillingPlan, normalizePosixPath, PIPE_ICON_SVG, pipeReadmeStub, pipeStoreFiles, scanReadmeReferences, STORE_KEYS, STORE_MODES, validateStoreBlock } from '../client/pipe-store.js';
+export type { BillingPlan, PipeStoreBlock, StoreKey, StoreMode } from '../client/pipe-store.js';
+export { MAX_PIPE_README_BYTES, packPipe, scaffoldPipe } from './pipe-bundle.js';
+export type { CreatedPipe, PackedPipe } from './pipe-bundle.js';
 
 /** Receives one human-readable line per pack/verify step. */
 export type PackProgress = (line: string) => void;
@@ -81,12 +97,28 @@ export type PackProgress = (line: string) => void;
 // =============================================================================
 
 /**
- * Ceiling on the UNCOMPRESSED source the deploy zip may carry — the archive
- * is built in memory, so an unbounded tree exhausts the host. A deploy packs
- * source only; a few hundred MB is far beyond any legitimate app plus its
- * declared includes.
+ * Ceiling on the UNCOMPRESSED source the deploy zip may carry: the server's
+ * deploy door refuses a zip that unpacks past it (`_ZIP_MAX_UNPACKED` in
+ * ai/account/app_deploy.py), so a larger pack could never deploy. It also
+ * bounds the in-memory archive build.
  */
-export const MAX_PACK_BYTES = 512 * 1024 * 1024;
+export const MAX_PACK_BYTES = 100 * 1024 * 1024;
+
+/** The most files the deploy zip may carry: the deploy door refuses a zip of more entries (`_ZIP_MAX_FILES`). */
+const MAX_PACK_FILES = 2000;
+
+/**
+ * The words for a pack of more files than the deploy door takes, shared by verify and pack.
+ *
+ * @param fileCount - How many files the pack selected.
+ * @returns The refusal, naming the count and the cap.
+ */
+function tooManyFilesRefusal(fileCount: number): string {
+	return `${fileCount} files — over the ${MAX_PACK_FILES} files the server takes; narrow appManifest.include or add ignores`;
+}
+
+/** The largest package.json the deploy door reads (`_ZIP_MAX_MANIFEST`). */
+const MAX_MANIFEST_BYTES = 1 * 1024 * 1024;
 
 /**
  * The upload cap on the ZIPPED package. The server refuses anything larger
@@ -263,6 +295,48 @@ function isWithin(root: string, target: string): boolean {
 }
 
 /**
+ * SECURITY: true when the path really is inside containRoot, links resolved.
+ *
+ * Asked of the REAL path, so a link, a junction or any other reparse point that leaves
+ * the workspace answers false whatever its name looks like. walkDir used to ask this only
+ * of an entry it had itself recognised as a link, which left two ways out: an include root
+ * that is a link (nothing resolved it), and a reparse point the platform does not report as
+ * a symlink. Asking it of every path that becomes a packed file, and of every root a walk
+ * starts at, closes both without enumerating the kinds of link there are.
+ *
+ * @param containRoot - Absolute, realpath-canonicalized workspace root.
+ * @param absPath - The path about to be walked or packed.
+ * @returns True when its real path is inside the workspace.
+ */
+function contained(containRoot: string, absPath: string): boolean {
+	try {
+		return isWithin(containRoot, fs.realpathSync(absPath));
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * The workspace root as the filesystem reports it, for comparing real paths against.
+ *
+ * Canonicalized once per caller so that a workspace reached through a link, a junction or a
+ * different letter case still matches its own descendants. A root that cannot be resolved falls
+ * back to its resolved-but-not-canonicalized form rather than throwing: an unreadable root is the
+ * pack's problem to report, not this helper's, and `contained` refuses anything it cannot resolve
+ * anyway.
+ *
+ * @param workspaceRoot - Absolute path of the workspace folder.
+ * @returns The canonical root, or its resolved form when the filesystem cannot answer.
+ */
+function realRoot(workspaceRoot: string): string {
+	try {
+		return fs.realpathSync(workspaceRoot);
+	} catch {
+		return path.resolve(workspaceRoot);
+	}
+}
+
+/**
  * Recursively collects the surviving files under one directory.
  *
  * @param absDir - Absolute directory being walked.
@@ -273,7 +347,7 @@ function isWithin(root: string, target: string): boolean {
  * @param visited - Real paths of directories already walked (cycle guard).
  * @param out - Collected files, keyed by zipPath for cross-root dedup.
  */
-function walkDir(absDir: string, relDir: string, containRoot: string, matchers: ScopedMatcher[], visited: Set<string>, out: Map<string, PackedFile>): void {
+function walkDir(absDir: string, relDir: string, containRoot: string, matchers: ScopedMatcher[], visited: Set<string>, out: Map<string, PackedFile>, leftOut: string[]): void {
 	// step: cycle guard — a symlink loop must not walk forever
 	let real: string;
 	try {
@@ -316,7 +390,10 @@ function walkDir(absDir: string, relDir: string, containRoot: string, matchers: 
 			} catch {
 				continue; // broken link — skip, as git does
 			}
-			if (!isWithin(containRoot, realTarget)) continue;
+			if (!isWithin(containRoot, realTarget)) {
+				leftOut.push(rel);
+				continue;
+			}
 			try {
 				const stat = fs.statSync(abs);
 				isDir = stat.isDirectory();
@@ -328,10 +405,17 @@ function walkDir(absDir: string, relDir: string, containRoot: string, matchers: 
 
 		if (isDir) {
 			if (isIgnored(rel, true, active)) continue;
-			walkDir(abs, rel, containRoot, active, visited, out);
+			walkDir(abs, rel, containRoot, active, visited, out, leftOut);
 		} else if (isFile) {
 			// step: .rrapp markers are deploy provenance — always packed
 			if (!entry.name.endsWith('.rrapp') && isIgnored(rel, false, active)) continue;
+			// step: containment (SECURITY) — of every file about to be packed, and of its real
+			// path, so nothing whose bytes live outside the workspace is carried however
+			// it was reached
+			if (!contained(containRoot, abs)) {
+				leftOut.push(rel);
+				continue;
+			}
 			if (!out.has(rel)) out.set(rel, { zipPath: rel, absPath: abs });
 		}
 	}
@@ -353,19 +437,14 @@ function walkDir(absDir: string, relDir: string, containRoot: string, matchers: 
  * @returns The selected files, sorted by zipPath for deterministic zips.
  * @throws Error when a pack root does not exist.
  */
-export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): PackedFile[] {
+export function collectPackedFiles(workspaceRoot: string, packRoots: string[], leftOut: string[] = []): PackedFile[] {
 	const out = new Map<string, PackedFile>();
 	const baseline: ScopedMatcher = { baseRel: '', matcher: ignore().add(BASELINE_PATTERNS), hard: true };
 
 	// Canonicalize the workspace root once so symlink containment compares
 	// real paths (a symlinked, junctioned, or differently-cased root still
 	// matches its own descendants).
-	let containRoot: string;
-	try {
-		containRoot = fs.realpathSync(workspaceRoot);
-	} catch {
-		containRoot = path.resolve(workspaceRoot);
-	}
+	const containRoot = realRoot(workspaceRoot);
 
 	for (const rootRel of packRoots) {
 		const abs = rootRel === '' ? workspaceRoot : path.join(workspaceRoot, rootRel);
@@ -376,6 +455,18 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): 
 			stat = fs.statSync(abs);
 		} catch {
 			throw new Error(`Pack path "${rootRel}" does not exist in the workspace.`);
+		}
+
+		// step: containment (SECURITY) — the named root itself. Only links found INSIDE a walk
+		// were resolved, so a root that is a link elsewhere was walked from there and everything
+		// under it packed, with app verify reporting the app ready to deploy.
+		//
+		// Refused by name, not skipped. Skipping it packs nothing and the caller then reads
+		// `Nothing to pack under "apps/clock" — is the folder empty or fully ignored?`, which
+		// sends whoever hit it looking for an ignore rule when the real answer is that the folder
+		// leads out of the workspace. A refusal should say what it refused and why.
+		if (!contained(containRoot, abs)) {
+			throw new Error(`Pack path "${rootRel}" leads outside the workspace.`);
 		}
 
 		if (stat.isDirectory()) {
@@ -403,11 +494,17 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): 
 			// path via `out`, not by real path — so each top-level root gets a
 			// fresh visited set.
 			const visited = new Set<string>();
-			walkDir(abs, rootRel, containRoot, active, visited, out);
+			walkDir(abs, rootRel, containRoot, active, visited, out, leftOut);
 		} else if (stat.isFile()) {
 			if (!out.has(rootRel)) out.set(rootRel, { zipPath: rootRel, absPath: abs });
 		}
 	}
+
+	// A path reachable from two roots — an `include` under the app folder, say — is skipped by each
+	// walk that reaches it, so without this it is named twice: two progress lines for one path, and
+	// a count of two in verify's note. Order is kept. Each root keeps its OWN `visited` set, which
+	// is a different job.
+	leftOut.splice(0, leftOut.length, ...new Set(leftOut));
 
 	// Code-unit comparison (NOT localeCompare, which follows the host ICU
 	// locale) so the entry order — and therefore the zip bytes of an
@@ -418,6 +515,39 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): 
 // =============================================================================
 // INCLUDE VALIDATION
 // =============================================================================
+
+/**
+ * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
+ *
+ * Normalization and validation travel together on purpose. They were split once -- preflight
+ * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
+ * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
+ * checks then asked about the workspace root itself and passed. A preflight that approves what the
+ * deploy will reject is worse than one that is merely strict.
+ *
+ * @param item - The entry exactly as the manifest spells it.
+ * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
+ */
+function readIncludeEntry(item: string): { entry: string; problem: string | null } {
+	const entry = item.replace(/[\\]/g, '/').replace(/[/]+$/, '');
+	if (!entry) {
+		return { entry, problem: 'appManifest.include contains an empty entry.' };
+	}
+	// workspace-relative means RELATIVE — no absolute paths, no drive letters, and no `..` escapes
+	const parts = entry.split('/');
+	if (entry.startsWith('/') || entry.includes(':') || parts.includes('..') || parts.includes('.')) {
+		return {
+			entry,
+			problem: `appManifest.include entry "${item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").`,
+		};
+	}
+	// An interior `//` is not a segment: the filesystem reads `apps//clock` as `apps/clock`, and
+	// so does the deploy, but the pack used the entry's own TEXT as the zip name, so the zip
+	// carried `apps//clock/...` and verify -- comparing the clean path -- reported the asset
+	// missing from an app that deploys correctly. Dropped here, AFTER the checks above, so a
+	// leading slash is still refused as the absolute path it is rather than filtered away.
+	return { entry: parts.filter(Boolean).join('/'), problem: null };
+}
 
 /**
  * Reads and validates the app's `appManifest.include` list.
@@ -451,20 +581,28 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
 
 	const entries: string[] = [];
 	for (const item of raw as string[]) {
-		// step: normalize separators, strip a trailing slash
-		const entry = item.replace(/\\/g, '/').replace(/\/+$/, '');
-		if (!entry) {
-			throw new Error('appManifest.include contains an empty entry.');
-		}
-		// step: workspace-relative means RELATIVE — no absolute paths, no
-		// drive letters, and no `..` escapes
-		if (entry.startsWith('/') || entry.includes(':') || entry.split('/').includes('..') || entry.split('/').includes('.')) {
-			throw new Error(`appManifest.include entry "${item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").`);
+		// step: normalized and validated by the one reader preflight uses too
+		const { entry, problem } = readIncludeEntry(item);
+		if (problem !== null) {
+			throw new Error(problem);
 		}
 		const abs = path.join(workspaceRoot, entry);
 		if (!fs.existsSync(abs)) {
 			onProgress?.(`check include "${entry}" — FAILED: does not exist in the workspace`);
 			throw new Error(`appManifest.include entry "${entry}" does not exist in the workspace.`);
+		}
+		// step: containment (SECURITY) — the entry TEXT says nothing about where it LEADS. It has
+		// already been checked for absolute paths, drive letters and `..`, and a plain relative
+		// path that passes all three can still be a link, or sit under one, whose real
+		// destination is outside the workspace. An include is packed from its named root instead
+		// of being walked into from inside the app, so the walk's own containment check is never
+		// asked about it. Refused loudly rather than skipped, so `verify` reports an app that is
+		// not ready to deploy instead of quietly packing less than the manifest asked for. The
+		// Python client refuses the same entry with the same words.
+		if (!contained(realRoot(workspaceRoot), abs)) {
+			onProgress?.(`check include "${entry}" — FAILED: leads outside the workspace`);
+			// Word for word what the Python client raises: one file, two clients, one answer
+			throw new Error(`appManifest.include entry "${entry}" leads outside the workspace. An include may only carry files that live in the workspace, and this one resolves elsewhere.`);
 		}
 		onProgress?.(`check include "${entry}" — OK (${fs.statSync(abs).isDirectory() ? 'directory' : 'file'})`);
 		entries.push(entry);
@@ -475,6 +613,17 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
 // =============================================================================
 // PACK
 // =============================================================================
+
+/**
+ * The first packed `.npmrc` holding a registry credential; only the
+ * `.npmrc` files are read.
+ *
+ * @param files - The selected files.
+ * @returns The file, or undefined when no `.npmrc` holds one.
+ */
+function findTokenNpmrc(files: PackedFile[]): PackedFile | undefined {
+	return files.find((file) => isNpmrcFile(file.zipPath) && npmrcHoldsToken(fs.readFileSync(file.absPath)));
+}
 
 /**
  * Packs an app's source into the deploy zip, exactly as the App Builder
@@ -488,17 +637,46 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
  * @param onProgress - Optional per-step narration (include checks, per-file
  *   adds, totals) for hosts that surface pack progress.
  * @returns The zip bytes plus the metadata and a pack report.
- * @throws Error on a missing folder, an invalid include entry, or a
- *   breached size cap.
+ * @throws Error on a missing folder, an invalid include entry, a `.env`
+ *   file or a credential-bearing `.npmrc` in the packed tree, more files
+ *   than the server takes, or a breached size cap.
  */
 export function packAppSource(workspaceRoot: string, appRoot: string, onProgress?: PackProgress): PackedApp {
 	const { wsAbs, appAbs, appRootRel } = resolveAppRoot(workspaceRoot, appRoot);
 
 	// step: select the files — the app folder plus its declared includes
 	const includes = readIncludeEntries(appAbs, wsAbs, onProgress);
-	const files = collectPackedFiles(wsAbs, [appRootRel, ...includes]);
+	const leftOut: string[] = [];
+	const files = collectPackedFiles(wsAbs, [appRootRel, ...includes], leftOut);
+	// A path that resolves outside the workspace is not packed, and the pack still succeeds -- so
+	// it is SAID, once per path. Silence here means an app that used to carry a linked folder now
+	// ships without it, verify says ready, and the first sign is a server build failing on files
+	// nobody mentioned. The same words as the Python client's progress line.
+	for (const rel of leftOut) {
+		onProgress?.(`left out "${rel}" - it resolves outside the workspace`);
+	}
 	if (files.length === 0) {
 		throw new Error(`Nothing to pack under "${appRootRel}" — is the folder empty or fully ignored?`);
+	}
+
+	// step: refuse a .env file before a byte is read — the server refuses
+	// the same upload, and its source tree is readable by store reviewers
+	const envFile = files.find((file) => isEnvFile(file.zipPath));
+	if (envFile) {
+		onProgress?.(`pack ABORTED — ${envFile.zipPath} is a .env file`);
+		throw new Error(envFileRefusal(envFile.zipPath));
+	}
+	// step: refuse an .npmrc holding a registry credential: only the
+	// .npmrc files are read here, and the server reads the same bytes again
+	const tokenFile = findTokenNpmrc(files);
+	if (tokenFile) {
+		onProgress?.(`pack ABORTED — ${tokenFile.zipPath} holds a registry credential`);
+		throw new Error(npmrcTokenRefusal(tokenFile.zipPath));
+	}
+	// step: refuse more files than the deploy door takes before a byte is read or uploaded
+	if (files.length > MAX_PACK_FILES) {
+		onProgress?.(`pack ABORTED — ${files.length} files exceed the ${MAX_PACK_FILES} the server takes`);
+		throw new Error(tooManyFilesRefusal(files.length));
 	}
 	onProgress?.(`packing ${files.length} files (appRoot=${appRootRel || '.'}${includes.length ? `, include=${includes.join(',')}` : ''})`);
 
@@ -557,15 +735,201 @@ export interface AppVerifyReport {
 	uncompressedBytes: number;
 }
 
-/** App id grammar: `<developerId>.<name>` (mirrors the App Builder). */
-const APP_ID_RE = /^[a-z][a-z_]*\.[a-z][a-zA-Z0-9_-]*$/;
+/** App slug grammar: a dot-free address segment starting with a letter (the App Builder's rule). */
+const APP_SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
+
+/**
+ * The appManifest fields the deploy door holds to the types `AppManifestEntry`
+ * declares (`MANIFEST_ENTRY_FIELDS` in ai/account/app_deploy.py), each with
+ * that type; `configuration` is read from `contributes.configuration` when the
+ * manifest has that block.
+ */
+const MANIFEST_ENTRY_TYPES: ReadonlyArray<[string, 'string' | 'strings' | 'boolean' | 'object']> = [
+	['name', 'string'],
+	['description', 'string'],
+	['icon', 'string'],
+	['readme', 'string'],
+	['categories', 'strings'],
+	['shells', 'strings'],
+	['mode', 'string'],
+	['requiredPermissions', 'strings'],
+	['authenticated', 'boolean'],
+	['public', 'boolean'],
+	['configuration', 'object'],
+];
+
+/** The monetization models a manifest may declare in `mode` (left out = free). */
+const APP_MODES = ['free', 'paywall', 'subscription'];
+
+/** The deploy door's refusal of a runnable pipe without its format marker. */
+const FORMAT_MARKER_MISSING = 'This pipeline was saved without its format marker: add "schema": 2 to the pipeline';
+
+/**
+ * Why the deploy door would refuse an appManifest's listing fields: one line
+ * per field, naming it. The door's own rule (`manifest_errors` in
+ * ai/account/app_deploy.py): each field is held strictly to its declared type
+ * (a list of strings is a JSON list of strings, a flag is `true` or `false`),
+ * and `mode` is one of the known models. A field set to `null` counts as left
+ * out. The messages are the door's (pydantic's) words, so both clients and
+ * the server name a field the same way.
+ *
+ * @param manifest - The appManifest block from the app's package.json.
+ * @returns `appManifest.<field>: <what is wrong>` for each field that does
+ *   not fit; empty when the door would take the manifest.
+ */
+function manifestFieldErrors(manifest: Record<string, unknown>): string[] {
+	// step: the entry's fields as the manifest gives them, a null left out,
+	// each with the manifest path it came from
+	const entry: Array<[string, unknown, string]> = [];
+	for (const [field] of MANIFEST_ENTRY_TYPES) {
+		const value = manifest[field];
+		if (value !== null && value !== undefined) entry.push([field, value, field]);
+	}
+
+	// step: with a contributes block the settings come from it alone, as the door reads them
+	const contributes = manifest.contributes;
+	if (typeof contributes === 'object' && contributes !== null && !Array.isArray(contributes)) {
+		const index = entry.findIndex(([field]) => field === 'configuration');
+		if (index >= 0) entry.splice(index, 1);
+		const configuration = (contributes as Record<string, unknown>).configuration;
+		if (configuration !== null && configuration !== undefined) entry.push(['configuration', configuration, 'contributes.configuration']);
+	}
+
+	// step: the declared types, strictly, each failing field (or list item) named by its manifest path
+	const errors: string[] = [];
+	const isObject = (value: unknown): boolean => typeof value === 'object' && value !== null && !Array.isArray(value);
+	for (const [field, value, where] of entry) {
+		const type = MANIFEST_ENTRY_TYPES.find(([name]) => name === field)?.[1];
+		if (type === 'string' && typeof value !== 'string') errors.push(`appManifest.${where}: Input should be a valid string`);
+		else if (type === 'boolean' && typeof value !== 'boolean') errors.push(`appManifest.${where}: Input should be a valid boolean`);
+		else if (type === 'object' && !isObject(value)) errors.push(`appManifest.${where}: Input should be a valid dictionary`);
+		else if (type === 'strings' && !Array.isArray(value)) errors.push(`appManifest.${where}: Input should be a valid list`);
+		else if (type === 'strings') {
+			(value as unknown[]).forEach((item, i) => {
+				if (typeof item !== 'string') errors.push(`appManifest.${where}.${i}: Input should be a valid string`);
+			});
+		}
+	}
+
+	// step: the monetization model, one of the known ones
+	const mode = manifest.mode;
+	if (typeof mode === 'string' && !APP_MODES.includes(mode)) {
+		errors.push(`appManifest.mode: must be one of ${APP_MODES.join(', ')} (or left out), not '${mode}'`);
+	}
+	return errors;
+}
+
+/** One of the three number names Python's `json.loads` reads and `JSON.parse` does not: `NaN`, `Infinity`, `-Infinity` (sticky). */
+const SERVER_NON_FINITE = /NaN|-?Infinity/y;
+
+/**
+ * A `.pipe` file's text as `JSON.parse` must see it to answer the way the
+ * server's `json.loads` does. `json.loads` reads `NaN`, `Infinity` and
+ * `-Infinity`; `JSON.parse` throws on them, which would pass over a file the
+ * server lists as a pipe and judges by its marker.
+ *
+ * Each of the three outside a string is written as `null` here: none of them
+ * is a `project_id` (a string), a pipeline (an object) or the marker (a
+ * finite number), so `null` gives each of those checks the answer the server
+ * gives. Every other number is left as written: both readers parse a number
+ * to the same double, so `2`, `2.0` and `2e0` are the marker to both, and
+ * `2.5` or `1e400` (an infinity to both) is not. One whole value is swapped
+ * for another, so text that is no JSON stays no JSON, and an ordinary note is
+ * still passed over.
+ *
+ * @param text - The file's text, without a byte-order mark.
+ * @returns The text with every `NaN` and infinity outside a string replaced by `null`.
+ */
+function asServerJson(text: string): string {
+	const parts: string[] = [];
+	let kept = 0;
+	let inString = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		// step: string contents are never touched (an escaped character is skipped with its backslash)
+		if (inString) {
+			if (ch === '\\') i += 1;
+			else if (ch === '"') inString = false;
+			continue;
+		}
+		if (ch === '"') {
+			inString = true;
+			continue;
+		}
+		// step: one of the three names can only start at a sign or at the N or I (no number holds either letter)
+		if (ch !== '-' && ch !== 'N' && ch !== 'I') continue;
+		SERVER_NON_FINITE.lastIndex = i;
+		const match = SERVER_NON_FINITE.exec(text);
+		if (!match) continue;
+		// step: the whole name becomes null, and the scan resumes after it
+		parts.push(text.slice(kept, i), 'null');
+		kept = i + match[0].length;
+		i = kept - 1;
+	}
+	parts.push(text.slice(kept));
+	return parts.join('');
+}
+
+/**
+ * Whether a `schema` value is the format marker, as the server judges it
+ * (`is_format_marker` in ai/modules/task/pipeline.py). `2` and `2.0` are one
+ * JSON number (`JSON.parse` reads both as 2), so both are the marker; a later
+ * format raises the number. A fraction, a number below 2, an infinity (an
+ * integer literal too large for a double reads as one), a boolean, a string
+ * and null are not.
+ *
+ * @param marker - The root `schema` member as `JSON.parse` read it, or undefined when there is none.
+ * @returns True when the value is the marker.
+ */
+function isFormatMarker(marker: unknown): boolean {
+	// The marker rule, in one place: a number with an integer value, at least 2
+	return typeof marker === 'number' && Number.isFinite(marker) && Number.isInteger(marker) && marker >= PIPELINE_FORMAT_SCHEMA;
+}
+
+/**
+ * The first packed runnable pipe without its format marker, as the deploy
+ * door refuses it: the door lists every `*.pipe` entry that parses to a
+ * pipeline naming a `project_id` (wrapped in `{"pipeline": ...}` or flat) and
+ * refuses the version when one lacks the root `schema` marker, a number with
+ * an integer value of at least {@link PIPELINE_FORMAT_SCHEMA}
+ * (`unmarked_pipe` in ai/account/app_deploy.py).
+ * A `.pipe` that is not such a pipeline is passed over, as there.
+ *
+ * @param files - The packed files.
+ * @returns `"<zip path>: <the refusal>"`, or undefined.
+ */
+function unmarkedPipe(files: PackedFile[]): string | undefined {
+	for (const file of files) {
+		// step: the pipeline files, by name
+		if (!file.zipPath.toLowerCase().endsWith('.pipe')) continue;
+		// step: a runnable pipe is a JSON pipeline naming its project id
+		let parsed: unknown;
+		try {
+			const text = fs.readFileSync(file.absPath, 'utf8');
+			// A byte-order mark is no JSON; the server's reader skips one
+			parsed = JSON.parse(asServerJson(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
+		} catch {
+			continue;
+		}
+		const root = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+		const pipeline = root && 'pipeline' in root ? root.pipeline : root;
+		if (typeof pipeline !== 'object' || pipeline === null || Array.isArray(pipeline)) continue;
+		const projectId = (pipeline as Record<string, unknown>).project_id;
+		if (typeof projectId !== 'string' || !projectId) continue;
+		// step: the marker is judged as the server judges it
+		if (!isFormatMarker((pipeline as Record<string, unknown>).schema)) return `${file.zipPath}: ${FORMAT_MARKER_MISSING}`;
+	}
+	return undefined;
+}
 
 /**
  * Pre-checks everything an app deploy needs, WITHOUT deploying — the
  * standalone dry run behind `deploy.verifyApp()`. Purely local: manifest
- * shape, id grammar, declared assets, include entries, and a pack dry run
- * against the size caps. Server-side concerns (the build, store review)
- * are not checked here.
+ * shape, id grammar, the listing fields' types and `mode`, declared assets,
+ * include entries, and a pack dry run against the deploy door's caps (bytes,
+ * files, names), the `.env` refusal, and the format marker of every runnable
+ * pipe. What only the server knows (the organization's developer id, the
+ * build, store review) is not checked here.
  *
  * @param workspaceRoot - Absolute path of the workspace the zip would be
  *   rooted at.
@@ -580,12 +944,39 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 	};
 	const { wsAbs, appAbs, appRootRel } = resolveAppRoot(workspaceRoot, appRoot);
 
+	// The files the pack would carry, taken once, and only when an asset is actually declared. The
+	// roots are the PACK'S OWN: the app folder and the manifest's `include` entries. The app folder
+	// alone is not enough, because a named root WINS over a rule that would exclude it
+	// (`collectPackedFiles`, "the named root wins over rules that would exclude it"), so an asset
+	// inside an ignored folder that an include entry names IS packed -- and asking the app root
+	// alone called it left out and failed an app that deploys correctly. Taken separately from the
+	// pack dry run below rather than sharing its call, so a broken include entry -- which makes the
+	// whole selection throw -- leaves these checks SILENT about selection (`packCarries` answers
+	// undefined) instead of taking them down with it. That costs one extra read of the app's
+	// package.json, which is the price of the asset checks surviving a selection that cannot run.
+	let packed: Set<string> | null | undefined;
+	const packZipPath = (root: string, absPath: string): string => path.relative(root, absPath).split(path.sep).join('/');
+	const packCarries = (absPath: string): boolean | undefined => {
+		if (packed === undefined) {
+			try {
+				const roots = [appRootRel, ...readIncludeEntries(appAbs, wsAbs)];
+				packed = new Set(collectPackedFiles(wsAbs, roots).map((file) => file.zipPath));
+			} catch {
+				packed = null;
+			}
+		}
+		return packed === null ? undefined : packed.has(packZipPath(wsAbs, absPath));
+	};
+
 	// step: manifest readable + shaped
 	let manifest: Record<string, unknown> | undefined;
 	try {
-		const pkg = JSON.parse(fs.readFileSync(path.join(appAbs, 'package.json'), 'utf8')) as { appManifest?: Record<string, unknown> };
+		const packagePath = path.join(appAbs, 'package.json');
+		const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8')) as { appManifest?: Record<string, unknown> };
 		manifest = pkg.appManifest;
-		add('package-json', true, 'package.json parses');
+		// The deploy door reads no more of package.json than its cap
+		if (fs.statSync(packagePath).size > MAX_MANIFEST_BYTES) add('package-json', false, `package.json exceeds the ${MAX_MANIFEST_BYTES}-byte manifest cap`);
+		else add('package-json', true, 'package.json parses');
 	} catch (err) {
 		add('package-json', false, `package.json unreadable: ${err instanceof Error ? err.message : String(err)}`);
 	}
@@ -596,24 +987,46 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 
 		// step: identity — id grammar and name
 		const id = typeof manifest.id === 'string' ? manifest.id : '';
+		const slug = appSlugOf(id);
 		if (!id) {
 			add('id', false, 'appManifest.id is missing');
-		} else if (!APP_ID_RE.test(id)) {
-			add('id', false, `appManifest.id "${id}" is not <developerId>.<name> (lowercase; name may add digits/-/_)`);
+		} else if (!APP_SLUG_RE.test(slug)) {
+			add('id', false, `appManifest.id "${id}" is not an app slug (a letter, then letters, digits, _ or -)`);
 		} else {
-			add('id', true, id.startsWith('local.') ? `id "${id}" is in the local namespace — register a developer id before publishing beyond this workspace` : `id "${id}" is well-formed`);
+			add('id', true, slug !== id ? `id "${id}" is read as the slug "${slug}": the prefix is ignored, the deploying organization's developer id is attached at deploy` : `slug "${slug}" is well-formed; the registry name is <developerId>.<slug> once deployed`);
 		}
 		const name = typeof manifest.name === 'string' ? manifest.name.trim() : '';
 		add('name', name.length > 0, name ? `display name "${name}"` : 'appManifest.name is missing or empty');
 
-		// step: declared assets must exist (app-folder-relative paths)
+		// step: the listing fields the deploy door holds to their declared types
+		const problems = manifestFieldErrors(manifest);
+		add('manifest-fields', problems.length === 0, problems.length > 0 ? problems.join('; ') : 'listing fields have the types the server stores');
+
+		// step: a declared asset must be a FILE INSIDE the app folder (app-folder-relative
+		// paths) that the PACK WILL CARRY; existence alone passed a path the pack leaves behind
 		for (const key of ['icon', 'readme'] as const) {
 			const declared = typeof manifest[key] === 'string' ? (manifest[key] as string) : '';
 			if (!declared) {
 				add(key, true, `no ${key} declared (optional; the store listing benefits from one)`);
 			} else {
-				const exists = fs.existsSync(path.join(appAbs, declared.replace(/^\.\//, '')));
-				add(key, exists, exists ? `${key} "${declared}" exists` : `${key} "${declared}" does not exist in the app folder`);
+				const asset = appAssetFile(appAbs, declared);
+				if (asset.path === undefined) {
+					add(key, false, `${key} "${declared}" ${asset.why}`);
+				} else {
+					const zipPath = packZipPath(wsAbs, asset.path);
+					const selected = packCarries(asset.path);
+					// `false` is the only answer that refuses. `undefined` means the selection could
+					// not be taken at all, and a check that cannot see the pack's files must not fail
+					// an app over what it did not see.
+					add(
+						key,
+						selected !== false,
+						selected === false
+							? `${key} "${declared}" exists but the pack leaves it out, so the app would deploy ` +
+								`without it: nothing the pack carries is named "${zipPath}"`
+							: `${key} "${declared}" exists`
+					);
+				}
 			}
 		}
 	}
@@ -635,13 +1048,39 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 	let fileCount = 0;
 	let uncompressedBytes = 0;
 	try {
-		const files = collectPackedFiles(wsAbs, [appRootRel, ...includes]);
+		const leftOut: string[] = [];
+		const files = collectPackedFiles(wsAbs, [appRootRel, ...includes], leftOut);
+		// Reported, and NOT a failure: the app is still deployable, it just carries less than the
+		// folder suggests. A verify check is pass-or-fail in both SDKs, so a passing check carries
+		// the note -- failing it would refuse an app that deploys. Same words as the Python client.
+		if (leftOut.length > 0) {
+			add('left-out', true, `${leftOut.length} path(s) left out because they resolve outside the workspace: ${leftOut.join(', ')}`);
+		}
 		fileCount = files.length;
 		for (const file of files) {
 			uncompressedBytes += fs.statSync(file.absPath).size;
 		}
+		const envFile = files.find((file) => isEnvFile(file.zipPath));
+		const tokenFile = envFile ? undefined : findTokenNpmrc(files);
+		if (envFile) {
+			add('env-files', false, envFileRefusal(envFile.zipPath));
+		} else if (tokenFile) {
+			add('env-files', false, npmrcTokenRefusal(tokenFile.zipPath));
+		}
+		// step: a runnable pipe without its format marker refuses the whole version at the door.
+		// A selection already over a cap is refused below on its size alone, so its pipes are
+		// not read: the scan loads each one whole, and one of them may be the oversized file.
+		const overCaps = fileCount > MAX_PACK_FILES || uncompressedBytes > MAX_PACK_BYTES;
+		const unmarked = overCaps ? undefined : unmarkedPipe(files);
+		if (unmarked) add('pipes', false, unmarked);
+		// The deploy door refuses an entry name holding ':' before anything is stored
+		const colonName = files.find((file) => file.zipPath.includes(':'))?.zipPath;
 		if (fileCount === 0) {
 			add('pack', false, `nothing to pack under "${appRootRel || '.'}" — empty or fully ignored`);
+		} else if (colonName) {
+			add('pack', false, `${colonName}: a file name may not contain ':'`);
+		} else if (fileCount > MAX_PACK_FILES) {
+			add('pack', false, tooManyFilesRefusal(fileCount));
 		} else if (uncompressedBytes > MAX_PACK_BYTES) {
 			add('pack', false, `source is ${Math.round(uncompressedBytes / (1024 * 1024))} MB uncompressed — over the ${Math.floor(MAX_PACK_BYTES / (1024 * 1024))} MB cap; narrow appManifest.include or add ignores`);
 		} else {
@@ -693,20 +1132,24 @@ export async function preflightApp(appFolder: string, workspaceRoot?: string): P
 		return checks;
 	}
 	const listing = readAppListing(scanned.folder);
-	const fileExists = (rel: string): boolean => fs.existsSync(path.join(scanned.folder, ...rel.replace(/^\.\//, '').split('/')));
+	// A declared asset counts only as a file inside the app folder: the same rule as verify,
+	// from the same place, so the two never disagree about the same manifest (appAssetFile).
+	const assetOf = (rel: string): { path?: string; why?: string } => appAssetFile(scanned.folder, rel);
 
 	// ── package tier — the personal-publish bar ──────────
-	checks.push(scanned.id.includes('.') ? { id: 'appid', state: 'pass', label: 'App id namespaced', note: scanned.id, tier: 'package' } : { id: 'appid', state: 'fail', label: 'App id namespaced', note: `"${scanned.id}" must be <developerId>.<name>`, tier: 'package' });
+	checks.push(APP_SLUG_RE.test(scanned.id) ? { id: 'appid', state: 'pass', label: 'App id', note: scanned.id, tier: 'package' } : { id: 'appid', state: 'fail', label: 'App id', note: `"${scanned.id}" must be a slug (a letter, then letters, digits, _ or -); the deploying organization adds its developer id.`, tier: 'package' });
 	checks.push(scanned.name ? { id: 'name', state: 'pass', label: 'Display name', note: scanned.name, tier: 'package' } : { id: 'name', state: 'fail', label: 'Display name', note: 'appManifest.name is required.', tier: 'package' });
 	// Icon/readme: a DECLARED path that does not resolve is a fail (the
 	// manifest lies); undeclared is only a warn.
 	if (listing.icon) {
-		checks.push(fileExists(listing.icon) ? { id: 'icon', state: 'pass', label: 'Icon', note: listing.icon, tier: 'package' } : { id: 'icon', state: 'fail', label: 'Icon', note: `${listing.icon} does not exist in the app folder.`, tier: 'package' });
+		const icon = assetOf(listing.icon);
+		checks.push(icon.path ? { id: 'icon', state: 'pass', label: 'Icon', note: listing.icon, tier: 'package' } : { id: 'icon', state: 'fail', label: 'Icon', note: `${listing.icon} ${icon.why}.`, tier: 'package' });
 	} else {
 		checks.push({ id: 'icon', state: 'warn', label: 'Icon', note: 'No icon declared, so tiles show a generic glyph.', tier: 'package' });
 	}
 	if (listing.readme) {
-		checks.push(fileExists(listing.readme) ? { id: 'readme', state: 'pass', label: 'README', note: listing.readme, tier: 'package' } : { id: 'readme', state: 'fail', label: 'README', note: `${listing.readme} does not exist in the app folder.`, tier: 'package' });
+		const readme = assetOf(listing.readme);
+		checks.push(readme.path ? { id: 'readme', state: 'pass', label: 'README', note: listing.readme, tier: 'package' } : { id: 'readme', state: 'fail', label: 'README', note: `${listing.readme} ${readme.why}.`, tier: 'package' });
 	} else {
 		checks.push({ id: 'readme', state: 'warn', label: 'README', note: 'No README declared. Recommended so users know what the app does.', tier: 'package' });
 	}
@@ -714,8 +1157,27 @@ export async function preflightApp(appFolder: string, workspaceRoot?: string): P
 	// pack, so it fails here first, by name.
 	const includeEntries = listing.include ?? [];
 	if (includeEntries.length > 0) {
-		const missing = includeEntries.filter((entry) => !workspaceRoot || !fs.existsSync(path.join(workspaceRoot, ...entry.split('/'))));
-		checks.push(missing.length === 0 ? { id: 'include', state: 'pass', label: 'Include paths', note: `${includeEntries.length} path${includeEntries.length === 1 ? '' : 's'} resolve`, tier: 'package' } : { id: 'include', state: 'fail', label: 'Include paths', note: `Missing in the workspace: ${missing.join(', ')}`, tier: 'package' });
+		// Read by the SAME function the pack reads them with, so the two cannot drift: it
+		// normalizes separators and validates in one step. Checking only existence here had the App
+		// Builder report "2 paths resolve" for an entry that verify and pack both refuse, and
+		// repeating only the normalization made it pass an entry they reject as unusable. Confident
+		// and wrong in the direction of go-ahead is the worst shape a preflight can take.
+		const containRoot = workspaceRoot ? realRoot(workspaceRoot) : null;
+		const read = includeEntries.map((item) => ({ item, ...readIncludeEntry(item) }));
+		const unusable = read.filter((r) => r.problem !== null);
+		const missing = read
+			.filter((r) => r.problem === null)
+			.filter((r) => !workspaceRoot || !fs.existsSync(path.join(workspaceRoot, ...r.entry.split('/'))))
+			.map((r) => r.item);
+		const outside =
+			containRoot === null
+				? []
+				: read
+						.filter((r) => r.problem === null && !missing.includes(r.item))
+						.filter((r) => !contained(containRoot, path.join(workspaceRoot as string, ...r.entry.split('/'))))
+						.map((r) => r.item);
+		const note = unusable.length > 0 ? (unusable[0].problem as string) : missing.length > 0 ? `Missing in the workspace: ${missing.join(', ')}` : `Leads outside the workspace: ${outside.join(', ')}`;
+		checks.push(unusable.length === 0 && missing.length === 0 && outside.length === 0 ? { id: 'include', state: 'pass', label: 'Include paths', note: `${includeEntries.length} path${includeEntries.length === 1 ? '' : 's'} resolve`, tier: 'package' } : { id: 'include', state: 'fail', label: 'Include paths', note, tier: 'package' });
 	}
 	// The typecheck waiver is always VISIBLE, never silent — a deploy that
 	// skips verification should read as a choice.
@@ -744,11 +1206,6 @@ export interface CreateAppOptions {
 	template?: TemplateName;
 	/** Display name (default: the slug, title-cased). */
 	displayName?: string;
-	/** Developer id for `<developerId>.<slug>` (default
-	    {@link DEFAULT_DEVELOPER_ID} — publishable beyond the workspace only
-	    after a real developer id is registered). Hosts with a connection
-	    resolve it with {@link resolveDeveloperId}. */
-	developerId?: string;
 	/** Frame options — chrome regions of the generated app. */
 	sidebar?: boolean;
 	statusFooter?: boolean;
@@ -761,7 +1218,9 @@ export interface CreateAppOptions {
 	/** Vendor the platform packages from `serverBaseUrl` (default true).
 	    False for hosts that run their own (memoized) vendor pass. */
 	vendor?: boolean;
-	/** Run `pnpm install` at the workspace root (default true). */
+	/** Run `pnpm install` at the workspace root (default true); skipped, with
+	    the step that fixes it named, while a platform tarball the app depends
+	    on is not vendored. */
 	install?: boolean;
 	/** Per-step narration. */
 	onProgress?: PackProgress;
@@ -769,7 +1228,7 @@ export interface CreateAppOptions {
 
 /** The result of {@link createAppWorkspace}. */
 export interface CreatedApp {
-	/** The full app id (`<developerId>.<slug>`). */
+	/** The app id: the slug the manifest carries (the registry name is composed at deploy). */
 	appId: string;
 	/** Workspace-relative POSIX path of the created folder. */
 	folder: string;
@@ -783,30 +1242,6 @@ export interface CreatedApp {
 
 /** Slug grammar: the name part of the app id. */
 const SLUG_RE = /^[a-z][a-zA-Z0-9_-]*$/;
-/** Developer-id grammar: the namespace part of the app id. */
-const DEVELOPER_RE = /^[a-z][a-z_]*$/;
-
-/** The developer namespace used when no account supplies one. Apps in it
-    run and deploy, but publish beyond the workspace only after a real
-    developer id is registered. */
-export const DEFAULT_DEVELOPER_ID = 'local';
-
-/**
- * Resolves the developer id from a connected client's account info —
- * `organization.developerId` off the cached auth response (no extra
- * server call). The New App wizard and `rocketride app create` both default
- * the app id's namespace through this.
- *
- * @param client - A connected client, or null/undefined when there is none.
- * @returns The organization's developer id, or null when there is no
- *   client, no organization, or the organization has not registered one
- *   (always the case on OSS servers).
- */
-export function resolveDeveloperId(client: { getAccountInfo(): unknown } | null | undefined): string | null {
-	const info = client?.getAccountInfo() as { organization?: { developerId?: string | null } } | undefined;
-	return info?.organization?.developerId || null;
-}
-
 /**
  * Scaffolds a new app — the ONE scaffold behind the App Builder's New App
  * wizard, `rocketride app create`, and `client.deploy.createApp()`. Writes
@@ -830,11 +1265,9 @@ export async function createAppWorkspace(workspaceRoot: string, slug: string, op
 	if (!SLUG_RE.test(slug)) {
 		throw new Error(`App slug "${slug}" is invalid — lowercase letter first, then letters/digits/-/_.`);
 	}
-	const developerId = options.developerId ?? DEFAULT_DEVELOPER_ID;
-	if (!DEVELOPER_RE.test(developerId)) {
-		throw new Error(`Developer id "${developerId}" is invalid — lowercase letters/underscores only.`);
-	}
-	const appId = `${developerId}.${slug}`;
+	// The files carry the SLUG only: the organization that deploys the app
+	// attaches its developer id, so the same source deploys under any org.
+	const appId = slug;
 	const template = options.template ?? 'Blank';
 	if (!TEMPLATE_NAMES.includes(template)) {
 		throw new Error(`Unknown template "${template}" — available: ${TEMPLATE_NAMES.join(', ')}.`);
@@ -856,18 +1289,21 @@ export async function createAppWorkspace(workspaceRoot: string, slug: string, op
 	for (const ch of slug) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
 	const port = 3700 + (hash % 300);
 	const base = options.serverBaseUrl?.replace(/\/+$/, '') || 'http://localhost:5565';
-	const files = renderTemplate(template, {
-		appId,
-		appName: displayName,
-		publisher: developerId,
-		moduleId: appId.replace(/[.-]/g, '_'),
-		port,
-		previewUrl: `${base}/?appid=${encodeURIComponent(appId)}&rrdev=1`,
-	}, {
-		sidebar: options.sidebar ?? false,
-		statusFooter: options.statusFooter ?? true,
-		docTabs: options.docTabs ?? false,
-	});
+	const files = renderTemplate(
+		template,
+		{
+			appId,
+			appName: displayName,
+			moduleId: appId.replace(/[.-]/g, '_'),
+			port,
+			previewUrl: `${base}/?appid=${encodeURIComponent(appId)}&rrdev=1`,
+		},
+		{
+			sidebar: options.sidebar ?? false,
+			statusFooter: options.statusFooter ?? true,
+			docTabs: options.docTabs ?? false,
+		}
+	);
 	for (const file of files) {
 		const abs = path.join(folderAbs, ...file.path.split('/'));
 		fs.mkdirSync(path.dirname(abs), { recursive: true });
@@ -920,9 +1356,26 @@ export async function createAppWorkspace(workspaceRoot: string, slug: string, op
 
 	// step: link everything (pnpm is the REQUIRED toolchain — npm is never
 	// correct in an app workspace). Failure is non-fatal: the files are
-	// valid and a later install links them.
+	// valid and a later install links them. The app's file: specs name the
+	// vendored tarballs, so with one missing pnpm can only fail on it: the
+	// install waits for them, and the step that vendors them is named.
 	let installed = false;
-	if (options.install !== false) {
+	// The preflight reads the user's pnpm-workspace.yaml; one it cannot read is a warning like
+	// every step after the files were written, never a rejected create (a retry would then find
+	// the folder in the way). The install is left for the user to run.
+	let missing: string[] = [];
+	let preflightFailed = false;
+	try {
+		if (options.install !== false) missing = missingPlatformTarballs(wsAbs);
+	} catch (err) {
+		preflightFailed = true;
+		progress(`warning: pnpm install skipped — ${err instanceof Error ? err.message : String(err)} — run pnpm install manually at the workspace root`);
+	}
+	if (preflightFailed) {
+		// Nothing more to do: the app is created, not installed
+	} else if (missing.length > 0) {
+		progress(`pnpm install skipped — the app depends on ${missing.join(' and ')}, not vendored yet: run \`rocketride init\` against a reachable server to vendor them, then pnpm install at the workspace root`);
+	} else if (options.install !== false) {
 		progress('pnpm install --prefer-offline');
 		// The shared root install: its timeout fells the whole process tree
 		// (taskkill /T on Windows, where killing the shell wrapper alone
@@ -931,9 +1384,7 @@ export async function createAppWorkspace(workspaceRoot: string, slug: string, op
 			await runRootInstall(wsAbs);
 			installed = true;
 		} catch (err) {
-			progress((err as NodeJS.ErrnoException).code === 'ENOENT'
-				? 'pnpm not found — install pnpm (npm install -g pnpm) and run pnpm install at the workspace root'
-				: `${err instanceof Error ? err.message : String(err)} — run pnpm install manually at the workspace root`);
+			progress((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'pnpm not found — install pnpm (npm install -g pnpm) and run pnpm install at the workspace root' : `${err instanceof Error ? err.message : String(err)} — run pnpm install manually at the workspace root`);
 		}
 	}
 
@@ -989,14 +1440,17 @@ registerAppPack({
 	MAX_ZIP_BYTES,
 	MAX_ICON_BYTES,
 	MAX_README_IMAGE_BYTES,
-	DEFAULT_DEVELOPER_ID,
 	collectPackedFiles,
+	isEnvFile,
+	envFileRefusal,
+	isNpmrcFile,
+	npmrcHoldsToken,
+	npmrcTokenRefusal,
 	readIncludeEntries,
 	packAppSource,
 	verifyAppSource,
 	preflightApp,
 	createAppWorkspace,
-	resolveDeveloperId,
 	markerPathOf,
 	ensureAppTrigger,
 	ensureProjectId,
@@ -1016,4 +1470,17 @@ registerAppPack({
 	extractInstallCause,
 	isTransientLockError,
 	vendorPlatformPackages,
+	MAX_PIPE_README_BYTES,
+	packPipe,
+	scaffoldPipe,
+	defaultStoreBlock,
+	normalizeBillingPlan,
+	normalizePosixPath,
+	PIPE_ICON_SVG,
+	pipeReadmeStub,
+	pipeStoreFiles,
+	scanReadmeReferences,
+	STORE_KEYS,
+	STORE_MODES,
+	validateStoreBlock,
 });

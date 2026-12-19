@@ -2,17 +2,16 @@
 	"components": [
 		{
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"parameters": {},
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"id": "booking_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": {
 				"instructions": [
 					"You are a booking agent for a clinic. Available slots are Mon 09:00, Mon 14:00, Tue 10:00 and Wed 16:00. Use the Python tool to check that the requested slot is in that list.",
@@ -20,8 +19,7 @@
 					"Step 2: if the slot is free and the message does not contain the exact words 'CONFIRMED: yes', reply with a one-line summary and ask the person to resend it with 'CONFIRMED: yes'. Do not book.",
 					"Step 3: only when the message contains 'CONFIRMED: yes' and the slot is free, reply 'BOOKED:' followed by the patient, service and slot as JSON. This template only produces the booking record; it does not write to any calendar."
 				],
-				"max_waves": 8,
-				"parameters": {}
+				"max_waves": 8
 			},
 			"input": [
 				{
@@ -32,13 +30,9 @@
 		},
 		{
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"config": {
-				"profile": "claude-haiku-4-5",
-				"claude-haiku-4-5": {
-					"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-				},
-				"parameters": {}
+				"model": "claude-haiku-4-5"
 			},
 			"control": [
 				{
@@ -49,10 +43,8 @@
 		},
 		{
 			"id": "memory_1",
-			"provider": "memory_internal",
-			"config": {
-				"type": "memory_internal"
-			},
+			"provider": "rocketride.memory_internal",
+			"config": {},
 			"control": [
 				{
 					"classType": "memory",
@@ -62,9 +54,9 @@
 		},
 		{
 			"id": "tool_python_1",
-			"provider": "tool_python",
+			"provider": "rocketride.tool_python",
 			"config": {
-				"type": "tool_python"
+				"type": "rocketride.tool_python"
 			},
 			"control": [
 				{
@@ -75,7 +67,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": {
 				"laneName": "answers"
 			},
@@ -88,5 +80,6 @@
 		}
 	],
 	"project_id": "template-booking",
+	"schema": 2,
 	"version": 1
 }

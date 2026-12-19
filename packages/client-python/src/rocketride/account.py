@@ -37,6 +37,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .core.exceptions import CommandException
 from .types.account import (
     AccountProfile,
     ApiKeyRecord,
@@ -52,6 +53,12 @@ from .types.account import (
 
 if TYPE_CHECKING:
     from .client import RocketRideClient
+
+# The refusal of every stored-environment call; the server words it the same way.
+STORED_ENV_REMOVED = (
+    'Stored environment variables have been removed: nothing reads them. '
+    'A node takes a secret from its connection (Settings > Agent Connections).'
+)
 
 
 class AccountApi:
@@ -95,15 +102,41 @@ class AccountApi:
         """
         await self._client.call('rrext_account_me', subcommand='update', **fields)
 
-    async def set_dev_team(self, team_id: str) -> None:
+    async def set_team_order(self, order: list[str]) -> None:
         """
-        Set the user's DEV team — the team dev-mode runs bill to and whose environment layer applies.
+        Set the user's TEAM ORDER in the active organization: the teams ``@team`` resolution walks.
+
+        The first team in the order that publishes a name answers for it; the
+        FIRST team overall is the HOME team — dev-mode runs bill to it. Teams
+        left out of ``order`` follow in membership order.
 
         Args:
-            team_id: The team ID to set as the dev team — dev-run billing and
-                the environment (ROCKETRIDE_*) layer both resolve against it.
+            order: Team IDs, the home team first. The home team must carry
+                ``task.control``.
+        """
+        await self._client.call('rrext_account_me', subcommand='set_team_order', teamOrder=list(order))
+
+    async def set_dev_team(self, team_id: str) -> None:
+        """
+        Make a team the user's HOME team: move it to the front of their team order.
+
+        Args:
+            team_id: The team ID to put first — dev-run billing resolves against it.
         """
         await self._client.call('rrext_account_me', subcommand='set_dev_team', teamId=team_id)
+
+    async def set_default_org(self, org_id: str) -> None:
+        """
+        Switch the user's active organization.
+
+        The server pushes ``apaext_org_changed`` to every connection this
+        user has open. It never changes a live connection's org: this
+        connection keeps its current org until it reconnects.
+
+        Args:
+            org_id: Organisation UUID to switch to.
+        """
+        await self._client.call('rrext_account_me', subcommand='set_default_org', orgId=org_id)
 
     async def delete_account(self) -> None:
         """Permanently delete the current user's account."""
@@ -213,6 +246,7 @@ class AccountApi:
         permissions: list[str] | None = None,
         expires_at: str | None = None,
         team_id: str | None = None,
+        endpoints: list[str] | None = None,
     ) -> CreateKeyResult:
         """
         Create a new API key (PAT) and return the raw key string.
@@ -221,6 +255,8 @@ class AccountApi:
         permissions from the user. When team_id is set, the key is scoped
         to that team and permissions must be provided. Effective permissions
         are always intersected with the user's actual permissions at auth time.
+        A key created with a scoped key inherits that key's ``endpoints`` and
+        team and may only narrow them.
 
         Args:
             name: Human-readable label for the key.
@@ -228,6 +264,10 @@ class AccountApi:
                 None means inherit all from the user.
             expires_at: Optional ISO timestamp for key expiration. None means no expiry.
             team_id: Optional team UUID to scope this key to.
+            endpoints: Optional task-address scope: exact
+                ``developerId.pipelineId.source`` entries or
+                ``developerId.pipelineId.*`` for any source of that pipe. None
+                means every address the account may reach.
 
         Returns:
             Dict containing the raw key string under the ``key`` field.
@@ -242,6 +282,8 @@ class AccountApi:
             kwargs['expiresAt'] = expires_at
         if team_id is not None:
             kwargs['teamId'] = team_id
+        if endpoints is not None:
+            kwargs['endpoints'] = list(endpoints)
 
         body = await self._client.call('rrext_account_keys', **kwargs)
         return {'key': body['key']}
@@ -295,7 +337,7 @@ class AccountApi:
             family_name: Last / family name of the invitee.
             role: Organization-level role to assign (e.g. "admin" or "member").
             team_assignments: Optional teams to add the invitee to.
-            dev_team_id: Optional development team for the invitee. It must be one
+            dev_team_id: Optional HOME team for the invitee (first in their team order). It must be one
                 of the ``team_assignments`` teams with ``task.control`` (any org
                 team when ``role`` is "admin"). When omitted the server picks one
                 if only one team qualifies.
@@ -377,6 +419,16 @@ class AccountApi:
             orgId=org_id,
             userId=user_id,
         )
+
+    async def resend_invite(self, org_id: str, user_id: str) -> None:
+        """
+        Resend the initialization email for a pending organization member.
+
+        Args:
+            org_id: Organisation UUID.
+            user_id: The pending member's user ID.
+        """
+        await self._client.call('rrext_account_members', subcommand='resend_invite', orgId=org_id, userId=user_id)
 
     # =========================================================================
     # TEAMS
@@ -514,24 +566,24 @@ class AccountApi:
         )
 
     # =========================================================================
-    # ENVIRONMENT
+    # STORED ENVIRONMENT VARIABLES (removed)
     # =========================================================================
 
     async def get_environment_keys(self) -> list[str]:
         """
-        Return the merged list of ROCKETRIDE_* key names (no values).
+        Refused: stored environment variables have been removed.
 
-        The list includes keys from all scopes (org → team → user) merged
-        in the same precedence order the server uses for pipeline resolution.
+        .. deprecated::
+            Stored environment variables have been removed: nothing reads them.
+            A node takes a secret from its connection (Settings > Agent Connections).
 
-        Returns:
-            Sorted list of ROCKETRIDE_* key names.
+        Nothing reads stored variables, so there are no names to list.
+        Nothing is sent to the server.
+
+        Raises:
+            CommandException: Always, carrying ``STORED_ENV_REMOVED``.
         """
-        body = await self._client.call(
-            'rrext_account_me',
-            subcommand='env_keys',
-        )
-        return body.get('keys', [])
+        raise CommandException({'message': STORED_ENV_REMOVED})
 
     async def get_env(
         self,
@@ -539,35 +591,23 @@ class AccountApi:
         scope_id: str | None = None,
     ) -> dict[str, str]:
         """
-        List the environment names stored at a scope (org, team, or user).
+        Refused: stored environment variables have been removed.
 
-        Values are write-only: every name maps to a mask, never to the
-        stored value. Pass the dict back to ``set_env`` unchanged to keep
-        the values it masks.
+        .. deprecated::
+            Stored environment variables have been removed: nothing reads them.
+            A node takes a secret from its connection (Settings > Agent Connections).
+
+        Nothing reads stored variables, so there is nothing to list at any
+        scope. Nothing is sent to the server.
 
         Args:
-            scope: One of 'org', 'team', 'user'.
-            scope_id: For org: orgId. For team: teamId. For user: omit.
+            scope: One of 'org', 'team', 'user' (unused).
+            scope_id: For org: orgId. For team: teamId (unused).
 
-        Returns:
-            Dict of stored ROCKETRIDE_* names to the mask.
+        Raises:
+            CommandException: Always, carrying ``STORED_ENV_REMOVED``.
         """
-        if scope == 'org':
-            command = 'rrext_account_org'
-            kwargs = {'subcommand': 'get_env'}
-            if scope_id:
-                kwargs['orgId'] = scope_id
-        elif scope == 'team':
-            command = 'rrext_account_teams'
-            kwargs = {'subcommand': 'get_env'}
-            if scope_id:
-                kwargs['teamId'] = scope_id
-        else:
-            command = 'rrext_account_me'
-            kwargs = {'subcommand': 'get_env'}
-
-        body = await self._client.call(command, **kwargs)
-        return body.get('env', {})
+        raise CommandException({'message': STORED_ENV_REMOVED})
 
     async def set_env(
         self,
@@ -576,37 +616,21 @@ class AccountApi:
         scope_id: str | None = None,
     ) -> None:
         """
-        Merge environment changes into a scope (org, team, or user).
+        Refused: stored environment variables have been removed.
 
-        A name with a value is set, a name with ``None`` is deleted, and a
-        name whose value is the mask from ``get_env`` keeps its stored value.
-        Names not in ``env`` are left as they are. A name outside
-        ``ROCKETRIDE_*`` rejects the whole write, and so does a name given a
-        new value with whitespace, ``=``, ``#``, a quote or NUL in it; a stored
-        name can always be kept or deleted. A server too old to merge rejects
-        the write too.
+        .. deprecated::
+            Stored environment variables have been removed: nothing reads them.
+            A node takes a secret from its connection (Settings > Agent Connections).
+
+        Nothing reads stored variables, so nothing is stored at any scope.
+        Nothing is sent to the server.
 
         Args:
-            scope: One of 'org', 'team', 'user'.
-            env: Names to set, delete (``None``) or keep (mask).
-            scope_id: For org: orgId. For team: teamId. For user: omit.
-        """
-        # update_env merges; a server with only the old full-replacement set_env
-        # refuses it as unknown instead of wiping the names it was not sent.
-        to_set = {name: value for name, value in env.items() if value is not None}
-        to_delete = [name for name, value in env.items() if value is None]
-        if scope == 'org':
-            command = 'rrext_account_org'
-            kwargs = {'subcommand': 'update_env', 'env': to_set, 'delete': to_delete}
-            if scope_id:
-                kwargs['orgId'] = scope_id
-        elif scope == 'team':
-            command = 'rrext_account_teams'
-            kwargs = {'subcommand': 'update_env', 'env': to_set, 'delete': to_delete}
-            if scope_id:
-                kwargs['teamId'] = scope_id
-        else:
-            command = 'rrext_account_me'
-            kwargs = {'subcommand': 'update_env', 'env': to_set, 'delete': to_delete}
+            scope: One of 'org', 'team', 'user' (unused).
+            env: Names and values (unused).
+            scope_id: For org: orgId. For team: teamId (unused).
 
-        await self._client.call(command, **kwargs)
+        Raises:
+            CommandException: Always, carrying ``STORED_ENV_REMOVED``.
+        """
+        raise CommandException({'message': STORED_ENV_REMOVED})

@@ -95,17 +95,26 @@ print(result['text'][0])       # the text the response_text node collected
 If a node fails while processing the data, `send()` usually still returns the result,
 with the failure under an `error` key, so check for it. If the server refuses to
 open, write or close the pipe, `send()` raises `PipeException` in Python (throws in
-TypeScript). The [`response`](/nodes/response)
+TypeScript). A `text/*` body reaches the pipeline when the pipe closes, so a node
+that fails on it makes `send()` raise. The [`response`](/nodes/response)
 node page has the full result format.
 
 ## Chat with a model
 
 A pipeline that answers questions needs a model node between the source and
 the response. Save the Anthropic pipeline from
-[Build your first agent](/quickstart/first-agent#the-pipeline) as `chat.pipe`.
-Its model node names the key as `${ROCKETRIDE_ANTHROPIC_KEY}`, so export that
-variable (your Anthropic key) before you run it. The client sends every
-`ROCKETRIDE_*` variable with `use()`, and the engine fills in the placeholder.
+[Build your first agent](/quickstart/first-agent#the-pipeline) as `chat.pipe`
+and change its `project_id` to `chat`.
+The model key is not in it but in an Anthropic connection, added in Settings >
+Agent Connections.
+
+Validate it with `rocketride validate chat.pipe`, then choose the connection for
+`llm`. If no connection is chosen for it yet, the first `validate` reports
+`"llm" (anthropic: no connection chosen ...)` and exits with status 1. That is
+expected: it still records what the pipeline needs, so the pipeline then appears
+in Settings > Agent Connections. Once the
+connection is chosen, `validate` reports `valid`. Until then, `use()` is refused
+with `TASK_AUTH_REQUIRED`.
 
 Send a question with `chat()` instead of `send()`. It writes to the
 `questions` lane and returns the same kind of result, with the model's reply in

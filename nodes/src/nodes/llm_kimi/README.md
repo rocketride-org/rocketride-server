@@ -6,11 +6,13 @@ A RocketRide LLM node that connects Moonshot AI's Kimi models to a pipeline thro
 
 Provides chat completion using Kimi and Moonshot models as an `llm`-class invoke filter. It can be wired directly via lanes or consumed by any agent or node that needs an LLM backend.
 
-Built on **langchain-openai** (`ChatOpenAI`) pointed at the Moonshot endpoint; the **openai** SDK is used only for the save-time configuration probe. The request's `max_tokens` is set from the active profile's output token limit.
+Built on **langchain-openai** (`ChatOpenAI`) aimed at the Moonshot AI API (`/v1`) with the key of the node's Moonshot AI connection; the connection names the region (see Authentication). The **openai** SDK streams the reasoning models. The request's `max_tokens` is set from the selected model's output token limit.
 
 Temperature is set automatically per model family: Kimi K2 models run at temperature `1` (the API rejects any other value with "invalid temperature: only 1 is allowed for this model"), while the classic Moonshot v1 models run at temperature `0` for deterministic pipeline output.
 
-When the node configuration is saved, cloud Moonshot endpoints (where `serverbase` contains `api.moonshot`) are validated with a minimal 1-token probe request. Failures are surfaced as warnings with the provider's HTTP status, error type, and message. Self-hosted or local OpenAI-compatible endpoints are not validated at save time.
+When the node configuration is saved, the node checks it against its schema; it no longer test-calls Moonshot AI: a connection's key is tested in Agent Connections.
+
+The node reaches only the Moonshot AI API. To run a Kimi model on a server of your own (vLLM, SGLang or any other OpenAI-compatible server), use the OpenAI-compatible node (`llm_openai_api`) with an OpenAI-compatible connection.
 
 ## Lanes
 
@@ -18,59 +20,63 @@ When the node configuration is saved, cloud Moonshot endpoints (where `serverbas
 | ----------- | --------- | ---------------------------------------------------- |
 | `questions` | `answers` | Send a question directly, receive a generated answer |
 
-## Profiles
+## Configuration
 
-Default: **Kimi K2.6** (`kimi-k2-6`).
+Choose a model from the **Model** selector. Each listed model pins its model id,
+context window, and output limit, so the UI requires no additional model settings.
+The default is **Kimi K2.6** (`kimi-k2.6`).
 
-| Profile | Model | Context tokens | Output tokens |
-| ------- | ----- | -------------- | ------------- |
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
+
+### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
 | Kimi K2.6 **(default)** | `kimi-k2.6` | 262,144 | 16,384 |
-| MoonshotAI: Kimi K3 | `kimi-k3` | 1,048,576 | 943,718 |
-| MoonshotAI: Kimi K2.7 Code | `kimi-k2.7-code` | 262,144 | 235,929 |
-
-<details>
-<summary><strong>View 9 more models</strong></summary>
-
-| Profile | Model | Context tokens | Output tokens |
-| ------- | ----- | -------------- | ------------- |
 | Kimi K2.5 | `kimi-k2.5` | 262,144 | 16,384 |
 | Moonshot v1 8K | `moonshot-v1-8k` | 8,192 | 4,096 |
 | Moonshot v1 32K | `moonshot-v1-32k` | 32,768 | 4,096 |
 | Moonshot v1 128K | `moonshot-v1-128k` | 131,072 | 4,096 |
 | MoonshotAI: Kimi K2 0711 | `kimi-k2` | 131,072 | 100,352 |
 | MoonshotAI: Kimi K2 0905 | `kimi-k2-0905` | 262,144 | 100,352 |
+| MoonshotAI: Kimi K2.7 Code | `kimi-k2.7-code` | 262,144 | 235,929 |
 | MoonshotAI: Kimi K2 Thinking | `kimi-k2-thinking` | 262,144 | 100,352 |
 | MoonshotAI Kimi Latest | `kimi-latest` | 1,048,576 | 943,718 |
-| `kimi-k3-batch` | `kimi-k3:batch` | 1,048,576 | 943,718 |
+| MoonshotAI: Kimi K3 | `kimi-k3` | 1,048,576 | 943,718 |
+| Custom model | _(user-specified)_ | editable | editable |
 
-</details>
+### Custom model
 
-The last collapsed profile is **deprecated**: `kimi-k3:batch` is an OpenRouter routing
-alias, not a Moonshot model ID, so the Moonshot API has nothing to answer with. It stays
-selectable so saved pipelines keep loading; use `kimi-k3` instead. It arrived through
-OpenRouter fallback discovery in the model sync, the same way the deprecated profiles in
-`llm_qwen` did.
-
-## Configuration
-
-Choose a model profile. The profile supplies the model identifier, context window,
-and output limit, so the UI requires no additional model settings.
+Select **Custom model** to enter a Moonshot model id the list does not include, its
+combined input and output token limit, and its output token limit. The custom defaults
+are 262,144 total tokens and 16,384 output tokens; set both to the actual limits of the
+model you select.
 
 ## Authentication
 
-Cloud Moonshot endpoints require an API key starting with `sk-`. Any other format is rejected at startup with a key-format error. Keys are issued at the [Moonshot AI platform](https://platform.moonshot.ai/docs).
+The node has no `apikey` or `serverbase` field and holds no key. Its service declares a
+`moonshot` credential, so the key is the one held by an **Agent Connections** connection
+of the Moonshot AI type: add one in Settings → Agent Connections with your Moonshot AI
+API key (issued at the [Moonshot AI platform](https://platform.moonshot.ai/docs)) and the
+region that issued it, then choose it for the node (for yourself, your team or the
+workspace).
 
-If no API key is configured (typical for self-hosted OpenAI-compatible endpoints), a placeholder key (`sk-local-dummy-key`) is sent instead because the OpenAI client requires a non-empty value.
+**The connection's region picks the host.** The type adds the `/v1` path:
+
+| Region           | Host                          |
+|------------------|-------------------------------|
+| International    | `https://api.moonshot.ai`     |
+| China (mainland) | `https://api.moonshot.cn`     |
+| Kimi Code        | `https://api.kimi.com/coding` |
+
+The node fetches its key when the pipeline starts. A pipeline started
+with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the
+node ("no connection chosen").
+
+Rate-limit and connection errors are retried first; the error is shown once the retries
+are spent.
 
 ## Notes
-
-### Model sync
-
-Profiles are maintained by the `sync_models` tooling (`llm_kimi` provider,
-`ROCKETRIDE_KIMI_KEY`). Every profile must carry `serverbase`: `kimi.py` refuses to
-start without it, and this node defines no field for it, so there is no default to fall
-back on. The provider's `extra_profile_fields` writes the Moonshot endpoint into each
-new profile for that reason.
 
 ### Text-only models
 

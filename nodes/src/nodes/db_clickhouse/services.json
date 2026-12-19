@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "ClickHouse",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "db_clickhouse://",
+	"protocol": "rocketride.db_clickhouse://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -74,28 +75,32 @@
 		"questions": ["table", "text", "answers"]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration options used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "default",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"default": {
-				"database": "default"
-			}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions. Every field is stored flat. Signing in
+	//		with a ClickHouse connection (authMode), the host, port, user,
+	//		password and TLS are the connection's (the clickhouse_connection.*
+	//		fields, which only the credentials block below uses). authMode is a
+	//		root setting, as a credentials block's "when" names root settings
+	//		only.
 	//
-	"fields": {
+	"propertyDefinitions": {
+		"clickhouse.authMode": {
+			"type": "string",
+			"title": "Sign in with",
+			"description": "Where the ClickHouse host, user, password and TLS come from: the settings below, or a ClickHouse connection (Settings > Agent Connections). On a connection the node's own password must be left empty, and its host, user and TLS are not used; the database name and the other settings are still the node's.",
+			"default": "settings",
+			"enum": [
+				["settings", "The host and login in these settings"],
+				["connection", "A ClickHouse connection (Settings > Agent Connections)"]
+			]
+		},
+		"clickhouse.db_description": {
+			"type": "string",
+			"format": "textarea",
+			"title": "Database description",
+			"default": "",
+			"description": "What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries."
+		},
 		"clickhouse.host": {
 			"type": "string",
 			"title": "ClickHouse host",
@@ -111,11 +116,8 @@
 		"clickhouse.password": {
 			"type": "string",
 			"title": "Password",
-			"description": "Password to connect to the ClickHouse server",
-			"secure": true,
-			"ui": {
-				"ui:widget": "password"
-			}
+			"description": "Password to connect to the ClickHouse server. Leave it empty when signing in with a ClickHouse connection.",
+			"secret": true
 		},
 		"clickhouse.database": {
 			"type": "string",
@@ -131,20 +133,43 @@
 			"default": false,
 			"description": "Connect over TLS. Required for managed services such as ClickHouse Cloud (native TLS port 9440 is assumed when the host has no explicit port). Leave OFF for a plaintext local server on port 9000. ClickHouse-specific, MySQL/PostgreSQL nodes do not expose this."
 		},
+		"clickhouse_connection.host": {
+			"type": "string",
+			"title": "Host",
+			"description": "Host name or IP address of the ClickHouse server, such as ch.example.com or abc123.us-east-1.aws.clickhouse.cloud, without a scheme: the node speaks ClickHouse's native protocol, not HTTP. The node sends the login only to this server.",
+			"required": true
+		},
+		"clickhouse_connection.port": {
+			"type": "integer",
+			"title": "Port (optional)",
+			"description": "The port the server answers ClickHouse's native protocol on. Leave it empty for 9000, or 9440 with TLS on (ClickHouse Cloud's native TLS port).",
+			"minimum": 1,
+			"maximum": 65535
+		},
+		"clickhouse_connection.user": {
+			"type": "string",
+			"title": "User",
+			"default": "default",
+			"description": "The ClickHouse user the node logs in as. Empty is 'default'."
+		},
+		"clickhouse_connection.password": {
+			"type": "string",
+			"title": "Password (optional)",
+			"description": "That user's password. Leave it empty for a user with no password.",
+			"secret": true,
+			"trim": false
+		},
+		"clickhouse_connection.tls": {
+			"type": "boolean",
+			"title": "Use TLS",
+			"default": false,
+			"description": "Connect over TLS, as managed services such as ClickHouse Cloud require. With TLS off the login crosses the network unencrypted."
+		},
 		"clickhouse.table": {
 			"type": "string",
 			"title": "Table name",
 			"default": "table",
 			"description": "Name of table"
-		},
-		"clickhouse.db_description": {
-			"type": "string",
-			"title": "Database description",
-			"default": "",
-			"description": "What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries.",
-			"ui": {
-				"ui:widget": "textarea"
-			}
 		},
 		"clickhouse.max_attempts": {
 			"type": "integer",
@@ -159,34 +184,43 @@
 			"title": "Allow direct query execution",
 			"default": false,
 			"description": "Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly."
-		},
-		"clickhouse.default": {
-			"object": "default",
-			"properties": ["clickhouse.db_description", "clickhouse.host", "clickhouse.user", "clickhouse.password", "clickhouse.database", "clickhouse.tls", "clickhouse.table", "clickhouse.max_attempts", "clickhouse.allow_execute"]
-		},
-		"clickhouse.profile": {
-			"hidden": true,
-			"type": "string",
-			"default": "default",
-			"enum": [["default", "Default"]],
-			"conditional": [
-				{
-					"value": "default",
-					"properties": ["clickhouse.default"]
-				}
-			]
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		may be specified, or both, but at least one is required
+	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "ClickHouse",
-			"properties": ["clickhouse.profile"]
-		}
-	]
+	"properties": [
+		"clickhouse.db_description",
+		"clickhouse.authMode",
+		"clickhouse.host",
+		"clickhouse.user",
+		"clickhouse.password",
+		"clickhouse.database",
+		"clickhouse.tls",
+		"clickhouse.table",
+		"clickhouse.max_attempts",
+		"clickhouse.allow_execute"
+	],
+	//
+	// Optional:
+	//		The connection mode (authMode "connection"): a ClickHouse connection
+	//		the server holds, its host and port, the user, the password and TLS.
+	//		The node fetches it when it starts, with
+	//		self.server.credentials('clickhouse'), and sends the login only to the
+	//		connection's server; the database, table and query settings stay the
+	//		node's. The node's own password is read there only to refuse one set
+	//		beside the connection. The settings mode (an empty password included:
+	//		ClickHouse lets a user in without one), and a stored pipeline with no
+	//		authMode, ask for no connection and run as before. "when" names
+	//		authMode, not the password: an empty password is a working login, so
+	//		it cannot mean "use a connection".
+	//
+	"credentials": {
+		"type": "clickhouse",
+		"label": "ClickHouse",
+		"description": "A ClickHouse server (self-hosted or ClickHouse Cloud) on its native protocol: its host and port, the user to log in as with an optional password, and whether to use TLS. The node sends the login only to that server.",
+		"properties": ["clickhouse_connection.host", "clickhouse_connection.port", "clickhouse_connection.user", "clickhouse_connection.password", "clickhouse_connection.tls"],
+		"when": { "authMode": ["connection"] }
+	}
 }

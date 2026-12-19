@@ -1,14 +1,21 @@
 import asyncio
+import contextlib
 import re
 import uuid
-from typing import Any, Dict, List, Union, Optional, Coroutine
+from email.message import Message
+from email.utils import collapse_rfc2231_value
+from typing import Any, AsyncIterator, Dict, List, Mapping, Union, Optional, Coroutine, Set, Tuple
 from pydantic import BaseModel
 from rocketlib import Entry, getObject
+from rocketlib.config import coerce
 from ai.constants import CONST_HTTP_CHUNK_SIZE
-from ai.web import WebServer, error, exception, response, Request, Query, Header, formatException
+from ai.web import WebServer, exception, response, Request, Header, formatException
+from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
+from ai.modules.task.types import TaskError
 from fastapi.responses import Response
 from starlette.datastructures import UploadFile
-from rocketride import RocketRideClient, TASK_STATE
+from starlette.requests import ClientDisconnect
+from rocketride import RocketRideClient
 
 
 class DataResult(BaseModel):
@@ -30,16 +37,153 @@ class RequestProcessing:
     through standalone pipes without temporary files or memory buffering.
     """
 
-    def __init__(self, client: RocketRideClient, token: str):
+    def __init__(self, client: RocketRideClient, address: str, params: Optional[Dict[str, Any]] = None):
         """
         Initialize the RequestProcessing instance.
 
         Args:
             client: Connected RocketRideClient instance for processing data
-            token: Token for data pipe operations
+            address: The task target (``[<root>/]developerId.pipelineId.source``) the
+                data goes to — what the SDK sends in the token slot
+            params: The caller's per-call parameters from the query string,
+                reserved names refused and each value converted to its
+                parameter's declared type (``_typed_params``). Every pipe the request
+                opens carries them (raw stream, multipart file and string
+                fields alike); the per-call allow-list in ``cmd_data`` checks
+                them at the open, so a name the pipe does not expose is
+                refused there (TASK_PARAM_REJECTED). They never ride the
+                object metadata.
         """
+        # The connection the data goes through, the target it goes to, and the
+        # caller's own parameters for the call
         self._client = client
-        self._token = token
+        self._token = address
+        self.params: Dict[str, Any] = dict(params or {})
+
+        # The pipes this request holds open right now, and whether its caller
+        # has gone away: a caller who disconnects has every one of them aborted
+        # (see _abort), because nobody is left to receive what they produce
+        self._pipes: Set[Any] = set()
+        self._abandoned = False
+
+    async def _abort(self) -> None:
+        """
+        Abort the request because its caller has gone: cancel every pipe it holds open.
+
+        The caller's HTTP connection is the only place the results could go, so
+        the work stops instead of finishing for nobody. Each pipe is cancelled
+        the way an SDK caller stops a request (``DataPipe.cancel``): the engine
+        refuses the request's next node, and the close that follows only
+        releases the pipe (``DataConn._close``): the text body it still holds
+        is dropped, no END framing marks a partial stream whole, the object is
+        failed, and the close answers ``TASK_CANCELLED``. A cancel that lands
+        inside the close, while the text is worked on or the nodes flush their
+        output, ends it the same way. A pipe that finishes opening after this
+        is cancelled as it opens (see ``_pipe``).
+        """
+        # Step 1: remember that the caller has gone, so a pipe whose open is
+        # still in flight is cancelled the moment it opens
+        self._abandoned = True
+
+        # Step 2: cancel every pipe open now. A pipe whose close finished in the
+        # meantime, or whose engine close pass has begun (its close answers its
+        # result), refuses the cancel; that is the race ending, not an error
+        for pipe in list(self._pipes):
+            try:
+                await pipe.cancel()
+            except Exception as e:
+                self._client.debug_message(f'Could not cancel pipe {pipe.pipe_id} of an abandoned request: {e}')
+
+    @contextlib.asynccontextmanager
+    async def _pipe(self, metadata: Dict, mime_type: str) -> AsyncIterator[Any]:
+        """
+        Open a pipe for one object of this request, held where an abort can reach it.
+
+        The SDK pipe's own context manager still opens and closes it; this
+        only keeps the open pipe in ``self._pipes`` from its open until that
+        context manager's exit has finished. The exit closes a pipe the block
+        left open (the block failed before its own close), and a text body's
+        pipeline work runs inside that close, so an abort must still reach it
+        there.
+
+        Args:
+            metadata: The object's metadata for the open.
+            mime_type: The object's MIME type.
+
+        Yields:
+            The open pipe.
+
+        Raises:
+            ClientDisconnect: The caller went away while the pipe was opening;
+                the pipe has been cancelled and is closed on the way out.
+        """
+        # The pipe once open, so the way out can let go of it; None while the
+        # open is in flight or if it failed
+        held = None
+        try:
+            # The caller's query-string parameters go to every pipe the
+            # request opens; None when the call had none
+            async with await self._client.pipe(self._token, metadata, mime_type, params=self.params or None) as pipe:
+                # Step 1: hold the pipe for the request, so an abort reaches it
+                held = pipe
+                self._pipes.add(pipe)
+
+                # Step 2: a caller who went away while this pipe was opening
+                # missed it in the abort: cancel it now and send nothing
+                if self._abandoned:
+                    await pipe.cancel()
+                    raise ClientDisconnect()
+                yield pipe
+        finally:
+            # Step 3: done or failed, and the SDK context manager's close has
+            # finished: the pipe is no longer this request's to cancel
+            if held is not None:
+                self._pipes.discard(held)
+
+    async def _abort_when_disconnected(self, request: Request) -> None:
+        """
+        Wait for the caller to go away, then abort the request.
+
+        Started only once the request body has been read: until then the
+        connection's messages ARE the body, and this would take them from the
+        reader. From then on the next message the server delivers is the
+        disconnect, held until the connection drops (uvicorn, and Starlette's
+        middleware, do so), so this waits on it rather than polling.
+
+        Args:
+            request: The request, its body already read.
+        """
+        # Step 1: wait for the disconnect; with the body read nothing else arrives
+        while (await request.receive()).get('type') != 'http.disconnect':
+            pass
+
+        # Step 2: nobody is left to receive the results, so stop producing them
+        self._client.debug_message(f'The caller of "{self._token}" disconnected; aborting its request')
+        await self._abort()
+
+    @contextlib.asynccontextmanager
+    async def _abort_on_disconnect(self, request: Request) -> AsyncIterator[None]:
+        """
+        Abort the request when its caller goes away while the block runs.
+
+        Entered once the body has been read, around the work that produces
+        the results (see ``_abort_when_disconnected``).
+
+        Args:
+            request: The request, its body already read.
+
+        Yields:
+            Nothing; the block is the work being watched.
+        """
+        # Step 1: watch the connection while the pipeline works on the request
+        watcher = asyncio.create_task(self._abort_when_disconnected(request))
+        try:
+            yield
+        finally:
+            # Step 2: the work is over, or failed: stop watching before the
+            # response goes out, so the watcher never outlives the request
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
 
     async def _send_stream(
         self, request: Request, unique_key: str = 'body'
@@ -54,8 +198,8 @@ class RequestProcessing:
         Returns:
             tuple: (unique_key, result, obj) where unique_key is for mapping, result is processing result, obj is Entry
         """
-        # Get metadata from headers
-        mime_type = request.headers.get('Content-Type', 'application/octet-stream').split(';')[0].strip().lower()
+        # Get metadata from headers: the type, with the charset the sender declared
+        mime_type = self._getDeclaredMimeType(request.headers.get('Content-Type', 'application/octet-stream'))
 
         # Try to get filename from Content-Disposition header
         filename = None
@@ -92,23 +236,32 @@ class RequestProcessing:
             self._client.debug_message(f'Starting stream for {filename} with MIME type: {mime_type}')
 
             # Allocate a pipe with context manager
-            async with await self._client.pipe(self._token, obj_metadata, mime_type) as pipe:
+            async with self._pipe(obj_metadata, mime_type) as pipe:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for stream {filename}')
 
-                # Stream the request body directly through the pipe
+                # Stream the request body directly through the pipe. A caller
+                # who disconnects mid-body leaves only part of the object: it is
+                # aborted, never closed as if what arrived were the whole of it
                 total_bytes = 0
-                async for chunk in request.stream():
-                    if chunk:
-                        total_bytes += len(chunk)
-                        await pipe.write(chunk)
+                try:
+                    async for chunk in request.stream():
+                        if chunk:
+                            total_bytes += len(chunk)
+                            await pipe.write(chunk)
+                except ClientDisconnect:
+                    await self._abort()
+                    raise
 
                 # Update object size if we didn't have it before
                 if not hasattr(obj, 'size') or obj.size is None:
                     obj.size = total_bytes
                     obj.storeSize = total_bytes
 
-                # Get result before context manager closes
-                results = await pipe.close()
+                # Get result before context manager closes. A text body's
+                # pipeline work runs inside this close, so a caller who
+                # disconnects while it runs aborts it
+                async with self._abort_on_disconnect(request):
+                    results = await pipe.close()
 
                 self._client.debug_message(
                     f'Successfully streamed {total_bytes} bytes for {filename} through pipe {pipe.pipe_id}'
@@ -136,9 +289,8 @@ class RequestProcessing:
         obj = getObject(filename)
 
         try:
-            # Get MIME type and setup metadata
-            mime_type = file.content_type or 'application/octet-stream'
-            mime_type = mime_type.split(';')[0].strip().lower()  # Normalize MIME type
+            # Get MIME type and setup metadata: the part's type, with the charset it declared
+            mime_type = self._getDeclaredMimeType(file.content_type or 'application/octet-stream')
 
             # Create object metadata
             obj_metadata = {
@@ -150,7 +302,7 @@ class RequestProcessing:
             self._client.debug_message(f'Starting streaming upload for {filename} with MIME type: {mime_type}')
 
             # Allocate a pipe
-            async with await self._client.pipe(self._token, obj_metadata, mime_type) as pipe:
+            async with self._pipe(obj_metadata, mime_type) as pipe:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for file {filename}')
 
                 # Stream the file content directly through the pipe
@@ -209,7 +361,7 @@ class RequestProcessing:
             obj.storeSize = obj.size
 
             # Allocate a pipe
-            async with await self._client.pipe(self._token, obj.toDict(), mime_type) as pipe:
+            async with self._pipe(obj.toDict(), mime_type) as pipe:
                 self._client.debug_message(
                     f'Opened pipe {pipe.pipe_id} for content "{filename}" with MIME type: {mime_type}'
                 )
@@ -240,6 +392,39 @@ class RequestProcessing:
         """
         return mimeType.split(';')[0].strip().lower()
 
+    def _getDeclaredMimeType(self, mimeType: str) -> str:
+        """
+        The normalized MIME type an object's pipe opens with: the type, and the charset the sender declared.
+
+        The charset is the one statement of how a text body is encoded, so it
+        rides with the type to the data path, which routes on the type alone
+        and hands the charset to the text decoder only; every other parameter
+        is dropped. A type with no charset is the type alone, and the data
+        path keeps its own detection for it.
+
+        Args:
+            mimeType (str): The raw Content-Type, which may carry parameters.
+
+        Returns:
+            str: ``type/subtype`` lowercased, followed by ``; charset=<value>``
+            (unquoted, as declared) when the sender declared one.
+        """
+        # Step 1: the type itself, as routing and lane detection read it
+        base = self._getMimeType(mimeType)
+
+        # Step 2: the declared charset, read as the standard library reads a Content-Type header: a quoted
+        # value is taken whole, so a ';' or a 'charset=' inside another parameter's quotes declares nothing
+        # (as the data path reads it, data_conn._declared_charset)
+        header = Message()
+        header['content-type'] = mimeType
+        value = header.get_param('charset')
+        # An RFC 2231 value (charset*=) arrives as (encoding, language, text): the text is the charset
+        if isinstance(value, tuple):
+            value = collapse_rfc2231_value(value)
+        # Single quotes are no MIME quoting, but senders write them; an empty value declares nothing
+        charset = (value or '').strip().strip('"\'')
+        return f'{base}; charset={charset}' if charset else base
+
     def _getMimeRequestType(self, request: Request) -> str:
         """
         Extract and normalize the MIME type from the request headers.
@@ -267,7 +452,14 @@ class RequestProcessing:
         """
         if isinstance(result, Exception):
             # For failed uploads, add formatted exception to results dict
-            dataResults.objects[unique_key] = formatException(result).model_dump()
+            envelope = formatException(result).model_dump()
+            # A refusal keeps the server's machine-readable code across the
+            # DAP hop (SUBSCRIPTION_REQUIRED, OUT_OF_CREDITS, TASK_*), so an
+            # HTTP caller classifies on it the way an SDK caller does
+            code = getattr(result, 'code', None)
+            if isinstance(code, str) and code and isinstance(envelope.get('error'), dict):
+                envelope['error']['code'] = code
+            dataResults.objects[unique_key] = envelope
         else:
             # Get the data returned (it was in binary)
             # Handle types if present
@@ -356,8 +548,10 @@ class RequestProcessing:
 
                 send_coroutines.append(coro)
 
-            # Execute all coroutines concurrently
-            keyed_results = await asyncio.gather(*send_coroutines, return_exceptions=False)
+            # Execute all coroutines concurrently. The form has been read whole,
+            # so from here a caller who disconnects aborts every pipe still running
+            async with self._abort_on_disconnect(request):
+                keyed_results = await asyncio.gather(*send_coroutines, return_exceptions=False)
 
             # Process results
             for unique_key, result, obj in keyed_results:
@@ -412,7 +606,7 @@ class RequestProcessing:
             # Get the MIME type from the request to determine processing method
             mimeType = self._getMimeRequestType(request)
 
-            self._client.debug_message(f'Processing request with MIME type: {mimeType} using token: "{self._token}"')
+            self._client.debug_message(f'Processing request with MIME type: {mimeType} for "{self._token}"')
 
             # Simple routing logic: multipart form or raw stream
             if mimeType == 'multipart/form-data':
@@ -422,173 +616,291 @@ class RequestProcessing:
                 self._client.debug_message('Routing to single request processing')
                 results = await self._processSingle(request)
 
-            # Every requested item failed → the upload as a whole failed:
-            # answer 400 (same body) so senders see the loss instead of a 200.
-            http_status = (
-                400 if results.objectsRequested > 0 and results.objectsCompleted == 0 and results.objects else 200
-            )
-            return response(results.model_dump(), httpStatus=http_status)
+            return response(results.model_dump())
 
         except Exception as e:
             self._client.debug_message(f'Error in request processing: {e}')
             return exception(e)
 
 
-async def _project_registered(request: Request, account: Any, project_id: str) -> bool:
-    """
-    Whether the caller's org deployment registry knows ``project_id``.
+# Query-string names that are NOT parameters: addressing and credentials
+# never ride the query string on this door. ``teamId``/``runKind`` (rung
+# selectors) are unreachable by design — a root in the path names the rung
+# — ``auth`` is retired (log-exposed) and ``token`` is the path.
+RESERVED_QUERY_NAMES = frozenset({'teamId', 'runKind', 'auth', 'token'})
 
-    ``get_task_control_by_project`` only sees LIVE runs, so it raises the
-    same NOT_REGISTERED for a stopped pipeline and for a project id that
-    never existed. The deployments registry — the existing project store
-    keyed by project_id — keeps a version row for every published pipeline,
-    so a non-empty pipe rail means the project is known.
+# The declared types a query-string value converts to; every other type
+# (text, an enum of text) takes the value as sent.
+_TYPED_SCALARS = frozenset({'number', 'integer', 'boolean'})
+
+
+def _target_of(request: Request) -> Target:
     """
-    org = getattr(account, 'organization', None)
-    org_id = org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')
-    if not org_id:
-        return False
+    The task target this request names: the path, else the ONE endpoint a scoped key carries.
+
+    ``/webhook/{address:path}`` and ``/task/data/{address:path}`` take the
+    whole target grammar (plan 3.5): a bare dotted address
+    (``acme.docBrain.parsePDF``) walks the key owner's ladder, a rooted one
+    names its rung (``@Production/acme.billing.webhook_1``,
+    ``=team/<tid>/acme.billing.webhook_1``; ``@`` and ``=`` are legal in a
+    URL path, and the path converter keeps the root's ``/``). The bare
+    ``/webhook`` is allowed ONLY when the key carries exactly one exact
+    ``endpoints`` entry: the key already names the pipe, so the path need
+    not repeat it; a full key (or an any-source scope) must give the address.
+
+    Args:
+        request: The authenticated request (``request.state.account`` set).
+
+    Returns:
+        The parsed target (resolved by the DAP side, under the caller).
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` when neither names an address,
+            or the path is not a target.
+    """
+    path = request.path_params.get('address')
+    if path:
+        return parse_target(str(path))
+    endpoints = getattr(request.state.account, 'endpoints', None)
+    if endpoints and len(endpoints) == 1 and not str(endpoints[0]).endswith('.*'):
+        return parse_target(str(endpoints[0]))
+    raise TaskError(
+        TaskError.INVALID_ARGUMENT,
+        'A task address is required: POST /webhook/{developerId.pipelineId.source} '
+        '(the bare /webhook serves only a key scoped to exactly one endpoint)',
+        field='address',
+    )
+
+
+def _query_of(request: Request) -> List[Tuple[str, str]]:
+    """
+    The query string's ``(name, value)`` pairs, every occurrence kept, in the order sent.
+
+    Reserved names are refused outright (never silently dropped): a request
+    that tries to steer the rung or carry a credential in the URL is an
+    error, not a different call.
+
+    Args:
+        request: The incoming request.
+
+    Returns:
+        The pairs as text; a repeated name appears once per occurrence.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` naming the reserved parameter.
+    """
+    pairs: List[Tuple[str, str]] = []
+    for name, value in request.query_params.multi_items():
+        # A reserved name refuses the whole request, before any connection opens
+        if name in RESERVED_QUERY_NAMES:
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'{name!r} is not a parameter on this door: the address rides the path and the '
+                'credential the Authorization header',
+                field=name,
+            )
+        pairs.append((str(name), str(value)))
+    return pairs
+
+
+def _from_text(text: str, declared: Mapping[str, Any]) -> Any:
+    """
+    One query-string value as the type its parameter (or list item) declares.
+
+    Args:
+        text: The value as sent.
+        declared: The parameter's or the item's declaration; its ``type`` decides.
+
+    Returns:
+        The converted value (``rocketlib.config.coerce``): a number, an
+        integer or a boolean when the text is one, else the text unchanged,
+        which the open's value check then refuses with its own message.
+        None for empty text on a number, integer or boolean: no value.
+    """
+    # Step 1: empty text is no value for a number, integer or boolean, as the
+    # validator counts it; it is left out, so the pipe's configured value
+    # stands, rather than set as text into a typed leaf
+    if declared.get('type') in _TYPED_SCALARS and not text.strip():
+        return None
+
+    # Step 2: the declared type, where the text parses as one
+    return coerce(text, declared)
+
+
+def _typed_params(pairs: List[Tuple[str, str]], declared: List[Mapping[str, Any]]) -> Dict[str, Any]:
+    """
+    The per-call params from the query string, each value converted to its parameter's declared type.
+
+    A list parameter takes every occurrence of its key, in order, each item
+    converted by the list's item type (``?tags=a&tags=b`` is ``['a', 'b']``,
+    ``?tags=a`` is ``['a']``). Any other parameter takes one occurrence: a
+    repeated key is refused, never decided by which value came last. A text
+    parameter keeps its text as sent (``?code=007`` is ``'007'``). A name
+    the pipeline does not declare goes on as text, last value, and the
+    open's name check refuses it as it refuses any unknown name.
+
+    Args:
+        pairs: The query string's ``(name, value)`` pairs (``_query_of``).
+        declared: The pipeline's parameters as ``interfaces()`` describes
+            them: ``[{name, type?, items?, ...}]``.
+
+    Returns:
+        ``name -> value`` for the open's ``params``.
+
+    Raises:
+        TaskError: ``TASK_PARAM_REJECTED`` naming a single-value parameter
+            whose key was repeated.
+    """
+    # Step 1: what the pipeline declares, by public name
+    by_name = {
+        entry['name']: entry for entry in declared if isinstance(entry, Mapping) and isinstance(entry.get('name'), str)
+    }
+
+    # Step 2: every occurrence of each name, in the order sent
+    texts: Dict[str, List[str]] = {}
+    for name, value in pairs:
+        texts.setdefault(name, []).append(value)
+
+    params: Dict[str, Any] = {}
+    for name, values in texts.items():
+        # Step 3: a name the pipeline does not declare goes on as text; the
+        # open's name check is the one that refuses it
+        entry = by_name.get(name)
+        if entry is None:
+            params[name] = values[-1]
+            continue
+
+        # Step 4: a list takes every occurrence, each by the list's item type;
+        # an empty occurrence of a typed item is no item
+        if entry.get('type') == 'array':
+            items = entry.get('items') if isinstance(entry.get('items'), Mapping) else {}
+            converted = [_from_text(value, items) for value in values]
+            params[name] = [item for item in converted if item is not None]
+            continue
+
+        # Step 5: any other parameter takes one value; a second occurrence is
+        # refused rather than one of them chosen in silence
+        if len(values) > 1:
+            reason = f'takes one value, got {len(values)}; repeat a key only for a list parameter'
+            raise TaskError(
+                TaskError.PARAM_REJECTED,
+                f'params rejected: {name!r} {reason}',
+                errors=[{'name': name, 'reason': reason}],
+            )
+        value = _from_text(values[0], entry)
+        if value is not None:
+            params[name] = value
+    return params
+
+
+async def _params_of(client: RocketRideClient, address: str, pairs: List[Tuple[str, str]]) -> Dict[str, Any]:
+    """
+    The caller's per-call params from the query string, typed as the target pipeline declares them.
+
+    The declaration is the one the open checks the values against:
+    ``interfaces()`` resolves the address the way the open does
+    (``TaskServer.resolve_target``, read mode, under the caller) and
+    describes the parameters of what answers (``describe_parameters``).
+    Only this door converts: an SDK caller sends typed values, and the open
+    keeps refusing a string for an integer from it.
+
+    Args:
+        client: The loopback client, connected as the caller.
+        address: The task target the data goes to.
+        pairs: The query string's pairs (``_query_of``).
+
+    Returns:
+        ``name -> value``; empty when the query string is.
+
+    Raises:
+        TaskError: ``TASK_PARAM_REJECTED`` for a repeated single-value key.
+    """
+    # Step 1: no query string, no params, and no round trip for a declaration
+    if not pairs:
+        return {}
+
+    # Step 2: the declared parameters. A target the caller cannot reach is
+    # refused by the open, which runs the same resolver and every gate, in
+    # the per-object envelope that carries its code; this door does not
+    # answer for it first, and the values go on as text
     try:
-        versions = await request.app.state.server.account.deployments_versions(org_id, project_id)
-    except ValueError:
-        # _safe_id rejects ids that can't be a registry path segment — such a
-        # project can never have been published, i.e. it is unknown.
-        return False
-    return any(isinstance(v, dict) and (v.get('kind') or 'pipe') == 'pipe' for v in versions)
+        declared = (await client.interfaces(address)).get('parameters') or []
+    except Exception as e:
+        client.debug_message(f'No parameter declaration for "{address}": {e}')
+        declared = []
 
-
-def _run_not_accepting(control: Any) -> bool:
-    """
-    Whether a resolved run can no longer take data.
-
-    Finished runs stay in the task registry for a grace period, so a
-    lookup can return a stopped pipeline; opening a pipe on it fails
-    later with TASK_STOPPED/TASK_COMPLETED. STOPPING ends the same way.
-    A stop request sets the task's terminating flag before the state
-    leaves RUNNING.
-    """
-    task = getattr(control, 'task', None)
-    if task is None:
-        return False
-    if getattr(task, '_is_terminating', False):
-        return True
-    if task.is_task_complete():
-        return True
-    return task.get_status().state == TASK_STATE.STOPPING.value
+    # Step 3: each value as its parameter's declared type
+    return _typed_params(pairs, declared)
 
 
 async def task_Data(
     request: Request,
-    token: Optional[str] = Query(None, description='Token returned from task execute'),
-    teamId: Optional[str] = Query(None, description="Address the team's DEPLOY run of the path's project/source"),
-    runKind: Optional[str] = Query(
-        None,
-        description="Teamless continuum selector: absent/'dev' = the caller's dev run, 'deploy' = the caller's personal @me deploy run",
-    ),
     authorization: Optional[str] = Header(
         None,
-        description='Credential via Authorization header. Optional: may instead be supplied as the '
-        '?auth= query param, which AuthMiddleware also accepts.',
+        description='The account API key (rr_) as a Bearer credential. Header ONLY: there is no '
+        'query-string credential on this door.',
     ),
 ) -> Response:
     r"""
     Process data uploads through RocketRide pipelines.
 
+    ONE path form: the task target, bare or rooted (``/task/data/{address:path}``,
+    alias ``/webhook/{address:path}``). The door runs the same account ->
+    resolver -> permission path as the DAP ``send``: the caller's account
+    resolves the target (``TaskServer.resolve_target``: the ladder for a
+    bare address, one rung for a rooted one), a scoped key is held to its
+    ``endpoints``, and the caller is who pays.
+
     This endpoint handles two types of uploads:
     1. Multipart form data with files and text fields
     2. Raw request body streams (PUT/POST with direct content)
 
+    Query-string parameters are per-call parameters (the reserved names
+    ``teamId``/``runKind``/``auth``/``token`` are refused), each converted
+    to the type its public parameter declares; a list parameter takes
+    every occurrence of its key (``_typed_params``).
+
     Args:
         request (Request): The FastAPI request object
-        token (str): Task token from pipeline execution
-        authorization (str): Bearer token in the Authorization header. May
-            instead be supplied as the ``?auth=`` query param (accepted by
-            AuthMiddleware) — used by out-of-band uploaders like the dropper
-            widget's self-contained upload URL, where no header can be set.
-            Prefer the header where possible: query strings can end up in
-            access logs and browser history.
+        authorization (str): ``Bearer <rr_ key>``; the ONLY place a credential
+            is accepted. Machine webhooks use the owner's SCOPED key
+            (``permissions=['task.data'], endpoints=[address]``).
 
     Example Usage:
         # Multipart form upload
-        curl -X POST "http://localhost:8000/task/data?token=task-123" \
-             -H "Authorization: Bearer your-api-key" \
-             -F "file=@document.pdf" \
-             -F "question=What is this about?"
-
-        # Query-param auth (no header available, e.g. dropper upload URL)
-        curl -X POST "http://localhost:8000/task/data?token=task-123&auth=your-public-key" \
-             -F "file=@document.pdf"
+        curl -X POST "http://localhost:8000/webhook/acme.docBrain.parsePDF"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -F "file=@document.pdf"              -F "question=What is this about?"
 
         # Raw stream upload (PUT or POST)
-        curl -X PUT "http://localhost:8000/task/data?token=task-123" \
-             -H "Authorization: Bearer your-api-key" \
-             -H "Content-Type: application/pdf" \
-             -H "Content-Disposition: attachment; filename=document.pdf" \
-             --data-binary @document.pdf
+        curl -X PUT "http://localhost:8000/task/data/acme.docBrain.parsePDF"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: application/pdf"              -H "Content-Disposition: attachment; filename=document.pdf"              --data-binary @document.pdf
 
-        # Text stream upload
-        curl -X POST "http://localhost:8000/task/data?token=task-123" \
-             -H "Authorization: Bearer your-api-key" \
-             -H "Content-Type: text/plain" \
-             -d "Some text content"
+        # A rooted address names one rung: the Production team's publication only
+        curl -X POST "http://localhost:8000/webhook/@Production/acme.billing.webhook_1"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: text/plain"              -d "Some text content"
+
+        # A key scoped to exactly one endpoint may omit the address
+        curl -X POST "http://localhost:8000/webhook"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: text/plain"              -d "Some text content"
     """
     client = None
 
     try:
-        if token is None:
-            # Task-scoped credentials ARE the task — no project lookup needed
-            # (and none permitted: a pk_/tk_ key is locked to its run).
-            account = request.state.account
-            auth = getattr(account, 'auth', '') or ''
-            if auth.startswith('tk_'):
-                token = auth
-            elif auth.startswith('pk_'):
-                try:
-                    control = request.app.state.task.get_task_control_by_public_key(auth)
-                    token = control.token
-                except RuntimeError:
-                    # Missing-task case — fall through to the normal auth/404 path
-                    pass
-            else:
-                project_id = request.path_params.get('project_id')
-                source = request.path_params.get('source')
-                if project_id is not None and source is not None:
-                    try:
-                        # Owner-scoped resolution: teamId query ⇒ the team's
-                        # deploy run; absent ⇒ the caller's own run (dev by
-                        # default; the caller's @me deploy when runKind says
-                        # so). PermissionError propagates — an authenticated
-                        # caller must never resolve someone else's task token.
-                        control = request.app.state.task.get_task_control_by_project(
-                            project_id,
-                            source,
-                            account,
-                            require='task.data',
-                            team_id=teamId or '',
-                            run_kind=runKind or '',
-                        )
-                        if _run_not_accepting(control):
-                            return error('TASK_NOT_REGISTERED: Your pipeline is not running', httpStatus=503)
-                        token = control.token
-                    except RuntimeError as e:
-                        # Only the documented missing-task code maps to
-                        # 404/503; other lookup failures (e.g. TASK_AMBIGUOUS)
-                        # keep propagating.
-                        if getattr(e, 'code', None) != 'TASK_NOT_REGISTERED':
-                            raise
-                        # A live-run miss cannot tell a stopped pipeline from a
-                        # project that never existed — the deployments registry
-                        # can. Unknown project → 404; known project whose
-                        # pipeline is not running → 503.
-                        if await _project_registered(request, account, project_id):
-                            return error(f'TASK_NOT_REGISTERED: {e}', httpStatus=503)
-                        return error(f'PROJECT_NOT_FOUND: Unknown project {project_id!r}', httpStatus=404)
+        # Step 1: the target (path, or the scoped key's one endpoint) and
+        # the query string — both refused before any connection opens
+        target = _target_of(request)
+        pairs = _query_of(request)
+
+        # Step 2: a scoped key is bound to its endpoints here, before the
+        # request ever reaches the engine: the dotted address, a root being a
+        # selector (a control id is re-checked by its own lookup)
+        if target.address is not None:
+            check_endpoint_scope(getattr(request.state.account, 'endpoints', None), target.dotted)
+        address = format_target(target)
 
         # Get the WebServer instance from application state
         server: WebServer = request.app.state.server
         port = server.get_port()
 
-        # Create RocketRideClient instance for data streaming operations
+        # Create RocketRideClient instance for data streaming operations,
+        # authenticated as the caller: the DAP side resolves the address
+        # under this account and checks task.data on every call
         client = RocketRideClient(
             uri=f'http://localhost:{port}',
             auth=request.state.account.auth,
@@ -597,8 +909,11 @@ async def task_Data(
         # Establish connection to the RocketRide service
         await client.connect()
 
+        # The query string's values as the target's parameters declare them
+        params = await _params_of(client, address, pairs)
+
         # Create request processor
-        process = RequestProcessing(client, token)
+        process = RequestProcessing(client, address, params)
 
         # Process it
         result = await process.process(request)
@@ -612,27 +927,3 @@ async def task_Data(
         # Always disconnect the client to clean up resources
         if client:
             await client.disconnect()
-
-
-async def task_Process(
-    request: Request,
-    token: Optional[str] = Query(None, description='Token returned from task execute'),
-    teamId: Optional[str] = Query(None, description="Address the team's DEPLOY run of the path's project/source"),
-    runKind: Optional[str] = Query(
-        None,
-        description="Teamless continuum selector: absent/'dev' = the caller's dev run, 'deploy' = the caller's personal @me deploy run",
-    ),
-    authorization: Optional[str] = Header(
-        None,
-        description='Credential via Authorization header. Optional: may instead be supplied as the '
-        '?auth= query param, which AuthMiddleware also accepts.',
-    ),
-) -> DataResult:
-    r"""
-    Process data uploads through RocketRide pipelines.
-
-    DEPRECATED - Use /task/data.
-    """
-    # Forward runKind too: without it a caller on this deprecated endpoint who
-    # means their @me deploy run resolves the dev run instead (or 404s).
-    return await task_Data(request=request, token=token, teamId=teamId, runKind=runKind, authorization=authorization)

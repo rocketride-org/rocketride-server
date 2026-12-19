@@ -82,6 +82,7 @@ def _make_data_conn_uninitialized():
     conn.debug_message = MagicMock()
     conn._server = MagicMock()
     conn._server._target = None
+    # The table __init__ makes for what runs once a request's reply has been sent
     return conn
 
 
@@ -291,6 +292,7 @@ async def test_dataconn_init_with_server_target_None_does_not_AttributeError():
         await conn.disconnect()
 
 
+@pytest.mark.full
 async def test_dataconn_ensure_pipe_sem_fails_when_target_never_bound(monkeypatch):
     """A source that never binds `state.target` ends the wait with a clear error and no semaphore."""
     from ai.modules.data import data_conn as data_conn_mod
@@ -313,6 +315,7 @@ async def test_dataconn_ensure_pipe_sem_fails_when_target_never_bound(monkeypatc
         await conn.disconnect()
 
 
+@pytest.mark.full
 async def test_dataconn_wait_for_target_fails_fast_when_task_is_cancelled(monkeypatch):
     """A task that stops while the open waits ends the wait at once, well before the bound."""
     from ai.modules.data import data_conn as data_conn_mod
@@ -341,6 +344,7 @@ async def test_dataconn_wait_for_target_fails_fast_when_task_is_cancelled(monkey
         await conn.disconnect()
 
 
+@pytest.mark.full
 async def test_dataconn_wait_for_target_fails_fast_when_connection_closes(monkeypatch):
     """A connection that closes while the open waits ends the wait at once."""
     from ai.modules.data import data_conn as data_conn_mod
@@ -490,6 +494,10 @@ def test_require_target_called_by_cleanup_pipe(monkeypatch):
 
     conn = _make_data_conn_uninitialized()
     conn._server._target = None
+    holds = []
+    conn._record_hold = lambda started, written, trace_id: holds.append((started, written, trace_id))
+    # Shaped like a real DataConnPipe: the hold's start and the tree's traceId
+    # are always set (None when no pipe was taken or the tree is unknown)
     pipe_conn = SimpleNamespace(
         pipe=MagicMock(),
         pipe_id='p-x',
@@ -497,6 +505,8 @@ def test_require_target_called_by_cleanup_pipe(monkeypatch):
         written=0,
         has_failed=False,
         entry=None,
+        hold_started=12.5,
+        trace_id=4,
     )
 
     # _cleanup_pipe catches and logs exceptions (see existing
@@ -507,6 +517,9 @@ def test_require_target_called_by_cleanup_pipe(monkeypatch):
     # The logged message should reference the underlying error (no source target).
     logged_args = [call.args for call in conn.debug_message.call_args_list]
     assert any('target' in str(args).lower() or 'source' in str(args).lower() for args in logged_args)
+    # The missing target leaves nothing to put the pipe back into, but the hold is
+    # still booked (the request's held-pipe count released, its tree closed)
+    assert holds == [(12.5, 0, 4)]
 
 
 # ---------------------------------------------------------------------------
@@ -553,7 +566,7 @@ async def test_tool_standalone_call_initializes_pipe_semaphore(monkeypatch):
 
     conn = DataConn(server=server_mock, transport=MagicMock())
     try:
-        monkeypatch.setattr(asyncio, 'to_thread', _stub_to_thread('tool-result'))
+        monkeypatch.setattr(asyncio, 'to_thread', _stub_to_thread(('tool-result', 0)))
         try:
             response = await conn._tool(
                 {'seq': 1, 'type': 'request', 'command': 'rrext_process'},
@@ -585,7 +598,7 @@ async def test_tool_standalone_call_releases_semaphore(monkeypatch):
 
     conn = DataConn(server=server_mock, transport=MagicMock())
     try:
-        monkeypatch.setattr(asyncio, 'to_thread', _stub_to_thread('tool-result'))
+        monkeypatch.setattr(asyncio, 'to_thread', _stub_to_thread(('tool-result', 0)))
         try:
             request = {'seq': 1, 'type': 'request', 'command': 'rrext_process'}
             await asyncio.wait_for(conn._tool(request, {'tool': 'my_tool'}), timeout=5)

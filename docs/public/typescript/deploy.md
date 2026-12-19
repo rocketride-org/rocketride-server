@@ -18,13 +18,21 @@ move. Deploy targets are always explicit; there is no default-team fallback. Eve
 registry add and pointer change lands in an immutable audit history (`deploy.history`,
 rows carry `seq` as the stable append-order identity).
 
+`deploy.add` refuses a pipe that can never start, naming why: no format marker
+(`"schema": 2`), a `$ENV[...]` macro, `NaN` or an infinity, a component its node
+refuses, a shape the engine refuses at every start (two components with one id, an
+input, a control or a `source` naming no component), no source any address can
+start, lanes nested deeper than the engine's 64 calls, more than 2,000 components or
+10,000 lane inputs, or an invalid `parameters` map. A wiring fault only `validate`
+reports (a lane a node does not take, say) does not refuse it.
+
 ```typescript
 const result = await client.deploy.add({ pipeline: myPipeline, comment: 'v2 prompt fix' });
-await client.deploy.deploy('proj-1', result.artifact.version, 'team-staging');
-await client.deploy.setSchedule('proj-1', 'webhook_1', '*/15 * * * *', 'team-staging');
+await client.deploy.deploy('proj-1', result.artifact.version, '@Staging');
+await client.deploy.setSchedule('proj-1', 'files_1', '*/15 * * * *', '@Staging');
 
 // Promote the same version to Production later — the identical gesture.
-await client.deploy.deploy('proj-1', result.artifact.version, 'team-prod');
+await client.deploy.deploy('proj-1', result.artifact.version, '@Production');
 
 const live = await client.deploy.list();
 for (const dep of live.rows) {
@@ -33,11 +41,41 @@ for (const dep of live.rows) {
 ```
 
 `add({ pipeline, deployTo })` collapses add + deploy into one step.
-Listings (`deploy.list`, `deploy.versions`, `deploy.history`) return the standard
+Listings (`deploy.list`, `deploy.versions`, `deploy.history`, `deploy.failures`) return the standard
 `{ rows, total, page, pageSize }` envelope, server-paged. `deploy.list` and
 `deploy.history` take an optional `teamId` to scope the listing to one team.
 `deploy.artifact(projectId, version)` fetches one immutable version's pipeline
 JSON, sha256-verified server-side.
+
+## Failures
+
+`deploy.failures(projectId, { version? })` says why a deployment failed: its
+shared engine failed to start, stopped unexpectedly or exited with an error, or
+its schedule was refused. It returns the same envelope as `deploy.history`,
+newest first, and takes the same paging and filter params. Each row is a
+`DeployFailure`: a history row with the action `engine_failed` and its record in
+`data`: `kind`, `sentence`, and when known `text`, `startedBy`, `audience`,
+`source` and `repeated` (how many more of the same kind were held back since the
+last row).
+
+`text` is the engine's own text of a failed start the publishing side
+started, or the server's own refusal of a scheduled run. `startedBy` stands in
+place of `text` on a failed start that a caller outside the publishing team
+started. A crash or an error exit carries neither.
+
+A version's rows are readable by an org admin. Any other caller needs
+`task.monitor` on at least one team, and then reads a version it published
+itself, or every version of a deployment that someone else pointed (a deploy or
+a rollback) at a team the caller monitors; a pointer the caller set does not
+count. A version the caller may not read is answered as one that does not
+exist. `deploy.history` shows the same rows without their `data`.
+
+```ts
+const failures = await client.deploy.failures('proj-1', { version: 3 });
+for (const row of failures.rows) {
+	console.log(row.at, row.data?.kind, row.data?.sentence);
+}
+```
 
 ## Schedules
 
@@ -46,6 +84,16 @@ clears with `null`/`'manual'`) one source's 5-field cron schedule.
 `pauseSchedule`/`resumeSchedule` stop and restart a single source's firing without
 touching its cron. `deploy.preview(schedule, count?)` is **the** single cron
 evaluator, validity plus next occurrences; never parse cron client-side.
+
+What a source takes depends on its kind. A **request** source (webhook, chat,
+dropper, tools) takes no schedule and no run-now: its callers start it, so
+`setSchedule`, `resumeSchedule` and `run` refuse it by name (clearing or pausing
+a stored schedule is always allowed). A **listener** (Telegram, Discord) never
+ends by itself, so its schedule needs a run window (`options.ttl`); its run-now
+runs until stopped. A **scan** source (file system, object store, …) takes both,
+and so does a provider that declares no kind. A scan that finishes cleanly
+before it is seen running (a small folder) counts as a run that started,
+scheduled or run-now, not as a failure; a run that fails is reported as one.
 
 Scheduled runs execute **as the team** (no stored user credential); their logs
 land in the team's [run-log continuum](/clients/typescript/logs), readable by
@@ -63,8 +111,21 @@ its token is terminated.
 | --- | --- |
 | `enabled` | Schedules fire per cron. |
 | `disabled` | The kill switch (`deploy.disable`): nothing runs until enabled again. |
-| `errored` | A scheduled dispatch failed, on permissions or on an unusable artifact (missing or sha256-tampered), and the scheduler stopped retrying. |
+| `errored` | A scheduled dispatch failed, on permissions or on an unusable artifact (missing or sha256-tampered), or on a version whose deploy failed, and the scheduler stopped retrying. |
 | `removed` | Soft delete (`deploy.remove`): hidden from listings, history and artifacts survive; re-deploying revives it. |
+
+## Deleting a version
+
+`deploy.delete(projectId, version)` removes one deployed version from the
+server, apps and pipes alike, but only while nothing points at it: the call is
+refused by name when any rung pins the version (unpublish it first), when it is
+in the review queue (withdraw it first), or while its build is queued or
+running. Every `deploy.versions` row carries `deletable`, the same check
+evaluated for you. What goes is all of the version's server storage; the history
+keeps the deploy line and gains a `delete` line (who, when), and the version
+number is never reused, so a later deploy can never be mistaken for the deleted
+one. The CLI form is `rocketride deploy delete <project> <version>`, confirmed on
+a terminal and `--yes` in scripts.
 
 ## Permissions
 
@@ -76,7 +137,9 @@ Typed wrappers over `rrext_deploy_app`: the publish ladder for RocketRide apps.
 **Deploy** copies code to the server as the next immutable registry version
 (`deploy.add`); a deployment carries the review lifecycle in its own `state`
 (`private` → `submit` → `ready` | `rejected`). **Publish** binds a deployment
-to an audience — `@me`, `@team/<name>`, or `@public` — as a pure pointer (`@user` is a legacy input alias for `@me`, never displayed);
+to an audience — `@me`, `@<team>` (a team by name) or `=team/<tid>`, or `@public` — as a pure pointer
+(a pin's `audience` is a valid target too: pass it back unchanged; the retired `@team/<name>` and
+`@user` are refused, naming their replacement);
 repointing it covers first publish, update, promote, and rollback alike.
 
 The review state lives on the **deployment**, not the binding: an app deploys
@@ -105,6 +168,20 @@ audience with `publishApp`. `whereApp` shows which audiences serve which
 version. `disableAppPublish` pauses a binding (its row stays visible, marked
 disabled) and `removeAppPublish` drops it; both are soft, and publishing to the
 audience again restores it.
+
+The server holds the `appManifest` fields every caller's app entry carries
+(`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`,
+`requiredPermissions`, `authenticated`, `public`, and `configuration`, read from
+`contributes.configuration` when the manifest has a `contributes` block) to their
+declared types, strictly: a list of strings is a JSON list of strings, a flag is
+`true` or `false`, and `mode` is `free`, `paywall` or `subscription`; a field set
+to `null` counts as left out. `deploy.addApp` is refused with
+`package.json appManifest cannot be deployed: appManifest.<field>: <why>`, and
+`publishApp` of a version deployed before the check with
+`Version <n> of <appId> cannot be published: ...`, each naming every field that
+does not fit. An entry already stored that the type cannot carry is left out of
+the sign-in of the users it reaches, with a server warning, rather than failing
+their sign-in: publish a corrected version.
 
 The four `deploy.`-prefixed verbs live on `client.deploy`; every other verb is a
 method on the client itself (`client.listDeployments(...)`,

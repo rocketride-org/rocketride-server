@@ -1,6 +1,7 @@
 {
 	"title": "Slack",
-	"protocol": "tool_slack://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_slack://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -9,58 +10,65 @@
 	"prefix": "slack",
 	"icon": "slack.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_slack",
-	"description": ["Exposes Slack workspace operations as agent tools.", "Post messages to channels or threads, list public channels, read channel history,", "and verify the connection. Authenticates with a bot token, or an incoming-webhook", "URL for zero-scope post-only setups."],
+	"description": ["Exposes Slack workspace operations as agent tools.", "Post messages to channels or threads, list public channels, read channel history,", "and verify the connection. Works as a bot through the node's Slack connection", "(Agent Connections), or with an incoming-webhook URL for zero-scope post-only setups."],
 	"tile": ["Slack${parameters.slack.webhookUrl ? ' (webhook)' : ''}"],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Slack",
-				"token": "",
-				"webhookUrl": ""
-			}
-		}
-	},
-	"fields": {
+	//
+	// Optional:
+	//		Local property definitions. The webhook URL is a secret the account
+	//		variable supplies; with none set, the node runs as a bot on its
+	//		connection (see "credentials").
+	//
+	"propertyDefinitions": {
 		"slack.token": {
 			"type": "string",
-			"title": "Bot User OAuth Token",
-			"description": "Slack bot token (starts with xoxb-) from your app's OAuth & Permissions page. Needs chat:write to post, channels:read to list channels, and channels:history to read history. Leave empty when using a webhook URL.",
-			"default": "",
-			"secure": true,
-			"optional": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"title": "Bot token",
+			"description": "The token the provider issued for this bot.",
+			"secret": true,
+			"required": true
 		},
 		"slack.webhookUrl": {
 			"type": "string",
 			"title": "Incoming Webhook URL",
-			"description": "Slack incoming-webhook URL for zero-scope setups. Enables ONLY message_post, and messages always go to the channel the webhook was created for. Configure either this or a bot token, not both.",
-			"default": "",
-			"secure": true,
-			"optional": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"description": "Slack incoming-webhook URL for zero-scope setups. Enables ONLY message_post, and messages always go to the channel the webhook was created for. Leave empty to run as a bot on the node's Slack connection (Settings > Agent Connections).",
+			"secret": true,
+			"optional": true
 		}
 	},
+	"properties": ["type", "slack.webhookUrl"],
+	//
+	// Optional:
+	//		The fields of this node's Slack connection: its bot token. They
+	//		are this node's own fields, defined above; beginGlobal reads them
+	//		with self.server.credentials('slack'). "when": only bot mode asks
+	//		for a connection, when no webhook URL is set (null: absent, or
+	//		empty once resolved; a ${...} reference is text nothing fills, so
+	//		it counts as set); webhook mode needs none.
+	//
+	"credentials": {
+		"type": "slack",
+		"label": "Slack bot",
+		"description": "The Slack Web API (slack.com/api), as a bot: a bot token (xoxb-...) from the Slack app's OAuth & Permissions page. tool_slack needs chat:write to post, channels:read to list channels and channels:history to read history.",
+		"properties": ["slack.token"],
+		"when": { "webhookUrl": [null] }
+	},
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its secret fields, as rrext_credentials create takes them (${NAME}
+	//		reads the environment).
+	//
 	"test": {
 		"profiles": ["default"],
+		// A dummy token: the case only starts the node in bot mode, it sends no request
+		"connection": { "secretFields": { "token": "xoxb-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{
-				"name": "Slack smoke test (node builds with a token)",
+				"name": "Slack smoke test (node builds on its connection)",
 				"text": "test message"
 			}
 		]
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Slack",
-			"properties": ["type", "slack.token", "slack.webhookUrl"]
-		}
-	]
+	}
 }

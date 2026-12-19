@@ -8,7 +8,7 @@
 
 """Provider-specific streaming handlers that preserve reasoning deltas LangChain drops.
 
-Drivers opt in via ``self._native_stream_provider``; ChatBase dispatches here before
+A chat names the handler of each call (``native_stream_key()``); ChatBase dispatches here before
 the generic stream.
 """
 
@@ -20,7 +20,16 @@ from typing import Any, Callable, Dict, List, Optional
 
 from rocketlib import debug, warning
 
-from ai.common.llm_adapter import Event, drive_adapter, is_stop_rejection, is_usage_flag_rejection, report_llm_tokens
+from ai.common.egress_chat import sanitize_provider_message
+
+from ai.common.llm_adapter import (
+    Event,
+    drive_adapter,
+    is_stop_rejection,
+    is_usage_flag_rejection,
+    llm_provider_name,
+    report_llm_tokens,
+)
 
 # Per-call carrier for API-level stop sequences (e.g. CrewAI's ReAct "\nObservation:").
 # Set on the ask path in llm_base._question and read at every model sink so the stop
@@ -269,21 +278,18 @@ def _open_raw_message_stream(client: Any, payload: dict[str, Any]):
 
 
 def anthropic_extended_thinking_active(chat: Any) -> bool:
-    if getattr(chat, '_extended_thinking', False):
-        return True
-    llm = getattr(chat, '_llm', None)
-    if llm is None:
-        return False
-    if getattr(llm, 'thinking', None):
-        return True
-    mk = getattr(llm, 'model_kwargs', None) or {}
-    return bool(mk.get('thinking'))
+    """Return True when this call of ``chat`` asks for extended thinking (its ``thinking_kwargs()``)."""
+    thinking = getattr(chat, 'thinking_kwargs', None)
+    return bool(thinking()) if callable(thinking) else False
 
 
 class NativeAnthropicAdapter:
     """Bridges the native Anthropic Messages stream to the Event contract.
 
     Same payload + raw create(stream=True) path as before; now yields normalized Events.
+    The request carries the CALL's values: the chat's ``call_kwargs()`` (model,
+    max_tokens) and ``thinking_kwargs()``, over the LangChain object built from
+    the environment.
     """
 
     def __init__(self, chat: Any):
@@ -292,15 +298,23 @@ class NativeAnthropicAdapter:
         self.history: list = []
         self.finish_reason: Optional[str] = None
 
+    def _payload(self, llm: Any, user_text: str, stop: Optional[List[str]]) -> dict[str, Any]:
+        """Build the Messages request for this call: the call's values, then its thinking."""
+        payload: dict[str, Any] = dict(
+            llm._get_request_payload(user_text, stop=stop, stream=True, **self.chat.call_kwargs())
+        )
+        # Thinking is added per call (not baked into the client) so it rides only this native
+        # streaming path — the agent / expectJson path never gets it.
+        payload.update(self.chat.thinking_kwargs())
+        return payload
+
     def stream(self, user_text: str):
         # INVARIANT: consume synchronously within ask() while STOP_SEQUENCES_VAR is still set.
         self.history.append({'role': 'user', 'content': user_text})
-        llm = self.chat._llm
+        llm = self.chat._llm_for()
+        model = str(self.chat.call.model or '')
         stop = STOP_SEQUENCES_VAR.get() or None
-        payload: dict[str, Any] = dict(llm._get_request_payload(user_text, stop=stop, stream=True))
-        # Thinking is added per call (not baked into the client) so it rides only this native
-        # streaming path — the agent / expectJson path never gets it.
-        payload.update(getattr(self.chat, '_thinking_mode_kwargs', None) or {})
+        payload = self._payload(llm, user_text, stop)
         _raw_client = getattr(llm, '_client', None)
         client = _raw_client() if callable(_raw_client) else _raw_client
         if client is None:
@@ -313,9 +327,11 @@ class NativeAnthropicAdapter:
         except Exception as e:
             # Retry only before any chunks reach the UI (create-time 400).
             if stop and is_stop_rejection(e, True):
-                warning(f"LLM rejected 'stop' parameter: {e}. Retrying native stream without stop.")
-                payload = dict(llm._get_request_payload(user_text, stop=None, stream=True))
-                payload.update(getattr(self.chat, '_thinking_mode_kwargs', None) or {})
+                warning(
+                    f"LLM rejected 'stop' parameter: {sanitize_provider_message(str(e))}. "
+                    'Retrying native stream without stop.'
+                )
+                payload = self._payload(llm, user_text, None)
                 raw_stream = _open_raw_message_stream(client, payload)
             else:
                 raise
@@ -366,7 +382,8 @@ class NativeAnthropicAdapter:
             report_llm_tokens(
                 input_tokens,
                 output_tokens,
-                model=str(getattr(self.chat, '_model', '') or ''),
+                model=model,
+                provider=getattr(self.chat, 'usage_provider', '') or 'anthropic',
                 cache_read_tokens=cache_read,
                 cache_creation_tokens=cache_creation,
             )
@@ -396,26 +413,26 @@ def try_anthropic_native_chat_stream(
         return text
     except Exception as e:
         warning(
-            f'llm_native_stream anthropic: native stream failed ({type(e).__name__}): {e} '
+            f'llm_native_stream anthropic: native stream failed ({type(e).__name__}): {sanitize_provider_message(str(e))} '
             '(falling back to LangChain; thinking text may be missing).'
         )
         return None
 
 
-def _raise_if_terminal(chat: Any, error: BaseException) -> None:
-    """Raise at once when the driver says ``error`` ends the call (ChatBase.terminal_error).
-
-    Returning None from a handler sends chat_string on to another request, so a
-    terminal error has to leave from here.
-    """
-    check = getattr(chat, '_raise_if_terminal', None)
-    if callable(check):
-        check(error)
-
-
 # --- OpenAI-compatible Chat Completions with reasoning_content ---
 # langchain-openai drops delta.reasoning_content, so we stream via the raw openai
 # SDK (DeepSeek, Qwen, xAI, GMI, Ollama, …). ChatBase auto-wires this in chat_string.
+
+
+def _compat_provider(chat: Any) -> str:
+    """The provider an OpenAI-compatible call is named for: the node that made it, else its model's package, else '' (unknown)."""
+    named = getattr(chat, 'usage_provider', '')
+    if named:
+        return str(named)
+    try:
+        return llm_provider_name(chat._llm_for())
+    except Exception:
+        return ''
 
 
 def try_openai_compat_reasoning_stream(
@@ -426,20 +443,24 @@ def try_openai_compat_reasoning_stream(
     on_reasoning_chunk: Optional[Callable[[str], None]],
 ) -> Optional[str]:
     """Stream via the raw ``openai`` SDK to preserve ``delta.reasoning_content``."""
-    client = getattr(chat, '_raw_openai_client', None)
+    client = chat.raw_openai_client()
+    # The call this stream serves names the model it bills
+    model = str(chat.call.model or '')
     if client is None:
         return None
     kwargs: Dict[str, Any] = {
-        'model': chat._model,
         'messages': [{'role': 'user', 'content': prompt}],
         'stream': True,
         # Ask for the usage-bearing final chunk; without this the whole reasoning
-        # path (DeepSeek/Qwen/xAI/Ollama on custom base URLs) bills zero tokens.
+        # path (DeepSeek/Qwen/xAI/Ollama on custom base URLs) counts no tokens.
         # A strict proxy that rejects it raises below and we fall back to non-streaming.
         'stream_options': {'include_usage': True},
-        'max_tokens': chat._modelOutputTokens,
     }
-    kwargs.update(getattr(chat, '_reasoning_kwargs', {}))
+    # The call's request values, exactly as the LangChain fallback binds them: the
+    # model, its output limit and the driver's tuning (Ollama's temperature and
+    # reasoning_effort, Kimi's temperature). The retries below drop only stop and
+    # stream_options, so every attempt carries them.
+    kwargs.update(chat.call_kwargs())
     stop = STOP_SEQUENCES_VAR.get() or None
     if stop:
         kwargs['stop'] = stop
@@ -450,18 +471,8 @@ def try_openai_compat_reasoning_stream(
     emitted = 0
 
     def _drain(kw: Dict[str, Any]) -> None:
-        stream = client.chat.completions.create(**kw)
-        try:
-            _read(stream)
-        finally:
-            # A raise mid-stream (a callback, a bad chunk) still releases the connection
-            closer = getattr(stream, 'close', None)
-            if callable(closer):
-                closer()
-
-    def _read(stream: Any) -> None:
         nonlocal finish_reason, usage, emitted
-        for chunk in stream:
+        for chunk in client.chat.completions.create(**kw):
             # The final chunk carries usage with an empty choices list, so read it
             # before the choices guard skips that chunk.
             if getattr(chunk, 'usage', None) is not None:
@@ -484,21 +495,21 @@ def try_openai_compat_reasoning_stream(
     try:
         _drain(kwargs)
     except Exception as e:
-        _raise_if_terminal(chat, e)
         # Retry stop and/or include_usage only before any chunk has reached the UI.
         pending = e
         if emitted == 0 and stop and is_stop_rejection(e, True):
-            warning(f"LLM rejected 'stop' parameter: {e}. Retrying openai_compat stream without stop.")
+            warning(
+                f"LLM rejected 'stop' parameter: {sanitize_provider_message(str(e))}. "
+                'Retrying openai_compat stream without stop.'
+            )
             kwargs.pop('stop', None)
             try:
                 _drain(kwargs)
             except Exception as retry_err:
-                _raise_if_terminal(chat, retry_err)
                 pending = retry_err
             else:
                 pending = None
         if pending is not None:
-            _raise_if_terminal(chat, pending)
             # This handler is wired ONLY for custom base URLs (ChatBase returns early unless
             # openai_api_base is set), which is exactly where include_usage can be rejected. Retry
             # once without it ONLY on a flag rejection (a 400/422 client error) before any chunk:
@@ -516,15 +527,16 @@ def try_openai_compat_reasoning_stream(
                 try:
                     _drain(kwargs)
                 except Exception as e2:
-                    _raise_if_terminal(chat, e2)
                     warning(
-                        f'llm_native_stream openai_compat_reasoning: stream failed ({type(e2).__name__}): {e2} '
+                        f'llm_native_stream openai_compat_reasoning: stream failed ({type(e2).__name__}): '
+                        f'{sanitize_provider_message(str(e2))} '
                         '(falling back to non-streaming chat).'
                     )
                     return None
             else:
                 warning(
-                    f'llm_native_stream openai_compat_reasoning: stream failed ({type(pending).__name__}): {pending} '
+                    f'llm_native_stream openai_compat_reasoning: stream failed ({type(pending).__name__}): '
+                    f'{sanitize_provider_message(str(pending))} '
                     '(falling back to non-streaming chat).'
                 )
                 return None
@@ -537,7 +549,8 @@ def try_openai_compat_reasoning_stream(
         report_llm_tokens(
             max(0, int(getattr(usage, 'prompt_tokens', 0) or 0) - cached),
             int(getattr(usage, 'completion_tokens', 0) or 0),
-            model=str(getattr(chat, '_model', '') or ''),
+            model=model,
+            provider=_compat_provider(chat),
             cache_read_tokens=cached,
         )
     # A reasoning-only turn (budget spent on reasoning, empty content) is a real completion: it
@@ -577,7 +590,7 @@ def dispatch_native_chat_stream(
     """If a registered handler fully serves the stream, return the answer string."""
     if on_chunk is None:
         return None
-    key = getattr(chat, '_native_stream_provider', None)
+    key = chat.native_stream_key()
     if not key:
         return None
     fn = _NATIVE_STREAM_REGISTRY.get(str(key))

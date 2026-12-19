@@ -23,19 +23,22 @@
 
 """
 OpenAI binding for the ChatLLM.
+
+The node's IGlobal fetches its ``openai`` connection when the pipeline starts
+and hands the key to this chat, which talks to OpenAI with the OpenAI SDK.
 """
 
 from typing import Any, Dict
-from ai.common.chat import ChatBase
-from ai.common.config import Config
-from ai.common.model_gateway import (
-    close_http_clients,
-    hosted_http_clients,
-    hosted_output_tokens,
-    resolve_openai_credentials,
-)
+
+from ai.common.chat import ChatBase, UNBOUND_MODEL
+from rocketlib import warning
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
-from openai import OpenAI, APIError, AuthenticationError, RateLimitError, APIConnectionError
+from openai import OpenAI, APIError, AuthenticationError, DefaultHttpxClient, RateLimitError, APIConnectionError
+from openai import DefaultAsyncHttpxClient
+
+#: The OpenAI API, named here so the engine's environment (OPENAI_BASE_URL, OPENAI_API_BASE) cannot send the key elsewhere
+OPENAI_API = 'https://api.openai.com/v1'
 
 
 class _ResponsesChatOpenAI(ChatOpenAI):
@@ -53,93 +56,129 @@ class _ResponsesChatOpenAI(ChatOpenAI):
 class Chat(ChatBase):
     """
     Create an OpenAI chat bot.
+
+    One ``ChatOpenAI`` and one raw ``OpenAI`` client, both built from the
+    connection's key on the chat's own HTTP client; the model, its output
+    window and the temperature are the call's (``call_kwargs``), so one chat
+    serves every model.
     """
 
     # Reasoning-capable models route through the OpenAI Responses API so we can
     # stream the reasoning summary as well as the answer.
     SUPPORTS_REASONING_STREAMING = True
     SUPPORTS_NATIVE_TOOLS = True
-    _responses_llm = None
-    _http_clients: Dict[str, Any] = {}
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the OpenAI chat bot.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            apikey: The key of the node's OpenAI connection, fetched by the IGlobal.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            # The chat's own HTTP client, closed by close(): without one LangChain hands every
+            # chat on the same URL one shared client. The async client the SDK takes for async
+            # calls is the chat's own too, so it reads nothing from the environment either.
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies())
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
 
-        # The node's own key, or on a hosted engine with no key, the run's hosted
-        # models pass. Every client below gets the same key and base URL. On the
-        # pass, the clients keep to the run's limits, and the SDK sends a call
-        # once: the backend charges each request it takes.
-        credentials = resolve_openai_credentials(provider, config.get('apikey'))
-        apikey = credentials.apikey
-        self._apikey = apikey
-        self._hosted_models = credentials.hosted
-        self._client_kwargs = {'api_key': apikey}
-        if credentials.base_url:
-            self._client_kwargs['base_url'] = credentials.base_url
-        if credentials.hosted:
-            self._modelOutputTokens = hosted_output_tokens(provider, self._modelOutputTokens, credentials.gateway)
-            if self._modelOutputTokens == credentials.gateway.max_output_tokens:
-                # At the pass's limit: a higher node limit would change nothing
-                self._hosted_output_cap = self._modelOutputTokens
-            self._http_clients = hosted_http_clients(credentials.gateway)
-            self._client_kwargs['max_retries'] = 0
-
-        # Reasoning models stream via the Responses API + max_completion_tokens.
-        if self._is_reasoning:
-            # Raw client for the Responses API path (reasoning models).
-            self._raw_client = OpenAI(**self._client_kwargs, http_client=self._http_clients.get('http_client'))
-            self._llm = ChatOpenAI(
-                model=self._model,
-                **self._client_kwargs,
-                **self._http_clients,
-                model_kwargs={'max_completion_tokens': self._modelOutputTokens},
+            # Raw client for the Responses API path (reasoning models), and the
+            # LangChain object every other request binds its values onto. stream_usage is on:
+            # LangChain turns it on by itself only when given no client and no base URL, and a
+            # stream reports its token usage only when it is on.
+            self._raw_client = openai_ignores_the_environment(
+                OpenAI(api_key=apikey, base_url=OPENAI_API, http_client=self._http_client)
             )
-        else:
-            self._raw_client = None
             self._llm = ChatOpenAI(
-                model=self._model,
-                **self._client_kwargs,
-                **self._http_clients,
-                temperature=config['temperature'] if 'temperature' in config else 0,
-                max_tokens=self._modelOutputTokens,
+                model=UNBOUND_MODEL,
+                api_key=apikey,
+                base_url=OPENAI_API,
+                stream_usage=True,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
             )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except Exception:
+            self.close()
+            raise
 
-        # Save our chat class into the bag
-        bag['chat'] = self
+    def close(self) -> None:
+        """Close the chat's own HTTP clients, which every client of the chat sends through."""
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
+
+    def call_kwargs(self) -> Dict[str, Any]:
+        """
+        Return this call's request values.
+
+        A reasoning model (the branch's ``reasoning`` constant) takes
+        ``max_completion_tokens`` and no temperature; any other model takes
+        ``max_tokens`` and the call's temperature.
+        """
+        call = self.call
+        if call.reasoning:
+            return {'model': call.model, 'max_completion_tokens': call.output_tokens}
+        return {'model': call.model, 'max_tokens': call.output_tokens, 'temperature': call.settings['temperature']}
 
     def _turn_llm(self) -> ChatOpenAI:
-        # Reasoning models take turns on the Responses API, stateless (store=False), so their
-        # encrypted reasoning rides back in the conversation between tool calls.
-        if not self._is_reasoning:
+        """
+        Return the client a turn runs on: the Responses API for a reasoning model.
+
+        Reasoning models take turns on the Responses API, stateless
+        (store=False), so their encrypted reasoning rides back in the
+        conversation between tool calls. One client serves every reasoning
+        model: it is built from the same key on the chat's own HTTP client
+        (closed by ``close``) and kept in the keyed cache, and the turn binds
+        the call's model and output window (``call_kwargs``; the Responses
+        payload takes ``max_completion_tokens`` as its ``max_output_tokens``).
+        """
+        if not self.call.reasoning:
             return self._llm
-        if self._responses_llm is None:
-            self._responses_llm = _ResponsesChatOpenAI(
-                model=self._model,
-                **self._client_kwargs,
-                **self._http_clients,
+
+        def build() -> ChatOpenAI:
+            llm = _ResponsesChatOpenAI(
+                model=UNBOUND_MODEL,
+                api_key=self._llm.openai_api_key,
+                base_url=OPENAI_API,
+                stream_usage=True,
                 use_responses_api=True,
-                max_tokens=self._modelOutputTokens,
                 reasoning={'summary': 'auto'},
                 include=['reasoning.encrypted_content'],
                 store=False,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
             )
-        return self._responses_llm
+            # Held to the node's own values, like the chat's other clients
+            return openai_ignores_the_environment(llm)
 
-    def close(self) -> None:
-        """
-        Close the HTTP clients built for the hosted models pass.
-        """
-        close_http_clients(self._http_clients)
-        self._http_clients = {}
+        return self._keyed_handle('responses_turn', build)
 
     def is_retryable_error(self, error):
         """

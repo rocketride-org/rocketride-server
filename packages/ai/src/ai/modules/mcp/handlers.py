@@ -10,7 +10,7 @@ prompt surface -- "knowledge lives in Skills," not MCP prompts.
 import json
 import logging
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 import mcp.types as types
 from mcp.server.lowlevel import Server
@@ -57,18 +57,19 @@ def _engine_version() -> str:
 SERVER_INSTRUCTIONS = (
     'RocketRide pipelines: build, validate, run and observe data and AI pipelines, manage team deployments '
     "and cron schedules, and read the caller's file store and run logs. Search these tools when the user "
-    'mentions RocketRide, a .pipe file or pipeline definition, pipeline components or nodes, task tokens, '
+    'mentions RocketRide, a .pipe file or pipeline definition, pipeline components or nodes, task addresses, '
     'deployments or schedules, or run traces and logs.\n\n'
     'Core sequence: list_components (what is ready to use now), then describe_component (config schema), '
-    'then validate_pipeline, then run_pipeline, which returns task_token, projectId and source. '
+    'then validate_pipeline, then run_pipeline, which returns the task address, projectId and source. '
     'With inputs, run_pipeline also sends them and returns the result in the same call, with no polling '
     'needed. Without inputs, send_data feeds input and monitor waits for completion. '
-    'list_running_pipelines finds tokens; terminate stops a task. Pipeline definitions are always inline '
+    'list_running_pipelines finds addresses; terminate stops a task. Pipeline definitions are always inline '
     'JSON objects; no tool reads a pipeline from a file path. Store tools take store-relative paths. To '
-    'take files over HTTP, run_dropper_pipe starts or reuses a task and returns an upload_url and a '
-    "dropper_url; send_files (local engines only) uploads files from the engine host's own disk into a "
-    'running task.\n\n'
-    'Other tools: list_integrations (credential setup status; variable names only, never values), '
+    'take files over HTTP, run_dropper_pipe starts or reuses a task and returns an upload_url (a one-time, '
+    'credential-free link; each upload response carries the next one) and a dropper_url; send_files '
+    "(local engines only) uploads files from the engine host's own disk into a running task.\n\n"
+    'Other tools: list_integrations (credential setup status; connection ids, names and levels and secret '
+    'setting paths, never values), '
     'resolve_config, describe_pipeline, scaffold_node; store_read, store_list, store_stat, store_get_url; '
     'save_template, load_template; deploy_add, then deploy_to_team, then deploy_set_schedule, with '
     'deploy_list, deploy_status, deploy_versions, deploy_enable, deploy_disable, deploy_remove; '
@@ -95,7 +96,8 @@ def build_mcp_server(
     *,
     registry: Optional[ToolRegistry] = None,
     apps_dir: Optional[Path] = None,
-    engine_origin: Optional[str] = None,
+    engine_origin: Optional[Callable[[], Optional[str]]] = None,
+    mcp_origin: Optional[Callable[[], Optional[str]]] = None,
     local_engine: bool = False,
     ui_domain: Optional[str] = None,
 ) -> Server:
@@ -126,13 +128,18 @@ def build_mcp_server(
             read from. Keyword-only test seam like `registry`; production
             callers never pass this, and `apps.py` falls back to the built
             `apps/dist` directory when omitted.
-        engine_origin: The engine's HTTP(S) origin, precomputed by the caller
-            from its resolved engine URI (see `__init__._resolve_engine_uri`),
-            for the dropper widget's CSP (see `apps.ui_meta`). Reading the
-            configured URI directly here -- rather than calling
-            `engine_factory().base_url` -- avoids building (and, on the
-            per-caller path above, leaking into the request's close bucket) a
-            whole EngineClient just to read a string.
+        engine_origin: Zero-arg callable answering the engine's HTTP(S)
+            origin, which the caller derives from its resolved engine URI (see
+            `__init__._resolve_engine_uri`), for the dropper widget's CSP (see
+            `apps.ui_meta`). Read when a widget resource is served, so a server
+            started on port 0 names the port it bound. Reading the resolved URI
+            -- rather than calling `engine_factory().base_url` -- avoids
+            building (and, on the per-caller path above, leaking into the
+            request's close bucket) a whole EngineClient just to read a string.
+        mcp_origin: Zero-arg callable answering this MCP server's own public
+            origin (see `__init__._resolve_mcp_origin`), read the same way: the
+            dropper widget uploads to `/mcp/upload/{nonce}` HERE, so the widget
+            CSP must admit it next to the engine origin.
         local_engine: True when the engine is bound to loopback (decided once
             in ``__init__.initModule``). Only then are ``local_engine_only``
             tools such as ``send_files`` listed and dispatched; the default is
@@ -149,6 +156,14 @@ def build_mcp_server(
         registry = ToolRegistry(local_engine=local_engine)
         tools_pkg.register_all(registry)
     task_registry = task_registry if task_registry is not None else TaskRegistry()
+
+    def _origins() -> Tuple[Optional[str], Optional[str]]:
+        """Return the engine origin and this server's own origin, as they stand for this request.
+
+        Returns:
+            Tuple[Optional[str], Optional[str]]: Each origin, or None when its callable was not given.
+        """
+        return (engine_origin() if engine_origin else None, mcp_origin() if mcp_origin else None)
 
     async def _on_list_tools(ctx, params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
         return types.ListToolsResult(
@@ -209,7 +224,7 @@ def build_mcp_server(
 
     async def _on_list_resources(ctx, params: types.PaginatedRequestParams | None) -> types.ListResourcesResult:
         return types.ListResourcesResult(
-            resources=resources_mod.list_resources() + apps_mod.list_ui_resources(apps_dir, engine_origin, ui_domain),
+            resources=resources_mod.list_resources() + apps_mod.list_ui_resources(apps_dir, *_origins(), ui_domain),
             ttl_ms=RESOURCES_LIST_TTL_MS,
             cache_scope=CACHE_SCOPE,
         )
@@ -220,7 +235,7 @@ def build_mcp_server(
         if ui_html is not None:
             # Hosts read the widget's CSP and domain from this content item, not
             # from the list entry, so the read carries the same _meta the list does.
-            meta = apps_mod.ui_meta(apps_mod.spec_for_uri(uri_str), engine_origin, ui_domain)
+            meta = apps_mod.ui_meta(apps_mod.spec_for_uri(uri_str), *_origins(), ui_domain)
             return types.ReadResourceResult(
                 contents=[
                     types.TextResourceContents(

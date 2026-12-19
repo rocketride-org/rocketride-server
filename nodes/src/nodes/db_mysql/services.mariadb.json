@@ -1,0 +1,228 @@
+{
+	//
+	// Required:
+	//		The displayable name of this node
+	//
+	"title": "MariaDB",
+	"version": "1.0.0",
+	//
+	// Required:
+	//		The protocol is the endpoint protocol
+	//
+	"protocol": "rocketride.db_mariadb://",
+	//
+	// Required:
+	//		Class type of the node - what it does
+	//
+	"classType": ["database", "tool"],
+	//
+	// Required:
+	//		Capabilities are flags that change the behavior of the underlying
+	//		engine
+	//
+	"capabilities": ["noremote", "invoke"],
+	//
+	// Optional:
+	//		Register is either filter, endpoint or ignored if not specified. If the
+	//		type is specified, a factory is registered of that given type
+	//
+	"register": "filter",
+	//
+	// Optional:
+	//		The node is the actual physical node to instantiate - if
+	//		not specified, the protocol will be used
+	//
+	"node": "python",
+	//
+	// Optional:
+	//		Reuses the MySQL implementation: MariaDB speaks the MySQL protocol,
+	//		so this is the MySQL node on a "mariadb" connection, not a separate
+	//		node (no duplicated code). A credentials block names one type, which
+	//		is why MariaDB is a node entry of its own.
+	//
+	"path": "nodes.db_mysql",
+	//
+	// Required:
+	//		The prefix map when added/removed when converting URLs <=> paths
+	//
+	"prefix": "mariadb",
+	//
+	// Optional:
+	//		Description of this driver
+	//
+	"description": ["A processing component that takes structured table data and inserts it ", "into a MariaDB database. Designed for straightforward data ingestion, it ", "supports field mapping and reaches the database through a MariaDB connection ", "chosen in Agent Connections. Ideal for storing processed results or structured outputs, ", "this component ensures reliable insertion of records into relational storage."],
+	//
+	// Optional:
+	//	  The icon is the icon to display in the UI for this node: the MySQL
+	//	  node's, which this entry shares its implementation with
+	//
+	"icon": "mysql.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/db_mysql",
+	//
+	// Optional:
+	//		Defines the invoke connections that may/must be connected
+	// 		which are utilized by this driver
+	//
+	"invoke": {
+		"llm": {
+			"description": "LLM that writes SQL from a natural-language question; not needed for execute (raw SQL)",
+			"min": 0
+		}
+	},
+	//
+	//	Optional:
+	//		As a pipe component, define what this pipe component takes
+	//		and what it produces
+	//
+	"lanes": {
+		"answers": [],
+		"questions": ["table", "text", "answers"]
+	},
+	//
+	// Optional:
+	//		Local property definitions. Every field is stored flat. The node
+	//		holds no host, user or password: those are its connection's. The
+	//		names match the MySQL definition (same package, same IGlobal).
+	//
+	"propertyDefinitions": {
+		"mariadb.host": {
+			"type": "string",
+			"title": "Host",
+			"description": "The database server's host name or address, such as db.example.com.",
+			"required": true
+		},
+		"mariadb.port": {
+			"type": "integer",
+			"title": "Port",
+			"description": "The port the database server listens on.",
+			"minimum": 1,
+			"maximum": 65535,
+			"required": true
+		},
+		"mariadb.user": {
+			"type": "string",
+			"title": "User",
+			"description": "The database user this connection logs in as to read and write.",
+			"required": true
+		},
+		"mariadb.password": {
+			"type": "string",
+			"title": "Password",
+			"description": "That user's password. Leave it empty for a database that lets that user in without one (trust authentication).",
+			"secret": true,
+			"trim": false
+		},
+		"mariadb.readUser": {
+			"type": "string",
+			"title": "Read-only user",
+			"description": "A database user that can only read. A node allowed to read and not write logs in as this user, never as the one above; without it, such a node cannot log in."
+		},
+		"mariadb.readPassword": {
+			"type": "string",
+			"title": "Read-only password",
+			"description": "The read-only user's password.",
+			"secret": true,
+			"trim": false
+		},
+		"mariadb.sslmode": {
+			"type": "string",
+			"title": "TLS",
+			"description": "How the connection to the database is protected, as libpq's sslmode names it. A hosted server uses verify-full for a database on a public address.",
+			"default": "prefer",
+			"enum": [
+				["disable", "Disable"],
+				["allow", "Allow"],
+				["prefer", "Prefer"],
+				["require", "Require"],
+				["verify-ca", "Verify CA"],
+				["verify-full", "Verify full"]
+			]
+		},
+		"mariadb.sslrootcert": {
+			"type": "string",
+			"title": "Root certificate",
+			"description": "The PEM certificate of the CA (issuer) the database's certificate must come from, such as a cloud provider's own (Amazon RDS, Cloud SQL, Supabase). With it, the connection trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots; leave it empty to trust the usual roots and the server's outbound CA. verify-ca and verify-full check the database's certificate against it, and require with a CA becomes verify-ca; prefer, allow and disable do not use it, except where a hosted server makes them verify-full. Only verify-full also checks the host name. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
+		"mariadb.sslcert": {
+			"type": "string",
+			"title": "Client certificate (optional)",
+			"description": "The PEM certificate (with any intermediate certificates) the connection logs in with, for a database that asks for a client certificate (libpq's sslcert). Give the client key below with it. Used over TLS only: sslmode disable and allow cannot carry it. At most 64 KB.",
+			"format": "textarea"
+		},
+		"mariadb.sslkey": {
+			"type": "string",
+			"title": "Client key (optional)",
+			"description": "The client certificate's private key, PEM, as issued (libpq's sslkey); an encrypted key takes its password below. It is kept in the server's keyring and never leaves the server. At most 32 KB.",
+			"format": "textarea",
+			"secret": true
+		},
+		"mariadb.sslpassword": {
+			"type": "string",
+			"title": "Client key password (optional)",
+			"description": "The password of an encrypted client key (libpq's sslpassword). Leave it empty for a key that is not encrypted.",
+			"secret": true,
+			"trim": false
+		},
+		"mariadb.scopes": {
+			"type": "array",
+			"title": "Access and databases",
+			"description": "What this connection may do, read and/or write (read logs in as the read-only user, write as the user), and the databases it may log in to. With none listed it logs in as no one.",
+			"item": { "name": "scope", "type": "string", "title": "Access or database" },
+			"default": []
+		},
+		"mysql.db_description": {
+			"type": "string",
+			"format": "textarea",
+			"title": "Database description",
+			"default": "",
+			"description": "What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries."
+		},
+		"mysql.database": {
+			"type": "string",
+			"title": "Database name",
+			"default": "database",
+			"minLength": 2,
+			"maxLength": 32,
+			"description": "Name of database. The node's connection must allow it."
+		},
+		"mysql.table": {
+			"type": "string",
+			"title": "Table name",
+			"default": "table",
+			"description": "Name of table"
+		},
+		"mysql.max_attempts": {
+			"type": "integer",
+			"title": "Max validation attempts",
+			"default": 5,
+			"minimum": 1,
+			"maximum": 20,
+			"description": "Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL"
+		},
+		"mysql.allow_execute": {
+			"type": "boolean",
+			"title": "Allow direct query execution",
+			"default": false,
+			"description": "Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly."
+		}
+	},
+	//
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in order
+	//
+	"properties": ["mysql.db_description", "mysql.database", "mysql.table", "mysql.max_attempts", "mysql.allow_execute"],
+	//
+	// Optional:
+	//     The fields of this node's own mariadb connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('mariadb')
+	//
+	"credentials": {
+		"type": "mariadb",
+		"label": "MariaDB",
+		"description": "A MariaDB database server: where it runs, the user to log in as, and an optional read-only user.",
+		"properties": ["mariadb.host", "mariadb.port", "mariadb.user", "mariadb.password", "mariadb.readUser", "mariadb.readPassword", "mariadb.sslmode", "mariadb.sslrootcert", "mariadb.sslcert", "mariadb.sslkey", "mariadb.sslpassword", "mariadb.scopes"],
+		"scopes": ["write", { "field": "database" }]
+	}
+}

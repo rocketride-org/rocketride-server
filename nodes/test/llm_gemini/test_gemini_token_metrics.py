@@ -61,11 +61,11 @@ _node = _load_node_module()
 
 
 def setup_function(_):
-    metrics.reset()
+    metrics._reset()
 
 
 def _counters():
-    return metrics.report()['counters']
+    return metrics._take_snapshot()['counters']
 
 
 class _Usage:
@@ -110,16 +110,24 @@ class _Response:
         self.prompt_feedback = prompt_feedback
 
 
-def _make_chat(response: _Response):
-    """A Chat whose client returns the given response, with no __init__ plumbing."""
+def _make_chat(response: _Response, sent: Optional[list] = None):
+    """A Chat whose client returns the given response, with no __init__ plumbing.
+
+    ``sent``, when given, collects each request's model and config.
+    """
 
     class _Models:
-        def generate_content(self, model: str, contents: str) -> _Response:
+        def generate_content(self, model: str, contents: str, config: Any = None) -> _Response:
+            if sent is not None:
+                sent.append({'model': model, 'config': config})
             return response
 
     chat = _node.Chat.__new__(_node.Chat)
     chat._client = type('_Client', (), {'models': _Models()})()
-    chat._model = _MODEL
+    # The node's name on its usage counters, as __init__ sets it from the provider name 'llm_gemini'
+    chat.usage_provider = 'gemini'
+    # Built without __init__: its one call, as a node whose model is config has
+    chat._control_call = chat.resolve_call({'model': _MODEL, 'modelTotalTokens': 100000})
     return chat
 
 
@@ -133,6 +141,9 @@ def test_chat_reports_the_four_counters():
     assert c['llm_input_tokens'] == 200
     assert c['llm_output_tokens'] == 40
     assert c['llm_cache_read_tokens'] == 800
+    # The same counts per provider and model, for the request's own status
+    assert c[f'llm.input:gemini:{_MODEL}'] == 200
+    assert c[f'llm.cache_read:gemini:{_MODEL}'] == 800
     # Gemini bills cache creation through a separate caches.create call, not this response.
     assert 'llm_cache_creation_tokens' not in c
 
@@ -145,6 +156,22 @@ def test_thoughts_are_billed_as_output():
 
     assert _counters()['llm_output_tokens'] == 512
     assert _counters()['llm_input_tokens'] == 30
+
+
+def test_each_call_sends_its_own_model_and_output_limit():
+    """The call's output limit reaches the request: one chat serves two calls with different limits."""
+    sent: list = []
+    chat = _make_chat(_Response(_Usage(prompt=1, candidates=1)), sent)
+
+    for limit in (2048, 8192):
+        call = chat.resolve_call({'model': _MODEL, 'modelTotalTokens': 100000, 'modelOutputTokens': limit})
+        with chat.calling(call):
+            assert chat._chat('q') == 'hi'
+
+    assert sent == [
+        {'model': _MODEL, 'config': {'max_output_tokens': 2048}},
+        {'model': _MODEL, 'config': {'max_output_tokens': 8192}},
+    ]
 
 
 def test_no_usage_on_the_response_is_a_no_op():
@@ -240,12 +267,14 @@ def test_a_text_free_response_is_asked_once_not_retried():
     blocked = _Response(_Usage(prompt=30, candidates=0), text=None, candidates=[_Candidate(finish_reason='SAFETY')])
 
     class _Models:
-        def generate_content(self, model: str, contents: str) -> _Response:
+        def generate_content(self, model: str, contents: str, config: Any = None) -> _Response:
             calls.append(contents)
             return blocked
 
     chat = _make_chat(blocked)
     chat._client = type('_Client', (), {'models': _Models()})()
+    # The node's name on its usage counters, as __init__ sets it from the provider name 'llm_gemini'
+    chat.usage_provider = 'gemini'
 
     with pytest.raises(_node.GeminiNoTextError):
         chat._chat_with_retries('q')

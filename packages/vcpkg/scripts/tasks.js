@@ -100,6 +100,47 @@ async function getPythonVersion() {
 	return pythonVersion;
 }
 
+// The engine's own copy of vcpkg's python3 port (the Windows build is profile
+// guided). An overlay port replaces vcpkg's for every platform, so the copy
+// decides which CPython the engine has, whatever the vcpkg checkout holds
+const PYTHON_OVERLAY_MANIFEST = path.join(PROJECT_ROOT, 'packages/server/cmake/ports/python3/vcpkg.json');
+
+/**
+ * What differs between the engine's python3 port and the vcpkg checkout's, or null.
+ *
+ * The two must name the same `version` and `port-version`. When the vcpkg
+ * checkout is moved to a release with a newer CPython (a security release),
+ * the engine's copy would otherwise keep the old one and nothing would say so.
+ *
+ * @param {object|null} overlay - `vcpkg.json` of the engine's port; null when the engine has none
+ * @param {object|null} stock - `vcpkg.json` of the port in the vcpkg checkout
+ * @returns {string|null} What to tell whoever moved one of the two, or null when they agree
+ */
+function pythonPortDrift(overlay, stock) {
+	if (!overlay) return null;
+	const named = (manifest) => `${manifest?.version}#${manifest?.['port-version'] ?? 0}`;
+	if (stock?.version && named(overlay) === named(stock)) return null;
+	return (
+		`The engine's python3 port (packages/server/cmake/ports/python3) is ${named(overlay)}, ` +
+		`and vcpkg's own is ${stock?.version ? named(stock) : 'not in the checkout'}. ` +
+		"The engine's port replaces vcpkg's on every platform, so it has to be brought up to it: " +
+		"copy vcpkg's ports/python3 over it and put the ROCKETRIDE changes back (they are marked in portfile.cmake)."
+	);
+}
+
+/**
+ * Fail when the engine's python3 port is not the version the vcpkg checkout has.
+ *
+ * @throws {Error} When the two differ (`pythonPortDrift`)
+ */
+async function checkPythonPort() {
+	const stockPath = path.join(VCPKG_DIR, 'ports', 'python3', 'vcpkg.json');
+	const overlay = (await exists(PYTHON_OVERLAY_MANIFEST)) ? await readJson(PYTHON_OVERLAY_MANIFEST) : null;
+	const stock = (await exists(stockPath)) ? await readJson(stockPath) : null;
+	const drift = pythonPortDrift(overlay, stock);
+	if (drift) throw new Error(drift);
+}
+
 async function getPatchelf() {
 	const [vcpkgPatchelf] = await glob('downloads/tools/patchelf/*/bin/patchelf', { cwd: VCPKG_DIR, absolute: true });
 	return vcpkgPatchelf ?? 'patchelf';
@@ -157,6 +198,7 @@ function makeCloneVcpkgAction(options = {}) {
 
 			// Skip if already cloned
 			if (!options.force && (await exists(path.join(VCPKG_DIR, '.git'))) && vcpkgVersion === version) {
+				await checkPythonPort();
 				task.output = `v${version} already cloned`;
 				return;
 			}
@@ -181,6 +223,7 @@ function makeCloneVcpkgAction(options = {}) {
 				await setState('vcpkg.version', version);
 			});
 
+			await checkPythonPort();
 			task.output = `Cloned v${version}`;
 		},
 	};
@@ -255,4 +298,5 @@ module.exports.getVcpkgInstalledDir = getVcpkgInstalledDir;
 module.exports.getVcpkgEnv = getVcpkgEnv;
 module.exports.getVcpkgCmakeArgs = getVcpkgCmakeArgs;
 module.exports.getPythonVersion = getPythonVersion;
+module.exports.pythonPortDrift = pythonPortDrift;
 module.exports.getPatchelf = getPatchelf;

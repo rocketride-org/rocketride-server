@@ -11,23 +11,24 @@ appointment notes, custom fields, custom values, tags, businesses, locations and
 tool here. Useful for lead nurture, appointment booking, CRM reporting, and pipelines
 that read from or write to a sub-account.
 
-Uses the **requests** library against `https://services.leadconnectorhq.com` with a
-30-second timeout, and **tenacity** to retry GoHighLevel's burst rate limit. There is no
-response envelope to unwrap: each endpoint names its own key, and the key does not always
-match the resource (`GET /contacts/{id}/appointments` returns `events`), so every tool
-names the key it reads. Records come back trimmed to the fields the node documents, and
-custom fields are projected into one object keyed by field id.
+Uses a **requests** session against `https://services.leadconnectorhq.com`, with a
+30-second timeout, and **tenacity** to retry GoHighLevel's burst rate
+limit. There is no response envelope to unwrap: each endpoint names its own key, and the
+key does not always match the resource (`GET /contacts/{id}/appointments` returns
+`events`), so every tool names the key it reads. Records come back trimmed to the fields
+the node documents, and custom fields are projected into one object keyed by field id.
 
-Authentication is a sub-account **Private Integration Token**, and both the token and the
-**location id** are required: the pipeline fails to start without them. Write operations
-are **allowed by default**; enable **read-only mode** to hide every mutating tool from the
-agent.
+Authentication is a sub-account **Private Integration Token** held by the node's
+**GoHighLevel connection** (Agent Connections), and the **location id** is a required field
+of the node's: the pipeline fails to start without a connection or a location id. Write
+operations are **allowed by default**; enable **read-only mode** to hide every mutating
+tool from the agent.
 
 ---
 
 ## As a tool
 
-Tools are published as `gohighlevel.<tool>`. The **Writes** column marks the tools that
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_gohighlevel_1.request` for a node with id `tool_gohighlevel_1`). The **Writes** column marks the tools that
 read-only mode hides.
 
 ### `appointment_notes` (4 tools, opt in)
@@ -238,15 +239,31 @@ sub-account id wherever the endpoint wants it, and return a compact result. The
 `Authorization` and `Version` headers are added for you, and rate-limit retries and
 read-only enforcement apply the same way. Writes under `/conversations/messages`
 additionally require the `message_sending` tool group, the same opt-in the typed send
-tools sit behind. Two things it does not do for you: the
+tools sit behind; that check reads the path alone (not the query string) percent-decoded, with dot segments resolved
+and casing ignored, so `/conversations/%6dessages` is held back too (the path is sent as
+given). Two things it does not do for you: the
 sub-account id is not injected (most endpoints want `locationId`, but
 `GET /opportunities/search` spells it `location_id`), and a trailing slash and the exact
 casing of the path are both load-bearing, since GoHighLevel answers a mis-cased path with
 401 rather than 404.
 
+The path must start with a single `/` and stay on GoHighLevel's API: a path with a scheme
+or host (`https://...`, a `//host` prefix), a backslash, a `#` (a fragment is never sent,
+so the path checked would not be the path sent), an `@` before the query, a `..`
+segment, or an encoded `/` or `\` (`%2f`, `%5c`) is refused before anything is sent, with
+one fixed sentence that names the rule and never the path. The query string may carry
+anything else but a URL (`://` is refused anywhere in the path, as before).
+
 ---
 
 ## Configuration
+
+**Read-only mode**, **Tool groups** (and with them `message_sending`) and **Allow raw API
+requests** are the node's configuration, read once when the pipeline starts. They are not
+parameters of a call, so no call can turn writes, message sending or the `request` tool
+back on. A setting the stored configuration leaves unset takes its default: read-only mode
+is off (writes allowed) and the `request` tool is published. Set read-only mode, or turn the
+raw request tool off, to narrow them.
 
 ### Tool groups
 
@@ -269,10 +286,9 @@ Available groups:
 `opportunities`, `pipelines`, `users`.
 
 A tool in a group that is not published is invisible to the agent and refused if invoked
-anyway. Group names are matched case-insensitively. A name this node does not implement is
-reported as a warning in the editor; at runtime it is dropped from the selection with a
-warning in the job log, and a `toolGroups` value that names *only* unknown groups stops
-the pipeline at startup. Falling back to the defaults there would publish more tools than
+anyway. Group names are matched case-insensitively. A `toolGroups` value that is not a list
+of groups this node implements stops the pipeline at startup, with a message that names the
+field but not its value. Falling back to the defaults there would publish more tools than
 the misspelled config asked for.
 
 ### Pagination
@@ -356,6 +372,32 @@ not read out of the spec: the specs describe neither half of this.
 The node accepts exactly one credential: a **sub-account Private Integration Token**.
 Create it under Settings -> Private Integrations, pick the scopes, and copy the token when
 it is shown. There is no way to read it again afterwards.
+
+The node has no token field and holds no token. Its service declares a `gohighlevel`
+credential, so the token is the one held by an **Agent Connections** connection of the
+GoHighLevel type: add one in Settings → Agent Connections with the token, then choose it
+for the node (for yourself, your team or the workspace), and set the node's **Location ID**
+to the sub-account that token belongs to. The node fetches its token when the pipeline
+starts; `ROCKETRIDE_GOHIGHLEVEL_TOKEN` is not read. A pipeline started with no connection chosen for the node is refused with
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+
+A request that gets no answer fails as
+`GoHighLevel: could not reach GoHighLevel (timed out | TLS refused | unreachable): check the
+connection chosen for this node in Agent Connections`. A 401 that is about the token fails
+as `GoHighLevel: GoHighLevel refused the key: check the connection chosen for this node in
+Agent Connections`, followed by the rotation note below; GoHighLevel's own words are not
+shown for it.
+
+GoHighLevel's own words in an error (the message, and the ids, code and trace id an error
+body carries) and a success body that is not JSON are passed
+through the shared provider-message sanitizer before the agent sees them: URLs and hosts
+become placeholders, and a bearer value, a labelled key, a known key prefix or any run of
+24 or more key characters (the body of a `pit-` token among them) becomes `<redacted>`. A
+record id or a `canonicalCode` of its own shape is kept as written, since it is the way out
+of the error.
+
+An echoed token in a **successful** response body, including the payload the raw `request`
+tool returns, is **not** masked: the token's scopes are the limit on what an echo could expose.
 
 Three consequences are worth knowing before you deploy this node.
 
@@ -491,8 +533,7 @@ independently.
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `gohighlevel.allowRawRequest` | `boolean` | **Allow raw API requests**<br/>Publishes the generic <b>request</b> tool, which can call any GoHighLevel v2 endpoint by method and path. It uses the same authentication, version header, rate-limit handling and read-only enforcement as the typed tools. Message-send paths under /conversations/messages additionally require the message_sending tool group. Disable to restrict the agent to the typed tools only. | `true` |
-| `gohighlevel.locationId` | `string` | **Location ID**<br/>The sub-account (location) this node operates on, from Settings -> Business Profile. The token is opaque, so the location cannot be derived from it. Without this value GoHighLevel answers <code>403</code> with a message that blames the token rather than the missing parameter. | `""` |
-| `gohighlevel.privateIntegrationToken` | `string` | **Private Integration Token**<br/>Sub-account Private Integration Token (Settings -> Private Integrations), sent as <code>Authorization: Bearer</code>. It starts with <code>pit-</code>. Agency tokens, OAuth access tokens and v1 API keys are not supported: one token reaches exactly one sub-account, so N sub-accounts need N node instances. | `""` |
+| `gohighlevel.locationId` | `string` | **Location ID**<br/>The sub-account (location) this node operates on, from Settings -> Business Profile: the one the connection's Private Integration Token belongs to. The token is opaque, so the location cannot be derived from it. Without this value GoHighLevel answers <code>403</code> with a message that blames the token rather than the missing parameter. | `""` |
 | `gohighlevel.readOnly` | `boolean` | **Read-only mode**<br/>When enabled, every create, update and delete tool is hidden from the agent rather than merely refused, and the generic request tool only accepts GET. Safe for agents that should only inspect the account. | `false` |
 | `gohighlevel.toolGroups` | `array` | **Tool groups**<br/>Which groups of GoHighLevel tools this node publishes to the agent. This node implements 101 tools across 18 groups, far more than an LLM can choose between reliably, so only the listed groups are exposed. <b>Leave this empty for the recommended set</b>: the 71 tools marked default below, which is everything an agent needs to run lead nurture and appointment booking end-to-end. Use <b>all</b> to publish all 101. Naming groups replaces the default set rather than adding to it, and a value that names only unknown groups stops the pipeline at startup rather than widening back to the defaults. <b>message_sending</b> (send a message, cancel a scheduled send) is a deliberate opt-in: sends from an unattended pipeline cannot be recalled. | `[]` |
 

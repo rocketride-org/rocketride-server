@@ -98,9 +98,9 @@ loop with its LLM, memory and tools, then returns its answer.
 
 ```json
 [
-  { "id": "agent_1", "provider": "agent_rocketride",
+  { "id": "agent_1", "provider": "rocketride.agent_rocketride",
     "input": [{ "lane": "questions", "from": "chat_1" }] },
-  { "id": "agent_2", "provider": "agent_rocketride",
+  { "id": "agent_2", "provider": "rocketride.agent_rocketride",
     "config": { "agent_description": "Specialist: does arithmetic with its Python tool." },
     "control": [{ "classType": "tool", "from": "agent_1" }] }
 ]
@@ -120,6 +120,11 @@ loop with its LLM, memory and tools, then returns its answer.
 - The `agent_description` setting is what the parent reads when it decides
   whether to delegate.
 
+For a complete coordinator and specialists pipeline you can run, see
+`support-triage.pipe` in [Agent Templates](/examples/agent-templates): a
+manager agent reads a ticket and hands it to a billing or a technical specialist
+agent.
+
 `agent_rocketride` is the native agent. The `agent_crewai`, `agent_langchain`,
 `agent_deepagent` and `agent_llamaindex` nodes run those frameworks inside a
 pipeline instead.
@@ -132,7 +137,7 @@ What the agent remembers depends on where the memory lives:
 | --- | --- |
 | Keep tool results while answering one question | The agent's memory node (`memory_internal`) does this. When the run ends, it tries to delete what it stored there. A delete that fails is logged, and that value stays in the node. |
 | Continue a conversation | Send the earlier messages with each question as history (below). The engine does not keep the conversation between messages. |
-| Chat in the chat page (the chat source in VS Code or a browser) | The page sends up to six of the latest chat messages as history with each question. |
+| Chat in the chat page (the chat source in VS Code or a browser) | The page sends the current question and up to five earlier messages as history with each question. |
 | Remember across separate chats or after a restart | Keep the history in your application and send it with each question, or let the agent keep notes with a tool (below). The engine has no built-in conversation store yet. |
 
 Send history from the Python SDK:
@@ -159,32 +164,32 @@ live:
 
 ```json
 [
-  { "id": "agent_1", "provider": "agent_rocketride",
+  { "id": "agent_1", "provider": "rocketride.agent_rocketride",
     "config": { "instructions": ["Your long-term memory is the file memory/notes.md. At the start of every question, read it if it exists. When the user asks you to remember something, add it to that file."] },
     "input": [{ "lane": "questions", "from": "chat_1" }] },
-  { "id": "fs_1", "provider": "tool_filesystem",
+  { "id": "fs_1", "provider": "rocketride.tool_filesystem",
     "config": { "pathWhitelist": [{ "whitelistPattern": "^memory/" }] },
     "control": [{ "classType": "tool", "from": "agent_1" }] }
 ]
 ```
 
 The `pathWhitelist` refuses any call whose path does not start with `memory/`,
-and the store refuses paths that lead outside its folder. The pattern checks the
-path the agent names, not where the file really is, so do not treat it as a
-sandbox.
-Listing with no path still shows the top level of the storage folder, where
-other nodes keep files too; add `"allowList": false` to `fs_1` if the agent
-must not see it.
+and the store refuses paths with `..`. It checks the path the agent names, not
+where the file really is: the agent cannot create links, but a symbolic link
+that someone with access to the server places under `memory/` is followed. Do
+not treat it as a sandbox.
+Listing with no path still shows the top level of the node storage folder,
+where other nodes keep files too; add `"allowList": false` to `fs_1` if the
+agent must not see it.
 
 The agent reads the file at the start of a chat and writes to it when asked to
 remember something, so the notes carry over to later chats and engine
 restarts. Keep in mind:
 
 - It works because the agent follows its instructions; nothing forces it.
-- The folder comes from the running task. A pipeline you run yourself uses
-  your own file tree, which every chat and pipeline you run shares. A deployed
-  pipeline uses one team folder for that deployment, so everyone who chats with
-  it shares the same notes.
+- The server picks the folder from the caller: each caller has their own, so
+  two people chatting with one team deployment each get their own notes. Every
+  chat and every pipeline of the same caller shares that folder.
 - Two chats writing at the same moment can overwrite each other.
 - In Docker, the file store is inside the container (under
   `/home/rocketride/.rocketlib/store`), not on the `/opt/data` volume: it
@@ -234,33 +239,41 @@ from rocketride import RocketRideClient
 from rocketride.schema import Question
 
 pipeline = {
+    'schema': 2,
     'project_id': 'agent-example',
     'source': 'chat_1',
     'components': [
-        {'id': 'chat_1', 'provider': 'chat', 'config': {}},
+        {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}},
         {
             'id': 'agent_1',
-            'provider': 'agent_rocketride',
+            'provider': 'rocketride.agent_rocketride',
             'config': {'max_waves': 10},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         },
         {
             'id': 'llm_1',
-            'provider': 'llm_anthropic',
-            'config': {
-                'profile': 'claude-haiku-4-5',
-                'claude-haiku-4-5': {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'},
-            },
+            'provider': 'rocketride.llm_anthropic',
+            'config': {'model': 'claude-haiku-4-5'},
             'control': [{'classType': 'llm', 'from': 'agent_1'}],
         },
         {
             'id': 'mem_1',
-            'provider': 'memory_internal',
+            'provider': 'rocketride.memory_internal',
             'config': {},
             'control': [{'classType': 'memory', 'from': 'agent_1'}],
         },
-        {'id': 'py_1', 'provider': 'tool_python', 'config': {}, 'control': [{'classType': 'tool', 'from': 'agent_1'}]},
-        {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'agent_1'}]},
+        {
+            'id': 'py_1',
+            'provider': 'rocketride.tool_python',
+            'config': {},
+            'control': [{'classType': 'tool', 'from': 'agent_1'}],
+        },
+        {
+            'id': 'response_1',
+            'provider': 'rocketride.response',
+            'config': {},
+            'input': [{'lane': 'answers', 'from': 'agent_1'}],
+        },
     ],
 }
 
@@ -279,12 +292,12 @@ asyncio.run(main())
 ```
 
 The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment.
-The model key is the `llm_1` node's `apikey` field. Here it is
-`${ROCKETRIDE_ANTHROPIC_KEY}`, which the engine fills in from the variable of
-that name in your environment or `.env` file; only `ROCKETRIDE_` variables are
-filled in (see [Security](/operate/security#credential-isolation)). Validate
-the pipeline before the first run, for example with
-`await client.validate(pipeline=pipeline)`.
+The model key is not part of the pipeline. Validate the pipeline before the
+first run, for example with `await client.validate(pipeline=pipeline)`.
+Validating records which connection each node needs, so `agent-example` then
+appears in Settings > Agent Connections. Add an Anthropic connection there,
+choose it for the `llm_1` node, then run the script. A run whose model node has
+no connection chosen is refused (`TASK_AUTH_REQUIRED`).
 
 `tool_python` runs code the agent writes in a sandbox: a default list of standard
 modules with no network or file access. On a self-hosted engine you can allow

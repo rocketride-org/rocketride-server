@@ -26,7 +26,9 @@
 Raw JSON diffs of ``.pipe`` files are dominated by canvas coordinate churn
 (the per-component ``ui`` block and the top-level ``viewport``); this command
 hides that noise and surfaces what actually changed: nodes added/removed,
-provider changes, config field changes, and edge (wiring) additions/removals.
+provider changes, config field changes, edge (wiring) additions/removals, and
+changes to the top-level fields a run reads (the ``schema`` format marker, the
+entry ``source``, ``project_id``, ``roots``, ``parameters``, ``avoidMocks``).
 
 Unlike every other RocketRide subcommand, ``diff`` is a purely local
 operation. It reads files (or a git ref) and compares parsed JSON entirely on
@@ -34,7 +36,7 @@ the client; it never connects to the engine or the network. Consequently it
 takes none of the ``--uri``/``--apikey`` connection arguments the other
 commands share, and it does not route through the shared ``Output`` channel:
 its ``--json`` is a format flag (a whole JSON document on stdout), not the
-shared ``--json [FILE]`` result envelope. This is a deliberate and documented
+shared ``--json[=FILE]`` result envelope. This is a deliberate and documented
 difference.
 
 Usage:

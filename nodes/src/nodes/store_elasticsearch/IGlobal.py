@@ -24,80 +24,97 @@
 # ------------------------------------------------------------------------------
 # Unified IGlobal for Elasticsearch and OpenSearch index search nodes.
 #
-# The backend (elasticsearch or opensearch) is chosen from node config at
-# runtime. Both backends share the same search-option handling and lifecycle.
+# The backend (elasticsearch or opensearch) is the registration the node runs
+# under: both share the same search-option handling and lifecycle.
 # ------------------------------------------------------------------------------
 from __future__ import annotations
 
 import os
-import re
-from typing import Any, Dict
+from typing import Callable, Mapping
 
-from ai.common.config import Config, check_credential_resolved, warn_if_credential_unresolved
-from ai.common.transform import IGlobalTransform
-from rocketlib import OPEN_MODE, debug, warning
+from rocketlib import IGlobalBase, debug
 
+from ai.common.utils.outbound import ssl_context, with_operator_roots
+
+from .backend import normalize_opensearch_host, resolve_backend
 from .constants import (
     BACKEND_ELASTICSEARCH,
     BACKEND_OPENSEARCH,
+    CONNECTION_PROFILES,
     DEFAULT_HIGHLIGHT_FRAGMENT_SIZE,
-    MODE_INDEX,
     MODE_VSTORE,
+    OPENSEARCH_CONNECTION_TYPE,
 )
 
-# Index/collection name: 1–255 chars, lowercase letters, digits, . _ - ; no /
-INDEX_NAME_RE = re.compile(r'^[a-z0-9._-]{1,255}$')
+# The start check's own bound, in seconds: the save-time probe it replaces gave
+# up after 10, where the store's client waits 60 for a bulk write
+START_CHECK_TIMEOUT = 10
 
 
-def _resolve_provider(connConfig: Dict[str, Any], logical_type: Any) -> str:
-    """Resolve backend provider from node config (elasticsearch or opensearch)."""
-    provider = (connConfig.get('provider') or '').strip()
-    if provider:
-        return provider
-    if connConfig.get('apikey') is not None or 'elasticsearch' in str(logical_type).lower():
-        return BACKEND_ELASTICSEARCH
-    return BACKEND_OPENSEARCH
+def _first_use_reason(e: BaseException) -> str | None:
+    """
+    Classify a failed first call to the server into one fixed reason, never the client's own text.
+
+    The exception and its cause chain are read: the transport wraps a refused
+    connection or a TLS failure in its own error. Only what fails every later
+    call too is classified: a 401 (the server does not know the credential),
+    TLS, a timeout or no connection. A 403 is not: the credential signed in,
+    and a key scoped to an index may lack the privilege the probing call needs.
+
+    The names matched are the classes' own, checked against the installed
+    clients: elasticsearch 8.19 re-exports elastic_transport 8.19's
+    ``ConnectionError``, ``ConnectionTimeout`` and ``TlsError`` and raises
+    ``AuthenticationException`` for a 401; opensearch-py 3.2 raises
+    ``ConnectionError``, ``ConnectionTimeout``, ``SSLError`` and
+    ``AuthenticationException``. Both chain urllib3's error, and urllib3 2's
+    ``NewConnectionError`` (a refused connection or an unknown host)
+    subclasses ``ConnectTimeoutError``, so it is matched before the word
+    ``timeout``: a refused connection is unreachable, not timed out.
+
+    Args:
+        e: What the client raised.
+
+    Returns:
+        ``'refused the key'``, ``'TLS refused'``, ``'timed out'`` or
+        ``'unreachable'``; None when the server answered, so the start goes on.
+    """
+    names: list[str] = []
+    statuses: list = []
+    current, depth = e, 0
+    while current is not None and depth < 8:
+        names += [cls.__name__.lower() for cls in type(current).__mro__]
+        for attribute in ('status', 'status_code'):
+            # A client's status property can raise on an error that carries none
+            try:
+                statuses.append(getattr(current, attribute, None))
+            except Exception:
+                pass
+        current = current.__cause__ or current.__context__
+        depth += 1
+
+    def named(*words: str) -> bool:
+        return any(word in name for name in names for word in words)
+
+    if 401 in statuses or named('authentic', 'unauthorized'):
+        return 'refused the key'
+    if named('ssl', 'tls', 'certificate'):
+        return 'TLS refused'
+    if named('newconnectionerror'):
+        return 'unreachable'
+    if named('timeout'):
+        return 'timed out'
+    if named('connect'):
+        return 'unreachable'
+    return None
 
 
-def _normalize_opensearch_host(host: str, use_auth: bool) -> str:
-    """Ensure host has scheme; upgrade to https when auth is enabled."""
-    host = (host or '').strip()
-    if '://' not in host:
-        host = f'http://{host}'
-    if use_auth and host.startswith('http://'):
-        host = 'https://' + host[len('http://') :]
-    return host
-
-
-def _parse_mode_opensearch(mode_raw: str) -> str:
-    """Parse OpenSearch mode config into MODE_INDEX or MODE_VSTORE."""
-    mode = (str(mode_raw or '').strip()).lower()
-    if mode in ('false', 'index', ''):
-        return MODE_INDEX
-    if mode in ('true', 'vstore'):
-        return MODE_VSTORE
-    raise ValueError(f'Invalid mode: {mode_raw}')
-
-
-def _parse_mode_elasticsearch(mode_raw: Any) -> str:
-    """Parse Elasticsearch mode config (bool or string) into MODE_INDEX or MODE_VSTORE."""
-    if isinstance(mode_raw, bool):
-        return MODE_VSTORE if mode_raw else MODE_INDEX
-    mode = str(mode_raw).strip().lower()
-    if mode in ('false', 'index', ''):
-        return MODE_INDEX
-    if mode in ('true', 'vstore', 'vector_database'):
-        return MODE_VSTORE
-    return MODE_VSTORE
-
-
-class IGlobal(IGlobalTransform):
+class IGlobal(IGlobalBase):
     """
     Global state for the index_search node.
 
     Holds either an Elasticsearch Store or an OpenSearch client, plus shared
-    search options (match operator, highlight, etc.). Backend is chosen from
-    config at beginGlobal().
+    search options (match operator, highlight, etc.). The backend follows the
+    registration the node runs under.
     """
 
     backend: str = ''
@@ -118,266 +135,260 @@ class IGlobal(IGlobalTransform):
     score: float = 0.0
 
     def beginGlobal(self) -> None:
-        """Initialize backend (Elasticsearch or OpenSearch) from node config."""
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Initialize the backend (Elasticsearch or OpenSearch) from the resolved config."""
         self._ensure_dependencies()
         bag = self.IEndpoint.endpoint.bag
-        connConfig = self.getConnConfig()
-        self.backend = _resolve_provider(connConfig, self.glb.logicalType)
+        # The resolved config: defaults applied, the active branch flattened
+        config = self.config
+        self.backend = resolve_backend(self.config.node.provider)
         debug(f'Index search backend: {self.backend}')
 
         if self.backend == BACKEND_ELASTICSEARCH:
-            self._begin_elasticsearch(connConfig, bag)
-        elif self.backend == BACKEND_OPENSEARCH:
-            self._begin_opensearch(connConfig)
+            self._begin_elasticsearch(config, bag)
         else:
-            raise Exception(f'Unknown index search backend: {self.backend}')
+            self._begin_opensearch(config)
 
-    def _begin_elasticsearch(self, connConfig: Dict[str, Any], bag: Dict[str, Any]) -> None:
-        """Initialize Elasticsearch backend and load search options."""
+    def _begin_elasticsearch(self, config: Mapping, bag: dict) -> None:
+        """Open the Elasticsearch store and load the search options."""
         from .elasticsearch_store import Store
 
         self.store = None
-        self.store = Store(self.glb.logicalType, connConfig, bag)
-        mode_val = connConfig.get('store_mode') if 'store_mode' in connConfig else connConfig.get('mode', MODE_VSTORE)
-        self.mode = _parse_mode_elasticsearch(mode_val)
-        debug(f'Elasticsearch mode: {self.mode}')
+        # An Elastic Cloud deployment reaches its cluster on the node's Elasticsearch
+        # connection (the service's credentials.when names the same two types); a
+        # self-managed one at its own host and port, with no connection
+        on_connection = config['profile'] in CONNECTION_PROFILES
+        creds = self.server.credentials('elasticsearch') if on_connection else None
+        self.store = Store(self.config.node.provider, config, bag, creds)
 
-        self.search_enabled = bool(connConfig.get('search', False))
-        if self.search_enabled or self.mode == MODE_INDEX:
-            self._load_search_flags(connConfig)
+        # A start that fails from here on closes the store's client before the failure goes up
+        try:
+            self._check_elasticsearch(config, on_connection)
+        except BaseException:
+            self._close_elasticsearch()
+            raise
 
-        subKey = f'{self.store.host}/{self.store.port}/{self.store.index}'
-        super().beginGlobal(subKey)
-
-    def _begin_opensearch(self, connConfig: Dict[str, Any]) -> None:
-        """Initialize OpenSearch client and load search options."""
-        from .opensearch_client import OpenSearchClient
-
-        host = (connConfig.get('host') or '').strip()
-        collection = (connConfig.get('collection') or '').strip()
-        vector_dim = int(connConfig.get('dim') or 0)
-        score = float(connConfig.get('score') or 0.0)
-        auth_cfg = connConfig.get('auth') if isinstance(connConfig.get('auth'), dict) else {}
-        username = (auth_cfg.get('username') or connConfig.get('username') or '').strip()
-        password = auth_cfg.get('password') or connConfig.get('password') or ''
-
-        use_auth = auth_cfg.get('enabled')
-        if use_auth is None:
-            use_auth = bool(username or password)
-
-        if use_auth:
-            # An unfilled password names the missing variable instead of reaching the server.
-            check_credential_resolved(self.glb.logicalType, 'password', password)
-
-        normalized_host = _normalize_opensearch_host(host, bool(use_auth))
-        debug(f'OpenSearch client init host={normalized_host} collection={collection} auth={use_auth}')
-        self.client = OpenSearchClient(
-            host=normalized_host,
-            username=username if use_auth else None,
-            password=password if use_auth else None,
-            verify_certs=False,
-            ssl_show_warn=False,
+    def _check_elasticsearch(self, config: Mapping, on_connection: bool) -> None:
+        """Make the store's first call to the server, then load the search options."""
+        # The save no longer probes: the start names what fails every call
+        if on_connection:
+            field = 'Elasticsearch connection'
+            unreachable = "Elasticsearch: could not reach Elasticsearch ({reason}): check the node's " + field
+        else:
+            field = 'Deployment Type'
+            unreachable = "Elasticsearch: could not reach Elasticsearch ({reason}): check the node's Host and Port"
+        # elasticsearch-py's info() takes no timeout; options() returns a copy of
+        # the client on the same transport with its own request timeout and
+        # retry settings (elasticsearch 8.19 _sync/client/__init__.py:503,
+        # request_timeout at :511, max_retries, retry_on_status and
+        # retry_on_timeout at :513-515). The timeout bounds one attempt and the
+        # transport retries 3 times (429, 502, 503 and 504 among them), so the
+        # probe makes one attempt; the store's own calls keep their retries
+        client = self.store.client
+        self._check_reachable(
+            lambda: client.options(
+                request_timeout=START_CHECK_TIMEOUT,
+                max_retries=0,
+                retry_on_status=(),
+                retry_on_timeout=False,
+            ).info(),
+            "Elasticsearch: Elasticsearch refused the key: check the node's " + field,
+            unreachable,
         )
 
-        self.mode = _parse_mode_opensearch(connConfig.get('mode'))
-        self.collection = collection
-        self.host = normalized_host
-        self.vector_dim = vector_dim
-        self.score = score
+        self.mode = config['mode']
+        debug(f'Elasticsearch mode: {self.mode}')
+        self._load_search_flags(config)
 
-        self.search_enabled = bool(connConfig.get('search', False))
-        if self.search_enabled:
-            self._load_search_flags(connConfig)
+    def _opensearch_connection(self) -> tuple:
+        """
+        The OpenSearch connection's server URL, user, password and CA, fetched from the server for this control.
 
-        subKey = f'{normalized_host}/{collection}'
-        debug(f'OpenSearch beginGlobal host={normalized_host} collection={collection}')
-        super().beginGlobal(subKey)
+        Returns:
+            ``(url, username, password, ca_pem)``; the password as the connection holds it.
 
-    def validateConfig(self) -> None:
-        """Validate node config at save-time (fast probe). Backend is auto-detected."""
-        self._ensure_dependencies()
-        connConfig = self.getConnConfig()
-        provider = _resolve_provider(connConfig, self.glb.logicalType)
-        if provider == BACKEND_ELASTICSEARCH:
-            self._validate_elasticsearch()
+        Raises:
+            ValueError: No connection could be had (the server's words, and what to do), or its URL or user is empty.
+                Never quotes the password.
+        """
+        try:
+            fields = self.server.credentials(OPENSEARCH_CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'OpenSearch signs in with an OpenSearch connection, but none could be had ({e}); choose a connection '
+                'for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        url = str(fields.get('url') or '').strip()
+        username = str(fields.get('username') or '').strip()
+        if not url:
+            raise ValueError("OpenSearch: the OpenSearch connection's URL is empty")
+        if not username:
+            raise ValueError("OpenSearch: the OpenSearch connection's username is empty")
+        return url, username, str(fields.get('password') or ''), str(fields.get('caCertificate') or '')
+
+    def _begin_opensearch(self, config: Mapping) -> None:
+        """Open the OpenSearch client and load the search options."""
+        from .opensearch_client import OpenSearchClient
+
+        on_connection = config['auth'] == 'connection'
+        ca_pem = ''
+        setting = 'Host'
+        if on_connection:
+            # The node's OpenSearch connection: its server, user, password and CA. The node's Host is not used:
+            # the login goes only to the connection's server, reached over HTTPS as basic authentication is
+            use_auth = True
+            url, username, password, ca_pem = self._opensearch_connection()
+            host = url
+            setting = "OpenSearch connection's URL"
         else:
-            self._validate_opensearch()
+            use_auth = config['auth'] == 'basic'
+            username = (config['username'] or '').strip() if use_auth else None
+            password = config['password'] if use_auth else None
+            host = config['host']
 
-    def _validate_elasticsearch(self) -> None:
-        """Validate Elasticsearch config with a quick cluster health check."""
+        self.host = normalize_opensearch_host(host, use_auth, setting)
+        self.collection = (config['collection'] or '').strip()
+        self.mode = config['mode']
+        # The vector-store branch carries the dimension and the score
+        self.vector_dim = int(config['dim']) if 'dim' in config else 0
+        self.score = float(config['score']) if 'score' in config else 0.0
+        debug(f'OpenSearch client init host={self.host} collection={self.collection} auth={use_auth}')
+        # The server's certificate is always verified; nothing turns verification off. A cluster with a private
+        # or self-signed certificate needs its CA trusted by the server (its outbound CA setting), which the
+        # shared outbound helper adds beside the usual roots for an https host; until it is, the start check
+        # below fails as TLS refused
+        connect = {'host': self.host, 'username': username, 'password': password, 'verify_certs': True}
+        if self.host.lower().startswith('https://'):
+            # A connection's own CA is trusted beside the usual roots and the operator's, never instead of them
+            trust = ssl_context(extra_pem=ca_pem) if ca_pem else with_operator_roots(True)
+            if trust is not True:
+                # opensearch-py takes a context in place of verify_certs: it verifies the certificate and its name
+                connect = {'host': self.host, 'username': username, 'password': password, 'ssl_context': trust}
+        self.client = OpenSearchClient(**connect)
+
+        # A start that fails from here on closes the client before the failure goes up
         try:
-            config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            host = (config.get('host') or '').strip()
-            port = int(config.get('port', 0))
-            apikey = (config.get('apikey') or '').strip()
-            index = (config.get('index') or '').strip()
-            mode = config.get('mode', 'self-managed')
-
-            # Do not send a ${...} the engine left unfilled to the server as the key:
-            # its reply would say the key is wrong, not which variable is missing.
-            if warn_if_credential_unresolved(self.glb.logicalType, 'apikey', apikey, self.glb.connConfig):
-                return
-
-            if not INDEX_NAME_RE.fullmatch(index):
-                warning(
-                    "Index name is invalid. Use 1-255 lowercase chars: letters, digits, '_', '-', '.'; no '/' or spaces"
-                )
-                return
-            if port == 0:
-                warning('Port cannot be 0')
-                return
-
-            from elasticsearch import Elasticsearch  # type: ignore
-
-            if host.startswith('http://') or host.startswith('https://'):
-                url = f'{host}:{port}'
+            # The save no longer pings the server: the start names what fails every call
+            if on_connection:
+                field = 'OpenSearch connection'
             else:
-                is_local = host == 'localhost' or host.startswith('127.') or mode == 'self-managed'
-                scheme = 'http' if is_local else 'https'
-                url = f'{scheme}://{host}:{port}'
-
-            client = Elasticsearch([url], api_key=(apikey or None), request_timeout=10)
+                field = 'Username and Password' if use_auth else 'Authentication'
+            # opensearch-py's query_params wrapper moves request_timeout into the
+            # call's params, which the transport reads as that request's timeout
+            # (opensearch-py 3.2 client/utils.py:166, transport.py:512). The timeout
+            # bounds one attempt, and the transport retries a connection error and
+            # 502, 503 and 504 up to max_retries (3) times; opensearch-py has no
+            # per-call retry setting (no options(), and perform_request reads the
+            # transport's own max_retries, transport.py:414), so the probe runs on
+            # a client of its own that makes one attempt, closed after it. The
+            # store's client keeps its retries
+            probe = OpenSearchClient(**connect, max_retries=0, retry_on_status=(), retry_on_timeout=False)
             try:
-                client.cluster.health()
+                client = probe.client
+                self._check_reachable(
+                    lambda: client.info(request_timeout=START_CHECK_TIMEOUT),
+                    "OpenSearch: OpenSearch refused the sign-in: check the node's " + field,
+                    "OpenSearch: could not reach OpenSearch ({reason}): check the node's "
+                    + ('OpenSearch connection' if on_connection else 'Host'),
+                )
             finally:
-                try:
-                    client.close()
-                except Exception:
-                    pass
-        except Exception as e:
-            warning(_format_error(e))
+                probe.close()
 
-    def _validate_opensearch(self) -> None:
-        """Validate OpenSearch config and optionally ping the host."""
-        try:
-            connConfig = self.getConnConfig()
-            host = (connConfig.get('host') or '').strip()
-            collection = (connConfig.get('collection') or '').strip()
-            vector_dim = int(connConfig.get('dim') or 0)
-            score = connConfig.get('score') or 0.0
-            auth_cfg = connConfig.get('auth') if isinstance(connConfig.get('auth'), dict) else {}
-            username = (auth_cfg.get('username') or connConfig.get('username') or '').strip()
-            password = auth_cfg.get('password') or connConfig.get('password') or ''
-            use_auth = auth_cfg.get('enabled')
-            if use_auth is None:
-                use_auth = bool(username or password)
-            use_auth = bool(use_auth)
-
-            if not host:
-                warning('Host is required for OpenSearch')
-                return
-            if collection and not INDEX_NAME_RE.fullmatch(collection):
-                warning("Collection name is invalid. Use 1-255 chars: letters, digits, '_', '-', '.'; no '/' or spaces")
-                return
-            if use_auth:
-                if not username:
-                    warning('Username is required when basic auth is enabled')
-                    return
-                if not password:
-                    warning('Password is required when basic auth is enabled')
-                    return
-                # An unfilled password is reported as such, and the ping does not send it.
-                if warn_if_credential_unresolved(self.glb.logicalType, 'password', password):
-                    return
-
-            normalized_host = _normalize_opensearch_host(host, use_auth)
-            from .opensearch_client import OpenSearchClient
-
-            client = OpenSearchClient(
-                host=normalized_host,
-                username=username if use_auth else None,
-                password=password if use_auth else None,
-                verify_certs=False,
-                ssl_show_warn=False,
-            )
-            mode = _parse_mode_opensearch(connConfig.get('mode'))
-
-            if mode == MODE_VSTORE:
-                if vector_dim <= 0:
-                    warning('Embedding dimension is required and must be > 0 for vector store mode')
-                    return
-                try:
-                    s_val = float(score)
-                    if s_val < 0 or s_val > 1:
-                        warning('Retrieval score must be between 0 and 1')
-                        return
-                except Exception:
-                    warning('Retrieval score must be a number')
-                    return
-            elif connConfig.get('search'):
-                self._load_search_flags(connConfig)
-
-            if not client.ping():
-                warning('Unable to reach OpenSearch at provided host')
-            else:
-                debug(f'Ping succeeded for host={normalized_host} auth={use_auth}')
-        except ValueError:
+            self._load_search_flags(config)
+        except BaseException:
+            self._close_opensearch()
             raise
+        debug(f'OpenSearch beginGlobal host={self.host} collection={self.collection}')
+
+    def _check_reachable(
+        self,
+        first_call: Callable[[], object],
+        refused: str,
+        unreachable: str,
+    ) -> None:
+        """
+        Make the node's first call to the server and name what fails every call after it.
+
+        The call is ``info()`` with its own ``START_CHECK_TIMEOUT`` and no
+        retries, so a host that never answers stops the start in the probe's
+        10 seconds rather than the store client's 60; ``info()`` raises where a ping answers
+        False. A refused credential, TLS, a timeout or no connection is raised
+        as one fixed sentence that carries neither the host, the credential
+        nor the client's text (that stays chained, for the log). Any other
+        answer (a 403 for a key scoped to an index, a server that does not
+        serve its root) means the server is there: the start goes on and the
+        calls meet what they meet, as before the save stopped probing.
+
+        Args:
+            first_call: Calls ``info()`` on the raw Elasticsearch or OpenSearch client, bounded.
+            refused: The sentence for a refused credential.
+            unreachable: The sentence for the other reasons, with a ``{reason}`` slot.
+
+        Raises:
+            RuntimeError: The server refused the credential or could not be reached.
+        """
+        try:
+            first_call()
         except Exception as e:
-            warning(_format_error(e))
+            reason = _first_use_reason(e)
+            if reason is None:
+                debug(f'Index search: the server answered the first call with {type(e).__name__}')
+                return
+            if reason == 'refused the key':
+                raise RuntimeError(refused) from e
+            raise RuntimeError(unreachable.format(reason=reason)) from e
 
     def endGlobal(self) -> None:
-        """Release store or client and clear references."""
+        """Close the store's client or the OpenSearch client and clear the references."""
         if self.backend == BACKEND_ELASTICSEARCH:
-            self.store = None
+            self._close_elasticsearch()
         elif self.backend == BACKEND_OPENSEARCH:
-            if self.client is not None:
-                try:
-                    self.client.close()
-                except Exception:
-                    pass
-            self.client = None
+            self._close_opensearch()
             debug('OpenSearch endGlobal cleaning up client')
 
+    def _close_elasticsearch(self) -> None:
+        """Close the Elasticsearch store's client and drop the store; a client that will not close is let go."""
+        store, self.store = self.store, None
+        if store is None:
+            return
+        try:
+            store.close()
+        except Exception as e:
+            debug(f'Error closing Elasticsearch client: {type(e).__name__}')
+
+    def _close_opensearch(self) -> None:
+        """Close the OpenSearch client and drop it; a client that will not close is let go."""
+        client, self.client = self.client, None
+        if client is None:
+            return
+        try:
+            client.close()
+        except Exception as e:
+            debug(f'Error closing OpenSearch client: {type(e).__name__}')
+
     def _ensure_dependencies(self) -> None:
-        """Load node dependencies once (shared by Elasticsearch and OpenSearch backends)."""
+        """Load the node dependencies once (shared by the Elasticsearch and OpenSearch backends)."""
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
-    def _load_search_flags(self, connConfig: Dict[str, Any]) -> None:
-        """Load search options from config (match operator, slop, highlight, fragment size)."""
-        from .constants import VALID_MATCH_OPERATORS
+    def _load_search_flags(self, config: Mapping) -> None:
+        """Read the text-search options: match operator, slop, highlight, fragment size.
 
-        match_operator_raw = (connConfig.get('matchOperator') or connConfig.get('match_operator') or '').strip().lower()
-        if match_operator_raw not in (*VALID_MATCH_OPERATORS, ''):
-            warning(f"matchOperator must be 'and', 'or', or 'exact'; got: {match_operator_raw}")
-            match_operator_raw = ''
-        self.search_match_operator = match_operator_raw or 'or'
-
-        try:
-            slop_val = connConfig.get('slop')
-            self.search_exact_slop = int(slop_val or 0) if self.search_match_operator == 'exact' else 0
-        except Exception:
-            self.search_exact_slop = 0
-
-        self.search_highlight_enabled = bool(connConfig.get('highlight', False))
-        if self.search_highlight_enabled:
-            self.search_highlight_fragment_size = int(
-                connConfig.get('fragment_size') or DEFAULT_HIGHLIGHT_FRAGMENT_SIZE
-            )
+        They apply only while the customize switch (``search``) is on; off, the
+        class defaults stand. The schema validated the values (the operator is
+        an enum, slop and the fragment size are bounded integers), so they are
+        read as they are.
+        """
+        self.search_enabled = bool(config['search'])
+        if not self.search_enabled:
+            return
+        self.search_match_operator = config['matchOperator']
+        self.search_exact_slop = int(config['slop']) if self.search_match_operator == 'exact' else 0
+        self.search_highlight_enabled = bool(config['highlight'])
+        self.search_highlight_fragment_size = int(config['fragment_size'])
         debug(
-            f'Search options: enabled={self.search_enabled} matchOperator={self.search_match_operator} slop={self.search_exact_slop} highlight={self.search_highlight_enabled} fragment_size={self.search_highlight_fragment_size}'
+            f'Search options: enabled={self.search_enabled} matchOperator={self.search_match_operator} '
+            f'slop={self.search_exact_slop} highlight={self.search_highlight_enabled} '
+            f'fragment_size={self.search_highlight_fragment_size}'
         )
-
-
-def _format_error(e: Exception) -> str:
-    """Concise error string for Elasticsearch / OpenSearch exceptions.
-
-    The elasticsearch and opensearch Python clients attach a dict at
-    ``e.info`` shaped like ``{'error': {'reason': '...'}}`` for query
-    errors. Pull the inner ``reason`` so the agent sees one useful
-    sentence instead of the full nested response. Falls back to
-    ``str(e).strip()`` for any exception that does not match that shape.
-    """
-    info = getattr(e, 'info', None)
-    if isinstance(info, dict):
-        error = info.get('error')
-        if isinstance(error, dict):
-            reason = error.get('reason')
-            if isinstance(reason, str) and reason.strip():
-                return reason.strip()
-    return str(e).strip()

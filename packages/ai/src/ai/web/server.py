@@ -49,6 +49,7 @@ Usage::
 """
 
 import os
+import secrets
 import signal
 import sys
 import threading
@@ -57,7 +58,7 @@ import uvicorn
 import asyncio
 import importlib
 import time
-from dotenv import load_dotenv
+from ai.common.server_env import load_server_dotenv
 from contextlib import asynccontextmanager, contextmanager
 from typing import Dict, Any, Callable, Awaitable, List, Optional, Set, Union, Tuple
 from fastapi import FastAPI, Request, Response
@@ -94,6 +95,63 @@ __all__ = ['WebServer', 'AccountInfo']
 # Shared definition: the task node prints the same art at launch so the run
 # log's console opens with it.
 from ai.logo import LOGO as logo
+
+
+def _ensure_signing_key() -> None:
+    """
+    Give this process a key for its ``/task/fetch`` links when the operator set none.
+
+    A fetch link is a signed claim for a store path, so its key must be one no
+    one outside the process can know. With ``RR_SIGNING_KEY`` unset or empty a
+    random key is drawn and published in this process's environment, where the
+    minting side (``ai.account.file_store``) and the verifying side
+    (``ai.modules.task.fetch``) both read it. No task receives it: the name is
+    one the engine never passes to a subprocess
+    (``task_engine.CONST_SUBPROCESS_ENV_NEVER``).
+
+    The key lives as long as the process: links it signed stop verifying at the
+    next start, and a second engine process cannot verify them at all. An
+    operator who needs either sets ``RR_SIGNING_KEY``.
+
+    Returns:
+        None. ``os.environ['RR_SIGNING_KEY']`` is non-empty afterwards.
+    """
+    # An operator's key is used as it is, and so is the one an earlier
+    # WebServer of this process drew: links already handed out stay valid
+    if os.environ.get('RR_SIGNING_KEY'):
+        return
+
+    # 48 random bytes, well past what HS256 needs; drawn before any route is
+    # served, so no link is ever minted or verified without it
+    os.environ['RR_SIGNING_KEY'] = secrets.token_urlsafe(48)
+
+    # Say so once, without the key: the operator learns why links die at a restart
+    warning(
+        'RR_SIGNING_KEY is not set: signing /task/fetch links with a key made for this process. '
+        'Links will not survive a restart; set RR_SIGNING_KEY to keep them valid.'
+    )
+
+
+def _url_host(host: str) -> str:
+    """
+    Write a bind host the way a URL's authority holds it: an IPv6 literal in brackets, exactly once.
+
+    ``RR_BASE_URL`` is built as ``scheme://host:port``; an unbracketed IPv6
+    literal (``::1``) makes the port indistinguishable from the address, so
+    no client can parse the URL.
+
+    Args:
+        host: The configured bind host: a name, an IPv4 or IPv6 literal, or an
+            IPv6 literal already in brackets.
+
+    Returns:
+        str: The host in URL form; a name or an IPv4 literal unchanged.
+    """
+    # A host already in brackets is in URL form: take the literal out so it is bracketed once
+    bare = host[1:-1] if host.startswith('[') and host.endswith(']') else host
+
+    # Only an IPv6 literal holds a colon; names and IPv4 literals are written as they are
+    return f'[{bare}]' if ':' in bare else bare
 
 
 def _is_restorable_signal_handler(handler: Any) -> bool:
@@ -146,6 +204,38 @@ def _build_signal_safe_capture(server: uvicorn.Server):
                 signal.raise_signal(captured_signal)
 
     return capture_signals
+
+
+def _build_bound_port_publisher(server: uvicorn.Server, on_bound: Callable[[], Any]):
+    """
+    Wrap ``server.startup`` so ``on_bound`` runs as soon as the listening sockets exist.
+
+    uvicorn binds its sockets inside ``Server.startup``, after the lifespan
+    startup hook, so with ``port=0`` the port the OS assigned is unknown until
+    that call returns. Without this, the real port (and ``RR_BASE_URL``, which
+    ``FileStore.get_url`` needs for a local store's fetch links) was resolved
+    only when an HTTP task route happened to call ``WebServer.get_port``; a
+    server driven over DAP alone (the test launchers and the IDE start engines
+    with ``--port=0``) never had it, and every ``files.url`` failed.
+
+    Args:
+        server: The uvicorn server whose ``startup`` is wrapped.
+        on_bound: Called once ``startup`` has bound at least one socket.
+
+    Returns:
+        The replacement coroutine function for ``server.startup``.
+    """
+    startup = server.startup
+
+    async def startup_then_publish(*args, **kwargs):
+        # Step 1: uvicorn's own startup: the lifespan hook, then the bind
+        await startup(*args, **kwargs)
+
+        # Step 2: the sockets exist; a startup that bound none has nothing to publish
+        if getattr(server, 'servers', None):
+            on_bound()
+
+    return startup_then_publish
 
 
 @asynccontextmanager
@@ -215,7 +305,15 @@ class WebServer:
         # environment from the engine (task_engine.filter_subprocess_env) and
         # must not pull the excluded names back in from the file.
         if kwargs.get('load_env', True):
-            load_dotenv(dotenv_path=exec_dir + '/.env')
+            # A variable the environment sets wins over the .env; a server secret it sets to nothing is unset,
+            # so the .env fills it (server_env.BLANK_IS_UNSET_SECRETS)
+            load_server_dotenv(exec_dir + '/.env')
+
+            # The engine's own server signs and verifies /task/fetch links: it
+            # needs a key before any route can run, and after the .env (the
+            # operator's key, when there is one) has been read. A task
+            # subprocess does neither, so it gets none.
+            _ensure_signing_key()
 
         # Authenticators, given an authorization string, return a structure of the decode key info
         self._authenticators: List[Callable[[str], Awaitable[Optional[AccountInfo]]]] = []
@@ -482,20 +580,16 @@ class WebServer:
         # Publish the server's base URL so components (e.g. FileStore JWT
         # signing) can construct URLs without needing a reference to the
         # web server instance.  Only set if not already overridden by the
-        # operator via .env or environment.
+        # operator via .env or environment. The IPv4 wildcard is published as
+        # localhost; any other host goes in as written, in URL form.
         self._base_url_scheme = 'https' if ssl_certfile else 'http'
-        self._base_url_host = 'localhost' if host == '0.0.0.0' else host
+        self._base_url_host = 'localhost' if host == '0.0.0.0' else _url_host(host)
         if not os.environ.get('RR_BASE_URL'):
             if port != 0:
                 os.environ['RR_BASE_URL'] = f'{self._base_url_scheme}://{self._base_url_host}:{port}'
             # When port is 0 the OS assigns the real port at bind time;
-            # RR_BASE_URL will be set lazily by get_port() once resolved.
-
-        # RR_SIGNING_KEY (the FileStore URL-signing secret) is deliberately
-        # NOT provisioned here: the operator sets it in .env/.config like
-        # every other deployment secret, and when unset the readers fall
-        # back to CONST_DEFAULT_SIGNING_KEY (a self-describing development
-        # value) so a fresh install works out of the box.
+            # get_port() publishes RR_BASE_URL once uvicorn has bound (the
+            # startup wrapper below calls it then).
 
         # Setup the Uvicorn configuration
         config = uvicorn.Config(
@@ -523,6 +617,10 @@ class WebServer:
         signal_safe_capture = _build_signal_safe_capture(server)
         if signal_safe_capture is not None:
             server.capture_signals = signal_safe_capture
+
+        # Resolve the bound port (and publish RR_BASE_URL) the moment the
+        # sockets exist, not when the first HTTP task route asks for it
+        server.startup = _build_bound_port_publisher(server, self.get_port)
 
         return server
 
@@ -611,7 +709,7 @@ class WebServer:
         authenticators first, then falls back to the built-in account authenticator.
 
         Authentication Flow:
-        1. Extract authorization from header or query parameter
+        1. Extract authorization from the Authorization header
         2. Try each registered authenticator in order
         3. If all fail, try built-in account authentication
         4. On success: Store account info in request.state and return None
@@ -747,13 +845,13 @@ class WebServer:
         # Step 1: Extract Authorization Credentials
         # ============================================================================
 
-        # Try to get authorization from the Authorization header (standard approach)
+        # The credential rides the Authorization header and NOTHING else: a
+        # query-string credential lands in access logs, browser history and
+        # Referer headers, so ``?auth=`` is not honored on any HTTP door.
+        # (WebSocket clients authenticate with a DAP auth message after
+        # connecting; the shell's one-shot app-page hand-off is consumed
+        # client-side and never reaches a request.)
         authorization = request.headers.get('authorization', '')
-
-        # Fallback: Check query parameters for 'auth' (used by browsers/WebSocket clients
-        # that can't easily set custom headers)
-        if not authorization:
-            authorization = request.query_params.get('auth', None)
 
         # If no authorization credentials provided at all, reject immediately
         if not authorization:
@@ -814,9 +912,11 @@ class WebServer:
         """
         Get the port number on which the server is running.
 
-        Resolved lazily from the bound socket on first use: with port=0 the OS
+        Resolved from the bound socket on first use: with port=0 the OS
         assigns the real port at bind time, which uvicorn does *after* the
-        lifespan startup hook, so self._port is still 0 until a request arrives.
+        lifespan startup hook. The startup wrapper
+        (``_build_bound_port_publisher``) calls this right after the bind, so
+        the port and ``RR_BASE_URL`` are known before the first request.
 
         Returns:
             int: The port number actually bound by uvicorn.
@@ -1043,6 +1143,37 @@ class WebServer:
             # Invalidate the compiled cache so it is rebuilt on the next is_public_route() call
             self._compiled_private_paths = None
 
+    def remove_route(self, path: str) -> None:
+        """
+        Undo ``add_route`` for ``path``: its routes, their (method, path) registrations and its public and private entries.
+
+        For a module whose load is refused after it registered a route, so a
+        retry on the same server is not refused by what the first attempt
+        left. Every route at ``path`` goes, so every public and private entry
+        equal to it goes too: one call per method leaves one entry each, and
+        an entry left behind would classify whatever is registered there
+        next. A path with nothing registered is left alone.
+
+        Args:
+            path (str): The path exactly as it was passed to ``add_route``.
+        """
+        # Drop the routes (never the catch-all), then the pairs, so the path can be registered again
+        routes = self.app.router.routes
+        routes[:] = [route for route in routes if route is self._catch_all or getattr(route, 'path', None) != path]
+        if hasattr(self, '_registered_routes'):
+            self._registered_routes = {key for key in self._registered_routes if key[1] != path}
+        self.app.openapi_schema = None
+
+        if path in self._public_paths:
+            self._public_paths[:] = [entry for entry in self._public_paths if entry != path]
+            # Invalidate the compiled cache so it is rebuilt on the next is_public_route() call
+            self._compiled_public_paths = None
+
+        if path in self._private_paths:
+            self._private_paths[:] = [entry for entry in self._private_paths if entry != path]
+            # Invalidate the compiled cache so it is rebuilt on the next is_public_route() call
+            self._compiled_private_paths = None
+
     def add_catch_all(self, route: BaseRoute) -> None:
         """Register ``route`` to match after every other route, including routes ``add_route`` and ``add_raw_route`` add later.
 
@@ -1078,8 +1209,10 @@ class WebServer:
         # Known gap (tracked in rocketride-org/rocketride-server#3166):
         # a request already judged public on the old table (an unrouted path)
         # is routed on the new one, so for that instant a new private route
-        # can answer it unauthenticated. /use is admin-only; guard private
-        # routes if modules are loaded at runtime in production.
+        # can answer it unauthenticated. /use checks no role, but it exists
+        # only on a server built with standardEndpoints, which no production
+        # server is (eaas.py and node.py pass False); guard private routes
+        # before modules are loaded at runtime in production.
         routes = self.app.router.routes
         routes[:] = [route for route in routes if route is not self._catch_all] + [self._catch_all]
 
@@ -1147,9 +1280,9 @@ class WebServer:
         # Clean it up
         moduleName = moduleName.lower().strip()
 
-        # Validate against allowlist to prevent arbitrary module injection.
-        # Without this check, an attacker could load arbitrary Python modules
-        # via importlib.import_module(), leading to remote code execution.
+        # Validate against the allowlist: a request may select a module named on
+        # it (imported here if it is not loaded yet); any other name is refused
+        # before importlib.import_module() is reached.
         if moduleName not in ALLOWED_MODULES:
             raise ValueError(
                 f'Module {moduleName!r} is not allowed. Permitted modules: {", ".join(sorted(ALLOWED_MODULES))}'

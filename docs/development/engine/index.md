@@ -92,7 +92,12 @@ Path resolution supports `~` for the user home directory on both Unix and Window
 | `--serviceName NAME`    | Service name filter                              |
 
 `--testArgs`, `--nodeId`, and `--url.keystorenet` are options of the engine-lib
-test binaries, not of the engine executable.
+test binaries, not of the engine executable. `engtest` takes its Catch2
+arguments only from `--testArgs`, split on whitespace; `./builder
+engine:run-engtest --catch="monitor::sink::*"` passes them that way. A test
+name holding spaces is selected by a wildcard or a tag. Each `server:run-*test`
+action stages the test binaries and data into dist first, unless
+`server:copy-test-data` already ran in the same invocation.
 
 ### Logging Options
 
@@ -284,7 +289,7 @@ When extending the engine with Python (custom nodes, filter callbacks), Pydantic
 
 - **Boost** -- filesystem, threading
 - **OpenSSL** -- cryptography
-- **Python 3.10** -- optional, for Python integration
+- **Python 3.12** -- embedded (the vcpkg `python3` port); the interpreter that runs pipeline nodes and the AI modules
 - **Java** -- optional, for Tika document processing
 - **vcpkg packages** -- replxx, tinyxml2, crashpad, etc.
 
@@ -335,6 +340,28 @@ writes none. Turning one back into a stack trace (LLDB,
 GDB via `minidump-2-core`, or `minidump-stackwalk` against the shipped `.sym`
 store), generating and storing symbols, and the Windows/WinDbg path are all
 covered in [Crash reporting](crash-reporting.md).
+
+---
+
+## Billing
+
+What a pipeline's work costs in tokens, when it is charged, and who pays, on
+an engine of your own or one shared by a published pipeline, is covered in
+[Billing](billing.md).
+
+---
+
+## Outbound proxy and TLS trust
+
+Each node now reaches its provider itself, so the two egress proxy pages are
+gone:
+
+- Your own outbound proxy (`HTTPS_PROXY`, `NO_PROXY`): the operator setting is
+  `RR_OUTBOUND_PROXY` and `RR_OUTBOUND_CA_FILE`, on the self-hosting production
+  page, with the nodes it covers.
+- What the proxy trusted over TLS: the database doors trust the system's roots
+  plus `RR_OUTBOUND_CA_FILE`'s certificates. `RR_EGRESS_CA_BUNDLE` and the
+  libraries' CA variables are no longer read there.
 
 ---
 

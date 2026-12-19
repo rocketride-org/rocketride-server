@@ -43,28 +43,21 @@ The configured tool-server name defaults to `milvus`.
 
 `search` accepts an optional `filter` object honoring only `objectId`, `nodeId` and `parent`; any other key is rejected. `upsert` accepts an optional `metadata` object storing `nodeId`, `parent` and `chunkId`; `nodeId` defaults to `"vectordb_tool"`, `parent` to `"/"`, and `chunkId` to the document's position among the chunks sent for its object ID in the call (0 for the first), and an explicit `chunkId` may not repeat within the call.
 
-## Profiles
-
-Default: **Milvus cloud server** (`cloud`).
-
-| Profile | Default host | Default port |
-| --- | --- | --- |
-| Milvus cloud server **(default)** | Empty | `443` |
-| Your own Milvus server | `localhost` | `19530` |
-
 ## Configuration
 
-Choose the cloud or local profile first, then configure the host, port, and collection. The profile controls how the runtime forms the connection: cloud mode uses HTTPS and the token, while local mode uses HTTP with the configured host and port. Most installations only need to name the destination collection and replace the cloud endpoint or the local defaults.
+Configure the collection, the retrieval score and the tool-server name; where the server is belongs to the connection.
 
-### Host, port, and API key
+### Connection
 
-The driver trims whitespace, removes a leading `http://` or `https://`, and removes
-trailing slashes from the host you enter. For cloud mode it always constructs an
-HTTPS URI and supplies the trimmed API key as the Milvus token; for local mode it
-constructs an HTTP URI from host and port without a token. Use the cloud profile
-only for an endpoint that accepts that HTTPS/token connection. A connection error
-at startup usually means that the selected profile does not match the endpoint,
-or that the host was entered with an incompatible port.
+The node reaches Milvus through an Agent Connections connection of the `milvus` type, which each level (a person, a team, the workspace) chooses for the node in Settings > Agent Connections. The node's config holds no server and no key; a run whose node has no Milvus connection chosen is refused at start.
+
+The connection holds:
+
+- **URL**: the cluster's address with the port it answers gRPC on, for example `https://<cluster>.zillizcloud.com` (port 443 unless the URL names another) or `http://<host>:19530` for your own Milvus.
+- **API key or token**: a Zilliz Cloud API key, or `user:password` for a Milvus with authentication on. Leave it empty for a Milvus that takes no key; the calls then carry no `authorization` at all.
+- **CA certificate**: optional, the PEM certificate of the CA that issued the cluster's certificate, for a cluster behind a private CA. The cluster's certificate is checked against it; without one, against the usual public roots.
+
+The node fetches its connection when the pipeline starts and builds pymilvus's own client from it, which calls the cluster over gRPC with the key in each call's metadata. Milvus checks each call against the key's privileges: the node reaches every collection, and can do everything, the key can, so give the node a key limited to its collections.
 
 ### Collection
 
@@ -72,19 +65,13 @@ The collection is the destination for stored chunks. The save-time probe accepts
 
 ### Similarity and retrieval score
 
-The runtime accepts `L2`, `IP`, `COSINE`, `JACCARD`, `HAMMING`, or `BM25` as the similarity setting, defaulting to `COSINE`; another value stops initialization. It builds the vector index using this metric, so select the metric that matches the embeddings already in the collection before writing its first data. Changing it later does not rebuild an existing index.
+The metric is not configurable: the driver builds every vector index with `COSINE`, and the score conversion assumes it. A collection whose index was built earlier with another metric keeps it; recreate it under a new collection name to get scores on the cosine scale.
 
-The retrieval score defaults to `0.5` and filters converted result scores. For cosine results the driver converts the returned distance to `(distance + 1) / 2`; for other metrics it applies a sigmoid conversion. Raise the score when retrieved context is noisy or unrelated; lower it when the expected source material is absent. The tradeoff is recall versus the amount of weak context passed downstream, and a threshold can only be meaningful with the same metric used to create the collection.
+The retrieval score (`score`, default `0.7`) filters converted result scores. The driver converts the returned cosine value to `(distance + 1) / 2`. Raise the score when retrieved context is noisy or unrelated; lower it when the expected source material is absent. The tradeoff is recall versus the amount of weak context passed downstream.
 
 ### Write batch size and timeout
 
-The driver uses a 60-second connection timeout and writes chunks in batches of
-50 by default. These settings are read from the node configuration even though
-most deployments can leave them alone. Increase a batch size only when a larger
-write has been demonstrated to be reliable for the endpoint; reduce it when
-bulk writes fail partway through or the service cannot absorb the requested
-load. Increase the timeout for a slow but healthy remote service, rather than
-using it to mask a host, port, or authentication mismatch.
+The driver uses a fixed 60-second connection timeout and writes chunks in batches of 50. Neither is a node setting. The timeout bounds connecting (and reconnecting after the channel fails), and a document removal; other calls carry no deadline of their own. A timeout at startup points at a connection whose URL, port or key does not match the server, or a remote service too slow to answer within that window.
 
 ### Tool Server Name
 
@@ -92,7 +79,7 @@ The tool-server name defaults to `milvus` and labels this store in tool-response
 
 ## Authentication
 
-For a cloud profile, provide the API key; the runtime passes it as the Milvus token. The local profile connects with the configured host and port without a token.
+The key is the connection's (see Connection): the node reads none from its config, the environment or a file.
 
 ## Notes
 

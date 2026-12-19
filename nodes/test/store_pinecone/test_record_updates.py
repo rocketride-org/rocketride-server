@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
 import types
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -131,6 +132,7 @@ def _make_store(vectors: list[dict]) -> tuple[object, MockIndex]:
     store = Store.__new__(Store)
     store.collection = _INDEX_NAME
     store.client = client
+    store._index_lock = threading.Lock()
     store.doesCollectionExist = lambda *_a, **_kw: True
     return store, index
 

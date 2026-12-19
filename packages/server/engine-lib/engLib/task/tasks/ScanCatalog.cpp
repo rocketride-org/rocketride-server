@@ -95,12 +95,18 @@ Error Task::ScanCatalog::flushTask() noexcept {
         return ccode;
     }
 
-    // Notify the monitor
-    MONITOR(
-        infoFmt,
-        R"({"count": {}, "size": {}, "segmentName": "{}", "serviceKey": "{}"})",
-        m_batchCount.count.asNumber(), m_batchCount.size.asBytes(),
-        m_batchStream->path().fileName(), scanServiceKey);
+    // Notify the monitor. BUILT, not formatted into text that is then
+    // parsed: a segment name or a service key carrying a quote, a brace or a
+    // backslash made that text unparseable, and the json writer escapes what
+    // a format string would have pasted
+    json::Value notice;
+    notice["count"] = m_batchCount.count.asNumber();
+    notice["size"] = m_batchCount.size.asBytes();
+    notice["segmentName"] = (TextView)m_batchStream->path().fileName();
+    // _ts because the key is an iText (a case-insensitive string, scan.hpp):
+    // json::Value takes a Text and has no assignment from that type
+    notice["serviceKey"] = _ts(scanServiceKey);
+    MONITOR(info, notice);
 
     // Reset this batches count and size
     m_batchCount.count = 0;

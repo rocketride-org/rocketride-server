@@ -1,6 +1,7 @@
 {
 	"title": "Luxor Sandbox",
-	"protocol": "tool_tenki://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_tenki://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -9,33 +10,48 @@
 	"prefix": "tenki",
 	"icon": "luxor.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_tenki",
-	"description": ["Gives agents a disposable Luxor Sandbox Linux VM for running code and shell commands, editing files and working with git repositories.", "One session, created on first use, is shared by every caller of a running pipeline: its files and installed packages are visible to all of them, so use one pipeline per user or trust boundary."],
+	"description": ["Gives agents a disposable Luxor Sandbox Linux VM for running code and shell commands, editing files and working with git repositories.", "Each caller gets a session of their own, created on their first tool call and kept for their later requests until Luxor pauses it at the maximum duration and discards it after the pause retention; no other caller sees its files."],
 	"tile": [],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Luxor Sandbox",
-				"apikey": ""
-			}
-		}
-	},
-	"fields": {
+	"propertyDefinitions": {
 		"tenki.apikey": {
 			"type": "string",
 			"title": "API Key",
+			"description": "Luxor workspace API key (starts with lx_), from the API Keys screen in the Luxor dashboard. A Tenki key (tk_) still works until 2027-01-01. Leave it empty to use a Luxor Sandbox connection (Settings > Agent Connections) instead.",
+			"secret": true,
+			"optional": true
+		},
+		"tenki_connection.apikey": {
+			"type": "string",
+			"title": "API Key",
 			"description": "Luxor workspace API key (starts with lx_), from the API Keys screen in the Luxor dashboard. A Tenki key (tk_) still works until 2027-01-01.",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"secret": true,
+			"required": true
+		},
+		"tenki_connection.base_url": {
+			"type": "string",
+			"title": "API URL",
+			"description": "The Luxor Sandbox API URL. Empty, Luxor's public API (https://api.luxor.ai); https://api.tenki.cloud is read as https://api.luxor.ai. The node sends the key only to this API and its sandbox gateway.",
+			"format": "url",
+			"default": "https://api.luxor.ai"
+		},
+		"tenki_connection.gateway_url": {
+			"type": "string",
+			"title": "Sandbox gateway URL",
+			"description": "A sandbox gateway of your own: its wss:// (or ws://) URL. Empty, the one Luxor's SDK derives from the API URL, such as wss://sandbox-gateway.luxor.ai for https://api.luxor.ai. The SDK sends the key to the gateway when it opens one.",
+			"format": "url"
 		},
 		"tenki.base_url": {
 			"type": "string",
 			"title": "API URL",
-			"description": "Luxor Sandbox API endpoint. Leave empty for the default (https://api.luxor.ai). https://api.tenki.cloud is read as https://api.luxor.ai; another tenki.cloud endpoint still works until 2027-01-01.",
+			"description": "Luxor Sandbox API endpoint. The default is Luxor's public endpoint. https://api.tenki.cloud is read as https://api.luxor.ai; another tenki.cloud endpoint still works until 2027-01-01.",
+			"default": "https://api.luxor.ai",
+			"minLength": 1
+		},
+		"tenki.gateway_url": {
+			"type": "string",
+			"title": "Sandbox gateway URL",
+			"description": "Luxor's sandbox gateway, a wss:// (or ws://) URL. Leave blank to derive it from the API URL as Luxor's SDK does, such as wss://sandbox-gateway.luxor.ai for https://api.luxor.ai. Set it only for a gateway of your own: it is where the LUXORAI_SANDBOX_GATEWAY_URL and TENKI_SANDBOX_GATEWAY_URL environment variables used to point, which the node no longer reads.",
 			"default": "",
 			"optional": true
 		},
@@ -66,7 +82,7 @@
 		"tenki.max_duration_minutes": {
 			"type": "integer",
 			"title": "Max Duration (minutes)",
-			"description": "How long a session may run before Luxor pauses it, set when the session is created, and the only thing that stops an unused session from billing compute: Luxor has no idle timeout. Size it as the cost backstop for a session the pipeline never shuts down, for example after an engine crash. A paused session keeps its files and memory, and the next tool call resumes it for another period of the same length, so this limits one stretch of running, not total spend. A pause cuts off any command still running, so keep it longer than the Execution Timeout.",
+			"description": "How long a caller's session may run before Luxor pauses it, set when the session is created, and the only thing that stops a session its caller stopped using from billing compute: Luxor has no idle timeout and nothing tells the node a caller has left. A paused session keeps its files and memory, and the caller's next tool call resumes it for another period of the same length, so this limits one stretch of running, not total spend. A pause cuts off any command still running, so keep it longer than the Execution Timeout.",
 			"default": 60,
 			"minimum": 1,
 			"maximum": 1440
@@ -74,7 +90,7 @@
 		"tenki.pause_retention_hours": {
 			"type": "integer",
 			"title": "Pause Retention (hours)",
-			"description": "How long Luxor keeps a paused session's memory and files before discarding them. Luxor's own default is seven days; a session the pipeline left behind should not hold its code that long. A resume within this time continues where the session left off.",
+			"description": "How long Luxor keeps a caller's paused session, memory and files, before discarding them. The node keeps the session's id for the caller for one running stretch plus this after their last request, but never more than seven days: the caller's request within that time resumes the session where it left off, and after it their next request starts a new, empty session. A retention near or above seven days is cut short by that cap, and a paused session the node no longer reaches stays on Luxor until this time ends. Luxor's own default is seven days; a session its caller left behind should not hold its code that long.",
 			"default": 24,
 			"minimum": 1,
 			"maximum": 8760
@@ -146,7 +162,7 @@
 		"tenki.toolGroups": {
 			"type": "array",
 			"title": "Tool groups",
-			"description": "Which groups of Luxor Sandbox tools this node publishes to the agent: <b>execution</b> (run commands and code), <b>filesystem</b> (write, edit, read and list files, make directories, and delete files or directories) and <b>git</b> (clone, check out, diff and log). <b>Leave this empty to publish all three</b> (12 tools). Naming groups publishes only those (this narrows what the agent is offered; it is not a security boundary, since git can run a command the agent configures inside the VM), and a value that names only unknown groups stops the pipeline at startup.",
+			"description": "Which groups of Luxor Sandbox tools this node publishes to the agent: <b>execution</b> (run commands and code), <b>filesystem</b> (write, edit, read and list files, make directories, and delete files or directories) and <b>git</b> (clone, check out, diff and log). <b>Leave this empty to publish all three</b> (12 tools). Naming groups publishes only those (this narrows what the agent is offered; it is not a security boundary, since git can run a command the agent configures inside the VM).",
 			"uniqueItems": true,
 			"items": {
 				"type": "string",
@@ -161,8 +177,10 @@
 			"optional": true
 		}
 	},
+	"properties": ["type", "tenki.apikey", "tenki.base_url", "tenki.gateway_url", "tenki.cpu_cores", "tenki.memory_mb", "tenki.disk_size_gb", "tenki.max_duration_minutes", "tenki.pause_retention_hours", "tenki.exec_timeout_secs", "tenki.max_output_chars", "tenki.image", "tenki.label", "tenki.secret_policies", "tenki.allow_domains", "tenki.git_auth_url", "tenki.git_auth_secret", "tenki.toolGroups"],
 	"test": {
 		"profiles": ["default"],
+		"connection": { "secretFields": { "apikey": "lx_test" } },
 		"outputs": [],
 		"cases": [
 			{
@@ -171,11 +189,23 @@
 			}
 		]
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Luxor Sandbox",
-			"properties": ["type", "tenki.apikey", "tenki.base_url", "tenki.cpu_cores", "tenki.memory_mb", "tenki.disk_size_gb", "tenki.max_duration_minutes", "tenki.pause_retention_hours", "tenki.exec_timeout_secs", "tenki.max_output_chars", "tenki.image", "tenki.label", "tenki.secret_policies", "tenki.allow_domains", "tenki.git_auth_url", "tenki.git_auth_secret", "tenki.toolGroups"]
-		}
-	]
+	//
+	// Optional:
+	//		The connection mode (no API key in the node): a Luxor Sandbox
+	//		connection the server holds, its key and, optionally, its API URL
+	//		and sandbox gateway. The node fetches it when it starts, with
+	//		self.server.credentials('tenki'), and sends the key only to the
+	//		connection's API URL (Luxor's public API when it names none) and
+	//		gateway (derived from that API URL when it names none); an API URL
+	//		or gateway of the node's own beside it is refused. A node with its
+	//		own key asks for no connection and runs as before. "when": only a
+	//		node whose key is absent, or empty once resolved (null), asks.
+	//
+	"credentials": {
+		"type": "tenki",
+		"label": "Luxor Sandbox",
+		"description": "Luxor Sandbox (api.luxor.ai), with a Luxor workspace API key (lx_...): Luxor's public API, or another at the connection's API URL, with an optional sandbox gateway of its own. The node sends the key only to that API URL and gateway.",
+		"properties": ["tenki_connection.apikey", "tenki_connection.base_url", "tenki_connection.gateway_url"],
+		"when": { "apikey": [null] }
+	}
 }

@@ -88,8 +88,22 @@ Opt<Text> getStr(TextView path) const noexcept(false) {
 
 void expandTree(const util::Vars &vars) noexcept(false);
 
+// THE %name% SUBSTITUTION ALONE over the tree, without the environment
+// expansion expandTree finishes each string with. Same walk, same strings:
+// what differs is only which of Vars' two steps is run.
+//
+// For a caller that has to see what a substitution pass WOULD produce
+// before the environment is read from it - a hosted engine refusing
+// $ENV[...] has to look at the tree the engine is about to expand, and
+// looking after expandTree is one step too late
+void expandVarsTree(const util::Vars &vars) noexcept(false);
+
 // Conversion and lookup apis
 private:
+// The one walk behind expandTree and expandVarsTree. `environment` picks
+// which of Vars' two steps each string gets
+void expandTreeStrings(const util::Vars &vars,
+                       bool environment) noexcept(false);
 template <typename T, typename... Args>
 ErrorOr<T> lookupInternal(TextView path, Args &&...args) const noexcept;
 

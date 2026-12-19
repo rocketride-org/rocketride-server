@@ -40,6 +40,8 @@
  */
 
 import { ReactElement, ReactNode } from 'react';
+import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
+import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
 
 import { IProject, IValidatePipelinePayload, IValidateResponse, ITaskStatus } from '../types';
 
@@ -98,21 +100,22 @@ export interface IFlowProviderProps {
 	googlePickerClientId?: string;
 
 	// --- Pipeline execution callbacks --------------------------------------
-	/** Runs a pipeline: host saves to disk then executes. */
-	onRunPipeline?: (source: string, project: IProject) => void;
+	/** Runs a pipeline: host saves to disk then executes; resolves whether a run was started, when the host can tell (false: a prompt declined, a save cancelled or failed, a start refused). */
+	onRunPipeline?: (source: string, project: IProject) => void | Promise<boolean>;
 	/** Stops a running pipeline for the given source node. */
 	onStopPipeline?: (source: string) => void;
 	/** Opens the status page for a source node. */
 	onOpenStatus?: (source: string) => void;
 	/** Server host URL for replacing {host} placeholders in endpoint URLs. */
 	serverHost?: string;
+	/** Mints the owner's scoped key for one endpoint address (the endpoint modal's Create API key; plan 2.4). */
+	onCreateEndpointKey?: EndpointKeyMinter;
+	/** Opens a node's front end for its `open-tool` note (plan 3.6). */
+	onOpenTool?: OpenToolHandler;
 
 	/** Whether the host is connected to the server. */
 	isConnected?: boolean;
 	cloudConnectionConfigured?: boolean;
-
-	/** Whether the user has an active subscription. */
-	isSubscribed?: boolean;
 
 	/** Saved viewport to restore on load — passed separately, not in the project. */
 	initialViewport?: { x: number; y: number; zoom: number };
@@ -123,8 +126,6 @@ export interface IFlowProviderProps {
 	onOpenCloudSetup?: () => void;
 	onExport?: () => void;
 
-	/** Available ROCKETRIDE_* environment variable key names for autocomplete in config fields. */
-	envKeys?: string[];
 }
 
 // =============================================================================
@@ -143,7 +144,7 @@ export interface IFlowProviderProps {
  * </ReactFlowProvider>
  * ```
  */
-export function FlowProvider({ children, project, projectId, isReadonly, taskStatuses, componentPipeCounts, totalPipes, servicesJson, servicesJsonError, getNodeSchema, inventory, inventoryConnectorTitleMap, handleValidatePipeline, onContentChanged, onViewportChange, onUndo, onRedo, oauth2RootUrl, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onOpenLink, googlePickerDeveloperKey, googlePickerClientId, onRunPipeline, onStopPipeline, onOpenStatus, serverHost, isConnected, cloudConnectionConfigured, isSubscribed, initialViewport, isDirty, isNew, onSave, onOpenCloudSetup, onExport, envKeys }: IFlowProviderProps): ReactElement {
+export function FlowProvider({ children, project, projectId, isReadonly, taskStatuses, componentPipeCounts, totalPipes, servicesJson, servicesJsonError, getNodeSchema, inventory, inventoryConnectorTitleMap, handleValidatePipeline, onContentChanged, onViewportChange, onUndo, onRedo, oauth2RootUrl, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onOpenLink, googlePickerDeveloperKey, googlePickerClientId, onRunPipeline, onStopPipeline, onOpenStatus, serverHost, onCreateEndpointKey, onOpenTool, isConnected, cloudConnectionConfigured, initialViewport, isDirty, isNew, onSave, onOpenCloudSetup, onExport }: IFlowProviderProps): ReactElement {
 	return (
 		<FlowPreferencesProvider projectId={projectId} isReadonly={isReadonly}>
 			<FlowProjectProvider
@@ -173,17 +174,15 @@ export function FlowProvider({ children, project, projectId, isReadonly, taskSta
 				onRunPipeline={onRunPipeline}
 				onStopPipeline={onStopPipeline}
 				onOpenStatus={onOpenStatus}
-				serverHost={serverHost}
+				serverHost={serverHost} onCreateEndpointKey={onCreateEndpointKey} onOpenTool={onOpenTool}
 				isConnected={isConnected}
 				cloudConnectionConfigured={cloudConnectionConfigured}
-				isSubscribed={isSubscribed}
 				initialViewport={initialViewport}
 				isDirty={isDirty}
 				isNew={isNew}
 				onSave={onSave}
 				onOpenCloudSetup={onOpenCloudSetup}
 				onExport={onExport}
-				envKeys={envKeys}
 			>
 				<FlowGraphProvider>{children}</FlowGraphProvider>
 			</FlowProjectProvider>
