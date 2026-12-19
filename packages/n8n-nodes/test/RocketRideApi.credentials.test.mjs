@@ -29,6 +29,10 @@ describe('RocketRideApi credential', () => {
 		);
 	});
 
+	it('disables redirect following on the authenticated credential test request', () => {
+		expect(cred.test.request.disableFollowRedirect).toBe(true);
+	});
+
 	it('describes the key as an rr_ account key, never a pipeline or task key', () => {
 		const apiKey = cred.properties.find((p) => p.name === 'apiKey');
 		expect(apiKey.description).toContain('rr_');

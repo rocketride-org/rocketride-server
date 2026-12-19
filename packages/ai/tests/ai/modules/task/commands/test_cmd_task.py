@@ -187,6 +187,23 @@ async def test_on_execute_refuses_without_a_dev_team():
 
 
 @pytest.mark.asyncio
+async def test_on_execute_refuses_endpoints_scoped_key_without_trusted_attribution():
+    """Defense in depth: direct on_execute calls refuse endpoints-scoped keys before touching start_task."""
+    server = MagicMock()
+    server.start_task = AsyncMock()
+    account = _account_info()
+    account.endpoints = ['acme.pipe.src']
+    conn = _make_conn(account_info=account, server=server)
+    conn._trusted_attribution = None
+
+    with pytest.raises(PermissionError, match='^Command not permitted for an API key with an endpoints scope$'):
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+
+    conn.verify_team_permission.assert_not_called()
+    server.start_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_on_execute_requires_task_control_permission():
     """A PermissionError from the team permission check bubbles up after logging."""
     conn = _make_conn(account_info=_account_info())
@@ -408,6 +425,24 @@ async def test_on_terminate_denied_does_not_stop_the_task():
     # raises on any call, so without this the test would pass even if
     # on_terminate asked for the wrong right.
     conn.get_control.assert_called_once_with(request, 'task.control')
+    server.stop_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_on_terminate_refuses_credential_without_task_control_even_when_owner():
+    """on_terminate enforces the credential's own task.control grant on the owner's own run."""
+    server = MagicMock()
+    server.stop_task = AsyncMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = MagicMock(return_value=SimpleNamespace(key=CONTROL_ID))
+    conn.verify_permission = MagicMock(side_effect=PermissionError("Permission 'task.control' denied"))
+
+    request = {'arguments': {'token': CONTROL_ID}}
+    with pytest.raises(PermissionError, match="'task.control' denied"):
+        await TaskCommands.on_terminate(conn, request)
+
+    conn.verify_permission.assert_called_once_with('task.control')
+    conn.get_control.assert_not_called()
     server.stop_task.assert_not_awaited()
 
 

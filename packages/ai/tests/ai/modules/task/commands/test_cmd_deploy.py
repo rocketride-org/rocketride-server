@@ -1280,6 +1280,7 @@ class TestPersonalDeploy:
         # the membership here carries ZERO permissions, so any permission
         # path would raise — binding still succeeds into =user/<uid>, and the
         # publisher's dev team is STAMPED as the absolute billing team.
+        account_stub.deployments_versions.return_value = [{'version': 1}]
         conn = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}]))
         await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': '@me', 'version': 1})
         args = account_stub.deployments_deploy.await_args.args
@@ -1300,6 +1301,7 @@ class TestPersonalDeploy:
     async def test_team_deploy_stamps_its_own_team(self, account_stub):
         # A team audience is unambiguous — it bills itself, stamped at
         # pointer time so every row carries the one absolute answer.
+        account_stub.deployments_versions.return_value = [{'version': 1}]
         conn = _make_conn(_account_info())
         await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'version': 1})
         args = account_stub.deployments_deploy.await_args.args

@@ -15,7 +15,10 @@ from ...store import (
     StorageNotFoundError,
     StoreUnavailable,
     VersionMismatchError,
+    redact_store_name,
+    split_store_target,
     store_display_name,
+    store_display_url,
 )
 
 # botocore raises its OWN exception types for transport failures, and none of
@@ -96,14 +99,12 @@ class S3Store(IStore):
         super().__init__(url, secret_key)
 
         if not url.startswith('s3://'):
-            raise ValueError(f'Invalid S3 URL: {url}')
+            raise ValueError(f'Invalid S3 URL: {store_display_url(url)}')
 
         path_part = url[len('s3://') :]
-        parts = path_part.split('/', 1)
-        self._bucket = parts[0]
-        # A trailing '/' names the same prefix (``s3://bucket/tenant/`` is ``s3://bucket/tenant``); kept, every key
-        # would normalise to one that no longer starts with ``<prefix>/`` and be refused as a path traversal
-        self._prefix = parts[1].rstrip('/') if len(parts) > 1 else ''
+        # Keep any userinfo (including raw '/') inside the bucket name so it is masked instead of spilling into the
+        # prefix; also strip a trailing '/' on the prefix so keys remain under ``<prefix>/``
+        self._bucket, self._prefix = split_store_target(path_part, allow_legacy_s3=True)
 
         # Parse credentials
         self._access_key_id = None
@@ -217,11 +218,9 @@ class S3Store(IStore):
                 detail = f'{type(e).__name__}: {e}'
             reason = f'could not {step["name"]}: {detail}'
 
-            # The SDK can quote the bucket value whole (a ParamValidationError for a name it refuses); a URL that
-            # carries credentials before the bucket name would put them in the sentence, so the bucket is written
-            # there as the sentence names it
-            if self._bucket:
-                reason = reason.replace(self._bucket, store_display_name(self._bucket))
+            # The SDK can quote the bucket value whole (raw or percent-encoded, e.g. a ParamValidationError); a URL
+            # that carries credentials before the bucket name would put them in the sentence, so mask them there too
+            reason = redact_store_name(reason, self._bucket)
             raise StoreUnavailable(what, missing=False, reason=reason) from None
 
     @retry(

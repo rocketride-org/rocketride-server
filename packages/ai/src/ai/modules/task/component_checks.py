@@ -52,9 +52,33 @@ from .pipeline import (
 from .types import TaskError
 
 
+def _unused_github_pat_problem(provider: str, config: Dict[str, Any]) -> Optional[str]:
+    """Refuse a stored ``tool_github`` ``pat.token`` when no non-empty ``credentialMap`` is set."""
+    if provider not in ('tool_github', 'rocketride.tool_github'):
+        return None
+    auth_type = config.get('authType')
+    if auth_type is not None and auth_type != 'pat':
+        return None
+    cred_map = config.get('credentialMap')
+    if isinstance(cred_map, list) and len(cred_map) > 0:
+        return None
+    pat = config.get('pat')
+    token = pat.get('token') if isinstance(pat, dict) else None
+    if isinstance(token, str) and token:
+        return (
+            f'{provider}: pat.token cannot be stored without a non-empty credentialMap; '
+            'remove it and choose a GitHub connection in Settings > Agent Connections'
+        )
+    return None
+
+
 def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]]:
     """
-    One ``{id, message}`` entry per component problem a start refuses, in the pipeline's order.
+    One ``{id, message}`` entry per component problem validate and publish refuse, in the pipeline's order.
+
+    Every entry except the unused ``tool_github`` ``pat.token`` check is also refused at start;
+    a stored ``pat.token`` without a non-empty ``credentialMap`` is refused at validate and publish
+    and ignored at start (the node runs on its GitHub connection instead).
 
     Args:
         components: The pipeline's ``components`` list, or ``[component]`` for the single-component form.
@@ -110,6 +134,10 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
             resolveConfig(schema, config, provider=provider)
         except ConfigError as error:
             problems.append({'id': component_id or provider, 'message': f'{provider}: {error}'})
+            continue
+        pat_problem = _unused_github_pat_problem(provider, config)
+        if pat_problem:
+            problems.append({'id': component_id or provider, 'message': pat_problem})
     return problems
 
 

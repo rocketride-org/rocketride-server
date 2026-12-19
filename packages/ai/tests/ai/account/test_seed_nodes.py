@@ -571,3 +571,89 @@ def test_a_row_seeded_in_an_older_shape_is_seeded_again(env):
     newest = next(v for v in asyncio.run(account.deployments_versions('local', ECHO)) if v['version'] == 3)
     assert newest['metadata']['node']['summary']['protocol'] == 'echo://'
     assert 'services' not in newest['metadata']['node']
+
+
+def test_concurrent_seeds_mint_one_version_per_node_and_reclaim_expired_lock(env, monkeypatch):
+    from ai.account.seed_apps import SYSTEM_ACTOR
+
+    store_dir, _seed = env
+    # Seed a stale lock on ECHO to prove expired leases from crashed processes are reclaimed via CAS.
+    stale_lock = os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments', f'.seed-node-{ECHO}.lock')
+    os.makedirs(os.path.dirname(stale_lock), exist_ok=True)
+    with open(stale_lock, 'w') as handle:
+        json.dump({'token': 'crashed', 'expiresAt': time.time() - 10}, handle)
+
+    real_seed_node = seed_nodes.seed_node
+
+    async def slow_seed_node(*args, **kwargs):
+        await asyncio.sleep(0.05)
+        return await real_seed_node(*args, **kwargs)
+
+    monkeypatch.setattr(seed_nodes, 'seed_node', slow_seed_node)
+
+    async def run_two():
+        Store.reset()
+        a1 = Account.__new__(Account)
+        a2 = Account.__new__(Account)
+        a1._deployments_backend = None
+        a2._deployments_backend = None
+        return await asyncio.gather(
+            a1.seed_nodes_from_manifest('local', SYSTEM_ACTOR),
+            a2.seed_nodes_from_manifest('local', SYSTEM_ACTOR),
+        )
+
+    s1, s2 = asyncio.run(run_two())
+    assert s1['failed'] == 0 and s2['failed'] == 0
+    assert s1['seeded'] + s2['seeded'] == 3
+    for node_id in (MAIL, CAL, ECHO):
+        _raw, meta = _meta(store_dir, node_id)
+        assert [v['version'] for v in meta['versions']] == [1]
+        assert meta['publishes']['@public']['version'] == 1
+        assert not os.path.exists(
+            os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments', f'.seed-node-{node_id}.lock')
+        )
+
+
+def test_seed_lock_bounds_long_node_id_and_releases_on_cancel(env, monkeypatch):
+    store_dir, _seed = env
+    Store.reset()
+    long_id = 'rocketride.' + 'a' * 245
+
+    async def run():
+        async with seed_nodes.seed_lock('local', 'node', long_id):
+            locks = [
+                f
+                for f in os.listdir(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments'))
+                if f.endswith('.lock')
+            ]
+            assert len(locks) == 1 and len(locks[0].encode('utf-8')) <= 255
+
+        raw = Store.instance().raw_store()
+        real_write = raw.write_bytes_if_absent
+        started = asyncio.Event()
+        release_write = asyncio.Event()
+
+        async def slow_write(path, data):
+            started.set()
+            await release_write.wait()
+            return await real_write(path, data)
+
+        monkeypatch.setattr(raw, 'write_bytes_if_absent', slow_write)
+
+        async def holder():
+            async with seed_nodes.seed_lock('local', 'node', 'rocketride.cancel_me'):
+                pass
+
+        task = asyncio.create_task(holder())
+        await started.wait()
+        task.cancel()
+        release_write.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not [
+            f
+            for f in os.listdir(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments'))
+            if f.endswith('.lock')
+        ]
+
+    asyncio.run(run())

@@ -342,6 +342,10 @@ export class RocketRide implements INodeType {
 					);
 				}
 
+				// Refuse redirects: n8n-core 1.94–2.0 re-attaches Authorization across
+				// redirected origins, leaking the rr_ key, and the gateway never redirects.
+				requestOptions.disableFollowRedirect = true;
+
 				const raw = await this.helpers.httpRequestWithAuthentication.call(
 					this,
 					'rocketRideApi',

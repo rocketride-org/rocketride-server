@@ -67,7 +67,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from croniter import croniter
 
 from ai.account import account
-from ai.account.app_deploy import publish_block_of
+from ai.account.app_deploy import _UPLOADING_VERSIONS, is_withdrawn_version, publish_block_of
 from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, user_audience
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
 from ai.account.file_store import normalize_path, parse_scope
@@ -349,15 +349,18 @@ class DeployPipeCommands(_DeployBase):
         # The store takes the app door's gate (plan 10.1): only an approved
         # version where the server reviews; where it has no reviewer (OSS)
         # any version that did not fail. The internal rungs ('@me', a team,
-        # '@org') take the same gate's internal rule: any version that did
-        # not fail, since a failed one's content never fully landed and no
-        # rung serves or runs it. A version missing from the rail is left
-        # to the pointer write, which refuses it by name
+        # '@org') take the same gate's internal rule, plus refusing versions
+        # whose content is still uploading (and explicit 'private' rows on a
+        # ladder-less server, where finished deploys promote to 'ready'). A
+        # version missing from the rail is refused here so a concurrent
+        # publish cannot slip past these checks
         if team_id == PUBLIC_AUDIENCE:
             await self._require_store_publishable(org_id, project_id, version)
         else:
             entries = await account.deployments_versions(org_id, project_id)
-            entry = next((e for e in entries if int(e.get('version', 0)) == version), None) or {}
+            entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
+            if entry is None:
+                raise ValueError(f'version {version} is not published for {project_id}')
             refusal = publish_block_of(
                 project_id,
                 version,
@@ -365,6 +368,21 @@ class DeployPipeCommands(_DeployBase):
                 False,
                 bool(account.review_ladder),
             )
+            if not refusal and (org_id, project_id, version) in _UPLOADING_VERSIONS:
+                refusal = (
+                    f'Version {version} of {project_id} is still uploading — '
+                    'wait for the upload to finish before deploying'
+                )
+            elif (
+                not refusal
+                and not account.review_ladder
+                and entry.get('state') == 'private'
+                and not await is_withdrawn_version(account, org_id, project_id, version)
+            ):
+                refusal = (
+                    f'Version {version} of {project_id} is not ready to deploy (state {entry["state"]!r}): '
+                    'its deploy did not finish, so deploy it again'
+                )
             if refusal:
                 raise ValueError(refusal)
 
