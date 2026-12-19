@@ -851,3 +851,76 @@ def test_pipeline_requirements_memoizes_service_credential_per_provider(monkeypa
     when_reqs = task_credentials.pipeline_requirements(when_pipe)
     assert [r['node_id'] for r in when_reqs] == ['a']
     assert len(when_calls) == 1
+
+
+def test_component_problems_and_publish_problem_cap_large_refusals():
+    """Regression for R07-C07-03-b1: component_problems, publish_problem, and field errors stay bounded."""
+    from ai.common.parameters import MAX_PARAMETER_ERRORS, validate_parameters
+    from ai.modules.task.component_checks import (
+        MAX_COMPONENT_PROBLEMS,
+        _MAX_PUBLISH_ERROR_CHARS,
+        _join_problems,
+        component_problems,
+        publish_problem,
+    )
+    from ai.modules.task.pipeline import MAX_FIELD_ERRORS, engine_env_macro_errors, non_finite_number_errors
+
+    bad_cfg = {f'unknown_{k}': k for k in range(25)}
+    comps = [
+        {
+            'id': 'webhook_0',
+            'provider': 'rocketride.webhook',
+            'config': {'mode': 'Source', 'type': 'rocketride.webhook', **bad_cfg},
+        }
+    ] + [{'id': f'comp_{i}', 'provider': 'rocketride.chunker', 'config': dict(bad_cfg)} for i in range(1, 200)]
+
+    # Exactly MAX_COMPONENT_PROBLEMS bad components emits no truncation marker
+    exact = component_problems(comps[:MAX_COMPONENT_PROBLEMS], structural=True)
+    assert len(exact) == MAX_COMPONENT_PROBLEMS
+    assert all('Additional component problems omitted' not in e['message'] for e in exact)
+
+    # 200 bad components stops at MAX_COMPONENT_PROBLEMS + 1 summary entry
+    capped = component_problems(comps, structural=True)
+    assert len(capped) == MAX_COMPONENT_PROBLEMS + 1
+    assert 'Additional component problems omitted' in capped[-1]['message']
+
+    # publish_problem returns a bounded single string <= ~4 KiB
+    pub_msg = publish_problem({'schema': 2, 'source': 'webhook_0', 'components': comps})
+    assert pub_msg is not None
+    assert len(pub_msg) <= _MAX_PUBLISH_ERROR_CHARS + 64
+    assert 'omitted' in pub_msg
+
+    # _join_problems still appends the omission suffix even if an earlier message contains the word "omitted"
+    joined = _join_problems(
+        [{'message': 'node omitted_1 failed'}, {'message': 'b' * 40}, {'message': 'c' * 40}], max_chars=70
+    )
+    assert joined.endswith('(additional problems omitted)')
+
+    # engine_env_macro_errors and non_finite_number_errors cap at MAX_FIELD_ERRORS + 1
+    macro_pipe = {
+        'schema': 2,
+        'components': [
+            {'id': f'c_{i}', 'provider': 'rocketride.prompt', 'config': {'instructions': ['$ENV[SECRET]']}}
+            for i in range(MAX_FIELD_ERRORS + 20)
+        ],
+    }
+    macro_errs = engine_env_macro_errors(macro_pipe)
+    assert len(macro_errs) == MAX_FIELD_ERRORS + 1
+    assert 'Additional field errors omitted' in macro_errs[-1]['message']
+
+    nan_pipe = {
+        'schema': 2,
+        'components': [
+            {'id': f'c_{i}', 'provider': 'rocketride.prompt', 'config': {'temp': float('nan')}}
+            for i in range(MAX_FIELD_ERRORS + 20)
+        ],
+    }
+    nan_errs = non_finite_number_errors(nan_pipe)
+    assert len(nan_errs) == MAX_FIELD_ERRORS + 1
+    assert 'Additional field errors omitted' in nan_errs[-1]['message']
+
+    # validate_parameters caps at MAX_PARAMETER_ERRORS + 1
+    bad_params = {f'p_{i}': 'missing.key' for i in range(MAX_PARAMETER_ERRORS + 20)}
+    param_errs = validate_parameters({'schema': 2, 'components': [], 'parameters': bad_params})
+    assert len(param_errs) == MAX_PARAMETER_ERRORS + 1
+    assert 'Additional parameter errors omitted' in param_errs[-1]['message']

@@ -260,6 +260,10 @@ def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
     return _field_errors(pipeline, _holds_engine_env_macro, ENGINE_ENV_MACRO_REFUSED)
 
 
+#: Maximum number of field errors collected by ``engine_env_macro_errors`` or ``non_finite_number_errors``.
+MAX_FIELD_ERRORS = 50
+
+
 def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sentence: str) -> list:
     """
     One refusal per string of the pipeline that ``refused`` refuses: each key and value, at any depth.
@@ -267,6 +271,7 @@ def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sent
     Every component is walked whole and named by its id; then everything else the pipeline holds, named
     ``pipeline``. A field is named by its component and path, never by its text: a refused key is named
     ``<key N>`` (its 0-based position in its mapping), in its own entry and in the path of everything under it.
+    Bounded at ``MAX_FIELD_ERRORS`` entries so large invalid pipelines return a bounded refusal.
 
     Args:
         pipeline: The pipeline dict.
@@ -277,36 +282,53 @@ def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sent
         Error entries ``{id, message}``, in the pipeline's order.
     """
     errors: list = []
+    truncated = False
 
     def add(owner: str, path: str) -> None:
-        errors.append({'id': owner, 'message': sentence.format(where=f'{owner}: {path}')})
+        nonlocal truncated
+        if len(errors) < MAX_FIELD_ERRORS:
+            errors.append({'id': owner, 'message': sentence.format(where=f'{owner}: {path}')})
+        elif not truncated:
+            truncated = True
+            errors.append({'message': f'Additional field errors omitted (showing first {MAX_FIELD_ERRORS})'})
 
     def walk(value: Any, owner: str, path: str) -> None:  # noqa: ANN401
+        if truncated:
+            return
         if isinstance(value, str):
             if refused(value):
                 add(owner, path)
         elif isinstance(value, dict):
             for position, (key, item) in enumerate(value.items()):
+                if truncated:
+                    return
                 # A key holding something refused is named by its position, never its text, here and below it
                 held = isinstance(key, str) and refused(key)
                 segment = f'<key {position}>' if held else str(key)
                 child = f'{path}.{segment}' if path else segment
                 if held:
                     add(owner, child)
+                    if truncated:
+                        return
                 walk(item, owner, child)
         elif isinstance(value, (list, tuple)):
             for index, item in enumerate(value):
+                if truncated:
+                    return
                 walk(item, owner, f'{path}[{index}]' if path else f'[{index}]')
 
     # Step 1: each component, named by its id
     components = pipeline.get('components') or []
     for index, component in enumerate(components if isinstance(components, list) else []):
+        if truncated:
+            break
         named = component if isinstance(component, dict) else {}
         owner = str(named.get('id') or named.get('provider') or f'component {index}')
         walk(component, owner, '')
 
     # Step 2: everything else the pipeline holds
-    walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
+    if not truncated:
+        walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
     return errors
 
 
@@ -323,7 +345,8 @@ def non_finite_number_errors(pipeline: Dict[str, Any]) -> list:
 
     Python's JSON reader takes these and its writer writes them back, but no JSON standard has them: the CLI's own
     reader, the TypeScript client's ``JSON.parse`` and the engine's reader all refuse them. Every value is read, at
-    any depth, each named by its component and path as :func:`engine_env_macro_errors` names a field.
+    any depth, each named by its component and path as :func:`engine_env_macro_errors` names a field. Bounded at
+    ``MAX_FIELD_ERRORS`` entries so large invalid pipelines return a bounded refusal.
 
     Args:
         pipeline: The pipeline dict.
@@ -332,6 +355,7 @@ def non_finite_number_errors(pipeline: Dict[str, Any]) -> list:
         Error entries ``{id, message}``, in the pipeline's order; empty when every number is finite.
     """
     errors: list = []
+    truncated = False
 
     def walk(value: Any, owner: str, path: str) -> None:  # noqa: ANN401
         """
@@ -345,24 +369,38 @@ def non_finite_number_errors(pipeline: Dict[str, Any]) -> list:
         Returns:
             None: the errors are appended to ``errors``.
         """
+        nonlocal truncated
+        if truncated:
+            return
         # A bool is a number to Python, never to JSON: only a float can be NaN or an infinity
         if isinstance(value, float) and not math.isfinite(value):
-            errors.append({'id': owner, 'message': NON_FINITE_NUMBER_REFUSED.format(where=f'{owner}: {path}')})
+            if len(errors) < MAX_FIELD_ERRORS:
+                errors.append({'id': owner, 'message': NON_FINITE_NUMBER_REFUSED.format(where=f'{owner}: {path}')})
+            elif not truncated:
+                truncated = True
+                errors.append({'message': f'Additional field errors omitted (showing first {MAX_FIELD_ERRORS})'})
         elif isinstance(value, dict):
             for key, item in value.items():
+                if truncated:
+                    return
                 walk(item, owner, f'{path}.{key}' if path else str(key))
         elif isinstance(value, (list, tuple)):
             for index, item in enumerate(value):
+                if truncated:
+                    return
                 walk(item, owner, f'{path}[{index}]' if path else f'[{index}]')
 
     # Step 1: each component, named by its id, as the macro check names one
     components = pipeline.get('components') or []
     for index, component in enumerate(components if isinstance(components, list) else []):
+        if truncated:
+            break
         named = component if isinstance(component, dict) else {}
         walk(component, str(named.get('id') or named.get('provider') or f'component {index}'), '')
 
     # Step 2: everything else the pipeline holds
-    walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
+    if not truncated:
+        walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
     return errors
 
 

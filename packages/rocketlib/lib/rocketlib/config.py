@@ -116,6 +116,39 @@ _PATTERN_SEARCH_LIMIT = 1024
 #: maxItems.
 _MAX_ARRAY_ITEMS = 1024
 
+#: Maximum number of problems collected for one component in ``resolveConfig``.
+_MAX_PROBLEMS = 20
+
+#: Maximum character length of a formatted ``ConfigError`` message from ``resolveConfig``.
+_MAX_ERROR_CHARS = 4096
+
+
+class _BoundedProblems(list):
+    """Problem list that retains at most ``limit`` entries and records truncation."""
+
+    __slots__ = ('limit', 'truncated')
+
+    def __init__(self, limit: int = _MAX_PROBLEMS) -> None:
+        super().__init__()
+        self.limit = limit
+        self.truncated = False
+
+    def append(self, item: str) -> None:
+        if len(self) < self.limit:
+            super().append(item)
+        else:
+            self.truncated = True
+
+    def format(self) -> str:
+        text = '; '.join(self)
+        omitted = self.truncated
+        if len(text) > _MAX_ERROR_CHARS:
+            text = text[: _MAX_ERROR_CHARS - 3] + '...'
+            omitted = True
+        if omitted:
+            return f'{text} (additional problems omitted)'
+        return text
+
 
 # ==== Errors =================================================================
 
@@ -577,9 +610,13 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
         if fields is not None:
             shape = _object_shape(fields)
             for index, element in enumerate(value):
+                if isinstance(problems, _BoundedProblems) and problems.truncated:
+                    return
                 _validate_object(f'{key}[{index}]', element, fields, problems, _shape=shape)
         elif item.get('type') not in (None, 'object'):
             for index, element in enumerate(value):
+                if isinstance(problems, _BoundedProblems) and problems.truncated:
+                    return
                 _validate_value(f'{key}[{index}]', element, item, problems)
 
 
@@ -782,9 +819,13 @@ def _validate_object(
         return
     declared, blocks = _object_shape(fields) if _shape is None else _shape
     for name in value:
+        if isinstance(problems, _BoundedProblems) and problems.truncated:
+            return
         if name not in declared and name not in blocks:
             problems.append(f'"{key}" has no field "{name}"; declared: {sorted(declared)}')
     for name, child in declared.items():
+        if isinstance(problems, _BoundedProblems) and problems.truncated:
+            return
         grouped = _group_fields(child)
         if grouped is not None:
             member = value.get(name)
@@ -792,6 +833,8 @@ def _validate_object(
         else:
             _validate_value(f'{key}.{name}', value.get(name), child, problems)
     for branch, (selector, branch_fields) in blocks.items():
+        if isinstance(problems, _BoundedProblems) and problems.truncated:
+            return
         member = value.get(branch)
         if branch != value.get(selector, declared[selector].get('default')):
             if member is not None:
@@ -1141,10 +1184,10 @@ class ConfigView(Mapping):
             # A frozen caller's value arrives as read-only views; the view
             # keeps a plain private copy
             value = _thawed(value)
-            found: List[str] = []
+            found = _BoundedProblems()
             _validate_value(path, value, descriptor, found)
             if found:
-                problems[str(target)] = '; '.join(found)
+                problems[str(target)] = found.format()
                 continue
             values_by_path[path] = value
             target_of[path] = str(target)
@@ -1286,6 +1329,8 @@ def _flatten_conn_config(
             problems.append(f'"{prefix.rstrip(".")}" must be a group of settings, got {type(conn_config).__name__}')
         return
     for key, value in conn_config.items():
+        if isinstance(problems, _BoundedProblems) and problems.truncated:
+            return
         path = f'{prefix}{key}'
         if '.' in key and key not in indexed.children.get(prefix.rstrip('.'), ()):
             # Several segments written as one flat dotted key ("cloud.apikey":
@@ -1364,7 +1409,7 @@ def resolveConfig(
     if not isinstance(schema, dict):
         raise ConfigError('schema must be a dict')
     indexed = _index_schema(schema)
-    problems: List[str] = []
+    problems = _BoundedProblems()
 
     # Step 0: the reserved names. A leaf called "node" would shadow the identity
     # record on every view, so the services.json that declares one is refused
@@ -1406,6 +1451,8 @@ def resolveConfig(
         tree = {key: value for key, value in tree.items() if key != ENGINE_TYPE_KEY}
     stored: Dict[str, Any] = {}
     _flatten_conn_config(tree, '', indexed, stored, problems)
+    if problems.truncated:
+        raise ConfigError(problems.format())
 
     # Step 2: the effective value of every path - stored non-None wins over the default.
     def value_of(path: str) -> Any:
@@ -1451,10 +1498,14 @@ def resolveConfig(
     descriptors: Dict[str, Dict[str, Any]] = {}
     paths: Dict[str, str] = {}
     for path, leaf in indexed.leaves.items():
+        if problems.truncated:
+            break
         if not reachable(path):
             continue
         value = value_of(path)
         _validate_value(path, value, leaf.descriptor, problems)
+        if problems.truncated:
+            break
         name = leaf.name
         if name in paths:
             problems.append(f'"{path}" and "{paths[name]}" both resolve to "{name}"; one of them must be renamed')
@@ -1464,7 +1515,7 @@ def resolveConfig(
         paths[name] = path
 
     if problems:
-        raise ConfigError('; '.join(problems))
+        raise ConfigError(problems.format())
 
     capabilities = schema.get('capabilities')
     if not isinstance(capabilities, int) or isinstance(capabilities, bool):

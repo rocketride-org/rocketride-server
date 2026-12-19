@@ -1169,3 +1169,32 @@ def test_schema_index_tracks_has_reserved_accurately():
         ]
     }
     assert _index_schema(nested_reserved).has_reserved is True
+
+
+def test_resolve_config_caps_problem_count_and_message_size():
+    """Regression for R07-C07-03-b1: thousands of unknown keys produce a bounded ConfigError."""
+    from rocketlib.config import _MAX_ERROR_CHARS, _MAX_PROBLEMS
+
+    schema = {'properties': [{'name': 'name', 'path': 'name', 'type': 'string'}]}
+
+    # Exact cap emits no truncation marker
+    exact_unknown = {f'k{i}': i for i in range(_MAX_PROBLEMS)}
+    with pytest.raises(ConfigError) as exact_refused:
+        resolveConfig(schema, exact_unknown)
+    assert str(exact_refused.value).count('unknown config key') == _MAX_PROBLEMS
+    assert 'additional problems omitted' not in str(exact_refused.value)
+
+    many_unknown = {f'k{i}': i for i in range(5000)}
+    with pytest.raises(ConfigError) as refused:
+        resolveConfig(schema, many_unknown)
+    msg = str(refused.value)
+    assert msg.count('unknown config key') == _MAX_PROBLEMS
+    assert 'additional problems omitted' in msg
+    assert len(msg) <= _MAX_ERROR_CHARS + 64
+
+    # Huge single unknown key name is also bounded by _MAX_ERROR_CHARS
+    huge_key = {'x' * (_MAX_ERROR_CHARS * 2): 1}
+    with pytest.raises(ConfigError) as huge_refused:
+        resolveConfig(schema, huge_key)
+    assert len(str(huge_refused.value)) <= _MAX_ERROR_CHARS + 64
+    assert 'additional problems omitted' in str(huge_refused.value)

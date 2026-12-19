@@ -53,9 +53,41 @@ from .pipeline import (
 from .types import TaskError
 
 
+#: Maximum number of component problem entries returned by ``component_problems`` before truncating.
+MAX_COMPONENT_PROBLEMS = 50
+
+#: Maximum character length of the single refusal sentence returned by ``publish_problem``.
+_MAX_PUBLISH_ERROR_CHARS = 4096
+
+
+def _join_problems(entries: List[Dict[str, Any]], *, max_chars: int = _MAX_PUBLISH_ERROR_CHARS) -> str:
+    """Join problem entries into a bounded single-string refusal for publish."""
+    parts: List[str] = []
+    total = 0
+    omitted = False
+    for entry in entries:
+        message = str(entry.get('message') or '')
+        sep = 2 if parts else 0
+        if parts and total + sep + len(message) > max_chars:
+            omitted = True
+            break
+        if not parts and len(message) > max_chars:
+            parts.append(message[: max_chars - 3] + '...')
+            omitted = True
+            break
+        parts.append(message)
+        total += sep + len(message)
+    text = '; '.join(parts)
+    if omitted and not text.endswith('(additional problems omitted)'):
+        return f'{text} (additional problems omitted)'
+    return text
+
+
 def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]]:
     """
     One ``{id, message}`` entry per component problem a start refuses, in the pipeline's order.
+
+    Bounded at ``MAX_COMPONENT_PROBLEMS`` entries so large invalid pipelines return a bounded refusal.
 
     Args:
         components: The pipeline's ``components`` list, or ``[component]`` for the single-component form.
@@ -69,48 +101,59 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
         asked, and a config its node's schema refuses (the resolver's words, after the provider).
     """
     problems: List[Dict[str, Any]] = []
+
+    def add(entry: Dict[str, Any]) -> bool:
+        if len(problems) < MAX_COMPONENT_PROBLEMS:
+            problems.append(entry)
+            return False
+        problems.append({'message': f'Additional component problems omitted (showing first {MAX_COMPONENT_PROBLEMS})'})
+        return True
+
     for component in components if isinstance(components, list) else []:
         if not isinstance(component, dict):
-            if structural:
-                problems.append({'message': 'Component must be an object'})
+            if structural and add({'message': 'Component must be an object'}):
+                break
             continue
         component_id = component.get('id')
         if isinstance(component_id, str) and component_id:
             try:
                 validate_segment(component_id, 'componentId')
             except TaskError as error:
-                problems.append({'id': component_id, 'message': str(error)})
+                if add({'id': component_id, 'message': str(error)}):
+                    break
         provider = component.get('provider')
         if not isinstance(provider, str) or not provider:
-            if structural:
-                problems.append(
-                    {'id': component_id, 'message': f"Component {component_id} 'provider' must be a non-empty string"}
-                )
+            if structural and add(
+                {'id': component_id, 'message': f"Component {component_id} 'provider' must be a non-empty string"}
+            ):
+                break
             continue
         schema = node_schema(provider)
         if schema is None:
-            if structural:
-                problems.append(
-                    {
-                        'id': component_id,
-                        'message': (
-                            f'Component {component_id} names provider {provider}, which is not a service on this '
-                            'engine; use a provider from the service catalog'
-                        ),
-                    }
-                )
+            if structural and add(
+                {
+                    'id': component_id,
+                    'message': (
+                        f'Component {component_id} names provider {provider}, which is not a service on this '
+                        'engine; use a provider from the service catalog'
+                    ),
+                }
+            ):
+                break
             continue
         # No config is an empty one, as a start reads it (the task file writes every component one)
         config = component.get('config')
         if config is None:
             config = {}
         if not isinstance(config, dict):
-            problems.append({'id': component_id or provider, 'message': f'{provider}: config must be an object'})
+            if add({'id': component_id or provider, 'message': f'{provider}: config must be an object'}):
+                break
             continue
         try:
             resolveConfig(schema, config, provider=provider, _copy_stored=False)
         except ConfigError as error:
-            problems.append({'id': component_id or provider, 'message': f'{provider}: {error}'})
+            if add({'id': component_id or provider, 'message': f'{provider}: {error}'}):
+                break
     return problems
 
 
@@ -552,11 +595,11 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     # Every start refuses the engine's $ENV[...] macro, so publish refuses it too, in validate's words
     macros = engine_env_macro_errors(pipeline)
     if macros:
-        return '; '.join(entry['message'] for entry in macros)
+        return _join_problems(macros)
     # A NaN or an infinity is no JSON: the artifact would be text no reader takes, the engine's included
     numbers = non_finite_number_errors(written)
     if numbers:
-        return '; '.join(entry['message'] for entry in numbers)
+        return _join_problems(numbers)
 
     # What its first start would refuse in a component, in validate's words, then the shape the engine's validate
     # refuses: every start runs that pass, and refuses what it refuses
@@ -577,10 +620,10 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
         refused = refused or chain_depth_problems(pipeline, sources)
         refused = refused or node_rule_problems(pipeline.get('components'), reached_ids(pipeline, sources))
     if refused:
-        return '; '.join(entry['message'] for entry in refused)
+        return _join_problems(refused)
 
     # The parameters map is frozen into the artifact: it must be valid against the nodes it names
     parameter_errors = validate_parameters(pipeline)
     if parameter_errors:
-        return 'parameters: ' + '; '.join(entry['message'] for entry in parameter_errors)
+        return 'parameters: ' + _join_problems(parameter_errors)
     return None
