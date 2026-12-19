@@ -65,12 +65,14 @@ from rocketride.otelbridge.config import (
     ENV_OTLP_HEADERS,
     ENV_SERVICE_NAME,
     InsecureTransportError,
+    InvalidOtelHeadersError,
     OtelConfig,
     credential_header_names,
     effective_endpoint,
     endpoint_credential_locations,
     parse_headers,
     redact_endpoint,
+    validate_env_headers,
     validate_transport_security,
 )
 
@@ -963,3 +965,52 @@ class TestProviderOwnership:
 
         assert code == 0
         assert build_calls == []
+
+
+class TestValidateEnvHeaders:
+    """Malformed OTEL_EXPORTER_OTLP_*HEADERS values fail cleanly without echoing secrets."""
+
+    @pytest.mark.parametrize(
+        ('var', 'raw', 'expected_header'),
+        [
+            ('OTEL_EXPORTER_OTLP_HEADERS', 'Authorization=Bearer qa;test-val-aaaa', 'Authorization'),
+            ('OTEL_EXPORTER_OTLP_TRACES_HEADERS', 'x-api-key=a"test-val-aaaa', 'x-api-key'),
+            ('OTEL_EXPORTER_OTLP_METRICS_HEADERS', 'x-api-key=é test-val-aaaa', 'x-api-key'),
+            ('OTEL_EXPORTER_OTLP_HEADERS', r'x-api-key=a\test-val-aaaa', 'x-api-key'),
+            ('OTEL_EXPORTER_OTLP_HEADERS', 'test-val-aaaa', None),
+            ('OTEL_EXPORTER_OTLP_HEADERS', 'bad secret=test-val-aaaa', None),
+        ],
+    )
+    def test_rejects_unparseable_env_headers_without_leaking_value(self, var, raw, expected_header):
+        cfg = OtelConfig(endpoint='http://127.0.0.1:4318')
+        with pytest.raises(InvalidOtelHeadersError) as excinfo:
+            validate_env_headers(cfg, env={var: raw})
+        msg = str(excinfo.value)
+        assert var in msg
+        assert 'test-val-aaaa' not in msg
+        assert 'bad secret' not in msg
+        if expected_header:
+            assert expected_header in msg
+
+    def test_allows_valid_env_headers_and_skips_overridden_vars(self):
+        cfg = OtelConfig(endpoint='http://127.0.0.1:4318')
+        validate_env_headers(cfg, env={'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=Bearer%20ok,x-api-key=abc 123'})
+        # Explicit --headers overrides all env header vars
+        validate_env_headers(
+            OtelConfig(endpoint='http://127.0.0.1:4318', headers={'Authorization': 'Bearer a;secret'}),
+            env={'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=a;secret'},
+        )
+        # Metrics-only invalid env var ignored when --no-metrics is set
+        validate_env_headers(
+            OtelConfig(endpoint='http://127.0.0.1:4318', no_metrics=True),
+            env={'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'x-api-key=a;secret'},
+        )
+        # Generic invalid env var shadowed when both signals set their own valid vars
+        validate_env_headers(
+            cfg,
+            env={
+                'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=a;secret',
+                'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'x-api-key=ok',
+                'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'x-api-key=ok',
+            },
+        )
