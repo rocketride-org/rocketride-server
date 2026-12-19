@@ -1275,7 +1275,8 @@ class TestPreinstallHooks:
 
     def test_finds_hooks_anywhere_the_globs_reach(self, exe_dir):
         _write(exe_dir / '_depends_hooks.py', 'def excludes(packages): pass\n')
-        _write(exe_dir / 'nodes' / 'demo' / '_depends_hooks.py', 'def excludes(packages): pass\n')
+        _write(exe_dir / 'nodes' / 'core' / '_depends_hooks.py', 'def excludes(packages): pass\n')
+        _write(exe_dir / 'nodes' / 'demo' / '_depends_hooks.py', 'def excludes(packages): pass\n')  # outside core, ignored
         _write(exe_dir / 'ai' / 'common' / 'torch' / '_depends_hooks.py', 'def excludes(packages): pass\n')
         _write(exe_dir / 'ai' / 'common' / 'torch' / 'requirements.txt')  # not a hook: wrong name, ignored
 
@@ -1283,7 +1284,7 @@ class TestPreinstallHooks:
 
         assert found == {
             '_depends_hooks.py',
-            os.path.join('nodes', 'demo', '_depends_hooks.py'),
+            os.path.join('nodes', 'core', '_depends_hooks.py'),
             os.path.join('ai', 'common', 'torch', '_depends_hooks.py'),
         }
 
@@ -1308,7 +1309,7 @@ class TestPreinstallHooks:
         of the requirements file being installed, nor of each other.
         """
         monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
-        _write(plan.req.parents[1] / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
+        _write(plan.req.parents[1] / 'core' / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
         _write(
             plan.req.parents[2] / 'ai' / 'common' / 'torch' / '_depends_hooks.py',
             'def excludes(packages): return ["torchvision", "torchaudio"]\n',
@@ -1419,7 +1420,7 @@ class TestPreinstallHooks:
     def test_an_install_names_excludes_with_no_relative_form_by_their_full_path(self, plan, exe_dir, monkeypatch):
         """An excludes file on another drive than the engine (relpath raises ValueError) is named whole; the install runs."""
         monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
-        _write(plan.req.parents[1] / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
+        _write(plan.req.parents[1] / 'core' / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
         plan.pending[:] = ['numpy']
         calls = []
 

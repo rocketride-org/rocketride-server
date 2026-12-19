@@ -117,7 +117,7 @@ LIB_REQUIREMENTS_GLOBS = ['rocketlib/requirement*.txt']
 # of every requirements file. See the "Hook files" section below.
 HOOKS_GLOBS = [
     '_depends_hooks.py',
-    'nodes/**/_depends_hooks.py',
+    'nodes/core/**/_depends_hooks.py',
     'ai/**/_depends_hooks.py',
 ]
 
