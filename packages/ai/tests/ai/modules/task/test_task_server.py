@@ -489,6 +489,17 @@ def test_assign_port_rejects_window_past_the_last_valid_port(monkeypatch):
     assert probed == []
 
 
+@pytest.mark.parametrize('window', [0, -5])
+def test_assign_port_names_port_window_when_non_positive(monkeypatch, window):
+    """A non-positive port_window reports port_window instead of blaming base_port."""
+    probed = []
+    _patch_probe(monkeypatch, lambda port: probed.append(port))
+    ts = _make_server(config={'base_port': 30000, 'port_window': window})
+    with pytest.raises(RuntimeError, match='port_window'):
+        ts.assign_port()
+    assert probed == []
+
+
 def test_assign_port_never_returns_port_zero(all_ports_bindable):
     """base_port 0 must not yield port 0, which means 'any port' to bind()."""
     ts = _make_server(config={'base_port': 0})

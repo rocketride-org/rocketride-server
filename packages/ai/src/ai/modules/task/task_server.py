@@ -8070,6 +8070,8 @@ class TaskServer(DAPBase):
             str: A message beginning 'No available ports'.
         """
         if first_port > last_port:
+            if window < 1:
+                return f'No available ports: configured port_window {window} must be at least 1.'
             return f'No available ports: configured base_port {base_port} leaves no ports at or below 65535.'
 
         # On a tie, dict order would silently always pick the same cause.
