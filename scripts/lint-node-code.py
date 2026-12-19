@@ -3034,33 +3034,113 @@ class FileLint:
                 for name in assigned_names(stmt.target):
                     containers[name] = stmt
 
+        # Class attributes bound to a module-level container (e.g. ``tally = _SHARED``) and each function's class.
+        class_aliases: Dict[Tuple[str, str], Tuple[str, bool]] = {}
+        enclosing_class: Dict[int, str] = {}
+
+        def _unwrap_subscripts(expr: ast.AST) -> Tuple[ast.AST, bool]:
+            subscripted = False
+            while isinstance(expr, ast.Subscript):
+                subscripted = True
+                expr = expr.value
+            return expr, subscripted
+
+        def _record_alias_targets(stmt: ast.AST, hit: Tuple[str, bool]) -> Iterator[Tuple[str, Tuple[str, bool]]]:
+            roots = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            for t in roots:
+                if isinstance(t, ast.Name):
+                    yield t.id, hit
+                elif isinstance(t, (ast.Tuple, ast.List)):
+                    for name in assigned_names(t):
+                        yield name, (hit[0], False)
+
+        def _collect_classes(node: ast.AST, cls_name: Optional[str] = None, bound: frozenset = frozenset()) -> None:
+            for sub in own_nodes(node):
+                if isinstance(sub, ast.ClassDef):
+                    for stmt in sub.body:
+                        val = assigned_value(stmt)
+                        if val is not None:
+                            base, subscripted = _unwrap_subscripts(val)
+                            if isinstance(base, ast.Name) and base.id in containers and base.id not in bound:
+                                for attr, alias_hit in _record_alias_targets(stmt, (base.id, not subscripted)):
+                                    class_aliases[(sub.name, attr)] = alias_hit
+                    _collect_classes(sub, sub.name, bound)
+                elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    if cls_name is not None:
+                        enclosing_class[id(sub)] = cls_name
+                    _collect_classes(sub, cls_name, (bound - global_names(sub)) | local_names(sub))
+
+        _collect_classes(self.tree)
+
+        def _resolve_container(
+            expr: ast.AST, bound: Set[str], local: Iterable[str], aliases: Dict[str, Tuple[str, bool]], cls_name: Optional[str]
+        ) -> Optional[Tuple[str, bool]]:
+            base, subscripted = _unwrap_subscripts(expr)
+            if isinstance(base, ast.Name):
+                if base.id in local:
+                    return None
+                if base.id in aliases:
+                    return aliases[base.id][0], aliases[base.id][1] and not subscripted
+                if base.id in containers and base.id not in bound:
+                    return base.id, not subscripted
+            elif isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name):
+                owner = cls_name if base.value.id in ('self', 'cls') else (
+                    None if base.value.id in bound or base.value.id in local else base.value.id
+                )
+                hit = class_aliases.get((owner, base.attr)) if owner else None
+                if hit:
+                    return hit[0], hit[1] and not subscripted
+            return None
+
         # Step 2: any function that writes one of them keeps state at module scope.
         # A name the function (or an enclosing one) binds itself is not the module's.
         reported: Set[str] = set()
         for func, bound in function_scopes(self.tree):
             inner = comprehension_bound(func)
+            cls_name = enclosing_class.get(id(func))
+            aliases: Dict[str, Tuple[str, bool]] = {}
+            while True:
+                before = len(aliases)
+                for sub in own_nodes(func):
+                    val = assigned_value(sub)
+                    if val is None:
+                        continue
+                    local = inner.get(id(sub), ())
+                    hit = _resolve_container(val, bound, local, aliases, cls_name)
+                    if hit is not None:
+                        for name, alias_hit in _record_alias_targets(sub, hit):
+                            if name not in local and name not in aliases:
+                                aliases[name] = alias_hit
+                if len(aliases) == before:
+                    break
+
             for sub in own_nodes(func):
-                written = [
-                    t.value.id
-                    for t in write_targets(sub)
-                    if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name)
-                ]
-                if (
-                    isinstance(sub, ast.Call)
-                    and isinstance(sub.func, ast.Attribute)
-                    and sub.func.attr in MUTATORS
-                    and isinstance(sub.func.value, ast.Name)
-                ):
-                    written.append(sub.func.value.id)
-                # A comprehension's own target of that spelling is not the module's container
                 local = inner.get(id(sub), ())
-                for name in written:
-                    if name in containers and name not in bound and name not in local and name not in reported:
-                        reported.add(name)
+                targets: List[Tuple[ast.AST, bool]] = [
+                    (t.value, False) for t in write_targets(sub) if isinstance(t, ast.Subscript)
+                ]
+                if isinstance(sub, ast.AugAssign) and not isinstance(sub.target, ast.Subscript):
+                    targets.append((sub.target, True))
+                if isinstance(sub, ast.Call):
+                    if isinstance(sub.func, ast.Attribute) and sub.func.attr in MUTATORS:
+                        targets.append((sub.func.value, False))
+                    elif (
+                        isinstance(sub.func, ast.Call)
+                        and isinstance(sub.func.func, ast.Name)
+                        and sub.func.func.id == 'getattr'
+                        and len(sub.func.args) >= 2
+                        and isinstance(sub.func.args[1], ast.Constant)
+                        and sub.func.args[1].value in MUTATORS
+                    ):
+                        targets.append((sub.func.args[0], False))
+                for expr, direct_only in targets:
+                    hit = _resolve_container(expr, bound, local, aliases, cls_name)
+                    if hit and (not direct_only or hit[1]) and hit[0] not in reported:
+                        reported.add(hit[0])
                         self.add(
                             'module-cache',
                             sub,
-                            f'module-level container "{name}" is written from function code: module scope is '
+                            f'module-level container "{hit[0]}" is written from function code: module scope is '
                             'shared by every control; keep per-control objects on the IGlobal',
                         )
 

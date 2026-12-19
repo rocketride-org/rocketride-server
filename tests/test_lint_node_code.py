@@ -2416,6 +2416,45 @@ def test_a_chained_module_cache_write_is_refused(tmp_path):
     assert rules(node) == ['module-cache']
 
 
+@pytest.mark.parametrize(
+    'source',
+    [
+        "_CACHE = {'a': {}}\ndef f(k, v):\n    _CACHE['a'][k] = v\n",
+        '_SEEN = []\ndef f(x):\n    global _SEEN\n    _SEEN += [x]\n',
+        '_STORE = {}\ndef f(k, v):\n    global _STORE\n    _STORE |= {k: v}\n',
+        '_STORE = {}\ndef f(k, v):\n    s = _STORE\n    s[k] = v\n',
+        "_SEEN = []\ndef f(x):\n    getattr(_SEEN, 'append')(x)\n",
+        '_SHARED = {}\nclass C:\n    tally = _SHARED\n    def f(self, k, v):\n        self.tally[k] = v\n',
+    ],
+)
+def test_indirect_module_container_writes_are_refused(tmp_path, source):
+    node = write_node(tmp_path, {'IInstance.py': source})
+    assert rules(node) == ['module-cache']
+
+
+def test_scalar_augassign_from_readonly_module_dict_is_allowed(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                _PREFIXES = {'a': 'hello'}
+                _BOUNDS = [0, 100]
+                _DEFAULTS = ['a', 'b', 'c']
+
+                def greet(key, extra):
+                    s = _PREFIXES[key]
+                    s += ' world'
+                    lo, hi = _BOUNDS
+                    lo += 1
+                    first, *rest = _DEFAULTS
+                    rest.append(extra)
+                    return s, lo, hi, first, rest
+            """
+        },
+    )
+    assert rules(node) == []
+
+
 def test_a_parameter_or_local_named_like_a_module_container_is_not_the_module(tmp_path):
     node = write_node(
         tmp_path,
