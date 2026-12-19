@@ -5,8 +5,9 @@
 
 """Weaviate opens one client per caller when the pipeline starts, every store uses it, and endGlobal closes it.
 
-The IGlobal opens the client in ``_build_client``; the stores two calls open
-on different collections both send on it, and ``endGlobal`` closes it once.
+The IGlobal opens the client in ``_build_client`` from the caller's Weaviate
+connection; the stores two calls open on different collections the connection
+lists both send on it, and ``endGlobal`` closes it once.
 The client reads nothing from the engine's environment: httpx's ``trust_env``
 is off and the gRPC channel turns off the proxy variables. The weaviate
 library is a stand-in, so nothing reaches a server. Nothing from the engine is
@@ -44,7 +45,7 @@ _STUBBED = (
 class _Config(dict):
     """The control's resolved config as the IGlobal reads it: keys, and the node's identity."""
 
-    node = SimpleNamespace(provider='weaviate')
+    node = SimpleNamespace(provider='rocketride.weaviate')
 
 
 def _load(monkeypatch):
@@ -61,13 +62,18 @@ def _load(monkeypatch):
 
 
 def test_one_client_serves_every_store_and_end_global_closes_it(monkeypatch):
+    from rocketlib.testing.credentials import StandInServer
+
     weaviate, init = _load(monkeypatch)
     base = importlib.import_module('nodes.store_weaviate.IGlobal').IGlobal
+    served = StandInServer({'weaviate': {'url': 'http://localhost/', 'scopes': ['ONE', 'TWO']}})
 
     class _Global(base):
-        """The node's IGlobal with the control's config and endpoint the engine would give it."""
+        """The node's IGlobal with the control's config, server and endpoint the engine would give it."""
 
-        config = _Config(profile='local', host='http://localhost/', port=8080, grpc_port=50051)
+        config = _Config(profile='local')
+        # ``server`` is a read-only property of the engine's base: a class attribute shadows it
+        server = served
         IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
 
     glb = _Global()
@@ -78,6 +84,7 @@ def test_one_client_serves_every_store_and_end_global_closes_it(monkeypatch):
     second = glb.store_for({'collection': 'TWO', 'score': 0.5})
     assert first is not second
     assert weaviate.connect_to_local.call_count == 1
+    assert served.fetches == [('weaviate', ())]
     client = weaviate.connect_to_local.return_value
     assert first.client is client and second.client is client
     assert weaviate.connect_to_local.call_args.kwargs['host'] == 'localhost'

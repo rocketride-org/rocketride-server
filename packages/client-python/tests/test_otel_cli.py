@@ -148,7 +148,7 @@ class TestOtelParser:
 
     def test_otel_has_no_shared_json_option_but_validate_does(self, cli_parser):
         # `otel` emits no JSON result, so it must not advertise --json;
-        # `validate` keeps the shared --json [FILE] envelope.
+        # `validate` keeps the shared --json[=FILE] envelope.
         with pytest.raises(SystemExit):
             cli_parser.parse_args(['otel', '--json'])
         assert cli_parser.parse_args(['validate', 'a.pipe', '--json']).json == '-'

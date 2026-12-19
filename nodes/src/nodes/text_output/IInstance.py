@@ -23,79 +23,115 @@
 
 import errno
 from os.path import dirname
+from typing import Optional
 
-import engLib
-from engLib import Entry
+from rocketlib import Ec, Entry, IInstanceBase, debug, shorten_path_components
 
-# import errors
-from rocketlib import Ec, shorten_path_components
+from .IGlobal import IGlobal
+from .smb import relative_target_path
 
 
-class IInstance:
-    """Instance connection that performs anonymization of the text of the objects."""
+class IInstance(IInstanceBase):
+    """
+    Instance processor for the Text Output node.
 
-    ANONYMIZE_ALL_LENGTH = 3
-    TRANFORM_KEY_TAG_NAME: str = None
+    Collects one object's text and writes it as a UTF-8 ``.txt`` file on the
+    configured SMB share, keeping the source's directory structure under the
+    store path.
+    """
 
-    def beginInstance(self):
-        """Call from engLib, Instance initialization."""
-        if not self.TRANFORM_KEY_TAG_NAME:
-            self.TRANFORM_KEY_TAG_NAME = f'text-output://{self.endpoint.getConfigSubKey()}/status'.replace('\\', '/')
+    IGlobal: IGlobal
 
-    def endInstance(self):
-        """Call from engLib, Instance cleanup."""
+    #
+    # Current object context properties
+    #
+    current_object: Optional[Entry] = None
+    target_object_path: Optional[str] = None
+    target_dir_path: Optional[str] = None
+    target_object_text: Optional[str] = None
+
+    def beginInstance(self) -> None:
         pass
+
+    def endInstance(self) -> None:
+        pass
+
+    def transform_key_tag_name(self) -> str:
+        """The instance tag an object's last write to this share is recorded under."""
+        target = self.IGlobal.target
+        return f'text-output://{target.smb_server}/{target.store_path}/status'.replace('\\', '/').lower()
 
     def writeTextBegin(self):
         self.target_object_text = ''
 
     def writeText(self, text: str):
-        self.target_object_text = self.target_object_text + text
+        """
+        Accumulate text content for the current object.
+
+        Args:
+            text: Text content to append to the current object's text buffer.
+        """
+        if self.current_object is None:
+            return
+        if self.target_object_text is None:
+            self.target_object_text = ''
+        self.target_object_text += text
 
     def open(self, object: Entry):
-        """Call from engLib, process object startup."""
+        """
+        Open a new source object for processing.
+
+        Args:
+            object: The source Entry object to process.
+        """
         self.current_object = object
         self.target_object_text = ''
-        # Build full path of target object.
-        #
-        # This node writes over SMB via smbclient (the SMB protocol, not the
-        # Win32 file API), so the \\?\ extended-length prefix does NOT apply and
-        # must not be added — it is not a valid SMB path. The remote filesystem
-        # still enforces the 255-char per-component limit, though, so we
-        # deterministically hash-truncate any over-long segment of the derived
-        # name (a no-op for normal names; stable across runs so the change /
-        # skip detection in get_transform_key stays consistent).
-        safe_target = shorten_path_components(f'{self.instance.targetObjectPath}.txt')
-        self.target_object_path = f'//{self.IEndpoint.smb_server}/{safe_target}'
+        self.target_object_path = None
 
         try:
-            # Get key of the last transform
-            prev_transform_key = self.current_object.instanceTags.get(self.TRANFORM_KEY_TAG_NAME, '')
+            # Build full path of target object.
+            #
+            # This node writes over SMB via smbclient (the SMB protocol, not the
+            # Win32 file API), so the \\?\ extended-length prefix does NOT apply and
+            # must not be added — it is not a valid SMB path. The remote filesystem
+            # still enforces the 255-char per-component limit, though, so we
+            # deterministically hash-truncate any over-long segment of the derived
+            # name (a no-op for normal names; stable across runs so the change /
+            # skip detection in get_transform_key stays consistent).
+            target = self.IGlobal.target
+            safe_target = shorten_path_components(relative_target_path(object.path))
+            self.target_object_path = f'//{target.smb_server}/{target.store_path}/{safe_target}'
 
-            # Get actual transform key
+            # An object that carries no tags (a webhook's) has no last write to compare with
+            tags = self.instance_tags()
+            if tags is None:
+                return
+
+            # Get key of the last transform, then the actual one
+            prev_transform_key = tags.get(self.transform_key_tag_name(), '')
             transform_key = self.get_transform_key()
         except Exception:
             self.handle_object_error()
+            return
 
         # Skip transform if target file exists and
         # source and target files are matched and not changed
-        if (
-            not self.current_object.objectFailed
-            and transform_key == prev_transform_key
-            and not self.IEndpoint.settings_changed
-        ):
+        if not self.current_object.objectFailed and transform_key == prev_transform_key:
             self.skip_object('object transformed and not changed')
 
     def close(self):
-        """Call from engLib, process object complete."""
+        """Write the accumulated text to the share, when there is any."""
         import smbclient
+
+        if self.current_object is None:
+            return
 
         if not self.current_object.objectFailed:
             try:
                 # Write only non-empty file
                 if self.target_object_text:
-                    # Every call names the configured user and this endpoint's own session cache
-                    session_args = self.IEndpoint.smb_session_args()
+                    # Every call names the configured user and this global's own session cache
+                    session_args = self.IGlobal.target.smb_session_args()
 
                     # Ensure, target directory exists with minor optimization - don't call SMB function if directory hasn't changed
                     target_dir_path = dirname(self.target_object_path)
@@ -107,13 +143,12 @@ class IInstance:
                     with smbclient.open_file(self.target_object_path, 'w', encoding='utf8', **session_args) as f:
                         f.write(self.target_object_text)
 
-                    # Get updated transformation key
-                    transform_key = self.get_transform_key()
+                    # Store the updated transformation key with the object, where it carries tags
+                    tags = self.instance_tags()
+                    if tags is not None:
+                        tags[self.transform_key_tag_name()] = self.get_transform_key()
 
-                    # Store transformation key to persistent storage
-                    self.current_object.instanceTags[self.TRANFORM_KEY_TAG_NAME] = transform_key
-
-                    engLib.debug('Transform completed:', f'[{self.current_object.path}]:[{self.target_object_path}]')
+                    debug('Transform completed:', f'[{self.current_object.path}]:[{self.target_object_path}]')
 
                 # Don't write empty file
                 else:
@@ -127,6 +162,13 @@ class IInstance:
         self.target_object_path = None
         self.target_object_text = None
 
+    def instance_tags(self):
+        """The current object's instance tags, or None when it carries none."""
+        try:
+            return self.current_object.instanceTags
+        except Exception:
+            return None
+
     def get_transform_key(self) -> str:
         """Build transform key for current object."""
         import smbclient
@@ -138,7 +180,7 @@ class IInstance:
 
         target_change_key = None
         try:
-            stat = smbclient.stat(self.target_object_path, **self.IEndpoint.smb_session_args())
+            stat = smbclient.stat(self.target_object_path, **self.IGlobal.target.smb_session_args())
             target_change_key = f'{int(stat.st_mtime):x};{stat.st_size:x}'
         except SMBOSError as e:
             if e.errno != errno.ENOENT:
@@ -156,13 +198,5 @@ class IInstance:
 
     def skip_object(self, msg: str):
         """Skip further processing of the current object."""
-        engLib.debug('Transform skipped:', msg, f'[{self.current_object.path}]')
+        debug('Transform skipped:', msg, f'[{self.current_object.path}]')
         self.current_object.completionCode(Ec.Skipped, msg)
-
-    #
-    # Current object context properties
-    #
-    current_object: Entry = None
-    target_object_path: str = None
-    target_dir_path: str = None
-    target_object_text: str = None

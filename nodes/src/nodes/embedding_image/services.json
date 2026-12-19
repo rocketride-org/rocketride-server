@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "embedding_image://",
+	"protocol": "rocketride.embedding_image://",
 	//
 	// Required:
 	//		Class type of the node - what it does

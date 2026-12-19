@@ -578,7 +578,7 @@ TEST_CASE("task::refuseEnvMacroInTree refuses what a pass would make of a tree")
         // and the sentence names the path in the MERGED tree, not the file
         ::engine::config::vars().add("trace", "");
         auto ccode = task::refuseEnvMacroInTree(
-            tree(R"({"config": {"service": {"type": "filesys",
+            tree(R"({"config": {"service": {"type": "rocketride.filesys",
                      "key": "$E%trace%NV[HOST_SECRET]"}}})"),
             false);
         ::engine::config::vars() = engineVars;

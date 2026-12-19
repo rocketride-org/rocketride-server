@@ -178,8 +178,8 @@ export function documentsBinding(scope: WorkspaceScope, binding: WorkspaceBindin
 /**
  * Resolves the workspace scope from the connected identity: the account's
  * development team, honored ONLY while it names a team of the active org
- * (after an org switch devTeam can point into the previous org — the same
- * staleness EnvironmentProvider guards against). Anything else falls back
+ * (after an org switch devTeam can point into the previous org). Anything
+ * else falls back
  * to the user's private tree, never to an arbitrary team.
  *
  * @param auth - The ConnectResult identity (null while unauthenticated).
@@ -315,6 +315,20 @@ export function isWritable(path: string): boolean {
 function toStorePath(wp: WritablePath, scope: WorkspaceScope): string {
 	const dir = ROOTS[wp.root].dir;
 	return `${scopePrefix(scope)}${wp.rest ? `${dir}/${wp.rest}` : dir}`;
+}
+
+/**
+ * The full store path of a writable workspace path in the active scope, for
+ * the few raw reads that bypass the view (the pipeline packer reads committed
+ * bytes): 'pipelines/x.pipe' is '.projects/x.pipe', 'apps/a/x.pipe' is
+ * '.projects/.appdev/a/x.pipe'.
+ *
+ * @param path - A workspace path under apps/, nodes/ or pipelines/.
+ * @returns The full store path.
+ * @throws For the read-only reference root and paths outside the roots (writablePath's errors).
+ */
+export function workspaceStorePath(path: string): string {
+	return toStorePath(writablePath(path), activeScope);
 }
 
 /**
