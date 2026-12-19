@@ -34,10 +34,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
 import shutil
+import stat
 import sys
 import tempfile
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
 from rocketlib import debug, nodesSourceDir, warning
 
@@ -52,6 +54,9 @@ if TYPE_CHECKING:
 
 # The python shim for VS Code subprocess debugging is copied once per process
 copied_python_shim = False
+
+# Matches task files created by write_task_file: task-<task_id>-p<server_pid>-<random>.json
+_TASK_FILE_PID_RE = re.compile(r'^task-.+-p(\d+)-[A-Za-z0-9_]+\.json$')
 
 
 def file_checksum(path: str) -> str:
@@ -89,7 +94,7 @@ async def write_task_file(task_id: str, data: bytes) -> str:
     Raises:
         OSError: If the file cannot be created or written; a half-written file is removed.
     """
-    fd, taskpath = tempfile.mkstemp(suffix='.json', prefix=f'task-{task_id}-')
+    fd, taskpath = tempfile.mkstemp(suffix='.json', prefix=f'task-{task_id}-p{os.getpid()}-')
     try:
         with os.fdopen(fd, 'wb') as f:
             await asyncio.to_thread(f.write, data)
@@ -179,6 +184,7 @@ class SubprocessLaunch(Launch):
         taskpath: str,
         server: 'TaskServer',
         env_dir: Optional[str] = None,
+        launcher: Optional['SubprocessLauncher'] = None,
     ) -> None:
         """
         Keep what cleanup has to give back.
@@ -189,12 +195,14 @@ class SubprocessLaunch(Launch):
             taskpath: The task file on disk.
             server: The server whose pool the port came from.
             env_dir: The launch's own folder (``LaunchSpec.env_dir``), or None for a launch without one.
+            launcher: The owning launcher, to track leftover task files for later retry.
         """
         super().__init__(process, f'127.0.0.1:{port}')
         self._port: Optional[int] = port
         self._taskpath: Optional[str] = taskpath
         self._server = server
         self._env_dir: Optional[str] = env_dir
+        self._launcher = launcher
         # The write of the launch line, while it runs (a reference keeps the task alive)
         self._delivery: Optional[asyncio.Task] = None
 
@@ -239,8 +247,12 @@ class SubprocessLaunch(Launch):
         if self._delivery is not None and not self._delivery.done():
             self._delivery.cancel()
         self._delivery = None
-        _release(self._server, self._taskpath, self._port)
-        self._taskpath = None
+        if _release(self._server, self._taskpath, self._port):
+            if self._launcher is not None and self._taskpath:
+                self._launcher._leftover_taskfiles.discard(self._taskpath)
+            self._taskpath = None
+        elif self._launcher is not None and self._taskpath:
+            self._launcher._leftover_taskfiles.add(self._taskpath)
         self._port = None
         if self._env_dir and self.process.returncode is not None:
             # Off the event loop: a run may have installed a whole set of packages there
@@ -295,7 +307,60 @@ def _sweep_envs() -> None:
             warning(f'The launch folder {target} could not be removed completely')
 
 
-def _release(server: 'TaskServer', taskpath: Optional[str], port: Optional[int]) -> None:
+def _sweep_task_files() -> List[str]:
+    """
+    Remove leftover task files no live server owns, and this server's own from an earlier use of its id.
+
+    Mirrors ``_sweep_envs`` for ``$TMPDIR/task-*-p<pid>-*.json``: only regular files owned by the current user
+    are considered; a file whose server process is still running is left untouched; one owned by a dead server
+    or by this PID before any launch is removed, with a warning if removal fails.
+
+    Returns:
+        Paths whose removal failed, so the launcher can keep retrying them.
+    """
+    import psutil
+
+    root = tempfile.gettempdir()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    own = os.getpid()
+    uid = os.getuid() if hasattr(os, 'getuid') else None
+    leftovers: List[str] = []
+    for name in names:
+        match = _TASK_FILE_PID_RE.match(name)
+        if not match:
+            continue
+        path = os.path.join(root, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if uid is not None and st.st_uid != uid:
+            continue
+        pid = int(match.group(1))
+        if pid <= 0:
+            continue
+        if pid != own:
+            try:
+                if psutil.pid_exists(pid):
+                    continue
+            except (OverflowError, ValueError):
+                continue
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            leftovers.append(path)
+            warning(f'Could not remove the task file {path}: {e}')
+    return leftovers
+
+
+def _release(server: 'TaskServer', taskpath: Optional[str], port: Optional[int]) -> bool:
     """
     Remove a task file and give a port back, ignoring what is already gone.
 
@@ -305,16 +370,22 @@ def _release(server: 'TaskServer', taskpath: Optional[str], port: Optional[int])
         server: The server whose pool the port came from.
         taskpath: The task file, or None.
         port: The data port, or None.
+
+    Returns:
+        True when the task file is gone (removed, already absent, or None); False when removal failed.
     """
+    removed = True
     if taskpath:
         try:
             os.remove(taskpath)
         except FileNotFoundError:
             pass
         except OSError as e:
+            removed = False
             warning(f'Could not remove the task file {taskpath}: {e}')
     if port:
         server.release_port(port)
+    return removed
 
 
 class SubprocessLauncher(Launcher):
@@ -333,17 +404,30 @@ class SubprocessLauncher(Launcher):
             server: The task server.
         """
         self._server = server
+        self._leftover_taskfiles: Set[str] = set()
+
+    def cleanup_leftovers(self) -> None:
+        """Retry removing task files whose initial removal failed."""
+        for path in list(self._leftover_taskfiles):
+            try:
+                os.remove(path)
+                self._leftover_taskfiles.discard(path)
+            except FileNotFoundError:
+                self._leftover_taskfiles.discard(path)
+            except OSError:
+                pass
 
     async def prepare(self) -> None:
         """
-        Remove the folders earlier launches left under ``<engine dir>/envs/`` (``_sweep_envs``).
+        Remove folders and task files earlier launches left behind (``_sweep_envs``, ``_sweep_task_files``).
 
         Run once, when the server starts: no engine of this server is alive then, so every folder under
-        its own id, and every folder of a server that is gone, is one a launch could not remove (a server
+        its own id, and every folder/task file of a server that is gone, is one a launch could not remove (a server
         that was killed, a process that outlived its stop). Done in this thread, without an await: a
-        start that follows makes its own folder only after it.
+        start that follows makes its own folder and task files only after it.
         """
         _sweep_envs()
+        self._leftover_taskfiles.update(_sweep_task_files())
 
     @property
     def task_data_path(self) -> str:
@@ -369,6 +453,7 @@ class SubprocessLauncher(Launcher):
             RuntimeError: If the debug shim cannot be created, or the launch
                 line is over its cap.
         """
+        self.cleanup_leftovers()
         check_launch_line(self, spec.launch_line)
         os.makedirs(self.task_data_path, exist_ok=True)
 
@@ -399,14 +484,15 @@ class SubprocessLauncher(Launcher):
                 env=env,
             )
         except BaseException:
-            _release(self._server, taskpath, port)
+            if not _release(self._server, taskpath, port) and taskpath:
+                self._leftover_taskfiles.add(taskpath)
             # No process was started in it
             if spec.env_dir:
                 shutil.rmtree(spec.env_dir, ignore_errors=True)
                 if os.path.exists(spec.env_dir):
                     warning(f'The launch folder {spec.env_dir} could not be removed completely')
             raise
-        launch = SubprocessLaunch(process, port, taskpath, self._server, spec.env_dir)
+        launch = SubprocessLaunch(process, port, taskpath, self._server, spec.env_dir, launcher=self)
         if spec.launch_line is not None:
             launch.deliver(spec.launch_line)
         return launch

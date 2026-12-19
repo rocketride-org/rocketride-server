@@ -1264,6 +1264,8 @@ class TaskServer(DAPBase):
 
                 # An engine left running that has ended by itself since is let go of, not kept until a revocation
                 self._stopping_engines()
+                if self._launcher is not None and hasattr(self._launcher, 'cleanup_leftovers'):
+                    self._launcher.cleanup_leftovers()
 
             except Exception as e:
                 # Log cleanup errors but continue operation to maintain system stability
