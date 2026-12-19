@@ -1388,13 +1388,19 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 }
 ```
 
-The Qdrant server and its key are not in the file: add a Qdrant connection that lists the
-collection (`documents`) in Settings > Agent Connections: a run uses your default connection
-of the type (your first, unless you set another), else your home team's, else the workspace's,
-and you may choose another of your own for `qdrant_1`. A call may choose another collection the
-connection lists, through the pipeline's `parameters` map. The OpenAI key is not in the file
-either: add an OpenAI connection the same way. A run with no connection of a node's type does
-not start, and the refusal names the node.
+The Qdrant server and its key are not in the file, and neither is the OpenAI key. Set them up
+in three steps:
+
+1. Validate the pipeline first. Validation records its uses (`qdrant_1` and `llm_openai_1`).
+   Until then, Settings > Agent Connections has nothing listed for it.
+2. In Settings > Agent Connections, add a Qdrant connection that lists the collection
+   (`documents`), and an OpenAI connection. A run uses your default connection of the type
+   (your first, unless you set another), else your home team's, else the workspace's. You may
+   choose another of your own for `qdrant_1`.
+3. Validate again to confirm each use resolves.
+
+A call may choose another collection the connection lists, through the pipeline's `parameters`
+map. A run with no connection of a node's type does not start, and the refusal names the node.
 
 For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` and wire
 `{ "lane": "questions", "from": "chat_1" }` straight into the LLM (Pattern 2).

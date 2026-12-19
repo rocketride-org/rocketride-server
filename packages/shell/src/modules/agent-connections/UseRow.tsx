@@ -29,7 +29,13 @@
  *     team's or the workspace's by whose it is), which opens the picker;
  *   - "Setup" when nothing resolves: the picker when the person has something
  *     to choose, else straight to the add form;
- *   - "Allow" when the connection in use has not allowed what the use needs.
+ *   - "Allow" when the connection in use has not allowed what the use needs
+ *     and the person may change that connection, beside the button that
+ *     opens the picker; a person who may not is told to ask its owner, and
+ *     can still open the picker to choose or add a connection of their own.
+ *
+ * While the page runs an operation the buttons are disabled and an open
+ * picker closes, so nothing in it can be chosen meanwhile.
  *
  * The picker's lines are the server's (the use's `options`), in its order:
  * the workspace's, the team's, then the person's own, each reading whose it
@@ -39,7 +45,7 @@
  * connection…" ends the list.
  */
 
-import { CSSProperties, ReactElement, useRef, useState } from 'react';
+import { CSSProperties, ReactElement, useEffect, useRef, useState } from 'react';
 import { AnchoredPopup } from '../../components/AnchoredPopup';
 import { BxCheck, BxChevronDown } from '../../components/BoxIcon';
 import { Button } from '../../components/button/Button';
@@ -49,7 +55,7 @@ import { commonStyles } from '../../themes/styles';
 import type { IConnectionType, IUse, IUseOption } from './api';
 import { scopeWords } from './model';
 import { TypeTile } from './TypeTile';
-import { NOT_ALLOWED_WORDS, NO_CONNECTION_WORDS, optionInUse, optionNote, ownerWords, stateOfUse, typeLabelOf, usingLabel } from './view';
+import { ASK_OWNER_WORDS, NOT_ALLOWED_WORDS, NO_CONNECTION_WORDS, canChangeUsing, optionInUse, optionNote, ownerWords, stateOfUse, typeLabelOf, usingLabel } from './view';
 import type { ViewMode } from './view';
 
 // =============================================================================
@@ -106,7 +112,7 @@ const styles = {
 	// The control and, beside it, why the use needs the person.
 	control: {
 		flex: 'none',
-		width: 255,
+		width: 320,
 		display: 'flex',
 		alignItems: 'center',
 		justifyContent: 'flex-end',
@@ -237,6 +243,13 @@ export function UseRow({ use, mode, types, busy = false, handlers }: IUseRowProp
 	const state = stateOfUse(use);
 	// With something to choose, Setup opens the picker; with nothing, it goes straight to the add form
 	const choosable = use.options.some((option) => option.selectable);
+	// Allow is offered only to whoever may change the connection in use
+	const canAllow = state === 'allow' && canChangeUsing(use);
+
+	// An operation started: the open picker closes, so nothing in it runs meanwhile
+	useEffect(() => {
+		if (busy) setOpen(false);
+	}, [busy]);
 
 	/**
 	 * A picker line chosen: a connection of the person's own (the only lines the server lets them choose).
@@ -315,19 +328,23 @@ export function UseRow({ use, mode, types, busy = false, handlers }: IUseRowProp
 			{/* The connection it uses, or what it needs from the person */}
 			<span style={styles.control}>
 				{state === 'setup' && <span style={styles.why}>{NO_CONNECTION_WORDS}</span>}
-				{state === 'allow' && <span style={styles.why}>{NOT_ALLOWED_WORDS}</span>}
+				{state === 'allow' && (
+					<span style={styles.why} title={canAllow || !use.using ? undefined : `${use.using.name} is not yours to change. Ask its owner to allow it, or choose or add a connection of your own.`}>
+						{canAllow ? NOT_ALLOWED_WORDS : ASK_OWNER_WORDS}
+					</span>
+				)}
+				{canAllow && (
+					<Button variant="primary" small disabled={busy} onClick={() => handlers.onAllow(use)}>
+						Allow
+					</Button>
+				)}
 				<span ref={anchorRef}>
 					{state === 'setup' && (
 						<Button variant="primary" small disabled={busy} ariaExpanded={choosable ? open : undefined} onClick={handleSetup}>
 							Setup
 						</Button>
 					)}
-					{state === 'allow' && (
-						<Button variant="primary" small disabled={busy} onClick={() => handlers.onAllow(use)}>
-							Allow
-						</Button>
-					)}
-					{state === 'ok' && use.using && (
+					{use.using && (
 						<Button variant="secondary" small disabled={busy} ariaExpanded={open} title={use.using.name} onClick={() => setOpen((was) => !was)}>
 							{usingLabel(use.using)} <BxChevronDown size={12} />
 						</Button>

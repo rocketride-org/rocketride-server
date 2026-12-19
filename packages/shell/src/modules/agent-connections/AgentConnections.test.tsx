@@ -89,7 +89,7 @@ async function overviewFor(caller: keyof typeof CALLERS): Promise<{ overview: IO
  * @param nodeId - The node (unique in the sample workspace).
  * @returns The use.
  */
-function useOf(overview: IOverview, nodeId: string): IUse {
+function findUseByNodeId(overview: IOverview, nodeId: string): IUse {
 	const found = overview.uses.find((use) => use.nodeId === nodeId);
 	assert.ok(found, `no use ${nodeId}`);
 	return found;
@@ -232,10 +232,10 @@ test('the attention box lists exactly the uses that need the person, for every c
 test('the attention box reads its heading, each row’s reason and its verb', async () => {
 	const { overview } = await overviewFor('member');
 	const box = text(renderToStaticMarkup(<NeedsAttention uses={overview.uses} types={TYPES} handlers={recordingHandlers().handlers} />));
-	assert.equal(box, 'Needs your attention Google company_research › Write sheet agent Sheets: edit Not allowed yet Allow OpenAI trace_test › Embed agent No connection yet Setup');
+	assert.equal(box, 'Needs your attention Google company_research › Write sheet agent Sheets: edit Not allowed yet Allow rod-gmail OpenAI trace_test › Embed agent No connection yet Setup');
 	// By app or agent, a row names its service
 	const byApp = text(renderToStaticMarkup(<NeedsAttention uses={overview.uses} mode="app" types={TYPES} handlers={recordingHandlers().handlers} />));
-	assert.equal(byApp, 'Needs your attention company_research agent Google › Write sheet Sheets: edit Not allowed yet Allow trace_test agent OpenAI › Embed No connection yet Setup');
+	assert.equal(byApp, 'Needs your attention company_research agent Google › Write sheet Sheets: edit Not allowed yet Allow rod-gmail trace_test agent OpenAI › Embed No connection yet Setup');
 });
 
 test('the attention box draws nothing when nothing needs the person', async () => {
@@ -347,16 +347,16 @@ const rowWords = (use: IUse, mode: ViewMode = 'service'): string => text(renderT
 test('a row’s button names the connection in use: the person’s own by its name, a team’s or the workspace’s by whose it is', async () => {
 	const { overview } = await overviewFor('member');
 	// Stock Research › Analyst: their own MyClaude
-	assert.equal(rowWords(useOf(overview, 'n2')), 'Stock Research › Analyst app MyClaude');
+	assert.equal(rowWords(findUseByNodeId(overview, 'n2')), 'Stock Research › Analyst app MyClaude');
 	// company_research › Researcher: their own too (nothing chooses a team's for them)
-	assert.equal(rowWords(useOf(overview, 'n4')), 'company_research › Researcher agent MyClaude');
+	assert.equal(rowWords(findUseByNodeId(overview, 'n4')), 'company_research › Researcher agent MyClaude');
 	// Stock Research › Filings: the team's Qdrant; Web search: the workspace's Tavily
-	assert.equal(rowWords(useOf(overview, 'n3')), 'Stock Research › Filings app Team Development');
-	assert.equal(rowWords(useOf(overview, 'n5')), 'company_research › Web search agent Workspace acme');
+	assert.equal(rowWords(findUseByNodeId(overview, 'n3')), 'Stock Research › Filings app Team Development');
+	assert.equal(rowWords(findUseByNodeId(overview, 'n5')), 'company_research › Web search agent Workspace acme');
 	// A row with a scope names it in its service's words
-	assert.equal(rowWords(useOf(overview, 'n8')), 'Stock Research › Email report app Gmail: send rod-gmail');
+	assert.equal(rowWords(findUseByNodeId(overview, 'n8')), 'Stock Research › Email report app Gmail: send rod-gmail');
 	// By app or agent, a row names its service
-	assert.equal(rowWords(useOf(overview, 'n2'), 'app'), 'Anthropic › Analyst MyClaude');
+	assert.equal(rowWords(findUseByNodeId(overview, 'n2'), 'app'), 'Anthropic › Analyst MyClaude');
 });
 
 /**
@@ -401,7 +401,7 @@ test('the picker lists the workspace’s, the team’s, then the person’s own;
 	};
 	for (const caller of CALLER_NAMES) {
 		const { overview } = await overviewFor(caller);
-		const { lines, tree } = openPicker(useOf(overview, 'n2'));
+		const { lines, tree } = openPicker(findUseByNodeId(overview, 'n2'));
 		assert.deepEqual(
 			lines.map(lineOf).map((line) => [line.words, line.selectable, line.checked]),
 			[
@@ -424,7 +424,7 @@ test('the picker lists the workspace’s, the team’s, then the person’s own;
 
 test('with nothing of the person’s own the team’s line is the one in use, unnoted, and the workspace’s says the team’s is used; neither can be chosen', async () => {
 	const api = createMemoryAgentConnectionsApi({ ...sampleFor('member'), connections: (sampleFor('member').connections ?? []).filter((row) => row.id !== 'c1') });
-	const { lines } = openPicker(useOf(await api.overview(), 'n2'));
+	const { lines } = openPicker(findUseByNodeId(await api.overview(), 'n2'));
 	assert.deepEqual(
 		lines.map(lineOf).map((line) => [line.words, line.selectable, line.checked]),
 		[
@@ -438,8 +438,8 @@ test('with nothing of the person’s own the team’s line is the one in use, un
 test('a picker line chosen sends the connection of the person’s own by its id; Edit and Add go to the page', async () => {
 	const { overview: before, api } = await overviewFor('workspaceAdmin');
 	const work = await api.createConnection({ type: 'anthropic', level: { kind: 'user' }, name: 'work-claude', fields: {}, secretFields: { apikey: 'work-key-1234' } });
-	const analyst = useOf(await api.overview(), 'n2');
-	assert.equal(useOf(before, 'n2').options.length, 3);
+	const analyst = findUseByNodeId(await api.overview(), 'n2');
+	assert.equal(findUseByNodeId(before, 'n2').options.length, 3);
 	const handled = recordingHandlers();
 	const pick = (index: number): void => {
 		const { lines } = openPicker(analyst, handled);
@@ -462,7 +462,7 @@ test('Setup goes straight to the add form with nothing to choose, else opens the
 	const { overview } = await overviewFor('member');
 	const handled = recordingHandlers();
 	// Embed: nothing anywhere, so Setup adds
-	const embed = shallow(UseRow, { use: useOf(overview, 'n7'), mode: 'service', types: TYPES, handlers: handled.handlers });
+	const embed = shallow(UseRow, { use: findUseByNodeId(overview, 'n7'), mode: 'service', types: TYPES, handlers: handled.handlers });
 	const setup = propsOf(find(embed.render(), (element) => element.type === Button), 'Setup');
 	assert.equal(setup.children, 'Setup');
 	assert.equal(setup.ariaExpanded, undefined);
@@ -470,7 +470,7 @@ test('Setup goes straight to the add form with nothing to choose, else opens the
 	assert.equal(propsOf(find(embed.render(), (element) => element.type === AnchoredPopup), 'picker').open, false);
 
 	// A use that resolves to nothing but has a line to choose: Setup opens the picker
-	const choosable: IUse = { ...useOf(overview, 'n7'), options: [{ connectionId: 'k1', name: 'spare', level: { kind: 'user' }, ownerName: 'Rod', selectable: true, isDefault: false, canEdit: true }] };
+	const choosable: IUse = { ...findUseByNodeId(overview, 'n7'), options: [{ connectionId: 'k1', name: 'spare', level: { kind: 'user' }, ownerName: 'Rod', selectable: true, isDefault: false, canEdit: true }] };
 	const { lines } = openPicker(choosable, handled);
 	assert.deepEqual(
 		lines.map(lineOf).map((line) => line.words),
@@ -478,13 +478,63 @@ test('Setup goes straight to the add form with nothing to choose, else opens the
 	);
 
 	// Write sheet: Allow
-	const sheet = shallow(UseRow, { use: useOf(overview, 'n11'), mode: 'service', types: TYPES, handlers: handled.handlers });
+	const sheet = shallow(UseRow, { use: findUseByNodeId(overview, 'n11'), mode: 'service', types: TYPES, handlers: handled.handlers });
 	propsOf(find(sheet.render(), (element) => element.type === Button), 'Allow').onClick();
 	assert.deepEqual(handled.calls, ['add n7', 'allow n11']);
 
 	// While the page runs an operation, nothing can be chosen
-	const busy = shallow(UseRow, { use: useOf(overview, 'n2'), mode: 'service', types: TYPES, busy: true, handlers: handled.handlers });
+	const busy = shallow(UseRow, { use: findUseByNodeId(overview, 'n2'), mode: 'service', types: TYPES, busy: true, handlers: handled.handlers });
 	assert.equal(propsOf(find(busy.render(), (element) => element.type === Button), 'button').disabled, true);
+});
+
+/**
+ * Whether an element is a row's Allow button.
+ *
+ * @param element - The element.
+ * @returns True for Allow.
+ */
+const isAllow = (element: React.ReactElement): boolean => element.type === Button && (element.props as AnyProps).children === 'Allow';
+
+/**
+ * Whether an element is a row's button naming the connection in use (the one that opens the picker).
+ *
+ * @param element - The element.
+ * @returns True for that button.
+ */
+const isPickerButton = (element: React.ReactElement): boolean => element.type === Button && typeof (element.props as AnyProps).ariaExpanded === 'boolean';
+
+test('a use whose connection has not allowed what it needs keeps its picker; Allow shows only to whoever may change that connection', async () => {
+	const { overview } = await overviewFor('member');
+	const handled = recordingHandlers();
+
+	// Write sheet resolves to the person's own rod-gmail: Allow, and the picker beside it
+	const sheet = findUseByNodeId(overview, 'n11');
+	assert.equal(rowWords(sheet), 'company_research › Write sheet agent Sheets: edit Not allowed yet Allow rod-gmail');
+	const own = shallow(UseRow, { use: sheet, mode: 'service', types: TYPES, handlers: handled.handlers });
+	propsOf(find(own.render(), isAllow), 'Allow').onClick();
+	propsOf(find(own.render(), isPickerButton), 'picker button').onClick();
+	assert.equal(propsOf(find(own.render(), (element) => element.type === AnchoredPopup), 'picker').open, true);
+	assert.deepEqual(handled.calls, ['allow n11']);
+
+	// Filings resolves to the team's Qdrant, which a member may not change: no Allow, why, and the picker still opens to add their own
+	const filings: IUse = { ...findUseByNodeId(overview, 'n3'), scopes: ['filings'], missing: ['filings'] };
+	assert.equal(rowWords(filings), 'Stock Research › Filings app filings Ask its owner to allow it Team Development');
+	const theirs = shallow(UseRow, { use: filings, mode: 'service', types: TYPES, handlers: handled.handlers });
+	assert.equal(find(theirs.render(), isAllow), undefined);
+	propsOf(find(theirs.render(), isPickerButton), 'picker button').onClick();
+	const popup = find(theirs.render(), (element) => element.type === AnchoredPopup);
+	assert.equal(propsOf(popup, 'picker').open, true);
+	const rows = findAll(popup, (element) => element.type === PopupRow);
+	(rows[rows.length - 1].props as AnyProps).onClick();
+	assert.deepEqual(handled.calls, ['allow n11', 'add n3']);
+});
+
+test('a picker open when the page starts an operation closes, and stays closed after it', async () => {
+	const { overview } = await overviewFor('member');
+	const { row } = openPicker(findUseByNodeId(overview, 'n2'));
+	assert.equal(propsOf(find(row.render(), (element) => element.type === AnchoredPopup), 'picker').open, true);
+	assert.equal(propsOf(find(row.render({ busy: true }), (element) => element.type === AnchoredPopup), 'picker').open, false);
+	assert.equal(propsOf(find(row.render({ busy: false }), (element) => element.type === AnchoredPopup), 'picker').open, false);
 });
 
 // =============================================================================
@@ -508,7 +558,7 @@ async function contentFor(caller: keyof typeof CALLERS, created?: Partial<IConne
 
 test('a choice in a row is saved at once through the page’s setUse', async () => {
 	const { overview, calls, handlers } = await contentFor('member');
-	handlers().onPick(useOf(overview, 'n2'), 'c1');
+	handlers().onPick(findUseByNodeId(overview, 'n2'), 'c1');
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.deepEqual(calls, ['setUse app:acme.stockresearch/main n2 c1']);
 });
@@ -517,7 +567,7 @@ test('Add opens the service’s form for the use: the levels the caller may add 
 	const levels = { workspaceAdmin: ['user', 'team', 'org'], teamAdmin: ['user', 'team'], member: ['user'] };
 	for (const caller of CALLER_NAMES) {
 		const { content, overview, handlers } = await contentFor(caller);
-		handlers().onAdd(useOf(overview, 'n7'));
+		handlers().onAdd(findUseByNodeId(overview, 'n7'));
 		const panel = propsOf(find(content.render(), (element) => element.type === ConnectionPanel), 'add panel');
 		assert.equal(panel.type.type, 'openai');
 		assert.deepEqual(panel.level, { kind: 'user' });
@@ -536,7 +586,7 @@ test('Add opens the service’s form for the use: the levels the caller may add 
 test('a connection of the person’s own added beside their default is chosen for the use it was added from; a default is not', async () => {
 	// Not their default (they had one): chosen for the use, and the panel closes
 	const second = await contentFor('member', { isDefault: false });
-	second.handlers().onAdd(useOf(second.overview, 'n2'));
+	second.handlers().onAdd(findUseByNodeId(second.overview, 'n2'));
 	propsOf(find(second.content.render(), (element) => element.type === ConnectionPanel), 'add panel').onCreated({ id: 'new', level: { kind: 'user' }, isDefault: false });
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.deepEqual(second.calls, ['setUse app:acme.stockresearch/main n2 new']);
@@ -544,16 +594,16 @@ test('a connection of the person’s own added beside their default is chosen fo
 
 	// A server that does not say whether it is the default: taken as not the default, so chosen for the use
 	const unsaid = await contentFor('member');
-	unsaid.handlers().onAdd(useOf(unsaid.overview, 'n2'));
+	unsaid.handlers().onAdd(findUseByNodeId(unsaid.overview, 'n2'));
 	propsOf(find(unsaid.content.render(), (element) => element.type === ConnectionPanel), 'add panel').onCreated({ id: 'new3', level: { kind: 'user' } });
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.deepEqual(unsaid.calls, ['setUse app:acme.stockresearch/main n2 new3']);
 
 	// Their first (the default), and a team's: the ladder decides, nothing is chosen
 	const first = await contentFor('workspaceAdmin');
-	first.handlers().onAdd(useOf(first.overview, 'n7'));
+	first.handlers().onAdd(findUseByNodeId(first.overview, 'n7'));
 	propsOf(find(first.content.render(), (element) => element.type === ConnectionPanel), 'add panel').onCreated({ id: 'new', level: { kind: 'user' }, isDefault: true });
-	first.handlers().onAdd(useOf(first.overview, 'n2'));
+	first.handlers().onAdd(findUseByNodeId(first.overview, 'n2'));
 	propsOf(find(first.content.render(), (element) => element.type === ConnectionPanel), 'add panel').onCreated({ id: 'new2', level: { kind: 'team', teamId: DEV.id }, isDefault: false });
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.deepEqual(first.calls, []);
@@ -581,7 +631,7 @@ test('Edit opens the connection’s record with the uses that resolve to it, and
 
 test('Allow asks first, naming what it allows, then allows the use’s missing scopes on the connection in use', async () => {
 	const { content, overview, calls, handlers } = await contentFor('member');
-	handlers().onAllow(useOf(overview, 'n11'));
+	handlers().onAllow(findUseByNodeId(overview, 'n11'));
 	const confirm = propsOf(find(content.render(), (element) => element.type === ConfirmDialog), 'Allow confirmation');
 	assert.equal(confirm.title, 'Allow Sheets: edit?');
 	assert.equal(confirm.message, 'rod-gmail will be allowed Sheets: edit for company_research › Write sheet. What it already allows stays as it is.');
@@ -592,16 +642,40 @@ test('Allow asks first, naming what it allows, then allows the use’s missing s
 	assert.equal(find(content.render(), (element) => element.type === ConfirmDialog), undefined);
 
 	// Cancelled: nothing allowed
-	handlers().onAllow(useOf(overview, 'n11'));
+	handlers().onAllow(findUseByNodeId(overview, 'n11'));
 	propsOf(find(content.render(), (element) => element.type === ConfirmDialog), 'Allow confirmation').onCancel();
 	assert.deepEqual(calls, ['allow c4 sheets.edit']);
+});
+
+test('Allow on a per-call use whose connection lists no target opens the connection’s record to name one; the mark is never allowed', async () => {
+	const { content, overview, calls, handlers } = await contentFor('member');
+	// Write sheet's own rod-gmail, as the server answers a per-call node whose connection lists no target
+	handlers().onAllow({ ...findUseByNodeId(overview, 'n11'), missing: ['/per-call'] });
+	assert.equal(find(content.render(), (element) => element.type === ConfirmDialog), undefined);
+	assert.equal(find(content.render(), (element) => element.type === ConnectionPanel)?.key, 'edit-c4');
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(calls, []);
+
+	// The mark beside a concrete scope: the record too, where both are set
+	propsOf(find(content.render(), (element) => element.type === ConnectionPanel), 'edit panel').onClose();
+	handlers().onAllow({ ...findUseByNodeId(overview, 'n11'), missing: ['sheets.edit', '/per-call'] });
+	assert.equal(find(content.render(), (element) => element.type === ConfirmDialog), undefined);
+	assert.equal(find(content.render(), (element) => element.type === ConnectionPanel)?.key, 'edit-c4');
+
+	// A connection the caller may not change: nothing opens and nothing is allowed
+	propsOf(find(content.render(), (element) => element.type === ConnectionPanel), 'edit panel').onClose();
+	handlers().onAllow({ ...findUseByNodeId(overview, 'n3'), missing: ['/per-call'] });
+	assert.equal(find(content.render(), (element) => element.type === ConfirmDialog), undefined);
+	assert.equal(find(content.render(), (element) => element.type === ConnectionPanel), undefined);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(calls, []);
 });
 
 test('a refused operation says why above the content', async () => {
 	const { overview } = await overviewFor('member');
 	const { actions } = recordingActions();
 	const content = shallow(AgentConnections, { overview, types: TYPES, actions: { ...actions, setUse: async () => Promise.reject(new Error('acme-claude cannot be chosen for this node')) } });
-	propsOf(find(content.render(), (element) => element.type === NeedsAttention), 'attention box').handlers.onPick(useOf(overview, 'n2'), 'c3');
+	propsOf(find(content.render(), (element) => element.type === NeedsAttention), 'attention box').handlers.onPick(findUseByNodeId(overview, 'n2'), 'c3');
 	await new Promise((resolve) => setImmediate(resolve));
 	const banner = propsOf(find(content.render(), (element) => element.type === Banner), 'error banner');
 	assert.equal(banner.variant, 'error');

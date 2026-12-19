@@ -47,6 +47,7 @@ import {
 	attentionCount,
 	attentionGroups,
 	groupUses,
+	keyForUse,
 	listWords,
 	optionInUse,
 	optionNote,
@@ -54,7 +55,6 @@ import {
 	stateOfUse,
 	suggestedName,
 	typeLabelOf,
-	useKey,
 	usingLabel,
 } from './view';
 
@@ -114,8 +114,8 @@ function connection(parts: Partial<IConnection> & Pick<IConnection, 'name' | 'ty
 // =============================================================================
 
 test('a use’s key names its app or agent and its node, never two uses alike', () => {
-	assert.equal(useKey({ agentKey: 'dev:a', nodeId: 'n1' }), 'dev:a\nn1');
-	assert.notEqual(useKey({ agentKey: 'a', nodeId: 'b/c' }), useKey({ agentKey: 'a/b', nodeId: 'c' }));
+	assert.equal(keyForUse({ agentKey: 'dev:a', nodeId: 'n1' }), 'dev:a\nn1');
+	assert.notEqual(keyForUse({ agentKey: 'a', nodeId: 'b/c' }), keyForUse({ agentKey: 'a/b', nodeId: 'c' }));
 });
 
 test('a use needs Setup with nothing to use, Allow with a scope missing, else nothing', () => {
@@ -332,7 +332,8 @@ test('the add form’s note: the first of its type at a level becomes its defaul
 	assert.equal(addNote('openai', 'OpenAI', { kind: 'user' }, ctx, openai, embed), 'For trace_test › Embed. It becomes your default for OpenAI: everything of yours uses it unless you choose otherwise.');
 	assert.equal(addNote('openai', 'OpenAI', { kind: 'user' }, ctx, openai), 'It becomes your default for OpenAI: everything of yours uses it unless you choose otherwise.');
 	assert.equal(addNote('openai', 'OpenAI', team, ctx, openai), 'It becomes the default for Team Development: everyone there uses it unless they use their own.');
-	assert.equal(addNote('openai', 'OpenAI', { kind: 'org' }, ctx, openai), 'It becomes the default for Workspace acme: everyone there uses it unless they use their own.');
+	// The workspace's default comes after a person's own and their home team's default
+	assert.equal(addNote('openai', 'OpenAI', { kind: 'org' }, ctx, openai), "It becomes the default for Workspace acme: everyone there uses it unless they use their own or their home team's default.");
 
 	// A later one: the person's serves only the use it was added from; a team's or workspace's leaves the default as it is
 	const held = [connection({ name: 'mine', type: 'openai', level: { kind: 'user' } }), connection({ name: 'theirs', type: 'openai', level: team }), connection({ name: 'all', type: 'openai', level: { kind: 'org' } })];
@@ -345,4 +346,20 @@ test('the add form’s note: the first of its type at a level becomes its defaul
 	const elsewhere = [connection({ name: 'theirs', type: 'openai', level: { kind: 'team', teamId: 'team-ds' } }), connection({ name: 'claude', type: 'anthropic', level: { kind: 'user' } })];
 	assert.match(addNote('openai', 'OpenAI', team, ctx, elsewhere), /^It becomes the default for Team Development/);
 	assert.match(addNote('openai', 'OpenAI', { kind: 'user' }, ctx, elsewhere), /^It becomes your default/);
+});
+
+test('the add form’s note follows the default a run would use: a level whose connections of the type cannot be used gets the new one as its default', () => {
+	const ctx = CALLERS.workspaceAdmin;
+	const team = { kind: 'team' as const, teamId: DEV.id };
+	// Disabled, signed out, or with a problem: the ladder skips each, so the level has no default now
+	const unusable = (level: IConnection['level']): IConnection[] => [
+		connection({ name: 'off', type: 'qdrant', level, status: 'disabled' }),
+		connection({ name: 'signed-out', type: 'qdrant', level, status: 'auth_required' }),
+		connection({ name: 'broken', type: 'qdrant', level, problem: 'saved before its type' }),
+	];
+	assert.equal(addNote('qdrant', 'Qdrant', team, ctx, unusable(team)), 'It becomes the default for Team Development: everyone there uses it unless they use their own.');
+	assert.equal(addNote('qdrant', 'Qdrant', { kind: 'org' }, ctx, unusable({ kind: 'org' })), "It becomes the default for Workspace acme: everyone there uses it unless they use their own or their home team's default.");
+	assert.equal(addNote('qdrant', 'Qdrant', { kind: 'user' }, ctx, unusable({ kind: 'user' })), 'It becomes your default for Qdrant: everything of yours uses it unless you choose otherwise.');
+	// One usable connection beside them is the default, and stays it
+	assert.equal(addNote('qdrant', 'Qdrant', team, ctx, [...unusable(team), connection({ name: 'on', type: 'qdrant', level: team })]), 'It is added for Team Development; its default for Qdrant stays as it is.');
 });

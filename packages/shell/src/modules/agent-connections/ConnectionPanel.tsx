@@ -217,7 +217,7 @@ export interface IConnectionPanelProps {
 	note?: (level: LevelRef) => string;
 	/** Adding: a name the keyring accepts for a connection at a level; the field starts on it and follows the owner until the person types their own. */
 	suggestName?: (level: LevelRef) => string;
-	/** Editing: the uses that resolve to it, as the page names them; absent draws no list. */
+	/** Editing: the caller's uses that resolve to it, as the page names them; absent draws no list. */
 	usedByNames?: string[];
 	/** Editing: makes it its owner's default for its type; absent offers no such verb. */
 	onSetDefault?: () => Promise<void>;
@@ -759,7 +759,7 @@ export function ConnectionPanel({ type: givenType, services, level: givenLevel, 
 				{connection && type && connection.isDefault !== undefined && (
 					<div style={styles.defaultRow}>
 						{connection.isDefault ? (
-							<span>{connection.level.kind === 'user' ? `Your default for ${type.label}: everything of yours uses it unless you choose otherwise.` : `The default for ${type.label}: everyone in ${levelHeading(connection.level, ctx)} uses it unless they use their own.`}</span>
+							<span>{connection.level.kind === 'user' ? `Your default for ${type.label}: everything of yours uses it unless you choose otherwise.` : `The default for ${type.label}: everyone in ${levelHeading(connection.level, ctx)} uses it unless they use their own${connection.level.kind === 'org' ? " or their home team's default" : ''}.`}</span>
 						) : (
 							<>
 								<span>{`Not the default for ${type.label}.`}</span>
@@ -773,11 +773,11 @@ export function ConnectionPanel({ type: givenType, services, level: givenLevel, 
 					</div>
 				)}
 
-				{/* Editing: the uses that resolve to it */}
+				{/* Editing: the caller's uses that resolve to it (never anyone else's) */}
 				{usedByNames && (
 					<div>
-						<div style={styles.blockLabel}>Used by</div>
-						<div style={styles.usedBy}>{usedByNames.length > 0 ? usedByNames.map((line) => <div key={line}>{line}</div>) : 'Nothing uses it.'}</div>
+						<div style={styles.blockLabel}>Your uses</div>
+						<div style={styles.usedBy}>{usedByNames.length > 0 ? usedByNames.map((line) => <div key={line}>{line}</div>) : 'None of your listed uses resolve to it.'}</div>
 					</div>
 				)}
 

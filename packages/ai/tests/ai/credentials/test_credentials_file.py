@@ -498,6 +498,16 @@ def test_choices_of_counts_every_levels_choices_of_an_account_in_its_org(ring):
     assert ring.choices_of(org_id='org-2', row_id=mine) == 0
 
 
+def test_choices_of_leaves_out_the_choices_of_one_pipeline_key(ring):
+    mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
+    ring.set_choice(**_choice_args(node_id='a'), row_id=mine)
+    ring.set_choice(**_choice_args(node_id='openai', pipeline_key='default'), row_id=mine)
+
+    assert ring.choices_of(org_id=ORG, row_id=mine) == 2
+    assert ring.choices_of(org_id=ORG, row_id=mine, except_pipeline='default') == 1
+    assert ring.choices_of(org_id=ORG, row_id=mine, except_pipeline='no-such-key') == 2
+
+
 def test_deleting_an_account_deletes_its_choices(ring, path):
     doomed = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
     kept = ring.create(ORG, 'user', USER, 'openai', 'kept', SECRET).id

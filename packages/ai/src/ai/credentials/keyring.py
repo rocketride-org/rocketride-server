@@ -385,16 +385,19 @@ class KeyringBackend(Protocol):
         """
         ...
 
-    def choices_of(self, *, org_id: str, row_id: str) -> int:
+    def choices_of(self, *, org_id: str, row_id: str, except_pipeline: str = '') -> int:
         """
-        How many choices name one row: every level's, under every pipeline key.
+        How many choices name one row: every level's, under every pipeline key but ``except_pipeline``.
 
-        A default (``task_credentials.DEFAULT_KEY``) is a choice too, and counted
-        here; the server leaves it out of what it counts as uses.
+        A default (``task_credentials.DEFAULT_KEY``) is a choice too: the
+        server names that key in ``except_pipeline`` to count uses alone, in
+        the one read.
 
         Args:
             org_id: The caller's org: a row of another org counts none.
             row_id: The row.
+            except_pipeline: A pipeline key whose choices are not counted
+                ('' = every key counts).
 
         Returns:
             The number of (level, pipeline, node) choices that name it.

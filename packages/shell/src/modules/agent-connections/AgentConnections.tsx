@@ -52,7 +52,7 @@ import { NeedsAttention } from './NeedsAttention';
 import { TypeTile } from './TypeTile';
 import { UseRow } from './UseRow';
 import type { IUseRowHandlers } from './UseRow';
-import { VIEW_MODES, addLevels, addNote, attentionCount, groupUses, suggestedName, typeLabelOf, useKey } from './view';
+import { VIEW_MODES, addLevels, addNote, attentionCount, groupUses, keyForUse, needsTarget, suggestedName, typeLabelOf } from './view';
 import type { IUseGroup, ViewMode } from './view';
 
 // =============================================================================
@@ -200,11 +200,27 @@ export function AgentConnections({ overview, types, actions }: IAgentConnections
 		}
 	};
 
+	/**
+	 * Allow asked for a use: a concrete scope is confirmed and then allowed; a
+	 * per-call use whose connection lists no target opens that connection's
+	 * record, where a target is named, when the caller may change it.
+	 *
+	 * @param use - The use.
+	 */
+	const handleAllowAsked = (use: IUse): void => {
+		if (!needsTarget(use)) {
+			setAllowing(use);
+			return;
+		}
+		const connectionId = use.using?.connectionId;
+		if (connectionId && connections.some((connection) => connection.id === connectionId && connection.canEdit)) setPanel({ kind: 'edit', connectionId });
+	};
+
 	// --- What a row asks ---------------------------------------------------------
 	const handlers: IUseRowHandlers = {
 		onPick: (use, connectionId) => void run(() => actions.setUse(use.agentKey, use.nodeId, connectionId)),
 		onAdd: (use) => setPanel({ kind: 'add', type: use.type, forUse: use }),
-		onAllow: (use) => setAllowing(use),
+		onAllow: handleAllowAsked,
 		onEdit: (connectionId) => setPanel({ kind: 'edit', connectionId }),
 	};
 
@@ -265,7 +281,7 @@ export function AgentConnections({ overview, types, actions }: IAgentConnections
 				{isOpen && (
 					<div style={styles.rows}>
 						{group.uses.map((use) => (
-							<UseRow key={useKey(use)} use={use} mode={mode} types={types} busy={busy} handlers={handlers} />
+							<UseRow key={keyForUse(use)} use={use} mode={mode} types={types} busy={busy} handlers={handlers} />
 						))}
 					</div>
 				)}

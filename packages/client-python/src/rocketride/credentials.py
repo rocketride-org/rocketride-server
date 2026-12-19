@@ -34,11 +34,13 @@ of the ``rrext_credentials`` command and acts for the connection's own
 person, org and teams; none returns a secret.
 
 Usage:
+    # Pick the use by its agent key and node id, then one of its own selectable options.
     overview = await client.credentials.overview()
-    use = overview['uses'][0]
-    mine = await client.credentials.list(scope='user')
-    await client.credentials.use(use['agentKey'], use['nodeId'], mine[0]['id'])
-    await client.credentials.allow(mine[0]['id'], ['invoices'])
+    use = next((u for u in overview['uses'] if u['agentKey'] == agent_key and u['nodeId'] == node_id), None)
+    option = next((o for o in use['options'] if o['selectable']), None) if use else None
+    if use and option:
+        await client.credentials.use(use['agentKey'], use['nodeId'], option['credentialId'])
+        await client.credentials.allow(option['credentialId'], ['invoices'])
 """
 
 from __future__ import annotations
@@ -131,10 +133,13 @@ class CredentialsApi:
         Read everything the Agent Connections screens show, resolved by the server for the person.
 
         Who they are, the connections they see (their own, their home team's
-        and the workspace's) and every use (a node of an app or agent that
-        needs a connection) with the connection it resolves to now. Every
-        published agent and app of the org is listed, and the person's own
-        dev pipelines (never another person's).
+        and the workspace's) and the credential uses visible to them (a node
+        of an app or agent that needs a connection), each with the connection
+        it resolves to now. A use is listed once a validation or a run has
+        recorded it: one of a published agent or app of the org, or of the
+        person's own dev pipelines (never another person's). It is not an
+        inventory of every published agent or app: one with no credentialed
+        node, or never validated or run, has no use to list.
 
         Returns:
             ``{ctx, connections, uses}``: each use answers what it uses

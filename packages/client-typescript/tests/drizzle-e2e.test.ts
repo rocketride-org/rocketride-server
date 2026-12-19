@@ -159,14 +159,18 @@ async function ensureCleanPipeline(client: RocketRideClient, token: string): Pro
 
 		await client.connect();
 
+		// A unique token overrides the pipeline id, so this run has an
+		// address of its own and a leftover run never blocks the next one.
+		// The run reads its connection choice under this token, so the
+		// choice is made under the same value.
+		const runToken = `ts-dz-e2e-${randomUUID().slice(0, 8)}`;
+
 		// The node's keyring connection, chosen before the run that needs it
-		connectionId = await addPostgresConnection(client, PROJECT_ID, DB_NODE_ID, 'ts-dz-e2e');
+		connectionId = await addPostgresConnection(client, runToken, DB_NODE_ID, 'ts-dz-e2e');
 
 		const result = await client.use({
 			pipeline: getPostgresPipeline(),
-			// A unique token overrides the pipeline id, so this run has an
-			// address of its own and a leftover run never blocks the next one
-			token: `ts-dz-e2e-${randomUUID().slice(0, 8)}`,
+			token: runToken,
 		});
 		pipelineToken = result.token;
 

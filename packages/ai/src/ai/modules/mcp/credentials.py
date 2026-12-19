@@ -451,8 +451,8 @@ def _connection_setup_block(spec: Integration, state: dict) -> dict:
             f'Add a new {label} connection in RocketRide: Settings > Agent Connections (your own, '
             "your home team's or the workspace's). A run uses your own default connection of the type, else "
             "your home team's, else the workspace's; to use another of your own for this node, choose it for "
-            'the node in the agent (pipeline). The pipeline names no connection and the node takes no key in '
-            'its config.'
+            "the node's use in Settings > Agent Connections. The pipeline names no connection and the node "
+            'takes no key in its config.'
         )
         if spec.scopes:
             how += ' The connection must allow what this node needs (see scopes).'

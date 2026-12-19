@@ -80,10 +80,13 @@ export class CredentialsApi {
 	/**
 	 * Reads everything the Agent Connections screens show, resolved by the
 	 * server for the person: who they are, the connections they see (their
-	 * own, their home team's and the workspace's) and every use (a node of an
-	 * app or agent that needs a connection) with the connection it resolves
-	 * to now. Every published agent and app of the org is listed, and the
-	 * person's own dev pipelines (never another person's).
+	 * own, their home team's and the workspace's) and the credential uses
+	 * visible to them (a node of an app or agent that needs a connection),
+	 * each with the connection it resolves to now. A use is listed once a
+	 * validation or a run has recorded it: one of a published agent or app of
+	 * the org, or of the person's own dev pipelines (never another person's).
+	 * It is not an inventory of every published agent or app: one with no
+	 * credentialed node, or never validated or run, has no use to list.
 	 *
 	 * @returns The person's context, connections and uses; each use answers what it uses (`using`), what it still needs (`missing`), the person's own choice and the options it offers.
 	 */

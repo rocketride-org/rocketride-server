@@ -32,7 +32,7 @@
 
 import { credentialTypeLabel } from './connectionForm';
 import type { IAgentConnectionsContext, IConnection, IConnectionType, IUse, IUseOption, IUsing, LevelRef, UseKind } from './api';
-import { canWriteLevel } from './model';
+import { PER_CALL_SCOPE, canWriteLevel } from './model';
 
 // =============================================================================
 // TYPES
@@ -77,6 +77,9 @@ export const NO_CONNECTION_WORDS = 'No connection yet';
 /** Beside a use whose connection has not allowed what it needs. */
 export const NOT_ALLOWED_WORDS = 'Not allowed yet';
 
+/** Beside such a use when the person may not change that connection. */
+export const ASK_OWNER_WORDS = 'Ask its owner to allow it';
+
 // =============================================================================
 // USES
 // =============================================================================
@@ -87,7 +90,7 @@ export const NOT_ALLOWED_WORDS = 'Not allowed yet';
  * @param use - The use.
  * @returns The key.
  */
-export function useKey(use: Pick<IUse, 'agentKey' | 'nodeId'>): string {
+export function keyForUse(use: Pick<IUse, 'agentKey' | 'nodeId'>): string {
 	return `${use.agentKey}\n${use.nodeId}`;
 }
 
@@ -100,6 +103,30 @@ export function useKey(use: Pick<IUse, 'agentKey' | 'nodeId'>): string {
 export function stateOfUse(use: IUse): UseState {
 	if (!use.using) return 'setup';
 	return use.missing.length > 0 ? 'allow' : 'ok';
+}
+
+/**
+ * Whether the person may change the connection a use resolves to (and so
+ * allow it more), as its picker line says.
+ *
+ * @param use - The use.
+ * @returns True when they may; false with nothing resolved.
+ */
+export function canChangeUsing(use: IUse): boolean {
+	return use.options.some((option) => option.connectionId === use.using?.connectionId && option.canEdit);
+}
+
+/**
+ * Whether a use needs a target named on its connection rather than a scope
+ * allowed: a per-call node whose connection lists no target, which the server
+ * reports with its per-call mark among the missing. The mark is no scope, so
+ * it is never sent to be allowed.
+ *
+ * @param use - The use.
+ * @returns True when the connection's record must name a target.
+ */
+export function needsTarget(use: Pick<IUse, 'missing'>): boolean {
+	return use.missing.includes(PER_CALL_SCOPE);
 }
 
 /**
@@ -323,9 +350,23 @@ export function suggestedName(type: string, level: LevelRef, connections: readon
 }
 
 /**
- * What adding a connection at a level does, in a sentence for the form:
- * the first of its type becomes that level's default, a later one of the
- * person's own serves only the use it was added from.
+ * Whether a run can use a connection now, as the ladder judges it: active and
+ * with no problem. A level's default is the first of these, so a level whose
+ * connections of a type are all unusable has no default for it.
+ *
+ * @param connection - The connection.
+ * @returns True when a run can use it.
+ */
+function usableNow(connection: IConnection): boolean {
+	return connection.status === 'active' && !connection.problem;
+}
+
+/**
+ * What adding a connection at a level does, in a sentence for the form: with
+ * no connection of its type a run can use at that level, it becomes that
+ * level's default (a workspace's comes after a person's own and their home
+ * team's); else a later one of the person's own serves only the use it was
+ * added from, and a team's or the workspace's leaves the default as it is.
  *
  * @param type - The credential type.
  * @param typeLabel - Its display name.
@@ -336,9 +377,11 @@ export function suggestedName(type: string, level: LevelRef, connections: readon
  * @returns The sentence.
  */
 export function addNote(type: string, typeLabel: string, level: LevelRef, ctx: IAgentConnectionsContext, connections: readonly IConnection[], forUse?: IUse): string {
-	const first = !connections.some((connection) => connection.type === type && connection.level.kind === level.kind && (level.kind !== 'team' || (connection.level.kind === 'team' && connection.level.teamId === level.teamId)));
+	// The level has a default now only when a run can use one of its connections of the type (the ladder skips the rest)
+	const first = !connections.some((connection) => connection.type === type && connection.level.kind === level.kind && (level.kind !== 'team' || (connection.level.kind === 'team' && connection.level.teamId === level.teamId)) && usableNow(connection));
 	const from = forUse ? `For ${forUse.agentName} › ${forUse.nodeTitle}. ` : '';
 	if (level.kind === 'user') return first ? `${from}It becomes your default for ${typeLabel}: everything of yours uses it unless you choose otherwise.` : `${from}It is yours${forUse ? ', and only this one uses it' : ''}.`;
 	const owner = level.kind === 'team' ? `Team ${ctx.homeTeam?.name ?? ''}`.trim() : `Workspace ${ctx.workspace.name}`;
-	return first ? `${from}It becomes the default for ${owner}: everyone there uses it unless they use their own.` : `${from}It is added for ${owner}; its default for ${typeLabel} stays as it is.`;
+	const before = level.kind === 'org' ? " or their home team's default" : '';
+	return first ? `${from}It becomes the default for ${owner}: everyone there uses it unless they use their own${before}.` : `${from}It is added for ${owner}; its default for ${typeLabel} stays as it is.`;
 }

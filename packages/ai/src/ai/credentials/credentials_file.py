@@ -1538,13 +1538,15 @@ class FileKeyringBackend:
 
         self._mutate(change)
 
-    def choices_of(self, *, org_id: str, row_id: str) -> int:
+    def choices_of(self, *, org_id: str, row_id: str, except_pipeline: str = '') -> int:
         """
-        How many node choices name one account: every level's, in every pipeline.
+        How many node choices name one account: every level's, in every pipeline but ``except_pipeline``.
 
         Args:
             org_id: The caller's org: an account of another org counts none.
             row_id: The account.
+            except_pipeline: A pipeline key whose choices are not counted
+                ('' = every key counts).
 
         Returns:
             The number of choices that name it.
@@ -1554,7 +1556,13 @@ class FileKeyringBackend:
         """
         with self._lock:
             doc = self._current()
-        return sum(1 for choice in doc.choices if choice['org_id'] == org_id and choice['credential_id'] == row_id)
+        return sum(
+            1
+            for choice in doc.choices
+            if choice['org_id'] == org_id
+            and choice['credential_id'] == row_id
+            and not (except_pipeline and choice['pipeline_key'] == except_pipeline)
+        )
 
     def put_requirements(
         self,

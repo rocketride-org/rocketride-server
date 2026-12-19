@@ -118,9 +118,14 @@ A team the caller administers without it being their home team is listed by
 runs to it, so its connections are not counted.
 
 It is never `configured`, since which connection a node runs on resolves per
-pipeline. Its `setup` says to add a connection of
-the type in Settings > Agent Connections and choose it for the node, and lists
-the caller's usable connections by `id`, `name` and `level` only. Both surfaces
+pipeline. Its `setup` says where to add a connection of the type (Settings >
+Agent Connections) and which connection a run uses: the caller's own default of
+the type, else their home team's, else the workspace's. A team or workspace
+default is used automatically, with no choice. To use another of their own for
+one node, the caller chooses it for the node's use there. That choice accepts
+only one of the caller's own connections; a team's or the workspace's cannot be
+chosen. `setup` lists the caller's usable connections by `id`, `name` and
+`level` only. Both surfaces
 apply it: `list_integrations`, and `list_components` / `describe_component`
 (`list_components` lists such a node only when it is `connected`, and lists
 every `set on the node` node). Should a `set on the node` node gain a

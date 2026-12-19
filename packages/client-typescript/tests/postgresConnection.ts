@@ -60,7 +60,7 @@ export const PG_CONFIG = {
  * names in its config.
  *
  * @param client - A connected client, signed in as the person the run is for.
- * @param projectId - The pipeline's `project_id`: its dev run reads the person's choice under `dev:<project_id>`.
+ * @param projectId - The run's effective `project_id`: its dev run reads the person's choice under `dev:<project_id>`. A run started with a `token` override takes the token as its `project_id`, so pass that same token here.
  * @param nodeId - The `db_postgres` component's id.
  * @param prefix - What the connection's name starts with, so a leftover is easy to find.
  * @returns The connection's id, for {@link removePostgresConnection}.

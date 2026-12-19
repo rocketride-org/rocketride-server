@@ -268,9 +268,13 @@ class _Keyring:
             raise KeyError(row_id)
         self.choices[key] = row_id
 
-    def choices_of(self, *, org_id, row_id):
+    def choices_of(self, *, org_id, row_id, except_pipeline=''):
         self.calls.append(('choices_of', row_id))
-        return sum(1 for key, chosen in self.choices.items() if key[0] == org_id and chosen == row_id)
+        return sum(
+            1
+            for key, chosen in self.choices.items()
+            if key[0] == org_id and chosen == row_id and not (except_pipeline and key[3] == except_pipeline)
+        )
 
     def put_requirements(self, *, org_id, pipeline_key, nodes, recorded_by=None):
         raise AssertionError('no command records a requirement: a run and a validation do')
@@ -906,6 +910,46 @@ async def test_overview_serves_a_keyring_no_one_can_manage_with_no_connections(k
     assert _uses(body)[(AGENT, 'qdrant_1')]['using']['credentialId'] == 'own'
 
 
+@pytest.mark.asyncio
+async def test_overview_names_one_default_in_its_options_and_its_connections_when_it_moves_meanwhile(keyring):
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
+    listed = keyring.list
+
+    def default_moved_meanwhile(**arguments):
+        # Another request makes own-2 the person's default after the use's ladder was read
+        keyring.choices[(ORG, 'user', USER, DEFAULT_KEY, 'qdrant')] = 'own-2'
+        return listed(**arguments)
+
+    keyring.list = default_moved_meanwhile
+
+    body = await _call(_conn(), 'overview')
+
+    options = {o['credentialId']: o['isDefault'] for o in _uses(body)[(AGENT, 'qdrant_1')]['options']}
+    connections = {row['id']: row['isDefault'] for row in body['connections']}
+    assert (options['own'], options['own-2']) == (True, False)
+    assert (connections['own'], connections['own-2']) == (True, False)
+    # A level no use's ladder read is still read on its own
+    assert connections['own-google'] is True
+
+
+@pytest.mark.asyncio
+async def test_overview_is_refused_when_the_session_changes_while_the_keyring_is_read(keyring):
+    keyring.need('qdrant_1')
+    conn = _conn()
+    original = keyring.requirements
+
+    def home_team_changed(**arguments):
+        # A refresh of the same person that moves them out of their home team
+        conn._account_info = _info(teams=[OTHER_TEAM])
+        return original(**arguments)
+
+    keyring.requirements = home_team_changed
+
+    with pytest.raises(SessionChanged):
+        await _call(conn, 'overview')
+
+
 # =============================================================================
 # USE
 # =============================================================================
@@ -941,6 +985,45 @@ async def test_choosing_the_current_default_stores_nothing_and_clears_a_stored_c
     assert answer['choice'] is None
     assert keyring.choices == {}
     assert _uses(await _call(conn, 'overview'))[(AGENT, 'qdrant_1')]['using']['credentialId'] == 'own'
+
+
+@pytest.mark.asyncio
+async def test_choosing_the_default_disabled_meanwhile_is_refused_and_keeps_the_earlier_choice(keyring):
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
+    conn = _conn()
+    await _use(conn, 'own-2')
+    original = keyring.set_choice
+
+    def disabled_meanwhile(**arguments):
+        keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], status='disabled')
+        return original(**arguments)
+
+    keyring.set_choice = disabled_meanwhile
+
+    with pytest.raises(PermissionError, match=NOT_YOURS):
+        await _use(conn, 'own')
+    assert keyring.choices == {(ORG, 'user', USER, AGENT, 'qdrant_1'): 'own-2'}
+
+
+@pytest.mark.asyncio
+async def test_choosing_the_default_is_kept_when_the_default_moves_meanwhile(keyring):
+    keyring.need('qdrant_1')
+    keyring.add('own-2', ORG, 'user', USER)
+    original = keyring.set_choice
+
+    def default_moved_meanwhile(**arguments):
+        # Another request makes own-2 the person's default before this write
+        keyring.choices[(ORG, 'user', USER, DEFAULT_KEY, 'qdrant')] = 'own-2'
+        return original(**arguments)
+
+    keyring.set_choice = default_moved_meanwhile
+
+    answer = await _use(_conn(), 'own')
+
+    # No longer the default: kept, so the use still runs on the connection chosen
+    assert answer['choice'] == 'own'
+    assert keyring.choices[(ORG, 'user', USER, AGENT, 'qdrant_1')] == 'own'
 
 
 @pytest.mark.asyncio

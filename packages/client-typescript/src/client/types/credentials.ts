@@ -300,7 +300,11 @@ export interface CredentialUseOption extends CredentialUsing {
  * else the workspace's) and answers the rung that won in `using`.
  */
 export interface CredentialUse {
-	/** The app's or agent's key: `dev:<project>`, `<developerId>.<pipeId>` or `app:<appId>/<pipe>`. */
+	/**
+	 * The app's or agent's key: `dev:<project_id>`, `<developerId>.<pipeId>` or
+	 * `app:<appId>/<project_id>` (the pipe's `project_id`, not its file path).
+	 * Pass it back to `credentials.use()` unchanged rather than building it.
+	 */
 	agentKey: string;
 	/** Its display name, or its key when none is recorded. */
 	agentName: string;

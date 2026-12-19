@@ -5294,9 +5294,13 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * @example
 	 * ```typescript
+	 * // Pick the use by its agent key and node id, then one of its own selectable options.
 	 * const { uses } = await client.credentials.overview();
-	 * const [mine] = await client.credentials.list({ scope: 'user' });
-	 * await client.credentials.use(uses[0].agentKey, uses[0].nodeId, mine.id);
+	 * const use = uses.find((u) => u.agentKey === agentKey && u.nodeId === nodeId);
+	 * const option = use?.options.find((o) => o.selectable);
+	 * if (use && option) {
+	 * 	await client.credentials.use(use.agentKey, use.nodeId, option.credentialId);
+	 * }
 	 * ```
 	 */
 	get credentials(): CredentialsApi {

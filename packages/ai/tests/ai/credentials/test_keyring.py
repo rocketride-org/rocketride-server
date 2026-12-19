@@ -74,7 +74,7 @@ class _Backend:
     def set_choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id, row_id):
         pass
 
-    def choices_of(self, *, org_id, row_id):
+    def choices_of(self, *, org_id, row_id, except_pipeline=''):
         return 0
 
     def put_requirements(self, *, org_id, pipeline_key, nodes, recorded_by=None):

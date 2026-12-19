@@ -480,7 +480,8 @@ test('an edit says when the connection is its owner’s default, and offers no v
 
 	// The person's own default, and the workspace's
 	assert.deepEqual(defaultWords(shallow(ConnectionPanel, editProps(store, 'c1')).render()), ['Your default for Anthropic: everything of yours uses it unless you choose otherwise.']);
-	assert.deepEqual(defaultWords(shallow(ConnectionPanel, editProps(store, 'c3')).render()), ['The default for Anthropic: everyone in Workspace acme uses it unless they use their own.']);
+	// The workspace's comes after a person's own and their home team's
+	assert.deepEqual(defaultWords(shallow(ConnectionPanel, editProps(store, 'c3')).render()), ["The default for Anthropic: everyone in Workspace acme uses it unless they use their own or their home team's default."]);
 });
 
 test('an edit of a connection that is not the default offers Make it the default, only when it may be changed', async () => {
@@ -522,13 +523,14 @@ test('Make it the default refused shows why, and the panel stays', async () => {
 	assert.equal(propsOf(find(panel.render(), (element) => element.type === DetailPanel), 'panel').open, true);
 });
 
-test('an edit lists the uses that resolve to it, or says nothing uses it; none given draws no list', async () => {
+test('an edit lists the caller’s uses that resolve to it, or says none of them does; none given draws no list', async () => {
 	const { store } = await loadedStore();
 	const words = (tree: React.ReactElement): string => text(renderToStaticMarkup(<>{drawersInPlace(tree)}</>));
 	const listed = words(shallow(ConnectionPanel, editProps(store, TEAM_VECTORS, { usedByNames: ['Stock Research › Filings', 'trace_test › Embed'] })).render());
-	assert.match(listed, /Used by Stock Research › Filings trace_test › Embed/);
-	assert.match(words(shallow(ConnectionPanel, editProps(store, TEAM_VECTORS, { usedByNames: [] })).render()), /Used by Nothing uses it\./);
-	assert.doesNotMatch(words(shallow(ConnectionPanel, editProps(store, TEAM_VECTORS)).render()), /Used by/);
+	assert.match(listed, /Your uses Stock Research › Filings trace_test › Embed/);
+	// The list is the caller's own uses, so an empty one says nothing of anyone else's
+	assert.match(words(shallow(ConnectionPanel, editProps(store, TEAM_VECTORS, { usedByNames: [] })).render()), /Your uses None of your listed uses resolve to it\./);
+	assert.doesNotMatch(words(shallow(ConnectionPanel, editProps(store, TEAM_VECTORS)).render()), /Your uses/);
 });
 
 test('the connection panel edits: secrets saved securely with Replace, Delete on the left, Test enabled', async () => {

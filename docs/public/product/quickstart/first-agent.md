@@ -47,10 +47,10 @@ The Python client also reads a `.env` file in the current folder. A variable
 exported in the shell wins over the same name in `.env`. Keep `.env` out of
 version control.
 
-The model key is not in the environment or the pipeline: it is a connection.
-Add an Anthropic or OpenAI connection in Settings > Agent Connections, where it
-is stored encrypted. You choose it for the model node (`llm` in the pipelines
-below) after you validate the pipeline.
+The model key is not in the environment or the pipeline: it is a connection,
+stored encrypted in Settings > Agent Connections. You add it after you validate
+the pipeline below: validating records the model node (`llm`), and only then
+does Settings > Agent Connections list it.
 
 ## The pipeline
 
@@ -103,21 +103,29 @@ with `"schema": 2`, the format marker; the server refuses one without it. Keep `
 the webhook has an empty config, so the engine cannot work out the source by
 itself.
 
-Validate the file before the first run. Validating records which connection
-each node needs, so the pipeline then appears in Settings > Agent Connections:
+Set up the connection in three steps before the first run.
 
-```bash
-rocketride validate agent.pipe
-```
+1. Validate the file. Validating records which connection each node needs, so
+   the pipeline then appears in Settings > Agent Connections:
 
-With a connection of the model's type (yours, your home team's or the
-workspace's), `validate` reports `valid`: a run uses your default connection of
-the type, and Settings > Agent Connections lets you choose another of your own
-for the pipeline's `llm` node. With none, the first `validate` reports
-`agent.pipe: invalid` with `"llm" (anthropic: no Anthropic connection yet:
-create one)` and exits with status 1; it still records what the pipeline needs.
-A run whose model node has no connection of its type is refused
-(`TASK_AUTH_REQUIRED`). Once a connection is there, run the script.
+   ```bash
+   rocketride validate agent.pipe
+   ```
+
+   With no connection of the model's type, this first `validate` reports
+   `agent.pipe: invalid` with `"llm" (anthropic: no Anthropic connection yet:
+   create one)` and exits with status 1. It still records the `llm` use.
+2. In Settings > Agent Connections, add an Anthropic or OpenAI connection for
+   the `llm` use. A run uses your default connection of the type, else your
+   home team's, else the workspace's. You may choose another of your own for
+   the `llm` node there.
+3. Validate again. It reports `valid` once a connection of the model's type
+   (yours, your home team's or the workspace's) resolves.
+
+If your home team or the workspace already has a connection of the model's
+type, the first `validate` reports `valid` and step 2 is optional. A run whose
+model node has no connection of its type is refused (`TASK_AUTH_REQUIRED`).
+Once `validate` reports `valid`, run the script.
 
 ## The script
 

@@ -196,7 +196,7 @@ export function deleteConfirmMessage(connection: IConnection): string {
  * The mark the server lists for a per-call node in place of its targets: "any
  * target its connection lists" (the server's `PER_CALL_SCOPE`). Never a target.
  */
-const PER_CALL_SCOPE = '/per-call';
+export const PER_CALL_SCOPE = '/per-call';
 
 /**
  * The scopes a node needs that a connection does not allow: the server's

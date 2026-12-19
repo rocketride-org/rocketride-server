@@ -117,10 +117,15 @@ node on the connected engine are listed.
   own, your home team's or the workspace's), `available` (none), `unconfirmed` (your connections could not
   be read) or `unavailable here` (this server does not serve the type). It is
   never `configured`: the connection resolves per pipeline. With `name`, it
-  returns `{ok, name, title, fields, status, connection, scopes, setup}`;
-  `setup` says to add a connection of the
-  type in Settings > Agent Connections and choose it for the node, and lists
-  your usable connections by `id`, `name` and `level` only.
+  returns `{ok, name, title, fields, status, connection, scopes, setup}`.
+  `setup` says where to add a connection of the type: Settings > Agent
+  Connections. It says which connection a run uses: your own default
+  connection of the type, else your home team's, else the workspace's. A team
+  or workspace default is used automatically, with no choice. To use another
+  of your own for one node, choose it for the node's use there. That choice
+  accepts only one of your own connections; a team's or the workspace's cannot
+  be chosen. `setup` lists your usable connections by `id`, `name` and
+  `level` only.
 - **Notable:** only connection ids, names and levels and secret setting
   titles and paths are reported. Values never transit MCP, and no reply
   proposes a placeholder: nothing fills a `${...}` in a pipeline.

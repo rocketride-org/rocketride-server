@@ -625,7 +625,9 @@ async def test_a_connection_node_is_never_configured_and_never_has_a_wiring():
     assert described['scopes'] == []
     # Connected: a run uses the caller's default, and the setup says so and how to choose another of their own
     assert 'A run uses your own default connection of the type' in described['setup']['how']
-    assert 'choose it for the node' in described['setup']['how']
+    assert "choose it for the node's use in Settings > Agent Connections" in described['setup']['how']
+    # The pipeline names no connection, so the setup never sends a person there to choose one
+    assert 'in the agent (pipeline)' not in described['setup']['how']
 
 
 async def test_the_setup_block_lists_connections_by_id_name_and_level_only():

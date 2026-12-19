@@ -40,7 +40,7 @@ import type { IConnectionType, IUse } from './api';
 import { TypeTile } from './TypeTile';
 import { UseRow } from './UseRow';
 import type { IUseRowHandlers } from './UseRow';
-import { ATTENTION_HEADING, attentionGroups, useKey } from './view';
+import { ATTENTION_HEADING, attentionGroups, keyForUse } from './view';
 import type { ViewMode } from './view';
 
 // =============================================================================
@@ -125,7 +125,7 @@ export function NeedsAttention({ uses, mode = 'service', types, busy = false, ha
 					</div>
 					<div style={styles.rows}>
 						{group.uses.map((use) => (
-							<UseRow key={useKey(use)} use={use} mode={mode} types={types} busy={busy} handlers={handlers} />
+							<UseRow key={keyForUse(use)} use={use} mode={mode} types={types} busy={busy} handlers={handlers} />
 						))}
 					</div>
 				</div>

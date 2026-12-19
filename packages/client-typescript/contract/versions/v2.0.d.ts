@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: d833bc3c2fc0abea0c7294782a3fbc91410fa040
+// Source commit: fe0d7f5a86d7449ed19f41021759ed2938a0e28b
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1939,7 +1939,11 @@ export interface CredentialUseOption extends CredentialUsing {
  * else the workspace's) and answers the rung that won in `using`.
  */
 export interface CredentialUse {
-    /** The app's or agent's key: `dev:<project>`, `<developerId>.<pipeId>` or `app:<appId>/<pipe>`. */
+    /**
+     * The app's or agent's key: `dev:<project_id>`, `<developerId>.<pipeId>` or
+     * `app:<appId>/<project_id>` (the pipe's `project_id`, not its file path).
+     * Pass it back to `credentials.use()` unchanged rather than building it.
+     */
     agentKey: string;
     /** Its display name, or its key when none is recorded. */
     agentName: string;
@@ -5829,10 +5833,13 @@ declare class CredentialsApi {
     /**
      * Reads everything the Agent Connections screens show, resolved by the
      * server for the person: who they are, the connections they see (their
-     * own, their home team's and the workspace's) and every use (a node of an
-     * app or agent that needs a connection) with the connection it resolves
-     * to now. Every published agent and app of the org is listed, and the
-     * person's own dev pipelines (never another person's).
+     * own, their home team's and the workspace's) and the credential uses
+     * visible to them (a node of an app or agent that needs a connection),
+     * each with the connection it resolves to now. A use is listed once a
+     * validation or a run has recorded it: one of a published agent or app of
+     * the org, or of the person's own dev pipelines (never another person's).
+     * It is not an inventory of every published agent or app: one with no
+     * credentialed node, or never validated or run, has no use to list.
      *
      * @returns The person's context, connections and uses; each use answers what it uses (`using`), what it still needs (`missing`), the person's own choice and the options it offers.
      */
@@ -9034,9 +9041,13 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @example
      * ```typescript
+     * // Pick the use by its agent key and node id, then one of its own selectable options.
      * const { uses } = await client.credentials.overview();
-     * const [mine] = await client.credentials.list({ scope: 'user' });
-     * await client.credentials.use(uses[0].agentKey, uses[0].nodeId, mine.id);
+     * const use = uses.find((u) => u.agentKey === agentKey && u.nodeId === nodeId);
+     * const option = use?.options.find((o) => o.selectable);
+     * if (use && option) {
+     * 	await client.credentials.use(use.agentKey, use.nodeId, option.credentialId);
+     * }
      * ```
      */
     get credentials(): CredentialsApi;
