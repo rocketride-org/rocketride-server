@@ -1062,38 +1062,35 @@ def _walk(value: Any, forms: Sequence[str], leaf: Optional[Callable[[str], str]]
     if not isinstance(value, (Mapping, list)):
         return value
     root: Any = {} if isinstance(value, Mapping) else [None] * len(value)
-    stack: List[Tuple[Any, Any]] = [(value, root)]
+    active: Set[int] = {id(value)}
+    stack: List[Tuple[Any, Any, Any]] = [
+        (value, root, iter(value.items()) if isinstance(value, Mapping) else enumerate(value))
+    ]
     while stack:
-        src, dst = stack.pop()
-        if isinstance(src, Mapping):
-            for name, item in src.items():
-                key = _mask_with(name, forms) if isinstance(name, str) and name else name
-                if isinstance(item, str):
-                    dst[key] = mask_val(item)
-                elif isinstance(item, Mapping):
-                    child: Dict[Any, Any] = {}
-                    dst[key] = child
-                    stack.append((item, child))
-                elif isinstance(item, list):
-                    child_list: List[Any] = [None] * len(item)
-                    dst[key] = child_list
-                    stack.append((item, child_list))
-                else:
-                    dst[key] = item
+        src, dst, it = stack[-1]
+        try:
+            key_or_idx, item = next(it)
+        except StopIteration:
+            stack.pop()
+            active.discard(id(src))
+            continue
+        out_key = (
+            _mask_with(key_or_idx, forms)
+            if isinstance(src, Mapping) and isinstance(key_or_idx, str) and key_or_idx
+            else key_or_idx
+        )
+        if isinstance(item, str):
+            dst[out_key] = mask_val(item)
+        elif isinstance(item, (Mapping, list)):
+            item_id = id(item)
+            if item_id in active:
+                raise ValueError('cyclic container in credential_scrub._walk')
+            child: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+            dst[out_key] = child
+            active.add(item_id)
+            stack.append((item, child, iter(item.items()) if isinstance(item, Mapping) else enumerate(item)))
         else:
-            for idx, item in enumerate(src):
-                if isinstance(item, str):
-                    dst[idx] = mask_val(item)
-                elif isinstance(item, Mapping):
-                    child = {}
-                    dst[idx] = child
-                    stack.append((item, child))
-                elif isinstance(item, list):
-                    child_list = [None] * len(item)
-                    dst[idx] = child_list
-                    stack.append((item, child_list))
-                else:
-                    dst[idx] = item
+            dst[out_key] = item
     return root
 
 

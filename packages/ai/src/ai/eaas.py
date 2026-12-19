@@ -35,7 +35,6 @@ if _sys.path and (_sys.path[0].endswith('ai') or _sys.path[0].endswith('ai\\') o
 
 import argparse
 import asyncio
-from contextlib import suppress
 import os
 import tempfile
 from typing import Any, Dict
@@ -317,6 +316,17 @@ async def _watch_cancel(target: asyncio.Task[Any], interval: float = 0.05) -> No
     target.cancel()
 
 
+async def _shutdown_prepared_server(server: Any) -> None:
+    """Run registered module shutdown hooks when startup aborts before ``server.serve()``."""
+    on_shutdown = getattr(server, '_on_shutdown', None)
+    if not callable(on_shutdown):
+        return
+    try:
+        await on_shutdown()
+    except Exception as exc:  # noqa: BLE001 - best-effort startup rollback
+        warning(f'Cleanup of partially initialized server failed: {exc}')
+
+
 async def _prepare_server(config: Dict[str, Any]) -> WebServer | None:
     """Run startup checks and register modules, stopping early if cancelled."""
     if _is_cancelled():
@@ -372,51 +382,60 @@ async def _prepare_server(config: Dict[str, Any]) -> WebServer | None:
         server.use('task')
     except OutboundStartError as e:
         raise SystemExit(str(e)) from None
-    server.use('task_http')
-    server.use('shell')
-    server.use('mcp')
-    if _is_cancelled():
-        return None
 
-    # Uniform entry point — OSS is a no-op; SaaS registers all HTTP routes
-    # (Zitadel callback, Stripe webhook, Stripe Connect, Marketplace) and
-    # initialises the database schema before the server starts accepting connections.
-    from ai.account import account
+    try:
+        server.use('task_http')
+        server.use('shell')
+        server.use('mcp')
+        if _is_cancelled():
+            await _shutdown_prepared_server(server)
+            return None
 
-    await account.init_account(server)
-    if _is_cancelled():
-        return None
+        # Uniform entry point — OSS is a no-op; SaaS registers all HTTP routes
+        # (Zitadel callback, Stripe webhook, Stripe Connect, Marketplace) and
+        # initialises the database schema before the server starts accepting connections.
+        from ai.account import account
 
-    # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
-    # are settled from them. After init_account, which makes the rail readable and, on OSS, seeds it
-    from ai.modules.task import node_store
+        await account.init_account(server)
+        if _is_cancelled():
+            await _shutdown_prepared_server(server)
+            return None
 
-    await node_store.refresh_declarations()
-    if _is_cancelled():
-        return None
-    # A rail that cannot be read at the start stops the start, as a store that cannot be reached does: the
-    # reason is in the log line above. A rail that is read and holds no node yet (a seed still running)
-    # does not: a request that names a node whose type is not held reads them again (node_store._learn_types)
-    unreadable = node_store.unavailable()
-    if unreadable:
-        raise SystemExit(f'{unreadable}. Start the server again once the rail can be read.')
+        # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
+        # are settled from them. After init_account, which makes the rail readable and, on OSS, seeds it
+        from ai.modules.task import node_store
 
-    # The hold releases of the other server processes, on the bus
-    # init_account just installed (SaaS's Redis one; OSS keeps the in-process
-    # bus), before any command is served
-    server.app.state.task.subscribe_server_bus()
+        await node_store.refresh_declarations()
+        if _is_cancelled():
+            await _shutdown_prepared_server(server)
+            return None
+        # A rail that cannot be read at the start stops the start, as a store that cannot be reached does: the
+        # reason is in the log line above. A rail that is read and holds no node yet (a seed still running)
+        # does not: a request that names a node whose type is not held reads them again (node_store._learn_types)
+        unreadable = node_store.unavailable()
+        if unreadable:
+            raise SystemExit(f'{unreadable}. Start the server again once the rail can be read.')
 
-    # The public-page catch-all registers LAST, after every module and account
-    # route, so every real route wins (FastAPI matches in registration order).
-    # It then builds the first page aggregate from the published app manifests.
-    # Bounded: a slow store starts the engine on the legacy page list while the
-    # build finishes in the background; a failed build keeps the legacy list
-    # until the next platform app deploy event or the refresh backstop.
-    from ai.modules.shell import register_public_pages
+        # The hold releases of the other server processes, on the bus
+        # init_account just installed (SaaS's Redis one; OSS keeps the in-process
+        # bus), before any command is served
+        server.app.state.task.subscribe_server_bus()
 
-    await register_public_pages(server)
-    if _is_cancelled():
-        return None
+        # The public-page catch-all registers LAST, after every module and account
+        # route, so every real route wins (FastAPI matches in registration order).
+        # It then builds the first page aggregate from the published app manifests.
+        # Bounded: a slow store starts the engine on the legacy page list while the
+        # build finishes in the background; a failed build keeps the legacy list
+        # until the next platform app deploy event or the refresh backstop.
+        from ai.modules.shell import register_public_pages
+
+        await register_public_pages(server)
+        if _is_cancelled():
+            await _shutdown_prepared_server(server)
+            return None
+    except BaseException:
+        await _shutdown_prepared_server(server)
+        raise
 
     return server
 
@@ -462,6 +481,7 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     current = asyncio.current_task()
     watcher = asyncio.create_task(_watch_cancel(current)) if current is not None else None
+    server: WebServer | None = None
     try:
         server = await _prepare_server(config)
     except asyncio.CancelledError:
@@ -473,10 +493,22 @@ async def run(config: Dict[str, Any] = None) -> None:
     finally:
         if watcher is not None:
             watcher.cancel()
-            with suppress(asyncio.CancelledError):
+            try:
                 await watcher
+            except asyncio.CancelledError:
+                if current is not None and current.cancelling() > 0:
+                    if server is not None:
+                        await _shutdown_prepared_server(server)
+                        server = None
+                    if _is_cancelled():
+                        current.uncancel()
+                    else:
+                        raise
 
-    if server is None or _is_cancelled():
+    if server is None:
+        return
+    if _is_cancelled():
+        await _shutdown_prepared_server(server)
         return
 
     # Start the FastAPI server loop

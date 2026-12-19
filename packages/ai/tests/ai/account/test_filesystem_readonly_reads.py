@@ -98,6 +98,46 @@ async def test_windows_read_lock_falls_back_on_read_only_error(tmp_path, monkeyp
     assert version
     assert attempts == 2
 
+
+async def test_windows_read_lock_opens_existing_readonly_lockfile_for_shared_locking(tmp_path, monkeypatch):
+    """When .rr-locks/<hash>.lock already exists and O_RDWR is denied, open O_RDONLY to keep shared locking."""
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    store._sweeper.join(timeout=10)
+    await store.write_file_atomic('doc.txt', 'hello')
+    full_path = store._get_full_path('doc.txt')
+    lock_path = store._lock_path(full_path)
+    assert lock_path.exists()
+
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    real_open = os.open
+    opened_flags = []
+    acquired = []
+
+    def deny_rw_allow_ro(path, flags, *args, **kwargs):
+        if str(path) == str(lock_path):
+            opened_flags.append(flags)
+            if flags & os.O_RDWR:
+                raise PermissionError(errno.EACCES, 'read-only lock file')
+        return real_open(path, flags, *args, **kwargs)
+
+    async def fake_acquire(lock_fd, shared=False):
+        acquired.append((lock_fd, shared))
+
+    async def fake_release(_lock_fd):
+        return None
+
+    monkeypatch.setattr(os, 'open', deny_rw_allow_ro)
+    monkeypatch.setattr(store, '_acquire_lock', fake_acquire)
+    monkeypatch.setattr(store, '_release_lock', fake_release)
+
+    assert await store.read_file('doc.txt') == 'hello'
+    content, version = await store.read_file_with_metadata('doc.txt')
+    assert content == 'hello'
+    assert version
+    assert len(acquired) == 2
+    assert all(shared is True for _, shared in acquired)
+    assert opened_flags.count(os.O_RDONLY) == 2
+
     def io_error(*args, **kwargs):
         raise OSError(errno.EIO, 'I/O error')
 

@@ -601,6 +601,56 @@ async def test_use_existing_prefers_matching_spec_over_newer_other_control(catal
 
 
 @pytest.mark.asyncio
+async def test_use_existing_reuses_live_fallback_even_with_older_stopping_left_running_control(
+    catalog, engines, monkeypatch
+):
+    """An older STOPPING control whose listener was left running must not block reuse of a usable live control."""
+    from ai.modules.task.task_engine import EngineState
+
+    ts = _server()
+    spec_old = _pipeline(instructions=['Old.'])
+    spec_live = _pipeline(instructions=['Live.'])
+    spec_new = _pipeline(instructions=['New.'])
+
+    old_ctrl = await _start(ts, spec_old, user='user-a', threads=2)
+    live_ctrl = await _start(ts, spec_live, user='user-a', threads=3)
+    assert old_ctrl.task is not live_ctrl.task
+
+    # Older control is in STOPPING with a left-running refusal; live_ctrl is newer and healthy
+    old_ctrl.task.state = EngineState.STOPPING
+    old_ctrl.last_activity = live_ctrl.last_activity - 10.0
+
+    def _refuse_left_running(engine, _address):
+        if engine is old_ctrl.task:
+            raise RuntimeError('listener still running after stop')
+
+    monkeypatch.setattr(ts, '_require_not_left_running', _refuse_left_running)
+
+    got = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': spec_new, 'useExisting': True}},
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+    )
+    assert (got['token'], got['reused'], got['ignored']) == (live_ctrl.control_id, True, ['pipeline'])
+
+    # Without useExisting (creating a replacement engine), the stopping left-running refusal still fires
+    with pytest.raises(RuntimeError, match='listener still running after stop'):
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': spec_new, 'useExisting': False}},
+            MagicMock(),
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='acme',
+        )
+
+
+@pytest.mark.asyncio
 async def test_specs_differing_only_in_parameters_share_one_engine(catalog, engines):
     """The parameters map is per control: one engine, each control keeps its own map."""
     ts = _server()
@@ -3848,11 +3898,7 @@ async def test_a_listener_restart_cap_notifies_owner_status_output_run_log_and_o
     assert 'automatic restarts' in capped_status[1].lower()
 
     # Live owner output event and run log both record the give-up
-    outputs = [
-        (ev.get('body') or {}).get('output', '')
-        for _, _, ev in task_events
-        if ev.get('event') == 'output'
-    ]
+    outputs = [(ev.get('body') or {}).get('output', '') for _, _, ev in task_events if ev.get('event') == 'output']
     assert any('leaving it stopped' in line.lower() for line in outputs)
     assert any(
         'leaving it stopped' in ((ev.get('body') or {}).get('output', '')).lower()

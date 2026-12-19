@@ -344,7 +344,7 @@ async def test_failed_task_file_removal_is_retried_and_swept_on_start(monkeypatc
         await launch2.cleanup()
 
     # Startup sweep removes task files from dead servers or own PID, never another live server's,
-    # skips symlinks/directories, survives out-of-range PIDs, and queues failed sweep removals for retry
+    # skips directories, survives out-of-range PIDs, and queues failed sweep removals for retry
     own = os.getpid()
     alive_pid, dead_pid = own + 11111, own + 22222
     own_file = tmp_path / f'task-proj.src-p{own}-abc123.json'
@@ -352,13 +352,10 @@ async def test_failed_task_file_removal_is_retried_and_swept_on_start(monkeypatc
     alive_file = tmp_path / f'task-proj.src-p{alive_pid}-ghi789.json'
     huge_pid_file = tmp_path / 'task-proj.src-p99999999999999999999-jkl012.json'
     dir_entry = tmp_path / f'task-proj.src-p{dead_pid}-dir123.json'
-    symlink_target = tmp_path / 'target.txt'
-    symlink_entry = tmp_path / f'task-proj.src-p{dead_pid}-sym123.json'
     other_file = tmp_path / 'unrelated.json'
-    for f in (own_file, dead_file, alive_file, huge_pid_file, symlink_target, other_file):
+    for f in (own_file, dead_file, alive_file, huge_pid_file, other_file):
         f.write_text('{}')
     dir_entry.mkdir()
-    symlink_entry.symlink_to(symlink_target)
 
     def fake_pid_exists(pid):
         if pid > 2**31 - 1:
@@ -375,7 +372,6 @@ async def test_failed_task_file_removal_is_retried_and_swept_on_start(monkeypatc
     assert alive_file.exists()
     assert huge_pid_file.exists()
     assert dir_entry.is_dir()
-    assert symlink_entry.is_symlink() and symlink_target.exists()
     assert other_file.exists()
 
     # Failed removal during startup sweep is queued into _leftover_taskfiles for later retry
@@ -387,6 +383,29 @@ async def test_failed_task_file_removal_is_retried_and_swept_on_start(monkeypatc
     monkeypatch.setattr(spawn.os, 'remove', real_remove)
     launcher.cleanup_leftovers()
     assert not locked_dead.exists()
+
+
+@pytest.mark.asyncio
+async def test_startup_sweep_skips_taskfile_symlinks(tmp_path, launches, monkeypatch):
+    """Startup sweep leaves symlink entries untouched; skips on hosts without symlink privileges."""
+    import psutil
+
+    launcher = SubprocessLauncher(_server())
+    dead_pid = os.getpid() + 22222
+    symlink_target = tmp_path / 'target.txt'
+    symlink_target.write_text('{}')
+    symlink_entry = tmp_path / f'task-proj.src-p{dead_pid}-sym123.json'
+    try:
+        symlink_entry.symlink_to(symlink_target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f'symlinks unavailable on this system: {exc}')
+
+    monkeypatch.setattr(psutil, 'pid_exists', lambda _pid: False)
+    monkeypatch.setattr(spawn, '_sweep_envs', lambda: None)
+
+    await launcher.prepare()
+
+    assert symlink_entry.is_symlink() and symlink_target.exists()
 
 
 # ---------------------------------------------------------------------------

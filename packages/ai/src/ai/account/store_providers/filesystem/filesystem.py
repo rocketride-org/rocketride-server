@@ -1820,13 +1820,25 @@ class FilesystemStore(IStore):
         """Open a path's lock file for a shared read lock on Windows, or return None on POSIX / read-only roots."""
         if sys.platform != 'win32':
             return None
+        lock_path: Optional[Path] = None
         try:
             lock_path = self._lock_path(full_path)
             return os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
         except OSError as e:
-            if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
-                return None
-            raise
+            if e.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                raise
+            # If the lock file already exists (for example, only .rr-locks is read-only),
+            # open it read-only so LockFileEx still takes a shared lock against writers.
+            if lock_path is not None and lock_path.exists():
+                try:
+                    return os.open(str(lock_path), os.O_RDONLY)
+                except FileNotFoundError:
+                    return None
+                except OSError:
+                    if e.errno != errno.EROFS and os.access(str(full_path), os.W_OK):
+                        raise
+                    return None
+            return None
 
     def _lock_path(self, full_path: Path) -> Path:
         """

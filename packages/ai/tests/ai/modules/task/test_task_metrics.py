@@ -1062,6 +1062,45 @@ def test_adopt_merges_two_failing_sinks_outage_and_backoff():
     assert b._outage is None and b._backoff == 0 and b._skips == 0
 
 
+@pytest.mark.asyncio
+async def test_flush_keeps_adopted_outage_state_until_adopted_increments_finish(monkeypatch):
+    """Adopting a failing sink mid-flush must not let the finishing flush clear the adopted outage early."""
+    warnings = []
+    monkeypatch.setattr(task_metrics, 'warning', lambda msg: warnings.append(msg))
+
+    failing = task_metrics.UsageSink(post=AsyncMock())
+    failing.post(_usage(2), {'tokens': 5.0})
+    failing._outage, failing._backoff, failing._skips = {'since': 50.0, 'failures': 3}, 2, 1
+
+    adopted_during_write = False
+    written = []
+
+    async def post(**row):
+        nonlocal adopted_during_write
+        written.append(row)
+        if not adopted_during_write:
+            adopted_during_write = True
+            carrier.adopt(failing)
+        return True
+
+    carrier = task_metrics.UsageSink(post=post)
+    carrier.post(_usage(1), {'tokens': 1.0})
+
+    # First flush writes increment 1 while adopting failing's increment 2 + outage mid-await
+    await carrier.flush(force=True)
+    assert carrier._outage is not None
+    assert carrier._outage['failures'] == 3
+    assert carrier.waiting is True
+    assert warnings == []
+
+    # Second flush writes the adopted increment 2 and then announces recovery
+    await carrier.flush(force=True)
+    assert carrier._outage is None
+    assert carrier.waiting is False
+    assert len(written) == 2
+    assert len(warnings) == 1 and 'recovered' in warnings[0]
+
+
 def test_a_hung_ledger_write_times_out_logs_outage_and_recovers(monkeypatch):
     """A ledger post that never answers times out instead of wedging reporting, logs the outage, and retries cleanly."""
     monkeypatch.setattr(task_metrics, 'CONST_BILLING_REPORT_INTERVAL', 0.05)

@@ -1155,3 +1155,27 @@ def test_mask_strings_handles_deep_nesting_without_recursion_error(control):
     for _ in range(depth):
         cur_ans = cur_ans['a']
     assert json.loads(cur_ans)['secret'] == '***'
+
+
+def test_mask_strings_and_mask_answer_handle_cyclic_containers_safely(control):
+    """Cyclic containers fail safely (withhold/raise) instead of allocating without bound."""
+    secret = 'fake-cycle-test-' + '0' * 12
+    credential_scrub.register_values(control, [secret])
+
+    cyclic_list: list = [f'leak={secret}']
+    cyclic_list.append(cyclic_list)
+    assert credential_scrub.mask_strings(cyclic_list, [control]) == credential_scrub.WITHHELD
+
+    cyclic_dict: dict = {'k': f'leak={secret}'}
+    cyclic_dict['self'] = cyclic_dict
+    forms = credential_scrub.held_forms([control])
+    with pytest.raises(credential_scrub.MaskingFailed):
+        credential_scrub.mask_answer(cyclic_dict, forms)
+
+    # Shared non-cyclic DAG references are still walked and masked cleanly in every branch
+    shared = {'token': f'leak={secret}'}
+    dag = {'first': shared, 'second': shared}
+    assert credential_scrub.mask_strings(dag, [control]) == {
+        'first': {'token': 'leak=***'},
+        'second': {'token': 'leak=***'},
+    }

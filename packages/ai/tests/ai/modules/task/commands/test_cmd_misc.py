@@ -3318,7 +3318,13 @@ async def test_dashboard_and_list_tasks_distinguish_sibling_controls_by_control_
             ttl=600,
             idle_seconds=lambda: 1.0,
             engine_state='running',
-            status_view=lambda n=name: {'name': n, 'completed': False, 'state': 3, 'status': 'Running', 'startTime': 950.0},
+            status_view=lambda n=name: {
+                'name': n,
+                'completed': False,
+                'state': 3,
+                'status': 'Running',
+                'startTime': 950.0,
+            },
             task=SimpleNamespace(get_status=lambda: SimpleNamespace()),
             launch_type=SimpleNamespace(value='EXECUTE'),
         )
@@ -3342,3 +3348,64 @@ async def test_dashboard_and_list_tasks_distinguish_sibling_controls_by_control_
 
     filtered = (await MiscCommands.on_rrext_list_tasks(conn, {'arguments': {'search': 'b' * 16}}))['body']
     assert [t['controlId'] for t in filtered['rows']] == [c_b.control_id]
+
+
+@pytest.mark.asyncio
+async def test_list_tasks_filters_awaiting_request_after_restart_regardless_of_row_order(monkeypatch):
+    """Filtering by awaitingRequestAfterRestart works even when an ordinary running row precedes the moved row."""
+    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
+
+    caller = SimpleNamespace(
+        userId='user-1',
+        auth='ak_caller',
+        userToken='ak_caller_secret_token',
+        organization={'id': 'org-1', 'permissions': ['task.monitor'], 'teams': []},
+    )
+
+    def _make_ctrl(control_id, name, *, moved: bool):
+        status = {'name': name, 'completed': False, 'state': 3, 'status': 'Running', 'startTime': 950.0}
+        if moved:
+            status['awaitingRequestAfterRestart'] = True
+        return SimpleNamespace(
+            key=f'dev.user-1.rocketride.proj.{control_id}',
+            control_id=control_id,
+            id='rocketride.proj.webhook_1',
+            address='rocketride.proj.webhook_1',
+            userId='user-1',
+            teamId=None,
+            source='webhook_1',
+            project_id='proj',
+            run_kind='dev',
+            owner_kind='user',
+            owner_id='user-1',
+            pinned_version=None,
+            provider='rocketride.webhook',
+            ttl=600,
+            idle_seconds=lambda: 1.0,
+            engine_state='stopped' if moved else 'running',
+            status_view=lambda s=status: dict(s),
+            task=SimpleNamespace(get_status=lambda: SimpleNamespace()),
+            launch_type=SimpleNamespace(value='EXECUTE'),
+        )
+
+    ordinary = _make_ctrl('=control/' + '1' * 32, 'ordinary', moved=False)
+    moved = _make_ctrl('=control/' + '2' * 32, 'moved', moved=True)
+
+    server = MagicMock()
+    # Ordinary row intentionally precedes the moved row
+    server._task_control = {ordinary.key: ordinary, moved.key: moved}
+    server._connections = {}
+    server._server = SimpleNamespace(_startTime=900.0)
+
+    conn = _make_conn(account_info=caller, server=server)
+    unfiltered = (await MiscCommands.on_rrext_list_tasks(conn, {}))['body']
+    assert 'awaitingRequestAfterRestart' not in unfiltered['rows'][0]
+    assert unfiltered['rows'][1]['awaitingRequestAfterRestart'] is True
+
+    filtered = (
+        await MiscCommands.on_rrext_list_tasks(
+            conn,
+            {'arguments': {'filters': {'awaitingRequestAfterRestart': 'true'}}},
+        )
+    )['body']
+    assert [r['controlId'] for r in filtered['rows']] == [moved.control_id]

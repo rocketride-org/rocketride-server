@@ -18,16 +18,26 @@ def _boot(monkeypatch, *, require_store=None):
     from ai.modules import shell
     from ai.modules.task import node_store
 
-    seen = {'constructed': False, 'served': False}
+    seen = {'constructed': False, 'served': False, 'shutdown': 0}
 
     class FakeServer:
         def __init__(self, config, standardEndpoints):
             seen['constructed'] = True
             self.app = SimpleNamespace(state=SimpleNamespace())
+            self._user_shutdown = None
 
         def use(self, name):
             if name == 'task':
                 self.app.state.task = SimpleNamespace(subscribe_server_bus=lambda: None)
+
+                async def _shutdown():
+                    seen['shutdown'] += 1
+
+                self._user_shutdown = _shutdown
+
+        async def _on_shutdown(self):
+            if self._user_shutdown is not None:
+                await self._user_shutdown()
 
         async def serve(self):
             seen['served'] = True
@@ -158,3 +168,58 @@ async def test_webserver_on_tick_stops_when_engine_cancels_after_serve_entry(mon
     assert await server.server.on_tick(1) is True
     assert server.server.should_exit is True
 
+
+async def test_run_rolls_back_initialized_modules_when_cancelled_after_task_use(monkeypatch):
+    """Cancelling startup after server.use('task') runs registered shutdown hooks before exiting."""
+    from ai.account import account
+
+    seen = _boot(monkeypatch)
+    flag = False
+
+    async def cancel_during_init(_server):
+        nonlocal flag
+        flag = True
+
+    monkeypatch.setattr(account, 'init_account', cancel_during_init)
+    monkeypatch.setattr(rocketlib, 'isCancelled', lambda: flag, raising=False)
+
+    await eaas.run()
+
+    assert seen['served'] is False
+    assert seen['shutdown'] == 1
+
+
+async def test_run_rolls_back_initialized_modules_on_startup_exception(monkeypatch):
+    """An exception after server.use('task') runs registered shutdown hooks before propagating."""
+    from ai.modules import shell
+
+    seen = _boot(monkeypatch)
+    monkeypatch.setattr(shell, 'register_public_pages', AsyncMock(side_effect=RuntimeError('pages boom')))
+    monkeypatch.setattr(rocketlib, 'isCancelled', lambda: False, raising=False)
+
+    with pytest.raises(RuntimeError, match='pages boom'):
+        await eaas.run()
+
+    assert seen['served'] is False
+    assert seen['shutdown'] == 1
+
+
+async def test_run_propagates_external_cancellation_during_watcher_cleanup(monkeypatch):
+    """External cancellation queued right before watcher cleanup must not be swallowed or reach serve()."""
+    from ai.modules import shell
+
+    seen = _boot(monkeypatch)
+    monkeypatch.setattr(rocketlib, 'isCancelled', lambda: False, raising=False)
+
+    async def cancel_self_on_last_step(_server):
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+
+    monkeypatch.setattr(shell, 'register_public_pages', cancel_self_on_last_step)
+
+    with pytest.raises(asyncio.CancelledError):
+        await eaas.run()
+
+    assert seen['served'] is False
+    assert seen['shutdown'] == 1

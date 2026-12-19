@@ -6200,16 +6200,13 @@ class TaskServer(DAPBase):
         # key: the pin path attaches before it starts
         fallback_control: Optional[TaskControl] = None
         matched_control: Optional[TaskControl] = None
+        stopping_engines: List[TaskEngine] = []
         for existing_control in self._task_control.lookup(control.index_key):
             engine = existing_control.task
             if engine.state is EngineState.STOPPING and not existing_control.dormant:
-                # A listener its stop left running still takes the input: no second one starts beside it
-                self._require_not_left_running(engine, control.address)
-                # Its engine is in teardown: it takes no new hold, and a reused
-                # control would hand out an id the teardown is about to retire.
-                # It stays registered meanwhile: the terminal events and the
-                # run-log close are delivered through it, and the stop that
-                # began the teardown removes it once they are
+                # Defer the left-running refusal until after the scan so an older
+                # stopping control cannot block reuse of an eligible live control.
+                stopping_engines.append(engine)
                 continue
             if engine.is_task_complete() and not existing_control.dormant:
                 # Its engine is done: replaced. Its subscriptions stay: they
@@ -6228,6 +6225,11 @@ class TaskServer(DAPBase):
                 fallback_control = existing_control
 
         reused_control = matched_control if matched_control is not None else fallback_control
+        if reused_control is None:
+            # No reusable control: a listener whose stop left it running still
+            # takes the input, so refuse before creating a replacement engine.
+            for stopping_engine in stopping_engines:
+                self._require_not_left_running(stopping_engine, control.address)
         if reused_control is not None:
             # The same identity, or useExisting on the caller's live control
             # of this project_id (preferring an exact spec match when several

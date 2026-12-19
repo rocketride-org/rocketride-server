@@ -907,6 +907,8 @@ _URL_FIELD_SCHEMES: Dict[Tuple[str, str], Tuple[str, ...]] = {
 }
 #: ``format: "url"`` fields that accept comma-separated cluster endpoints.
 _MULTI_URL_FIELDS: FrozenSet[Tuple[str, str]] = frozenset({('arangodb', 'endpoint')})
+#: ``format: "url"`` fields that accept schemeless hosts (normalized to their default scheme by the node).
+_SCHEMELESS_URL_DEFAULTS: Dict[Tuple[str, str], str] = {('opensearch', 'url'): 'https'}
 
 
 def _url_problem(
@@ -915,6 +917,7 @@ def _url_problem(
     *,
     schemes: Tuple[str, ...] = _HTTP_SCHEMES,
     multi: bool = False,
+    default_scheme: Optional[str] = None,
 ) -> Optional[str]:
     """
     What is wrong with a ``format: "url"`` connection field, or None when valid.
@@ -932,8 +935,9 @@ def _url_problem(
     for part in parts:
         if any(ch.isspace() or ord(ch) < 32 for ch in part):
             return hint
+        candidate = f'{default_scheme}://{part}' if default_scheme and '://' not in part else part
         try:
-            parsed = urlsplit(part)
+            parsed = urlsplit(candidate)
             port = parsed.port
         except ValueError:
             return hint
@@ -1045,6 +1049,7 @@ def _check_declared(
                     path,
                     schemes=_URL_FIELD_SCHEMES.get((kind, path), _HTTP_SCHEMES),
                     multi=(kind, path) in _MULTI_URL_FIELDS,
+                    default_scheme=_SCHEMELESS_URL_DEFAULTS.get((kind, path)),
                 )
                 if problem is not None:
                     raise _refuse(argument, problem)

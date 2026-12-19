@@ -871,6 +871,8 @@ class UsageSink:
 
     def _recovered(self) -> None:
         """Every waiting write went through: the backoff resets, and an outage that was on is reported over."""
+        if self._unconfirmed or self._pending:
+            return
         self._backoff, self._skips = 0, 0
         if self._outage is None:
             return

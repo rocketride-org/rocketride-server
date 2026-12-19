@@ -958,6 +958,8 @@ class MiscCommands(DAPConn):
                 args,
                 # Name-ish/text fields of a task row
                 searchable_keys=('id', 'controlId', 'name', 'source', 'provider', 'projectId'),
+                # Sparse row markers omitted from ordinary rows stay filterable/sortable regardless of row order.
+                extra_fields=(STATUS_AWAITING_REQUEST_AFTER_RESTART,),
                 # Default sort mirrors the dashboard's display order: the
                 # task registry iterates in creation order (oldest first),
                 # i.e. ascending 'startTime' (the row's launch timestamp);

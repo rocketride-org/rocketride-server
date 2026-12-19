@@ -5602,3 +5602,27 @@ async def test_format_url_special_schemes_and_multi_endpoints(keyring, monkeypat
     assert (bad_secret.value.code, bad_secret.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
     assert 'leaked-secret-user' not in str(bad_secret.value)
     assert 'leaked-pass' not in str(bad_secret.value)
+
+    # OpenSearch accepts schemeless host[:port] (normalized to https:// by the node) while rejecting bad schemes
+    opensearch = await _call(
+        _conn(),
+        'create',
+        type='opensearch',
+        scope='user',
+        name='os-schemeless',
+        fields={'url': 'search.example.com:9200', 'username': 'admin'},
+        secretFields={'password': APIKEY},
+    )
+    assert opensearch['status'] == 'active'
+
+    with pytest.raises(TaskError) as bad_os:
+        await _call(
+            _conn(),
+            'create',
+            type='opensearch',
+            scope='user',
+            name='os-bad-scheme',
+            fields={'url': 'ftp://search.example.com:9200', 'username': 'admin'},
+            secretFields={'password': APIKEY},
+        )
+    assert (bad_os.value.code, bad_os.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
