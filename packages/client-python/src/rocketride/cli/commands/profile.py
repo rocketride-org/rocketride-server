@@ -373,7 +373,7 @@ async def run_profile(args) -> int:
                 await interrupt.wait(seconds)
             finally:
                 interrupt.release()
-            stopped = await client.cprofile_stop(target=token)
+            stopped = await client.cprofile_stop(target=token, session=started.get('session'))
             if stopped.get('status') == 'error':
                 return out.fail(stopped.get('message') or 'Profiling did not stop')
             _print_stopped(out, stopped, token)

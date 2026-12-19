@@ -507,6 +507,89 @@ class TestSeededReads:
         session.close_event_stream()
 
     @pytest.mark.asyncio
+    async def test_get_status_preserves_folded_counts_across_segment_rollover(self, istore, spool_root, monkeypatch):
+        """Folded status deltas survive segment rollover and keep the new segment's delta base consistent."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 512)
+        base_stamp, raise_floor, _ = make_stamp()
+        clock = [time.time() - 30.0]
+
+        def stamp(message):
+            clock[0] += 1.0
+            return base_stamp(message, event_time=clock[0])
+
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        writer.append(
+            stamp(
+                status_event(
+                    state=3,
+                    serviceUp=True,
+                    status='Running',
+                    completedCount=0,
+                    failedCount=0,
+                    errors=[],
+                    warnings=[],
+                )
+            )
+        )
+        t_counts = clock[0] + 1.0
+        writer.append(
+            stamp(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_status_counts',
+                    'body': {'completedCount': 4, 'failedCount': 0, 'totalCount': 4},
+                }
+            )
+        )
+        # Emit enough output to force rollover into a fresh segment before the next status snapshot
+        for i in range(6):
+            writer.append(stamp({'type': 'event', 'event': 'output', 'body': {'output': f'pad-{i}-' + ('x' * 120)}}))
+        t_after_rollover = clock[0]
+
+        # Later full snapshot in the new segment (encoded as a delta against the rolled keyframe base)
+        clock[0] += 10.0
+        t_next_snap = clock[0] + 1.0
+        writer.append(
+            stamp(
+                status_event(
+                    state=3,
+                    serviceUp=True,
+                    status='Still running',
+                    completedCount=4,
+                    failedCount=0,
+                    errors=[],
+                    warnings=[],
+                )
+            )
+        )
+        await writer.end_run('ok')
+
+        reader = run_log.RunLogReader(
+            make_file_store(istore),
+            OWNER,
+            PROJECT,
+            SOURCE,
+            KIND,
+            spool_root=spool_root,
+        )
+        timeline = await reader.chapters()
+        assert len(timeline['segments']) >= 2
+
+        session = open_session(reader)
+        await session.seek(t_counts)
+        s_pre = await session.get_status()
+        assert s_pre is not None and s_pre['completedCount'] == 4
+
+        await session.seek(t_after_rollover)
+        s_rolled = await session.get_status()
+        assert s_rolled is not None and s_rolled['completedCount'] == 4
+
+        await session.seek(t_next_snap)
+        s_next = await session.get_status()
+        assert s_next is not None and s_next['completedCount'] == 4 and s_next['status'] == 'Still running'
+        session.close_event_stream()
+
+    @pytest.mark.asyncio
     async def test_get_console_exact_at_position(self, istore, spool_root, monkeypatch):
         reader = await seed_rich(istore, spool_root, monkeypatch)
         golden = await read_golden(reader, from_seq=0)

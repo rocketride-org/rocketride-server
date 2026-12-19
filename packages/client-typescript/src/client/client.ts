@@ -5062,15 +5062,18 @@ export class RocketRideClient extends DAPClient {
 	 * Stop the active cProfile profiling session.
 	 *
 	 * @param target - Control id if profiling a pipeline, or undefined for server.
+	 * @param session - Optional expected session name; when provided, the server
+	 *          refuses to stop a different active session.
 	 * @returns Result with session name and runtime. With no active session, or a
 	 *          server-process session another connection started, status is
 	 *          'error' with a message instead.
 	 * @throws Error if the caller lacks task.control, or the target is not a
 	 *         task the caller may control.
 	 */
-	async cprofileStop(target?: string | null): Promise<CProfileStopResponse> {
+	async cprofileStop(target?: string | null, session?: string | null): Promise<CProfileStopResponse> {
 		const args: Record<string, unknown> = {};
 		if (target) args.target = target;
+		if (session) args.session = session;
 		return this.call<CProfileStopResponse>('rrext_cprofile_stop', args);
 	}
 

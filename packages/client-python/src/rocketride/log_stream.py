@@ -64,7 +64,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
 
-from ._log_codec import SegmentDecoder, normalize_stamps
+from ._log_codec import SegmentDecoder, fold_status_event as _fold_status_event, normalize_stamps
 from .types.log import (
     LogEvent,
     LogPlayItem,
@@ -145,64 +145,6 @@ _LIVE_BUCKET_ID = 2**53
 # needle without position math. Evicted segments re-materialize with one raw
 # fetch (sealed segments are immutable).
 _MAX_RESIDENT_SEGMENTS = 6
-
-_STATUS_COUNT_FIELDS = (
-    'totalSize',
-    'totalCount',
-    'completedSize',
-    'completedCount',
-    'failedSize',
-    'failedCount',
-    'wordsSize',
-    'wordsCount',
-)
-
-_STATUS_HISTORY_LIMIT = 1000
-
-
-def _fold_status_event(status: Optional[Dict[str, Any]], ev: LogEvent) -> Optional[Dict[str, Any]]:
-    """Fold one full status snapshot or status delta event into the reconstructed status dict."""
-    body = ev.get('body')
-    if not isinstance(body, dict):
-        return status
-    event = ev.get('event')
-    if event == 'apaevt_status_update':
-        return dict(body) if body else status
-    if status is None:
-        return None
-    if event == 'apaevt_status_counts':
-        for field_name in _STATUS_COUNT_FIELDS:
-            if field_name in body:
-                status[field_name] = body[field_name]
-    elif event == 'apaevt_status_message':
-        if 'message' in body:
-            status['status'] = '' if body['message'] is None else str(body['message'])
-    elif event == 'apaevt_status_download':
-        info = body.get('info')
-        raw_name = info.get('name') if isinstance(info, dict) else None
-        name = 'unknown' if raw_name is None else raw_name
-        status['status'] = f'Downloading "{name}"'
-    elif event == 'apaevt_status_object':
-        if 'object' in body:
-            status['currentObject'] = body['object']
-        if 'size' in body:
-            status['currentSize'] = body['size']
-    elif event == 'apaevt_status_error':
-        if 'message' in body:
-            existing = status.get('errors')
-            errors = list(existing) if isinstance(existing, list) else []
-            errors.append('' if body['message'] is None else str(body['message']))
-            status['errors'] = errors[-_STATUS_HISTORY_LIMIT:]
-    elif event == 'apaevt_status_warning':
-        if 'message' in body:
-            existing = status.get('warnings')
-            warnings = list(existing) if isinstance(existing, list) else []
-            warnings.append('' if body['message'] is None else str(body['message']))
-            status['warnings'] = warnings[-_STATUS_HISTORY_LIMIT:]
-    elif event == 'apaevt_status_state':
-        if 'service' in body:
-            status['serviceUp'] = bool(body['service'])
-    return status
 
 
 @dataclass

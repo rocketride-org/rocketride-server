@@ -327,6 +327,45 @@ describe('LogEventStream disk first', () => {
 		session.closeEventStream();
 	});
 
+	it('getStatus preserves folded status carried across segment rollover and keeps status delta decoding consistent', async () => {
+		const client = new HarnessClient();
+		client.timeline = {
+			chapters: [{ beginTime: BASE, beginSeq: 1, endTime: BASE + 25, outcome: 'ok' } as LogChaptersResult['chapters'][number]],
+			segments: [
+				{ id: 0, startTime: BASE, endTime: BASE + 5, seq: 1, chapterStart: true },
+				{ id: 1, startTime: BASE + 6, endTime: BASE + 25, seq: 4, chapterStart: false },
+			],
+			horizonSeq: 1,
+			completed: true,
+		};
+		client.segments.set(
+			0,
+			[
+				JSON.stringify({ type: 'keyframe', ver: 2, status: {}, openFrames: [], closedRecent: [], console: { lines: [] } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_status_update', body: { eventTime: BASE + 1, logSeq: 1, state: 3, status: 'Running', completedCount: 0, failedCount: 0 } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_status_counts', body: { eventTime: BASE + 2, logSeq: 2, completedCount: 4, failedCount: 0, totalCount: 4 } }),
+				JSON.stringify({ type: 'event', event: 'output', body: { eventTime: BASE + 3, logSeq: 3, output: 'done seg 0' } }),
+			].join('\n') + '\n',
+		);
+		// Segment 1's keyframe carries the folded status (completedCount: 4), and its next status_update delta encodes against that base.
+		client.segments.set(
+			1,
+			[
+				JSON.stringify({ type: 'keyframe', ver: 2, status: { eventTime: BASE + 1, logSeq: 1, state: 3, status: 'Running', completedCount: 4, failedCount: 0, totalCount: 4 }, openFrames: [], closedRecent: [], console: { lines: ['done seg 0'] } }),
+				JSON.stringify({ type: 'event', event: 'output', body: { eventTime: BASE + 6, logSeq: 4, output: 'in seg 1' } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_status_update', body: { __delta__: { eventTime: BASE + 16, logSeq: 5, status: 'Still running' } } }),
+			].join('\n') + '\n',
+		);
+		const { session } = open(client);
+
+		await session.seek(BASE + 6);
+		expect(await session.getStatus()).toMatchObject({ completedCount: 4, status: 'Running' });
+
+		await session.seek(BASE + 16);
+		expect(await session.getStatus()).toMatchObject({ completedCount: 4, status: 'Still running' });
+		session.closeEventStream();
+	});
+
 	it('getTraces and getTrace close unended traces at run boundaries and never stitch the next run', async () => {
 		const client = new HarnessClient();
 		client.timeline = {

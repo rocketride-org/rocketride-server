@@ -925,8 +925,10 @@ def _bound_messages(messages: List[Any], budget: int, sealed: bool) -> List[Any]
 from rocketride._log_codec import (  # noqa: E402  (import placed with its section)
     DELTA_KEY as DELTA_KEY,
     DELETED_KEY as DELETED_KEY,
+    STATUS_DELTA_EVENTS as STATUS_DELTA_EVENTS,
     SegmentDecoder as SegmentDecoder,
     apply_shallow_delta as apply_shallow_delta,
+    fold_status_event as fold_status_event,
     shallow_delta as shallow_delta,
 )
 
@@ -1058,6 +1060,10 @@ class RunLogWriter:
         # bytes a reader has in hand.
         # Last status body as written (delta base). None => next status full.
         self._kf_prev_status: Optional[Dict[str, Any]] = None
+        # Folded status snapshot (last full snapshot + subsequent status delta events)
+        # carried into the next segment's keyframe without mutating the current segment's
+        # delta base.
+        self._kf_folded_status: Optional[Dict[str, Any]] = None
         # Per pipe id: list of open frames
         # {'component','doc','enterTime','enterSeq','seg','data'}.
         self._kf_open: Dict[Any, List[Dict[str, Any]]] = {}
@@ -1502,7 +1508,7 @@ class RunLogWriter:
         if event_type == 'apaevt_status_update':
             body = message.get('body') if isinstance(message.get('body'), dict) else {}
             now = body.get('eventTime') or time.time()
-            prev = self._kf_prev_status
+            prev = self._kf_folded_status if self._kf_folded_status is not None else self._kf_prev_status
             state_changed = isinstance(prev, dict) and (
                 body.get('state') != prev.get('state') or body.get('serviceUp') != prev.get('serviceUp')
             )
@@ -1601,6 +1607,9 @@ class RunLogWriter:
             )
             self._active_file.write(line)
             self._active_bytes += len(line)
+            # Align this new segment's status delta base with the keyframe status written above
+            # so subsequent status_update deltas decode identically from the segment keyframe.
+            self._kf_prev_status = dict(self._kf_folded_status) if self._kf_folded_status else None
             # After the first keyframe this process writes, its state IS the
             # continuous truth again.
             self._kf_complete = True
@@ -1670,7 +1679,7 @@ class RunLogWriter:
             'complete': self._kf_complete,
             'partial': partial,
             'chapter': self._kf_chapter,
-            'status': self._kf_prev_status or {},
+            'status': dict(self._kf_folded_status) if self._kf_folded_status else {},
             'byPipe': self._kf_by_pipe,
             'openFrames': open_frames,
             'closedRecent': list(self._kf_closed),
@@ -1735,11 +1744,16 @@ class RunLogWriter:
             # The status as written is the delta base the decoder holds and the keyframes' snapshot: a cut one still
             # carries every count and the state (truncate_event never cuts a status to its identity)
             self._kf_prev_status = body
+            self._kf_folded_status = dict(body) if body else self._kf_folded_status
             if prev is None:
                 return msg
             encoded = dict(msg)
             encoded['body'] = {DELTA_KEY: shallow_delta(prev, body)}
             return encoded
+
+        if event in STATUS_DELTA_EVENTS and isinstance(body, dict) and self._kf_folded_status is not None:
+            self._kf_folded_status = fold_status_event(dict(self._kf_folded_status), msg)
+            return msg
 
         # ---- Flow: open/close frames, leave deltas, touched tracking --------
         if event == 'apaevt_flow' and isinstance(body, dict):
