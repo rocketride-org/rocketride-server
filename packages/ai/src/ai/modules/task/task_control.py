@@ -890,8 +890,9 @@ class TaskControl:
         last_pipeline_event: Monotonic time of the last pipeline event of
             THIS control's work on its engine (0.0 = none): an event of one of
             its request trees, or any event of a self-driven engine, which only
-            its one control holds (``TaskEngine._credit_pipeline_event``). A
-            dev run counts it as activity (``idle_seconds``).
+            its one control holds (``TaskEngine._credit_pipeline_event``). It
+            counts as activity unless the run is on the deploy rail
+            (``idle_seconds``).
         expiry_gen: The control's entry in the server's idle-expiry heap
             (0 = not scheduled); a heap entry with another value is stale.
         inflight: Requests running through this control right now. While
@@ -2118,9 +2119,11 @@ class TaskControl:
         """
         Seconds since the last activity through this control.
 
-        A dev run also counts the pipeline events of its own work as activity
+        The pipeline events of its own work count as activity too
         (``last_pipeline_event``), never those of another holder of its
-        engine; a deployment run uses its ttl as a run window.
+        engine. A run on the deploy rail (``DEPLOY_RAIL_TRIGGERS``: a
+        schedule's fire, a run-now) counts its requests only: its ttl is its
+        run window.
 
         Args:
             now: Monotonic time to measure at (default: now).
@@ -2131,8 +2134,8 @@ class TaskControl:
         # Step 1: the control's own last request
         last = self.last_activity
 
-        # Step 2: a dev run's own pipeline events count as its activity
-        if self.run_kind == 'dev':
+        # Step 2: its own pipeline events count as its activity, off the deploy rail
+        if self.trigger not in DEPLOY_RAIL_TRIGGERS:
             last = max(last, self.last_pipeline_event)
 
         now = time.monotonic() if now is None else now

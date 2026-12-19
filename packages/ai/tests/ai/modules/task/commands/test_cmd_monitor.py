@@ -283,6 +283,39 @@ async def test_a_pinned_run_reaches_its_own_key_and_the_project_wildcard_never_t
         assert conn.send_event.await_count == (1 if delivered else 0), monitors
 
 
+def test_a_runs_monitor_keys_are_its_own_its_projects_and_its_pinned_versions():
+    """One definition of the keys a run's events reach: its own key first, then the wider ones."""
+    from ai.modules.task.commands.cmd_monitor import control_monitor_keys
+
+    assert control_monitor_keys(_control()) == ['p.dev.user-1.proj-1.src-1', 'p.dev.user-1.proj-1.*']
+    assert control_monitor_keys(_control(run_kind='deploy', owner_kind='team', pinned_version=3)) == [
+        'p.deploy.team-1.proj-1.src-1:3',
+        'p.deploy.team-1.proj-1.*',
+        'p.deploy.team-1.proj-1.*:3',
+    ]
+
+
+@pytest.mark.parametrize(
+    'key, watching',
+    [
+        ('p.deploy.team-1.proj-1.src-1:3', True),
+        ('p.deploy.team-1.proj-1.*', True),
+        ('p.deploy.team-1.proj-1.*:3', True),
+        ('p.deploy.team-1.proj-1.src-1:3.7', True),
+        ('*', False),
+        ('p.deploy.team-1.proj-1.src-1', False),
+        ('p.deploy.team-1.proj-1.src-2', False),
+        ('p.dev.user-1.proj-1.src-1', False),
+    ],
+)
+def test_a_connection_watches_a_run_when_a_subscription_names_it(key, watching):
+    """The keys delivery uses, or a pipe under the run's own: never the bare wildcard, another source or version."""
+    pinned = _control(run_kind='deploy', owner_kind='team', pinned_version=3)
+    conn = _make_conn(account_info=_account_info(), monitors={key: EVENT_TYPE.SUMMARY})
+
+    assert MonitorCommands.watches(conn, pinned) is watching
+
+
 @pytest.mark.asyncio
 async def test_send_task_event_merges_global_wildcard_and_project_subscriptions():
     """When both '*' and a project key match, their bitmasks are OR-ed."""

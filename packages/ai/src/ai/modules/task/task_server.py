@@ -1352,12 +1352,14 @@ class TaskServer(DAPBase):
         - releases every control whose own idle time reached its ttl
           (``stop_task(key, reason='ttl')``): the engine keeps serving the
           other holders, and stops at once when that was its last hold; a
-          control with ttl 0 never expires by idle;
+          control with ttl 0 never expires by idle, and an isolated control
+          its caller watches (``_watched``) is kept one ttl at a time;
         - stops every engine whose own inactivity reached
           ``CONST_ENGINE_IDLE_TTL`` (plan 7.2), even while controls hold it:
           they stay, dormant, and their next request starts the engine again
           (``ensure_engine``). An engine with a hold that does not age (a
-          ttl-0 holder, a deploy-rail run: ``TaskEngine.ages``) does not age.
+          ttl-0 holder, a deploy-rail run: ``TaskEngine.ages``) does not age,
+          nor does one with a profile session open (``TaskEngine.profiling``).
           A hold that only finishes requests opened before its control's
           spec moved ages whatever the control's ttl, and goes with the stop
           (``settle_drains``).
@@ -1517,6 +1519,13 @@ class TaskServer(DAPBase):
                 heapq.heappush(self._control_expiry, (deadline, gen, key))
                 continue
 
+            # An isolated run its caller watches (a monitor that names it, a
+            # profile open on its engine) is kept for one more ttl; looked at
+            # again then. A run that is not isolated expires whatever watches it
+            if control.isolated and self._watched(control):
+                heapq.heappush(self._control_expiry, (now + max(control.ttl, CONST_TTL_MIN_SLEEP), gen, key))
+                continue
+
             # Its own idle time reached its ttl: release this hold only.
             # Reason 'ttl', so the run records as completed, never as cancelled
             self.debug_message(f'Task "{control.id}" exceeded TTL ({int(idle)}s >= {control.ttl}s), releasing...')
@@ -1532,9 +1541,10 @@ class TaskServer(DAPBase):
                 continue
 
             # A hold that does not age (a ttl-0 listener source, a scheduled
-            # or run-now run inside its window) keeps it from aging: looked
-            # at again one timer later, in case that holder has gone
-            if not engine.ages:
+            # or run-now run inside its window) keeps it from aging, and so
+            # does an open profile session: looked at again one timer later,
+            # in case that holder has gone or the session ended
+            if not engine.ages or engine.profiling:
                 heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine))
                 continue
 
@@ -1577,6 +1587,58 @@ class TaskServer(DAPBase):
                     await self.settle_drains(holder)
 
         return popped
+
+    def _watched(self, control: TaskControl) -> bool:
+        """
+        Whether a live connection of the control's caller watches it.
+
+        Watching is a subscription that names the run
+        (``MonitorCommands.watches``; the bare ``'*'`` names none) or a
+        profile session open on the run's engine (``TaskEngine.profiling``).
+        Only the caller's own connections count: another person's monitor
+        never keeps the run. Monitors and profile sessions leave with their
+        connection.
+
+        Args:
+            control: The run.
+
+        Returns:
+            True when one of the caller's connections watches it.
+        """
+        # A run nobody called (an unattended run) has no connection of its caller
+        caller = control.caller_id
+        if not caller:
+            return False
+
+        # Each of the caller's live connections, by its monitors or by a profile on the run's engine
+        engine = control.task
+        for connection_id, conn in list(self._connections.items()):
+            if str(getattr(getattr(conn, '_account_info', None), 'userId', '') or '') != caller:
+                continue
+            if conn.watches(control) or (engine is not None and connection_id in engine.profiling):
+                return True
+        return False
+
+    def profiled_by(self, connection_id: int) -> List[TaskEngine]:
+        """
+        The engines on which a connection has a profile session open.
+
+        Looked for among the pooled engines and every engine a registered
+        control holds, so an engine a control still finishes requests on is
+        found too.
+
+        Args:
+            connection_id: The connection.
+
+        Returns:
+            Each such engine once.
+        """
+        found: Dict[int, TaskEngine] = {}
+        candidates = list(self._engines.values()) + [control.task for control in self._task_control.values()]
+        for engine in candidates:
+            if engine is not None and connection_id in engine.profiling:
+                found[id(engine)] = engine
+        return list(found.values())
 
     async def _ttl_stop(self, stop: Awaitable[Any]) -> None:
         """
@@ -1730,13 +1792,18 @@ class TaskServer(DAPBase):
         connection_id = conn.get_connection_id()
         debug(f'[CONN] disconnected: id={connection_id} authenticated={getattr(conn, "_authenticated", False)}')
 
-        # Release any cProfile session owned by this connection
-        if hasattr(conn, 'release_profiler'):
-            conn.release_profiler()
-
-        # Remove connection from active connections registry
+        # Remove connection from active connections registry: its monitors
+        # leave with it, so it keeps no isolated run any more (_watched)
         if connection_id in self._connections:
             del self._connections[connection_id]
+
+        # End every profile session this connection still holds: the server's
+        # own and each engine's (each engine forgets it before it is told)
+        if hasattr(conn, 'release_profiler'):
+            try:
+                await conn.release_profiler()
+            except Exception as e:
+                self.debug_message(f'Error releasing the profile sessions of connection {connection_id}: {e}')
 
         # If this connection never authenticated, release its unauthenticated slot
         if not getattr(conn, '_authenticated', False):
@@ -8458,7 +8525,10 @@ class TaskServer(DAPBase):
         keeps serving them and only this control goes. When this was the last
         hold the engine stops at once: there is no linger. A dormant control
         (its engine already stopped on its inactivity timer) just goes. The
-        idle expiry (reason ``'ttl'``) comes through here too.
+        idle expiry (reason ``'ttl'``) comes through here too. A stop with
+        reason ``'user'`` that stops the engine waits for its teardown and
+        removes the control; any other stop leaves the ended control to the
+        cleanup pass.
 
         The control is marked stopping (``TaskControl.stopping``) before the
         first await, so a restart arriving while the stop
@@ -8472,7 +8542,7 @@ class TaskServer(DAPBase):
             reason (str): Why the task stops ('user', 'ttl', ...)
 
         Returns:
-            False when a @spec run's engine did not finish its teardown within
+            False when a user stop's engine did not finish its teardown within
             ``CONST_TEARDOWN_WAIT_TIMEOUT``: it was told to stop, and the
             control is left, still marked stopping, to the cleanup pass. True
             otherwise: the stop finished, or there was nothing to stop.
@@ -8515,16 +8585,18 @@ class TaskServer(DAPBase):
             await self._stop_engine_now(engine, reason)
             self.debug_message(f'Task "{control.id}" stopped on request (reason: {reason})')
 
-            # A @spec control ends with its run: no grace window and no
-            # reaper (plan 7.1). Wait for the teardown of the engine stopped
-            # above, never one read off the control again, because the
-            # final status, the terminal events and the run-log close are
+            # A stop the user asked for ends the control with its run: no
+            # grace window and no reaper. Wait for the teardown of the engine
+            # stopped above, never one read off the control again, because
+            # the final status, the terminal events and the run-log close are
             # delivered through the registered control. A new run started
             # under the same key meanwhile is not this control's to remove.
             # The wait is bounded: a stalled terminal-event forward must not
             # hold this caller; on a timeout the control is left to the
-            # cleanup pass instead, and the stop says it did not finish.
-            if control.run_kind == 'dev':
+            # cleanup pass instead, and the stop says it did not finish. A
+            # ttl, revocation or cleanup stop does not wait: the cleanup pass
+            # removes its control once the run has ended
+            if reason == 'user':
                 try:
                     await asyncio.wait_for(engine.wait_terminated(), timeout=CONST_TEARDOWN_WAIT_TIMEOUT)
                 except asyncio.TimeoutError:

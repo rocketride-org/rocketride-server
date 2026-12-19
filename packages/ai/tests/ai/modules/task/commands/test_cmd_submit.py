@@ -571,10 +571,12 @@ async def test_a_failed_wait_for_running_ends_its_request_and_the_control_still_
         await _submit(conn, pipeline=_pipeline(), data=b'b')
     assert err.value.code == TaskError.COMPLETED and control.inflight == 0
 
-    # Nothing holds its idle clock: the control expires at its ttl
+    # Nothing holds its idle clock: the control expires at its ttl (its engine
+    # stops; the ended control is the cleanup pass's to remove)
+    engine = control.task
     clock.advance(60)
     await ts._ttl_cycle()
-    assert control.key not in ts._task_control
+    assert engines == [(engine, 'ttl')] and not control.live
 
 
 # =============================================================================

@@ -897,7 +897,7 @@ async def test_cleanup_tasks_skips_running_task(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=None, now=None):
+def _ttl_control(ts, key, *, ttl, idle, trigger='', pipeline_event=None, now=None):
     """
     Register a real TaskControl idle for ``idle`` seconds and schedule its expiry.
 
@@ -906,8 +906,9 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=None, now
         key: The control's registry key.
         ttl: The control's idle ttl (0 = no idle limit).
         idle: Seconds since the control's last activity.
-        run_kind: ``'dev'`` counts the control's own pipeline events as activity.
-        pipeline_event: The control's own last dev pipeline event (monotonic);
+        trigger: What started the run: off the deploy rail (``''``,
+            ``'submit'``) its own pipeline events count as activity.
+        pipeline_event: The control's own last pipeline event (monotonic);
             default: the last activity, never newer (#4235).
         now: Monotonic time of the registration (default: the machine's clock).
 
@@ -916,7 +917,7 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=None, now
     """
     task = MagicMock()
     task.is_task_complete = MagicMock(return_value=False)
-    control = TaskControl(id=key, key=key, run_kind=run_kind, ttl=ttl, task=task)
+    control = TaskControl(id=key, key=key, trigger=trigger, ttl=ttl, task=task)
     control.last_activity = (time.monotonic() if now is None else now) - idle
     control.last_pipeline_event = control.last_activity if pipeline_event is None else pipeline_event
     ts._task_control[key] = control
@@ -1386,17 +1387,19 @@ async def test_monitor_ttl_spares_a_task_whose_clock_was_reset(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_monitor_ttl_counts_pipeline_events_for_a_dev_control_only(monkeypatch):
-    """A dev run's pipeline events are its activity; a deployment run's ttl is a run window."""
+async def test_monitor_ttl_counts_pipeline_events_off_the_deploy_rail_only(monkeypatch):
+    """A run's own pipeline events are its activity; a scheduled fire's or a run-now's ttl is a run window."""
     ts = _make_server()
     ts.stop_task = AsyncMock()
     busy = time.monotonic()
-    _ttl_control(ts, 'dev', ttl=900, idle=900, pipeline_event=busy)
-    _ttl_control(ts, 'dep', ttl=900, idle=900, run_kind='deploy', pipeline_event=busy)
+    _ttl_control(ts, 'sent', ttl=900, idle=900, pipeline_event=busy)
+    _ttl_control(ts, 'named', ttl=900, idle=900, trigger='submit', pipeline_event=busy)
+    _ttl_control(ts, 'fired', ttl=900, idle=900, trigger='schedule', pipeline_event=busy)
+    _ttl_control(ts, 'run-now', ttl=900, idle=900, trigger='manual', pipeline_event=busy)
 
     await _one_ttl_cycle(monkeypatch, ts)
 
-    ts.stop_task.assert_awaited_once_with('dep', reason='ttl')
+    assert sorted(call.args[0] for call in ts.stop_task.await_args_list) == ['fired', 'run-now']
 
 
 @pytest.mark.asyncio

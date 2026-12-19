@@ -136,9 +136,13 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._pipelineTraceLevel = None
     t._run_kind = 'dev'
     t._owner_kind = 'user'
+    # Started by a request, not on the deploy rail, as an interactive run's engine is
+    t._run_trigger = ''
     t._status = status if status is not None else SimpleNamespace(name='', state=0, exitMessage='')
     t._last_activity = 0.0
     t._last_pipeline_event = 0.0
+    # No profile session open on it, as __init__ leaves it
+    t.profiling = set()
     t._status_updated = False
     t.info = {}
     # No metrics until a start sets them up, and no shares kept from a run, as __init__ leaves it
@@ -3719,12 +3723,13 @@ def test_cap_trace_payload_leaves_unserializable_payloads_alone():
 # ---------------------------------------------------------------------------
 
 
-def _event_task(run_kind='dev'):
-    """A Task wired far enough to run on_event, with the handlers stubbed."""
+def _event_task(trigger='', shared=False):
+    """A Task wired far enough to run on_event, with the handlers stubbed (a private engine started by a request)."""
     from unittest.mock import AsyncMock
 
     t = _task()
-    t._run_kind = run_kind
+    t._run_trigger = trigger
+    t.shared = shared
     t._last_pipeline_event = 0.0
     t._status_trace = []
     # No node line cut yet, as __init__ leaves it: the output branch masks with this carry
@@ -3751,8 +3756,8 @@ def _event_task(run_kind='dev'):
         'apaevt_trace',
     ],
 )
-async def test_on_event_engine_event_records_pipeline_activity_for_a_dev_task(event_type):
-    """Pipeline work is activity: a dev task mid-turn is not idle (its controls read the stamp)."""
+async def test_on_event_engine_event_records_pipeline_activity_on_a_private_engine(event_type):
+    """Pipeline work is activity of a private engine off the deploy rail: mid-turn it is not idle."""
     t = _event_task()
 
     await TaskEngine.on_event(t, {'event': event_type, 'body': {}})
@@ -3809,9 +3814,14 @@ async def test_on_event_debugger_passthrough_does_not_count_as_activity():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('event_type', ['apaevt_status_counts', 'apaevt_sse', 'apaevt_trace'])
-async def test_on_event_never_counts_as_activity_for_a_deploy_run(event_type):
-    """A deploy run's ttl is a wall-clock window, not an idle timeout."""
-    t = _event_task(run_kind='deploy')
+@pytest.mark.parametrize(
+    'engine',
+    [{'trigger': 'schedule'}, {'trigger': 'manual'}, {'shared': True}],
+    ids=['schedule', 'run-now', 'shared'],
+)
+async def test_on_event_is_no_activity_of_a_deploy_rail_or_a_shared_engine(event_type, engine):
+    """A deploy-rail run's ttl is its run window, and a shared engine counts its holders' requests only."""
+    t = _event_task(**engine)
 
     await TaskEngine.on_event(t, {'event': event_type, 'body': {}})
 

@@ -1403,10 +1403,10 @@ async def test_a_restart_that_shortens_the_ttl_runs_it_from_the_restart(catalog,
     # 59 s on it is still there; at 60 s it goes
     clock.advance(59)
     await ts._ttl_cycle()
-    assert ts._task_control[control.key] is control
+    assert ts._task_control[control.key] is control and control.live
     clock.advance(1)
     await ts._ttl_cycle()
-    assert control.key not in ts._task_control
+    assert not control.live
 
 
 @pytest.mark.asyncio
@@ -1423,12 +1423,12 @@ async def test_a_restart_that_keeps_its_ttl_counts_as_activity(catalog, engines,
     # 20 s on, 610 s after the last request, it is still there: its clock runs from the restart
     clock.advance(20)
     await ts._ttl_cycle()
-    assert ts._task_control.get(control.key) is control
+    assert ts._task_control.get(control.key) is control and control.live
 
     # A whole ttl after the restart it goes
     clock.advance(580)
     await ts._ttl_cycle()
-    assert control.key not in ts._task_control
+    assert not control.live
 
 
 @pytest.mark.asyncio
@@ -1446,12 +1446,12 @@ async def test_a_use_that_attaches_to_the_live_control_counts_as_activity(catalo
     # 20 s on, 610 s after the last request, it is still there: its clock runs from the attach
     clock.advance(20)
     await ts._ttl_cycle()
-    assert ts._task_control.get(control.key) is control
+    assert ts._task_control.get(control.key) is control and control.live
 
     # A whole ttl after the attach it goes
     clock.advance(580)
     await ts._ttl_cycle()
-    assert control.key not in ts._task_control
+    assert not control.live
 
 
 @pytest.mark.asyncio
@@ -1644,7 +1644,10 @@ async def test_a_restart_while_a_terminate_stops_the_engine_is_refused_and_the_s
 async def test_a_restart_while_an_idle_expiry_stops_the_engine_is_refused_and_the_control_goes(
     catalog, engines, clock, monkeypatch
 ):
-    """The idle expiry stops through the same path: a restart meanwhile cannot keep the expired task alive."""
+    """The idle expiry stops through the same path: a restart meanwhile cannot keep the expired task alive.
+
+    A ttl stop does not wait for the teardown: the ended control is the cleanup pass's to remove.
+    """
     # A control with a 60 s ttl whose engine stop the test holds
     ts = _server()
     control = await _start(ts, _pipeline(), ttl=60)
@@ -1661,13 +1664,13 @@ async def test_a_restart_while_an_idle_expiry_stops_the_engine_is_refused_and_th
         await _restart(ts, control, _pipeline())
     assert err.value.code == TaskError.STOPPED and not control.moved
 
-    # Released, the pass and its stop, which runs as a task of its own (_ttl_stop), end at once: the control
-    # removed and its engine the only one stopped or waited on
+    # Released, the pass and its stop, which runs as a task of its own (_ttl_stop), end at once: its engine the
+    # only one stopped, no teardown waited on, the control ended and no longer marked stopping
     held.gate.set()
     await asyncio.wait_for(cycle, 5)
     await asyncio.wait_for(asyncio.gather(*ts._ttl_stops), 5)
-    assert held.stopped == [(engine, 'ttl')] and held.waited == [engine]
-    assert control.key not in ts._task_control
+    assert held.stopped == [(engine, 'ttl')] and held.waited == []
+    assert not control.live and control.stopping == 0 and control.task is engine
 
 
 @pytest.mark.asyncio

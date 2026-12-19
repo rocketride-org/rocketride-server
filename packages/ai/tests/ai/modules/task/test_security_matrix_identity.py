@@ -408,14 +408,15 @@ async def test_s4_a_finished_run_stays_readable_when_nothing_live_answers():
 
 
 @pytest.mark.asyncio
-async def test_s4_terminating_a_dev_control_removes_it_after_teardown():
-    """Stop on @spec removes the control immediately (plan 7.1), once the
-    run's teardown has delivered its final events; a deploy run stays for the
-    cleanup pass.
+async def test_s4_terminating_a_control_removes_it_after_teardown():
+    """A user's stop removes the control immediately, once the run's teardown
+    has delivered its final events, whatever kind of run it is; a ttl stop
+    leaves the ended control to the cleanup pass.
     """
     ts = _server()
     dev_run = _control(ts)
     team_run = _control(ts, run_kind='deploy', owner_kind='team', project_id='nightly')
+    lapsed_run = _control(ts, project_id='lapsed')
 
     await ts.stop_task(dev_run.key)
     dev_run.task.stop_task.assert_any_await('user')
@@ -423,8 +424,13 @@ async def test_s4_terminating_a_dev_control_removes_it_after_teardown():
     assert dev_run.key not in ts._task_control
 
     await ts.stop_task(team_run.key)
-    team_run.task.wait_terminated.assert_not_awaited()
-    assert team_run.key in ts._task_control
+    team_run.task.wait_terminated.assert_awaited_once()
+    assert team_run.key not in ts._task_control
+
+    await ts.stop_task(lapsed_run.key, reason='ttl')
+    lapsed_run.task.stop_task.assert_any_await('ttl')
+    lapsed_run.task.wait_terminated.assert_not_awaited()
+    assert lapsed_run.key in ts._task_control
 
 
 @pytest.mark.asyncio

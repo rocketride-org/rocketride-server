@@ -128,6 +128,42 @@ def owner_wildcard_key(run_kind: str, owner_id: str, project_id: str) -> str:
     return f'p.{run_kind}.{owner_id}.{project_id}.*'
 
 
+def control_monitor_keys(control: 'TaskControl') -> List[str]:
+    """
+    The subscription keys a control's events reach, the run's own key first.
+
+    The one definition of which monitors hear a run: event delivery merges
+    the subscriptions under these keys (``_deliver_task_event``), and the ttl
+    sweep keeps an isolated run its caller watches through them
+    (``MonitorCommands.watches``). A key for one pipe of the run is the first
+    key followed by ``.<pipeId>``. The bare ``'*'`` subscription is not among
+    them: it names no run.
+
+    Args:
+        control: The run.
+
+    Returns:
+        The run's own key (:func:`owner_key`), then the project wildcard of
+        its owner when that differs, then, for a pinned run, the all-sources
+        key of its version.
+    """
+    # Step 1: the run's own key, by its owner, project, source and pinned version
+    project_key = owner_key(
+        control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
+    )
+    keys = [project_key]
+
+    # Step 2: every source of the owner's project
+    project_wildcard_key = owner_wildcard_key(control.run_kind, control.owner_id, control.project_id)
+    if project_wildcard_key != project_key:
+        keys.append(project_wildcard_key)
+
+    # Step 3: a pinned run also reaches the all-sources subscription of its version
+    if control.pinned_version is not None:
+        keys.append(owner_key(control.run_kind, control.owner_id, control.project_id, '*', control.pinned_version))
+    return keys
+
+
 class MonitorCommands(DAPConn):
     """
     DAP-based event monitoring and subscription manager for task events.
@@ -373,14 +409,14 @@ class MonitorCommands(DAPConn):
             await _send_event(event_type)
             return
 
-        # Build the base owner-scoped key: events land on the key of the
-        # run's OWNER (team for @team deploys, user for dev and @me), so a
-        # dev run, an @me deploy, and a @team deploy of the same pipeline
-        # never alias in the keyspace. Every match below, '*' included,
-        # carries only a run this connection sees (run_view above).
-        project_key = owner_key(
-            control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
-        )
+        # The owner-scoped keys the run's events reach (control_monitor_keys):
+        # events land on the key of the run's OWNER (team for @team deploys,
+        # user for dev and @me), so a dev run, an @me deploy, and a @team
+        # deploy of the same pipeline never alias in the keyspace. Every
+        # match below, '*' included, carries only a run this connection sees
+        # (run_view above).
+        keys = control_monitor_keys(control)
+        project_key = keys[0]
 
         # Gather all matching subscription keys and merge their preferences
         # so each subscriber receives the event at most once.
@@ -393,22 +429,11 @@ class MonitorCommands(DAPConn):
             if pipe_key in self._monitors:
                 merged_preference |= self._monitors[pipe_key]
 
-        # Project-scoped check (exact source match)
-        if project_key in self._monitors:
-            merged_preference |= self._monitors[project_key]
-
-        # Project-wildcard check (all sources of the owner's project:
-        # p.{runKind}.{ownerId}.{projectId}.*)
-        project_wildcard_key = owner_wildcard_key(control.run_kind, control.owner_id, control.project_id)
-        if project_wildcard_key != project_key and project_wildcard_key in self._monitors:
-            merged_preference |= self._monitors[project_wildcard_key]
-        # A pinned run also reaches the all-sources subscription of its version
-        if control.pinned_version is not None:
-            versioned_wildcard_key = owner_key(
-                control.run_kind, control.owner_id, control.project_id, '*', control.pinned_version
-            )
-            if versioned_wildcard_key in self._monitors:
-                merged_preference |= self._monitors[versioned_wildcard_key]
+        # The run's own key, its owner's project wildcard and, for a pinned
+        # run, the all-sources key of its version
+        for key in keys:
+            if key in self._monitors:
+                merged_preference |= self._monitors[key]
 
         # Global wildcard check (all tasks)
         if '*' in self._monitors:
@@ -420,6 +445,27 @@ class MonitorCommands(DAPConn):
             await _send_event(merged_preference)
 
         return
+
+    def watches(self, control: 'TaskControl') -> bool:
+        """
+        Whether this connection holds a subscription that names ``control``.
+
+        A subscription names the run when its key is one the run's events
+        reach (:func:`control_monitor_keys`: the run's own key, its owner's
+        project wildcard, the all-sources key of its pinned version) or a pipe
+        key under the run's own key. The bare ``'*'`` subscription names no
+        run. Whose connection this is is the caller's question
+        (``TaskServer._watched``).
+
+        Args:
+            control: The run.
+
+        Returns:
+            True when a subscription of this connection names the run.
+        """
+        keys = control_monitor_keys(control)
+        pipe_prefix = f'{keys[0]}.'
+        return any(key in keys or key.startswith(pipe_prefix) for key in self._monitors)
 
     def _credential_admits(self, view: Optional[str]) -> bool:
         """

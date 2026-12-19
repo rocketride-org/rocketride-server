@@ -165,6 +165,7 @@ from .pipeline import (
     engine_env_macro_errors,
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
+from .task_control import DEPLOY_RAIL_TRIGGERS
 from .task_conn import TaskConn
 from . import credential_scrub, node_credentials, run_log, run_log_seal  # noqa: F401 (node_credentials registers credential.get)
 from . import node_fetch  # noqa: F401 (registers node.manifests and node.fetch)
@@ -2457,9 +2458,16 @@ class TaskEngine(DAPBase):
         # Idle management. Each CONTROL ages on its own ttl (plan 7.1); the
         # ENGINE ages on its own inactivity timer (CONST_ENGINE_IDLE_TTL,
         # plan 7.2): activity is any binding open/close/tool through any hold
-        # and, for a dev run, its pipeline events (monotonic seconds; 0.0 = never)
+        # and, on a private engine off the deploy rail, its pipeline events
+        # (``events_are_activity``; monotonic seconds, 0.0 = never)
         self._last_activity = time.monotonic()
         self._last_pipeline_event = 0.0
+
+        # The connections with a profile session open on this engine (their
+        # connection ids): a proxied rrext_cprofile_start adds one, a stop
+        # through any of them or the connection's close ends it. While one is
+        # open the engine never stops for idleness (TaskServer._ttl_cycle)
+        self.profiling: Set[int] = set()
 
         # The engine's entry in the server's idle-expiry heap (0 = none)
         self._expiry_gen = 0
@@ -5668,13 +5676,16 @@ class TaskEngine(DAPBase):
             )
             return
 
-        # Pipeline events count as activity of a dev run: the engine's own
-        # inactivity timer (idle_since), and the idle clock of the control
-        # whose work the event is (TaskControl.idle_seconds), never another
-        # holder's; deploy uses ttl as a run window.
-        if self._run_kind == 'dev' and event_type.startswith('apaevt_'):
-            self._last_pipeline_event = time.monotonic()
-            self._credit_pipeline_event(body, self._last_pipeline_event)
+        # A pipeline event is activity of the control whose work it is, never
+        # another holder's (TaskControl.idle_seconds reads it off the deploy
+        # rail). It restarts the engine's own inactivity timer (idle_since)
+        # only on a private engine off the deploy rail: a shared engine
+        # counts requests alone, so one caller's work never holds it up
+        if event_type.startswith('apaevt_'):
+            now = time.monotonic()
+            if self.events_are_activity:
+                self._last_pipeline_event = now
+            self._credit_pipeline_event(body, now)
 
         # Handle service state changes
         if event_type == 'apaevt_status_state':
@@ -5961,8 +5972,21 @@ class TaskEngine(DAPBase):
     # ==== Idle tracking ===========================================================
 
     @property
+    def events_are_activity(self) -> bool:
+        """
+        Whether this engine's pipeline events restart its own inactivity timer.
+
+        True on a private engine (an isolated run's, a self-driven source's)
+        that is not on the deploy rail. A shared engine counts the requests of
+        its holders only, so one caller's busy pipeline never keeps it up for
+        the others; a deploy-rail run (a schedule's fire, a run-now) is kept
+        by its hold, which does not age, for its run window.
+        """
+        return not self.shared and self._run_trigger not in DEPLOY_RAIL_TRIGGERS
+
+    @property
     def last_pipeline_event(self) -> float:
-        """Monotonic time of the last pipeline event of a dev run (0.0 = none)."""
+        """Monotonic time of the last pipeline event that counted as this engine's activity (0.0 = none)."""
         return self._last_pipeline_event
 
     def _credit_pipeline_event(self, body: Any, now: float) -> None:
@@ -6024,8 +6048,9 @@ class TaskEngine(DAPBase):
         """
         Monotonic time of the last activity the engine saw through any hold.
 
-        Pipeline events of a dev run count too. The engine's inactivity timer
-        runs from here.
+        Its pipeline events count too when they are its activity
+        (``events_are_activity``). The engine's inactivity timer runs from
+        here.
         """
         return max(self._last_activity, self._last_pipeline_event)
 
@@ -6466,8 +6491,9 @@ class TaskEngine(DAPBase):
             self._exit_event_seen = False
             # A new process: no line of the last one goes on in it
             self._output_cuts = {}
-            # Nor does any IGlobal of the last one live in it
+            # Nor does any IGlobal of the last one live in it, nor its profile session
             self.global_slots.clear()
+            self.profiling.clear()
             # A crash, a kill by the server and a stop that gave up belong to
             # the run they happened in: a relaunch that exits cleanly must read
             # Completed, and one that crashes must be classified on its own exit

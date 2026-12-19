@@ -1020,9 +1020,10 @@ async def test_the_last_control_dropping_stops_the_engine_at_once(catalog, engin
     assert engines == [] and engine.holds == {short_lived.key}
 
     # The short hold lapses at 60s: it was the last, so the engine stops now
+    # (the ended control is the cleanup pass's to remove)
     clock.advance(60)
     await ts._ttl_cycle()
-    assert ts._task_control == {}
+    assert list(ts._task_control) == [short_lived.key] and not short_lived.live
     assert engines == [(engine, 'ttl')]
     assert ts._engines == {}
 
@@ -1117,7 +1118,7 @@ async def test_a_start_longer_than_the_ttl_keeps_its_run_and_ages_from_when_it_r
     clock.advance(5)
     await ts._ttl_cycle()
     await asyncio.gather(*ts._ttl_stops)
-    assert ts._task_control.get(control.key) is None
+    assert engines == [(control.task, 'ttl')] and not control.live
 
 
 @pytest.mark.asyncio
@@ -1324,9 +1325,10 @@ async def test_a_busy_engine_outlives_a_patient_holder_and_stops_with_the_last(c
     assert engines == []
 
     # The busy holder goes quiet and lapses at 60s: the last hold, the engine stops
+    # (the ended control is the cleanup pass's to remove)
     clock.advance(60)
     await ts._ttl_cycle()
-    assert ts._task_control == {}
+    assert list(ts._task_control) == [busy.key] and not busy.live
     assert engines == [(engine, 'ttl')]
 
 
@@ -1340,7 +1342,7 @@ async def test_every_running_engine_is_scheduled_once(catalog, engines, clock):
 
     clock.advance(60)
     await ts._ttl_cycle()
-    assert ts._task_control == {}
+    assert not only.live
     assert engines == [(engine, 'ttl')]
 
     # The stale entry pops and is dropped without a second stop
@@ -1382,7 +1384,7 @@ async def test_a_control_and_its_engine_due_in_one_pass_stop_once_as_the_control
 
     assert engines == [(engine, 'ttl')]
     assert engine.dormant_reason is None
-    assert ts._task_control == {}
+    assert not only.live and not only.dormant
 
 
 @pytest.mark.asyncio
@@ -1613,9 +1615,10 @@ async def test_activity_after_scheduling_reschedules_the_control(catalog, engine
     # Not yet due one second short of it; released at it
     clock.advance(49)
     assert await ts._ttl_cycle() == 0
+    assert control.live
     clock.advance(1)
     await ts._ttl_cycle()
-    assert control.key not in ts._task_control
+    assert not control.live
 
 
 @pytest.mark.asyncio
