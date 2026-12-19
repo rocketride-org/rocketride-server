@@ -2070,3 +2070,46 @@ async def test_a_keyframe_after_an_oversized_status_carries_that_statuss_counts(
     assert (status.get('completedCount'), status.get('failedCount'), status.get('state')) == (7, 2, 3)
     assert status.get('errors') == ['the one real error']
     await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_read_advances_paging_with_small_max_bytes_and_negative_limits(istore, spool_root, monkeypatch):
+    """A max_bytes smaller than the next event, or negative max_events/max_bytes, still emits >=1 event per page."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('small')))
+    writer.append(stamp(output_event('X' * 4096)))
+    writer.append(stamp(output_event('tail')))
+    await writer.end_run('ok')
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    full = (await reader.read())['events']
+    expected_seqs = [e['body']['logSeq'] for e in full]
+    assert len(expected_seqs) >= 4
+
+    # 1. max_bytes smaller than the oversized event must still walk every event to completion
+    for limit in (500, 1, -1):
+        seen = []
+        cursor = None
+        for _ in range(len(expected_seqs) + 2):
+            page = await reader.read(cursor=cursor, max_bytes=limit)
+            assert page['events'], f'stalled with empty page for max_bytes={limit} cursor={cursor}'
+            seen.extend(e['body']['logSeq'] for e in page['events'])
+            nxt = page.get('nextSeq')
+            if nxt is None:
+                break
+            assert nxt != cursor
+            cursor = nxt
+        else:
+            pytest.fail(f'paging did not terminate for max_bytes={limit}')
+        assert seen == expected_seqs
+
+    # 2. negative max_events floors to 1 and advances one event per page
+    page1 = await reader.read(max_events=-5)
+    assert len(page1['events']) == 1
+    assert page1['nextSeq'] == expected_seqs[1]
+    page2 = await reader.read(cursor=page1['nextSeq'], max_events=-5)
+    assert len(page2['events']) == 1
+    assert page2['events'][0]['body']['logSeq'] == expected_seqs[1]
+    assert page2['nextSeq'] == expected_seqs[2]

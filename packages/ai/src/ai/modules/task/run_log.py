@@ -2482,9 +2482,9 @@ class RunLogReader:
         control = await self._load_control()
         segments: List[Dict[str, Any]] = self._routable_segments(control)
 
-        # Clamp page limits: callers may lower, never raise.
-        max_events = min(int(max_events or CONST_LOG_READ_MAX_EVENTS), CONST_LOG_READ_MAX_EVENTS)
-        max_bytes = min(int(max_bytes or CONST_LOG_READ_MAX_BYTES), CONST_LOG_READ_MAX_BYTES)
+        # Clamp page limits: callers may lower (down to 1), never raise.
+        max_events = max(1, min(int(max_events or CONST_LOG_READ_MAX_EVENTS), CONST_LOG_READ_MAX_EVENTS))
+        max_bytes = max(1, min(int(max_bytes or CONST_LOG_READ_MAX_BYTES), CONST_LOG_READ_MAX_BYTES))
 
         # Effective lower bound: the cursor wins.
         if cursor is not None:
@@ -2571,7 +2571,9 @@ class RunLogReader:
                     continue
 
                 # Page limits: report the continuation point and stop.
-                if len(events) >= max_events or used_bytes + len(line) > max_bytes:
+                # Always emit at least one event so a single event larger than
+                # max_bytes still advances paging (matching segment_raw).
+                if events and (len(events) >= max_events or used_bytes + len(line) > max_bytes):
                     next_seq = seq
                     result: Dict[str, Any] = {'events': events, 'nextSeq': next_seq}
                     if truncated_at:
