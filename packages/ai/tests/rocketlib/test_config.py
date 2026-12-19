@@ -706,26 +706,68 @@ class TestSelectorParams:
         assert info.value.problems['nope'] == 'is not a config key of this node'
         assert 'must be <= 20.0' in info.value.problems['criticalThreshold']
 
-    def test_reresolution_is_cached_per_params_map(self, view, monkeypatch):
+    def test_reresolution_is_cached_per_selector_values(self, view, monkeypatch):
         import rocketlib.config as config_module
 
         calls = []
+        index_calls = []
         resolve = config_module.resolveConfig
+        index_fn = config_module._index_schema
 
         def counting(*args, **kwargs):
             calls.append(1)
             return resolve(*args, **kwargs)
 
+        def counting_index(*args, **kwargs):
+            index_calls.append(1)
+            return index_fn(*args, **kwargs)
+
         monkeypatch.setattr(config_module, 'resolveConfig', counting)
+        monkeypatch.setattr(config_module, '_index_schema', counting_index)
+
         first = view.overlay({'method': 'iqr'})
         again = view.overlay({'method': 'iqr'})
         other = view.overlay({'method': 'iqr', 'iqr.sensitivity': 0.7})
+        another = view.overlay({'method': 'iqr', 'iqr.sensitivity': 0.9, 'criticalThreshold': 6.0})
         assert first.to_dict() == again.to_dict()
         assert other.sensitivity == 0.7
-        assert len(calls) == 2, 'one resolution per distinct params map'
+        assert (another.sensitivity, another.criticalThreshold) == (0.9, 6.0)
+        assert len(calls) == 1, 'varying non-selector params must reuse the selector branch cache'
+        assert len(index_calls) == 0, 're-resolution must reuse the cached schema index'
+
+        # Switching to a different selector value triggers a second resolution (still reusing the index)
+        switched = view.overlay({'method': 'z_score', 'criticalThreshold': 4.5})
+        assert (switched.method, switched.criticalThreshold) == ('z_score', 4.5)
+        assert len(calls) == 2
+        assert len(index_calls) == 0
+
         # A plain overlay (no selector among the params) never re-resolves
         view.overlay({'criticalThreshold': 5.0})
         assert len(calls) == 2
+
+    def test_reresolution_handles_required_param_leaf_supplied_with_selector(self, monkeypatch):
+        """A branch with a required param leaf (no stored/default value) resolves when supplied per-call and caches."""
+        import rocketlib.config as config_module
+
+        schema = copy.deepcopy(DETECTOR)
+        schema['params'] = list(schema['params']) + [{'field': 'iqr.quantiles', 'type': 'integer'}]
+        bare = resolveConfig(schema, {})
+
+        # Omitting the required leaf still fails naming the selector
+        with pytest.raises(ConfigError) as info:
+            bare.overlay({'method': 'iqr'})
+        assert list(info.value.problems) == ['method']
+
+        calls = []
+        resolve = config_module.resolveConfig
+        monkeypatch.setattr(config_module, 'resolveConfig', lambda *a, **kw: (calls.append(1), resolve(*a, **kw))[1])
+
+        s1 = bare.overlay({'method': 'iqr', 'iqr.quantiles': 4})
+        s2 = bare.overlay({'method': 'iqr', 'iqr.quantiles': 8})
+        assert s1.quantiles == 4
+        assert s2.quantiles == 8
+        # Second call with a different value for the same required param key hits the fallback cache
+        assert len(calls) == 2  # 1 failed selector-only attempt + 1 succeeded fallback on s1; 0 on s2
 
     def test_scalar_array_items_are_validated(self, view):
         assert view.overlay({'frames': [1, 456, 712]}).frames == [1, 456, 712]

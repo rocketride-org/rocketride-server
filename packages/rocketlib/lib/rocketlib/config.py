@@ -244,6 +244,9 @@ class _Schema:
     # "cloud.apikey" is two segments written flat
     children: Dict[str, set] = field(default_factory=dict)
     has_reserved: bool = False
+    # '{selector.prefix}{branch}' (no trailing dot) -> (selector, branch),
+    # indexed during _walk so branch_of() is O(path depth) instead of O(branches).
+    branch_prefixes: Dict[str, Tuple[_Selector, str]] = field(default_factory=dict)
 
     def branch_of(self, path: str) -> Optional[Tuple[_Selector, str]]:
         """
@@ -253,13 +256,15 @@ class _Schema:
         branch prefix and belongs to no branch: it is reachable for every value
         of the selector.
         """
-        best = None
-        for selector in self.selectors.values():
-            for branch in selector.branches:
-                branch_prefix = f'{selector.prefix}{branch}.'
-                if path.startswith(branch_prefix) and (best is None or len(branch_prefix) > len(best[2])):
-                    best = (selector, branch, branch_prefix)
-        return (best[0], best[1]) if best else None
+        if not self.branch_prefixes:
+            return None
+        idx = path.rfind('.')
+        while idx != -1:
+            hit = self.branch_prefixes.get(path[:idx])
+            if hit is not None:
+                return hit
+            idx = path.rfind('.', 0, idx)
+        return None
 
 
 def _parent_prefix(path: str) -> str:
@@ -309,13 +314,15 @@ def _walk(properties: Any, prefix: str, schema: _Schema) -> None:
 
         if isinstance(enum, dict):
             level = _parent_prefix(path)
-            schema.selectors.setdefault(path, _Selector(path, level, tuple(enum.keys())))
+            selector = schema.selectors.setdefault(path, _Selector(path, level, tuple(enum.keys())))
             for branch, body in enum.items():
+                branch_path = f'{level}{branch}'
+                schema.branch_prefixes.setdefault(branch_path, (selector, branch))
                 if isinstance(body, dict):
                     schema.children.setdefault(level.rstrip('.'), set()).add(branch)
                     # A branch whose leaves are all hoisted still owns a block
-                    schema.prefixes.add(f'{level}{branch}')
-                    _walk(body.get('properties'), f'{level}{branch}.', schema)
+                    schema.prefixes.add(branch_path)
+                    _walk(body.get('properties'), f'{branch_path}.', schema)
 
 
 class _CachedSchema(dict):
@@ -410,8 +417,19 @@ def _segments(path: str, indexed: _Schema) -> List[str]:
     segments: List[str] = []
     parent, rest = '', path
     while rest:
-        names = indexed.children.get(parent, ())
-        match = max((name for name in names if rest == name or rest.startswith(f'{name}.')), key=len, default=None)
+        names = indexed.children.get(parent)
+        match = None
+        if names:
+            if rest in names:
+                match = rest
+            else:
+                idx = rest.rfind('.')
+                while idx != -1:
+                    candidate = rest[:idx]
+                    if candidate in names:
+                        match = candidate
+                        break
+                    idx = rest.rfind('.', 0, idx)
         if match is None:
             match = rest.split('.', 1)[0]
         segments.append(match)
@@ -924,7 +942,7 @@ class ConfigView(Mapping):
     A view the resolver built also keeps the schema and the stored tree it
     came from, so ``overlay`` can re-resolve when a call's parameters move a
     selector (plan 5.1); the re-resolutions are cached on the view per
-    distinct parameter map and shared by every view derived from it.
+    distinct selector-value set and shared by every view derived from it.
     """
 
     __slots__ = (
@@ -1139,8 +1157,8 @@ class ConfigView(Mapping):
         leaves may be overlaid, each value validated against its leaf (an
         array's elements against its item). Selector parameters apply FIRST:
         when one is among them the view is RE-RESOLVED against the schema
-        (``resolveConfig(schema, config + params)``), cached per distinct
-        parameter map, so the branch leaves a call reaches are the ones its
+        (``resolveConfig(schema, config + selectors)``), cached per distinct
+        selector-value set, so the branch leaves a call reaches are the ones its
         selector values select; a leaf no branch of the call reaches is
         refused. Anything the server filter should have refused raises a
         ``ConfigError`` whose ``problems`` name each key.
@@ -1198,12 +1216,12 @@ class ConfigView(Mapping):
         # with the call's values, so the branches it reaches are the call's
         selectors = [path for path in values_by_path if index is not None and path in index.selectors]
         if selectors:
-            base = self._reresolved(values_by_path, [target_of[path] for path in selectors])
+            base = self._reresolved(values_by_path, selectors, [target_of[path] for path in selectors])
         else:
             base = self
 
-        # Step 3: every leaf must be reachable under the call's branch set; a
-        # re-resolved view already holds the values, a plain overlay sets them
+        # Step 3: every leaf must be reachable under the call's branch set;
+        # apply all call values (selector-cached base views do not hold per-call scalars)
         shorts = {path: short for short, path in base._paths.items()}
         values = dict(base._values)
         for path, value in values_by_path.items():
@@ -1246,12 +1264,18 @@ class ConfigView(Mapping):
                 return short
         return path
 
-    def _reresolved(self, values_by_path: Dict[str, Any], selector_targets: List[str]) -> 'ConfigView':
+    def _reresolved(
+        self,
+        values_by_path: Dict[str, Any],
+        selector_paths: List[str],
+        selector_targets: List[str],
+    ) -> 'ConfigView':
         """
-        Return the view resolved again with the call's parameters in the stored tree (cached).
+        Return the view resolved again with the call's selectors in the stored tree (cached).
 
         Args:
             values_by_path: The validated parameter values by leaf path.
+            selector_paths: The selector leaf paths present in ``values_by_path``.
             selector_targets: The caller's keys of the selectors among them,
                 named when the branch they select does not resolve.
 
@@ -1263,44 +1287,76 @@ class ConfigView(Mapping):
                 leaf without a value, for one).
         """
         index = self._index()
-        key = json.dumps(sorted(values_by_path.items()), default=repr)
+        selector_values = {path: values_by_path[path] for path in selector_paths}
+        key = json.dumps(sorted(selector_values.items()), default=repr)
         cached = self._shared.get(key)
         if cached is not None:
             return cached
 
-        # The stored tree with the call's values written at their paths,
-        # resolved exactly as the control's own config was
-        merged = copy.deepcopy(self._stored)
-        for path, value in values_by_path.items():
-            _set_path(merged, _segments(path, index), copy.deepcopy(value))
-        # WITH THE PROVIDER THE FIRST RESOLVE HAD. The stored tree keeps the
-        # engine-written root "type" (the view holds the caller's config as
-        # it is), and whether that echo is skipped or refused as an unknown
-        # key is what the provider decides. The server resolves with the
-        # provider and NO node, so without it here a call that moves a
-        # selector was refused on a node whose own resolution takes the same
-        # config and the same value
-        try:
-            view = resolveConfig(self._schema, merged, node=self._node, provider=self._provider)
-        except ConfigError as e:
-            raise _overlay_error(
-                {target: f'selects a branch that does not resolve: {e}' for target in selector_targets}
+        has_non_selectors = len(values_by_path) > len(selector_values)
+        fallback_key: Optional[str] = None
+        if has_non_selectors:
+            fallback_key = json.dumps(
+                [sorted(selector_values.items()), sorted(p for p in values_by_path if p not in selector_values)],
+                default=repr,
+            )
+            cached = self._shared.get(fallback_key)
+            if cached is not None:
+                return cached
+
+        def _resolve_with(overrides: Dict[str, Any]) -> 'ConfigView':
+            # The stored tree with the call's values written at their paths,
+            # resolved exactly as the control's own config was
+            merged = copy.deepcopy(self._stored)
+            for path, value in overrides.items():
+                _set_path(merged, _segments(path, index), copy.deepcopy(value))
+            # WITH THE PROVIDER THE FIRST RESOLVE HAD. The stored tree keeps the
+            # engine-written root "type" (the view holds the caller's config as
+            # it is), and whether that echo is skipped or refused as an unknown
+            # key is what the provider decides. The server resolves with the
+            # provider and NO node, so without it here a call that moves a
+            # selector was refused on a node whose own resolution takes the same
+            # config and the same value
+            view = resolveConfig(
+                self._schema,
+                merged,
+                node=self._node,
+                provider=self._provider,
+                _indexed=index,
+            )
+            # The re-resolved view keeps the schema and the stored tree, and shares
+            # the cache of the view it derives from
+            return ConfigView(
+                view._values,
+                view._descriptors,
+                view._paths,
+                view._params,
+                view._capabilities,
+                node=view._node,
+                schema=self._schema,
+                stored=self._stored,
+                shared=self._shared,
+                provider=self._provider,
             )
 
-        # The re-resolved view keeps the schema and the stored tree, and shares
-        # the cache of the view it derives from
-        derived = ConfigView(
-            view._values,
-            view._descriptors,
-            view._paths,
-            view._params,
-            view._capabilities,
-            node=view._node,
-            schema=self._schema,
-            stored=self._stored,
-            shared=self._shared,
-            provider=self._provider,
-        )
+        try:
+            derived = _resolve_with(selector_values)
+        except ConfigError as e:
+            # A newly selected branch may declare a required param leaf with no
+            # stored/default value that this call supplies alongside the selector.
+            if not has_non_selectors or fallback_key is None:
+                raise _overlay_error(
+                    {target: f'selects a branch that does not resolve: {e}' for target in selector_targets}
+                )
+            try:
+                derived = _resolve_with(values_by_path)
+            except ConfigError as e2:
+                raise _overlay_error(
+                    {target: f'selects a branch that does not resolve: {e2}' for target in selector_targets}
+                )
+            self._shared.put(fallback_key, derived)
+            return derived
+
         self._shared.put(key, derived)
         return derived
 
@@ -1380,6 +1436,7 @@ def resolveConfig(
     *,
     provider: str = '',
     _copy_stored: bool = True,
+    _indexed: Optional[_Schema] = None,
 ) -> ConfigView:
     """
     Resolve a node's stored configuration against its engine-resolved schema.
@@ -1408,7 +1465,7 @@ def resolveConfig(
     """
     if not isinstance(schema, dict):
         raise ConfigError('schema must be a dict')
-    indexed = _index_schema(schema)
+    indexed = _indexed if _indexed is not None else _index_schema(schema)
     problems = _BoundedProblems()
 
     # Step 0: the reserved names. A leaf called "node" would shadow the identity
