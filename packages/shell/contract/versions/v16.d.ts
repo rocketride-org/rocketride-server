@@ -23,10 +23,10 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-19T16:07:25.427Z
-// Source commit: 095c5381fd6594e22b08a6f7255467c3df3d0294
+// Generated:     2026-12-19T22:40:43.450Z
+// Source commit: ea6bcf745b8592bb09df024c381cf5ba88a0f1e2
 // Generator:     dts-bundle-generator@9.5.1
-// Produced by:   ./builder shell:freeze
+// Produced by:   ./builder shell:remint
 // =============================================================================
 
 // ===== BEGIN FROZEN BUNDLE — do not edit =====
@@ -16460,39 +16460,14 @@ export declare function Chip({ label, onRemove }: IChipProps): React$1.ReactElem
  * @returns The add-chip element.
  */
 export declare function ChipAdd({ label, onClick }: IChipAddProps): React$1.ReactElement;
-/**
- * Folder traversal for {@link DropZone}: turns what a drop carries (loose
- * files and whole folders) into one flat list of files, each with its path
- * relative to the drop.
- *
- * Browsers expose dropped folders only through the non-standard entries API
- * (`DataTransferItem.webkitGetAsEntry`). The entry types below are structural
- * so the walk runs against fakes in tests and against the DOM's
- * `FileSystemEntry` objects in the browser.
- */
-/** A file delivered by a {@link DropZone}, with where it sat in the drop. */
-export interface IDroppedFile {
-    /** The file itself. */
-    file: File;
-    /** Its path relative to the drop, `/`-separated: `report.pdf` for a loose file, `docs/img/logo.png` inside a dropped folder. */
-    path: string;
-}
 /** Props for the {@link DropZone} component. */
 export interface IDropZoneProps {
     /** Primary prompt, e.g. "Drop documents here to ingest". */
     title: string;
     /** Optional secondary hint, e.g. "Supports PDF, TXT, MD, HTML, CSV". */
     hint?: string;
-    /** Fired with the dropped files. A dropped folder arrives as the browser gives it, not walked; use `onDroppedFiles` for its contents. */
+    /** Fired with the dropped files. */
     onFiles: (files: FileList) => void;
-    /**
-     * Fired with every dropped or picked file, dropped folders walked into
-     * their files, each with its path relative to the drop. When set it
-     * replaces `onFiles`, which is then never called. The picker selects
-     * files only, so a folder arrives by drop alone. A drop that yields no
-     * file (an empty folder, or nothing the browser would read) fires nothing.
-     */
-    onDroppedFiles?: (files: IDroppedFile[]) => void;
     /**
      * The slim one-row variant: an upload mark, the title and the hint on one
      * line, for a drop bar pinned under a thread.
@@ -16512,7 +16487,7 @@ export interface IDropZoneProps {
  * @param props - {@link IDropZoneProps}.
  * @returns The drop-zone element.
  */
-export declare function DropZone({ title, hint, onFiles, onDroppedFiles, compact, highlighted, autoFocus }: IDropZoneProps): React$1.ReactElement;
+export declare function DropZone({ title, hint, onFiles, compact, highlighted, autoFocus }: IDropZoneProps): React$1.ReactElement;
 /** Props for the {@link Card} component. */
 export interface ICardProps {
     /** Header content — a plain string title or a custom node. */
