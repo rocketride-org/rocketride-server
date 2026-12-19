@@ -2403,6 +2403,16 @@ class TaskEngine(DAPBase):
         # The control whose hold came first: the one that started the engine. A failed start's text goes to the
         # publishing team's record only when this control's run was the publisher side's own (deployment_failures)
         self._first_holder = ''
+        self._multi_holder: bool = False
+
+        # Control keys that have attempted to start profiling on this engine launch
+        self._profile_controls: set[str] = set()
+        # Monotonic claim counter per control so a stale release cannot clear a newer claim
+        self._profile_claim_gen: dict[str, int] = {}
+        # Active release_profiler calls per control so a new start waits for them first
+        self._inflight_profile_releases: dict[str, set[asyncio.Event]] = {}
+        # Retired profiler owners whose bounded release failed before reaching DataConn
+        self._pending_profile_releases: set[str] = set()
 
         # Controls that let go of this engine while it may still print their
         # credentials (their IGlobals' teardown, the exit message): their values
@@ -3098,6 +3108,11 @@ class TaskEngine(DAPBase):
         self._dial_times: Deque[float] = deque()
         # The one dial waiting for its delay
         self._redial: Optional[asyncio.TimerHandle] = None
+        # Forget any prior launch's profiler claimants
+        self._profile_controls: set[str] = set()
+        self._profile_claim_gen: dict[str, int] = {}
+        self._inflight_profile_releases: dict[str, set[asyncio.Event]] = {}
+        self._pending_profile_releases: set[str] = set()
 
     def _data_uri(self) -> str:
         """The address of this run's ``/task/data``; the runtime decides it, never the task.
@@ -3473,6 +3488,104 @@ class TaskEngine(DAPBase):
             return False
         return True
 
+    def claim_profiler(self, control_id: str) -> None:
+        """Record a profiler claim for ``control_id`` and advance its generation."""
+        if not control_id:
+            return
+        self.__dict__.setdefault('_profile_controls', set()).add(control_id)
+        claim_gen = self.__dict__.setdefault('_profile_claim_gen', {})
+        claim_gen[control_id] = claim_gen.get(control_id, 0) + 1
+
+    async def release_profiler(self, control_id: str, *, force: bool = False) -> bool:
+        """
+        Release an active cProfile session on this engine if ``control_id`` owns it.
+
+        Called when a control releases its hold while the engine keeps running
+        for other controls (and if a start completes after the control already
+        lost its hold). Best-effort and bounded so a wedged engine never stalls
+        control termination; if the release fails on a running engine, the owner
+        stays queued in ``_pending_profile_releases`` for retry before the next
+        profiler start.
+        """
+        if not control_id:
+            return False
+        profile_controls = self.__dict__.setdefault('_profile_controls', set())
+        pending = self.__dict__.setdefault('_pending_profile_releases', set())
+        claim_gen = self.__dict__.setdefault('_profile_claim_gen', {})
+        inflight = self.__dict__.setdefault('_inflight_profile_releases', {})
+        gen = claim_gen.get(control_id, 0)
+        was_tracked = control_id in profile_controls or control_id in pending
+        if self.state is not EngineState.RUNNING:
+            profile_controls.discard(control_id)
+            pending.discard(control_id)
+            return False
+        if not force and not was_tracked:
+            return False
+
+        frame = {
+            'command': 'rrext_cprofile_release',
+            'arguments': {'_owner': f'control:{control_id}'},
+        }
+        done = asyncio.Event()
+        bucket = inflight.setdefault(control_id, set())
+        bucket.add(done)
+        try:
+            try:
+                await asyncio.wait_for(self._send_data(frame), timeout=5.0)
+            except asyncio.CancelledError:
+                if claim_gen.get(control_id, 0) == gen:
+                    profile_controls.discard(control_id)
+                    if self.state is EngineState.RUNNING:
+                        pending.add(control_id)
+                raise
+            except Exception as e:  # noqa: BLE001 - best effort; never block control release
+                if claim_gen.get(control_id, 0) == gen:
+                    profile_controls.discard(control_id)
+                    pending.add(control_id)
+                self.debug_message(
+                    f'Could not release profiler of control {control_id} on engine "{self.engine_key}": {e}'
+                )
+                return False
+            if claim_gen.get(control_id, 0) == gen:
+                profile_controls.discard(control_id)
+                pending.discard(control_id)
+            return True
+        finally:
+            done.set()
+            bucket.discard(done)
+            if not bucket and inflight.get(control_id) is bucket:
+                inflight.pop(control_id, None)
+
+    async def flush_pending_profiler_releases(self, for_control: Optional[str] = None) -> None:
+        """Wait for in-flight and retry unconfirmed profiler releases before a new session starts."""
+        if self.state is not EngineState.RUNNING:
+            return
+        inflight = self.__dict__.get('_inflight_profile_releases')
+        if inflight:
+            seen: set[asyncio.Event] = set()
+            while self.state is EngineState.RUNNING:
+                holds = getattr(self, '_holds', ())
+                events = [
+                    ev
+                    for stale_id, bucket in list(inflight.items())
+                    if stale_id not in holds or stale_id == for_control
+                    for ev in list(bucket)
+                    if ev not in seen
+                ]
+                if not events:
+                    break
+                seen.update(events)
+                for ev in events:
+                    await ev.wait()
+        pending = self.__dict__.get('_pending_profile_releases')
+        if not pending or self.state is not EngineState.RUNNING:
+            return
+        holds = getattr(self, '_holds', ())
+        for stale_id in list(pending):
+            if stale_id in holds and stale_id != for_control:
+                continue
+            await self.release_profiler(stale_id, force=True)
+
     def trace_ref(self, trace_id: int) -> str:
         """
         The wire form of one of this launch's trace ids: ``{nodeId}.{engineId}.{traceId}``.
@@ -3508,6 +3621,17 @@ class TaskEngine(DAPBase):
         """
         self._trace_numbers = getattr(self, '_trace_numbers', 0) + 1
         return self._trace_numbers
+
+    def _is_server_trace(self, trace_id: str) -> bool:
+        """Whether ``trace_id`` was numbered by ``next_trace`` on this engine (never an engine-started scan tree)."""
+        issued = getattr(self, '_trace_numbers', 0)
+        if issued <= 0:
+            return False
+        prefix = f'{self._server.node_id}.{self.engine_id}.'
+        if not trace_id.startswith(prefix):
+            return False
+        tail = trace_id[len(prefix) :]
+        return tail.isdigit() and 1 <= int(tail) <= issued
 
     def admit_binding(
         self, correlation_id: str, control_key: str, caller: Optional['AccountInfo'], *, dispatch: bool = False
@@ -3722,7 +3846,7 @@ class TaskEngine(DAPBase):
         if isinstance(trace_id, int) and not isinstance(trace_id, bool):
             owners = getattr(self._server, 'trace_owners', None)
             owner = owners.owner(self.trace_ref(trace_id)) if owners is not None else None
-            if owner is not None and owner.control_key in getattr(self, '_holds', ()):
+            if owner is not None and (owner.control_key in getattr(self, '_holds', ()) or owner.late):
                 return [owner.control_key]
         return self.masking_keys()
 
@@ -3859,6 +3983,18 @@ class TaskEngine(DAPBase):
                     self._process_killed = False
         return engine.returncode
 
+    def _last_output_reason(self) -> Optional[str]:
+        """The task's last error, warning, or C++ ``Fatal:`` console line (for abnormal exits)."""
+        said = (self._status.errors or self._status.warnings or [None])[-1]
+        if said:
+            return said
+        for chunk in reversed(getattr(self, '_status_trace', ())):
+            for part in reversed(str(chunk).splitlines()):
+                text = part.strip()
+                if text.startswith('Fatal:'):
+                    return text[:500]
+        return None
+
     async def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
         """Record the subprocess exit code when the task sent no >EXIT event this run.
 
@@ -3888,7 +4024,7 @@ class TaskEngine(DAPBase):
         """
         if not self._exit_event_seen and stop_reason is None:
             self._status.exitCode = exit_code if exit_code is not None else 1
-            self._status.exitMessage = 'Stopped'
+            self._status.exitMessage = (self._last_output_reason() if self._status.exitCode != 0 else None) or 'Stopped'
             if exit_code == 0 and self._launcher.isolated:
                 self._crash = (
                     'the task ended without reporting its end, as it does when its connection to the engine drops'
@@ -4177,7 +4313,7 @@ class TaskEngine(DAPBase):
                 # What the run last said, when it said anything: a run that refuses itself (its nodes
                 # could not be fetched or installed) warns why and exits, and without this the log
                 # holds only its exit code
-                said = (self._status.errors or self._status.warnings or [None])[-1]
+                said = self._last_output_reason()
                 reason = f': {said}' if said else ''
                 self.debug_task_message(f'terminated abnormally with exit code {exit_code}{reason}')
             self._status.state = TASK_STATE.CANCELLED.value
@@ -4298,7 +4434,7 @@ class TaskEngine(DAPBase):
         # A ttl-window expiry is SUCCESS: the run stayed up exactly as
         # configured, then shut down. Only a real stop (or abnormal exit)
         # reads as cancelled; a crash, or a start that failed, is an error.
-        if (self._crash or start_failed) and stop_reason is None:
+        if (self._crash or start_failed or self.state is EngineState.FAILED) and stop_reason is None:
             outcome = 'error'
         elif self._status.state == TASK_STATE.CANCELLED.value:
             outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
@@ -4424,10 +4560,37 @@ class TaskEngine(DAPBase):
         """
         metrics = self._task_metrics
         if metrics is not None:
-            return metrics.control_tokens(control_key)
-        final = self._final_control_tokens.get(control_key)
-        # A copy: the body is handed out and must not change what is kept
-        return {**final, 'custom': dict(final['custom'])} if final is not None else None
+            result = metrics.control_tokens(control_key)
+        else:
+            final = self._final_control_tokens.get(control_key)
+            # A copy: the body is handed out and must not change what is kept
+            result = {**final, 'custom': dict(final['custom'])} if final is not None else None
+        # Private engines charge CPU to the engine owner's cumulative debit rather than
+        # per-control usage rows; retain that CPU on the launch control's isolated status
+        # without duplicating it onto other holders of the same engine.
+        if not self.shared and control_key and control_key == getattr(self, '_first_holder', ''):
+            status_tokens = getattr(getattr(self, '_status', None), 'tokens', None)
+            owner_cpu = round(float(getattr(status_tokens, 'cpu_utilization', 0.0) or 0.0), 1)
+            if owner_cpu > 0.0:
+                if result is None:
+                    result = {
+                        'cpu_utilization': 0.0,
+                        'cpu_memory': 0.0,
+                        'gpu_memory': 0.0,
+                        'gpu_inference': 0.0,
+                        'custom': {},
+                        'total': 0.0,
+                    }
+                result['cpu_utilization'] = owner_cpu
+                result['total'] = round(
+                    result.get('cpu_utilization', 0.0)
+                    + result.get('cpu_memory', 0.0)
+                    + result.get('gpu_memory', 0.0)
+                    + result.get('gpu_inference', 0.0)
+                    + sum(result.get('custom', {}).values()),
+                    1,
+                )
+        return result
 
     def control_in_flight(self, control_key: str) -> int:
         """
@@ -4958,7 +5121,14 @@ class TaskEngine(DAPBase):
         except Exception:
             return
         # Step 2: named as the pipeline this engine's request opened under, which a restart may since have replaced
-        control.author_flow(body, self)
+        trace_id = body.get('traceId')
+        owners = getattr(self._server, 'trace_owners', None)
+        owner = owners.owner(trace_id) if owners is not None and isinstance(trace_id, str) and trace_id else None
+        index_map = getattr(owner, 'index_map', None) if owner is not None else None
+        if index_map is not None:
+            control.author_flow(body, self, index_map=index_map)
+        else:
+            control.author_flow(body, self)
 
     @property
     def index_map(self) -> IndexMap:
@@ -5052,13 +5222,21 @@ class TaskEngine(DAPBase):
         holders = [(key, None, False) for key in self._holds if self._runs_here(key)]
         trace_id = body.get('traceId')
         if isinstance(trace_id, str) and trace_id:
-            # Step 1: a pipe-tagged event goes to the tree's owner, the opener first
+            # Step 1: a pipe-tagged event goes to the tree's owner, the opener first.
+            # Inside the post-close grace, a late event from this engine's own tree
+            # still reaches its owning control even after a promotion/restart moved
+            # that control's hold onto another engine (R04-C04-07-b1).
             owner = self._server.trace_owners.owner(trace_id)
-            if owner is not None and owner.control_key in self._holds:
-                return [(owner.control_key, owner.conn_id, owner.late)]
-            # Step 2: an unknown or released tree: on a private engine every
-            # binding is the owner's (a scan source's own getPipe has no
-            # record); on a shared one it is nobody's and goes to ops
+            if owner is not None:
+                if owner.control_key in self._holds or (owner.late and self._own_trace(trace_id) is not None):
+                    return [(owner.control_key, owner.conn_id, owner.late)]
+                return []
+            # Step 2: a tree that belonged to a server-dispatched request or a
+            # forgotten control never falls through to another holder; only an
+            # engine-originated (never-claimed) tree on a private engine reaches
+            # its holders (a scan source's own getPipe has no record).
+            if self._is_server_trace(trace_id) or self._server.trace_owners.is_forgotten(trace_id):
+                return []
             return holders if not self.shared else []
         # Step 3: engine-level. A private engine's output is its owner's. On a
         # shared engine only the status (projected per holder) and the task
@@ -5275,6 +5453,11 @@ class TaskEngine(DAPBase):
             return SHARED_EXIT_START_FAILED
         return SHARED_EXIT_STOPPED
 
+    @property
+    def multi_holder(self) -> bool:
+        """True once more than one control has held this engine launch."""
+        return bool(getattr(self, '_multi_holder', False) or len(getattr(self, '_holds', ())) > 1)
+
     def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
         """
         The status body the control ``key`` may see (its own counts on a shared engine, the availability always).
@@ -5293,13 +5476,16 @@ class TaskEngine(DAPBase):
         # A shared engine's holder sees its own share of the tokens (R107); every holder, the engine's owner
         # included, sees only its own control's measured counts (R520). The requests in flight are this
         # engine's too: the control may have moved to another engine while the status waited to go out
-        return control.project_status(
-            body,
-            self.shared,
-            tokens=self.control_tokens(key) if self.shared else None,
-            advisory=control.own_advisory(),
-            in_flight=self.control_in_flight(key) if self.shared else None,
-        )
+        multi = self.multi_holder
+        isolate = self.shared or multi
+        kwargs: Dict[str, Any] = {
+            'tokens': self.control_tokens(key) if isolate else None,
+            'advisory': control.own_advisory(),
+            'in_flight': self.control_in_flight(key) if isolate else None,
+        }
+        if multi:
+            kwargs['multi_holder'] = True
+        return control.project_status(body, self.shared, **kwargs)
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
         """
@@ -5461,6 +5647,7 @@ class TaskEngine(DAPBase):
             )
         except Exception as e:
             self._run_log_failed.add(key)
+            warning(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             self.debug_message(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             return None
         self._run_logs[key] = writer
@@ -6043,9 +6230,11 @@ class TaskEngine(DAPBase):
         """
         # Step 1: the hold, with whether it lets the engine age; the credentials its fetches are handed here are
         # kept for masking while this engine may print them, past the control's end (credential_scrub.pin)
+        added = control_key not in self._holds and bool(self._holds)
         if not self._holds and not self._first_holder:
             self._first_holder = control_key
-        added = control_key not in self._holds and bool(self._holds)
+        elif added or (self._first_holder and control_key != self._first_holder):
+            self._multi_holder = True
         self._holds[control_key] = bool(ttl) and bool(ages)
         self._lingering_controls().discard(control_key)
         credential_scrub.pin(control_key, self.pin_ref())

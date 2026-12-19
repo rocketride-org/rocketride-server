@@ -2148,3 +2148,31 @@ async def test_the_same_user_in_another_org_is_another_caller(catalog, engines, 
     assert slot in control.open_pipes
 
     assert await _frame(mine, **_attached('close', slot, '1.1.7')) == RESULTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['exception', 'body_error'])
+async def test_request_failing_after_control_stopped_mid_flight_reports_task_stopped(
+    catalog, engines, monkeypatch, mode
+):
+    """Terminating a control mid-flight on a shared engine surfaces TASK_STOPPED instead of raw no_binding (R06-C04-02-b1)."""
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    b = await _start(ts, _pipeline(project_id='docBrainCopy'), user='user-a')
+    assert a.task is b.task
+    conn = _conn_as(ts, b, _caller('user-a'), 1)
+
+    async def fail_after_stop(self, request, **kwargs):
+        if request.get('arguments', {}).get('subcommand') == 'release':
+            return {'body': {}}
+        await ts.stop_task(b.key)
+        if mode == 'exception':
+            raise RuntimeError('Exception: no_binding: this request names no binding the server knows')
+        return {'body': {'error': 'Exception: no_binding: this request names no binding the server knows'}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', fail_after_stop)
+    with pytest.raises(TaskError) as err:
+        await _frame(conn, subcommand='process', token=b.control_id, data=b'hi')
+    assert err.value.code == TaskError.STOPPED
+    assert 'no_binding' not in str(err.value)
+    assert a.key in a.task.holds

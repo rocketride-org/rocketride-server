@@ -88,6 +88,7 @@ class TraceOwner:
     version: Optional[int] = None
     app_id: str = ''
     request_seq: Optional[int] = None
+    index_map: Any = None
 
 
 # ==== The registry ===============================================================
@@ -107,6 +108,8 @@ class TraceOwners:
         self._live: Dict[str, TraceOwner] = {}
         # traceId -> (owner, released_at) for bindings closed within the grace
         self._released: Dict[str, tuple] = {}
+        # traceId -> forgotten_at for trees whose owning control was removed
+        self._forgotten: Dict[str, float] = {}
 
     def claim(
         self,
@@ -121,6 +124,7 @@ class TraceOwners:
         version: Optional[int] = None,
         app_id: str = '',
         request_seq: Optional[int] = None,
+        index_map: Any = None,
     ) -> None:
         """
         Record that ``trace_id`` belongs to ``control_key``, opened by ``conn_id``, paid by ``billing``.
@@ -139,6 +143,7 @@ class TraceOwners:
         """
         if not trace_id:
             return
+        self._forgotten.pop(trace_id, None)
         # A re-claim (the idempotent open served the same binding twice) keeps
         # the first owner: a tree never changes hands
         self._live.setdefault(
@@ -153,6 +158,7 @@ class TraceOwners:
                 version=version,
                 app_id=app_id,
                 request_seq=request_seq,
+                index_map=index_map,
             ),
         )
 
@@ -204,11 +210,12 @@ class TraceOwners:
             version=owner.version,
             app_id=owner.app_id,
             request_seq=owner.request_seq,
+            index_map=owner.index_map,
         )
 
     def sweep(self, now: Optional[float] = None) -> None:
         """
-        Forget every released tree whose grace lapsed.
+        Forget every released or forgotten tree whose grace lapsed.
 
         Args:
             now: ``time.monotonic()``.
@@ -216,18 +223,46 @@ class TraceOwners:
         now = time.monotonic() if now is None else now
         for trace_id in [t for t, (_owner, at) in self._released.items() if now - at >= CONST_BINDING_GRACE_SECONDS]:
             self._released.pop(trace_id, None)
+        for trace_id in [t for t, at in self._forgotten.items() if now - at >= CONST_BINDING_GRACE_SECONDS]:
+            self._forgotten.pop(trace_id, None)
 
-    def forget_control(self, control_key: str) -> None:
+    def forget_control(self, control_key: str, now: Optional[float] = None) -> None:
         """
         Drop every tree of a control that is gone (its records went with it).
 
+        Forgotten trace ids are remembered for the grace window so late events
+        for the gone control's in-flight trees never fall back to another
+        holder on a private engine.
+
         Args:
             control_key: The removed control's registry key.
+            now: ``time.monotonic()`` (injectable for tests).
         """
+        now = time.monotonic() if now is None else now
         for trace_id in [t for t, o in self._live.items() if o.control_key == control_key]:
             self._live.pop(trace_id, None)
+            self._forgotten[trace_id] = now
         for trace_id in [t for t, (o, _at) in self._released.items() if o.control_key == control_key]:
             self._released.pop(trace_id, None)
+            self._forgotten[trace_id] = now
+        self.sweep(now)
+
+    def is_forgotten(self, trace_id: str, now: Optional[float] = None) -> bool:
+        """
+        Whether ``trace_id`` belonged to a removed control within the grace window.
+
+        Args:
+            trace_id: The wire traceId an event carries.
+            now: ``time.monotonic()``.
+
+        Returns:
+            True while the forgotten tree is within its grace window, else False.
+        """
+        at = self._forgotten.get(trace_id)
+        if at is None:
+            return False
+        now = time.monotonic() if now is None else now
+        return now - at < CONST_BINDING_GRACE_SECONDS
 
     def opened_by(self, conn_id: Any) -> List[Tuple[str, TraceOwner]]:
         """

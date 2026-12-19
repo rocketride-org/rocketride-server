@@ -313,3 +313,189 @@ def test_a_real_session_trusts_the_system_store(monkeypatch, tmp_path):
             assert http.get(base + '/home', timeout=5).status_code == 200
         finally:
             http.close()
+
+
+@pytest.mark.full
+def test_trigger_webhook_enforces_total_wall_clock_timeout_on_dripping_body():
+    """Total wall-clock timeout bounds dripping Content-Length, multi-byte chunked, and gzip bodies (R15-C05-07-b1)."""
+    import gzip
+    import time
+
+    n8n_client = _real_n8n_client()
+    gz_payload = gzip.compress(b'{"gzip": true}')
+
+    def _drip(handler, data: bytes, gap: float = 0.2) -> None:
+        for byte in data:
+            try:
+                handler.wfile.write(bytes([byte]))
+                handler.wfile.flush()
+            except OSError:
+                return
+            time.sleep(gap)
+
+    class _DripHandler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            body = b'{"data": []}'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            _drip(self, body)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            if self.path.endswith(('/drip-len', '/activate')):
+                body = b'"' + b'x' * 8 + b'"'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                _drip(self, body)
+            elif self.path.endswith('/drip-chunk-multi'):
+                chunk = b'"' + b'x' * 14 + b'"'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
+                try:
+                    self.wfile.write(f'{len(chunk):x}\r\n'.encode())
+                    self.wfile.flush()
+                except OSError:
+                    return
+                _drip(self, chunk)
+                try:
+                    self.wfile.write(b'\r\n0\r\n\r\n')
+                    self.wfile.flush()
+                except OSError:
+                    return
+            elif self.path.endswith('/drip-gzip'):
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Content-Length', str(len(gz_payload)))
+                self.end_headers()
+                _drip(self, gz_payload)
+            elif self.path.endswith('/drip-chunk-ext'):
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
+                try:
+                    self.wfile.write(b'c;ext=')
+                    self.wfile.flush()
+                except OSError:
+                    return
+                _drip(self, b'a' * 20)
+                try:
+                    self.wfile.write(b'\r\n{"ok": true}\r\n0\r\n\r\n')
+                    self.wfile.flush()
+                except OSError:
+                    return
+            elif self.path.endswith('/drip-chunk-trailer'):
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
+                try:
+                    self.wfile.write(b'c\r\n{"ok": true}\r\n0\r\n')
+                    self.wfile.flush()
+                except OSError:
+                    return
+                for _ in range(20):
+                    time.sleep(0.08)
+                    try:
+                        self.wfile.write(b'X-Drip: a\r\n')
+                        self.wfile.flush()
+                    except OSError:
+                        return
+                try:
+                    self.wfile.write(b'\r\n')
+                    self.wfile.flush()
+                except OSError:
+                    return
+            elif self.path.endswith('/drip-close'):
+                body = b'"' + b'x' * 8 + b'"'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Connection', 'close')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.close_connection = True
+                time.sleep(0.35)
+                try:
+                    self.wfile.write(body[:1])
+                    self.wfile.flush()
+                except OSError:
+                    return
+                time.sleep(1.0)
+            elif self.path.endswith('/fast-gzip'):
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Content-Length', str(len(gz_payload)))
+                self.end_headers()
+                self.wfile.write(gz_payload)
+            elif self.path.endswith('/fast-chunked-gzip'):
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
+                mid = len(gz_payload) // 2
+                for part in (gz_payload[:mid], gz_payload[mid:]):
+                    self.wfile.write(f'{len(part):x}\r\n'.encode() + part + b'\r\n')
+                self.wfile.write(b'0\r\n\r\n')
+                self.wfile.flush()
+            else:
+                out = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+    server = _Server(('127.0.0.1', 0), _DripHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f'http://127.0.0.1:{server.server_address[1]}'
+    http = n8n_client.open_http_session()
+    try:
+        for path in ('drip-len', 'drip-chunk-multi', 'drip-gzip', 'drip-chunk-ext', 'drip-chunk-trailer'):
+            t0 = time.monotonic()
+            with pytest.raises(ValueError, match='ReadTimeout'):
+                n8n_client.trigger_webhook(http, base, path, {'data': 'hi'}, timeout=0.6)
+            elapsed = time.monotonic() - t0
+            assert elapsed < 1.4, f'{path} took {elapsed:.2f}s for timeout=0.6s'
+
+        # Connection: close detaches raw._connection.sock; fallback to _fp socket still enforces the cap
+        t0 = time.monotonic()
+        with pytest.raises(ValueError, match='ReadTimeout'):
+            n8n_client.trigger_webhook(http, base, 'drip-close', {'data': 'hi'}, timeout=0.6)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.85, f'drip-close took {elapsed:.2f}s for timeout=0.6s'
+
+        # Siblings call() and preflight() enforce the same wall-clock cap
+        t0 = time.monotonic()
+        with pytest.raises(ValueError, match='ReadTimeout'):
+            n8n_client.call(http, base, 'k', 'POST', '/workflows/1/activate', timeout=0.6)
+        assert time.monotonic() - t0 < 1.4
+
+        t0 = time.monotonic()
+        with pytest.raises(ValueError, match='ReadTimeout'):
+            n8n_client.preflight(http, base, timeout=0.6)
+        assert time.monotonic() - t0 < 1.4
+
+        # Fast compressed, chunked+compressed, and plain responses decode cleanly on the reused session
+        assert n8n_client.trigger_webhook(http, base, 'fast-gzip', {'data': 'hi'}, timeout=2.0) == {'gzip': True}
+        assert n8n_client.trigger_webhook(http, base, 'fast-chunked-gzip', {'data': 'hi'}, timeout=2.0) == {
+            'gzip': True
+        }
+        assert n8n_client.trigger_webhook(http, base, 'fast', {'data': 'hi'}, timeout=2.0) == {'ok': True}
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()

@@ -35,6 +35,8 @@ import asyncio
 import hashlib
 import os
 import shutil
+import signal
+import stat
 import sys
 import tempfile
 from typing import TYPE_CHECKING, Any, Dict, Optional
@@ -89,7 +91,7 @@ async def write_task_file(task_id: str, data: bytes) -> str:
     Raises:
         OSError: If the file cannot be created or written; a half-written file is removed.
     """
-    fd, taskpath = tempfile.mkstemp(suffix='.json', prefix=f'task-{task_id}-')
+    fd, taskpath = tempfile.mkstemp(suffix='.json', prefix=f'task-p{os.getpid()}-{task_id}-')
     try:
         with os.fdopen(fd, 'wb') as f:
             await asyncio.to_thread(f.write, data)
@@ -179,6 +181,8 @@ class SubprocessLaunch(Launch):
         taskpath: str,
         server: 'TaskServer',
         env_dir: Optional[str] = None,
+        *,
+        process_group: bool = False,
     ) -> None:
         """
         Keep what cleanup has to give back.
@@ -189,14 +193,33 @@ class SubprocessLaunch(Launch):
             taskpath: The task file on disk.
             server: The server whose pool the port came from.
             env_dir: The launch's own folder (``LaunchSpec.env_dir``), or None for a launch without one.
+            process_group: True when ``process`` leads its own POSIX session/process group (``start_new_session``).
         """
         super().__init__(process, f'127.0.0.1:{port}')
         self._port: Optional[int] = port
         self._taskpath: Optional[str] = taskpath
         self._server = server
         self._env_dir: Optional[str] = env_dir
+        self._process_group: bool = process_group
         # The write of the launch line, while it runs (a reference keeps the task alive)
         self._delivery: Optional[asyncio.Task] = None
+        # Reap surviving process-group descendants the moment the leader exits.
+        # asyncio.subprocess.Process.wait() waits for stdout/stderr EOF as well as exit,
+        # so hooking protocol.process_exited (fired on SIGCHLD before pipe EOF) breaks
+        # any deadlock from a descendant holding inherited pipes open on stop or crash.
+        if process_group and os.name != 'nt':
+            if process.returncode is not None:
+                self._reap_group()
+            else:
+                protocol = getattr(process, '_protocol', None)
+                orig_exited = getattr(protocol, 'process_exited', None)
+                if callable(orig_exited):
+
+                    def _on_process_exited() -> None:
+                        orig_exited()
+                        self._reap_group()
+
+                    protocol.process_exited = _on_process_exited
 
     def deliver(self, line: bytes) -> None:
         """
@@ -213,16 +236,39 @@ class SubprocessLaunch(Launch):
         return self.process.returncode
 
     async def wait(self) -> int:
-        """Wait for the process to exit."""
-        return await self.process.wait()
+        """Wait for the process to exit and reap any surviving process-group descendants."""
+        rc = await self.process.wait()
+        self._reap_group()
+        return rc
 
     def terminate(self) -> None:
         """Send SIGTERM to the process."""
         self.process.terminate()
 
+    def _kill_group(self) -> None:
+        """Send SIGKILL to this launch's own POSIX process group so descendants cannot outlive it."""
+        if not self._process_group or os.name == 'nt':
+            return
+        pid = self.process.pid
+        if pid and pid != os.getpgrp():
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+
+    def _reap_group(self) -> None:
+        """Reap the process group once after the leader exits and disarm further group signals."""
+        if self._process_group:
+            self._kill_group()
+            self._process_group = False
+
     def kill(self) -> None:
-        """Send SIGKILL to the process."""
-        self.process.kill()
+        """Send SIGKILL to the process and, on POSIX, its process group."""
+        self._kill_group()
+        try:
+            self.process.kill()
+        except ProcessLookupError:
+            pass
 
     def metrics(self) -> Dict[str, Any]:
         """CPU and memory from psutil over the process tree."""
@@ -242,6 +288,10 @@ class SubprocessLaunch(Launch):
         _release(self._server, self._taskpath, self._port)
         self._taskpath = None
         self._port = None
+        if self.process.returncode is not None:
+            # Reap any helper/descendant still in the launch's process group before
+            # removing its launch folder (and disarm further group signals).
+            self._reap_group()
         if self._env_dir and self.process.returncode is not None:
             # Off the event loop: a run may have installed a whole set of packages there
             await asyncio.to_thread(shutil.rmtree, self._env_dir, True)
@@ -290,6 +340,48 @@ def _sweep_envs() -> None:
         if name != own and name.isdigit() and psutil.pid_exists(int(name)):
             continue
         shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+
+
+def _sweep_task_files() -> None:
+    """
+    Remove task files in ``tempfile.gettempdir()`` no live server owns, and this server's own from an earlier use of its id.
+
+    Mirrors ``_sweep_envs``: ``write_task_file`` prefixes each file with the creating server's pid
+    (``task-p<pid>-<taskId>-<rand>.json``). A file whose server pid is gone was left by a killed server;
+    one carrying this server's own pid was left by an earlier process the system gave the same id.
+    """
+    import psutil
+
+    root = tempfile.gettempdir()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    own = os.getpid()
+    uid = os.getuid() if hasattr(os, 'getuid') else None
+    prefix = 'task-p'
+    for name in names:
+        if not (name.startswith(prefix) and name.endswith('.json')):
+            continue
+        pid_str, sep, _ = name[len(prefix) :].partition('-')
+        if not sep or not (pid_str.isascii() and pid_str.isdigit()):
+            continue
+        try:
+            pid = int(pid_str)
+            if pid != own and psutil.pid_exists(pid):
+                continue
+        except (ValueError, OverflowError, OSError):
+            continue
+        path = os.path.join(root, name)
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if uid is not None and st.st_uid != uid:
+                continue
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def _release(server: 'TaskServer', taskpath: Optional[str], port: Optional[int]) -> None:
@@ -341,6 +433,7 @@ class SubprocessLauncher(Launcher):
         start that follows makes its own folder only after it.
         """
         _sweep_envs()
+        _sweep_task_files()
 
     @property
     def task_data_path(self) -> str:
@@ -385,6 +478,7 @@ class SubprocessLauncher(Launcher):
             taskpath = await write_task_file(spec.task_id, spec.task_file)
             exec_path = _python_shim() if spec.debug_attach else sys.executable
             port = self._server.assign_port()
+            own_group = os.name != 'nt'
             process = await asyncio.create_subprocess_exec(
                 exec_path,
                 *task_argv(spec, CONST_AI_NODE_SCRIPT, taskpath, port, '127.0.0.1', spec.modelserver, nodes_source),
@@ -394,6 +488,7 @@ class SubprocessLauncher(Launcher):
                 stderr=asyncio.subprocess.PIPE,
                 limit=CONST_SUBPROCESS_BUFFER_LIMIT,
                 env=env,
+                start_new_session=own_group,
             )
         except BaseException:
             _release(self._server, taskpath, port)
@@ -401,7 +496,7 @@ class SubprocessLauncher(Launcher):
             if spec.env_dir:
                 shutil.rmtree(spec.env_dir, ignore_errors=True)
             raise
-        launch = SubprocessLaunch(process, port, taskpath, self._server, spec.env_dir)
+        launch = SubprocessLaunch(process, port, taskpath, self._server, spec.env_dir, process_group=own_group)
         if spec.launch_line is not None:
             launch.deliver(spec.launch_line)
         return launch

@@ -212,6 +212,7 @@ CONST_AUTH_MAX_ATTEMPTS_PER_CONN = 5  # max rrext_account_authenticate calls per
 CONST_DEFAULT_WEB_PORT = 5565  # default web server port
 CONST_DEFAULT_WEB_HOST = 'localhost'  # default bind address (localhost only; use 0.0.0.0 in Docker/K8s)
 CONST_WEB_WS_MAX_SIZE = 250 * 1024 * 1024  # maximum WebSocket message size in bytes (250MB)
+CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT = 10  # seconds uvicorn waits for in-flight tasks before cancelling on shutdown
 
 # =============================================================================
 # Data Connection Configuration

@@ -1102,9 +1102,42 @@ class AppBuildWorker:
 
         metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
         prior = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
-        if prior.get('status') == 'ok':
-            return False  # already built (requeue race) — nothing to do.
-        attempt = int(prior.get('attempt') or 0) + 1
+        if prior.get('status') in ('ok', 'failed'):
+            return False  # already terminal (requeue race) — nothing to do.
+        prior_attempt = int(prior.get('attempt') or 0)
+        if prior_attempt >= _MAX_ATTEMPTS:
+            # Earlier attempts already spent the retry budget (e.g. a server crash cut the
+            # last attempt short in 'building' and _startup_sweep requeued it): fail it
+            # terminally instead of rerunning across restarts without bound.
+            phase = str(prior.get('phase') or 'build')
+            now = time.time()
+            content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
+            existing_log = await self._read_log(content_root)
+            interrupted = (
+                f'== failed ({phase}) ==\nbuild interrupted after {prior_attempt} attempt(s) (max {_MAX_ATTEMPTS})'
+            )
+            if existing_log is not None:
+                prior_text = existing_log.rstrip()
+                await self._write_log(
+                    content_root,
+                    [prior_text, interrupted] if prior_text else [interrupted],
+                )
+            failed_build: Dict[str, Any] = {
+                'status': 'failed',
+                'attempt': prior_attempt,
+                'queuedAt': prior.get('queuedAt') or now,
+                'startedAt': prior.get('startedAt') or now,
+                'endedAt': now,
+                'phase': phase,
+            }
+            await self._stamp(org_id, app_id, version, failed_build)
+            await _BuildFeed(self._server, org_id, app_id, version).status('failed')
+            error(
+                f'[app_build] {app_id} v{version}: interrupted build exhausted '
+                f'attempts ({prior_attempt}/{_MAX_ATTEMPTS})'
+            )
+            return False
+        attempt = prior_attempt + 1
 
         build: Dict[str, Any] = {
             'status': 'building',
@@ -1122,6 +1155,7 @@ class AppBuildWorker:
         # can tick the card's final word.
         feed = _BuildFeed(self._server, org_id, app_id, version)
         log_parts: List[str] = []
+        log_written = False
         job_dir = ''
         try:
             # realpath is LOAD-BEARING (not hygiene): a short-path (8.3)
@@ -1132,6 +1166,8 @@ class AppBuildWorker:
                 tempfile.mkdtemp(prefix=f'app-build-{os.getpid()}-{app_id}-v{version}-', dir=_scratch_root())
             )
             await self._build(org_id, app_id, version, entry, artifact, content_root, job_dir, build, log_parts, feed)
+            await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+            log_written = True
             build.update({'status': 'ok', 'phase': 'harvest', 'endedAt': time.time()})
             build.pop('errors', None)
             await self._stamp(org_id, app_id, version, build)
@@ -1142,8 +1178,9 @@ class AppBuildWorker:
         except (BuildFailure, asyncio.TimeoutError) as exc:
             # USER-visible failure (compile errors, timeout): terminal for
             # this attempt set — recovery is redeploy-to-fix. The error
-            # DETAIL rides build.log's failure tail (written in finally),
-            # never the DB: metadata.build carries status/phase/times only.
+            # DETAIL rides build.log's failure tail (written before the
+            # terminal stamp), never the DB: metadata.build carries
+            # status/phase/times only.
             if isinstance(exc, asyncio.TimeoutError):
                 phase = str(build.get('phase') or 'build')
                 errors = [{'phase': phase, 'message': f'{phase} timed out after {_PHASE_TIMEOUTS.get(phase, 0)}s'}]
@@ -1153,6 +1190,8 @@ class AppBuildWorker:
                 f'== failed ({phase}) ==\n'
                 + '\n'.join(f'[{e.get("phase", phase)}] {e.get("message", "")}' for e in errors[:_MAX_ERRORS])
             )
+            await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+            log_written = True
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
             await self._stamp(org_id, app_id, version, build)
@@ -1173,6 +1212,8 @@ class AppBuildWorker:
             # passes through — shutdown must not mark rows failed.)
             phase = exc.phase if isinstance(exc, BuildInfraFailure) else str(build.get('phase') or 'build')
             if attempt < _MAX_ATTEMPTS:
+                await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+                log_written = True
                 build.update({'status': 'queued', 'phase': phase})
                 await self._stamp(org_id, app_id, version, build)
                 await feed.flush()
@@ -1180,6 +1221,8 @@ class AppBuildWorker:
                 debug(f'[app_build] {app_id} v{version}: infra failure in {phase}, requeued: {exc}')
                 return True
             log_parts.append(f'== failed ({phase}) ==\n{str(exc)[:_MAX_ERROR_CHARS]}')
+            await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+            log_written = True
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
             await self._stamp(org_id, app_id, version, build)
@@ -1188,10 +1231,12 @@ class AppBuildWorker:
             error(f'[app_build] {app_id} v{version}: infra failure (attempts exhausted): {exc}')
             return False
         finally:
-            # Durable full log beside the artifacts — success and failure
-            # alike, with the scratch paths scrubbed before the bytes leave
-            # this process (the log is served to the developer).
-            await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+            # Durable full log beside the artifacts — written before each
+            # status stamp above so a delete racing the terminal stamp never
+            # gets outlived by a late build.log; still flushed here on
+            # BaseException (e.g. shutdown cancel).
+            if not log_written:
+                await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
             if job_dir:
                 _rmtree(job_dir)
 
@@ -1505,6 +1550,53 @@ class AppBuildWorker:
                 await broadcast_app_changed(self._server, org_id, app_id, 'build')
             except Exception as exc:
                 debug(f'[app_build] deploy event failed: {exc}')
+
+    async def _read_log(self, content_root: str) -> Optional[str]:
+        """Read any existing ``build.log`` in full so an interruption footer preserves prior diagnostics.
+
+        Returns ``''`` when the log is confirmed missing or empty, and ``None`` on a read error so
+        the caller preserves any unread stored object instead of overwriting it.
+        """
+        if not content_root:
+            return ''
+        log_path = f'{content_root}/build.log'
+        try:
+            from ai.account.store import StorageNotFoundError, Store
+
+            store = Store.instance()._store
+            opened = await store.open_read(log_path)
+        except (StorageNotFoundError, FileNotFoundError):
+            return ''
+        except Exception as exc:
+            debug(f'[app_build] build.log open failed: {exc}')
+            return None
+        context = opened.get('context')
+        size = int(opened.get('size') or 0)
+        try:
+            if size <= 0:
+                return ''
+            chunks = bytearray()
+            offset = 0
+            while offset < size:
+                chunk = await store.read_chunk(log_path, context, offset, min(4_194_304, size - offset))
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+                offset += len(chunk)
+            if offset < size:
+                debug(f'[app_build] build.log short read ({offset}/{size} bytes); preserving stored object')
+                return None
+            return chunks.decode('utf-8', errors='replace')
+        except (StorageNotFoundError, FileNotFoundError):
+            return ''
+        except Exception as exc:
+            debug(f'[app_build] build.log read failed: {exc}')
+            return None
+        finally:
+            try:
+                await store.close_read(log_path, context)
+            except Exception:
+                pass
 
     async def _write_log(
         self, content_root: str, log_parts: List[str], scrub_roots: Optional[List[str]] = None

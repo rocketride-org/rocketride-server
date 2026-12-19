@@ -2070,3 +2070,26 @@ async def test_a_keyframe_after_an_oversized_status_carries_that_statuss_counts(
     assert (status.get('completedCount'), status.get('failedCount'), status.get('state')) == (7, 2, 3)
     assert status.get('errors') == ['the one real error']
     await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_store_write_failures_emit_server_warnings(istore, spool_root, monkeypatch):
+    """Segment upload and catalog write failures emit rocketlib.warning() at default log level (R14-C05-04-b2)."""
+    import rocketlib
+
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    warnings: list[str] = []
+    monkeypatch.setattr(rocketlib, 'warning', lambda msg, *a, **kw: warnings.append(str(msg)))
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('hello')))
+
+    async def refuse_put(_path, _data):
+        raise PermissionError('read-only store')
+
+    monkeypatch.setattr(writer._store, 'put_bytes', refuse_put)
+    await writer.end_run('ok')
+
+    assert any('upload of segment' in w and 'read-only store' in w for w in warnings)
+    assert any('control write failed' in w and 'read-only store' in w for w in warnings)

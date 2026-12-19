@@ -1035,3 +1035,183 @@ async def test_exec_streams_lines_live():
     assert code == 0
     assert seen == ['alpha', 'beta']
     assert 'alpha' in out and 'beta' in out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fail_typecheck', [False, True])
+async def test_job_writes_build_log_before_terminal_stamp(monkeypatch, build_store, toolchain, fail_typecheck):
+    """R08-C04-10-b2: build.log must be written before the terminal status stamp
+    so a delete racing the ok/failed stamp removes it instead of being outlived by a late write.
+    """
+    import shutil
+
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    if fail_typecheck:
+        fake.typecheck_exit = 2
+        fake.typecheck_out = 'src/App.tsx(1,1): error TS2322: nope'
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    orig_set_build = account_singleton.deployments_set_build
+    log_existed_at_terminal = []
+
+    async def delete_on_terminal(org_id, app_id, version, build):
+        await orig_set_build(org_id, app_id, version, build)
+        if build.get('status') in ('ok', 'failed'):
+            log_existed_at_terminal.append((home / 'build.log').is_file())
+            shutil.rmtree(home, ignore_errors=True)
+
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', delete_on_terminal)
+
+    await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1)
+
+    assert log_existed_at_terminal == [True]
+    assert not home.exists()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_build_at_max_attempts_fails_without_rerunning(monkeypatch, build_store, toolchain):
+    """R08-C05-10-b1: a build left 'building' after _MAX_ATTEMPTS crashes fails terminally on restart."""
+    rail = _FakeRail(
+        _app_source_zip(),
+        {'status': 'building', 'attempt': app_build._MAX_ATTEMPTS, 'phase': 'install'},
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    requeue = await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1)
+
+    assert requeue is False
+    assert fake.calls == []
+    final = rail.stamps[-1]
+    assert final['status'] == 'failed'
+    assert final['attempt'] == app_build._MAX_ATTEMPTS
+    assert final['phase'] == 'install'
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    assert 'interrupted' in (home / 'build.log').read_text(encoding='utf-8')
+
+    # Re-entering _run_job on an already-failed row at _MAX_ATTEMPTS is a no-op (no stamp or log clobber).
+    stamps_before = len(rail.stamps)
+    (home / 'build.log').write_text('original diagnostics', encoding='utf-8')
+    assert await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1) is False
+    assert len(rail.stamps) == stamps_before
+    assert (home / 'build.log').read_text(encoding='utf-8') == 'original diagnostics'
+
+
+@pytest.mark.asyncio
+async def test_cancelled_log_write_still_triggers_finally_fallback_write(monkeypatch, build_store, toolchain):
+    """Cancelling the first _write_log call leaves log_written False so finally persists the build log."""
+    import asyncio
+
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    fake.typecheck_exit = 2
+    fake.typecheck_out = 'src/App.tsx(1,1): error TS2322: nope'
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    worker = AppBuildWorker(server=None)
+    orig_write_log = worker._write_log
+    calls = 0
+
+    async def cancel_first_write(content_root, log_parts, scrub_roots=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise asyncio.CancelledError
+        return await orig_write_log(content_root, log_parts, scrub_roots=scrub_roots)
+
+    monkeypatch.setattr(worker, '_write_log', cancel_first_write)
+
+    with pytest.raises(asyncio.CancelledError):
+        await worker._run_job('org1', 'acme.brandy', 1)
+
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    assert calls == 2
+    assert 'TS2322' in (home / 'build.log').read_text(encoding='utf-8')
+
+
+@pytest.mark.asyncio
+async def test_interrupted_build_at_max_attempts_preserves_saved_failure_log(monkeypatch, build_store, toolchain):
+    """Failing an interrupted build at _MAX_ATTEMPTS appends the interruption note without clobbering saved diagnostics."""
+    rail = _FakeRail(
+        _app_source_zip(),
+        {'status': 'building', 'attempt': app_build._MAX_ATTEMPTS, 'phase': 'typecheck'},
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    home.mkdir(parents=True, exist_ok=True)
+    prior_log = (
+        '== typecheck ==\nsrc/App.tsx(1,1): error TS2322: nope\n\n== failed (typecheck) ==\n[typecheck] error TS2322'
+    )
+    (home / 'build.log').write_text(prior_log, encoding='utf-8')
+
+    requeue = await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1)
+
+    assert requeue is False
+    assert rail.stamps[-1]['status'] == 'failed'
+    saved = (home / 'build.log').read_text(encoding='utf-8')
+    assert 'error TS2322: nope' in saved
+    assert f'build interrupted after {app_build._MAX_ATTEMPTS} attempt(s)' in saved
+
+
+@pytest.mark.asyncio
+async def test_interrupted_build_at_max_attempts_preserves_existing_log_on_read_error(
+    monkeypatch, build_store, toolchain
+):
+    """A transient store read failure at _MAX_ATTEMPTS preserves the stored build.log instead of clobbering it."""
+    from ai.account.store import StorageError, Store
+
+    rail = _FakeRail(
+        _app_source_zip(),
+        {'status': 'building', 'attempt': app_build._MAX_ATTEMPTS, 'phase': 'typecheck'},
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    home.mkdir(parents=True, exist_ok=True)
+    prior_log = '== typecheck ==\nsrc/App.tsx(1,1): error TS2322: keep me'
+    (home / 'build.log').write_text(prior_log, encoding='utf-8')
+
+    async def fail_open_read(_path):
+        raise StorageError('transient S3 head_object failure')
+
+    monkeypatch.setattr(Store.instance()._store, 'open_read', fail_open_read)
+
+    requeue = await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1)
+
+    assert requeue is False
+    assert rail.stamps[-1]['status'] == 'failed'
+    assert (home / 'build.log').read_text(encoding='utf-8') == prior_log
+
+
+@pytest.mark.asyncio
+async def test_interrupted_build_at_max_attempts_preserves_full_large_log(monkeypatch, build_store, toolchain):
+    """Appending the interruption footer at _MAX_ATTEMPTS keeps the entire >256 KiB stored log intact."""
+    rail = _FakeRail(
+        _app_source_zip(),
+        {'status': 'building', 'attempt': app_build._MAX_ATTEMPTS, 'phase': 'build'},
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    home.mkdir(parents=True, exist_ok=True)
+    large_log = 'BEGIN-DIAGNOSTIC-LINE\n' + ('a' * (300 * 1024)) + '\nEND-DIAGNOSTIC-LINE'
+    (home / 'build.log').write_text(large_log, encoding='utf-8')
+
+    requeue = await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1)
+
+    assert requeue is False
+    assert rail.stamps[-1]['status'] == 'failed'
+    saved = (home / 'build.log').read_text(encoding='utf-8')
+    assert saved.startswith('BEGIN-DIAGNOSTIC-LINE\n')
+    assert 'END-DIAGNOSTIC-LINE' in saved
+    assert f'build interrupted after {app_build._MAX_ATTEMPTS} attempt(s)' in saved
+    assert len(saved.encode('utf-8')) > len(large_log.encode('utf-8'))

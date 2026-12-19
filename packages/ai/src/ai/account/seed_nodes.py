@@ -63,7 +63,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from rocketlib import debug, warning
 
-from ai.common.node_packages import content_digest, is_requirement_file, pack
+from ai.common.node_packages import content_digest, is_requirement_file, pack, requirements_digest
 
 from .seed_apps import (
     PUBLIC_AUDIENCE,
@@ -391,6 +391,7 @@ async def seed_node(
         'nodeId': node_id,
         'module': module_id,
         'sha256': digest,
+        'requirementsSha256': requirements_digest(files),
         'definition': str(entry.get('services') or ''),
         **(await asyncio.to_thread(node_summary_of, entry, files)),
     }

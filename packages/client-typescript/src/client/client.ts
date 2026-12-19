@@ -5369,6 +5369,31 @@ export class RocketRideClient extends DAPClient {
 	// ============================================================================
 
 	/**
+	 * Send a DAP request and close a transport the server is already terminating
+	 * after refusing an unauthenticated command.
+	 */
+	async request(message: DAPMessage, timeout?: number): Promise<DAPMessage> {
+		const transport = this._transport;
+		const response = await super.request(message, timeout);
+		// The server ends an unauthenticated connection immediately after answering
+		// 'Not authenticated' to any command other than auth or rrext_public_*.
+		// Close it locally so an immediate recovery login()/connect() opens a fresh
+		// socket instead of writing its credential into the closing one.
+		if (
+			response.success === false &&
+			response.message === 'Not authenticated' &&
+			message.command !== 'auth' &&
+			!message.command?.startsWith('rrext_public_') &&
+			!this._authenticated &&
+			transport &&
+			this._transport === transport
+		) {
+			await transport.disconnect();
+		}
+		return response;
+	}
+
+	/**
 	 * Sends a DAP command, unwraps the response body, and throws on failure.
 	 *
 	 * This is the single public entry point for all typed DAP operations.
