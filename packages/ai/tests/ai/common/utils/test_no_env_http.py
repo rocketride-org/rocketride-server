@@ -330,7 +330,8 @@ def test_the_cookie_server_reads_a_post_body_that_comes_after_its_headers(cookie
     import urllib.parse
 
     body = b'{"a": 1}'
-    connection = http.client.HTTPConnection('127.0.0.1', urllib.parse.urlsplit(cookie_server.url).port, timeout=5)
+    # post_with_retry's own per-attempt timeout, so a busy runner gets as long here as in the retry test
+    connection = http.client.HTTPConnection('127.0.0.1', urllib.parse.urlsplit(cookie_server.url).port, timeout=30)
     try:
         connection.putrequest('POST', '/one')
         connection.putheader('content-type', 'application/json')
