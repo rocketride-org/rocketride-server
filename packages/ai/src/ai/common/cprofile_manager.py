@@ -111,6 +111,9 @@ def _relativize_path(path: str) -> str:
     return normalised
 
 
+# Maximum length for a caller-supplied profiling session name.
+MAX_SESSION_NAME_LENGTH = 256
+
 # Prefixes that identify project code (not system/stdlib).
 # Used by report_tree() to filter when include_system=False.
 _PROJECT_PREFIXES = (
@@ -472,6 +475,25 @@ class CProfileManager:
                     'owner': self._owner_id,
                 }
 
+            # Validate inputs before mutating state or clearing prior stats
+            if session is not None:
+                if not isinstance(session, str):
+                    return {
+                        'status': 'error',
+                        'message': f'Invalid session name: expected string, got {type(session).__name__}',
+                    }
+                if len(session) > MAX_SESSION_NAME_LENGTH:
+                    return {
+                        'status': 'error',
+                        'message': f'Session name too long ({len(session)} chars; max {MAX_SESSION_NAME_LENGTH})',
+                    }
+
+            if clock_type not in ('wall', 'cpu'):
+                return {
+                    'status': 'error',
+                    'message': f"Invalid clock_type '{clock_type}': must be 'wall' or 'cpu'",
+                }
+
             # Assign session name (auto-generate if not provided)
             self._session_name = session or f'session_{int(time.time())}'
             self._owner_id = owner_id
@@ -481,11 +503,6 @@ class CProfileManager:
             yappi.clear_stats()
 
             # Set clock type — 'wall' for wall-clock, 'cpu' for CPU time
-            if clock_type not in ('wall', 'cpu'):
-                return {
-                    'status': 'error',
-                    'message': f"Invalid clock_type '{clock_type}': must be 'wall' or 'cpu'",
-                }
             yappi.set_clock_type(clock_type)
 
             # Name threads by Thread.name, not by class, so workers differ
