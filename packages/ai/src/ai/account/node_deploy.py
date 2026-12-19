@@ -42,7 +42,13 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import json5
 from rocketlib import warning
 
-from ai.common.node_packages import NodePackageInvalid, content_digest, is_requirement_file, node_files, requirements_digest
+from ai.common.node_packages import (
+    NodePackageInvalid,
+    content_digest,
+    is_requirement_file,
+    node_files,
+    requirements_digest,
+)
 from ai.constants import CONST_NODES_CONTRACT
 
 from .app_deploy import _ZIP_MAX_ZIPPED, _zip_guard

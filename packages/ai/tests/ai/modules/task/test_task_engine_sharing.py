@@ -4063,7 +4063,13 @@ async def test_ttl_does_not_release_control_while_open_pipe_is_within_reap_timeo
         conn,
         {
             'command': 'rrext_process',
-            'arguments': {'token': control.control_id, 'subcommand': 'write', 'pipeId': 1, 'traceId': '1.1.1', 'data': b'x'},
+            'arguments': {
+                'token': control.control_id,
+                'subcommand': 'write',
+                'pipeId': 1,
+                'traceId': '1.1.1',
+                'data': b'x',
+            },
         },
     )
     clock.advance(55)  # t=105 (55s after write < 60s reap timeout)

@@ -34,9 +34,11 @@ class _ChatOpenAI:
 def _chat(monkeypatch, logical_type='rocketride.llm_openai_api'):
     monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda requirements: None))
     monkeypatch.setattr(node_chat, 'ChatOpenAI', _ChatOpenAI)
-    creds = {'nebius': {'apikey': _KEY}} if logical_type == 'rocketride.llm_nebius' else {
-        'openai_compatible': {'apikey': _KEY, 'url': 'https://llm.example/v1'}
-    }
+    creds = (
+        {'nebius': {'apikey': _KEY}}
+        if logical_type == 'rocketride.llm_nebius'
+        else {'openai_compatible': {'apikey': _KEY, 'url': 'https://llm.example/v1'}}
+    )
     monkeypatch.setattr(node_global.IGlobal, 'server', StandInServer(creds))
     node = node_global.IGlobal()
     model = 'meta-llama/Llama-3.3-70B-Instruct' if logical_type == 'rocketride.llm_nebius' else 'gpt-qa'
