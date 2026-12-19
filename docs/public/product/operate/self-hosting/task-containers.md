@@ -329,6 +329,13 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   file is copied into a container, or sent to a pod, with the task. The copy
   belongs to the user the task runs as, with mode 0600, and ends with the
   container; your own file is not changed.
+- tiktoken's encodings are in the node image (`TIKTOKEN_CACHE_DIR`,
+  `/opt/tiktoken-cache`), so a task does not download them: the chunker's
+  token mode loads one, and so do the OpenAI embeddings node and the chat
+  nodes that count a prompt's tokens with LangChain's OpenAI client before
+  they send it (OpenAI, DeepSeek, Ollama, xAI and others). tiktoken would fetch them from
+  `openaipublic.blob.core.windows.net` without the outbound proxy. The engine
+  host's `TIKTOKEN_CACHE_DIR` does not reach a task.
 
 ## Tasks as Kubernetes Jobs
 
