@@ -4018,3 +4018,48 @@ async def test_a_source_promoted_to_a_listener_after_the_calls_own_read_is_refus
         await _resolve(ts, 'acme.docBrain', data_only, 'task.data')
 
     assert list(ts._task_control) == [] and ts._engines == {}
+
+
+@pytest.mark.asyncio
+async def test_releasing_one_holder_of_shared_engine_ends_only_its_run_log(catalog, engines):
+    """Releasing one holder of a live engine closes only its own run-log chapter and respects shared continua."""
+    ts = _server()
+    first = await _start(ts, _pipeline(project_id='proj-a'), user='user-a')
+    second = await _start(ts, _pipeline(project_id='proj-b'), user='user-a')
+    third = await _start(ts, _pipeline(project_id='proj-c'), user='user-a')
+    engine = first.task
+    assert second.task is engine and third.task is engine and engine.is_live
+
+    writer_a = MagicMock(key='=user/user-a/proj-a.webhook_1.dev')
+    writer_a.end_run = AsyncMock(return_value=True)
+    writer_b = MagicMock(key='=user/user-a/proj-b.webhook_1.dev')
+    writer_b.end_run = AsyncMock(return_value=True)
+    writer_c = MagicMock(key='=user/user-a/proj-c.webhook_1.dev')
+    writer_c.end_run = AsyncMock(return_value=True)
+    engine._run_logs[first.key] = writer_a
+    engine._run_logs[second.key] = writer_b
+    engine._run_logs[third.key] = writer_c
+
+    # User terminate closes second's chapter with cancelled/user and empty exit text (engine did not exit)
+    engine.shared = True
+    await ts.release_hold(engine, second, 'user')
+
+    assert second.key not in engine._run_logs
+    writer_b.mark_ending.assert_called_once()
+    writer_b.end_run.assert_awaited_once_with('cancelled', '', reason='user')
+    writer_a.end_run.assert_not_awaited()
+    assert await engine._run_log_for(second.key) is None
+
+    # TTL expiry closes third's chapter with ok/ttl
+    await ts.release_hold(engine, third, 'ttl')
+    writer_c.end_run.assert_awaited_once_with('ok', '', reason='ttl')
+
+    # Another holder on the same continuum (even without a _run_logs entry yet) keeps the shared writer open
+    same_continuum = await _start(ts, _pipeline(project_id='proj-a', instructions='v2'), user='user-a')
+    assert same_continuum.task is engine and same_continuum.key not in engine._run_logs
+    writer_a.key = engine._continuum_key_for(first.key)
+    await ts.release_hold(engine, first, 'user')
+
+    assert first.key not in engine._run_logs
+    assert engine._run_logs.get(same_continuum.key) is writer_a
+    writer_a.end_run.assert_not_awaited()

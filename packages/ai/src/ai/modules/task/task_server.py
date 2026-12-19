@@ -4230,8 +4230,10 @@ class TaskServer(DAPBase):
             await self._stop_engine_now(engine, reason)
             return
 
-        # Step 4: an engine that keeps running loses this control's IGlobals
+        # Step 4: an engine that keeps running loses this control's IGlobals and ends its run-log chapter
         self._release_control_globals(engine, control)
+        if engine.is_live:
+            await engine.end_control_run_log(control.key, reason)
 
     async def release_holds(self, control: TaskControl, reason: str) -> None:
         """

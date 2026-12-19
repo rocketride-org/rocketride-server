@@ -5339,6 +5339,9 @@ class TaskEngine(DAPBase):
                 return None
             writer = self._run_logs.get(key)
             if writer is None and key not in self._run_log_failed:
+                # A control whose hold already ended opens no new chapter on a racing event
+                if key not in self._holds:
+                    return None
                 # The engine a dormant control held may still have its
                 # writer open on the continuum while this one starts: append
                 # through it rather than open a competitor (one writer per
@@ -5359,6 +5362,54 @@ class TaskEngine(DAPBase):
                     return shared
                 writer = await self._open_run_log(key)
         return writer
+
+    async def end_control_run_log(self, control_key: str, reason: Optional[str] = None) -> None:
+        """
+        Close ``control_key``'s run-log chapter when it releases its hold on an engine that keeps running.
+
+        Teardown ends every writer when the engine stops; when another control
+        still holds this engine, releasing one holder must end its own
+        continuum here unless another remaining holder on this engine shares
+        the same writer.
+
+        Args:
+            control_key: The releasing control's registry key.
+            reason: Why the control released its hold (e.g. ``'user'``, ``'ttl'``, ``'restart'``).
+        """
+        async with self._run_log_open_lock:
+            if self._run_logs_ending or not self.is_live:
+                return
+            writer = self._run_logs.pop(control_key, None)
+            self._run_log_failed.discard(control_key)
+            if writer is None or any(other is writer for other in self._run_logs.values()):
+                return
+            # A remaining holder on the same continuum may have joined without yet opening a _run_logs entry
+            for holder_key in self._holds:
+                if holder_key in self._run_logs:
+                    continue
+                if self._continuum_key_for(holder_key) == writer.key:
+                    self._run_logs[holder_key] = writer
+                    return
+            writer.mark_ending()
+        outcome = 'ok' if reason == 'ttl' else 'cancelled'
+        try:
+            await writer.end_run(outcome, '', reason=reason)
+        except Exception as e:
+            self.debug_message(f'Run-log close failed for {control_key}: {e}')
+
+    def _continuum_key_for(self, key: str) -> Optional[str]:
+        """The run-log continuum key of ``key``, or None when unavailable or malformed."""
+        try:
+            control = self._server.control_by_key(key)
+            return run_log.continuum_key(
+                control.owner,
+                control.project_id or self.project_id,
+                control.source or self.source,
+                control.run_kind,
+                control.pinned_version,
+            )
+        except Exception:
+            return None
 
     async def _shared_run_log(self, key: str) -> Optional[RunLogWriter]:
         """
