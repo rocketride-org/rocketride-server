@@ -889,6 +889,7 @@ class TransportStdio(TransportBase):
         - '>DL*json_data' - pip install info
         - '>USR**json' - User data for prompting
         - '>SSE*json' - Real-time node-to-UI message (pipe_id + traceId + type + optional data)
+        - '>GLB*json' - An IGlobal slot was built, marked for release or ended (for the engine's registry only)
         - '>DUMP*file_name' - Crash dump written
         - '>EXIT*exit_code_hex*exit_message' - Process exit (code Crash: the engine caught a crash), see _exit_frame
         - '>CUT*1*text' / '>CUT*0*text' - A piece of a node line the engine's output sink cut, and its last piece
@@ -1260,6 +1261,20 @@ class TransportStdio(TransportBase):
                 )
             except Exception as e:
                 self._debug_message(f'Malformed SSE message: {message}, error: {e}')
+
+        # Parse IGlobal slot announcements: '>GLB*{"action": "built" | "releasing" | "ended", "controlId": ...}'
+        # (IPythonGlobalBase::announceSlot). The line names controls, so it is for the engine's own registry
+        # (TaskEngine, global_slots) and a malformed one is dropped, never echoed as output: on a shared engine
+        # an output line reaches other holders
+        elif message.startswith('>GLB*'):
+            try:
+                payload = json.loads(message.split('*', 1)[1])
+                if not isinstance(payload, dict):
+                    raise ValueError('not an object')
+                await self._transport_receive({'type': 'event', 'event': 'apaevt_global_slot', 'body': payload})
+            # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
+            except (ValueError, RecursionError, IndexError) as e:
+                self._debug_message(f'Malformed GLB message dropped: {e}')
 
         # Parse the pieces of a node line the engine's output sink cut:
         # '>CUT*1*text' is a piece the sink ended itself (at its longest line,

@@ -567,6 +567,8 @@ private:
                     json::Value connConfig, const Text &binding) noexcept;
     Error endSlot(GlobalSlot &slot) noexcept;
     void retireSlot(const SlotPtr &slot, const char *why) noexcept;
+    void announceSlot(const SlotKey &key, const char *action,
+                      const char *why = nullptr) noexcept;
     void sweepIdle(Clock::time_point before) noexcept;
     void releaseKey(const Text &controlId, const Text &globalKey) noexcept;
     void capCallerSlots(const SlotKey &wanted) noexcept;

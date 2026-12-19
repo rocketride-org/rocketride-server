@@ -170,6 +170,7 @@ from . import credential_scrub, node_credentials, run_log, run_log_seal  # noqa:
 from . import node_fetch  # noqa: F401 (registers node.manifests and node.fetch)
 from ai.doors import channel as door_channel  # noqa: E402 (registers state.* and fs_*: a node's state and files doors)
 from . import deployment_failures
+from .global_slots import GlobalSlotRegistry
 from .task_metrics import TaskMetrics, TraceUsage
 
 # Serialized-size cap for one trace payload. A trace (and its derived flow)
@@ -3710,6 +3711,33 @@ class TaskEngine(DAPBase):
         """The controls that let go of this engine while it may still print their credentials (``_lingering``)."""
         return self.__dict__.setdefault('_lingering', set())
 
+    @property
+    def global_slots(self) -> GlobalSlotRegistry:
+        """
+        The IGlobal sets this engine's process holds, kept from what it announces (``global_slots``).
+
+        Read by the monitor's engine map. It is the running process's alone: a new process starts with none
+        (``start``), and nothing here is ever sent to a client as it stands, since a set names its control.
+        """
+        found = self.__dict__.get('_global_slots')
+        if found is None:
+            found = self.__dict__['_global_slots'] = GlobalSlotRegistry()
+        return found
+
+    def _on_global_slot(self, body: Any) -> None:
+        """
+        Apply one IGlobal slot announcement (a ``>GLB`` line) to this engine's registry.
+
+        A slot is believed built only for a control that holds this engine, or lingers on it; the default slot
+        (no control) is the engine's own. A line that changes nothing is dropped without a word: the engine
+        writes these lines itself, and a node's own output can never start one (the engine's sink escapes it).
+
+        Args:
+            body: The event body, as the transport parsed it.
+        """
+        holders = {*getattr(self, '_holds', ()), *self._lingering_controls()}
+        self.global_slots.apply(body, time.time(), holders)
+
     def masking_keys(self) -> List[str]:
         """
         The controls whose credentials an engine-level line of this engine may quote.
@@ -5623,6 +5651,13 @@ class TaskEngine(DAPBase):
             self._on_channel_signal(body.get('state'), body.get('id'))
             return
 
+        # An IGlobal slot announcement is for this engine's registry alone: it names the control and the caller
+        # the slot belongs to, so it is never forwarded (the fall-through below would hand it to debugger
+        # clients), and it is not activity of any holder
+        if event_type == 'apaevt_global_slot':
+            self._on_global_slot(body)
+            return
+
         # An exit line the process outlived (TransportStdio._exit_frame): a
         # node printed it. Nothing ends and the holders hear nothing; the
         # platform does. Refused before the activity below, so forged lines
@@ -6459,6 +6494,8 @@ class TaskEngine(DAPBase):
             self._exit_event_seen = False
             # A new process: no line of the last one goes on in it
             self._output_cuts = {}
+            # Nor does any IGlobal of the last one live in it
+            self.global_slots.clear()
             # A crash, a kill by the server and a stop that gave up belong to
             # the run they happened in: a relaunch that exits cleanly must read
             # Completed, and one that crashes must be classified on its own exit
