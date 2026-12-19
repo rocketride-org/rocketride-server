@@ -406,7 +406,7 @@ def test_date_helpers_reject_non_iso_types():
 def _begin(conn_config):
     """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
     glb = glb_mod.IGlobal.__new__(glb_mod.IGlobal)
-    glb.glb = MagicMock(logicalType='tool_oura', connConfig=conn_config)
+    glb.glb = MagicMock(logicalType='rocketride.tool_oura', connConfig=conn_config)
     depends_stub = MagicMock()
     depends_stub.load_depends = lambda *a, **kw: None
     with patch.dict(sys.modules, {'depends': depends_stub}):
@@ -764,7 +764,7 @@ def test_begin_global_installs_depends_before_reading_the_token():
     """The node imports `depends` lazily in beginGlobal; the bootstrap stubs were removed after import."""
     calls = []
     glb = glb_mod.IGlobal.__new__(glb_mod.IGlobal)
-    glb.glb = MagicMock(logicalType='tool_oura', connConfig={'token': 'cfg-token'})
+    glb.glb = MagicMock(logicalType='rocketride.tool_oura', connConfig={'token': 'cfg-token'})
     depends_stub = MagicMock()
     depends_stub.load_depends = lambda *a, **kw: calls.append(a)
 

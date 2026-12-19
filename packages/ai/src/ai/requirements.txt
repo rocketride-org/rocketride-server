@@ -25,5 +25,5 @@ mcp>=2.0.0,<3
 # so the package must already be present when `import ai` finishes.
 pyjwt
 
-# The OSS keyring file's AES-GCM (ai/egress/credentials_file.py)
+# The OSS keyring file's AES-GCM (ai/credentials/credentials_file.py)
 cryptography

@@ -54,6 +54,7 @@ import asyncio
 import hashlib
 import json
 import time
+import unicodedata
 from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
 
 from rocketlib import error
@@ -63,6 +64,11 @@ from ai.common.list_rows import paginate_rows
 from .audience import audience_fields, audience_of_fields, compose_handle, is_audience, normalize_audience
 from .legacy_audience import translate_legacy_audience
 from .store import IStore, StorageError, StorageNotFoundError, VersionMismatchError
+
+
+class DeploymentMoved(StorageError):
+    """A state write named the version it judged, and the deployment points at another one now."""
+
 
 # How many CAS retries a meta.json read-modify-write attempts before failing.
 # Mirrors the store's own retry posture for read-modify-write records.
@@ -318,6 +324,26 @@ def kind_mismatch_message(project_id: str, existing_kind: str, wanted_kind: str)
     )
 
 
+def name_collision_message(project_id: str, existing_id: str) -> str:
+    """The refusal when a name's registry files are another name's on this server's storage.
+
+    A name is kept as written, and a volume that folds letter case (Windows,
+    macOS by default) holds two names that differ only there as ONE
+    directory: the second name has no registry of its own to write.
+
+    Args:
+        project_id: The name being written.
+        existing_id: The name the registry files at its path belong to.
+
+    Returns:
+        The message for the ValueError.
+    """
+    return (
+        f"'{project_id}' cannot be told apart from '{existing_id}', which already exists in this organization: "
+        f"this server's storage holds names that differ only by letter case as one name — choose another name"
+    )
+
+
 def _an(kind: str) -> str:
     """'an app', 'a pipe', 'a node' — the kind with its article."""
     return f'an {kind}' if kind[:1] in 'aeiou' else f'a {kind}'
@@ -453,8 +479,13 @@ class FileDeploymentBackend:
 
         Returns:
             The new registry entry (version, sha256, publishedBy, ...). A pipe
-            without its format marker (the root ``schema: 2``) is refused, and
-            so is one holding ``$ENV[...]``. A ``${...}`` is text, published as written.
+            is refused for what can never start (``component_checks.publish_problem``):
+            no format marker (the root ``schema: 2``), a ``$ENV[...]``, a NaN or
+            an infinity, a shape the engine refuses at every start (a duplicate
+            component id, a connection naming no component), no source any
+            address can start, lanes deeper than the engine calls. A wiring
+            fault only validate names (a lane a node does not take) is not
+            refused. A ``${...}`` is text, published as written.
         """
         _safe_id(org_id, 'org_id')
         _safe_id(project_id, 'project_id')
@@ -470,45 +501,17 @@ class FileDeploymentBackend:
         # ai.modules.task's package init pulls the task server, which imports
         # this account layer.)
         if str(pipeline.get('kind') or 'pipe') == 'pipe':
-            from ai.common.parameters import validate_parameters
             from ai.modules.task.address import validate_component_ids, validate_pipe_name
-            from ai.modules.task.component_checks import (
-                component_problems,
-                entry_sources,
-                node_rule_problems,
-                reached_ids,
-            )
-            from ai.modules.task.pipeline import (
-                engine_env_macro_errors,
-                format_marker_problem,
-            )
+            from ai.modules.task.component_checks import publish_problem
 
             name = validate_pipe_name(project_id, 'project_id')
             _assert_file_id_matches(pipeline, name.pipe_id)
             validate_component_ids(pipeline)
-            # A pipe without its format marker is no artifact: nothing reads its format
-            problem = format_marker_problem(pipeline)
+            # Every check a pipe's content must pass before it is a version, the one every backend runs: what its
+            # first start would refuse, what no start can enter, what the engine never calls, the parameters map
+            problem = publish_problem(pipeline)
             if problem is not None:
                 raise ValueError(problem)
-            # Every start refuses the engine's $ENV[...] macro, so publish refuses it too, in validate's words
-            macros = engine_env_macro_errors(pipeline)
-            if macros:
-                raise ValueError('; '.join(e['message'] for e in macros))
-            # What its first start would refuse in a component refuses the publish, in validate's words:
-            # no provider, one no node serves, a config its node's schema refuses
-            refused = component_problems(pipeline.get('components'), structural=True)
-            # A node's own rules (a reserved value) for every node a call can reach: a published pipe is entered by
-            # any of its sources, so the nodes any of them reaches
-            if not refused:
-                reached = reached_ids(pipeline, entry_sources(pipeline))
-                refused = node_rule_problems(pipeline.get('components'), reached)
-            if refused:
-                raise ValueError('; '.join(entry['message'] for entry in refused))
-            # The parameters map is frozen into the artifact: it must be valid
-            # against the nodes it names (plan 5.4 item 4)
-            parameter_errors = validate_parameters(pipeline)
-            if parameter_errors:
-                raise ValueError('parameters: ' + '; '.join(e['message'] for e in parameter_errors))
         who = _actor_record(actor)
 
         # The artifact bytes are canonical: stable key order so the sha256 is
@@ -596,15 +599,15 @@ class FileDeploymentBackend:
         ``source/``, ``dist/``, the build log), and the version's entry in
         the project's meta (the OSS build record rides that entry). The
         history keeps the deploy line and gains a ``delete`` line (who,
-        when). ``nextVersion`` is untouched, so the number is never reused.
+        when). ``nextVersion`` is never lowered, so the number is never reused.
 
         Two steps, the same shape as the saas twin. FIRST the meta commits
         inside the project's CAS mutate under the per-project lock: the pin
         check and the entry's removal are one step (a publish racing this
         call either lands before the check and refuses it, or after the
         version is gone and is refused itself), the history gains the delete
-        line, and a legacy meta without a top-level ``kind`` has it persisted
-        from its versions before the last one can disappear (B37). THEN the
+        line, and a legacy meta without a top-level ``kind`` or ``nextVersion``
+        has them persisted from its versions before the entry goes (B37). THEN the
         bytes go: the content tree first, the registry JSON last (the
         marker). A store failure after the commit is logged and re-raised
         naming the leftover path; calling again finishes the job — the
@@ -670,6 +673,11 @@ class FileDeploymentBackend:
             # before the entry goes.
             if not meta.get('kind'):
                 meta['kind'] = str(meta['versions'][-1].get('kind') or 'pipe')
+            # The same for the number: a meta without nextVersion has publish()
+            # start past its highest version, which this entry may be. Persist
+            # that number before the entry goes, so it is never handed out again
+            if not meta.get('nextVersion'):
+                meta['nextVersion'] = 1 + max(int(v.get('version', 0)) for v in meta['versions'])
             # The entry (and with it the OSS build record, metadata.build).
             meta['versions'] = [v for v in meta['versions'] if int(v.get('version', 0)) != version]
             now = time.time()
@@ -785,8 +793,11 @@ class FileDeploymentBackend:
                 dep['version'] = version
                 # A pointer move revives a removed/errored deployment — and
                 # RE-STAMPS the billing team: each pointer move re-decides.
+                # A disabled one stays disabled: it is the owner's kill switch,
+                # and only enable lifts it, whatever version it points at
                 dep['billingTeamId'] = billing_team_id
-                dep['state'] = 'enabled'
+                if dep.get('state') != 'disabled':
+                    dep['state'] = 'enabled'
             dep['updatedAt'] = now
             dep['updatedBy'] = who
             # The pointer-move stamp: "published on". Only deploy() writes it —
@@ -808,11 +819,30 @@ class FileDeploymentBackend:
         project_id: str,
         state: str,
         actor: Dict[str, Any],
+        only_version: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Change a team deployment's state (enable/disable/errored/removed).
 
         'removed' is the soft delete: listings hide it, history and the
         registry keep everything.
+
+        Args:
+            org_id: The org the deployment belongs to.
+            team_id: The audience it is deployed for.
+            project_id: The pipeline.
+            state: The state to write.
+            actor: Who writes it.
+            only_version: Write only while the deployment still points at this version, checked in the
+                same update that writes the state. A caller that judged one version (the scheduler, of a
+                version that failed) names it, so a deployment moved to another version meanwhile is
+                left as it is. None writes whatever the version.
+
+        Returns:
+            The deployment as it is after the write.
+
+        Raises:
+            DeploymentMoved: ``only_version`` is not the version the deployment points at any more.
+            StorageError: There is no such deployment.
         """
         _safe_id(org_id, 'org_id')
         team_id = normalize_audience(team_id)
@@ -829,6 +859,11 @@ class FileDeploymentBackend:
             dep = self._pointer_of(meta, team_id)
             if dep is None or dep.get('state') == 'removed':
                 raise StorageError(f'No deployment of {project_id} for team {team_id}')
+            if only_version is not None and dep.get('version') != only_version:
+                raise DeploymentMoved(
+                    f'{project_id} for team {team_id} points at version {dep.get("version")}, '
+                    f'not at version {only_version} any more: its state is left as it is'
+                )
             now = time.time()
             dep['state'] = state
             dep['updatedAt'] = now
@@ -1796,8 +1831,28 @@ class FileDeploymentBackend:
             return []
         return [d.rstrip('/').rsplit('/', 1)[-1] for d in dirs]
 
+    @staticmethod
+    def _other_name_of(meta: Any, project_id: str) -> str:
+        """The name a meta was written under, when that is not ``project_id``; '' when it is this name's.
+
+        The meta's path is built from the name, and a volume that folds
+        letter case (or a Unicode form) answers the path of one name with the
+        file of another: the ``projectId`` the file stores says whose it is.
+        A meta written before the field existed stores none and is this
+        name's.
+
+        Args:
+            meta: The parsed meta.json.
+            project_id: The name whose path was read.
+
+        Returns:
+            The other name, or ''.
+        """
+        stored = meta.get('projectId') if isinstance(meta, dict) else None
+        return stored if isinstance(stored, str) and stored and stored != project_id else ''
+
     async def _read_meta(self, org_id: str, project_id: str) -> Optional[Dict[str, Any]]:
-        """Load and shape-check a project's meta.json; None when absent."""
+        """Load and shape-check a project's meta.json; None when absent, or when the file is another name's."""
         # Only a MISSING file is 'no project'; any other storage failure
         # propagates, so a name is never reported unpublished because the
         # store was down (the resolver's row source reads through here)
@@ -1806,7 +1861,12 @@ class FileDeploymentBackend:
         except StorageNotFoundError:
             return None
         try:
-            return self._normalize_meta(json.loads(data), org_id, project_id)
+            meta = json.loads(data)
+            # The file at this name's path belongs to a name the volume folds onto it: this name has no
+            # registry, exactly as on a volume that keeps the two apart
+            if self._other_name_of(meta, project_id):
+                return None
+            return self._normalize_meta(meta, org_id, project_id)
         except Exception as e:
             error(f'deployments: corrupt meta for {org_id}/{project_id}: {e}')
             return None
@@ -1877,9 +1937,15 @@ class FileDeploymentBackend:
         one name could otherwise both accept their kind and both take
         version 1 (plan 2.3). The CAS cycle inside still guards the update
         path against writers outside this process.
+
+        Raises:
+            ValueError: The meta at this name's path is another name's (``name_collision_message``).
         """
         locks = self.__dict__.setdefault('_meta_locks', {})
-        key = f'{org_id}/{project_id}'
+        # The key is folded as the filesystem store folds its own lock key (NFC, then case-folded): two names a
+        # volume holds as one meta file share one lock, so their first deploys cannot both create it. Where the
+        # volume keeps them apart they only wait for each other
+        key = unicodedata.normalize('NFC', f'{org_id}/{project_id}').casefold()
         lock = locks.get(key)
         if lock is None:
             lock = locks[key] = asyncio.Lock()
@@ -1893,6 +1959,10 @@ class FileDeploymentBackend:
         concurrent publish/deploy/schedule calls serialize correctly on any
         backend that honors expected_version. Only a MISSING meta is a new
         project; any other storage failure propagates.
+
+        Raises:
+            ValueError: The meta at this name's path is another name's (``name_collision_message``).
+            StorageError: Every attempt lost its compare-and-swap.
         """
         last: Exception | None = None
         for _ in range(_CAS_ATTEMPTS):
@@ -1905,6 +1975,11 @@ class FileDeploymentBackend:
             if meta is None:
                 meta = {'projectId': project_id, 'orgId': org_id, 'versions': [], 'publishes': {}, 'history': []}
             else:
+                # A file another name wrote is never mutated as this name's: the write is refused before
+                # ``mutate`` stores anything, naming the name that holds the files
+                other = self._other_name_of(meta, project_id)
+                if other:
+                    raise ValueError(name_collision_message(project_id, other))
                 meta = self._normalize_meta(meta, org_id, project_id)
 
             result = await mutate(meta)

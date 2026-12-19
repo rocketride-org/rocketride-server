@@ -31,7 +31,7 @@ sys.path.insert(0, str(NODES_SRC))
 
 from llm_glm import IValidator as glm_validator  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_glm'
+_LOGICAL_TYPE = 'rocketride.llm_glm'
 
 
 def _forbid(*_args, **_kwargs):

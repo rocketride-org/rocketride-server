@@ -83,8 +83,14 @@ CONST_WS_PING_INTERVAL = 15
 # the connection is considered dead and will be closed
 CONST_WS_PING_TIMEOUT = 300
 
-# What get_env answers in place of each stored value; sending it back to
-# update_env / set_env keeps that value
+# The largest WebSocket message the server takes and may send, in bytes: its
+# CONST_WEB_WS_MAX_SIZE (250 MiB). The server closes the connection (code 1009) on
+# a larger one. One value with the server and the TypeScript SDK
+CONST_WS_MAX_SIZE = 250 * 1024 * 1024
+
+# The mask stored environment variables were listed with. Stored variables
+# have been removed (account.get_env and set_env raise), so nothing answers
+# with it; it stays exported because the public surface is frozen.
 CONST_ENV_MASK = '••••••••'
 
 # submit() data up to this many bytes travels inline in ONE request; larger
@@ -99,6 +105,27 @@ SUBMIT_INLINE_MAX = 1024 * 1024
 # write, close) and the pipe's own SSE subscription.
 # One shared constant with the server and the TypeScript SDK.
 FEATURE_ONE_FRAME = 'process'
+
+# Streamed writes.
+# What a server names in `serverFeatures` when a pipe's data may be sent as `rrext_write_stream`
+# events (no response) with an acknowledged `write` every STREAM_WINDOW events. Each frame names
+# its place in the pipe's stream (`streamSeq`, from 0); the task puts them in order, and an
+# acknowledged write is answered once every frame before it has reached the pipeline, with the
+# first error any of them hit. The last frame of one streamed write is a `write` that says so
+# (`streamEnd`).
+FEATURE_STREAM = 'stream'
+# The event a stream frame travels as. Its fields, the data among them, are in the event's body
+STREAM_EVENT = 'rrext_write_stream'
+# Bytes per stream frame. 255 KB: measured 2026-12-14, an upload at this size ran 1.6 to 1.8
+# times faster than at 1 MB (12.8 MB and 802 MB files); 192 KB to 512 KB were close to it,
+# 128 KB and under and 768 KB and over were slower
+STREAM_CHUNK = 255 * 1024
+# Events sent between two acknowledged writes: with the frame size, about 8 MB in flight per
+# pipe. Measured through the latency proxy with 1 MB frames: a window of 4 MB cost a 12.8 MB
+# upload one more round trip than 8, 16 or 32 MB, which did not differ
+STREAM_WINDOW = 32
+# Acknowledged writes that may be unanswered before the sender waits for the oldest
+STREAM_ACKS_OUTSTANDING = 2
 
 # The wire protocol major this SDK speaks. It is sent as `protocol` in the login
 # arguments; the server refuses a login whose protocol it does not speak.

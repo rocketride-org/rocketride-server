@@ -134,12 +134,14 @@ def _build_instance(node_config):
     node = NodeInfo(
         id='convert_1',
         name='convert_1',
-        provider='currency_convert_explicit',
+        provider='rocketride.currency_convert_explicit',
         physicalType='python',
         capabilities=0,
         controlId='control-1',
     )
-    config = resolveConfig(rocketlib.getServiceSchema('currency_convert_explicit'), dict(node_config), node=node)
+    config = resolveConfig(
+        rocketlib.getServiceSchema('rocketride.currency_convert_explicit'), dict(node_config), node=node
+    )
 
     # The node has no IGlobal of its own: the control holds its config, and the
     # call's settings are that config (every key is a param the call may override)

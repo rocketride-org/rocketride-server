@@ -50,9 +50,9 @@ py::dict ILoader::getPipeStack(const py::dict &pipes = py::dict()) {
             "config": {
                 "keystore": "kvsfile://data/keystore.json",
                 "service": {
-                    "key": "null://Null",
+                    "key": "rocketride.null://Null",
                     "name": "Null endpoint",
-                    "type": "null",
+                    "type": "rocketride.null",
                     "mode": "target",
                     "parameters": {}
                 }
@@ -122,9 +122,9 @@ void ILoader::beginLoad(const py::dict &pipes = py::dict()) {
             "config": {
                 "keystore": "kvsfile://data/keystore.json",
                 "service": {
-                    "key": "null://Null",
+                    "key": "rocketride.null://Null",
                     "name": "Null endpoint",
-                    "type": "null",
+                    "type": "rocketride.null",
                     "mode": "target",
                     "parameters": {}
                 }

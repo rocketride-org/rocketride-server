@@ -2,8 +2,9 @@
 # Checks a node image as a task gets it, capabilities dropped, and that its
 # wheel cache alone can serve the installs: they run with no network and
 # UV_OFFLINE=1, which a task has only when its runtime's UV_OFFLINE setting is
-# true. Used by `container:test` and by the release workflow before the image
-# is signed.
+# true, and that tiktoken's encodings load from the image with no network.
+# Used by `container:test` and by the release workflow before the image is
+# signed.
 #
 #   docker/test-node-image.sh <image> <seed nodes folder>
 #
@@ -48,19 +49,21 @@ seed_node() {
 }
 
 # Installs warmed file $1 with no network, laid out as a run has it: a node's file with the
-# node's folder mounted read-only where a run that downloaded it has it. The
-# rest of the arguments go to docker run.
+# node's folder mounted read-only where a run that downloaded it has it. $2 is
+# Python run after the install, in the same engine, with target_dir() imported.
+# The rest of the arguments go to docker run.
 install_offline() {
     req=$1
-    shift
+    after=$2
+    shift 2
     node=$(seed_node "$req")
     if [ -n "$node" ]; then
         # A run resolves its nodes in a folder of its own, the node's folder named to the installer,
         # as the warm step resolved it; the node's file then installs into that folder
         run --network none -e UV_OFFLINE=1 "$@" -v "$seed_nodes/$node:/opt/rocketride/nodes/$node:ro" "$image" ./engine -c \
-            "import tempfile; from depends import depends, install_nodes, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/$node']); install_nodes(); depends('$req')"
+            "import tempfile; from depends import depends, install_nodes, target_dir, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/$node']); install_nodes(); depends('$req')$after"
     else
-        run --network none -e UV_OFFLINE=1 "$@" "$image" ./engine -c "from depends import depends; depends('$req')"
+        run --network none -e UV_OFFLINE=1 "$@" "$image" ./engine -c "from depends import depends, target_dir; depends('$req')$after"
     fi
 }
 
@@ -83,7 +86,7 @@ missed=0
 failed=''
 for req in $warmed; do
     total=$((total + 1))
-    if ! out=$(install_offline "$req" 2>&1); then
+    if ! out=$(install_offline "$req" '' 2>&1); then
         echo "  not from the cache: $req"
         # Its last lines say why: as a rule, the package uv found no wheel for
         printf '%s\n' "$out" | tail -n 15 | sed 's/^/    | /'
@@ -119,7 +122,7 @@ fi
 run --user 4321:4321 --group-add 1000 --network none -e UV_OFFLINE=1 "$image" ./engine -c "
 import os, sysconfig, tempfile
 from ai.constants import CONST_TASK_DATA_PATH
-for d in (CONST_TASK_DATA_PATH, os.environ['HOME'], os.environ['UV_CACHE_DIR'], 'cache', sysconfig.get_paths()['purelib']):
+for d in (CONST_TASK_DATA_PATH, os.environ['HOME'], os.environ['UV_CACHE_DIR'], os.environ['TIKTOKEN_CACHE_DIR'], 'cache', sysconfig.get_paths()['purelib']):
     tempfile.NamedTemporaryFile(dir=d).close()
 # A launch's own folder is made under the engine's: envs/<launch id>
 os.makedirs('envs', exist_ok=True)
@@ -128,4 +131,25 @@ from depends import depends
 depends('$first')
 print('another uid writes what a run writes and installs $first')
 "
-echo "$image: engine probe passed, $total requirement files installed offline, another uid works"
+
+# tiktoken's encodings ship in the image (TIKTOKEN_CACHE_DIR): every encoding
+# tiktoken knows loads from there with no network, as a task's uid, with
+# tiktoken installed from the cache as a run that uses the chunker installs it.
+# A miss would reach for openaipublic.blob.core.windows.net, which a task's
+# network may not reach.
+echo "Loading tiktoken's encodings in $image with no network..."
+chunker=nodes/chunker/requirements.txt
+if ! printf '%s\n' "$warmed" | grep -qxF "$chunker"; then
+    echo "FATAL: $chunker is not among the warmed requirement files, and nothing else installs tiktoken here"
+    exit 1
+fi
+install_offline "$chunker" '
+import sys
+sys.path.insert(0, target_dir())
+import tiktoken
+names = tiktoken.list_encoding_names()
+for name in names:
+    tiktoken.get_encoding(name)
+print("tiktoken loads %d encodings with no network: %s" % (len(names), ", ".join(names)))' \
+    --user 4321:4321 --group-add 1000
+echo "$image: engine probe passed, $total requirement files installed offline, another uid works, tiktoken's encodings load offline"

@@ -486,10 +486,10 @@ def test_d08_object_identity_and_metadata(live_bot):
     assert len(target.pipes) == 3
     assert target.names == [str(message.id), f'{message.id}:0', f'{message.id}:1']
     channel_id = message.channel.id
-    assert target.pipes[0].url == f'discord://{channel_id}/{message.id}'
+    assert target.pipes[0].url == f'rocketride.discord://{channel_id}/{message.id}'
     assert [pipe.url for pipe in target.pipes[1:]] == [
-        f'discord://{channel_id}/{message.id}/{attachments[0].id}',
-        f'discord://{channel_id}/{message.id}/{attachments[1].id}',
+        f'rocketride.discord://{channel_id}/{message.id}/{attachments[0].id}',
+        f'rocketride.discord://{channel_id}/{message.id}/{attachments[1].id}',
     ]
     assert [pipe.meta['groupIndex'] for pipe in target.pipes] == [0, 1, 2]
     assert {pipe.meta['groupSize'] for pipe in target.pipes} == {3}

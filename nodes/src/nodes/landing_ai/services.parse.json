@@ -1,7 +1,7 @@
 {
 	"title": "Landing.ai Parse",
 	"version": "1.0.0",
-	"protocol": "landing_ai_parse://",
+	"protocol": "rocketride.landing_ai_parse://",
 	"classType": ["data"],
 	"capabilities": [],
 	"register": "filter",

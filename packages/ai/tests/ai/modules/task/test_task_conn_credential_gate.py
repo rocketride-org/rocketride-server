@@ -791,11 +791,11 @@ async def test_an_open_racing_the_cleanup_never_leaves_a_handle(store_backend):
     release = asyncio.Event()
     close_handles = conn._server.store.close_all_handles
 
-    async def slow_close(connection_id):
+    async def slow_close(connection_id, **options):
         # Hold the cleanup open after the identity was cleared
         in_cleanup.set()
         await release.wait()
-        await close_handles(connection_id)
+        await close_handles(connection_id, **options)
 
     conn._server.store.close_all_handles = slow_close
 
@@ -850,10 +850,10 @@ async def test_a_request_during_a_replacing_auth_is_told_to_retry_and_creates_no
     release = asyncio.Event()
     close_handles = conn._server.store.close_all_handles
 
-    async def slow_close(connection_id):
+    async def slow_close(connection_id, **options):
         in_cleanup.set()
         await release.wait()
-        await close_handles(connection_id)
+        await close_handles(connection_id, **options)
 
     conn._server.store.close_all_handles = slow_close
 
@@ -889,10 +889,10 @@ async def test_an_auth_during_cleanup_waits_and_starts_on_a_clean_session(store_
     order = []
     close_handles = conn._server.store.close_all_handles
 
-    async def slow_close(connection_id):
+    async def slow_close(connection_id, **options):
         in_cleanup.set()
         await release.wait()
-        await close_handles(connection_id)
+        await close_handles(connection_id, **options)
         order.append('closed')
 
     conn._server.store.close_all_handles = slow_close
@@ -1145,10 +1145,10 @@ async def test_a_handler_answering_while_a_replacing_auth_ends_the_old_session_a
     release = asyncio.Event()
     close_handles = conn._server.store.close_all_handles
 
-    async def slow_close(connection_id):
+    async def slow_close(connection_id, **options):
         in_cleanup.set()
         await release.wait()
-        await close_handles(connection_id)
+        await close_handles(connection_id, **options)
 
     conn._server.store.close_all_handles = slow_close
 

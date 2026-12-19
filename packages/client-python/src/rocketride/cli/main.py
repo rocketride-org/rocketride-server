@@ -54,6 +54,7 @@ import asyncio
 import os
 import re
 import sys
+from typing import List, Set
 
 from .utils.common import positive_count
 from .utils.env import (
@@ -65,11 +66,87 @@ from .utils.env import (
 )
 
 
+#: The shared ``--json`` option, and its file-less form: a bare ``--json`` is read as ``--json=-`` (stdout).
+_JSON_FLAG = '--json'
+_JSON_TO_STDOUT = '--json=-'
+
+
 class _Parser(argparse.ArgumentParser):
-    """A parser that refuses an abbreviated flag (`--ur` is not `--uri`); every subparser gets this class."""
+    """
+    The parser every command uses (subparsers get this class too).
+
+    It refuses an abbreviated flag (``--ur`` is not ``--uri``), and on a
+    parser that carries the shared ``--json`` option it reads a bare
+    ``--json`` as ``--json=-``: the option's file is named only as
+    ``--json=FILE``, so ``--json a.pipe b.pipe`` never takes ``a.pipe`` as
+    the file to write the result to.
+    """
 
     def __init__(self, *args, **kwargs):
+        """Build the parser with abbreviated flags refused."""
         super().__init__(*args, **{**kwargs, 'allow_abbrev': False})
+
+    def parse_known_args(self, args=None, namespace=None):
+        """
+        Parse this parser's part of the command line, a bare shared ``--json`` read as stdout.
+
+        argparse hands a subcommand's parser the arguments after its name
+        through this method, so each parser rewrites only its own part.
+
+        Args:
+            args: The arguments to parse (None: the process's command line).
+            namespace: The namespace to fill.
+
+        Returns:
+            The (namespace, unparsed arguments) pair argparse returns.
+        """
+        # Only a parser carrying the shared option (an optional value) rewrites: diff's own --json is a plain flag
+        shared_json = any(
+            _JSON_FLAG in action.option_strings and action.nargs == argparse.OPTIONAL for action in self._actions
+        )
+        if args is not None and shared_json:
+            # Everything after a REMAINDER option (start/upload --args) belongs to the pipeline
+            remainder = {
+                flag for action in self._actions if action.nargs == argparse.REMAINDER for flag in action.option_strings
+            }
+            args = _bare_json_to_stdout(list(args), remainder)
+        return super().parse_known_args(args, namespace)
+
+
+def _bare_json_to_stdout(args: List[str], remainder_flags: Set[str]) -> List[str]:
+    """
+    Rewrite every bare ``--json`` in a command line to ``--json=-``.
+
+    The option takes an optional value, and argparse would read the next
+    argument as that value even when it is a positional (a file to
+    validate). ``--json -`` names stdout as ``--json=-`` does, so the pair
+    is rewritten to ``--json=-`` and the ``-`` is never left as a positional.
+    The rewrite stops at ``--`` and at an option that takes the rest of the
+    line, whose arguments are not the CLI's.
+
+    Args:
+        args: One parser's part of the command line.
+        remainder_flags: The option strings of options that take every argument after them.
+
+    Returns:
+        The command line with each bare ``--json`` (and a ``-`` right after it) before those stops rewritten.
+    """
+    rewritten: List[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        # Past here every argument is a positional or another program's: kept as they are
+        if arg == '--' or arg in remainder_flags:
+            rewritten.extend(args[index:])
+            break
+        if arg == _JSON_FLAG:
+            # A bare --json is stdout; a '-' right after it names stdout too, and is taken with it
+            rewritten.append(_JSON_TO_STDOUT)
+            index += 2 if index + 1 < len(args) and args[index + 1] == '-' else 1
+            continue
+        rewritten.append(arg)
+        index += 1
+    return rewritten
 
 
 def _add_connection_args(parser: argparse.ArgumentParser, *, json_arg: bool = True) -> None:
@@ -79,7 +156,7 @@ def _add_connection_args(parser: argparse.ArgumentParser, *, json_arg: bool = Tr
 
     Args:
         parser: The subcommand parser to extend.
-        json_arg: Whether to add the shared ``--json [FILE]`` option. Pass
+        json_arg: Whether to add the shared ``--json[=FILE]`` option. Pass
             False for a command that defines its own ``--json`` as a plain
             format flag rather than the shared result envelope (argparse
             would otherwise reject the duplicate option string), or for one
@@ -148,18 +225,22 @@ def _registry_version(text: str) -> int:
 
 def _add_json_arg(parser: argparse.ArgumentParser) -> None:
     """
-    Add the ``--json [FILE]`` option (bare = JSON on stdout).
+    Add the shared ``--json`` option: bare for JSON on stdout, ``--json=FILE`` for a file.
+
+    The value is optional, so argparse alone would take the next argument as
+    the file; ``_Parser.parse_known_args`` reads a bare ``--json`` as
+    ``--json=-`` before argparse sees it.
 
     Args:
         parser: The subcommand parser to extend.
     """
     parser.add_argument(
-        '--json',
+        _JSON_FLAG,
         nargs='?',
         const='-',
         default=None,
         metavar='FILE',
-        help='Output the result as a JSON value (to stdout, or to FILE)',
+        help='Output the result as a JSON value: --json on stdout, --json=FILE to FILE',
     )
 
 
@@ -291,7 +372,7 @@ def setup_parser() -> argparse.ArgumentParser:
     # ── otel ─────────────────────────────────────────────────────────────
     # A long-running foreground bridge: it streams to an OTLP collector and
     # emits no JSON result, so it takes the connection args without the
-    # shared --json [FILE] option.
+    # shared --json[=FILE] option.
     otel_parser = subparsers.add_parser(
         'otel',
         help='Export pipeline traces and metrics to an OpenTelemetry collector',
@@ -345,7 +426,7 @@ def setup_parser() -> argparse.ArgumentParser:
     otel_parser.add_argument(
         '--insecure',
         action='store_true',
-        help='Allow exporting OTLP credential headers over cleartext transport to a '
+        help='Allow exporting OTLP credentials (headers or endpoint-URL credentials) over cleartext transport to a '
         'non-loopback collector (default: refuse; also ROCKETRIDE_OTEL_ALLOW_INSECURE=1)',
     )
 
@@ -372,7 +453,7 @@ def setup_parser() -> argparse.ArgumentParser:
     # This command is intentionally *local only*: it never contacts the engine
     # or the network, so it does NOT take the shared --uri/--apikey connection
     # arguments (_add_connection_args) that every other command uses, and its
-    # --json is a plain format flag rather than the shared --json [FILE].
+    # --json is a plain format flag rather than the shared --json[=FILE].
     diff_parser = subparsers.add_parser(
         'diff',
         help='Semantic diff of two .pipe pipeline files (local; no server)',

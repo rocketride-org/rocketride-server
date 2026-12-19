@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_gmi_cloud://",
+	"protocol": "rocketride.llm_gmi_cloud://",
 	//
 	// Required:
 	//		Class type of the node - what it does

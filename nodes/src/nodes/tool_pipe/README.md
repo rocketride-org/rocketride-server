@@ -24,8 +24,10 @@ The sub-pipeline run is fully isolated. After the input is routed, the sub-pipel
 flushed (`closing`) and closed in **dependency order** — a join is flushed only after all
 of its upstream branches, so a diamond sub-pipeline (two branches feeding one join)
 returns the merged output of both branches, not just the first. The flush completes before
-the response value is read. Those response entries are snapshotted and then removed so
-they don't leak into the parent pipeline. The node has no external Python dependencies
+the response value is read. Each invocation runs on a new object of its own, so the
+sub-pipeline's response entries are written to that object and never reach the parent
+pipeline's; the node reads that object's response and returns the configured value, and
+removes nothing from it. The node has no external Python dependencies
 (`requirements.txt` is empty).
 
 ---

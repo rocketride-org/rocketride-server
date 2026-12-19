@@ -9,7 +9,7 @@
 	// Required:
 	//		The endpoint protocol
 	//
-	"protocol": "agent_llamaindex://",
+	"protocol": "rocketride.agent_llamaindex://",
 	//
 	// Required:
 	//		Class type of the node: agent (runs on the questions lane) and

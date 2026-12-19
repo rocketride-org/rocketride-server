@@ -3,7 +3,7 @@
 	"cases": [
 		{
 			"name": "aws with no url: the public endpoint",
-			"service": "aws",
+			"service": "rocketride.aws",
 			"connection": {
 				"type": "s3",
 				"origin": "https://s3.us-east-1.amazonaws.com",
@@ -45,7 +45,7 @@
 		},
 		{
 			"name": "aws in eu-west-1 with its access key written",
-			"service": "aws",
+			"service": "rocketride.aws",
 			"connection": {
 				"type": "s3",
 				"origin": "https://s3.eu-west-1.amazonaws.com",
@@ -87,7 +87,7 @@
 		},
 		{
 			"name": "aws with a custom url, as written",
-			"service": "aws",
+			"service": "rocketride.aws",
 			"connection": {
 				"type": "s3",
 				"origin": "https://s3.us-west-2.amazonaws.com",
@@ -126,7 +126,7 @@
 		},
 		{
 			"name": "objstore with a trailing slash on its url: kept, as the old concatenation kept it",
-			"service": "objstore",
+			"service": "rocketride.objstore",
 			"connection": {
 				"type": "s3",
 				"origin": "https://minio.example.com",
@@ -165,7 +165,7 @@
 		},
 		{
 			"name": "objstore with a port",
-			"service": "objstore",
+			"service": "rocketride.objstore",
 			"connection": {
 				"type": "s3",
 				"origin": "http://127.0.0.1:9000",
@@ -204,7 +204,7 @@
 		},
 		{
 			"name": "objstore with a url written without its scheme (useSSL chose it)",
-			"service": "objstore",
+			"service": "rocketride.objstore",
 			"connection": {
 				"type": "s3",
 				"origin": "https://minio.internal:9000",
@@ -243,7 +243,7 @@
 		},
 		{
 			"name": "objstore whose connection is for another port: another store, no pin",
-			"service": "objstore",
+			"service": "rocketride.objstore",
 			"connection": {
 				"type": "s3",
 				"origin": "http://127.0.0.1:9001",
@@ -282,7 +282,7 @@
 		},
 		{
 			"name": "aws with no url whose connection is a MinIO: another store, no pin",
-			"service": "aws",
+			"service": "rocketride.aws",
 			"connection": {
 				"type": "s3",
 				"origin": "http://127.0.0.1:9000",
@@ -324,7 +324,7 @@
 		},
 		{
 			"name": "aws whose connection holds another access key: its key, so one full scan, as changing the key did",
-			"service": "aws",
+			"service": "rocketride.aws",
 			"connection": {
 				"type": "s3",
 				"origin": "https://s3.us-east-1.amazonaws.com",
@@ -366,7 +366,7 @@
 		},
 		{
 			"name": "azure with the default endpoint suffix",
-			"service": "azure",
+			"service": "rocketride.azure",
 			"connection": {
 				"type": "azure_blob",
 				"origin": "https://acmedata.blob.core.windows.net",
@@ -405,7 +405,7 @@
 		},
 		{
 			"name": "azure in a sovereign cloud",
-			"service": "azure",
+			"service": "rocketride.azure",
 			"connection": {
 				"type": "azure_blob",
 				"origin": "https://acmedata.blob.core.chinacloudapi.cn",
@@ -444,7 +444,7 @@
 		},
 		{
 			"name": "azure whose connection is for another account: no pin",
-			"service": "azure",
+			"service": "rocketride.azure",
 			"connection": {
 				"type": "azure_blob",
 				"origin": "https://otheraccount.blob.core.windows.net",

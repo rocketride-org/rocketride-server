@@ -71,7 +71,7 @@ export class BillingApi {
 	 * Stripe product internally and calls `stripe.Price.list()` so pricing
 	 * changes in the Stripe dashboard are reflected immediately.
 	 *
-	 * @param appId - App identifier (e.g. "rocketride.pipeBuilder").
+	 * @param appId - App identifier ("rocketride.platform" for RocketRide's own plans).
 	 * @returns Array of AppPrice rows from the local database.
 	 */
 	async getProductPrices(appId: string): Promise<AppPrice[]> {
@@ -219,7 +219,7 @@ export class BillingApi {
 	 * before the response is returned.
 	 *
 	 * @param orgId      - Organisation UUID that owns the subscription.
-	 * @param appId      - App whose plan is changing (e.g. "rocketride.pipeBuilder").
+	 * @param appId      - App whose plan is changing ("rocketride.platform" for RocketRide's own plans).
 	 * @param newPriceId - Stripe price_* identifier for the target plan.
 	 * @returns Object with status, new plan details, and subscription ID.
 	 */
@@ -521,6 +521,27 @@ export class BillingApi {
 			subcommand: 'credits_checkout',
 			orgId,
 			packId,
+			returnUrl,
+		});
+	}
+
+	/**
+	 * Starts a hosted Stripe Checkout session for a token top-up pack, named by
+	 * its Stripe price id. Unlike {@link purchaseTopup} it needs no card on file
+	 * and no subscription: the buyer pays in Checkout and is sent back to
+	 * `returnUrl`; the tokens are credited when Stripe confirms the payment.
+	 * Org admins only.
+	 *
+	 * @param orgId     - Organisation UUID that the tokens belong to.
+	 * @param priceId   - Stripe price_* identifier of the top-up pack.
+	 * @param returnUrl - Where Stripe sends the buyer after payment.
+	 * @returns Object with the Stripe checkout URL.
+	 */
+	async createTopupCheckout(orgId: string, priceId: string, returnUrl: string): Promise<{ url: string }> {
+		return this.client.call<{ url: string }>('rrext_account_billing', {
+			subcommand: 'credits_checkout',
+			orgId,
+			priceId,
 			returnUrl,
 		});
 	}
