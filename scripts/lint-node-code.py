@@ -167,6 +167,14 @@ MUTABLE_FACTORIES = {
     'WeakValueDictionary',
     'WeakKeyDictionary',
     'WeakSet',
+    'Cache',
+    'FIFOCache',
+    'LFUCache',
+    'LRUCache',
+    'RRCache',
+    'TTLCache',
+    'TLRUCache',
+    'SimpleNamespace',
 }
 
 #: Methods that mutate a container in place.
@@ -1228,11 +1236,19 @@ def root_name(node: ast.AST) -> Optional[str]:
             return None
 
 
-def is_mutable(expr: Optional[ast.AST]) -> bool:
-    """True when ``expr`` builds a mutable container."""
+def is_mutable(expr: Optional[ast.AST], imports: Optional[Dict[str, str]] = None) -> bool:
+    """True when ``expr`` builds a mutable container or attribute holder."""
     if isinstance(expr, (ast.Dict, ast.List, ast.Set, ast.DictComp, ast.ListComp, ast.SetComp)):
         return True
-    return call_name(expr) in MUTABLE_FACTORIES
+    if not isinstance(expr, ast.Call):
+        return False
+    if call_name(expr) in MUTABLE_FACTORIES:
+        return True
+    spelled = dotted_name(expr.func)
+    if not spelled:
+        return False
+    resolved = resolve_imported(spelled, imports) if imports else spelled
+    return resolved == 'threading.local' or resolved.rsplit('.', 1)[-1] in MUTABLE_FACTORIES
 
 
 def mentions_names(expr: ast.AST, names: Set[str], tainted: Set[str]) -> bool:
@@ -3023,16 +3039,35 @@ class FileLint:
 
     def module_cache(self) -> None:
         """Module-level containers written from functions, globals rebound from config, memoised config."""
-        # Step 1: the module-level names bound to a mutable container.
+        imports = file_imports(self.tree)
+        # Step 1: module-level bindings, mutable containers, and helper-class mutable containers.
         containers: Dict[str, ast.AST] = {}
+        module_bindings: Set[str] = set()
+        class_containers: Dict[Tuple[str, str], ast.AST] = {}
         for stmt in self.tree.body:
-            if isinstance(stmt, ast.Assign) and is_mutable(stmt.value):
+            if isinstance(stmt, ast.Assign):
+                mutable = is_mutable(stmt.value, imports)
                 for t in stmt.targets:
                     for name in assigned_names(t):
-                        containers[name] = stmt
-            elif isinstance(stmt, ast.AnnAssign) and is_mutable(stmt.value):
+                        module_bindings.add(name)
+                        if mutable:
+                            containers[name] = stmt
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                mutable = is_mutable(stmt.value, imports)
                 for name in assigned_names(stmt.target):
-                    containers[name] = stmt
+                    module_bindings.add(name)
+                    if mutable:
+                        containers[name] = stmt
+            elif isinstance(stmt, ast.ClassDef):
+                for cstmt in stmt.body:
+                    value = assigned_value(cstmt)
+                    if value is None:
+                        continue
+                    roots = cstmt.targets if isinstance(cstmt, ast.Assign) else [cstmt.target]
+                    for root in roots:
+                        for attr, item in paired_values(root, value):
+                            if is_mutable(item, imports):
+                                class_containers[(stmt.name, attr)] = cstmt
 
         # Step 2: any function that writes one of them keeps state at module scope.
         # A name the function (or an enclosing one) binds itself is not the module's.
@@ -3040,27 +3075,62 @@ class FileLint:
         for func, bound in function_scopes(self.tree):
             inner = comprehension_bound(func)
             for sub in own_nodes(func):
-                written = [
-                    t.value.id
-                    for t in write_targets(sub)
-                    if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name)
-                ]
-                if (
-                    isinstance(sub, ast.Call)
-                    and isinstance(sub.func, ast.Attribute)
-                    and sub.func.attr in MUTATORS
-                    and isinstance(sub.func.value, ast.Name)
-                ):
-                    written.append(sub.func.value.id)
+                written_direct: List[str] = []
+                written_mutator: List[str] = []
+                written_class: List[Tuple[str, str]] = []
+                for t in write_targets(sub):
+                    if isinstance(t, (ast.Subscript, ast.Attribute)) and isinstance(t.value, ast.Name):
+                        written_direct.append(t.value.id)
+                    elif (
+                        isinstance(t, (ast.Subscript, ast.Attribute))
+                        and isinstance(t.value, ast.Attribute)
+                        and isinstance(t.value.value, ast.Name)
+                    ):
+                        written_class.append((t.value.value.id, t.value.attr))
+                if isinstance(sub, ast.Call):
+                    if isinstance(sub.func, ast.Attribute) and sub.func.attr in MUTATORS:
+                        if isinstance(sub.func.value, ast.Name):
+                            written_mutator.append(sub.func.value.id)
+                        elif isinstance(sub.func.value, ast.Attribute) and isinstance(sub.func.value.value, ast.Name):
+                            written_class.append((sub.func.value.value.id, sub.func.value.attr))
+                    elif isinstance(sub.func, ast.Name) and sub.func.id == 'setattr' and sub.args:
+                        if isinstance(sub.args[0], ast.Name):
+                            written_direct.append(sub.args[0].id)
+                        elif isinstance(sub.args[0], ast.Attribute) and isinstance(sub.args[0].value, ast.Name):
+                            written_class.append((sub.args[0].value.id, sub.args[0].attr))
                 # A comprehension's own target of that spelling is not the module's container
                 local = inner.get(id(sub), ())
-                for name in written:
+                for name in written_direct:
+                    if name in module_bindings and name not in bound and name not in local and name not in reported:
+                        reported.add(name)
+                        self.add(
+                            'module-cache',
+                            sub,
+                            f'module-level container "{name}" is written from function code: module scope is '
+                            'shared by every control; keep per-control objects on the IGlobal',
+                        )
+                for name in written_mutator:
                     if name in containers and name not in bound and name not in local and name not in reported:
                         reported.add(name)
                         self.add(
                             'module-cache',
                             sub,
                             f'module-level container "{name}" is written from function code: module scope is '
+                            'shared by every control; keep per-control objects on the IGlobal',
+                        )
+                for cls_name, attr in written_class:
+                    key = f'{cls_name}.{attr}'
+                    if (
+                        (cls_name, attr) in class_containers
+                        and cls_name not in bound
+                        and cls_name not in local
+                        and key not in reported
+                    ):
+                        reported.add(key)
+                        self.add(
+                            'module-cache',
+                            sub,
+                            f'class-level container "{key}" is written from function code: class scope is '
                             'shared by every control; keep per-control objects on the IGlobal',
                         )
 
@@ -3148,6 +3218,7 @@ class FileLint:
 
     def class_mutable(self) -> None:
         """Mutable containers in the class body of an IGlobal / IInstance."""
+        imports = file_imports(self.tree)
         for cls in ast.walk(self.tree):
             if not isinstance(cls, ast.ClassDef) or not cls.name.endswith(NODE_CLASSES):
                 continue
@@ -3158,7 +3229,7 @@ class FileLint:
                 roots = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 for root in roots:
                     for name, item in paired_values(root, value):
-                        if is_mutable(item):
+                        if is_mutable(item, imports):
                             self.add(
                                 'class-mutable',
                                 stmt,

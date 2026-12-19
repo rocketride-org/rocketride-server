@@ -5780,3 +5780,52 @@ class Client:
         return await self.session.get(url, **self._outbound)
 """
     assert _lines(outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source}))) == found
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'from cachetools import TTLCache\n_C = TTLCache(64, 300)\nclass IGlobal:\n    def beginGlobal(self):\n        _C[self.config.url] = object()\n',
+        'import cachetools\n_C = cachetools.LRUCache(64)\nclass IGlobal:\n    def beginGlobal(self):\n        _C[self.config.url] = object()\n',
+        'import threading\n_L = threading.local()\nclass IGlobal:\n    def beginGlobal(self):\n        _L.url = self.config.url\n',
+        'from types import SimpleNamespace\n_S = SimpleNamespace(url=None)\nclass IGlobal:\n    def beginGlobal(self):\n        _S.url = self.config.url\n',
+        'class Registry:\n    by_url = {}\nclass IGlobal:\n    def beginGlobal(self):\n        Registry.by_url[self.config.url] = object()\n',
+    ],
+    ids=['ttlcache', 'lrucache', 'threading-local', 'simplenamespace', 'helper-class-container'],
+)
+def test_non_builtin_module_caches_and_helper_class_containers_are_refused(tmp_path, body):
+    node = write_node(tmp_path, {'IGlobal.py': body})
+    assert rules(node) == ['module-cache']
+
+
+def test_class_mutable_catches_cachetools_and_aliased_containers(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': (
+                'from cachetools import TTLCache\n'
+                'from collections import OrderedDict as OD\n'
+                'class IGlobal:\n'
+                '    clients = TTLCache(64, 300)\n'
+                '    ordered = OD()\n'
+            )
+        },
+    )
+    assert rules(node) == ['class-mutable', 'class-mutable']
+
+
+def test_module_level_event_clear_is_not_flagged_as_module_cache(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': (
+                'import threading\n'
+                '_STOP = threading.Event()\n'
+                'class IGlobal:\n'
+                '    def beginGlobal(self):\n'
+                '        _STOP.clear()\n'
+            )
+        },
+    )
+    assert rules(node) == []
+
