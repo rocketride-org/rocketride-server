@@ -137,8 +137,7 @@ def test_resolve_endpoint_preserves_query_and_fragment():
         == 'http://127.0.0.1:14390/otel/v1/traces?sig=abc'
     )
     assert (
-        _resolve_endpoint('http://127.0.0.1:14390?sig=abc', 'v1/traces')
-        == 'http://127.0.0.1:14390/v1/traces?sig=abc'
+        _resolve_endpoint('http://127.0.0.1:14390?sig=abc', 'v1/traces') == 'http://127.0.0.1:14390/v1/traces?sig=abc'
     )
 
 

@@ -2217,7 +2217,9 @@ async def test_data_frames_stamp_resolved_rung_and_version(catalog, engines, res
     control.version = 3
     conn = _conn_as(ts, control, _unattended('team-1'), 1)
 
-    opened = await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain', token=control.control_id)
+    opened = await _frame(
+        conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain', token=control.control_id
+    )
     assert opened['resolved'] == '@team'
     assert opened['team'] == 'team-1'
     assert opened['version'] == 3

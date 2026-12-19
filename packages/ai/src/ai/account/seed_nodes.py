@@ -525,9 +525,7 @@ def _package_matches(data: bytes, module_id: str, files: Dict[str, bytes]) -> bo
         return False
 
 
-async def _stored_package_intact(
-    org_id: str, row: Dict[str, Any], module_id: str, files: Dict[str, bytes]
-) -> bool:
+async def _stored_package_intact(org_id: str, row: Dict[str, Any], module_id: str, files: Dict[str, bytes]) -> bool:
     """Whether a seed row's stored ``package.rrnode`` exists and holds ``files`` intact."""
     from ai.account.node_deploy import read_package
     from ai.account.store import StorageNotFoundError
@@ -636,9 +634,7 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
                 return False
             debug(f'[seed_nodes] restored the public binding of {node_id} v{version}')
             return True
-        warning(
-            f'[seed_nodes] {node_id} v{seed.get("version")} package is missing or damaged; seeding a fresh version'
-        )
+        warning(f'[seed_nodes] {node_id} v{seed.get("version")} package is missing or damaged; seeding a fresh version')
 
     # Step 3: mint the version
     registered = await seed_node(account, org_id, entry, actor, files, digest)

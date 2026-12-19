@@ -470,7 +470,13 @@ async def test_use_after_choosing_a_new_connection_starts_a_new_control_instead_
             'prompt_1': NodeCredential(
                 account,
                 NodeScopes(),
-                {'node': 'prompt_1', 'control': ctrl.control_id, 'type': account.provider, 'scopes': [], 'connection': CONNECTION},
+                {
+                    'node': 'prompt_1',
+                    'control': ctrl.control_id,
+                    'type': account.provider,
+                    'scopes': [],
+                    'connection': CONNECTION,
+                },
             )
         }
 

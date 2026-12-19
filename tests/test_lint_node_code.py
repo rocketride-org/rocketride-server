@@ -5828,4 +5828,3 @@ def test_module_level_event_clear_is_not_flagged_as_module_cache(tmp_path):
         },
     )
     assert rules(node) == []
-

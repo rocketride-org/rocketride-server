@@ -1347,9 +1347,7 @@ async def test_wildcard_summary_catchup_skips_ended_targets_and_uses_status_view
 
     # Pipe-scoped wildcard subscription must NOT send task-wide SUMMARY catch-up for live controls
     pipe_conn = _make_conn(account_info=_account_info(), server=server)
-    await MonitorCommands.set_monitor(
-        pipe_conn, project_id='proj-1', source='*', pipe_id=42, type=EVENT_TYPE.SUMMARY
-    )
+    await MonitorCommands.set_monitor(pipe_conn, project_id='proj-1', source='*', pipe_id=42, type=EVENT_TYPE.SUMMARY)
     pipe_conn.send_event.assert_awaited_once()
     assert pipe_conn.send_event.await_args.kwargs['body']['state'] == TASK_STATE.NONE.value
 
