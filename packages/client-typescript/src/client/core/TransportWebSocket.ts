@@ -54,7 +54,7 @@ type UniversalWebSocket = WebSocket | NodeWsInstance;
  * `CONST_WEB_WS_MAX_SIZE`, the Python SDK's `CONST_WS_MAX_SIZE` (250 MiB). A
  * message over it makes the server close the connection (code 1009).
  */
-const WS_MAX_MESSAGE_BYTES = 250 * 1024 * 1024;
+export const WS_MAX_MESSAGE_BYTES = 250 * 1024 * 1024;
 
 interface ConnectionEpoch {
 	readonly generation: number;

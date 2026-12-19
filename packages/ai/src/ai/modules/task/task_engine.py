@@ -5381,24 +5381,30 @@ class TaskEngine(DAPBase):
             control_key: The releasing control's registry key.
             reason: Why the control released its hold (e.g. ``'user'``, ``'ttl'``, ``'restart'``).
         """
-        async with self._run_log_open_lock:
-            if self._run_logs_ending or not self.is_live:
-                return
-            writer = self._run_logs.pop(control_key, None)
+        if self._run_logs_ending or not self.is_live:
+            return
+        if not self._run_log_open_lock.locked() and control_key not in self._run_logs:
             self._run_log_failed.discard(control_key)
-            if writer is None or any(other is writer for other in self._run_logs.values()):
-                return
-            # A remaining holder on the same continuum may have joined without yet opening a _run_logs entry
-            for holder_key in self._holds:
-                if holder_key in self._run_logs:
-                    continue
-                if self._continuum_key_for(holder_key) == writer.key:
-                    self._run_logs[holder_key] = writer
-                    return
-            writer.mark_ending()
+            return
+
         outcome = 'ok' if reason == 'ttl' else 'cancelled'
 
         async def _finish() -> None:
+            async with self._run_log_open_lock:
+                if self._run_logs_ending or not self.is_live:
+                    return
+                writer = self._run_logs.pop(control_key, None)
+                self._run_log_failed.discard(control_key)
+                if writer is None or any(other is writer for other in self._run_logs.values()):
+                    return
+                # A remaining holder on the same continuum may have joined without yet opening a _run_logs entry
+                for holder_key in self._holds:
+                    if holder_key in self._run_logs:
+                        continue
+                    if self._continuum_key_for(holder_key) == writer.key:
+                        self._run_logs[holder_key] = writer
+                        return
+                writer.mark_ending()
             try:
                 await writer.end_run(outcome, '', reason=reason)
             except Exception as e:

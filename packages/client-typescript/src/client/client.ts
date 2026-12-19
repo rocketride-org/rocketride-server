@@ -24,7 +24,7 @@
 
 import { normalizeSignupProperties } from './signup.js';
 import type { PkceCredential } from './types/signup.js';
-import { TransportWebSocket } from './core/TransportWebSocket.js';
+import { TransportWebSocket, WS_MAX_MESSAGE_BYTES } from './core/TransportWebSocket.js';
 import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { observeRejection } from './core/DAPBase.js';
@@ -2978,20 +2978,39 @@ export class RocketRideClient extends DAPClient {
 					upload_time: 0,
 				});
 
-				// Step 3: Transfer data (send application/json whole because the server's
-				// json lane parses each write frame independently)
-				if (mimeBase === 'application/json') {
+				// Step 3: Transfer data (keep application/json as one logical value when
+				// within the server's value limit, using writeStreamed over STREAM_CHUNK
+				// so each wire frame stays under the transport limit)
+				const singleFrameJsonLimit = WS_MAX_MESSAGE_BYTES - 64 * 1024;
+				const emitWriteProgress = (): void => {
+					sendUploadEvent({
+						action: 'write',
+						filepath: file.name,
+						bytes_sent: bytesUploaded,
+						file_size: fileSize,
+						upload_time: (Date.now() - startTime) / 1000,
+					});
+				};
+				const useWholeJson = mimeBase === 'application/json' && fileSize <= (this._streams ? WS_MAX_MESSAGE_BYTES : singleFrameJsonLimit);
+				if (useWholeJson) {
 					const payload = new Uint8Array(await file.arrayBuffer());
 					if (payload.length > 0) {
-						await pipe.write(payload);
-						bytesUploaded += payload.length;
-						sendUploadEvent({
-							action: 'write',
-							filepath: file.name,
-							bytes_sent: bytesUploaded,
-							file_size: fileSize,
-							upload_time: (Date.now() - startTime) / 1000,
-						});
+						if (this._streams && payload.length > STREAM_CHUNK) {
+							await pipe.writeStreamed(payload);
+							bytesUploaded += payload.length;
+							emitWriteProgress();
+						} else if (payload.length <= singleFrameJsonLimit) {
+							await pipe.write(payload);
+							bytesUploaded += payload.length;
+							emitWriteProgress();
+						} else {
+							for (let offset = 0; offset < payload.length; offset += STREAM_CHUNK) {
+								const chunk = payload.subarray(offset, offset + STREAM_CHUNK);
+								await pipe.write(chunk);
+								bytesUploaded += chunk.length;
+								emitWriteProgress();
+							}
+						}
 					}
 				} else {
 					const reader = file.stream().getReader();
@@ -3002,15 +3021,7 @@ export class RocketRideClient extends DAPClient {
 
 							await pipe.write(value);
 							bytesUploaded += value.length;
-
-							// Send progress updates during transfer
-							sendUploadEvent({
-								action: 'write',
-								filepath: file.name,
-								bytes_sent: bytesUploaded,
-								file_size: fileSize,
-								upload_time: (Date.now() - startTime) / 1000,
-							});
+							emitWriteProgress();
 						}
 					} finally {
 						reader.releaseLock();

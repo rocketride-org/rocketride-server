@@ -1365,3 +1365,31 @@ async def test_wildcard_summary_catchup_skips_ended_targets_and_uses_status_view
     assert [item['id'] for item in sent] == ['t-1']
     first.status_view.assert_called_once()
     second.status_view.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_explicit_control_summary_catchup_sends_terminal_status_after_run_ended():
+    """An explicitly resolved completed control still sends its final status_view() before cleanup."""
+    ended = _control(project_id='proj-1', source='webhook_1', task_id='t-ended', user_id='user-1')
+    ended.run_ended = True
+    ended.address = 'acme.proj-1.webhook_1'
+    ended.task = MagicMock(shared=False)
+    terminal = {'state': TASK_STATE.COMPLETED.value, 'source': 'webhook_1', 'completed': True}
+    ended.status_view = MagicMock(return_value=terminal)
+
+    conn = _make_conn(account_info=_account_info())
+    await MonitorCommands._send_updates(
+        conn,
+        ended,
+        EVENT_TYPE.NONE,
+        EVENT_TYPE.SUMMARY,
+        project_id='proj-1',
+        source='webhook_1',
+    )
+
+    conn.send_event.assert_awaited_once()
+    call = conn.send_event.await_args.kwargs
+    assert call['event'] == 'apaevt_status_update'
+    assert call['id'] == 't-ended'
+    assert call['body'] == terminal
+    ended.status_view.assert_called_once()

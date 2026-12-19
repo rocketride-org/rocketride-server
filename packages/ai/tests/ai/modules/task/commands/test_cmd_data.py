@@ -942,10 +942,14 @@ async def test_a_close_whose_object_failed_counts_a_failed_binding(catalog, engi
     control = await _start(ts, _pipeline())
     conn = _data_conn(ts, control)
     slot = await _opened(ts, conn)
-    monkeypatch.setattr(TaskEngine, '_send_data', AsyncMock(return_value={'body': {'error': 'node raised'}}))
+    send_data = AsyncMock(return_value={'body': {'error': 'node raised'}})
+    monkeypatch.setattr(TaskEngine, '_send_data', send_data)
 
     body = await _frame(conn, subcommand='close', pipeId=slot)
 
+    send_data.assert_awaited_once()
+    forwarded_args = send_data.await_args.args[0]['arguments']
+    assert forwarded_args['subcommand'] == 'close' and forwarded_args['pipeId'] == slot
     assert body['error'] == 'node raised'
     assert body['controlId'] == control.control_id and body['resolved'] == '@spec'
     assert control.open_pipes == {}

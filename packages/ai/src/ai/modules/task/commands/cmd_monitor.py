@@ -578,7 +578,7 @@ class MonitorCommands(DAPConn):
                         still_the_session()
                         endpoints = getattr(self._account_info, 'endpoints', None)
                         if (
-                            not target.run_ended
+                            (control is not None or not target.run_ended)
                             and self._may_monitor(target)
                             and in_endpoint_scope(endpoints, target.address)
                         ):

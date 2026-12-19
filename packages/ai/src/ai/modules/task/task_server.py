@@ -4628,8 +4628,9 @@ class TaskServer(DAPBase):
         confirmed running as failed.
 
         Returns:
-            The control keys rolled back, for teardown to release once final
-            events have been delivered.
+            The remaining rolled-back control keys still pointing at ``engine``
+            (whose spec moved during the failed start), for teardown to release
+            once final events have been delivered.
         """
         self._drop_engine(engine)
 
@@ -4644,13 +4645,15 @@ class TaskServer(DAPBase):
             if control.pipeline is spec:
                 control.task = previous
                 control.moved_to = moved
+                engine.release(control.key)
                 if moved is None:
                     previous.acquire(control.key, control.ttl, control.ages_engine)
                     if previous.dormant_reason == 'crash' and not previous.ages and previous not in listener_engines:
                         listener_engines.append(previous)
-            elif control.moved_to is None:
-                control.moved_to = self._shape_of(engine)
-            rolled_back.append(key)
+            else:
+                if control.moved_to is None:
+                    control.moved_to = self._shape_of(engine)
+                rolled_back.append(key)
         for previous in listener_engines:
             if previous.holds and not previous.ages:
                 self._schedule_listener_restart(previous)
