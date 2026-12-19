@@ -556,12 +556,18 @@ def test_config_node_same_is_the_engines_own_node(monkeypatch):
 )
 def test_job_name_is_a_dns_label_made_of_the_task_id(task_id, stem):
     name = job_name(task_id)
-    assert re.fullmatch(rf'rr-{stem}-[0-9a-f]{{6}}', name)
+    assert re.fullmatch(rf'rr-{stem}-[0-9a-f]{{12}}', name)
     assert len(name) <= 63 - len('-x7k2p')
 
 
 def test_job_name_tells_two_runs_of_a_task_apart():
     assert job_name('proj.src') != job_name('proj.src')
+
+
+def test_job_name_takes_twelve_hex_of_a_new_uuid(monkeypatch):
+    # 48 random bits, as a docker container's name has: two live runs share a name once in 2^48
+    monkeypatch.setattr(k8.uuid, 'uuid4', lambda: k8.uuid.UUID('3fa9c1d27e40' + '0' * 20))
+    assert job_name('proj.src') == 'rr-proj-src-3fa9c1d27e40'
 
 
 @pytest.mark.parametrize(
@@ -958,7 +964,7 @@ async def test_manifest_labels_are_cut_and_the_values_kept_in_annotations():
     await _launcher(cli).start(_spec(task_id='u1.proj src'))
     metadata = cli.manifest()['metadata']
     labels = {'rocketride.task': 'u1.proj_src-ef9c7796', 'rocketride.eas': 'host-a_5565-7fbe1a96'}
-    assert re.fullmatch(r'rr-u1-proj-src-[0-9a-f]{6}', metadata['name'])
+    assert re.fullmatch(r'rr-u1-proj-src-[0-9a-f]{12}', metadata['name'])
     assert metadata['labels'] == labels
     assert metadata['annotations'] == {'rocketride.task-id': 'u1.proj src', 'rocketride.eas-instance': 'host-a:5565'}
     # The pod carries them too: the watch and the sweep select by them
