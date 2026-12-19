@@ -36,6 +36,7 @@ import * as path from 'path';
 import * as glob from 'glob';
 import { Command } from 'commander';
 import { DAPMessage, UPLOAD_RESULT } from '../../client/types';
+import { guessMimeType } from '../../client/mime';
 import { addConnectionOptions, connectClient, envOption, loadPipelineConfig, runCliCommand, formatSize, parsePositiveCount } from '../common';
 
 /**
@@ -374,7 +375,7 @@ export function registerTaskCommands(program: Command): void {
 					const content = fs.readFileSync(filePath);
 					return {
 						file: new File([content], path.basename(filePath), {
-							type: 'application/octet-stream',
+							type: guessMimeType(filePath),
 							lastModified: stats.mtimeMs,
 						}),
 						objinfo: { filepath: filePath, size: stats.size },

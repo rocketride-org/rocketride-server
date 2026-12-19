@@ -282,4 +282,26 @@ describe('rocketride upload: an entry the system cannot stat costs nothing else'
 		expect(process.exitCode).toBe(0);
 		expect(sent.sort()).toEqual(['good.txt', 'linked.txt']);
 	});
+
+	it('guesses MIME types from file extensions instead of sending text files as octet-stream', async () => {
+		const txt = write('note.txt', 'hello');
+		const bin = write('blob.unknownext999', 'raw');
+		const types: Record<string, string> = {};
+		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
+			return {
+				sendFiles: jest.fn(async (files: Array<{ file: File; objinfo: { filepath: string; size: number } }>) => {
+					for (const f of files) {
+						types[path.basename(f.objinfo.filepath)] = f.file.type;
+					}
+					return files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }));
+				}),
+				terminate: jest.fn(async () => undefined),
+			} as unknown as RocketRideClient;
+		});
+
+		await upload(txt, bin);
+
+		expect(process.exitCode).toBe(0);
+		expect(types).toEqual({ 'note.txt': 'text/plain', 'blob.unknownext999': 'application/octet-stream' });
+	});
 });

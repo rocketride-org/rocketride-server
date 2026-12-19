@@ -38,6 +38,7 @@ import { CredentialsApi } from './credentials.js';
 import { DatabaseApi } from './database.js';
 import { DeployApi } from './deploy.js';
 import { refuseNonFinite, refuseUnsafeIntegers } from './json-integers.js';
+import { guessMimeType } from './mime.js';
 import { LogApi } from './log.js';
 import { AuthenticationException, CommandException, ConnectionException, DAPException, LoginAttemptCancelledError, type LoginAttemptCancellationReason, PipeException } from './exceptions/index.js';
 
@@ -2960,7 +2961,7 @@ export class RocketRideClient extends DAPClient {
 				}
 			}
 
-			const finalMimetype = mimetype || file.type || 'application/octet-stream';
+			const finalMimetype = mimetype || file.type || guessMimeType(file.name);
 
 			try {
 				// Step 1: Create and open pipe (waits for server to allocate)
