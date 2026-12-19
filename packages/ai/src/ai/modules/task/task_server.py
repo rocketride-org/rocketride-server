@@ -5959,6 +5959,13 @@ class TaskServer(DAPBase):
         # and the registry key are still derived by the server.
         token_override = args.get('token')
         if token_override is not None:
+            if isinstance(token_override, str) and token_override.startswith(('tk_', 'pk_', 'rr_')):
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    'token overrides the pipeline-id segment of the public run address, not a credential: '
+                    'do not pass a tk_/pk_ task token or rr_ API key here',
+                    field='token',
+                )
             validate_segment(token_override, 'token')
 
         # Identity boundary: the ids that enter the registry key, the monitor

@@ -1775,6 +1775,26 @@ async def test_start_task_refuses_a_token_that_is_not_an_address_segment():
     assert ts._task_control == {LAUNCH_ID: running}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cred', ['tk_5f299eb90d854905', 'pk_5f299eb90d854905', 'rr_5f299eb90d854905'])
+async def test_start_task_refuses_credential_shaped_token_override(cred):
+    """Credential-prefixed strings (tk_/pk_/rr_) are refused as token overrides without echoing them."""
+    ts = _make_server()
+    running = _seed_running_task(ts)
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'token': cred, 'pipeline': _launch_pipeline()}},
+            conn=MagicMock(),
+            **LAUNCH_IDENTITY,
+        )
+
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'token'
+    assert cred not in str(excinfo.value)
+    assert ts._task_control == {LAUNCH_ID: running}
+
+
 @pytest.mark.parametrize(
     'arguments',
     [
