@@ -3984,19 +3984,28 @@ class TaskServer(DAPBase):
         # Step 2: everyone else, by subscription. Snapshot to list() so a
         # connection joining or dropping mid-broadcast does not raise
         # RuntimeError on the next iteration; matches broadcast_server_event.
-        for conn_id, conn in list(self._connections.items()):
-            if conn is opener_conn:
-                continue
+        # Deliver concurrently so one slow monitor cannot head-of-line block
+        # healthy subscribers behind it.
+        async def _deliver_one(conn_id: int, conn: TaskConn) -> None:
             try:
                 await self._send_within(conn_id, conn.send_task_event(event_type, key=key, event=event), what)
-
             except PermissionError:
                 # A normal outcome: the connection may not see this run
-                continue
-
+                return
             except Exception as e:
                 # Log individual monitor failures but continue broadcasting
                 self.debug_message(f'Failed to broadcast event to connection: {e}')
+
+        others = [(cid, conn) for cid, conn in list(self._connections.items()) if conn is not opener_conn]
+        if event_type & EVENT_TYPE.TASK:
+            # Lifecycle events deliver strictly sequentially so every listener sees
+            # one lifecycle transition settle before another begins.
+            for cid, conn in others:
+                await _deliver_one(cid, conn)
+        elif len(others) == 1:
+            await _deliver_one(others[0][0], others[0][1])
+        elif others:
+            await asyncio.gather(*(_deliver_one(cid, conn) for cid, conn in others))
 
     def _for_opener(self, event: Dict[str, Any], opener: int) -> Dict[str, Any]:
         """

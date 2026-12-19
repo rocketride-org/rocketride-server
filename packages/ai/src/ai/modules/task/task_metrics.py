@@ -1113,6 +1113,9 @@ class TaskMetrics:
         if sampler is not None:
             self.sample_interval = max(self.sample_interval, sampler.min_interval)
         self._on_update_callback = on_update_callback
+        # Controls whose shown tokens or advisory counts mutated since the last
+        # engine status poll (covers post-completion >MET* and CPU-share settlements).
+        self._dirty_controls: set[str] = set()
 
         # Per-trace accumulators: traceId -> the owning control and its
         # usage. Fresh with every engine start, like everything here.
@@ -1844,6 +1847,16 @@ class TaskMetrics:
         record = self._in_flight.get(control_key)
         return max(0, record.in_flight) if record is not None else 0
 
+    def active_control_keys(self) -> set[str]:
+        """Registry keys of controls that currently have requests in flight."""
+        return {key for key, record in self._in_flight.items() if record.in_flight > 0}
+
+    def drain_dirty_control_keys(self) -> set[str]:
+        """Pop and return registry keys whose shown tokens or advisory counts mutated."""
+        dirty = set(self._dirty_controls)
+        self._dirty_controls.clear()
+        return dirty
+
     @staticmethod
     def _advance(record: InFlightTime, now: float) -> None:
         """
@@ -2113,6 +2126,8 @@ class TaskMetrics:
         for name, tokens in custom.items():
             control.shown_custom[name] = control.shown_custom.get(name, 0.0) + tokens
             self._posted_custom[name] = self._posted_custom.get(name, 0.0) + tokens
+        if fields or custom:
+            self._dirty_controls.add(control.attribution.control_key)
 
     def _post_cpu_share(self, control: ControlUsage, ms: float, rate: float, requests: int = 0) -> None:
         """
@@ -2138,6 +2153,8 @@ class TaskMetrics:
         if has_payer(control.attribution):
             self._shared_cpu_tokens += tokens
             control.shown['cpu_utilization'] = control.shown.get('cpu_utilization', 0.0) + tokens
+            if tokens:
+                self._dirty_controls.add(control.attribution.control_key)
 
     def _post_requests(self, control_key: str, requests: int) -> None:
         """
@@ -2210,8 +2227,7 @@ class TaskMetrics:
         )
         return body
 
-    @staticmethod
-    def _add_advisory(control: ControlUsage, counts: Dict[str, int]) -> None:
+    def _add_advisory(self, control: ControlUsage, counts: Dict[str, int]) -> None:
         """
         Add a tree's LLM token counts to what its control shows as usage not charged (R520).
 
@@ -2225,10 +2241,13 @@ class TaskMetrics:
             control: The tree's control.
             counts: Counts by counter name.
         """
-        for name, count in TaskMetrics._advisory_counts(counts).items():
+        advisory = TaskMetrics._advisory_counts(counts)
+        for name, count in advisory.items():
             # A model past the control's bound counts under its provider's overflow
             booked = llm_model_name_within(control.advisory, name)
             control.advisory[booked] = control.advisory.get(booked, 0) + count
+        if advisory:
+            self._dirty_controls.add(control.attribution.control_key)
 
     @staticmethod
     def _advisory_counts(counters: Dict[str, Any]) -> Dict[str, int]:

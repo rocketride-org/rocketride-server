@@ -2555,6 +2555,8 @@ class TaskEngine(DAPBase):
         # Status broadcasting
         self._status_update_task: Optional[asyncio.Task] = None
         self._status_updated = False
+        self._status_dirty_controls: Set[str] = set()
+        self._status_broadcast_all: bool = False
 
         # Synchronization
         self._last_event_time = time.time()
@@ -3651,13 +3653,13 @@ class TaskEngine(DAPBase):
         if metrics is not None:
             metrics.request_began(control_key)
         # The status carries the requests in flight: its next broadcast shows this one
-        self._status_updated = True
+        self._mark_status_dirty(control_key)
         try:
             yield
         finally:
             if metrics is not None:
                 metrics.request_ended(control_key)
-            self._status_updated = True
+            self._mark_status_dirty(control_key)
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -4462,13 +4464,59 @@ class TaskEngine(DAPBase):
         final = self._final_control_advisory.get(control_key)
         return dict(final) if final is not None else None
 
+    def _mark_controls_dirty(self, keys: Set[str]) -> None:
+        """Mark a non-empty set of controls dirty for the next periodic status update."""
+        if not keys:
+            return
+        dirty = getattr(self, '_status_dirty_controls', None)
+        if dirty is None:
+            dirty = set()
+            self._status_dirty_controls = dirty
+        dirty.update(keys)
+        self._status_updated = True
+
+    def _mark_status_dirty(self, control_key: Optional[str] = None) -> None:
+        """Mark status dirty for one control, or engine-wide when ``control_key`` is None."""
+        if control_key is None:
+            self._status_broadcast_all = True
+            self._status_updated = True
+        else:
+            self._mark_controls_dirty({control_key})
+
+    def _active_status_controls(self) -> Set[str]:
+        """Holding controls that currently have an in-flight request or open binding on this engine."""
+        holds = getattr(self, '_holds', None)
+        if not holds:
+            return set()
+        active: Set[str] = set()
+        metrics = getattr(self, '_task_metrics', None)
+        if metrics is not None and hasattr(metrics, 'active_control_keys'):
+            active.update(metrics.active_control_keys())
+        for binding in (getattr(self, '_bindings', None) or {}).values():
+            if binding.control_key:
+                active.add(binding.control_key)
+        return active & holds.keys()
+
     def _on_metrics_updated(self) -> None:
         """
         Handle metrics update notification from TaskMetrics.
 
         Sets the status update flag to trigger broadcast on next update cycle.
+        On a multi-holder engine, periodic idle metric samples do not broadcast
+        redundant status updates to idle sibling controls; only active controls
+        or controls whose settled tokens/advisory usage mutated are marked dirty.
         """
-        self._status_updated = True
+        metrics = getattr(self, '_task_metrics', None)
+        mutated = (
+            metrics.drain_dirty_control_keys()
+            if metrics is not None and hasattr(metrics, 'drain_dirty_control_keys')
+            else set()
+        )
+        holds = getattr(self, '_holds', None)
+        if not holds or len(holds) <= 1:
+            self._mark_status_dirty()
+            return
+        self._mark_controls_dirty((self._active_status_controls() | mutated) & holds.keys())
 
     def raise_log_seq_floor(self, floor: int) -> None:
         """
@@ -4563,14 +4611,23 @@ class TaskEngine(DAPBase):
 
         return message
 
-    async def _send_status_update(self) -> None:
+    async def _send_status_update(self, target_keys: Optional[Set[str]] = None) -> None:
         """
-        Send status update to all monitoring clients.
+        Send status update to all monitoring clients (or only ``target_keys`` when given).
 
         Creates comprehensive status message and broadcasts to clients with
         passive monitoring subscriptions.
         """
-        self._status_updated = False
+        dirty = getattr(self, '_status_dirty_controls', None)
+        if target_keys is None:
+            if dirty is not None:
+                dirty.clear()
+            self._status_broadcast_all = False
+            self._status_updated = False
+        else:
+            if dirty is not None:
+                dirty.difference_update(target_keys)
+            self._status_updated = bool(getattr(self, '_status_broadcast_all', False) or dirty)
 
         # Metrics and tokens are updated in-place by TaskMetrics
 
@@ -4594,6 +4651,7 @@ class TaskEngine(DAPBase):
             await self._forward_task_event(
                 EVENT_TYPE.SUMMARY,
                 status_message,
+                target_keys=target_keys,
             )
 
         except Exception as e:
@@ -4610,7 +4668,12 @@ class TaskEngine(DAPBase):
             # Continue until terminal state
             while self._status.state not in [TASK_STATE.COMPLETED.value, TASK_STATE.CANCELLED.value]:
                 if self._status_updated:
-                    await self._send_status_update()
+                    broadcast_all = getattr(self, '_status_broadcast_all', False)
+                    dirty = getattr(self, '_status_dirty_controls', None)
+                    if broadcast_all or not dirty:
+                        await self._send_status_update()
+                    else:
+                        await self._send_status_update(target_keys=set(dirty))
 
                 await asyncio.sleep(CONST_STATUS_UPDATE_FREQ)
 
@@ -4644,6 +4707,7 @@ class TaskEngine(DAPBase):
         type: EVENT_TYPE,
         message: Dict[str, Any] = None,
         numbered: Optional[Callable[[Dict[str, Any]], None]] = None,
+        target_keys: Optional[Set[str]] = None,
     ):
         """
         Deliver one engine event to the controls it belongs to (plan 7.5), or to the ops stream.
@@ -4688,6 +4752,10 @@ class TaskEngine(DAPBase):
         event_name = message.get('event', '') if isinstance(message, dict) else ''
         action = body.get('action') if isinstance(body, dict) else None
         targets = self._route(type, event_name, body if isinstance(body, dict) else {})
+        if target_keys is not None:
+            targets = [t for t in targets if t[0] in target_keys]
+            if not targets:
+                return
         if not targets:
             self.stamp_log_event(message)
             self._run_numbered(numbered, body)
@@ -5649,7 +5717,15 @@ class TaskEngine(DAPBase):
         # Handle status updates
         elif event_type.startswith('apaevt_status_'):
             self._update_status(message)
-            self._status_updated = True
+            if (
+                event_type in ('apaevt_status_object', 'apaevt_status_counts', 'apaevt_status_metrics')
+                and len(self._holds) > 1
+            ):
+                self._mark_controls_dirty(self._active_status_controls())
+            elif not (self.shared and len(self._holds) > 1):
+                # On a shared multi-holder engine, project_status() scrubs engine-wide
+                # status/warnings/errors/notes/info to empty, so skip no-op N-control broadcasts.
+                self._mark_status_dirty()
 
             await self._forward_task_event(
                 EVENT_TYPE.DETAIL,
@@ -5674,7 +5750,7 @@ class TaskEngine(DAPBase):
                 self._crash = exit_message
 
             # Send out a status update when needed
-            self._status_updated = True
+            self._mark_status_dirty()
 
         # Handle pipeline trace events to build summary and flow events
         elif event_type == 'apaevt_trace':
@@ -5717,8 +5793,18 @@ class TaskEngine(DAPBase):
                 # arrive regardless of trace level).
                 'trace': {},
             }
-            # Send out a status update when needed
-            self._status_updated = True
+            trace_raw = body.get('traceId')
+            trace_ref = self.trace_ref(trace_raw) if isinstance(trace_raw, int) else trace_raw
+            trace_owner = (
+                self._server.trace_owners.owner(trace_ref) if isinstance(trace_ref, str) and trace_ref else None
+            )
+            trace_control_key = (
+                trace_owner.control_key if trace_owner is not None and trace_owner.control_key in self._holds else None
+            )
+            # Send out a status update when needed (unowned traces on a shared multi-holder
+            # engine are scrubbed by project_status, so do not broadcast N no-op frames)
+            if trace_control_key is not None or not (self.shared and len(self._holds) > 1):
+                self._mark_status_dirty(trace_control_key)
 
             # A trace arrived because ITS binding asked for one: the engine emits
             # >DBG per binding at the binding's own level (plan 7.4), so there
@@ -5741,7 +5827,8 @@ class TaskEngine(DAPBase):
                 this trace. The status is marked dirty after the fold.
                 """
                 self._accumulate_analytics(operation, pipe_id, component_name, pipes, numbered)
-                self._status_updated = True
+                if trace_control_key is not None or not (self.shared and len(self._holds) > 1):
+                    self._mark_status_dirty(trace_control_key)
 
             # Forward off the event: its delivery may number it again
             # (_forward_task_event, Step 4), and folds it then
@@ -5787,7 +5874,7 @@ class TaskEngine(DAPBase):
 
     def send_scheduled_updates(self):
         """Mark status as updated for next broadcast cycle."""
-        self._status_updated = True
+        self._mark_status_dirty()
 
     async def wait_terminated(self) -> None:
         """
