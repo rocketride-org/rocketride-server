@@ -2970,12 +2970,11 @@ def test_a_private_listeners_run_is_busy_and_billed_to_its_owner(monkeypatch):
     from ``_runs_own_source`` and the identity from ``_metrics_identity``.
     After service-up one sample measures 1500 ms with no request in flight;
     at 0.001 tokens per ms the owner (user-1, team-1, org-1) is debited 1.5
-    tokens of ``cpu_utilization``. On the code before, a listener did not run
-    its own source, the sample was idle, and nothing was debited.
+    tokens of ``cpu_utilization``.
     """
     from ai.modules.task import task_engine, task_metrics
 
-    t = _task(pipeline={'components': [{'id': 'src-id', 'provider': 'telegram'}]})
+    t = _task(pipeline={'schema': 2, 'components': [{'id': 'src-id', 'provider': 'telegram'}]})
     t.self_driven = True
     t.app_id = ''
     import rocketlib

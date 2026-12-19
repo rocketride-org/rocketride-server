@@ -178,7 +178,9 @@ class TaskError(RuntimeError):
       too, and no control is dropped, so the same call works later:
       ``reason='superseded'`` while another version of the address still runs
       on its rung, ``reason='stopping'`` while an engine of the same pipeline
-      still runs a self-driven source after a stop its runtime did not take
+      still runs a self-driven source after a stop its runtime did not take,
+      ``reason='concurrency_limit'`` (with ``limit``) while the paying org
+      already has as many controls as its limit on active controls allows
     - TASK_ENGINE_START_FAILED: an engine never confirmed running (plan 3.8,
       7.2): no event from the subprocess for ``CONST_MAX_READY_TIME``, a
       spec that cannot be keyed; ``engineKey``

@@ -102,9 +102,9 @@ def no_stored_node_versions_from_other_suites(request, monkeypatch):
     An engine's key carries the digest of every node version its run resolves, and the store is one per
     test run: suites that seed platform nodes into it would change the key a test here computes, by the
     order the files ran in. A test of node versions supplies its own ``resolve_kinds``; the node store's
-    own tests read the real one.
+    own tests and the served requirements' read the real one.
     """
-    if request.module.__name__.rsplit('.', 1)[-1] == 'test_node_store':
+    if request.module.__name__.rsplit('.', 1)[-1] in ('test_node_store', 'test_served_requirements'):
         return
     from ai.modules.task import node_store
 

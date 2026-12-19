@@ -523,6 +523,11 @@ SCOPE_ORG = 'org'
 #: team or org it belongs to was deleted; an unpublish's is 'unpublished'.
 CONST_DELETED_REASON = 'deleted'
 
+#: The ``reason`` a start's ``TASK_ENGINE_UNAVAILABLE`` carries when the
+#: control's paying org already has as many registered controls as its limit
+#: on active controls allows (``AccountBase.concurrency_limit``).
+CONST_CONCURRENCY_REASON = 'concurrency_limit'
+
 #: How long a process keeps a run that another process released and this one
 #: never heard of (a lost or unsent bus message): its control goes when its
 #: run completes (the cleanup pass), when it is stopped, or when the control
@@ -622,7 +627,10 @@ class ControlRegistry(MutableMapping):
     - ``_by_owner[owner]``: every control of one owner (``=user/<uid>``,
       ``=team/<tid>`` or ``=org/<oid>``: the kind keeps the OSS ``local``
       user, team and org apart), so an owner-scoped lookup never walks the
-      registry.
+      registry;
+    - ``_by_org[org id]``: every control one org pays for
+      (``billing.org_id``), so the org's limit on active controls is counted
+      without a walk. A control with no paying org is in none.
 
     ALB seam 2: callers outside the registry use ``get`` / ``remove`` /
     ``for_owner`` (and the counted resolver probes below), never an
@@ -644,6 +652,7 @@ class ControlRegistry(MutableMapping):
         self._sources: Dict[Tuple[str, str], Dict[str, int]] = {}
         self._by_owner: Dict[str, Dict[str, TaskControl]] = {}
         self._by_deployment: Dict[DeploymentRef, Dict[str, TaskControl]] = {}
+        self._by_org: Dict[str, Dict[str, TaskControl]] = {}
         self.probes = 0
         for key, control in (controls or {}).items():
             self[key] = control
@@ -673,8 +682,8 @@ class ControlRegistry(MutableMapping):
         if key in self._by_key:
             del self[key]
 
-        # Step 2: the control id, the name index, the owner index and the
-        # pipe's sources
+        # Step 2: the control id, the name index, the owner index, the
+        # pipe's sources and the paying org
         self._by_key[key] = control
         self._by_index.setdefault(control.index_key, []).append(control)
         sources = self._sources.setdefault((control.developer_id, control.project_id or ''), {})
@@ -682,9 +691,11 @@ class ControlRegistry(MutableMapping):
         self._by_owner.setdefault(control.owner, {})[key] = control
         if control.deployment is not None:
             self._by_deployment.setdefault(control.deployment, {})[key] = control
+        if control.billing.org_id:
+            self._by_org.setdefault(control.billing.org_id, {})[key] = control
 
     def __delitem__(self, key: str) -> None:
-        """THE forget path: out of the key, the owner index and the source index."""
+        """THE forget path: out of the key, the owner index, the source index and the paying org's index."""
         # Step 1: the exact key
         control = self._by_key.pop(key)
         if control.deployment is not None:
@@ -717,6 +728,13 @@ class ControlRegistry(MutableMapping):
         owned.pop(key, None)
         if not owned:
             self._by_owner.pop(control.owner, None)
+
+        # Step 5: the paying org's index
+        org_id = control.billing.org_id
+        paid = self._by_org.get(org_id, {})
+        paid.pop(key, None)
+        if not paid:
+            self._by_org.pop(org_id, None)
 
     # ==== Interface (ALB seam 2) =================================================
 
@@ -783,6 +801,18 @@ class ControlRegistry(MutableMapping):
         """Every control one owner (``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``) holds, in registration order."""
         self.probes += 1
         return list(self._by_owner.get(owner, {}).values())
+
+    def for_org(self, org_id: str) -> List[TaskControl]:
+        """
+        Every registered control ``org_id`` pays for (``billing.org_id``), idle and dormant ones included.
+
+        Args:
+            org_id: The paying org.
+
+        Returns:
+            Those controls, in registration order; empty for ``''``.
+        """
+        return list(self._by_org.get(org_id, {}).values())
 
     # ==== Resolver lookups (counted) ==============================================
 
@@ -4142,10 +4172,14 @@ class TaskServer(DAPBase):
 
     async def _require_start_credit(self, control: TaskControl) -> None:
         """
-        Refuse to start an owned run whose org may not spend (plan 0 S9).
+        Refuse to start, restart or build an engine for a control whose paying org may not spend.
+
+        Asked by every start, restart and repoint (``_build_spec``) and by a
+        dormant control's request that builds its engine again
+        (``ensure_engine``). A control with no paying org is not asked about.
 
         Args:
-            control: The control about to launch.
+            control: The control about to launch (or a restart's ``identity_copy``).
 
         Raises:
             OutOfCreditsError: The account refused the spend.
@@ -4158,6 +4192,59 @@ class TaskServer(DAPBase):
         refusal = await account.check_spend(org_id)
         if refusal:
             raise OutOfCreditsError(f'{refusal} ({control.address})')
+
+    @staticmethod
+    async def _concurrency_limit_of(control: TaskControl) -> Optional[int]:
+        """
+        The limit on active controls of ``control``'s paying org, as the account answers it now.
+
+        Args:
+            control: The control a start is about to register.
+
+        Returns:
+            The limit, or None for no limit: the account sets none, or the
+            control has no paying org (nothing is asked then).
+        """
+        from ai.account import account
+
+        org_id = control.billing.org_id
+        if not org_id:
+            return None
+        return await account.concurrency_limit(org_id)
+
+    def _require_concurrency_room(self, control: TaskControl, limit: Optional[int]) -> None:
+        """
+        Refuse to register a new control when its paying org's registered controls already reach ``limit``.
+
+        Every registered control the org pays for counts, idle and dormant
+        ones included until the ttl sweep removes them. Called with no await
+        before the registration it guards, so two starts cannot both take
+        the org's last place. Only a start that would register a new control
+        calls it: a control used, attached to, restarted or woken is already
+        counted.
+
+        Args:
+            control: The control about to be registered.
+            limit: The org's limit (``_concurrency_limit_of``), or None for no limit.
+
+        Raises:
+            TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` ``CONST_CONCURRENCY_REASON``,
+                ``limit`` and ``address``; nothing is registered or held.
+        """
+        if limit is None:
+            return
+        active = len(self._task_control.for_org(control.billing.org_id))
+        if active >= limit:
+            raise TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'{control.address!r} was not started: its organization has reached its limit of {limit} active '
+                f'runs ({active} running or idle). Stop one of them, or wait for an idle one to time out, and '
+                'start it again',
+                address=control.address,
+                engineKey='',
+                reason=CONST_CONCURRENCY_REASON,
+                limit=limit,
+            )
 
     async def release_hold(self, engine: Optional[TaskEngine], control: TaskControl, reason: str) -> None:
         """
@@ -5889,10 +5976,15 @@ class TaskServer(DAPBase):
                 ``project_id`` (``field='project_id'``), or when an identity,
                 the project id (or the ``token`` override of it), the source
                 or a component id breaks the address grammar, or when a dev
-                launch does not name the authenticated user
+                launch does not name the authenticated user;
+                TASK_ENGINE_UNAVAILABLE with ``reason='concurrency_limit'``
+                and ``limit`` when the call would register a new control and
+                its paying org's registered controls already reach the
+                org's limit (``AccountBase.concurrency_limit``)
             ValueError: If launch type is invalid, or a deployment run is
                 already live under its index key
             RuntimeError: If the pipeline is missing, empty or not an object
+            OutOfCreditsError: The control's paying org may not spend.
             Exception: If task creation or startup fails
 
         Task Creation Process:
@@ -6203,6 +6295,11 @@ class TaskServer(DAPBase):
                 existing_control.touch()
             return _return_results(existing_control, reused=True)
 
+        # A new control is about to be registered: its paying org's limit on
+        # active controls is read now, before the start gate, and its count
+        # taken in the gate with no await before the registration
+        limit = await self._concurrency_limit_of(control)
+
         # The moment the deployment's state is known good: the dispatch's read,
         # or now for a run that resolved no deployment
         state_epoch = time.monotonic() if deployment_epoch is None else float(deployment_epoch)
@@ -6213,8 +6310,9 @@ class TaskServer(DAPBase):
         joining = asyncio.Event()
 
         def _build() -> TaskEngine:
-            """Build this call's engine for the gate, noting that this call started it."""
+            """Build this call's engine for the gate, noting that this call started it; none past the org's limit."""
             nonlocal built
+            self._require_concurrency_room(control, limit)
             built = True
             return self._new_engine(control, shape)
 
@@ -6234,6 +6332,9 @@ class TaskServer(DAPBase):
                     raise ValueError(f'Pipeline is already running (task {twin.id}); stop it and run again.')
                 reused = twin
                 return
+            # A new control past its paying org's limit on active controls is
+            # refused here, counted with no await before it is registered
+            self._require_concurrency_room(control, limit)
             # A deployment disabled or removed while the artifact loaded or the
             # engine started never gets a registered control (plan 7.2)
             self._refuse_if_revoked(control, state_epoch)
@@ -6455,7 +6556,7 @@ class TaskServer(DAPBase):
                 ``credential`` key; TASK_ENGINE_START_FAILED for a spec that
                 cannot be keyed; TASK_AUTH_REQUIRED naming every node the ladder
                 gives no keyring row (no usable connection of its type at any rung).
-            OutOfCreditsError: A dev run whose org may not spend.
+            OutOfCreditsError: The control's paying org may not spend.
             ValueError: A pre-launch refusal (a node's variable
                 still set on the engine, the hosted policy, or on a hosted
                 engine a pipeline argument its launch would refuse) refuses the
@@ -6517,11 +6618,10 @@ class TaskServer(DAPBase):
             except ValueError as exc:
                 raise TaskError(TaskError.INVALID_ARGUMENT, f'The pipeline cannot start: {exc}', field='roots') from exc
 
-        # Step 3: credit, before anything launches (plan 0 S9): a dev run's
-        # paying unit is its control's org; a published rung's callers are
-        # checked per request by the data path
-        if control.run_kind == 'dev':
-            await self._require_start_credit(control)
+        # Step 3: credit, before anything launches: every start, restart and
+        # repoint asks the control's paying org. Requests through a control
+        # that already runs are checked one by one on the data path
+        await self._require_start_credit(control)
 
         # Step 4: the spec's two identities (plan 7.2, section 1): the engine
         # key from its SHAPE, the control's configuration from its resolved
@@ -7206,6 +7306,7 @@ class TaskServer(DAPBase):
         hold: Callable[[TaskEngine], None],
         *,
         address: str = '',
+        before_build: Optional[Callable[[], Awaitable[None]]] = None,
     ) -> TaskEngine:
         """
         The start gate: attach to the live engine of ``key``, or start one.
@@ -7223,20 +7324,33 @@ class TaskServer(DAPBase):
             build: Builds the engine when none is live.
             hold: Takes the caller's hold on the engine (under the lock).
             address: The caller's address, carried by a refusal.
+            before_build: Awaited under the lock only when this caller is
+                about to build the engine, never when it attaches to a live
+                one; it raises to refuse the build. The key is looked at
+                again after it.
 
         Returns:
             The engine the hold is on.
 
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE (reason ``stopping``) from ``_require_not_left_running``.
+            Exception: Whatever ``before_build`` raises; nothing is built or held.
         """
         # Step 1: one gate per key, removed when its last user leaves
         async with self._engines.start_lock(key):
-            # Step 2: the live engine of the key, if any; none beside one a stop left running
-            engine = self._engines.get(key)
-            self._require_not_left_running(engine, address)
-            if engine is not None and not engine.accepting_holds:
-                engine = None
+            # Step 2: the live engine of the key, if any; none beside one a stop left running. A caller that would
+            # build one asks ``before_build`` first and looks again: a stop may have left an engine running under
+            # the key while it waited
+            asked = before_build is None
+            while True:
+                engine = self._engines.get(key)
+                self._require_not_left_running(engine, address)
+                if engine is not None and not engine.accepting_holds:
+                    engine = None
+                if engine is not None or asked:
+                    break
+                await before_build()
+                asked = True
 
             # Step 3: hold it, building one when none is live
             started = engine is None
@@ -7282,6 +7396,12 @@ class TaskServer(DAPBase):
         operator's stop, a terminate, a natural completion, a failure before
         it confirmed running), is returned as it is.
 
+        The request that would build the engine asks the control's paying
+        org for credit first, under the start gate (``_require_start_credit``):
+        a refusal builds nothing and leaves the control dormant. A request
+        that joins an engine of the key another holder already runs, and one
+        through a control whose engine runs, asks nothing here.
+
         A request cancelled while the engine starts (the server stopping)
         rolls back as a failed start does: the engine's start ends its run,
         the gate takes it out of the pool, and the control is left as it was.
@@ -7301,6 +7421,8 @@ class TaskServer(DAPBase):
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE when the control was removed,
                 or restarted onto another engine, while this request waited.
+            OutOfCreditsError: The engine would be built and the control's
+                paying org may not spend.
         """
         # Step 1: an engine a restart moved the control off lets go once its
         # requests there have ended; anything but a dormant control is then
@@ -7311,8 +7433,8 @@ class TaskServer(DAPBase):
         # first, its announcement included: the engine it moved the control
         # to starts only once every listener heard the moved run end. A
         # control that is not waiting for an engine never waits for a
-        # restart. Nothing is asked of the account here: a node's cloud
-        # database is authorized per handle at its open (R7 §7.5)
+        # restart. Nothing is asked of the account about databases here: a
+        # node's cloud database is authorized per handle at its open (R7 §7.5)
         while control.dormant and control.restarting is not None:
             await control.restarting.wait()
         current = control.task
@@ -7446,7 +7568,9 @@ class TaskServer(DAPBase):
                 control.restarting = joining
 
         # Step 3: through the start gate; while any request waits there the
-        # control reads 'starting' (counted: no await before the try below)
+        # control reads 'starting' (counted: no await before the try below).
+        # The request that builds the engine asks for credit there first; a
+        # restart while it waited for the answer is refused by ``_build``
         if moved is not None:
             self.debug_message(f'Task "{control.id}" request after a restart, starting or joining "{shape.key}"')
         else:
@@ -7457,7 +7581,13 @@ class TaskServer(DAPBase):
         control.engine_starting += 1
         try:
             try:
-                engine = await self._acquire_engine(shape.key, _build, _hold, address=control.address)
+                engine = await self._acquire_engine(
+                    shape.key,
+                    _build,
+                    _hold,
+                    address=control.address,
+                    before_build=lambda: self._require_start_credit(control),
+                )
 
             except (Exception, asyncio.CancelledError):
                 # Step 4: a failed start leaves the control as it was, so the next
@@ -7567,8 +7697,8 @@ class TaskServer(DAPBase):
         control's identity (``identity_copy``): the format marker, the address
         grammar, the parameters map, the source defaults,
         the unchanged ``project_id`` and source, the engine shape, the stored
-        config and its identity, the global key, the hosted policy and a dev
-        run's start credit. A failure raises and leaves the control exactly
+        config and its identity, the global key, the hosted policy and the
+        start credit of its paying org. A failure raises and leaves the control exactly
         as it was. No restart applies the request's ``env``: the server
         fills no ``${...}`` text.
         A run that belongs to a person is restarted with a changed pipeline
@@ -7616,6 +7746,7 @@ class TaskServer(DAPBase):
                 (``TaskPermissionDenied``).
             SubscriptionRequiredError: The control serves a paid publication
                 the caller's org holds no subscription to.
+            OutOfCreditsError: The run's paying org may not spend.
             TaskError: The spec cannot be keyed (engine_start_failed), breaks
                 a door check (invalid_argument), the control runs an app's
                 own pipe by reference (invalid_argument, ``field='token'``:
@@ -8194,9 +8325,21 @@ class TaskServer(DAPBase):
 
         Counts running tasks by run kind and how many are unbounded (ttl 0,
         never stopped by the TTL monitor), naming the oldest unbounded one.
-        Silent when no task is running.
+        Silent when no task is running. A second line counts each paying
+        org's registered controls, idle and dormant ones included: what the
+        org's limit on active controls is held against.
         """
-        live = [c for c in list(self._task_control.values()) if c and c.task and not c.task.is_task_complete()]
+        controls = [c for c in list(self._task_control.values()) if c]
+        by_org: Dict[str, int] = {}
+        for control in controls:
+            org_id = control.billing.org_id
+            if org_id:
+                by_org[org_id] = by_org.get(org_id, 0) + 1
+        if by_org:
+            orgs = ', '.join(f'{org_id}: {count}' for org_id, count in sorted(by_org.items()))
+            self.debug_message(f'Controls by paying org: {orgs}')
+
+        live = [c for c in controls if c.task and not c.task.is_task_complete()]
         if not live:
             return
 

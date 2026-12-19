@@ -853,12 +853,13 @@ async def test_a_shared_engines_credit_check_asks_the_callers_org_and_refuses_no
     import ai.account
     from ai.account.models import AccountInfo
 
-    check = AsyncMock(return_value=None)
-    monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
     ts = _server()
     engine = (await _publish(ts, _pipeline(), user='user-a', org='org-a')).task
     b = await _publish(ts, _pipeline(project_id='docBeta'), user='user-b', org='org-b')
     assert b.task is engine and b.orgId == 'org-b'
+    # Asked from here on: each start above asked its own org already
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
     caller = AccountInfo(userId='user-b', organization={'id': 'org-b', 'name': '', 'permissions': [], 'teams': []})
     engine.admit_binding('d' * 32, b.key, caller)
 
@@ -3276,6 +3277,10 @@ class _Deployments:
 
     async def check_spend(self, org_id):
         """No balance in memory: the org may always open a pipe."""
+        return None
+
+    async def concurrency_limit(self, org_id):
+        """No plan in memory: no limit on the org's active controls."""
         return None
 
     def deploy(

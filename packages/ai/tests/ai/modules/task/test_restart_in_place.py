@@ -59,6 +59,8 @@ import rocketlib
 from rocketride import EVENT_TYPE
 from rocketride.types.task import TASK_STATE
 
+import ai.account
+from ai.account.base import OutOfCreditsError
 from ai.account.models import AccountInfo
 from ai.constants import CONST_ENGINE_IDLE_TTL
 from ai.modules.task import task_server as task_server_module
@@ -1072,9 +1074,11 @@ async def test_a_request_waiting_for_its_engine_when_a_restart_moves_the_spec_is
     await sharing._idle_out(ts, clock)
     assert control.dormant
 
-    async def slow_acquire(key, build, hold, address=''):
+    async def slow_acquire(key, build, hold, address='', before_build=None):
         """The start gate, with a restart landing while the request waits in it."""
-        # The restart lands while this request is in the start gate
+        # The restart lands while this request is in the start gate, after its credit was asked
+        if before_build is not None:
+            await before_build()
         await _restart(ts, control, _rewired())
         engine = build()
         hold(engine)
@@ -2396,6 +2400,23 @@ async def test_another_person_restarting_a_persons_team_run_with_another_node_is
 
     assert 'Only the person this run belongs to' in str(err.value)
     assert getattr(err.value, 'code', None) == TaskError.PERMISSION_DENIED
+    assert _snapshot(control) == before and engines == []
+
+
+@pytest.mark.asyncio
+async def test_a_restart_whose_org_may_not_spend_is_refused_and_leaves_the_run_as_it_was(catalog, engines, monkeypatch):
+    """The person restarts their team run with another instruction: the run's paying org is asked, and refuses."""
+    ts = _server()
+    control = await _team_run(ts, _toned('dry'))
+    before = _snapshot(control)
+    check = AsyncMock(return_value='Out of credits')
+    monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
+
+    with pytest.raises(OutOfCreditsError) as err:
+        await _restart_as(ts, control, _toned('warm'), _person('user-a'))
+
+    assert err.value.code == 'OUT_OF_CREDITS'
+    check.assert_awaited_once_with('org-1')
     assert _snapshot(control) == before and engines == []
 
 

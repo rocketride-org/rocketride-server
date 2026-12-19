@@ -130,6 +130,8 @@ def _make_control(*, key=KEY, user_id='user-1', team_id='team-1', task=None, ttl
         registered_at=0.0,
         draining=[],
         task=task or MagicMock(),
+        # Its paying org, as the registry indexes it (TaskControl.billing)
+        billing=SimpleNamespace(org_id='org-1', team_id=team_id, user_id=user_id),
     )
 
 
@@ -1674,8 +1676,9 @@ def _seed_running_task(ts):
         owner='=user/user-1',
         roots=(),
         pipeline=_launch_pipeline(),
-        # The launch identity names no org
+        # The launch identity names no org, so no org pays for it
         orgId=None,
+        billing=SimpleNamespace(org_id='', team_id='', user_id='user-1'),
         task=task,
         dormant=False,
         # The spec runs on its own engine (no restart moved it), with no

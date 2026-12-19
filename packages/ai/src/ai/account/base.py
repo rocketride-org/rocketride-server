@@ -575,6 +575,23 @@ class AccountBase(ABC):
         """Why the org may not open a pipe, or None if it may. OSS has no balance, so it always may."""
         return None
 
+    async def concurrency_limit(self, org_id: str) -> Optional[int]:
+        """
+        How many task controls the org may have active at once.
+
+        The server asks when a new control would be registered for the org
+        (``TaskServer.start_task``) and refuses the start when the org's
+        registered controls already reach the limit. OSS has no plans, so it
+        sets no limit.
+
+        Args:
+            org_id: Organisation the controls are billed to.
+
+        Returns:
+            The limit, or None for no limit.
+        """
+        return None
+
     async def has_subscription(self, org_id: str, registry_name: str) -> bool:
         """
         Whether the org holds a subscription that grants access to a published name (plan 8.4).
