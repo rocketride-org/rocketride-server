@@ -371,9 +371,10 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	const statusIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 	const tasksIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-	// Guard against stale async responses when target changes mid-flight
+	// Guard against stale async responses when target changes mid-flight or polls overtake each other
 	const fetchIdRef = useRef<number>(0);
 	const statusIdRef = useRef<number>(0);
+	const lastAppliedStatusIdRef = useRef<number>(0);
 	const targetGenRef = useRef<number>(0);
 
 	// Guard so an existing server-side report is rehydrated at most once per target
@@ -386,17 +387,20 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	/** Fetch profiling status for the selected target. */
 	const fetchStatus = useCallback(async () => {
 		if (!engine.ready) return;
+		const targetGen = targetGenRef.current;
 		const id = ++statusIdRef.current;
 		try {
 			const args: Record<string, unknown> = {};
 			if (target) args.target = target;
 			const result = await engine.call<CProfileStatus>('rrext_cprofile_status', args);
-			if (statusIdRef.current !== id) return;
+			if (targetGenRef.current !== targetGen || id <= lastAppliedStatusIdRef.current) return;
+			lastAppliedStatusIdRef.current = id;
 			setStatus(result);
 			setStatusError('');
 		} catch (err) {
 			console.log('[ProfilerView] Status fetch failed:', err);
-			if (statusIdRef.current !== id) return;
+			if (targetGenRef.current !== targetGen || id <= lastAppliedStatusIdRef.current) return;
+			lastAppliedStatusIdRef.current = id;
 			setStatus(null);
 			setStatusError(extractProfilerError(err, 'Failed to fetch profiling status'));
 		}
@@ -680,6 +684,7 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 						targetGenRef.current++;
 						fetchIdRef.current++;
 						statusIdRef.current++;
+						lastAppliedStatusIdRef.current = statusIdRef.current;
 						rehydratedTargetRef.current = undefined;
 						setStatus(null);
 						setStatusError('');

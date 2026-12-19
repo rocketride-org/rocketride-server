@@ -135,10 +135,10 @@ export function formatEventBodyRaw(body: unknown): string {
  * @returns The detail drawer (renders nothing while closed).
  */
 export const EventDetailPanel: React.FC<IEventDetailPanelProps> = ({ event, onClose, initialViewMode = 'tree' }) => {
-	// Bind mode overrides to event.id and derive synchronously during render so
-	// switching to another event never mounts its body in Raw mode for a frame.
-	const [modeOverride, setModeOverride] = useState<{ eventId: number; mode: BodyViewMode } | null>(null);
-	const viewMode: BodyViewMode = event && modeOverride?.eventId === event.id ? modeOverride.mode : initialViewMode;
+	// Bind mode overrides to the selected event object and derive synchronously during render so
+	// switching to another event (or a recycled capture ID after clear()) never inherits Raw mode.
+	const [modeOverride, setModeOverride] = useState<{ event: CapturedEvent; mode: BodyViewMode } | null>(null);
+	const viewMode: BodyViewMode = event && modeOverride?.event === event ? modeOverride.mode : initialViewMode;
 	const rawBodyText = useMemo(() => (event && viewMode === 'raw' ? formatEventBodyRaw(event.body) : null), [event, viewMode]);
 
 	// No selection → render nothing. This mirrors the shell's own record panels
@@ -178,7 +178,7 @@ export const EventDetailPanel: React.FC<IEventDetailPanelProps> = ({ event, onCl
 						type="button"
 						style={styles.modeBtn(viewMode === 'tree')}
 						aria-pressed={viewMode === 'tree'}
-						onClick={() => setModeOverride({ eventId: event.id, mode: 'tree' })}
+						onClick={() => setModeOverride({ event, mode: 'tree' })}
 					>
 						Tree
 					</button>
@@ -186,7 +186,7 @@ export const EventDetailPanel: React.FC<IEventDetailPanelProps> = ({ event, onCl
 						type="button"
 						style={styles.modeBtn(viewMode === 'raw')}
 						aria-pressed={viewMode === 'raw'}
-						onClick={() => setModeOverride({ eventId: event.id, mode: 'raw' })}
+						onClick={() => setModeOverride({ event, mode: 'raw' })}
 					>
 						Raw
 					</button>
