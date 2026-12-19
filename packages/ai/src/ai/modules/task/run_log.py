@@ -1032,8 +1032,8 @@ class RunLogWriter:
         self._active_start_seq: Optional[int] = None
         self._active_has_chapter_start = False
 
-        # Status sampling + lifecycle.
-        self._last_status_logged = 0.0
+        # Status sampling + lifecycle (keyed by controlId so sibling controls on one stream do not starve each other).
+        self._last_status_logged: Dict[str, float] = {}
         self._open = False
         # The stream's lock, shared with every other writer of the stream in
         # this process: an open waits here for the previous writer's close.
@@ -1491,11 +1491,17 @@ class RunLogWriter:
         # snapshot (body.final) always lands — it is the stream's last word
         # on utilization and must never be sampled away.
         if event_type == 'apaevt_status_update':
-            now = (message.get('body') or {}).get('eventTime') or time.time()
-            if not message.get('body', {}).get('final'):
-                if now - self._last_status_logged < CONST_LOG_STATUS_SAMPLE_SECONDS:
+            body = message.get('body') or {}
+            now = body.get('eventTime') or time.time()
+            control_id = str(body.get('controlId') or '')
+            last = self._last_status_logged.get(control_id)
+            if not body.get('final'):
+                if last is not None and now - last < CONST_LOG_STATUS_SAMPLE_SECONDS:
                     return
-            self._last_status_logged = now
+            if len(self._last_status_logged) > 64:
+                cutoff = now - CONST_LOG_STATUS_SAMPLE_SECONDS
+                self._last_status_logged = {cid: ts for cid, ts in self._last_status_logged.items() if ts > cutoff}
+            self._last_status_logged[control_id] = now
 
         self._append_event(truncate_event(message))
 
