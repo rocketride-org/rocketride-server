@@ -382,6 +382,78 @@ function walk(dir, out = []) {
 // =============================================================================
 
 /**
+ * Builds the published `package.json` manifest for `shell.tgz`, propagating
+ * runtime, optional, and peer dependencies from the workspace shell manifest
+ * and the vendored `rocketride` SDK manifest.
+ *
+ * @param {object} workspacePkg - Parsed `packages/shell/package.json`.
+ * @param {object} sdkPkg - Parsed `packages/client-typescript/package.json`.
+ * @param {number} frozenVersion - Newest frozen shell contract version.
+ * @returns {object} Manifest object ready to serialize into `shell.tgz`.
+ */
+function buildManifest(workspacePkg, sdkPkg, frozenVersion) {
+	const dependencies = {};
+	for (const [name, spec] of Object.entries(workspacePkg.dependencies ?? {})) {
+		if (name === 'rocketride' || name === 'shared') continue;
+		dependencies[name] = spec;
+	}
+	// The rocketride SDK ships BUNDLED — the exact in-repo build vendored
+	// above rides inside the tgz, so the shell's own compiled code can
+	// never drift from the serving server. This copy is PRIVATE to the
+	// shell: apps import the SDK from their own 'rocketride' dependency
+	// (types at compile time; the host-served singleton at runtime).
+	dependencies['rocketride'] = sdkPkg.version;
+	// The vendored SDK rides as a plain directory, so npm/pnpm never read
+	// ITS manifest to install its runtime/peer deps — carry them here as deps
+	// of the package instead. Without this, Node consumers (the vscode
+	// extension host) lose ws, and shell.d.ts imports like 'sequelize' have no
+	// declared peerDependency in the tarball manifest. Each section keeps its
+	// tier (dependencies, optionalDependencies, peerDependencies + meta).
+	for (const [name, spec] of Object.entries(sdkPkg.dependencies ?? {})) {
+		if (!dependencies[name]) dependencies[name] = spec;
+	}
+	const optionalDependencies = { ...(sdkPkg.optionalDependencies ?? {}) };
+	const peerDependencies = { ...(workspacePkg.peerDependencies ?? {}) };
+	const sdkAddedPeers = new Set();
+	for (const [name, spec] of Object.entries(sdkPkg.peerDependencies ?? {})) {
+		if (!peerDependencies[name] && !dependencies[name]) {
+			peerDependencies[name] = spec;
+			sdkAddedPeers.add(name);
+		}
+	}
+	const peerDependenciesMeta = {};
+	for (const [name, meta] of Object.entries(sdkPkg.peerDependenciesMeta ?? {})) {
+		if (sdkAddedPeers.has(name)) peerDependenciesMeta[name] = { ...meta };
+	}
+	for (const [name, meta] of Object.entries(workspacePkg.peerDependenciesMeta ?? {})) {
+		if (peerDependencies[name]) peerDependenciesMeta[name] = { ...meta };
+	}
+	return {
+		name: 'shell',
+		version: workspacePkg.version,
+		description: 'RocketRide shell — the frozen platform contract (types) + compiled stock library (static hosts)',
+		license: 'MIT',
+		main: './dist/index.js',
+		module: './dist/index.js',
+		types: './shell.d.ts',
+		exports: {
+			'.': { types: './shell.d.ts', default: './dist/index.js' },
+			'./themes/rocketride-default.css': './dist/themes/rocketride-default.css',
+			'./tokens.css': './tokens.css',
+			'./package.json': './package.json',
+		},
+		dependencies,
+		...(Object.keys(optionalDependencies).length ? { optionalDependencies } : {}),
+		...(Object.keys(peerDependencies).length ? { peerDependencies } : {}),
+		...(Object.keys(peerDependenciesMeta).length ? { peerDependenciesMeta } : {}),
+		bundleDependencies: ['rocketride'],
+		rocketride: {
+			shellApiVersion: frozenVersion,
+			generated: new Date().toISOString(),
+		},
+	};
+}
+/**
  * Builds and emits the installable shell package.
  *
  * Importable entry point — the builder calls this in-process (shell:bundle
@@ -454,50 +526,7 @@ async function packShell(options = {}) {
 	// and version, real deps only, exports locked to the barrel + sanctioned
 	// CSS entries so barrel-only enforcement travels with the package
 	const workspacePkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8'));
-	const dependencies = {};
-	for (const [name, spec] of Object.entries(workspacePkg.dependencies ?? {})) {
-		if (name === 'rocketride' || name === 'shared') continue;
-		dependencies[name] = spec;
-	}
-	// The rocketride SDK ships BUNDLED — the exact in-repo build vendored
-	// above rides inside the tgz, so the shell's own compiled code can
-	// never drift from the serving server. This copy is PRIVATE to the
-	// shell: apps import the SDK from their own 'rocketride' dependency
-	// (types at compile time; the host-served singleton at runtime).
-	dependencies['rocketride'] = sdkPkg.version;
-	// The vendored SDK rides as a plain directory, so npm/pnpm never read
-	// ITS manifest to install its runtime deps — carry them here as deps
-	// of the package instead. Without this, Node consumers (the vscode
-	// extension host) lose ws: the SDK's dynamic import('ws') then fails
-	// at runtime and no WebSocket connection can ever open. ws lives in
-	// the SDK's optionalDependencies (browsers must install cleanly
-	// without it), so both sections are carried, each keeping its tier.
-	for (const [name, spec] of Object.entries(sdkPkg.dependencies ?? {})) {
-		if (!dependencies[name]) dependencies[name] = spec;
-	}
-	const optionalDependencies = { ...(sdkPkg.optionalDependencies ?? {}) };
-	const manifest = {
-		name: 'shell',
-		version: workspacePkg.version,
-		description: 'RocketRide shell — the frozen platform contract (types) + compiled stock library (static hosts)',
-		license: 'MIT',
-		main: './dist/index.js',
-		module: './dist/index.js',
-		types: './shell.d.ts',
-		exports: {
-			'.': { types: './shell.d.ts', default: './dist/index.js' },
-			'./themes/rocketride-default.css': './dist/themes/rocketride-default.css',
-			'./tokens.css': './tokens.css',
-			'./package.json': './package.json',
-		},
-		dependencies,
-		...(Object.keys(optionalDependencies).length ? { optionalDependencies } : {}),
-		bundleDependencies: ['rocketride'],
-		rocketride: {
-			shellApiVersion: frozen.version,
-			generated: new Date().toISOString(),
-		},
-	};
+	const manifest = buildManifest(workspacePkg, sdkPkg, frozen.version);
 	fs.writeFileSync(path.join(STAGE_DIR, 'package.json'), `${JSON.stringify(manifest, null, '\t')}\n`);
 
 	// step: pack under the STABLE name into the server's static clients
@@ -550,7 +579,14 @@ async function packShell(options = {}) {
 	log('pack-shell: workspace relinked');
 }
 
-module.exports = { packShell, loadTypeScript, collectValueExports, demoteTypeOnlyValueExports, buildShellDts };
+module.exports = {
+	packShell,
+	loadTypeScript,
+	collectValueExports,
+	demoteTypeOnlyValueExports,
+	buildShellDts,
+	buildManifest,
+};
 
 // Direct invocation (node pack-shell.js) still works for ad-hoc runs.
 if (require.main === module) {

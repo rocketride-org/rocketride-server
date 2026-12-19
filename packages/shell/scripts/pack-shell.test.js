@@ -11,7 +11,13 @@ const path = require('node:path');
 
 const APP_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(APP_ROOT, '..', '..');
-const { loadTypeScript, collectValueExports, demoteTypeOnlyValueExports, buildShellDts } = require('./pack-shell');
+const {
+	loadTypeScript,
+	collectValueExports,
+	demoteTypeOnlyValueExports,
+	buildShellDts,
+	buildManifest,
+} = require('./pack-shell');
 const ts = loadTypeScript();
 
 function typeCheck(files) {
@@ -184,4 +190,85 @@ test('buildShellDts: declares SHELL_API_VERSION to match dist/index.js', () => {
 	assert.deepEqual(typeCheck({ 'shell.d.ts': shellDts, 'app.ts': app }), []);
 	// Idempotent if called again on output that already declares SHELL_API_VERSION.
 	assert.equal(buildShellDts(shellDts, runtimeValues), shellDts);
+});
+
+test('buildManifest: declares every external module imported by shell.d.ts (including optional peer sequelize)', () => {
+	const shellPkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8'));
+	const sdkPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'client-typescript', 'package.json'), 'utf8'));
+	const manifest = buildManifest(shellPkg, sdkPkg, 15);
+
+	assert.equal(manifest.peerDependencies?.sequelize, sdkPkg.peerDependencies.sequelize);
+	assert.equal(manifest.peerDependenciesMeta?.sequelize?.optional, true);
+	assert.equal(manifest.peerDependencies?.['drizzle-orm'], sdkPkg.peerDependencies['drizzle-orm']);
+	assert.equal(manifest.peerDependenciesMeta?.['drizzle-orm']?.optional, true);
+
+	// Every external module imported in the published shell.d.ts must be declared
+	// in dependencies, optionalDependencies, or peerDependencies.
+	const declared = new Set([
+		...Object.keys(manifest.dependencies ?? {}),
+		...Object.keys(manifest.optionalDependencies ?? {}),
+		...Object.keys(manifest.peerDependencies ?? {}),
+	]);
+	const versionsDir = path.join(APP_ROOT, 'contract', 'versions');
+	const newest = fs
+		.readdirSync(versionsDir)
+		.map((n) => /^v(\d+)\.d\.ts$/.exec(n))
+		.filter(Boolean)
+		.map((m) => Number(m[1]))
+		.sort((a, b) => b - a)[0];
+	const frozen = fs.readFileSync(path.join(versionsDir, `v${newest}.d.ts`), 'utf8');
+	const shellDts = buildShellDts(frozen, collectValueExports(path.join(APP_ROOT, 'src', 'index.ts')));
+	const sf = ts.createSourceFile('shell.d.ts', shellDts, ts.ScriptTarget.Latest, true);
+	const imported = new Set();
+	(function walk(node) {
+		if (
+			(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+			node.moduleSpecifier &&
+			ts.isStringLiteral(node.moduleSpecifier)
+		) {
+			imported.add(node.moduleSpecifier.text);
+		} else if (ts.isExternalModuleReference(node) && ts.isStringLiteral(node.expression)) {
+			imported.add(node.expression.text);
+		} else if (
+			ts.isImportTypeNode(node) &&
+			ts.isLiteralTypeNode(node.argument) &&
+			ts.isStringLiteral(node.argument.literal)
+		) {
+			imported.add(node.argument.literal.text);
+		}
+		ts.forEachChild(node, walk);
+	})(sf);
+	for (const spec of imported) {
+		if (spec.startsWith('.')) continue;
+		const pkgName = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];
+		assert.ok(declared.has(pkgName), `shell.d.ts imports '${spec}' but '${pkgName}' is not declared in shell.tgz package.json`);
+	}
+});
+
+test('buildManifest: preserves workspace peer precedence, skips peers in dependencies, omits empty sections', () => {
+	const merged = buildManifest(
+		{
+			version: '2.0.0',
+			dependencies: { depA: '^1.0.0', rocketride: 'workspace:*', shared: 'workspace:*' },
+			peerDependencies: { requiredPeer: '^2.0.0' },
+		},
+		{
+			version: '2.0.0',
+			peerDependencies: { depA: '^1.0.0', requiredPeer: '^1.0.0', optPeer: '^3.0.0' },
+			peerDependenciesMeta: {
+				depA: { optional: true },
+				requiredPeer: { optional: true },
+				optPeer: { optional: true },
+			},
+		},
+		15
+	);
+	assert.deepEqual(merged.peerDependencies, { requiredPeer: '^2.0.0', optPeer: '^3.0.0' });
+	assert.deepEqual(merged.peerDependenciesMeta, { optPeer: { optional: true } });
+	assert.equal('optionalDependencies' in merged, false);
+
+	const minimal = buildManifest({ version: '2.0.0', dependencies: {} }, { version: '2.0.0' }, 15);
+	assert.equal('optionalDependencies' in minimal, false);
+	assert.equal('peerDependencies' in minimal, false);
+	assert.equal('peerDependenciesMeta' in minimal, false);
 });
