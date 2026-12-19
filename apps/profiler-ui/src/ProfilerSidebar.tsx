@@ -239,11 +239,11 @@ const ProfilerSidebar: React.FC<IProfilerSidebarProps> = ({ channel = localSideb
 					</button>
 				)}
 
-				{/* View Report — whenever not actively profiling. */}
+				{/* View Report — whenever a report exists and profiling is idle. */}
 				<button
 					style={{ ...styles.button, ...styles.quietButton }}
 					onClick={() => channel.sendAction({ op: 'viewReport' })}
-					disabled={active}
+					disabled={active || !state.hasReport}
 				>
 					View Report
 				</button>
@@ -255,8 +255,8 @@ const ProfilerSidebar: React.FC<IProfilerSidebarProps> = ({ channel = localSideb
 					</div>
 				)}
 
-				{/* Last action error. */}
-				{state.error && <div style={styles.error}>{state.error}</div>}
+				{/* Last action or status refusal error. */}
+				{state.error && <div role="alert" style={styles.error}>{state.error}</div>}
 			</div>
 		);
 	}
