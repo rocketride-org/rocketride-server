@@ -688,6 +688,66 @@ class TestRetention:
             await writer.end_run('ok')
         assert len(writer._control['chapters']) == 3
 
+    @pytest.mark.asyncio
+    async def test_ring_eviction_trims_evicted_run_chapter_and_advances_horizon(
+        self, istore, spool_root, monkeypatch
+    ):
+        """Evicting a single-segment run trims its chapter too, so chapters()[0] is readable (R14-C03-04-b2)."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENTS', 2)
+        stamp, raise_floor, _ = make_stamp()
+        begin_seqs = []
+        for i in range(4):
+            writer = RunLogWriter(
+                make_file_store(istore),
+                OWNER,
+                PROJECT,
+                SOURCE,
+                KIND,
+                stamp,
+                raise_floor,
+                spool_root=spool_root,
+            )
+            await writer.open(trigger='manual', user=CLIENT, pipeline_hash='h', trace_level=None)
+            begin_seqs.append(writer.chapter_begin_seq)
+            writer.append(stamp(output_event(f'run-{i}')))
+            await writer.end_run('ok')
+
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        listing = await reader.chapters()
+        assert len(listing['segments']) == 2
+        assert [ch['beginSeq'] for ch in listing['chapters']] == begin_seqs[2:]
+        assert listing['horizonSeq'] == listing['segments'][0]['seq'] == begin_seqs[2]
+
+        # Reading an evicted run reports truncation at the first retained seq.
+        evicted_page = await reader.read(from_seq=begin_seqs[1], max_events=1)
+        assert evicted_page['truncatedAtSeq'] == begin_seqs[2]
+        assert evicted_page['events'][0]['body']['logSeq'] == begin_seqs[2]
+
+        # Reading the oldest listed chapter returns that exact run with no truncation marker.
+        oldest_page = await reader.read(from_seq=listing['chapters'][0]['beginSeq'], max_events=1)
+        assert oldest_page.get('truncatedAtSeq') is None
+        assert oldest_page['events'][0]['body']['logSeq'] == begin_seqs[2]
+
+    @pytest.mark.asyncio
+    async def test_ring_eviction_keeps_straddling_multi_segment_chapter(self, istore, spool_root, monkeypatch):
+        """A multi-segment run whose first segment is evicted keeps its chapter while later segments remain (R14-C03-04-b2)."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 300)
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENTS', 2)
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        begin_seq = writer.chapter_begin_seq
+        for i in range(12):
+            writer.append(stamp(output_event(f'chunk-{i:02d}-' + 'x' * 80)))
+        await writer.end_run('ok')
+
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        listing = await reader.chapters()
+        assert len(listing['segments']) == 2
+        assert listing['segments'][0]['chapterStart'] is False
+        assert [ch['beginSeq'] for ch in listing['chapters']] == [begin_seq]
+        page = await reader.read(from_seq=begin_seq, max_events=1)
+        assert page['truncatedAtSeq'] == listing['segments'][0]['seq'] == listing['horizonSeq']
+
 
 # =============================================================================
 # STORE-SIDE RECOVERY

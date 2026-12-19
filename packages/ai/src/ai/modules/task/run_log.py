@@ -1919,6 +1919,7 @@ class RunLogWriter:
         cutoff = time.time() - history_seconds(self._run_kind)
         retained = sum(int(seg.get('bytes') or 0) for seg in segments)
         evicted_any = False
+        horizon_time = 0.0
 
         while segments:
             # Oldest first, for any of the three reasons; the size alone never takes the last segment
@@ -1943,19 +1944,38 @@ class RunLogWriter:
             if seg_id in self._upload_queue:
                 self._upload_queue.remove(seg_id)
 
-            # Horizon bookkeeping + chapter trim.
+            # Horizon bookkeeping.
             self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), int(evicted.get('seq') or 0))
-            horizon_time = evicted.get('endTime') or 0
-            self._control['chapters'] = [
-                ch for ch in self._control.get('chapters', []) if (ch.get('endTime') or time.time()) >= horizon_time
-            ]
+            horizon_time = max(horizon_time, float(evicted.get('endTime') or 0))
             self._control['startTime'] = segments[0].get('startTime') if segments else None
 
-        # The horizon is the first seq still held: a read from below it (the
-        # begin of a run whose first segments went) is told so, also when the
-        # evicted segment began exactly at that seq
-        if evicted_any and segments:
-            self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), int(segments[0].get('seq') or 0))
+        if evicted_any:
+            chapters = self._control.get('chapters', [])
+            if segments:
+                # The horizon is the first seq still held: a read from below it (the
+                # begin of a run whose first segments went) is told so, also when the
+                # evicted segment began exactly at that seq
+                first_kept_seq = int(segments[0].get('seq') or 0)
+                self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), first_kept_seq)
+                first_is_continuation = not segments[0].get('chapterStart')
+                kept_chapters: List[Dict[str, Any]] = []
+                for idx, ch in enumerate(chapters):
+                    end_time = ch.get('endTime')
+                    if end_time is None or int(ch.get('beginSeq') or 0) >= first_kept_seq:
+                        kept_chapters.append(ch)
+                        continue
+                    # Closed chapter starting below first_kept_seq survives only if
+                    # it straddles into segments[0] (no later chapter starts <= first_kept_seq).
+                    next_begin = int(chapters[idx + 1].get('beginSeq') or 0) if idx + 1 < len(chapters) else None
+                    if (next_begin is None or next_begin > first_kept_seq) and (
+                        first_is_continuation or float(end_time) > horizon_time
+                    ):
+                        kept_chapters.append(ch)
+                self._control['chapters'] = kept_chapters
+            else:
+                self._control['chapters'] = [
+                    ch for ch in chapters if ch.get('endTime') is None or float(ch['endTime']) > horizon_time
+                ]
 
     async def _delete_store_segment(self, seg_id: int) -> None:
         """Delete one evicted segment object from the store (best-effort)."""
