@@ -136,21 +136,39 @@ _SCHEME = re.compile(
     r'|(?i:(\bBasic))\s+(?=[A-Za-z0-9+/]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/]{6,}={0,2}(?=[\s\'"<>,;.)]|$)'
 )
 
+_LABELLED_NAME = (
+    r'(?<![A-Za-z])(api[\s_\-]?key|access[\s_\-]?token|key|token|authorization|secret|password|passwd)(?![A-Za-z])'
+)
+_LABELLED_GUARD = r'(?!<|' + _SCHEMES + r'(?=\s|$))'
+
+#: Complete quoted values after a label, run before :data:`_SCHEME` so a scheme token inside a quoted secret
+#: cannot insert ``<redacted>`` and cut the quoted match short. After a bare space or ``is``, pure-word and
+#: pure-number quoted strings are skipped so a scheme credential ending in a label word (``foo-token "password": ...``)
+#: never consumes the next quoted label.
+_LABELLED_QUOTED = re.compile(
+    _LABELLED_NAME
+    + r'(["\']?\s*[:=：]\s*|(?:(?:\s+is\s+|\s+)(?!["\'](?:[A-Za-z]+|\d+)["\'])))'
+    + _LABELLED_GUARD
+    + r'("[^"\n<>]{1,200}"|\'[^\'\n<>]{1,200}\''
+    + r'|"(?![^"\n]{0,200}")[^"<>]{1,200}"|\'(?![^\'\n]{0,200}\')[^\'<>]{1,200}\')',
+    re.IGNORECASE,
+)
+
 #: A value labelled as a key, token, secret, password or authorization: the label (api key, apikey, api_key,
 #: x-api-key, access token, accesstoken, access_token, secret, password, passwd, any case), a quote allowed before
 #: its separator ("api-key":"abc"), the separator (":", "=", the full-width "：", " is ", or a space), and the
 #: value: a quoted one to its closing quote, else up to whitespace, a quote, a bracket or one of ``,;&``. A value
 #: already a placeholder, or a scheme word (the scheme rule took its credential), is not one.
 _LABELLED = re.compile(
-    r'(?<![A-Za-z])(api[\s_\-]?key|access[\s_\-]?token|key|token|authorization|secret|password|passwd)(?![A-Za-z])'
-    r'(["\']?\s*[:=：]\s*|\s+is\s+|\s+)'
-    r'(?!<|' + _SCHEMES + r'(?=\s|$))'
+    _LABELLED_NAME
+    + r'(["\']?\s*[:=：]\s*|\s+is\s+|\s+)'
+    + _LABELLED_GUARD
     # A quoted value whole; a quote with no closing one on its line within 200 characters, everything to the
     # next quote within 200 characters, lines included (its first run alone would leave the rest of the
     # secret showing); else one unquoted run
-    r'("[^"\n<>]{1,200}"|\'[^\'\n<>]{1,200}\''
-    r'|"(?![^"\n]{0,200}")[^"]{1,200}"?|\'(?![^\'\n]{0,200}\')[^\']{1,200}\'?'
-    r'|[(\[{`"\']?[^\s"\'`<>,;&()\[\]{}]+)',
+    + r'("[^"\n<>]{1,200}"|\'[^\'\n<>]{1,200}\''
+    + r'|"(?![^"\n]{0,200}")[^"]{1,200}"?|\'(?![^\'\n]{0,200}\')[^\']{1,200}\'?'
+    + r'|[(\[{`"\']?[^\s"\'`<>,;&()\[\]{}]+)',
     re.IGNORECASE,
 )
 
@@ -232,13 +250,16 @@ def sanitize_provider_message(text: str, keep_uuids: bool = False, keep_end: boo
       pattern runs, a word the cut split dropped whole (so a key cut short
       cannot show its head), and percent-encoded bytes are decoded (a key or
       URL a provider echoes from a query string);
+    - complete quoted values after a key, token, secret, password or
+      authorization label become ``<redacted>`` before the scheme pass, so a
+      scheme token inside a quoted secret cannot cut the quoted match short;
     - a credential after its scheme word becomes ``<redacted>``, the scheme
       kept: any scheme (Bearer, Basic, Bot, Token, ApiKey, Digest) after an
       Authorization label (``Authorization: Token <redacted>``), a bearer
       token anywhere that is not a plain word (``Bearer <redacted>``), and a
       three-part Discord bot token after ``Bot `` (``Bot <redacted>``);
-    - the value after a key, token, secret, password or authorization label
-      becomes ``<redacted>`` (``api key``, ``apikey``, ``api_key``,
+    - any remaining value after a key, token, secret, password or
+      authorization label becomes ``<redacted>`` (``api key``, ``apikey``, ``api_key``,
       ``x-api-key``, ``access token``, ``accesstoken``, ``access_token``,
       ``secret``, ``password``, ``passwd``, any case; the Chinese 密钥,
       秘钥, API密钥, 令牌 and 访问令牌), a quoted value to its closing
@@ -319,13 +340,17 @@ def sanitize_provider_message(text: str, keep_uuids: bool = False, keep_end: boo
     text = _scan_window(text, keep_end)
     if _PERCENT_ENCODED.search(text):
         text = unquote(text)
-    # A labelled value before the scheme, URL and host passes: a <redacted>, <url> or <host> put
-    # inside a quoted secret would end its quoted match early and leave the rest of the secret showing
+    # Complete quoted labelled values run before the scheme pass so a scheme token inside a quoted secret
+    # cannot turn into <redacted> and cut the quoted match short; scheme credentials run before unquoted
+    # labelled values so a scheme token ending in a label word (foo-token password: ...) never consumes the
+    # following secret label. All labelled passes run before URL and host redaction for the same reason.
+    urls = [match.span() for pattern in (_USERINFO, _URL) for match in pattern.finditer(text)]
+    text = _LABELLED_QUOTED.sub(lambda match: _labelled_placeholder(match, urls), text)
+    text = _SCHEME.sub(_scheme_placeholder, text)
     urls = [match.span() for pattern in (_USERINFO, _URL) for match in pattern.finditer(text)]
     text = _LABELLED.sub(lambda match: _labelled_placeholder(match, urls), text)
     urls = [match.span() for pattern in (_USERINFO, _URL) for match in pattern.finditer(text)]
     text = _LABELLED_CJK.sub(lambda match: _labelled_placeholder(match, urls), text)
-    text = _SCHEME.sub(_scheme_placeholder, text)
     text = _USERINFO.sub(_url_placeholder, text)
     text = _URL.sub(_url_placeholder, text)
     text = _HOST.sub('<host>', text)

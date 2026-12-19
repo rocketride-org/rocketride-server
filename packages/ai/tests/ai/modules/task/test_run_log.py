@@ -1368,6 +1368,39 @@ async def test_salvage_preserves_spool_on_malformed_control(istore, tmp_path, mo
 
 
 @pytest.mark.asyncio
+async def test_salvage_preserves_spool_on_unreadable_segment(istore, tmp_path, monkeypatch):
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    store, ctrl_path = make_file_store(istore), control_store_path(PROJECT, SOURCE, KIND)
+    ctrl = {'nextSegmentId': 0, 'lastSeq': 0, 'completed': False, 'segments': [], 'chapters': []}
+    await store.put_bytes(ctrl_path, json.dumps(ctrl).encode('utf-8'))
+
+    unreadable = tmp_path / 'seg-0.jsonl'
+    unreadable.write_text('{"event":"output","body":{"logSeq":1,"eventTime":1.0,"output":"keep"}}\n')
+
+    def _fail_read(_path):
+        raise PermissionError('transient read denial')
+
+    monkeypatch.setattr(run_log, '_scan_spool_segment', _fail_read)
+    assert not await run_log._salvage_stream(
+        OWNER, CLIENT, PROJECT, SOURCE, KIND, None, [(0, str(unreadable))], lambda _: store
+    )
+    assert unreadable.exists()
+
+
+@pytest.mark.asyncio
+async def test_salvage_removes_empty_segment_on_successful_scan(istore, tmp_path, monkeypatch):
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    store, ctrl_path = make_file_store(istore), control_store_path(PROJECT, SOURCE, KIND)
+    ctrl = {'nextSegmentId': 0, 'lastSeq': 0, 'completed': False, 'segments': [], 'chapters': []}
+    await store.put_bytes(ctrl_path, json.dumps(ctrl).encode('utf-8'))
+
+    empty = tmp_path / 'seg-0.jsonl'
+    empty.write_text('')
+    assert await run_log._salvage_stream(OWNER, CLIENT, PROJECT, SOURCE, KIND, None, [(0, str(empty))], lambda _: store)
+    assert not empty.exists()
+
+
+@pytest.mark.asyncio
 async def test_a_catalog_the_store_refused_keeps_the_spool_copy_of_a_segment_it_never_listed(
     istore, spool_root, monkeypatch
 ):

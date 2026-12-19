@@ -107,14 +107,15 @@ async def execute_tool(
         return {'error': 'filepath is required', 'status': 400}
     # Resolve and validate path
     try:
-        decoded = urllib.parse.unquote(filepath)
-        if decoded.lower().startswith('file://'):
-            uri_path = _file_uri_to_path(decoded)
+        if filepath.lower().startswith('file://'):
+            uri_path = _file_uri_to_path(filepath)
             if uri_path is None:
                 if allowed_root is not None:
                     return {'error': 'Filepath is outside the allowed directory', 'status': 403}
                 return {'error': 'Invalid filepath', 'status': 400}
             decoded = uri_path
+        else:
+            decoded = urllib.parse.unquote(filepath)
         if allowed_root is not None:
             try:
                 root = Path(allowed_root).expanduser().resolve(strict=True)

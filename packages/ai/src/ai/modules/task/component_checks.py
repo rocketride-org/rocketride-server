@@ -74,7 +74,11 @@ def _unused_github_pat_problem(provider: str, config: Dict[str, Any]) -> Optiona
 
 def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]]:
     """
-    One ``{id, message}`` entry per component problem a start refuses, in the pipeline's order.
+    One ``{id, message}`` entry per component problem validate and publish refuse, in the pipeline's order.
+
+    Every entry except the unused ``tool_github`` ``pat.token`` check is also refused at start;
+    a stored ``pat.token`` without a non-empty ``credentialMap`` is refused at validate and publish
+    and ignored at start (the node runs on its GitHub connection instead).
 
     Args:
         components: The pipeline's ``components`` list, or ``[component]`` for the single-component form.

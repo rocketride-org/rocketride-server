@@ -253,6 +253,40 @@ async def test_execute_tool_allowed_root_accepts_files_inside(
         assert result.get('status') == 200, candidate
 
 
+async def test_execute_tool_file_uri_decodes_once(
+    mock_rocketride_client: MagicMock,
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / 'allowed'
+    root.mkdir()
+    literal_pct = root / 'report%20final.txt'
+    literal_pct.write_bytes(b'percent-name')
+    space_name = root / 'report final.txt'
+    space_name.write_bytes(b'space-name')
+    hash_name = root / 'doc#1.txt'
+    hash_name.write_bytes(b'hash-name')
+
+    client = _one_shot_client(mock_rocketride_client)
+    res_pct = await tools_mod.execute_tool(
+        client=client,
+        filepath=literal_pct.as_uri(),
+        name='RocketRide_Document_Processor',
+        allowed_root=root,
+    )
+    assert res_pct.get('status') == 200
+    assert client.send.await_args.args[1] == b'percent-name'
+
+    client2 = _one_shot_client(mock_rocketride_client)
+    res_hash = await tools_mod.execute_tool(
+        client=client2,
+        filepath=hash_name.as_uri(),
+        name='RocketRide_Document_Processor',
+        allowed_root=root,
+    )
+    assert res_hash.get('status') == 200
+    assert client2.send.await_args.args[1] == b'hash-name'
+
+
 async def test_execute_tool_allowed_root_rejects_escapes_without_oracle(
     mock_rocketride_client: MagicMock,
     tmp_path: Path,

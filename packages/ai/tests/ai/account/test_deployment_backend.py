@@ -2030,3 +2030,21 @@ class TestFailIncompleteDeploys:
 
         assert await is_withdrawn_version(_Acct(), 'local', 'rocketride.wd', 1) is True
         assert await is_withdrawn_version(_Acct(), 'local', 'rocketride.inc', 1) is False
+
+    @pytest.mark.asyncio
+    async def test_iter_enabled_skips_corrupt_meta_and_keeps_healthy(self, store, backend, monkeypatch):
+        await backend.publish('local', 'rocketride.bad', {**PIPE, 'project_id': 'bad'}, ACTOR)
+        await backend.publish_set('local', 'pipe', 'rocketride.bad', AUD_PUBLIC, 1, {}, ACTOR)
+        await backend.publish('local', 'rocketride.ok', {**PIPE, 'project_id': 'ok'}, ACTOR)
+        await backend.publish_set('local', 'pipe', 'rocketride.ok', AUD_PUBLIC, 1, {}, ACTOR)
+        store._get_full_path('orgs/local/files/.deployments/rocketride.bad/meta.json').write_bytes(b'{corrupt')
+
+        seen = [dep['projectId'] async for dep in backend.iter_enabled()]
+        assert seen == ['rocketride.ok']
+
+        async def _io_error(_path):
+            raise StorageError('store unavailable')
+
+        monkeypatch.setattr(store, 'read_file', _io_error)
+        with pytest.raises(StorageError, match='store unavailable'):
+            _ = [dep async for dep in backend.iter_enabled()]

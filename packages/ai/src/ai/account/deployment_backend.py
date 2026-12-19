@@ -1862,7 +1862,10 @@ class FileDeploymentBackend:
         for org_prefix in orgs:
             org_id = org_prefix.rstrip('/').rsplit('/', 1)[-1]
             for project_id in await self._project_ids(org_id):
-                meta = await self._read_meta(org_id, project_id)
+                try:
+                    meta = await self._read_meta(org_id, project_id)
+                except _CorruptMetaError:
+                    continue
                 if meta is None:
                     continue
                 for key, dep in self._publishes_of(meta).items():

@@ -748,11 +748,8 @@ def _scan_segment_lines(
 
 def _scan_spool_segment(path: str) -> Optional[Tuple[bytes, int, int, float, float, bool]]:
     """Read a spool file up to its last complete JSON line; returns None if it has no events."""
-    try:
-        with open(path, 'rb') as f:
-            return _scan_segment_lines(f)
-    except OSError:
-        return None
+    with open(path, 'rb') as f:
+        return _scan_segment_lines(f)
 
 
 def _segment_run_end(data: bytes) -> Optional[Dict[str, Any]]:
@@ -841,7 +838,13 @@ async def _salvage_stream(
             if existing is None and seg_id < next_seg_id:
                 _try_remove(path)
                 continue
-            scanned = _scan_spool_segment(path)
+            try:
+                scanned = _scan_spool_segment(path)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logging.getLogger(__name__).warning('run-log recovery: unreadable spool %s: %s', path, exc)
+                return False
             if scanned is None:
                 _try_remove(path)
                 continue
