@@ -231,10 +231,13 @@ print('MOVED=%d' % sum(1 for name, version, _ in run if version and name in base
 done
 rm -f "$excludes"
 
-# Put back as it ships: a run that adds no node compiles nothing.
+# Put back as it ships: a run that adds no node compiles nothing. The install
+# lock file the engine took above describes one process, so it goes, as in
+# engine-base.
 rm -rf cache
 cp -a "$shipped/cache" cache
 rm -rf "$shipped"
+rm -f cache/install.lock
 
 for req in $warmed; do echo "$req"; done > "$UV_CACHE_DIR/warmed.txt"
 for req in $needs_inference; do echo "$req"; done > "$UV_CACHE_DIR/needs-inference.txt"

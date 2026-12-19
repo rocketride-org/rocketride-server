@@ -3,7 +3,7 @@
 import asyncio
 import functools
 import json
-import logging
+import uuid
 from fnmatch import fnmatch
 from typing import Any, Optional
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
@@ -18,8 +18,6 @@ from ...store import (
     call_within,
     store_display_name,
 )
-
-_log = logging.getLogger(__name__)
 
 
 def _transient_errors() -> tuple:
@@ -154,7 +152,9 @@ class AzureBlobStore(IStore):
 
         parts = path_part.split('/', 1)
         self._container = parts[0]
-        self._prefix = parts[1] if len(parts) > 1 else ''
+        # A trailing '/' names the same prefix (``azureblob://box/tenant/`` is ``azureblob://box/tenant``); kept,
+        # every blob name would normalise to one that no longer starts with ``<prefix>/`` and be refused
+        self._prefix = parts[1].rstrip('/') if len(parts) > 1 else ''
 
         # Parse credentials
         self._account_name = None
@@ -179,51 +179,84 @@ class AzureBlobStore(IStore):
 
     async def probe(self) -> None:
         """
-        Ask Azure whether the container exists and this server may reach it: one property read, nothing else.
+        Check that the container exists and this server may use it: upload, download and delete one blob.
 
-        The read has 5 s to connect, 5 s to read and no retry, on a thread of
-        its own, and the whole probe is held to ``PROBE_TIMEOUT_SECONDS``
-        (``call_within``: a call still blocked then does not hold the start).
+        The requests are the store's own run-time ones, under the store's own prefix: an upload of a small blob
+        named ``.store-probe-<random>``, a download of it (its bytes must come back unchanged), and a delete. An
+        identity with exactly the blob permissions the store uses passes (a container-scoped SAS, a data role on
+        the container); one that may read but not write is refused here, not at the first write. Nothing at
+        container or account level (container properties, container creation) is asked. Each request has 5 s to
+        connect, 5 s to read and no retry, on a thread of its own, and the whole probe is held to
+        ``PROBE_TIMEOUT_SECONDS`` (``call_within``: a call still blocked then does not hold the start). A blob
+        whose download or delete failed is deleted once more, as far as the identity may.
 
         The answer is classed by Azure's error code:
-        - ``ContainerNotFound`` (or a 404): the container is missing; refused.
-        - an ``Authorization…`` code (``AuthorizationFailure``, ``AuthorizationPermissionMismatch`` and the rest of
-          that family): the account answered and this identity may not read the container's properties, which an
-          identity with blob permissions only cannot. Not refused: one warning names the store.
-        - anything else (``AuthenticationFailed``, a wrong key or signature; a transport failure; no answer in
-          time; no client at all): unreachable, refused with Azure's own reason.
+        - ``ContainerNotFound`` (or a 404) on the upload: the container is missing; refused as missing.
+        - anything else (an ``Authorization…`` code, ``AuthenticationFailed``, a transport failure, other bytes
+          read back, no answer in time, no client at all): refused, the reason naming the request that failed
+          (``could not write a test blob (<name>): AuthorizationPermissionMismatch: ...``).
 
         Raises:
-            StoreUnavailable: The container does not exist, or could not be reached.
+            StoreUnavailable: The container does not exist, or could not be written, read or deleted.
         """
         what = f'The store container {store_display_name(self._container)}'
+        name = self._get_blob_name(f'.store-probe-{uuid.uuid4().hex}')
+        body = b'rocketride store probe'
+        # Short timeouts and no SDK retry on every request, so a wrong store is refused promptly
+        limits = {'timeout': 5, 'connection_timeout': 5, 'read_timeout': 5, 'retry_total': 0}
+        # The request in progress, so a failure names it
+        step = {'name': f'write a test blob ({name})', 'first': True}
 
-        def properties() -> None:
-            container = self._get_client().get_container_client(self._container)
-            container.get_container_properties(timeout=5, connection_timeout=5, read_timeout=5, retry_total=0)
+        def round_trip() -> None:
+            """Upload the test blob, download it back and delete it, each request under the probe's ``limits``.
+
+            Runs on a worker thread (``call_within``). ``step`` names the request
+            in progress, for the refusal. A failure after the upload deletes the
+            blob once more before raising.
+
+            Raises:
+                Exception: What the failed request raised (the SDK's error, or the connection's).
+                StorageError: The blob downloaded held other bytes than were uploaded.
+            """
+            blob = self._get_client().get_blob_client(container=self._container, blob=name)
+
+            # Upload: the request a missing container or a read-only identity fails
+            blob.upload_blob(body, overwrite=True, **limits)
+            step.update(name='read the test blob back', first=False)
+            try:
+                # Download it: the bytes must be the ones written, or the store does not keep what it is given
+                read = blob.download_blob(**limits).readall()
+                if bytes(read) != body:
+                    raise StorageError(f'it held {len(read)} bytes, not the {len(body)} written')
+
+                # Delete: the store deletes files at run time, and the probe leaves nothing behind
+                step['name'] = 'delete the test blob'
+                blob.delete_blob(**limits)
+            except Exception:
+                # The blob may still be there: one more delete, whose own failure the first failure outranks
+                try:
+                    blob.delete_blob(**limits)
+                except Exception:  # noqa: BLE001 - the probe's refusal names the first failure
+                    pass
+                raise
 
         try:
-            await call_within(properties, PROBE_TIMEOUT_SECONDS)
+            await call_within(round_trip, PROBE_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             raise StoreUnavailable(
                 what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
             ) from None
         except Exception as e:  # noqa: BLE001 - every failure is classed below
             code = str(getattr(e, 'error_code', '') or '')
-            if code == 'ContainerNotFound' or getattr(e, 'status_code', None) == 404:
+
+            # Only the first request tells a missing container: a 404 later is the blob, not the container
+            if step['first'] and (code == 'ContainerNotFound' or getattr(e, 'status_code', None) == 404):
                 raise StoreUnavailable(what, missing=True) from None
-            if code.startswith('Authorization'):
-                # The account answered: only this identity's permission is refused, so the server starts.
-                _log.warning(
-                    '%s answered, but this server may not read its properties (%s); the server starts, and reads '
-                    'and writes the store with the permissions it has',
-                    what,
-                    code,
-                )
-                return
+
+            # The reason is Azure's code and the first line of its message (the rest is a request id and a time)
             first_line = (str(getattr(e, 'message', '') or e).strip().splitlines() or [''])[0]
-            reason = f'{code}: {first_line}' if code else f'{type(e).__name__}: {first_line}'
-            raise StoreUnavailable(what, missing=False, reason=reason) from None
+            detail = f'{code}: {first_line}' if code else f'{type(e).__name__}: {first_line}'
+            raise StoreUnavailable(what, missing=False, reason=f'could not {step["name"]}: {detail}') from None
 
     @_retried
     async def write_object(self, filename: str, data: bytes) -> None:
@@ -756,7 +789,12 @@ class AzureBlobStore(IStore):
             client = self._get_client()
             container_client = client.get_container_client(self._container)
 
-            blob_prefix = self._get_blob_name(prefix) if prefix else self._prefix
+            # The store's root is everything under ``<prefix>/``: the bare prefix would also match a sibling
+            # (``tenant`` matches ``tenant-other/b.txt``), listed as a name no file of this store has
+            if prefix:
+                blob_prefix = self._get_blob_name(prefix)
+            else:
+                blob_prefix = f'{self._prefix}/' if self._prefix else ''
 
             files = []
             blob_list = await asyncio.to_thread(container_client.list_blobs, name_starts_with=blob_prefix)

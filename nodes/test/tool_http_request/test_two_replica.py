@@ -65,7 +65,7 @@ def frozen_clock(monkeypatch):
 
 def test_the_per_second_limit_holds_across_replicas():
     calls = [_call(ALICE_TWO) for _ in range(4)]
-    alternating, reference = run_alternating_and_alone(NODE_DIR, 'tool_http_request', NODE_ID, calls)
+    alternating, reference = run_alternating_and_alone(NODE_DIR, 'rocketride.tool_http_request', NODE_ID, calls)
     assert alternating == reference
     assert _texts(reference) == ['ok', 'ok', 'RateLimitError', 'RateLimitError']
 
@@ -74,5 +74,5 @@ def test_another_owner_counts_against_limits_of_its_own():
     alice = [_call(ALICE) for _ in range(3)]
     bob = [_call(BOB) for _ in range(3)]
     interleaved = [call for pair in zip(alice, bob) for call in pair]
-    together, _ = run_alternating_and_alone(NODE_DIR, 'tool_http_request', NODE_ID, interleaved)
+    together, _ = run_alternating_and_alone(NODE_DIR, 'rocketride.tool_http_request', NODE_ID, interleaved)
     assert _texts(together) == ['ok', 'ok'] + ['RateLimitError'] * 4

@@ -32,7 +32,7 @@ pytest.importorskip('google.genai')
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'accessibility_describe'
 MODULE = 'accessibility_vision'
-LOGICAL_TYPE = 'accessibility_describe'
+LOGICAL_TYPE = 'rocketride.accessibility_describe'
 CHAT = 'chat'
 
 KEY = 'gemini-test-connection-key'  # gitleaks:allow
@@ -59,7 +59,7 @@ def node(monkeypatch):
         return httpx.Response(200, headers={'content-type': 'application/json'}, content=json.dumps(REPLY).encode())
 
     monkeypatch.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda *_: None))
-    package = f'_{LOGICAL_TYPE}_environment_{uuid.uuid4().hex[:8]}'
+    package = f'_{NODE_DIR.name}_environment_{uuid.uuid4().hex[:8]}'
     spec = importlib.util.spec_from_file_location(
         package, NODE_DIR / '__init__.py', submodule_search_locations=[str(NODE_DIR)]
     )

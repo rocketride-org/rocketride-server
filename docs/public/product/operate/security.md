@@ -20,7 +20,7 @@ more than one provider. The pipeline names no key:
 ```json
 {
   "id": "llm_1",
-  "provider": "llm_openai",
+  "provider": "rocketride.llm_openai",
   "config": {
     "model": "gpt-4o"
   }
@@ -45,8 +45,10 @@ inherit the engine's full environment, only an allowlist:
   `HUGGINGFACE_HUB_TOKEN`, `HF_API_TOKEN`), which pass only when you opt them
   in with `RR_SUBPROCESS_ENV`
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
-  `RR_PROC_PRIVATE`, `RR_TRUSTED_MODEL_CODE`, `RR_DUMPABLE` and `RR_MOCK` (test
-  servers only), and
+  `RR_PROC_PRIVATE`, `RR_TRUSTED_MODEL_CODE`, `RR_DUMPABLE`, `RR_MOCK` (test
+  servers only), `RR_POOL_STARTUP_BILLED`, the operator's outbound proxy and
+  CA file for the nodes' own calls, `RR_OUTBOUND_PROXY` (with its user name
+  and password, when it has them) and `RR_OUTBOUND_CA_FILE`, and
   the engine's crash-reporting overrides on Linux, `RR_CRASHPAD_HANDLER` and
   `RR_CRASHDB_DIR`. A bare
   provider variable (such as `OPENAI_API_KEY`) is not on the list: on a

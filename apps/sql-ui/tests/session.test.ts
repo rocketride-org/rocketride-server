@@ -67,7 +67,7 @@ const DIRECT: DirectConnection = {
 	id: 'c1',
 	name: 'Shop',
 	mode: 'direct',
-	provider: 'db_mysql',
+	provider: 'rocketride.db_mysql',
 	config: { host: 'localhost' },
 	connectionId: 'conn-k1',
 };
@@ -244,7 +244,7 @@ describe('a record saved in the old profile form', () => {
 			},
 			use: async (spec: { pipeline: { components: Array<{ provider: string; config: unknown }> } }) => {
 				calls.push('use');
-				configs.push(spec.pipeline.components.find((c) => c.provider === 'db_mysql')?.config);
+				configs.push(spec.pipeline.components.find((c) => c.provider === 'rocketride.db_mysql')?.config);
 				return { token: 'acme.sqlconn-c1.tools_1' };
 			},
 			terminate: async () => {
@@ -263,7 +263,7 @@ describe('a record saved in the old profile form', () => {
 		id: 'c-old',
 		name: 'Legacy shop',
 		mode: 'direct',
-		provider: 'db_mysql',
+		provider: 'rocketride.db_mysql',
 		config: { profile: 'default', default: { database: 'shop' } },
 		connectionId: 'conn-k1',
 	};
@@ -273,7 +273,7 @@ describe('a record saved in the old profile form', () => {
 		id: 'c-nested',
 		name: 'Nested shop',
 		mode: 'direct',
-		provider: 'db_mysql',
+		provider: 'rocketride.db_mysql',
 		config: { mysql: { database: 'shop' } },
 		connectionId: 'conn-k1',
 	};

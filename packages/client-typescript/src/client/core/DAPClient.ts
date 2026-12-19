@@ -334,15 +334,17 @@ export class DAPClient extends DAPBase {
 			this._pendingRequests.set(seq, entry);
 
 			// Asynchronously transmit the message; on send failure, clean up immediately
-			transport.send(message).catch((_error) => {
+			transport.send(message).catch((error) => {
 				this.debugMessage(`Clearing request due to error: ${seq}`);
 
 				// If the entry is still present (hasn't already timed out or been resolved),
-				// cancel its timer and reject the promise with a send-failure error
+				// cancel its timer and reject the promise with a send-failure error. A
+				// RangeError is the transport refusing this message (over the server's
+				// size limit) before sending it: the caller gets that reason as it is
 				if (this._pendingRequests.get(seq) === entry) {
 					if (entry.timer) clearTimeout(entry.timer);
 					this._pendingRequests.delete(seq);
-					reject(new Error('Could not send request'));
+					reject(error instanceof RangeError ? error : new Error('Could not send request'));
 				}
 			});
 		});
