@@ -110,9 +110,10 @@ requires a paid licence for org-owned repos. Mirrors the local pre-commit hook.
 ```
 
 `_build.yaml` runs a three-platform matrix (Ubuntu 22.04, Windows Server 2022,
-macOS ARM64), each doing `./builder build`, then `./builder server:compile-tests` when
-it compiled the engine and its test targets include the C++ tests (`test` or `server:test`;
-so the C++ test programs do not compile while the suites run),
+macOS ARM64), each doing `./builder build`, then `./builder engine:test` when
+it compiled the engine (the three C++ test programs compile in one build, and `aptest`,
+`engtest`, `nodetest` and the Java suites of the engine's jars and the parse node's jar
+run before the engine's bundle is uploaded for the engine cache),
 then `./builder test --verbose` (plus `--sequential` when the repo variable `CI_TEST_SEQUENTIAL` is `true`), with a 90-minute timeout (150 on Ubuntu, which also runs `container:test`). The test step boots a local engine on `:5565` and
 connects a test client, so both sides need a matching `ROCKETRIDE_APIKEY` — CI
 uses the literal `MYAPIKEY`, the same placeholder as `.env.template`. Ubuntu also
