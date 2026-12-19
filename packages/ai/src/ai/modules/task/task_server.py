@@ -7014,7 +7014,8 @@ class TaskServer(DAPBase):
 
         # Step 3: the key, its owner kept where the shape serves one owner only,
         # and its control where the source drives itself (one control's engine)
-        nodes = {provider: node['sha256'] for provider, node in control.nodes.items()}
+        resolved_nodes = {**control.platform_nodes, **control.nodes}
+        nodes = {provider: node['sha256'] for provider, node in resolved_nodes.items()}
         key = content.key(
             rung=control.rung,
             owner_id=control.owner_id,
