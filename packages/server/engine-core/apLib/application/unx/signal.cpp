@@ -38,6 +38,8 @@ namespace {
 
 static_assert(std::atomic<bool>::is_always_lock_free,
               "signalHandler requires lock-free std::atomic<bool>");
+static_assert(std::atomic<int>::is_always_lock_free,
+              "signalHandler requires lock-free std::atomic<int>");
 
 // Self-pipe carrying caught signal numbers from signalHandler() to listener()
 // (0 is the shutdown sentinel written by deinit()). Kept open for process
@@ -52,8 +54,9 @@ int g_fatalWaitPipe[2]{-1, -1};
 // PID that started g_listener; a forked child has no listener thread.
 pid_t g_listenerPid{};
 
-// True once the first fatal signal has been forwarded to listener().
-std::atomic<bool> g_fatalHandled{false};
+// First fatal signal number recorded by signalHandler(), or 0 if none.
+// Held outside the nonblocking self-pipe so a full pipe cannot drop it.
+std::atomic<int> g_fatalSignal{0};
 
 // Listener thread context
 std::optional<async::Thread> g_listener;
@@ -117,7 +120,7 @@ void restoreDefaultAndReraise(int sig) noexcept {
     ::raise(sig);
 }
 
-// Strictly async-signal-safe: uses only getpid, lock-free atomic<bool>,
+// Strictly async-signal-safe: uses only getpid, lock-free atomic<bool>/<int>,
 // write, clock_gettime, poll, sigaction, sigemptyset, sigaddset,
 // pthread_sigmask, raise, and _exit.
 void signalHandler(int sig) noexcept {
@@ -149,8 +152,12 @@ void signalHandler(int sig) noexcept {
         ::_exit(128 + sig);
     }
 
-    // Forward only the first fatal signal to the listener thread.
-    if (!g_fatalHandled.exchange(true, std::memory_order_acq_rel) &&
+    // Record only the first fatal signal outside the lossy nonblocking pipe,
+    // then poke the pipe to wake listener() if it is sleeping in poll().
+    int expected = 0;
+    if (g_fatalSignal.compare_exchange_strong(expected, sig,
+                                              std::memory_order_acq_rel,
+                                              std::memory_order_acquire) &&
         g_sigPipe[1] >= 0) {
         const unsigned char b = static_cast<unsigned char>(sig);
         while (::write(g_sigPipe[1], &b, 1) < 0 && errno == EINTR) {
@@ -240,9 +247,19 @@ void listener() noexcept {
     // Handlers are installed synchronously in init(); just disable on exit.
     auto guard = util::Guard{disableHandler};
 
+    auto handlePendingFatal = []() noexcept -> bool {
+        const int fatalSig = g_fatalSignal.load(std::memory_order_acquire);
+        if (!fatalSig) return false;
+        processSignal(fatalSig);
+        return true;
+    };
+
     while (!async::cancelled(false)) {
+        if (handlePendingFatal()) break;
+
         pollfd p{g_sigPipe[0], POLLIN, 0};
         const int ready = ::poll(&p, 1, -1);
+        if (handlePendingFatal()) break;
         if (ready < 0) {
             if (errno == EINTR) continue;
             break;
@@ -251,6 +268,7 @@ void listener() noexcept {
 
         unsigned char sig = 0;
         const ssize_t n = ::read(g_sigPipe[0], &sig, 1);
+        if (handlePendingFatal()) break;
         if (n <= 0) {
             if (n < 0 && errno == EINTR) continue;
             break;
@@ -275,7 +293,7 @@ void init() noexcept {
     if (!waitPipeOk) closePipe(g_sigPipe);
     ASSERTD_MSG(waitPipeOk, "Failed to create signal pipes");
     g_listenerPid = ::getpid();
-    g_fatalHandled.store(false, std::memory_order_relaxed);
+    g_fatalSignal.store(0, std::memory_order_relaxed);
     dev::fatalityFinished().store(false, std::memory_order_relaxed);
 
     // Install synchronously (not on the listener thread) so any handler layered
