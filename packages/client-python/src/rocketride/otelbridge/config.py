@@ -75,7 +75,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 # Built-in defaults (OTLP over HTTP/protobuf; endpoint defaults are the
 # OTLP exporters' own, so signal-specific OTEL_EXPORTER_OTLP_*_ENDPOINT
@@ -458,6 +458,22 @@ def _is_cleartext(config: Any, environ: Mapping[str, str], signal: str, endpoint
     return _is_truthy(environ.get(signal_env) or environ.get(ENV_OTLP_INSECURE))
 
 
+def _parse_env_headers(headers_str: Optional[str]) -> Dict[str, str]:
+    """
+    Parse an ``OTEL_EXPORTER_OTLP_*HEADERS`` env value with percent-decoded names.
+
+    The OpenTelemetry SDK decodes percent-encoded header names from environment
+    variables via ``urllib.parse.unquote(name).strip().lower()``; decoding names
+    here keeps the cleartext-credential guard aligned with what goes on the wire.
+    """
+    headers: Dict[str, str] = {}
+    for raw_key, value in parse_headers(headers_str).items():
+        key = unquote(raw_key).strip()
+        if key:
+            headers[key] = value
+    return headers
+
+
 def credential_header_names(config: Any, environ: Mapping[str, str]) -> List[str]:
     """
     Return the sorted names of credential-bearing OTLP headers in effect.
@@ -475,7 +491,7 @@ def credential_header_names(config: Any, environ: Mapping[str, str]) -> List[str
     """
     names = set(getattr(config, 'headers', None) or {})
     for var in (ENV_OTLP_HEADERS, ENV_OTLP_TRACES_HEADERS, ENV_OTLP_METRICS_HEADERS):
-        names.update(parse_headers(environ.get(var)))
+        names.update(_parse_env_headers(environ.get(var)))
     return sorted(name for name in names if _is_credential_name(name))
 
 
@@ -500,8 +516,8 @@ def _signal_credential_header_names(config: Any, environ: Mapping[str, str], sig
     signal_env = ENV_OTLP_TRACES_HEADERS if signal == 'traces' else ENV_OTLP_METRICS_HEADERS
     headers = (
         getattr(config, 'headers', None)
-        or parse_headers(environ.get(signal_env))
-        or parse_headers(environ.get(ENV_OTLP_HEADERS))
+        or _parse_env_headers(environ.get(signal_env))
+        or _parse_env_headers(environ.get(ENV_OTLP_HEADERS))
     )
     return sorted(name for name in headers if _is_credential_name(name))
 

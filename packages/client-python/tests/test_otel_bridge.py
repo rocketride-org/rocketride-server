@@ -66,6 +66,7 @@ from rocketride.otelbridge.config import (
     ENV_SERVICE_NAME,
     InsecureTransportError,
     OtelConfig,
+    credential_header_names,
     effective_endpoint,
     endpoint_credential_locations,
     parse_headers,
@@ -525,6 +526,29 @@ class TestValidateTransportSecurity:
         ):
             with pytest.raises(InsecureTransportError):
                 validate_transport_security(config, env={var: 'Authorization=Basic cGs6c2s='})
+
+    @pytest.mark.parametrize(
+        ('raw_header', 'decoded_name'),
+        [
+            ('%41uthorization=Basic%20secret', 'Authorization'),
+            ('x-api%2Dkey=secret', 'x-api-key'),
+            ('%20%41uthorization%20=Basic%20secret', 'Authorization'),
+        ],
+    )
+    def test_percent_encoded_env_header_names_are_refused(self, raw_header, decoded_name):
+        # The OTel SDK percent-decodes env header names before sending them on
+        # the wire, so encoded credential names must trip the cleartext guard.
+        config = self._config(endpoint='http://collector.example:4318')
+        for var in (
+            'OTEL_EXPORTER_OTLP_HEADERS',
+            'OTEL_EXPORTER_OTLP_TRACES_HEADERS',
+            'OTEL_EXPORTER_OTLP_METRICS_HEADERS',
+        ):
+            assert decoded_name in credential_header_names(config, {var: raw_header})
+            with pytest.raises(InsecureTransportError) as excinfo:
+                validate_transport_security(config, env={var: raw_header})
+            assert decoded_name in str(excinfo.value)
+            assert 'secret' not in str(excinfo.value)
 
     def test_signal_specific_env_endpoint_is_checked(self):
         config = self._config(headers={'x-api-key': 'k'})
