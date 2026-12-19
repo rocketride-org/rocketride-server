@@ -35,8 +35,6 @@ engine:
     targetMemoryUtilizationPercentage: 85
 
   env:
-    LOG_LEVEL: 'debug'
-    WORKER_THREADS: '2'
     # autoscaling below can take this release past one replica, which requires
     # a shared file store — without it the chart fails the render on purpose
     # (see the HA Tuning section of the chart README). Keeping a real value

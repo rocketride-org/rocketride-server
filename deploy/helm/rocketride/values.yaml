@@ -113,10 +113,7 @@ engine:
 
   # -- Extra environment variables for engine pods (key-value pairs added to ConfigMap)
   env:
-    # -- Log level (debug, info, warn, error)
-    LOG_LEVEL: 'info'
-    # -- Number of worker threads
-    WORKER_THREADS: '4'
+    {}
     # -- Account file store backend. REQUIRED for any multi-replica deployment:
     # left unset, the chart sets it to filesystem://<engine.store.mountPath>,
     # the store volume of each pod, so each pod gets its own private copy and
@@ -125,6 +122,7 @@ engine:
     #   azureblob://container/prefix   (azure://container/prefix is an accepted alias)
     #   filesystem://path           (single replica only; a path on a mounted volume)
     # RR_STORE_URL: 's3://my-bucket/rocketride'
+    # -- Optional non-secret engine settings (e.g. RR_BASE_URL, RR_SWITCH_INTERVAL_MS)
 
   # -- Acknowledge that RR_STORE_URL is supplied outside this chart's view
   # (e.g. through engine.existingSecret). The chart can read engine.env but not

@@ -350,3 +350,16 @@ def test_helm_does_not_configure_unread_database_env_vars():
         text = path.read_text(encoding='utf-8')
         assert not unread.search(text), f'{path.relative_to(ROOT)} configures unread database env vars'
 
+
+def test_helm_does_not_ship_unread_log_level_or_worker_threads():
+    """Helm chart files and Kubernetes docs do not advertise unread LOG_LEVEL/WORKER_THREADS."""
+    assert _values()['engine']['env'] == {}
+    assert 'data: {}' in (TEMPLATES / 'configmap.yaml').read_text(encoding='utf-8')
+    helm_dir = ROOT / 'deploy' / 'helm'
+    dead = re.compile(r'\b(LOG_LEVEL|WORKER_THREADS)\b|log level,\s*worker threads', re.IGNORECASE)
+    for path in list(helm_dir.rglob('*.yaml')) + list(helm_dir.rglob('*.md')) + [
+        DOCS / 'kubernetes.md',
+        CHART / 'templates' / 'NOTES.txt',
+    ]:
+        text = path.read_text(encoding='utf-8')
+        assert not dead.search(text), f'{path.relative_to(ROOT)} references unread LOG_LEVEL/WORKER_THREADS'

@@ -5,11 +5,16 @@ metadata:
   labels:
     {{- include "rocketride.labels" . | nindent 4 }}
     app.kubernetes.io/component: engine
+{{- $chartStore := include "rocketride.engine.chartStore" . }}
+{{- if or .Values.engine.env $chartStore }}
 data:
   {{- range $key, $value := .Values.engine.env }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
   {{- /* No store named: the engine's store is the chart's store volume, mounted at engine.store.mountPath */}}
-  {{- if include "rocketride.engine.chartStore" . }}
+  {{- if $chartStore }}
   RR_STORE_URL: {{ printf "filesystem://%s" .Values.engine.store.mountPath | quote }}
   {{- end }}
+{{- else }}
+data: {}
+{{- end }}
