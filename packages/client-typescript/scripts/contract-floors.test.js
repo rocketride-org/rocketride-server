@@ -418,6 +418,8 @@ test('typeFloorLines: a generic pin is applied at its frozen arity', () => {
 		'const _b_Box__v2_1: [_DroppedKeys<Frozen_Box__v2_1<any>, Current_Box<any>>] extends [never] ? true : ' +
 			'_DroppedKeys<Frozen_Box__v2_1<any>, Current_Box<any>> = true;',
 		'void _b_Box__v2_1;',
+		'const _n_Box__v2_1: _StrictSurface<Frozen_Box__v2_1<any>> = {} as _StrictSurface<Current_Box<any>>;',
+		'void _n_Box__v2_1;',
 	]);
 });
 
@@ -444,12 +446,13 @@ test('typeFloorLines: a dropped optional property of a method inline options obj
 			"import type * as FrozenNs from './frozen';",
 			"import type * as CurrentNs from './live';",
 			"import type { Api as Frozen_Api } from './frozen';",
-			"import type { Api as Current_Api } from './live';",
+			"import type { Api as Current_Api, KindEnum as Current_KindEnum } from './live';",
 			PIN_HELPER_TYPES,
+			'type _EPairs = [Current_KindEnum, string];',
 			'const _floor_b: [_DroppedKeys<typeof FrozenNs, typeof CurrentNs>] extends [never] ? true : ' +
 				'_DroppedKeys<typeof FrozenNs, typeof CurrentNs> = true;',
 			'void _floor_b;',
-			...typeFloorLines('Api', 'Api', 0),
+			...typeFloorLines('Api', 'Api', 0, { fPairs: 'never', cPairs: 'never', ePairs: '_EPairs' }),
 			'export {};',
 			'',
 		].join('\n'),
@@ -515,6 +518,96 @@ test('typeFloorLines: a dropped optional property of a method inline options obj
 		typeCheck(program(grown.replace('nodeId?: string', ''))).join('\n'),
 		/Type 'true' is not assignable to type '"tx\.nodeId"'/
 	);
+});
+
+test('typeFloorLines: narrowing method parameters or exported input interfaces fails its pin', () => {
+	const frozen = [
+		'export declare const KindEnum: { readonly A: "a" };',
+		'export type KindEnum = string;',
+		'export interface Ref { appId?: string; pipe: string; version?: number }',
+		'export interface Event { event: string; opt?: number; [k: string]: unknown }',
+		'export interface Tx { query(opts: { id?: string }): void; query(sql: string): void }',
+		'export declare class Item { label: string }',
+		'export declare class StaticHelper { static validate(ref: Ref): void }',
+		'export declare class Api {',
+		'  static normalize(uri: string): string;',
+		'  getToken(opts: { projectId: string; source: string; teamId?: string }): Promise<string>;',
+		'  use(opts?: { app?: Ref; item?: Item; deep?: { a: { b: { c: { k?: KindEnum | number; item?: Item } } } } }): void;',
+		'  send(ev: Event): void;',
+		'  variadic(...args: string[]): void;',
+		'  accept(x: unknown): void;',
+		'  list(xs: readonly string[]): void;',
+		'  cb(fn: () => Item, fn2: () => KindEnum, s: Set<Item>): void;',
+		'  tx(fn: (tx: Tx) => void): void;',
+		'  ctorObj(c: { new (opts: { host?: string }): Item; version: string }): void;',
+		'  callObj(f: { (x: string): void; meta: { tag?: string } }): void;',
+		'}',
+		'',
+	].join('\n');
+	const program = (live) => ({
+		'frozen.d.ts': frozen,
+		'live.ts': live,
+		'check.ts': [
+			"import type * as FrozenNs from './frozen';",
+			"import type * as CurrentNs from './live';",
+			"import type { Item as Frozen_Item, Api as Frozen_Api } from './frozen';",
+			"import type { Item as Current_Item, Api as Current_Api, KindEnum as Current_KindEnum } from './live';",
+			PIN_HELPER_TYPES,
+			'type _FPairs = [Frozen_Item, Current_Item];',
+			'type _CPairs = [Current_Item, Current_Item];',
+			'type _EPairs = [Current_KindEnum, string];',
+			'const _floor_n: _StrictSurface<typeof FrozenNs, _FPairs> = {} as _StrictSurface<typeof CurrentNs, _CPairs, _EPairs>;',
+			'void _floor_n;',
+			...typeFloorLines('Api', 'Api', 0, { fPairs: '_FPairs', cPairs: '_CPairs', ePairs: '_EPairs' }),
+			'export {};',
+			'',
+		].join('\n'),
+	});
+	// Additive growth passes (extra optional field, class with private + added method,
+	// rewritten string enum in unions/callbacks/containers/depth-4, extra trailing overload on Tx.query, extra optional param).
+	const grown = [
+		'export enum KindEnum { A = "a", B = "b" }',
+		'export interface Ref { appId?: string; pipe: string; version?: number; extra?: boolean }',
+		'export interface Event { event: string; opt?: number; [k: string]: unknown }',
+		'export interface Tx { query(opts: { id?: string }): void; query(sql: string): void; query(n: number): void }',
+		'export class Item { label = ""; private secret = 1; added(): number { return this.secret; } }',
+		'export class StaticHelper { static validate(_ref: Ref): void {} }',
+		'export class Api {',
+		'  static normalize(uri: string): string { return uri; }',
+		'  async getToken(_opts: { projectId: string; source: string; teamId?: string; extra?: boolean }, _more?: number): Promise<string> { return ""; }',
+		'  use(_opts?: { app?: Ref; item?: Item; deep?: { a: { b: { c: { k?: KindEnum | number; item?: Item } } } } }): void {}',
+		'  send(_ev: Event): void {}',
+		'  variadic(..._args: string[]): void {}',
+		'  accept(_x: unknown): void {}',
+		'  list(_xs: readonly string[]): void {}',
+		'  cb(_fn: () => Item, _fn2: () => KindEnum, _s: Set<Item>): void {}',
+		'  tx(_fn: (tx: Tx) => void): void {}',
+		'  ctorObj(_c: { new (opts: { host?: string }): Item; version: string }): void {}',
+		'  callObj(_f: { (x: string): void; meta: { tag?: string } }): void {}',
+		'}',
+		'',
+	].join('\n');
+	assert.deepEqual(typeCheck(program(grown)), []);
+	// Narrowing a method param property to a literal or making an optional field required fails.
+	assert.match(typeCheck(program(grown.replace('projectId: string', "projectId: 'only'"))).join('\n'), /getToken/);
+	assert.match(typeCheck(program(grown.replace('teamId?: string', 'teamId: string'))).join('\n'), /getToken/);
+	// Narrowing an exported input interface fails via methods that accept it.
+	assert.match(typeCheck(program(grown.replace('appId?: string', 'appId: string'))).join('\n'), /use/);
+	assert.match(typeCheck(program(grown.replace('version?: number', 'version?: 1'))).join('\n'), /use/);
+	// Making an optional method parameter required fails.
+	assert.match(typeCheck(program(grown.replace('use(_opts?:', 'use(_opts:'))).join('\n'), /use/);
+	// Narrowing named properties on an index-signature interface, rest params, unknown, or readonly arrays fails.
+	assert.match(typeCheck(program(grown.replace('event: string', "event: 'only'"))).join('\n'), /send/);
+	assert.match(typeCheck(program(grown.replace('..._args: string[]', '_a: string'))).join('\n'), /variadic/);
+	assert.match(typeCheck(program(grown.replace('_x: unknown', '_x: { a?: string }'))).join('\n'), /accept/);
+	assert.match(typeCheck(program(grown.replace('readonly string[]', 'string[]'))).join('\n'), /list/);
+	// Narrowing static methods on ctor-bearing and static-only classes fails.
+	assert.match(typeCheck(program(grown.replace('static normalize(uri: string)', "static normalize(uri: 'only')"))).join('\n'), /normalize/);
+	assert.match(typeCheck(program(grown.replace('static validate(_ref: Ref)', 'static validate(_ref: Ref & { req: string })'))).join('\n'), /validate/);
+	// Narrowing non-last overload inside a callback parameter, constructable object, or callable object fails.
+	assert.match(typeCheck(program(grown.replace('query(opts: { id?: string })', 'query(opts: { id: string })'))).join('\n'), /tx/);
+	assert.match(typeCheck(program(grown.replace('opts: { host?: string }', 'opts: { host: string }'))).join('\n'), /ctorObj/);
+	assert.match(typeCheck(program(grown.replace('meta: { tag?: string }', 'meta: { tag: string }'))).join('\n'), /callObj/);
 });
 
 // =============================================================================

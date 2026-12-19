@@ -825,32 +825,55 @@ function regenerateBarrels(keys) {
 }
 
 /**
- * Parse a bundle with the TypeScript compiler API and return every
- * individually-exported TYPE name mapped to its generic arity (0 for
- * non-generics). Values re-exported through `export { Orig as Alias }` blocks
+ * Parse a bundle with the TypeScript compiler API and return metadata for every
+ * individually-exported TYPE name (generic arity, whether it is a non-generic
+ * class with instance members, and whether it is a rewritten string enum).
+ * Values re-exported through `export { Orig as Alias }` blocks
  * are kept out of the type floors (a value name in a type position is TS2749;
  * values are covered by the whole-namespace value floors), and generic types
  * carry their type-parameter count so the conformance floors can be emitted
  * APPLIED (`Frozen_X<any, …>`) — a bare generic in a floor is TS2314.
  *
  * @param {string} bundleBody - The bundle text.
- * @returns {Map<string, number>} exported type name -> generic arity.
+ * @returns {Map<string, {arity: number, isInstClass: boolean, isStringEnum: boolean}>} exported type metadata.
  */
 function parseExportedTypeInfo(bundleBody) {
 	const sf = ts.createSourceFile('bundle.d.ts', bundleBody, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
-	// Every top-level TYPE declaration (exported or not): name -> arity.
+	// Every top-level TYPE declaration (exported or not): name -> metadata.
 	// Interface merging keeps the first arity (merged decls agree by rule).
 	const declared = new Map();
 	const isExported = (st) => (ts.getCombinedModifierFlags(st) & ts.ModifierFlags.Export) !== 0;
+	const constObjs = new Set();
+	for (const st of sf.statements) {
+		if (!ts.isVariableStatement(st)) continue;
+		for (const decl of st.declarationList.declarations) {
+			if (ts.isIdentifier(decl.name) && decl.type && ts.isTypeLiteralNode(decl.type)) {
+				constObjs.add(decl.name.text);
+			}
+		}
+	}
 	const info = new Map();
 	for (const st of sf.statements) {
 		if ((ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st) || ts.isClassDeclaration(st)) && st.name) {
 			const arity = st.typeParameters ? st.typeParameters.length : 0;
-			if (!declared.has(st.name.text)) declared.set(st.name.text, arity);
+			const isInstClass =
+				ts.isClassDeclaration(st) &&
+				arity === 0 &&
+				st.members.some(
+					(m) =>
+						!ts.isConstructorDeclaration(m) &&
+						(ts.getCombinedModifierFlags(m) & ts.ModifierFlags.Static) === 0
+				);
+			const isStringEnum =
+				ts.isTypeAliasDeclaration(st) &&
+				st.type.kind === ts.SyntaxKind.StringKeyword &&
+				constObjs.has(st.name.text);
+			const meta = { arity, isInstClass, isStringEnum };
+			if (!declared.has(st.name.text)) declared.set(st.name.text, meta);
 			// Inline-exported declarations. Rewritten enums land here too via
 			// their `export type X = <base>` alias, so a REMOVED enum still
 			// fails its Current_ import in the conformance file.
-			if (isExported(st)) info.set(st.name.text, arity);
+			if (isExported(st)) info.set(st.name.text, meta);
 		}
 	}
 	// Re-export blocks: `export { Orig as Alias, … }` — types only.
@@ -875,18 +898,18 @@ function parseExportedTypeInfo(bundleBody) {
  * floor can legitimately drop a type, and only via a re-freeze.
  *
  * @param {string[]} keys - Ascending floor keys.
- * @returns {Map<string, {key: string, arity: number}[]>} type -> its declaring floors, ascending.
+ * @returns {Map<string, {key: string, arity: number, isInstClass: boolean, isStringEnum: boolean}[]>} type -> its declaring floors, ascending.
  */
 function collectFrozenTypes(keys) {
 	const pins = new Map();
 	for (const key of keys) {
 		const p = path.join(VERSIONS_DIR, `v${key}.d.ts`);
 		if (!fs.existsSync(p)) continue;
-		for (const [name, arity] of parseExportedTypeInfo(fs.readFileSync(p, 'utf8'))) {
+		for (const [name, { arity, isInstClass, isStringEnum }] of parseExportedTypeInfo(fs.readFileSync(p, 'utf8'))) {
 			// Arity travels with the pin: floors for generics must be emitted
 			// APPLIED, using the arity the declaring floor froze.
 			if (!pins.has(name)) pins.set(name, []);
-			pins.get(name).push({ key, arity });
+			pins.get(name).push({ key, arity, isInstClass, isStringEnum });
 		}
 	}
 	return pins;
@@ -943,10 +966,37 @@ function generateConformance(keys) {
 	}
 	lines.push('');
 	lines.push(PIN_HELPER_TYPES);
+	const fClassEntries = [];
+	const cClassEntries = new Set();
+	const eEnumEntries = new Set();
+	for (const [name, pins] of names) {
+		pins.forEach(({ isInstClass, isStringEnum }, i) => {
+			if (isInstClass) {
+				fClassEntries.push(`[Frozen_${aliases.get(name)[i]}, Current_${name}]`);
+				cClassEntries.add(`[Current_${name}, Current_${name}]`);
+			}
+			if (isStringEnum) {
+				eEnumEntries.add(`[Current_${name}, string]`);
+			}
+		});
+	}
+	const strictMaps =
+		fClassEntries.length > 0 || eEnumEntries.size > 0
+			? { fPairs: '_FPairs', cPairs: '_CPairs', ePairs: '_EPairs' }
+			: undefined;
+	if (strictMaps) {
+		lines.push(`type _FPairs = ${fClassEntries.length > 0 ? fClassEntries.join(' | ') : 'never'};`);
+		lines.push(`type _CPairs = ${cClassEntries.size > 0 ? [...cClassEntries].join(' | ') : 'never'};`);
+		lines.push(`type _EPairs = ${eEnumEntries.size > 0 ? [...eEnumEntries].join(' | ') : 'never'};`);
+	}
 	lines.push('');
 	lines.push('// VALUE floors — the live surface must still satisfy every frozen floor.');
 	for (const key of keys) {
 		const id = idFor(key);
+		const fStrict = strictMaps ? `typeof ClientApiV${id}, ${strictMaps.fPairs}` : `typeof ClientApiV${id}`;
+		const cStrict = strictMaps
+			? `typeof LiveClientApi, ${strictMaps.cPairs}, ${strictMaps.ePairs}`
+			: 'typeof LiveClientApi';
 		lines.push(`const _floor_v${id}: typeof ClientApiV${id} = {} as typeof LiveClientApi;`);
 		lines.push(`void _floor_v${id};`);
 		lines.push(
@@ -954,6 +1004,8 @@ function generateConformance(keys) {
 				`_DroppedKeys<typeof ClientApiV${id}, typeof LiveClientApi> = true;`
 		);
 		lines.push(`void _floor_b_v${id};`);
+		lines.push(`const _floor_n_v${id}: _StrictSurface<${fStrict}> = {} as _StrictSurface<${cStrict}>;`);
+		lines.push(`void _floor_n_v${id};`);
 	}
 	lines.push('');
 	lines.push('// TYPE floors — each frozen exported type must still be satisfied (_t_)');
@@ -966,7 +1018,7 @@ function generateConformance(keys) {
 	lines.push('// dropped from one branch of a union type is caught too.');
 	for (const [name, pins] of names) {
 		pins.forEach(({ arity }, i) => {
-			lines.push(...typeFloorLines(name, aliases.get(name)[i], arity));
+			lines.push(...typeFloorLines(name, aliases.get(name)[i], arity, strictMaps));
 		});
 	}
 	lines.push('');
