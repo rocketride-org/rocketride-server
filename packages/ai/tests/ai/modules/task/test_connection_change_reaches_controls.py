@@ -447,3 +447,35 @@ async def test_a_disable_of_another_callers_own_connection_releases_the_control_
     assert released == [(control.task, control.key)] and released.keys == [None]
     assert stopped == []
     assert body['released'] == 1 and body['ended'] == 0
+
+
+@pytest.mark.asyncio
+async def test_connection_revoked_control_returns_coded_unavailable_to_owner_and_denied_to_foreign(
+    catalog, engines, file_keyring, released
+):
+    """After a revocation stops a control, its owner gets TASK_ENGINE_UNAVAILABLE while a stranger still gets denied."""
+    from ai.account.models import AccountInfo
+    from ai.modules.task.types import TaskError, TaskPermissionDenied
+
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+    control.inflight = 1
+
+    await _call(conn, 'update', credentialId=created['id'], status='disabled')
+
+    owner = AccountInfo(userId=control.owner_id)
+    stranger = AccountInfo(userId='stranger')
+    for after_drain in (False, True):
+        if after_drain:
+            await _drain(ts)
+            ts._task_control.pop(control.key, None)
+        with pytest.raises(TaskError) as exc:
+            ts.control_by_id(control.key, owner, 'task.data')
+        assert exc.value.code == TaskError.ENGINE_UNAVAILABLE
+        assert exc.value.reason == 'connection revoked'
+        assert 'connection' in str(exc.value).lower()
+        with pytest.raises(TaskPermissionDenied):
+            ts.control_by_id(control.key, stranger, 'task.data')
