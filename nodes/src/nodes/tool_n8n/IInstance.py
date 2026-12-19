@@ -759,8 +759,10 @@ class IInstance(IInstanceBase):
             result = self._run_webhook(workflow, request, test_mode=False)
 
         # `result['result']` is the workflow's response (sync) or the polled
-        # execution (async); None when n8n only acked (no Respond-to-Webhook node).
+        # execution (async); None with a `note` when n8n only acked (no Respond-to-Webhook node).
         value = result.get('result')
+        if value is None and result.get('note'):
+            raise ValueError(f'tool_n8n: {result["note"]}')
 
         # Binary response → reassemble onto the matching image/audio/video lane.
         if isinstance(value, dict) and value.get('__rr_binary__'):
