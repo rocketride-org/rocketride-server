@@ -2403,6 +2403,7 @@ class TaskEngine(DAPBase):
         # The control whose hold came first: the one that started the engine. A failed start's text goes to the
         # publishing team's record only when this control's run was the publisher side's own (deployment_failures)
         self._first_holder = ''
+        self._multi_holder: bool = False
 
         # Controls that let go of this engine while it may still print their
         # credentials (their IGlobals' teardown, the exit message): their values
@@ -5280,6 +5281,11 @@ class TaskEngine(DAPBase):
             return SHARED_EXIT_START_FAILED
         return SHARED_EXIT_STOPPED
 
+    @property
+    def multi_holder(self) -> bool:
+        """True once more than one control has held this engine launch."""
+        return bool(getattr(self, '_multi_holder', False) or len(getattr(self, '_holds', ())) > 1)
+
     def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
         """
         The status body the control ``key`` may see (its own counts on a shared engine, the availability always).
@@ -5298,13 +5304,16 @@ class TaskEngine(DAPBase):
         # A shared engine's holder sees its own share of the tokens (R107); every holder, the engine's owner
         # included, sees only its own control's measured counts (R520). The requests in flight are this
         # engine's too: the control may have moved to another engine while the status waited to go out
-        return control.project_status(
-            body,
-            self.shared,
-            tokens=self.control_tokens(key) if self.shared else None,
-            advisory=control.own_advisory(),
-            in_flight=self.control_in_flight(key) if self.shared else None,
-        )
+        multi = self.multi_holder
+        isolate = self.shared or multi
+        kwargs: Dict[str, Any] = {
+            'tokens': self.control_tokens(key) if isolate else None,
+            'advisory': control.own_advisory(),
+            'in_flight': self.control_in_flight(key) if isolate else None,
+        }
+        if multi:
+            kwargs['multi_holder'] = True
+        return control.project_status(body, self.shared, **kwargs)
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
         """
@@ -6048,9 +6057,11 @@ class TaskEngine(DAPBase):
         """
         # Step 1: the hold, with whether it lets the engine age; the credentials its fetches are handed here are
         # kept for masking while this engine may print them, past the control's end (credential_scrub.pin)
+        added = control_key not in self._holds and bool(self._holds)
         if not self._holds and not self._first_holder:
             self._first_holder = control_key
-        added = control_key not in self._holds and bool(self._holds)
+        elif added or (self._first_holder and control_key != self._first_holder):
+            self._multi_holder = True
         self._holds[control_key] = bool(ttl) and bool(ages)
         self._lingering_controls().discard(control_key)
         credential_scrub.pin(control_key, self.pin_ref())

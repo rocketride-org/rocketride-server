@@ -1728,6 +1728,8 @@ class TaskControl:
         tokens: Optional[Dict[str, Any]] = None,
         advisory: Optional[Dict[str, int]] = None,
         in_flight: Optional[int] = None,
+        *,
+        multi_holder: bool = False,
     ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
@@ -1788,7 +1790,7 @@ class TaskControl:
         # another control of the owner may hold it under its own pipeline
         if 'name' in body:
             body['name'] = self.display_name
-        if not shared:
+        if not shared and not multi_holder:
             return body
         # Step 2: a shared engine's counters are replaced by this control's own
         body.update(
@@ -1821,7 +1823,6 @@ class TaskControl:
         for key, empty in (
             ('warnings', []),
             ('errors', []),
-            ('notes', []),
             ('componentStats', {}),
             ('slowestDocs', []),
             ('metrics', TASK_METRICS().model_dump()),
@@ -1835,12 +1836,15 @@ class TaskControl:
         ):
             if key in body:
                 body[key] = empty
+        if shared and 'notes' in body:
+            body['notes'] = []
         # Step 4: the tokens this control was charged, never the engine's sum (R107)
         if 'tokens' in body and isinstance(tokens, dict):
             body['tokens'] = tokens
         # Step 5: a shared engine's holder does not own the pipe: its measured counts per provider, the
         # model ids folded away (a model id can name the owner's fine-tune, account or deployment; D50)
-        body['advisoryUsage'] = fold_llm_models(body['advisoryUsage'])
+        if shared:
+            body['advisoryUsage'] = fold_llm_models(body['advisoryUsage'])
         return body
 
     def status_view(self) -> Dict[str, Any]:
@@ -1879,13 +1883,18 @@ class TaskControl:
             return body
 
         # Step 2: otherwise its engine's status, projected to this control
+        multi = getattr(self.task, 'multi_holder', False) is True
         return self.project_status(
-            self.task.get_status().model_dump(), bool(self.task.shared), self.own_tokens(), self.own_advisory()
+            self.task.get_status().model_dump(),
+            bool(self.task.shared),
+            self.own_tokens(),
+            self.own_advisory(),
+            multi_holder=multi,
         )
 
     def own_tokens(self) -> Optional[Dict[str, Any]]:
-        """What this control was charged on its shared engine (R107); None on a private one, whose tokens pass through."""
-        if not self.task.shared:
+        """What this control was charged on its engine (R107); None on a solo private engine, whose tokens pass through."""
+        if not self.task.shared and getattr(self.task, 'multi_holder', False) is not True:
             return None
         return self.task.control_tokens(self.key)
 

@@ -542,6 +542,8 @@ class MonitorCommands(DAPConn):
                     # permission as a live status update
                     if self._may_monitor(control):
                         # The same projection the live status carries (plan 7.5)
+                        multi = getattr(control.task, 'multi_holder', False) is True
+                        proj_kwargs = {'multi_holder': True} if multi else {}
                         await self.send_event(
                             event='apaevt_status_update',
                             id=control.id,
@@ -550,6 +552,7 @@ class MonitorCommands(DAPConn):
                                 control.task.shared,
                                 control.own_tokens(),
                                 control.own_advisory(),
+                                **proj_kwargs,
                             ),
                         )
                 elif project_id is not None and source is not None:

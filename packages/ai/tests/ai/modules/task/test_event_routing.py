@@ -520,6 +520,54 @@ def test_two_controls_on_one_private_engine_each_see_their_own_pipelines_name():
     assert status['name'] == 'acme.docBrain.webhook_1.webhook_1'
 
 
+@pytest.mark.asyncio
+async def test_multi_holder_private_engine_isolates_pipeflow_counts_and_project_id(catalog, engines):
+    """Two controls on one private engine never see each other's pipeflow, counts, or diagnostics (R04-C04-09-b1)."""
+    from rocketride import TASK_STATUS_SLOWEST_DOC
+    from ai.modules.task.commands.cmd_monitor import MonitorCommands
+
+    ts = _server()
+    a, b = await _two_holders(ts, shared=False)
+    engine = a.task
+    assert engine is b.task and not engine.shared and engine.multi_holder
+    engine._status.pipeflow.byPipe[0] = ['B-private-invoice.pdf']
+    engine._status.totalCount = 5
+    engine._status.completedCount = 5
+    engine._status.errors = ['b error']
+    engine._status.warnings = ['b warn']
+    engine._status.status = 'b running'
+    engine._status.slowestDocs = [TASK_STATUS_SLOWEST_DOC(name='B-private-invoice.pdf', elapsed=1.2)]
+    engine._status.notes = ['send to {token}']
+    b.stats.totalCount = 5
+    b.stats.completedCount = 5
+
+    st_a = a.status_view()
+    st_b = b.status_view()
+    ev_a = engine._project_status(a.key, engine._status.model_dump())
+
+    assert st_a['pipeflow']['byPipe'] == {} and ev_a['pipeflow']['byPipe'] == {}
+    assert st_a['totalCount'] == 0 and st_b['totalCount'] == 5
+    assert st_a['slowestDocs'] == [] and st_a['errors'] == [] and st_a['warnings'] == [] and st_a['status'] == ''
+    assert st_a['project_id'] == a.project_id and st_b['project_id'] == b.project_id
+    assert st_a['source'] == a.source and st_b['source'] == b.source
+    assert st_a['notes'] == [f'send to {a.address}'] and st_b['notes'] == [f'send to {b.address}']
+
+    # MonitorCommands._send_updates SUMMARY catch-up also isolates multi-holder private engines
+    mon = MonitorCommands.__new__(MonitorCommands)
+    mon._server = ts
+    mon._account_info = MagicMock()
+    mon._session_epoch = 0
+    mon._may_monitor = lambda c: True
+    mon.send_event = AsyncMock()
+    await mon._send_updates(a, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
+    catchup = mon.send_event.await_args.kwargs['body']
+    assert catchup['pipeflow']['byPipe'] == {} and catchup['totalCount'] == 0 and catchup['slowestDocs'] == []
+
+    # Sticky: releasing B still keeps A isolated from B's historical engine-level totals
+    engine.release(b.key)
+    assert engine.multi_holder and a.status_view()['totalCount'] == 0
+
+
 def test_project_status_fills_the_open_tool_notes_node_id_with_the_controls_source():
     """A source's `open-tool` note (plan 3.6) names the node as `{source}`: the
     last segment of the control's address IS the source's component id, so
