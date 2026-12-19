@@ -683,6 +683,15 @@ def _escaped(text: str, end: int) -> bool:
     return (end - len(text[:end].rstrip(ESCAPE))) % 2 == 1
 
 
+def _utf8_json_bytes(value: Any) -> int:
+    """Return the UTF-8 byte length of ``value`` serialized as compact JSON."""
+    return len(
+        json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str).encode(
+            'utf-8', errors='surrogatepass'
+        )
+    )
+
+
 def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAYLOAD_BYTES) -> Dict[str, Any]:
     """
     Cap an event's serialized size, preserving metadata + timestamps.
@@ -719,19 +728,20 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
     Returns:
         The original message if within the cap, else a truncated copy.
     """
-    line = json.dumps(message, separators=(',', ':'), default=str)
-    if len(line) <= max_bytes:
+    line = json.dumps(message, ensure_ascii=False, separators=(',', ':'), default=str)
+    original_bytes = len(line.encode('utf-8', errors='surrogatepass'))
+    if original_bytes <= max_bytes:
         return message
 
     # Deep-copy via JSON round trip (cheap at these sizes) then blank the
-    # known payload carriers with a marker recording the original length.
+    # known payload carriers with a marker recording the original byte length.
     clipped = json.loads(line)
     body = clipped.get('body')
     if isinstance(body, dict):
         # Trace/flow payloads: body.trace.data is the large carrier.
         trace = body.get('trace')
         if isinstance(trace, dict) and 'data' in trace:
-            trace['data'] = {'__truncated': True, '__originalBytes': len(line)}
+            trace['data'] = {'__truncated': True, '__originalBytes': original_bytes}
         # Output events: the output text itself is the carrier. Only a sealed record holds tokens to keep whole; any
         # other is still raw text, where a private-use character is the text's own.
         if 'output' in body and isinstance(body['output'], str):
@@ -758,7 +768,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
             if isinstance(body.get(name), str):
                 body[name] = _cut_message(body[name], sealed)
     clipped['__truncated'] = True
-    if isinstance(body, dict) and len(json.dumps(clipped, separators=(',', ':'), default=str)) > max_bytes:
+    if isinstance(body, dict) and _utf8_json_bytes(clipped) > max_bytes:
         if status:
             # A status is a reader's whole snapshot: it keeps its counts and state, losing its largest fields only
             _shrink_status(clipped, max_bytes, sealed)
@@ -766,7 +776,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
             # The size is in a field no carrier above names, so the body keeps its identity alone (the keyframe and
             # the readers take a body without trace data, as they take one whose data was cut)
             kept = {name: body[name] for name in _IDENTITY_FIELDS if name in body}
-            clipped['body'] = {**kept, '__truncated': True, '__originalBytes': len(line)}
+            clipped['body'] = {**kept, '__truncated': True, '__originalBytes': original_bytes}
     return clipped
 
 
@@ -792,8 +802,8 @@ def _shrink_status(clipped: Dict[str, Any], max_bytes: int, sealed: bool) -> Non
     dropped: Dict[str, int] = dict(body.get('__truncatedCount') or {})
 
     def size(value: Any) -> int:
-        """The serialized length of ``value``, as the line will hold it."""
-        return len(json.dumps(value, separators=(',', ':'), default=str))
+        """The serialized UTF-8 byte length of ``value``, as the line will hold it."""
+        return _utf8_json_bytes(value)
 
     # Every text field at most as long as a status message, the identity's short ones untouched by it
     for name, value in list(body.items()):
@@ -883,7 +893,7 @@ def _bound_messages(messages: List[Any], budget: int, sealed: bool) -> List[Any]
         # Each message at its capped length, counted as the line will hold it (escapes included)
         if isinstance(item, str):
             item = _cut_message(item, sealed)
-        size = len(json.dumps(item, separators=(',', ':'), default=str)) + 1
+        size = _utf8_json_bytes(item) + 1
         if kept and used + size > budget:
             break
         kept.append(item)

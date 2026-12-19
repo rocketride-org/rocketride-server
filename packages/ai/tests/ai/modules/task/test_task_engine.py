@@ -3642,6 +3642,22 @@ def test_cap_trace_payload_leaves_unserializable_payloads_alone():
     assert cap_trace_payload(payload) is payload
 
 
+def test_cap_trace_payload_measures_utf8_bytes_not_ascii_escapes():
+    """Non-ASCII payloads under the 1 MB UTF-8 cap pass whole; oversized ones report UTF-8 originalBytes."""
+    import json as _json
+
+    under_cap = {'data': '日' * 200_000}  # ~600 KB UTF-8 (would be ~1.2 MB ASCII-escaped)
+    assert cap_trace_payload(under_cap) is under_cap
+
+    over_cap = {'data': '日' * 400_000}  # ~1.2 MB UTF-8
+    expected_bytes = len(_json.dumps(over_cap, ensure_ascii=False).encode('utf-8'))
+    capped = cap_trace_payload(over_cap)
+    assert capped['truncated'] is True
+    assert capped['originalBytes'] == expected_bytes
+    assert '日' in capped['preview']
+    assert len(_json.dumps(capped, ensure_ascii=False).encode('utf-8')) <= CONST_TRACE_PAYLOAD_CAP
+
+
 # ---------------------------------------------------------------------------
 # on_event: pipeline activity
 # ---------------------------------------------------------------------------

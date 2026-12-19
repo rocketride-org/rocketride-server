@@ -219,28 +219,29 @@ def cap_trace_payload(trace: Any) -> Any:
     if not trace:
         return trace
     try:
-        raw = json.dumps(trace)
+        raw = json.dumps(trace, ensure_ascii=False)
     except (TypeError, ValueError):
         # Unserializable payloads fail later anyway — leave them for the
         # transport's own error handling rather than masking the bug here.
         return trace
-    if len(raw) <= CONST_TRACE_PAYLOAD_CAP:
+    raw_bytes = len(raw.encode('utf-8', errors='surrogatepass'))
+    if raw_bytes <= CONST_TRACE_PAYLOAD_CAP:
         return trace
     # The bound must hold for the marker AS IT TRAVELS: `preview` holds
     # already-serialized JSON text, and re-serializing it escapes every
     # quote/backslash (control chars become 6-byte \uXXXX escapes), so an
     # object-heavy preview inflates well past its slice length. Size the
-    # serialized marker and trim proportionally until it fits.
+    # serialized UTF-8 marker and trim proportionally until it fits.
     preview = raw[:CONST_TRACE_PREVIEW_BYTES]
     while preview:
-        marker = {'truncated': True, 'originalBytes': len(raw), 'preview': preview}
-        size = len(json.dumps(marker))
+        marker = {'truncated': True, 'originalBytes': raw_bytes, 'preview': preview}
+        size = len(json.dumps(marker, ensure_ascii=False).encode('utf-8', errors='surrogatepass'))
         if size <= CONST_TRACE_PAYLOAD_CAP:
             return marker
         # Proportional trim converges in a couple of passes; the -1 makes
         # progress even when the ratio rounds to no change.
         preview = preview[: max(0, len(preview) * CONST_TRACE_PAYLOAD_CAP // size - 1)]
-    return {'truncated': True, 'originalBytes': len(raw), 'preview': ''}
+    return {'truncated': True, 'originalBytes': raw_bytes, 'preview': ''}
 
 
 def cap_status_message(message: Any) -> Any:

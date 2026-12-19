@@ -784,6 +784,18 @@ class TestTruncation:
         msg = output_event('short')
         assert truncate_event(msg, max_bytes=1024) is msg
 
+    def test_non_ascii_event_under_utf8_cap_passes_untouched_and_over_cap_reports_utf8_bytes(self):
+        # 12,000 CJK chars = 36 KB UTF-8 (under 64 KB), even though ASCII-escaped JSON would exceed 72 KB
+        under = flow_event(data={'text': '日' * 12_000})
+        assert truncate_event(under) is under
+
+        # 25,000 CJK chars = 75 KB UTF-8 (over 64 KB): __originalBytes must report UTF-8 bytes, not escaped length
+        over = flow_event(data={'text': '日' * 25_000})
+        expected_bytes = len(json.dumps(over, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+        clipped = truncate_event(over)
+        assert clipped['__truncated'] is True
+        assert clipped['body']['trace']['data'] == {'__truncated': True, '__originalBytes': expected_bytes}
+
     def test_a_token_after_a_literal_escape_is_never_cut_through(self):
         # Failing first: a literal escape (written doubled) right before a sealed token read as escaping the
         # token's start, so the 1024-character cut kept part of the token, which a reader shows as text
