@@ -137,7 +137,7 @@ export function formatEventBodyRaw(body: unknown): string {
 export const EventDetailPanel: React.FC<IEventDetailPanelProps> = ({ event, onClose, initialViewMode = 'tree' }) => {
 	// Bind mode overrides to the selected event object and derive synchronously during render so
 	// switching to another event (or a recycled capture ID after clear()) never inherits Raw mode.
-	const [modeOverride, setModeOverride] = useState<{ event: CapturedEvent; mode: BodyViewMode } | null>(null);
+	const [modeOverride, setModeOverride] = useState<{ event: EventRow; mode: BodyViewMode } | null>(null);
 	const viewMode: BodyViewMode = event && modeOverride?.event === event ? modeOverride.mode : initialViewMode;
 	const rawBodyText = useMemo(() => (event && viewMode === 'raw' ? formatEventBodyRaw(event.body) : null), [event, viewMode]);
 
