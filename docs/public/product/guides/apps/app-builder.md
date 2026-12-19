@@ -262,12 +262,13 @@ the team is running:
 export const NIGHTLY_REPORT_PROJECT_ID = 'nightly-report';
 ```
 
-Do not import a `.pipe` file from outside the app folder unless you also
-list its folder in `appManifest.include`: a deploy packs only the app
-folder plus `include`, so an unincluded relative import fails the server
-build, and listing the folder in `include` packs that `.pipe` into the
-app artifact. Keeping the `project_id` as a constant inside the app lets
-the app build without carrying the pipeline, so deploy it on its own
+Do not import a `.pipe` file from outside the app folder. App Builder's
+browser packer packages only files under `apps/${folder}` and does not honor
+`appManifest.include`, so adding a sibling pipeline folder to `include` still
+leaves an external import missing in the server build (the `include` option
+applies only to CLI/workspace deploys that honor it, and packs that `.pipe`
+into the app artifact). Keeping the `project_id` as a constant inside the app
+lets the app build without carrying the pipeline, so deploy it on its own
 whenever it changes.
 
 When no run is active, there is no token. That is a normal state, not an
