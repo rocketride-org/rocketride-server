@@ -886,3 +886,52 @@ test('the node socket accepts an answer as large as the server may send', async 
 	await connected;
 	await harness.cleanup();
 });
+
+test('a throwing onDebugProtocol callback does not drop received frames or abort sends', async () => {
+	const harness = new NodeHarness();
+	await harness.start();
+	const received: DAPMessage[] = [];
+	const debugLines: string[] = [];
+	const transport = new TransportWebSocket(harness.uri('proto-cb-throws'));
+	transport.bind({
+		onDebugProtocol: () => {
+			throw new Error('trace boom');
+		},
+		onDebugMessage: (line) => debugLines.push(line),
+		onReceive: async (message) => {
+			received.push(message);
+		},
+	});
+
+	const connected = transport.connect(CONNECT_TIMEOUT_MS);
+	await harness.waitForAttempts('proto-cb-throws');
+	const socket = harness.attemptSocket('proto-cb-throws');
+	await harness.open('proto-cb-throws', socket);
+	await connected;
+
+	const reply: DAPMessage = { type: 'response', seq: 1, request_seq: 1, command: 'rrext_ping', success: true };
+	harness.message(socket, reply);
+	for (let attempt = 0; attempt < 100 && received.length === 0; attempt += 1) {
+		await Promise.resolve();
+	}
+	expect(received).toEqual([reply]);
+	expect(debugLines.some((line) => line.includes('trace boom'))).toBe(true);
+
+	// SEND path is also isolated, even when onDebugMessage throws too
+	transport.bind({
+		onDebugProtocol: () => {
+			throw new Error('send trace boom');
+		},
+		onDebugMessage: () => {
+			throw new Error('debug boom');
+		},
+		onReceive: async (message) => {
+			received.push(message);
+		},
+	});
+	await transport.send({ type: 'request', seq: 2, command: 'rrext_ping' });
+	expect(socket.sent.length).toBeGreaterThanOrEqual(1);
+
+	await transport.disconnect();
+	await harness.cleanup();
+});
