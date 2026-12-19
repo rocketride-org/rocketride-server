@@ -2280,3 +2280,44 @@ async def test_protocol_1_ambiguous_slot_across_controls_is_refused_and_restart_
     trace0 = first.open_pipes[0][0].trace_id
     await _frame(conn, subcommand='close', token=addr, pipeId=0, traceId=trace0)
     assert conn._legacy_pipe_controls.get((addr, 0)) == [first.control_id]
+
+
+@pytest.mark.asyncio
+async def test_protocol_1_revoked_control_preserves_coded_unavailable_after_removal(catalog, engines, monkeypatch):
+    """After revocation removes a protocol-1 address-opened control, follow-up frames still get TASK_ENGINE_UNAVAILABLE."""
+    from ai.modules.task.types import TaskError, TaskPermissionDenied
+
+    async def send(self, request):
+        if request['arguments'].get('subcommand') == 'open':
+            return {'body': {'pipeId': 0, 'traceId': '1.1.1'}}
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    addr = control.address
+
+    conn = _data_conn(ts, control)
+    conn._protocol = 1
+    conn._legacy_pipe_controls = {}
+    conn.get_control = MethodType(TaskConn.get_control, conn)
+    conn.get_token_slot = MethodType(TaskConn.get_token_slot, conn)
+    ts.resolve_target = AsyncMock(return_value=Resolution(None, control, None, False))
+
+    assert await _opened(ts, conn, token=addr) == 0
+
+    ts._note_connection_revoked(control)
+    ts._task_control.pop(control.key, None)
+
+    with pytest.raises(TaskError) as exc:
+        await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'after-revoke')
+    assert exc.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert exc.value.reason == 'connection revoked'
+
+    # Foreign caller on the same alias is still denied rather than told about the owner's revocation
+    conn._legacy_pipe_controls[(addr, 0)] = [control.control_id]
+    conn._account_info = AccountInfo(userId='stranger')
+    with pytest.raises(TaskPermissionDenied):
+        await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'foreign')

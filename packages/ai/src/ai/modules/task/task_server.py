@@ -1802,7 +1802,14 @@ class TaskServer(DAPBase):
             raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
         return control
 
-    def control_by_id(self, control_id: Any, account_info: AccountInfo, require: Optional[str] = None) -> TaskControl:
+    def control_by_id(
+        self,
+        control_id: Any,
+        account_info: AccountInfo,
+        require: Optional[str] = None,
+        *,
+        allow_connection_revoked: bool = False,
+    ) -> TaskControl:
         """
         The control a client names by its id, re-checked against the caller (plan section 1).
 
@@ -1854,7 +1861,7 @@ class TaskServer(DAPBase):
         except PermissionError as exc:
             raise TaskPermissionDenied('Access denied: not your control, or it no longer exists') from exc
         check_endpoint_scope(getattr(account_info, 'endpoints', None), control.address)
-        return self._check_engine_available(control)
+        return self._check_engine_available(control, allow_connection_revoked=allow_connection_revoked)
 
     # ==== Resolution: the one entry of every address-taking verb (plan 3.2) =====
 
@@ -3075,7 +3082,7 @@ class TaskServer(DAPBase):
             rungsTried=tried,
         )
 
-    def _check_engine_available(self, control: TaskControl) -> TaskControl:
+    def _check_engine_available(self, control: TaskControl, *, allow_connection_revoked: bool = False) -> TaskControl:
         """
         Tell a holder, once, that an operator stopped its engine.
 
@@ -3097,11 +3104,12 @@ class TaskServer(DAPBase):
             TaskError: TASK_ENGINE_UNAVAILABLE with ``address``, ``engineKey``
                 and ``reason``.
         """
-        revoked_map = getattr(self, '_connection_revoked_controls', None)
-        if revoked_map is not None:
-            revoked_conn = revoked_map.get(control.key)
-            if revoked_conn is not None:
-                raise self._connection_revoked_error(revoked_conn)
+        if not allow_connection_revoked:
+            revoked_map = getattr(self, '_connection_revoked_controls', None)
+            if revoked_map is not None:
+                revoked_conn = revoked_map.get(control.key)
+                if revoked_conn is not None:
+                    raise self._connection_revoked_error(revoked_conn)
         told = self._engine_unavailable.get(control.key)
         if told is None:
             # A deployment revoked, or a team or org of the run deleted, after

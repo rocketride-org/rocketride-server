@@ -1229,20 +1229,21 @@ def _sweep_temps(*paths: str) -> None:
 
 
 @contextlib.contextmanager
-def _exclusive(lock_path: str, path: str) -> Iterator[None]:
+def _exclusive(lock_path: str, path: str, *, blocking: bool = True) -> Iterator[None]:
     """
     Hold the keyring's write lock, which every writer in every process takes.
 
     Args:
         lock_path: The lock file, made if it is missing.
         path: The keyring file, for messages.
+        blocking: Wait for another writer when True; fail immediately when False.
 
     Yields:
         Nothing; the lock is held until the block ends.
 
     Raises:
         CredentialsFileError: The lock file cannot be opened, or another
-            writer held the lock for too long.
+            writer held the lock for too long (or held it when ``blocking=False``).
     """
     try:
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -1258,11 +1259,15 @@ def _exclusive(lock_path: str, path: str) -> Iterator[None]:
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                     break
                 except OSError:
-                    if time.monotonic() >= deadline:
+                    if not blocking or time.monotonic() >= deadline:
                         raise CredentialsFileError(f'The keyring file {path} is locked by another writer') from None
                     time.sleep(_LOCK_PAUSE_SECS)
         else:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            flags = fcntl.LOCK_EX if blocking else (fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(fd, flags)
+            except OSError:
+                raise CredentialsFileError(f'The keyring file {path} is locked by another writer') from None
         try:
             yield
         finally:
@@ -1361,10 +1366,11 @@ class FileKeyringBackend:
         self._key: Optional[bytes] = None
         self._key_stamp: Optional[_Stamp] = None
 
-        # Sweep crash-left temp files if any exist; skip locking when the folder is absent or clean
+        # Sweep crash-left temp files if any exist; skip locking when the folder is absent or clean,
+        # and skip the sweep if another writer currently holds the lock (the next locked write sweeps too)
         if _temp_names(os.path.dirname(self._path), self._path, self._key_path):
             with contextlib.suppress(CredentialsFileError, OSError):
-                with _exclusive(self._lock_path, self._path):
+                with _exclusive(self._lock_path, self._path, blocking=False):
                     _sweep_temps(self._path, self._key_path)
 
     @property

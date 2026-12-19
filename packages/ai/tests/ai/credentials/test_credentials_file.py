@@ -1817,3 +1817,26 @@ def test_crash_left_temp_files_are_swept_on_start_and_on_next_write(path):
     assert not os.path.exists(json_tmp)
     assert os.path.exists(sibling_tmp)
     assert os.path.exists(unrelated)
+
+
+def test_startup_temp_sweep_skips_without_blocking_when_lock_is_busy(path):
+    """Constructor skips the startup temp-file sweep rather than blocking when another writer holds the lock."""
+    from ai.credentials.credentials_file import _exclusive
+
+    folder = os.path.dirname(path)
+    ring = FileKeyringBackend(path)
+    ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+
+    in_flight_tmp = os.path.join(folder, '.credentials.json.busy1234.tmp')
+    with open(in_flight_tmp, 'wb') as f:
+        f.write(b'in-flight')
+
+    # Hold the exclusive lock file as another writer would; constructor must return immediately and leave the temp file.
+    with _exclusive(path + '.lock', path):
+        concurrent = FileKeyringBackend(path)
+        assert concurrent.path == os.path.abspath(path)
+        assert os.path.exists(in_flight_tmp)
+
+    # Once the lock is released, a fresh startup sweeps it cleanly.
+    FileKeyringBackend(path)
+    assert not os.path.exists(in_flight_tmp)
