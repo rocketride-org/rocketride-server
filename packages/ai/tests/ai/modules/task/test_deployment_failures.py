@@ -230,6 +230,36 @@ async def test_a_crash_or_an_error_exit_records_the_fixed_sentence_only(backend,
     }
 
 
+@pytest.mark.asyncio
+async def test_a_crash_records_its_signal_when_provided(backend):
+    """A crash (stopped_unexpectedly) keeps its OS signal/reason in data.signal, while other kinds ignore it."""
+    await _published(backend)
+
+    await failures.record_engine_end(
+        _Account(backend, {}),
+        [_control('')],
+        failures.KIND_STOPPED_UNEXPECTEDLY,
+        'The shared engine stopped unexpectedly',
+        'Stopped unexpectedly',
+        None,
+        signal='SIGKILL (code 9)',
+    )
+    await failures.record_engine_end(
+        _Account(backend, {}),
+        [_control('')],
+        failures.KIND_EXITED_WITH_ERROR,
+        'The shared engine stopped',
+        'error',
+        None,
+        signal='ignored',
+    )
+
+    rows = await _rows(backend)
+    by_kind = {r['data']['kind']: r['data'] for r in rows}
+    assert by_kind[failures.KIND_STOPPED_UNEXPECTEDLY]['signal'] == 'SIGKILL (code 9)'
+    assert 'signal' not in by_kind[failures.KIND_EXITED_WITH_ERROR]
+
+
 def test_a_long_text_is_cut_at_a_line():
     """At most TEXT_LIMIT characters, cut at the last line inside them, with the cut marked."""
     text = ('line of the trace\n' * 400).strip()

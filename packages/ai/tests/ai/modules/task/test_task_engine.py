@@ -4761,6 +4761,10 @@ async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_
     assert (got_kind, got_sentence) == (kind, sentence)
     assert controls == [starter, other] and got_starter is starter
     assert text == t._status.exitMessage
+    if kind == 'stopped_unexpectedly':
+        assert recorded.await_args.kwargs.get('signal') == t._crash
+    else:
+        assert 'signal' not in recorded.await_args.kwargs
 
 
 @pytest.mark.asyncio

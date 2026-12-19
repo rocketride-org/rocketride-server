@@ -4315,7 +4315,12 @@ class TaskEngine(DAPBase):
         if self.shared:
             await self._emit_ops(
                 'apaevt_engine_end',
-                {'outcome': outcome, 'exitMessage': self._status.exitMessage or '', 'reason': stop_reason},
+                {
+                    'outcome': outcome,
+                    'exitMessage': self._status.exitMessage or '',
+                    'reason': stop_reason,
+                    **({'signal': self._crash} if self._crash else {}),
+                },
             )
             # The publishing team reads why its shared engine failed in its deployment's history. The write is
             # bounded: a failed start waits for this teardown while it holds its key's start lock, so a history
@@ -5270,8 +5275,15 @@ class TaskEngine(DAPBase):
                     starter = None
             from ai.account import account
 
+            crash_signal = credential_scrub.mask_strings(self._crash, self.masking_keys()) if self._crash else ''
             await deployment_failures.record_engine_end(
-                account, controls, kind, sentence, self._status.exitMessage or '', starter
+                account,
+                controls,
+                kind,
+                sentence,
+                self._status.exitMessage or '',
+                starter,
+                **({'signal': crash_signal} if crash_signal else {}),
             )
         except Exception as e:
             self.debug_message(f'Failure record not written: {e}')
