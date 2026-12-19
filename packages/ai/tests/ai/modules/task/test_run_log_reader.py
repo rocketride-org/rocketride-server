@@ -420,3 +420,116 @@ class TestLiveCoordination:
             assert any('AFTERSEAL-marker' in o for o in outputs)
         finally:
             await writer.end_run('ok')
+
+    @pytest.mark.asyncio
+    async def test_dangling_chapter_closed_without_live_writer_and_on_reopen(self, istore, spool_root, monkeypatch):
+        """A run whose process died without end_run is reported interrupted immediately and keeps its last activity time on reopen."""
+        monkeypatch.setattr(run_log, 'WRITERS', {})
+        clock = [1000.0]
+
+        def make_clocked_stamp(start=SEED):
+            seq = [start]
+
+            def stamp(msg):
+                seq[0] += 1
+                msg.setdefault('body', {})
+                msg['body']['logSeq'] = seq[0]
+                msg['body']['eventTime'] = clock[0]
+                return msg
+
+            def raise_floor(n):
+                if n > seq[0]:
+                    seq[0] = n - 1
+
+            return stamp, raise_floor
+
+        stamp1, raise_floor1 = make_clocked_stamp()
+        writer1 = await open_writer(istore, spool_root, stamp1, raise_floor1)
+        clock[0] = 1005.0
+        writer1.append(stamp1(output_event('before-crash')))
+        await writer1._write_control()
+        # Simulate kill -9: drop writer from registry without calling end_run.
+        writer1._open = False
+        writer1._close_spool_handle()
+        if writer1._worker is not None:
+            writer1._worker.cancel()
+        run_log.WRITERS.clear()
+
+        reader = run_log.RunLogReader(
+            make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root
+        )
+        after_crash = await reader.chapters()
+        assert after_crash['completed'] is True
+        assert len(after_crash['chapters']) == 1
+        assert after_crash['chapters'][0]['outcome'] == 'interrupted'
+        assert after_crash['chapters'][0]['endTime'] == 1005.0
+
+        # Reopen 60s later: healed endTime must stay at 1005.0, not jump to 1065.0.
+        clock[0] = 1065.0
+        stamp2, raise_floor2 = make_clocked_stamp()
+        writer2 = run_log.RunLogWriter(
+            make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp2, raise_floor2, spool_root=spool_root
+        )
+        await writer2.open(trigger='manual', user=CLIENT, pipeline_hash='h2', trace_level=None)
+        try:
+            reopened = await reader.chapters()
+            assert reopened['completed'] is False
+            assert len(reopened['chapters']) == 2
+            assert reopened['chapters'][0]['outcome'] == 'interrupted'
+            assert reopened['chapters'][0]['endTime'] == 1005.0
+            assert reopened['chapters'][1]['beginTime'] == 1065.0
+            assert reopened['chapters'][1]['endTime'] is None
+        finally:
+            await writer2.end_run('ok')
+
+    @pytest.mark.asyncio
+    async def test_chapters_respects_closing_and_concurrently_opening_writer(self, istore, spool_root, monkeypatch):
+        """chapters() does not synthesize interrupted while a writer is finishing end_run or opens mid-read."""
+        import asyncio
+
+        monkeypatch.setattr(run_log, 'WRITERS', {})
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        writer.append(stamp(output_event('closing-ok')))
+
+        # Pause end_run mid-upload (after _open=False, before _write_control()).
+        upload_started = asyncio.Event()
+        release_upload = asyncio.Event()
+        orig_drain = writer._drain_uploads
+
+        async def paused_drain():
+            upload_started.set()
+            await release_upload.wait()
+            return await orig_drain()
+
+        writer._drain_uploads = paused_drain
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+
+        end_task = asyncio.create_task(writer.end_run('ok'))
+        await upload_started.wait()
+        try:
+            during_close = await reader.chapters()
+            assert during_close['completed'] is True
+            assert during_close['chapters'][-1]['outcome'] == 'ok'
+        finally:
+            release_upload.set()
+            await end_task
+
+        # Now pause reader._store.read while a new writer opens concurrently.
+        writer2 = run_log.RunLogWriter(
+            make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor, spool_root=spool_root
+        )
+        orig_read = reader._store.read
+
+        async def read_while_opening(path):
+            await writer2.open(trigger='manual', user=CLIENT, pipeline_hash='h2', trace_level=None)
+            return await orig_read(path)
+
+        reader._store.read = read_while_opening
+        try:
+            during_open = await reader.chapters()
+            assert during_open['completed'] is False
+            assert during_open['chapters'][-1]['endTime'] is None
+            assert during_open['chapters'][-1]['outcome'] is None
+        finally:
+            await writer2.end_run('ok')
