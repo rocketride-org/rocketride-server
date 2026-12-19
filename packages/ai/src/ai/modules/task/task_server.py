@@ -6155,7 +6155,7 @@ class TaskServer(DAPBase):
         key = shape.key
 
         def _same_spec(existing: TaskControl) -> bool:
-            """Whether ``existing`` runs this call's spec: its configuration and roots on the engine of this shape.
+            """Whether ``existing`` runs this call's spec: its configuration, roots and connections on the engine of this shape.
 
             Keys compare without the control they name: a self-driven source's engine
             key names its one control, and this call's spec was keyed on its own.
@@ -6163,6 +6163,8 @@ class TaskServer(DAPBase):
             return (
                 existing.config_hash == control.config_hash
                 and existing.roots == control.roots
+                and {nid: cred.account.row_id for nid, cred in (existing.credentials or {}).items()}
+                == {nid: cred.account.row_id for nid, cred in (control.credentials or {}).items()}
                 and key_shape(existing.spec_engine_key) == key_shape(key)
             )
 
