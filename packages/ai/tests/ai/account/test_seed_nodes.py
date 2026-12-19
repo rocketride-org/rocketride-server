@@ -417,13 +417,44 @@ def test_an_entry_whose_folder_is_missing_is_left_out_and_the_rest_are_seeded(en
     assert [v['version'] for v in _meta(store_dir, ECHO)[1]['versions']] == [1]
 
 
-def test_a_build_without_a_manifest_seeds_nothing(env):
+def test_a_build_without_a_manifest_seeds_nothing(env, monkeypatch):
     store_dir, seed = env
     os.remove(seed / 'nodes.json')
+    warnings = []
+    monkeypatch.setattr(seed_nodes, 'warning', warnings.append)
 
     _boot()
 
     assert not os.path.exists(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments'))
+    assert any('nodes.json' in msg and 'not found' in msg for msg in warnings)
+
+
+@pytest.mark.parametrize(
+    ('raw_text', 'expected_hint'),
+    [
+        ('{', 'Expecting'),
+        ('[]', 'malformed'),
+        ('{"nodes": {}}', 'malformed'),
+    ],
+)
+def test_a_truncated_or_malformed_manifest_logs_warning_and_returns_error(env, monkeypatch, raw_text, expected_hint):
+    """A truncated or malformed seed/nodes.json emits a warning visible at default log level."""
+    from ai.account.seed_apps import SYSTEM_ACTOR
+
+    store_dir, seed = env
+    (seed / 'nodes.json').write_text(raw_text, encoding='utf-8')
+    warnings = []
+    monkeypatch.setattr(seed_nodes, 'warning', warnings.append)
+
+    Store.reset()
+    account = Account.__new__(Account)
+    account._deployments_backend = None
+    summary = asyncio.run(account.seed_nodes_from_manifest('local', SYSTEM_ACTOR))
+
+    assert summary.get('error')
+    assert summary['seeded'] == 0
+    assert not os.path.exists(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments'))
+    assert any('nodes.json' in msg and expected_hint in msg and summary['error'] in msg for msg in warnings), warnings
 
 
 # =============================================================================

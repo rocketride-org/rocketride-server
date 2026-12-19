@@ -334,8 +334,8 @@ async def seed_pipes_from_manifest(account: Any, org_id: str, actor: Dict[str, A
     """
     try:
         entries = load_manifest_entries()
-    except FileNotFoundError as exc:
-        debug(f'[seed_pipes] skipping: {exc}')
+    except (OSError, ValueError) as exc:
+        warning(f'[seed_pipes] failed to load seed/pipes.json: {exc}')
         return {'total': 0, 'seeded': 0, 'skipped': 0, 'failed': 0, 'error': str(exc)}
 
     # A pipe is checked against its nodes, and a node's credential type is known only once the
