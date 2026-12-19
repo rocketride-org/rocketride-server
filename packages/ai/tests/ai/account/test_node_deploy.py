@@ -561,6 +561,17 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
             ),
             'one services file',
         ),
+        (
+            lambda: _package(
+                files={
+                    'services.json': '\ufeff'
+                    + json.dumps(
+                        {'protocol': 'acme.echo://', 'node': 'python', 'path': 'nodes.acme__echo', 'properties': []}
+                    )
+                }
+            ),
+            'UTF-8 BOM',
+        ),
     ],
     ids=[
         'not-a-zip',
@@ -626,6 +637,7 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'syntax-error-in-the-validator-package',
         'syntax-error-in-the-endpoint-package',
         'two-definitions-of-one-type',
+        'services-utf8-bom',
     ],
 )
 @pytest.mark.asyncio

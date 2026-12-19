@@ -311,8 +311,11 @@ def _text(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> str:
 
 def _object(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> Dict[str, Any]:
     """A JSON object file of the package; comments are allowed, as in services.json."""
+    text = _text(archive, entry, name)
+    if text.startswith('\ufeff'):
+        raise NodePackageInvalid(f'{name} starts with a UTF-8 BOM; save it as UTF-8 without BOM')
     try:
-        value = json5.loads(_text(archive, entry, name))
+        value = json5.loads(text)
     except ValueError as e:
         raise NodePackageInvalid(f'{name} is not valid JSON ({e})') from None
     if not isinstance(value, dict):
