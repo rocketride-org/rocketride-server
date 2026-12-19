@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -26,6 +27,7 @@ def _own_store() -> str:
 
 
 _OWN_STORE = _own_store()
+_SESSION_STORE_URL = os.environ.get('RR_STORE_URL', '')
 
 
 @pytest.hookimpl(trylast=True, specname='pytest_configure')
@@ -123,8 +125,12 @@ def _reset_store_singleton():
         yield
         return
 
+    if _SESSION_STORE_URL:
+        os.environ['RR_STORE_URL'] = _SESSION_STORE_URL
     Store.reset()
     yield
+    if _SESSION_STORE_URL:
+        os.environ['RR_STORE_URL'] = _SESSION_STORE_URL
     Store.reset()
 
 
