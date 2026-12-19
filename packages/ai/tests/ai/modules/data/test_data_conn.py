@@ -2913,6 +2913,59 @@ def test_a_full_trace_carries_the_tool_calls_input_and_output():
     assert _tool_payloads(sent) == [{'apiKey': 'sk-secret'}, {'rows': ['private']}]
 
 
+def test_broadcast_tool_candidates_follow_pipeline_order_over_sorted_chain():
+    """With empty node_id, tool_order sorts candidates into author pipeline order instead of engine chain order."""
+    # Chain built in canonical id-sorted order: chat_1 -> aa_db -> zz_db -> extra_1
+    extra = MagicMock(next=None)
+    extra.pipeType.id = 'extra_1'
+    zz_db = MagicMock(next=extra)
+    zz_db.pipeType.id = 'zz_db'
+    aa_db = MagicMock(next=zz_db)
+    aa_db.pipeType.id = 'aa_db'
+    chat = MagicMock(next=aa_db)
+    chat.pipeType.id = 'chat_1'
+
+    # Author pipeline placed zz_db before aa_db
+    ordered = DataConn._tool_candidates(chat, '', ('chat_1', 'zz_db', 'aa_db'))
+    assert [n.pipeType.id for n in ordered] == ['chat_1', 'zz_db', 'aa_db', 'extra_1']
+
+    # Without tool_order, chain order is preserved
+    default = DataConn._tool_candidates(chat, '')
+    assert [n.pipeType.id for n in default] == ['chat_1', 'aa_db', 'zz_db', 'extra_1']
+
+    # Explicit node_id still targets that node directly
+    pinned = DataConn._tool_candidates(chat, 'aa_db', ('chat_1', 'zz_db', 'aa_db'))
+    assert [n.pipeType.id for n in pinned] == ['aa_db']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'caller, expected',
+    [
+        ({'toolOrder': ['chat_1', 'zz_db', 'aa_db']}, ('chat_1', 'zz_db', 'aa_db')),
+        ({'toolOrder': ['zz_db', 123, '', 'aa_db']}, ('zz_db', 'aa_db')),
+        ({'toolOrder': 'not-a-list'}, ()),
+        (None, ()),
+    ],
+)
+async def test_tool_extracts_caller_tool_order_into_tool_call(caller, expected):
+    """DataConn._tool plumbs valid _caller['toolOrder'] entries onto ToolCall.tool_order for broadcast calls."""
+    captured = []
+    conn = DataConn.__new__(DataConn)
+    conn._pipe_sem = asyncio.Semaphore(1)
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._tool_call = lambda call, conn_pipe, c: (captured.append(call) or ({'ok': True}, 42))
+    conn.build_response = lambda req, body=None: {'body': body}
+
+    args = {'tool': 'db_query', 'nodeId': '', 'input': {'sql': 'select 1'}}
+    if caller is not None:
+        args['_caller'] = caller
+    response = await conn._tool({'seq': 1}, args)
+
+    assert response == {'body': {'result': {'ok': True}, 'traceId': 42}}
+    assert len(captured) == 1 and captured[0].tool_order == expected
+
+
 def test_a_failed_tool_call_below_full_says_it_failed_without_its_input():
     """The error text is metadata, as on the engine's invoke trace; the input still stays out."""
 

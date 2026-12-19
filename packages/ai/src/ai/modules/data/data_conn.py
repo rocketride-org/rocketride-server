@@ -493,9 +493,10 @@ class ToolCall:
     """One tool call: the tool, the node it targets, its input, and its name in the trace."""
 
     name: str  # The @tool_function to invoke
-    node_id: str  # The node that owns it, or '' for the first node of the chain that does
+    node_id: str  # The node that owns it, or '' for the first node of the pipeline that does
     input: Dict[str, Any]  # The arguments forwarded to the tool
     label: str  # 'node.tool()' or 'tool()': the document name of the call's BEGIN/END
+    tool_order: Tuple[str, ...] = ()  # Pipeline component ids in author order for broadcast calls
 
 
 def _declared_charset(mime_type: Optional[str]) -> Optional[str]:
@@ -3154,7 +3155,11 @@ class DataConn(DAPConn):
         # 'tool()' reads naturally in the trace tree, and the DBG wire cannot
         # carry '*' in this field (it is the format's delimiter).
         call_label = f'{node_id}.{tool_name}()' if node_id else f'{tool_name}()'
-        call = ToolCall(name=tool_name, node_id=node_id, input=tool_input, label=call_label)
+        raw_order = caller.get('toolOrder') if not node_id and isinstance(caller, dict) else None
+        tool_order = (
+            tuple(cid for cid in raw_order if isinstance(cid, str) and cid) if isinstance(raw_order, list) else ()
+        )
+        call = ToolCall(name=tool_name, node_id=node_id, input=tool_input, label=call_label, tool_order=tool_order)
 
         # Execute in thread, marking pipe as in-use so the zombie detector skips it,
         # and recorded on the caller's pipe so a close that arrives meanwhile waits for it
@@ -3273,7 +3278,7 @@ class DataConn(DAPConn):
         payloads = getattr(pipe, 'traceLevel', None) == 'full'
         try:
             # Invoke the tool on the first node that handles it
-            for node in self._tool_candidates(pipe, call.node_id):
+            for node in self._tool_candidates(pipe, call.node_id, call.tool_order):
                 # A cancel that arrived while the previous candidate ran
                 # stops the dispatch here: tool functions are invoked
                 # directly, so the binder's own check never runs for them
@@ -3331,16 +3336,21 @@ class DataConn(DAPConn):
             self._emit_tool_trace('END', pipe, call.label, {})
 
     @staticmethod
-    def _tool_candidates(pipe: Any, node_id: str) -> List[Any]:
+    def _tool_candidates(pipe: Any, node_id: str, tool_order: Tuple[str, ...] = ()) -> List[Any]:
         """
         The nodes of the pipe's chain that may own a tool: the one named, or every node (first handler wins).
+
+        When ``node_id`` is empty and ``tool_order`` lists the pipeline's component ids in author
+        order, candidates are sorted to follow that pipeline order (with any unranked chain nodes
+        trailing in chain order) rather than the engine's canonical id-sorted chain order.
 
         Args:
             pipe: The head of the chain.
             node_id: The node to match exactly, or '' for every node.
+            tool_order: Pipeline component ids in author order, or empty for chain order.
 
         Returns:
-            The candidates, in chain order.
+            The candidates, in pipeline order when ``tool_order`` is provided, else chain order.
 
         Raises:
             ValueError: ``node_id`` names no node of the chain.
@@ -3357,6 +3367,9 @@ class DataConn(DAPConn):
         while node is not None:
             candidates.append(node)
             node = node.next
+        if tool_order:
+            rank = {cid: idx for idx, cid in enumerate(tool_order)}
+            candidates.sort(key=lambda candidate: rank.get(candidate.pipeType.id, len(rank)))
         return candidates
 
     # =========================================================================

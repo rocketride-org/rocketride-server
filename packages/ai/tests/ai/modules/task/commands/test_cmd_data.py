@@ -2260,3 +2260,55 @@ async def test_a_failed_close_records_the_error_in_status_and_output_without_lea
     assert control.task._status.errors == []
     assert control.task._status_updated is False
     assert server_events == []
+
+
+def test_caller_stamp_mint_carries_pipeline_tool_order_for_tool_subcommand():
+    """Tool frames carry the author's component order in _caller.toolOrder; non-tool frames do not."""
+    control = SimpleNamespace(
+        control_id='=control/1',
+        global_key='gk-1',
+        env_team='team-1',
+        orgId='org-1',
+        address='acme.p.chat_1',
+        rung='spec',
+        trace_level='none',
+        parameters={},
+        pipeline={'components': [{'id': 'chat_1'}, {'id': 'zz_db'}, {'id': 'aa_db'}]},
+        caller_config=lambda: [],
+    )
+    info = _caller('user-a')
+
+    standalone = caller_stamp.mint(info, control, correlation_id='c1', subcommand='tool', pipe_id=None)
+    attached = caller_stamp.mint(info, control, correlation_id='c2', subcommand='tool', pipe_id=7)
+    opened = caller_stamp.mint(info, control, correlation_id='c3', subcommand='open', pipe_id=None)
+
+    assert standalone['toolOrder'] == ['chat_1', 'zz_db', 'aa_db']
+    assert attached['toolOrder'] == ['chat_1', 'zz_db', 'aa_db']
+    assert 'toolOrder' not in opened
+
+
+def test_caller_stamp_mint_translates_tool_order_for_shared_engine():
+    """Under C.23 engine sharing, toolOrder translates author ids to the held engine's ids in author order."""
+    from ai.modules.task.engine_key import IndexMap
+    from ai.modules.task.task_control import TaskControl
+
+    # Engine was started with ids [chat_1, db_1, db_2] in canonical stack order
+    engine = SimpleNamespace(index_map=IndexMap(['chat_1', 'db_1', 'db_2'], stacked=3, engine_indexes=True))
+    # Sibling control wrote [chat_1, zz_db, aa_db] whose canonical stack puts aa_db at 1 (db_1) and zz_db at 2 (db_2)
+    control = TaskControl(
+        control_id='=control/2',
+        global_key='gk-2',
+        env_team='team-1',
+        orgId='org-1',
+        address='acme.p2.chat_1',
+        rung='spec',
+        trace_level='none',
+        pipeline={'components': [{'id': 'chat_1'}, {'id': 'zz_db'}, {'id': 'aa_db'}]},
+        task=engine,
+    )
+    control.index_cache = IndexMap(['chat_1', 'aa_db', 'zz_db'], stacked=3, engine_indexes=True)
+    info = _caller('user-a')
+
+    stamped = caller_stamp.mint(info, control, correlation_id='c1', subcommand='tool', pipe_id=None)
+
+    assert stamped['toolOrder'] == ['chat_1', 'db_2', 'db_1']

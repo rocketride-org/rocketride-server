@@ -388,6 +388,14 @@ def mint(
         # it with: the tree's owner is recorded before the request runs
         if trace_number is not None:
             stamp['traceId'] = trace_number
+    # Broadcast tool calls (empty nodeId) match the pipeline's component order,
+    # translated to the held engine's ids under C.23 engine sharing
+    if subcommand == TOOL_SUBCOMMAND:
+        components = (control.pipeline or {}).get('components') or []
+        unique = dict.fromkeys(str(c['id']) for c in components if isinstance(c, Mapping) and c.get('id'))
+        if unique:
+            translate = getattr(control, 'engine_targets', None)
+            stamp['toolOrder'] = list(translate(unique)) if callable(translate) else list(unique)
     return stamp
 
 
