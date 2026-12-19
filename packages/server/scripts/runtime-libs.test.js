@@ -24,14 +24,21 @@
 /**
  * Tests for the C++ runtime check's pure parts: reading nm's output, the
  * host's multiarch lib dir, and finding the real compiler behind a ccache link.
- * Also for the embedded Python check's: reading readelf's output.
+ * Also for the embedded Python check's: reading readelf's output and the
+ * staged _sysconfigdata.
  * Run with: node --test packages/server/scripts/runtime-libs.test.js
  */
 
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems } = require('./runtime-libs');
+const {
+	parseNmSymbols,
+	multiarchLibDir,
+	realCompiler,
+	embeddedPythonProblems,
+	embeddedPythonBuildProblems,
+} = require('./runtime-libs');
 
 test('an import nm marks weak (w, v) is never one the runtime must define', () => {
 	const stdout = [
@@ -120,7 +127,7 @@ test('without the TLS setting for the python3 port the STATIC_TLS flag is missin
 		const dynamic = [' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]', flags, ''].join('\n');
 		const problems = embeddedPythonProblems(dynamic, relocs);
 		assert.strictEqual(problems.length, 1);
-		assert.match(problems[0], /STATIC_TLS.*initial-exec/);
+		assert.match(problems[0], /STATIC_TLS.*initial-exec.*Linux triplet.*server:build --force/);
 	}
 });
 
@@ -136,4 +143,44 @@ test('a PLT slot for a Python function means the engine was linked without -Bsym
 	const problems = embeddedPythonProblems(dynamic, relocs);
 	assert.strictEqual(problems.length, 1);
 	assert.match(problems[0], /^2 PLT slot.*-Bsymbolic-functions/);
+});
+
+// PY_CORE_CFLAGS as CPython's configure writes it into _sysconfigdata: adjacent
+// literals over several lines, the LTO flag on a later one
+const sysconfigdata = (lto) =>
+	[
+		'build_time_vars = {',
+		` 'CONFIG_ARGS': "'--with-openssl=' + _base + '' '--with-system-expat' ${lto ? "'--with-lto=thin' " : ''}"`,
+		'                "\'CFLAGS_NODIST=-ftls-model=initial-exec\'",',
+		" 'PY_COERCE_C_LOCALE': 1,",
+		" 'PY_CORE_CFLAGS': '-fno-strict-overflow -Wsign-compare -Wunreachable-code '",
+		"                   '-DNDEBUG -g -O3 -Wall -fPIC '",
+		`                   '-ftls-model=initial-exec ${lto ? '-flto=thin -g ' : ''}-std=c11 -Wextra '`,
+		"                   '-fvisibility=hidden  '",
+		"                   '-I./../src/v3.12.13-6aa6a2d879.clean/Include/internal '",
+		"                   '-DPy_BUILD_CORE',",
+		" 'PY_CORE_LDFLAGS': '',",
+		'}',
+		'',
+	].join('\n');
+
+test('a Python built with --with-lto=thin has -flto=thin in its core flags, on any of their lines', () => {
+	assert.deepStrictEqual(embeddedPythonBuildProblems(sysconfigdata(true)), []);
+});
+
+test('a Python built without --with-lto=thin is named, with the port to look at', () => {
+	const problems = embeddedPythonBuildProblems(sysconfigdata(false));
+	assert.strictEqual(problems.length, 1);
+	assert.match(problems[0], /^No -flto=thin in PY_CORE_CFLAGS.*--with-lto=thin.*ports\/python3\/portfile\.cmake/);
+});
+
+test('-flto=thin elsewhere than in the core flags does not count', () => {
+	const text = sysconfigdata(false).replace("'PY_CORE_LDFLAGS': ''", "'PY_CORE_LDFLAGS': '-flto=thin'");
+	assert.strictEqual(embeddedPythonBuildProblems(text).length, 1);
+});
+
+test('a _sysconfigdata without core flags is not read as a Python built with LTO', () => {
+	const problems = embeddedPythonBuildProblems("build_time_vars = {'CC': 'clang'}\n");
+	assert.strictEqual(problems.length, 1);
+	assert.match(problems[0], /No PY_CORE_CFLAGS/);
 });

@@ -468,7 +468,7 @@ deserve a run; a Linux engine inside a WSL distribution gives the second.
 `docker logs` is empty unless the server was started with
 `RR_DOCKER_LOG_DRIVER=json-file`.
 
-**k8s.** A task is a Job named `rr-<task id>-<6 hex>` and its one pod. Both
+**k8s.** A task is a Job named `rr-<task id>-<12 hex>` and its one pod. Both
 carry the same two labels, cut to what a label allows; a value that had to
 change, or that already ends in `-` and 8 hex, ends in 8 hex of a hash of the
 whole value, so two instances do not share one: select by the value the
