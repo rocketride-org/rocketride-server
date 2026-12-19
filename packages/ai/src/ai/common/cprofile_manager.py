@@ -116,16 +116,27 @@ def _relativize_path(path: str) -> str:
 _PROJECT_PREFIXES = (
     './nodes/',  # pipeline node implementations
     './ai/',  # AI server code
-    './lib/',  # engine native library wrappers
     './libs/',  # additional native libraries
-    './rocketlib/',  # engine rocketlib Python wrappers
+    './rocketlib/',  # engine rocketlib Python wrappers (source tree)
+    './rocketride/',  # RocketRide Python SDK
+    './rocketride_common/',  # RocketRide shared Python models
     'engLib:',  # engine C library functions
 )
 
 
 def _is_project_code(path: str) -> bool:
     """Check whether a relativized module path belongs to project code."""
-    return path.startswith(_PROJECT_PREFIXES)
+    if '/site-packages/' in path or '/site-libs/' in path:
+        return False
+    if path == 'engLib' or path.startswith(_PROJECT_PREFIXES):
+        return True
+    # Per-run isolated node folders: ./envs/<pid>/<n>/nodes/...
+    if path.startswith('./envs/') and '/nodes/' in path:
+        return True
+    # Bundled rocketlib inside the embedded stdlib directory (e.g. ./lib/python3.12/rocketlib/...)
+    if path.startswith(('./lib/', './Lib/')) and '/rocketlib/' in path:
+        return True
+    return False
 
 
 def _thread_name() -> Optional[str]:
