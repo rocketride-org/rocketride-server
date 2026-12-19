@@ -42,6 +42,7 @@ You build your `.pipe` - and you run it against the fastest AI runtime available
 
 - **Visual canvas builder** - Drag, drop, and wire up AI workflows directly in VS Code. Create `.pipe` files to get started.
 - **Debugging & live traces** - Monitor running pipelines in real time with execution traces, token usage, and memory stats, see exactly what your agents are doing at every step.
+- **RocketRide Cloud: tokens and plans** - On RocketRide Cloud a pipeline run uses your organization's tokens and needs no subscription. RocketRide's own developer tools in the sidebar, such as Server Monitor, are included with every RocketRide plan and are locked for an organization that has none. An open-source server checks neither.
 
 - **Connection manager** - Connect to a local engine, Docker container, system service, on-premises server, or RocketRide Cloud. Separate development and deployment targets let you build locally and deploy to a different environment.
 - **SDKs for TypeScript, Python & MCP** - Embed pipelines in your apps or expose them as tools for AI assistants.
@@ -56,6 +57,8 @@ Need inspiration? Check out [awesome-rocketride](https://github.com/rocketride-o
 | ---------------------------------------------- | --------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `rocketride.development.connectionMode`        | `string`  | `"local"`                        | Connection mode: `"local"`, `"docker"`, `"service"`, `"onprem"`, or `"cloud"`                                                             |
 | `rocketride.development.hostUrl`               | `string`  | `""`                             | Host URL for on-prem or direct connections                                                                                                |
+| `rocketride.development.useCustomServer`       | `boolean` | `false`                          | Cloud mode: connect to `cloudUrl` instead of RocketRide Cloud                                                                             |
+| `rocketride.development.cloudUrl`              | `string`  | `"https://api.rocketride.ai"`    | Cloud mode: the server targeted when `useCustomServer` is enabled                                                                         |
 | `rocketride.development.local.engineVersion`   | `string`  | `"latest"`                       | Engine version to download. `"latest"` for newest stable, `"prerelease"` for newest prerelease, or a specific tag like `"server-v3.1.1"`. |
 
 ### Deployment Connection
@@ -66,33 +69,26 @@ The deployment target can use a separate connection or share the development con
 | --------------------------------------------- | ---------------- | -------------------------------- | ---------------------------------------------------------------------------- |
 | `rocketride.deployment.connectionMode`        | `string \| null` | `null`                           | Deployment connection mode (`null` = same as development)                    |
 | `rocketride.deployment.hostUrl`               | `string`         | `""`                             | Host URL for deployment connection                                           |
+| `rocketride.deployment.useCustomServer`       | `boolean`        | `false`                          | Cloud mode: deploy to `cloudUrl` instead of RocketRide Cloud                 |
+| `rocketride.deployment.cloudUrl`              | `string`         | `"https://api.rocketride.ai"`    | Cloud mode: the server targeted when `useCustomServer` is enabled            |
 | `rocketride.deployment.local.engineVersion`   | `string`         | `"latest"`                       | Engine version for local deployment target                                   |
 
-### General
+### Diagnostics
 
-| Setting                                        | Type      | Default                          | Description                                                                                                    |
-| ---------------------------------------------- | --------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `rocketride.defaultPipelinePath`               | `string`  | `"${workspaceFolder}/pipelines"` | Default directory path for creating new pipeline files                                                         |
-| `rocketride.pipelineRestartBehavior`           | `string`  | `"prompt"`                       | Behavior when a `.pipe` file changes while the pipeline is running: `"auto"`, `"manual"`, or `"prompt"`        |
-| `rocketride.welcomeDismissed`                  | `boolean` | `false`                          | Set to `true` to skip the welcome page on startup                                                              |
-| `rocketride.pipelineTTL`                       | `integer` | `900`                            | Default idle timeout (seconds) before a running pipeline is shut down; `0` = run forever                       |
-| `rocketride.pipelineTraceLevel`                | `string`  | `"full"`                         | Tracing verbosity for pipeline execution: `"full"`, `"summary"`, `"metadata"`, or `"none"`                     |
-| `rocketride.taskArguments`                     | `string`  | `""`                             | Additional command-line arguments passed to each pipeline task                                                 |
-| `rocketride.pipelineDebugOutput`               | `boolean` | `false`                          | Enable full debug output for pipeline tasks (`--trace=debugOut`)                                               |
-| `rocketride.appdev.shellUrl`                   | `string`  | `""`                             | App Builder: override the preview shell base URL (empty = the Development Mode engine)                         |
-| `rocketride.appdev.autoWatch`                  | `boolean` | `true`                           | App Builder: start the app watch/rebuild session automatically when an App Builder screen opens                |
+| Setting                     | Type      | Default | Description                                                                                             |
+| --------------------------- | --------- | ------- | ------------------------------------------------------------------------------------------------------- |
+| `rocketride.debug.busTrace` | `boolean` | `false` | Log every shell-bus message between the extension host and its webviews (very chatty; diagnostics only) |
 
-### Agent Integrations
+### Everything else
 
-| Setting                                        | Type      | Default | Description                                                                    |
-| ---------------------------------------------- | --------- | ------- | ------------------------------------------------------------------------------ |
-| `rocketride.integrations.autoAgentIntegration` | `boolean` | `true`  | Auto-detect and install RocketRide documentation for coding agents on startup  |
-| `rocketride.integrations.copilot`              | `boolean` | `false` | Enable RocketRide integration with GitHub Copilot                              |
-| `rocketride.integrations.claudeCode`           | `boolean` | `false` | Enable RocketRide integration with Claude Code                                 |
-| `rocketride.integrations.cursor`               | `boolean` | `false` | Enable RocketRide integration with Cursor                                      |
-| `rocketride.integrations.windsurf`             | `boolean` | `false` | Enable RocketRide integration with Windsurf                                    |
-| `rocketride.integrations.claudeMd`             | `boolean` | `false` | Install RocketRide instructions to `CLAUDE.md` at the repo root               |
-| `rocketride.integrations.agentsMd`             | `boolean` | `false` | Install RocketRide instructions to `AGENTS.md` at the repo root               |
+VS Code configuration holds the connection, local-engine and diagnostic
+settings above, and nothing else. Pipeline defaults (idle timeout, trace level,
+restart behavior, task arguments, debug output, default paths), App Builder
+preferences and the agent integrations (Copilot, Claude Code, Cursor, Windsurf,
+`CLAUDE.md`, `AGENTS.md`) are workspace settings, edited on the RocketRide
+Settings page (**RocketRide: Settings**). They are stored on the connected
+server and follow you between VS Code and the cloud workbench. The welcome page
+shows until a connection is configured; there is no setting for it.
 
 ## Commands
 

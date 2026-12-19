@@ -24,5 +24,16 @@
 export * from './connection';
 export * from './protocol';
 
-/** App ID for the RocketRide pipeline builder — used for subscription gating. */
+/**
+ * Rocket Builder's own app id: the partition its preferences are kept under.
+ * It is not a billing id; Rocket Builder is free and sells nothing.
+ */
 export const PIPE_BUILDER_APP_ID = 'rocketride.pipeBuilder';
+
+/**
+ * The app that sells RocketRide's plans and token packs: the id its prices,
+ * its checkout and the org's plan are asked for under. It mirrors the shell's
+ * PLATFORM_APP_ID; the extension host does not import the shell barrel, so it
+ * keeps its own.
+ */
+export const PLATFORM_APP_ID = 'rocketride.platform';

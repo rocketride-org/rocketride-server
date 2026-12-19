@@ -35,7 +35,7 @@ class IFilterGlobal;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "null"_itv;
+_const auto Type = "rocketride.null"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details

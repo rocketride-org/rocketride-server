@@ -116,7 +116,7 @@ def shared_global(monkeypatch):
         StandInServer({'llamaparse': {'apikey': 'llx-test-key'}}),
     )
     glb = iglobal_class()
-    glb._config_restricted = control_config('llamaparse')
+    glb._config_restricted = control_config('rocketride.llamaparse')
     glb.beginGlobal()
     yield glb
     glb.endGlobal()
@@ -225,24 +225,23 @@ def test_an_empty_results_retry_keeps_the_page_limit_for_the_next_request(shared
     assert cached.max_pages == 5
 
 
-def test_a_timed_out_worker_keeps_its_error_in_the_parse_result(shared_global, monkeypatch):
-    """The isolated call's own empty result after a timeout is the parse's result, its error kept."""
-    # Step 1: the worker timed out, so the isolation answers its own empty result with the error
+def test_a_timed_out_worker_fails_the_parse(shared_global, monkeypatch):
+    """The isolated call's timeout is the parse's failure, never an empty result."""
+    # Step 1: the worker timed out, so the isolation raises the node's own failure
+    parser_module = importlib.import_module('nodes.llamaparse.parser')
     parser = _caller(shared_global, 'user-a', 'org-a')._parser()
-    error = {'error': 'Processing timeout after 300 seconds for 0.0MB file'}
-    timed_out = {
-        'text': '',
-        'structured_data': [],
-        'page_count': 0,
-        'project_id': None,
-        'file_id': None,
-        'parsing_metadata': error,
-    }
-    monkeypatch.setattr(parser, '_safe_load_data', lambda *args: timed_out)
+    timed_out = parser_module.LlamaParseFailed('LlamaParse did not finish the parse within 300 seconds')
 
-    # Step 2: the parse returns that result, the error in its metadata, and empty text
-    result = parser.parse(b'%PDF-1.7', 'slow.pdf')
-    assert result['parsing_metadata'] == error and result['text'] == ''
+    def _times_out(*args):
+        """Raise as the isolation does when the node stops waiting."""
+        raise timed_out
+
+    monkeypatch.setattr(parser, '_safe_load_data', _times_out)
+
+    # Step 2: the parse raises that failure as it is
+    with pytest.raises(parser_module.LlamaParseFailed) as failed:
+        parser.parse(b'%PDF-1.7', 'slow.pdf')
+    assert failed.value is timed_out
 
 
 # ==== What the shared IGlobal keeps ==============================================

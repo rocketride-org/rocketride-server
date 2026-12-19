@@ -63,6 +63,29 @@ if TYPE_CHECKING:
     from .client import RocketRideClient
 
 
+def _names(value: Sequence[str], argument: str) -> list[str]:
+    """
+    A list of names from an argument that takes several, refusing one bare text.
+
+    A text is itself a sequence of its characters, so ``list('logs-*')`` would
+    send ``l``, ``o``, ``g``, ``s``, ``-`` and ``*``: a scope of ``*`` admits
+    every target. One name is passed as a list of one.
+
+    Args:
+        value: The names.
+        argument: The argument's name, which the refusal names.
+
+    Returns:
+        The names, as a list.
+
+    Raises:
+        TypeError: ``value`` is a ``str`` (or ``bytes``) rather than a sequence of names.
+    """
+    if isinstance(value, (str, bytes)):
+        raise TypeError(f'{argument} is a list of names, not one text: pass [{value!r}]')
+    return list(value)
+
+
 class CredentialsApi:
     """
     The ``rrext_credentials`` command and its subcommands on RocketRideClient.
@@ -159,13 +182,17 @@ class CredentialsApi:
 
         Args:
             credential_id: The connection's id, from :meth:`list`.
-            scopes: The names and targets to add, at least one.
+            scopes: The names and targets to add, at least one, as a list:
+                each entry is granted exactly as given (``['logs-*']``).
 
         Returns:
             The connection as it now is; it never carries a secret.
+
+        Raises:
+            TypeError: ``scopes`` is one text rather than a list of them.
         """
         return await self._client.call(
-            'rrext_credentials', subcommand='allow', credentialId=credential_id, scopes=list(scopes)
+            'rrext_credentials', subcommand='allow', credentialId=credential_id, scopes=_names(scopes, 'scopes')
         )
 
     async def test(
@@ -190,8 +217,12 @@ class CredentialsApi:
             message that testing is not available, with no provider
             verdict. An older server answered whether the provider accepted
             it, and why not, per target.
+
+        Raises:
+            TypeError: ``scopes`` is one text rather than a list of them.
         """
-        extra = {} if scopes is None else {'scopes': list(scopes)}
+        # The optional arguments, only when given; scopes as a list, never one text read as its characters
+        extra = {} if scopes is None else {'scopes': _names(scopes, 'scopes')}
         if node is not None:
             extra['node'] = node
         return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id, **extra)
@@ -342,10 +373,15 @@ class CredentialsApi:
 
         Returns:
             The credential as it now is; it never carries a secret.
+
+        Raises:
+            TypeError: ``scopes_loaded`` or ``clear_secret_fields`` is one
+                text rather than a list of them.
         """
+        # Only the changes given are sent; a list of names given as one text is refused before any is sent
         kwargs: dict = {'subcommand': 'update', 'credentialId': credential_id}
         if clear_secret_fields is not None:
-            kwargs['clearSecretFields'] = list(clear_secret_fields)
+            kwargs['clearSecretFields'] = _names(clear_secret_fields, 'clear_secret_fields')
         if name is not None:
             kwargs['name'] = name
         if fields is not None:
@@ -357,7 +393,7 @@ class CredentialsApi:
         if status is not None:
             kwargs['status'] = status
         if scopes_loaded is not None:
-            kwargs['scopesLoaded'] = list(scopes_loaded)
+            kwargs['scopesLoaded'] = _names(scopes_loaded, 'scopes_loaded')
         return await self._client.call('rrext_credentials', **kwargs)
 
     async def delete(self, credential_id: str) -> None:

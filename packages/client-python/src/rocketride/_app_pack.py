@@ -40,8 +40,8 @@ canonical statement of them; keep the two in sync):
 - Symlinks are followed only inside the workspace: a link whose real
   target escapes the workspace root is skipped (containment), and cycles
   are broken per-root.
-- Caps: 512MB uncompressed (in-memory build bound), 50MB zipped (the
-  server refuses larger uploads at receipt).
+- Caps: 100MB uncompressed (the server refuses a zip that unpacks past
+  it), 50MB zipped (the server refuses larger uploads at receipt).
 - A ``.env`` file that survives the filtering (:func:`is_env_file`)
   refuses the whole pack, naming the file: an upload never carries one.
   So does an ``.npmrc`` holding a registry credential
@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import re
 import zipfile
@@ -176,9 +177,40 @@ def app_asset_file(app_abs: str, declared: str) -> tuple[Optional[str], str]:
     return resolved, ''
 
 
-# Ceiling on the UNCOMPRESSED source the deploy zip may carry (in-memory
-# build bound; source-only packs never legitimately approach it).
-MAX_PACK_BYTES = 512 * 1024 * 1024
+# Ceiling on the UNCOMPRESSED source the deploy zip may carry: the server's
+# deploy door refuses a zip that unpacks past it (``_ZIP_MAX_UNPACKED`` in
+# ai/account/app_deploy.py), so a larger pack could never deploy.
+MAX_PACK_BYTES = 100 * 1024 * 1024
+
+# The most files the deploy zip may carry: the deploy door refuses a zip of
+# more entries (``_ZIP_MAX_FILES``).
+MAX_PACK_FILES = 2000
+
+# The largest package.json the deploy door reads (``_ZIP_MAX_MANIFEST``).
+MAX_MANIFEST_BYTES = 1 * 1024 * 1024
+
+# The appManifest fields the deploy door holds to the types ``AppManifestEntry``
+# declares (``MANIFEST_ENTRY_FIELDS`` in ai/account/app_deploy.py); ``configuration``
+# is read from ``contributes.configuration`` when the manifest has that block.
+MANIFEST_ENTRY_FIELDS = (
+    'name',
+    'description',
+    'icon',
+    'readme',
+    'categories',
+    'shells',
+    'mode',
+    'requiredPermissions',
+    'authenticated',
+    'public',
+    'configuration',
+)
+
+# The monetization models a manifest may declare in ``mode`` (left out = free).
+APP_MODES = ('free', 'paywall', 'subscription')
+
+# The deploy door's refusal of a runnable pipe without its format marker.
+_FORMAT_MARKER_MISSING = 'This pipeline was saved without its format marker: add "schema": 2 to the pipeline'
 
 # The upload cap on the ZIPPED package — the server refuses larger uploads
 # at receipt, so packing fails fast client-side with the same bound.
@@ -1040,6 +1072,128 @@ def read_include_entries(
     return entries
 
 
+def manifest_field_errors(manifest: dict) -> list[str]:
+    """
+    Why the deploy door would refuse an appManifest's listing fields: one line per field, naming it.
+
+    The door's own rule (``manifest_errors`` in ai/account/app_deploy.py), on the
+    same type: each field in ``MANIFEST_ENTRY_FIELDS`` is validated strictly
+    against ``AppManifestEntry`` (a list of strings is a JSON list of strings, a
+    flag is ``true`` or ``false``), and ``mode`` is one of ``APP_MODES``. A
+    field set to ``null`` counts as left out.
+
+    Args:
+        manifest: The appManifest block from the app's package.json.
+
+    Returns:
+        ``appManifest.<field>: <what is wrong>`` for each field that does not
+        fit; empty when the door would take the manifest.
+    """
+    from pydantic import TypeAdapter, ValidationError
+
+    from .types.client import AppManifestEntry
+
+    # step: the entry's fields as the manifest gives them, a null left out,
+    # each with the manifest path it came from
+    errors: list[str] = []
+    entry: dict = {}
+    paths: dict = {}
+    for field in MANIFEST_ENTRY_FIELDS:
+        value = manifest.get(field)
+        if value is not None:
+            entry[field], paths[field] = value, field
+
+    # step: with a contributes block the settings come from it alone, as the door reads them
+    contributes = manifest.get('contributes')
+    if isinstance(contributes, dict):
+        entry.pop('configuration', None)
+        if contributes.get('configuration') is not None:
+            entry['configuration'], paths['configuration'] = contributes['configuration'], 'contributes.configuration'
+
+    # step: the declared types, strictly, each failing field named by its manifest path
+    try:
+        TypeAdapter(AppManifestEntry).validate_python(entry, strict=True)
+    except ValidationError as exc:
+        for error in exc.errors():
+            location = [str(part) for part in error['loc']]
+            if location:
+                location[0] = paths.get(location[0], location[0])
+            errors.append(f'appManifest.{".".join(location)}: {error["msg"]}')
+
+    # step: the monetization model, one of the known ones
+    mode = entry.get('mode')
+    if isinstance(mode, str) and mode not in APP_MODES:
+        errors.append(f'appManifest.mode: must be one of {", ".join(APP_MODES)} (or left out), not {mode!r}')
+    return errors
+
+
+def _is_format_marker(marker: Any) -> bool:
+    """
+    Whether a ``schema`` value is the format marker: a number with an integer value of at least 2.
+
+    The server's rule (``is_format_marker`` in ai/modules/task/pipeline.py). ``2`` and ``2.0`` are one JSON number, so both are the marker; a later format raises the number. A
+    fraction, a number below 2, NaN, an infinity, a bool, a string and None are not. The value is judged
+    as a double, as the engine and a JavaScript reader hold it, so an integer too large for one is refused.
+
+    Args:
+        marker: The root ``schema`` member as ``json.loads`` read it, or None when there is none.
+
+    Returns:
+        True when the value is the marker.
+    """
+    from .types.pipeline import PIPELINE_FORMAT_SCHEMA
+
+    # The type is tested exactly, not with isinstance: a bool is an int here and True must not read as a number
+    if type(marker) not in (int, float):
+        return False
+
+    # The value as a double: an int beyond its range overflows, as it does for the engine and JSON.parse
+    try:
+        value = float(marker)
+    except OverflowError:
+        return False
+
+    # The marker rule, in one place: a number with an integer value, at least 2
+    return math.isfinite(value) and value.is_integer() and value >= PIPELINE_FORMAT_SCHEMA
+
+
+def _unmarked_pipe(files: list[tuple[str, str]]) -> Optional[str]:
+    """
+    The first packed runnable pipe without its format marker, as the deploy door refuses it.
+
+    The door lists every ``*.pipe`` entry that parses to a pipeline naming a
+    ``project_id`` (wrapped in ``{"pipeline": ...}`` or flat) and refuses the
+    version when one lacks the root ``schema`` marker, a number with an integer
+    value of at least ``PIPELINE_FORMAT_SCHEMA`` (``unmarked_pipe`` in ai/account/app_deploy.py).
+    A ``.pipe`` that is not such a pipeline is passed over, as there.
+
+    Args:
+        files: The packed ``(zip_path, abs_path)`` pairs.
+
+    Returns:
+        ``"<zip path>: <the refusal>"``, or None.
+    """
+    for zip_path, abs_path in files:
+        # step: the pipeline files, by name
+        if not zip_path.lower().endswith('.pipe'):
+            continue
+        # step: a runnable pipe is a JSON pipeline naming its project id. A file nested too
+        # deeply to decode (RecursionError, no ValueError) is no pipe to the door either
+        try:
+            with open(abs_path, 'rb') as f:
+                parsed = json.loads(f.read())
+        except (OSError, ValueError, RecursionError):
+            continue
+        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+        project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
+        if not isinstance(project_id, str) or not project_id:
+            continue
+        # step: the marker is judged as the server judges it
+        if not _is_format_marker(pipeline.get('schema')):
+            return f'{zip_path}: {_FORMAT_MARKER_MISSING}'
+    return None
+
+
 def _resolve_app_root(workspace_root: str, app_root: str) -> tuple[str, str, str]:
     """Resolve and validate the workspace/app-root pair shared by pack and verify."""
     ws_abs = os.path.abspath(workspace_root)
@@ -1056,9 +1210,22 @@ def _resolve_app_root(workspace_root: str, app_root: str) -> tuple[str, str, str
 def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
     """Pre-check everything an app deploy needs, WITHOUT deploying.
 
-    Purely local: manifest shape, id grammar, declared assets, include
-    entries, and a pack dry run against the size caps and the ``.env``
-    refusal. Server-side concerns (the build, store review) are out of scope.
+    Purely local: manifest shape, id grammar, the listing fields' types and
+    ``mode``, declared assets, include entries, and a pack dry run against
+    the deploy door's caps (bytes, files, names), the ``.env`` refusal, and
+    the format marker of every runnable pipe. What only the server knows
+    (the organization's developer id, the build, store review) is out of
+    scope.
+
+    Args:
+        workspace_root: The workspace the zip would be rooted at.
+        app_root: The app folder, absolute or relative to workspace_root.
+
+    Returns:
+        The report; ``ok`` only when every check passed.
+
+    Raises:
+        ValueError: When the app folder is missing or outside the workspace.
     """
     checks: list[AppVerifyCheck] = []
 
@@ -1098,12 +1265,16 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
     # step: manifest readable + shaped
     manifest: Optional[dict] = None
     try:
-        with open(os.path.join(app_abs, 'package.json'), 'r', encoding='utf-8') as f:
+        package_path = os.path.join(app_abs, 'package.json')
+        with open(package_path, 'r', encoding='utf-8') as f:
             root = json.load(f)
         # A non-object root or appManifest (list, string, ...) is as good as
         # absent: this is a report, so it must not raise downstream — a bare
         # .get() on a truthy non-dict root would escape as AttributeError
-        if isinstance(root, dict):
+        if os.path.getsize(package_path) > MAX_MANIFEST_BYTES:
+            # The deploy door reads no more of package.json than its cap
+            add('package-json', False, f'package.json exceeds the {MAX_MANIFEST_BYTES}-byte manifest cap')
+        elif isinstance(root, dict):
             block = root.get('appManifest')
             manifest = block if isinstance(block, dict) else None
             add('package-json', True, 'package.json parses')
@@ -1137,6 +1308,14 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
             'name',
             bool(name and name.strip()),
             f'display name "{name}"' if name and name.strip() else 'appManifest.name is missing or empty',
+        )
+
+        # step: the listing fields the deploy door holds to their declared types
+        problems = manifest_field_errors(manifest)
+        add(
+            'manifest-fields',
+            not problems,
+            '; '.join(problems) if problems else 'listing fields have the types the server stores',
         )
 
         # step: a declared asset must be a FILE INSIDE the app folder (app-folder-relative
@@ -1210,8 +1389,21 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
             add('env-files', False, env_file_refusal(env_file))
         elif token_file is not None:
             add('env-files', False, npmrc_token_refusal(token_file))
+        # step: a runnable pipe without its format marker refuses the whole version at the door.
+        # A selection already over a cap is refused below on its size alone, so its pipes are
+        # not read: the scan loads each one whole, and one of them may be the oversized file.
+        over_caps = file_count > MAX_PACK_FILES or uncompressed > MAX_PACK_BYTES
+        unmarked = None if over_caps else _unmarked_pipe(files)
+        if unmarked is not None:
+            add('pipes', False, unmarked)
+        # The deploy door refuses an entry name holding ':' before anything is stored
+        colon_name = next((zip_path for zip_path, _ in files if ':' in zip_path), None)
         if file_count == 0:
             add('pack', False, f'nothing to pack under "{app_root_rel or "."}" - empty or fully ignored')
+        elif colon_name is not None:
+            add('pack', False, f"{colon_name}: a file name may not contain ':'")
+        elif file_count > MAX_PACK_FILES:
+            add('pack', False, _too_many_files_refusal(file_count))
         elif uncompressed > MAX_PACK_BYTES:
             add(
                 'pack',
@@ -1235,6 +1427,19 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
     )
 
 
+def _too_many_files_refusal(file_count: int) -> str:
+    """
+    The words for a pack of more files than the deploy door takes, shared by verify and pack.
+
+    Args:
+        file_count: How many files the pack selected.
+
+    Returns:
+        The refusal, naming the count and the cap.
+    """
+    return f'{file_count} files - over the {MAX_PACK_FILES} files the server takes; narrow appManifest.include or add ignores'
+
+
 def pack_app_source(
     workspace_root: str,
     app_root: str,
@@ -1250,7 +1455,7 @@ def pack_app_source(
         per-file adds, totals) for hosts that surface pack progress.
     :raises ValueError: on a missing folder, an invalid include entry, a
         ``.env`` file or a credential-bearing ``.npmrc`` in the packed tree,
-        or a breached size cap.
+        more files than the server takes, or a breached size cap.
     """
     ws_abs, app_abs, app_root_rel = _resolve_app_root(workspace_root, app_root)
 
@@ -1282,6 +1487,11 @@ def pack_app_source(
         if on_progress:
             on_progress(f'pack ABORTED - {token_file} holds a registry credential')
         raise ValueError(npmrc_token_refusal(token_file))
+    # step: refuse more files than the deploy door takes before a byte is read or uploaded
+    if len(files) > MAX_PACK_FILES:
+        if on_progress:
+            on_progress(f'pack ABORTED - {len(files)} files exceed the {MAX_PACK_FILES} the server takes')
+        raise ValueError(_too_many_files_refusal(len(files)))
     if on_progress:
         extras = f', include={",".join(includes)}' if includes else ''
         on_progress(f'packing {len(files)} files (appRoot={app_root_rel or "."}{extras})')

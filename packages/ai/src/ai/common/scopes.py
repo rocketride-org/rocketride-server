@@ -24,6 +24,12 @@
 """
 A connection's scopes and targets: what names may be, and what a connection allows.
 
+A string plays one of two roles here. An ENTRY is one of a connection's
+scopes: a name, or a pattern when it holds ``*``, ``?``, ``[`` or ``]``.
+A TARGET is a concrete name a node asks to reach (a database, a bucket, a
+collection, a user): it never holds those four characters, so a target
+whose name holds one cannot be reached through any connection.
+
 - :func:`usable_target` and :func:`target_refusal`: whether a target (a
   collection, a database, a bucket) is a name a connection may list.
 - :func:`scopes_admit`: whether a connection's scopes allow a target,
@@ -107,7 +113,9 @@ def target_refusal(field: str) -> str:
     A connection's scopes (``rrext_credentials``, the keyring) and a node's
     (``task_credentials.node_scopes``) are refused with it as they are
     given, so a node that validates and starts never names a target whose
-    every request is refused.
+    every request is refused. The message also names the pattern
+    characters (:data:`_PATTERN_CHARS`): a node's target holding one is
+    refused with it, while in a connection's scopes they write a pattern.
 
     Args:
         field: The argument or field that holds the name (``scopes``,
@@ -118,17 +126,19 @@ def target_refusal(field: str) -> str:
         The message.
     """
     return (
-        f'{field} holds a name that is not one path segment: a name is not "." or "..", '
-        'and holds no "/", "\\", "%" or control character'
+        f'{field} holds a name no connection can reach: a name is not "." or "..", '
+        'and holds no "/", "\\", "%" or control character, and a name a node asks for holds no '
+        '"*", "?", "[" or "]" (in a connection\'s scopes they write a pattern)'
     )
 
 
 # ==== Scope patterns ==================================================================
 
-#: What makes a target a pattern, on every type (:func:`scopes_admit`). A
-#: connection that lists a name holding one as it is (a quoted database name
-#: may hold ``*``) still admits that name: a target the list holds as it is
-#: is admitted before any pattern is read.
+#: The characters reserved for patterns, on every type (:func:`scopes_admit`).
+#: A connection's scope holding one is always a pattern, never read as the
+#: name it spells; a target holding one is refused, so a database, bucket,
+#: collection or user whose name holds one cannot be reached through a
+#: connection.
 _PATTERN_CHARS = frozenset('*?[]')
 
 #: What a class may list: the characters a bucket's, a container's or a GCS
@@ -141,12 +151,14 @@ _RANGE_KINDS = ('abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '012
 
 def is_scope_pattern(target: str) -> bool:
     """
-    Whether a target is written as a pattern: it holds ``*``, ``?``, ``[`` or ``]``.
+    Whether a text holds ``*``, ``?``, ``[`` or ``]``: a pattern as a connection's scope, refused as a target.
 
-    Every type reads it as one (:func:`scopes_admit`).
+    Every type reads a connection's scope holding one as a pattern
+    (:func:`scopes_admit`); a node's target holding one is refused
+    (:func:`target_refusal`), since no name a connection reaches holds one.
 
     Args:
-        target: A connection's or a node's target.
+        target: A connection's scope, or a node's target.
 
     Returns:
         True when it holds a pattern character.
@@ -225,7 +237,7 @@ def _pattern_tokens(pattern: str) -> Tuple[Tuple[Any, ...], ...]:
 
 def scope_pattern_problem(pattern: str) -> Optional[str]:
     """
-    Why a target written as a pattern is not one, as a phrase; None when it is.
+    Why a connection's scope written as a pattern is not one, as a phrase; None when it is.
 
     The grammar of :func:`_pattern_tokens`. A save refuses a connection's
     pattern with it, so one a connection holds is well formed; one stored
@@ -312,11 +324,11 @@ def scopes_admit(allowed: Iterable[str], target: str) -> bool:
     """
     Whether a list of targets (a connection's scopes) admits one target: the one rule, for the server and for nodes.
 
-    A name is admitted when the list holds it, or a pattern naming it (``*``,
-    ``logs-*``: any entry holding ``*``, ``?`` or ``[``), whatever the type. A
-    target that is itself a pattern (a path a pipe stores as one) is admitted only
-    when the list holds the same pattern or ``*``: whether one pattern lies
-    within another is not judged.
+    An entry holding ``*``, ``?``, ``[`` or ``]`` is a pattern and admits the
+    names it matches (``*``, ``logs-*``), never the text it spells; an entry
+    holding none admits exactly its own name, whatever the type. A target
+    holding one of those characters is admitted by nothing: no name a node
+    asks for holds one.
 
     Args:
         allowed: The list.
@@ -326,12 +338,13 @@ def scopes_admit(allowed: Iterable[str], target: str) -> bool:
         True when admitted.
     """
     # A target no grant may name (:func:`usable_target`: a dot segment, a path separator, an escape, a
-    # control character) is admitted by nothing, a pattern included, wherever it is asked for
-    if not usable_target(target):
+    # control character) or one holding a pattern character, which only a connection's scope holds, is
+    # admitted by nothing, wherever it is asked for
+    if not usable_target(target) or is_scope_pattern(target):
         return False
+    # The target holds no pattern character, so an entry equal to it is a name, never a pattern
     held = allowed if isinstance(allowed, (set, frozenset)) else frozenset(allowed)
     if target in held:
         return True
-    if is_scope_pattern(target):
-        return '*' in held
+    # Otherwise only a pattern among the entries admits it
     return any(is_scope_pattern(entry) and pattern_matches(entry, target) for entry in held)

@@ -206,8 +206,8 @@ def install_stubs(node_config: dict | None = None) -> None:
     # imports) loads the real one instead of failing with "'rocketlib' is not a package".
     mod_rl.__path__ = [str(Path(mod_rl.engine.__file__).parent)]
     mod_rl.__package__ = 'rocketlib'
-    # The real gateway errors: the connection mode catches the no-connection refusal by its class
-    gateway = importlib.import_module('rocketlib.gateway')
+    # The real self.server errors: the connection mode catches the no-connection refusal by its class
+    gateway = importlib.import_module('rocketlib.server')
     mod_rl.GatewayError = gateway.GatewayError
     mod_rl.NoConnectionError = gateway.NoConnectionError
 

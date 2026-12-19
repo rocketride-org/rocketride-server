@@ -36,11 +36,11 @@ checks need to be selected individually.
 | --- | --- |
 | `basic` **(default)** | Prompt injection + PII detection, `warn` mode. Only `policy_mode` is configurable in the UI. |
 | `strict` | All checks enabled, `block` on violation, `max_input_length` 50000, `max_tokens_estimate` 4096. Exposes `policy_mode`, `max_tokens_estimate`, and `expected_format`. |
-| `custom` | All checks enabled with no size limit, `warn` mode. Exposes every individual check, limit, topic, format, and policy control. |
+| `custom` | Prompt injection, content safety, PII detection and the hallucination check on by default (the hallucination check runs only when documents reach the node), no size limit, `warn` mode. Exposes every individual check, limit, topic, format, and policy control. |
 
 ## Configuration
 
-The generated schema is the field reference. Use the checks below to select what to enforce, then choose the policy mode that determines whether an observed violation should stop the pipeline.
+The generated schema is the field reference. Use the checks below to select what to enforce, then choose the policy mode that determines whether the question or answer that failed is still passed on (the run itself goes on either way).
 
 ### Input checks
 

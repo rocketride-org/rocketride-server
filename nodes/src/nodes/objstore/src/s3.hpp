@@ -39,7 +39,7 @@ using namespace baseObjectStore;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "aws"_itv;
+_const auto Type = "rocketride.aws"_itv;
 
 //-------------------------------------------------------------------------
 /// @details

@@ -1,0 +1,25 @@
+{{- /* The store volume's claim: only for the chart's own store, with persistence on and no existing claim named */}}
+{{- if and (include "rocketride.engine.chartStore" .) .Values.engine.store.persistence.enabled (not .Values.engine.store.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "rocketride.engine.storeClaimName" . }}
+  labels:
+    {{- include "rocketride.labels" . | nindent 4 }}
+    app.kubernetes.io/component: engine
+  annotations:
+    # The account files outlive the release: helm uninstall leaves the claim (see the chart README)
+    helm.sh/resource-policy: keep
+    {{- with .Values.engine.store.persistence.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .Values.engine.store.persistence.accessModes | nindent 4 }}
+  {{- with (.Values.engine.store.persistence.storageClass | default .Values.global.storageClass) }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.engine.store.persistence.size | quote }}
+{{- end }}

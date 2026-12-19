@@ -160,7 +160,7 @@ public:
             m_class, "extractTextFromPath", "(Ljava/lang/String;JJ)Z");
         m_extractTextFromStreamMethodId = jni.getStaticMethodId(
             m_class, "extractTextFromStream",
-            "(Ljava/io/InputStream;Ljava/lang/String;JJJ)Z");
+            "(Ljava/io/InputStream;Ljava/lang/String;Ljava/lang/String;JJJ)Z");
         m_rootPathFieldId =
             jni.getStaticFieldId(m_class, "rootPath", "Ljava/lang/String;");
         m_enableMarkupFieldId =
@@ -189,7 +189,8 @@ public:
     ///		Call the class init to initialize our tika
     //-----------------------------------------------------------------
     Error begin(IServiceConfig &config) noexcept;
-    Error extractTextFromBuffer(const file::Path &path, IBuffer &buffer,
+    Error extractTextFromBuffer(const file::Path &path,
+                                const Text &contentType, IBuffer &buffer,
                                 long flags, TikaContext &ctx) noexcept;
     Error end() noexcept;
 

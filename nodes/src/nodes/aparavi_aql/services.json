@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "aparavi_aql://",
+	"protocol": "rocketride.aparavi_aql://",
 	//
 	// Required:
 	//		Class type of the node - what it does

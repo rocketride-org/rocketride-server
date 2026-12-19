@@ -82,4 +82,11 @@ describe('BillingApi reads', () => {
 		expect(await confirm.api.confirmPending('org-1', 'acme.app', 'sub_1')).toEqual({ status: 'trialing' });
 		expect(confirm.call.mock.calls[0][1]).toEqual({ subcommand: 'confirm_pending', orgId: 'org-1', appId: 'acme.app', subscriptionId: 'sub_1' });
 	});
+
+	it('createTopupCheckout sends credits_checkout with the price id and returns the reply', async () => {
+		const { api, call } = fakeClient({ url: 'https://checkout.stripe.com/c/pay/cs_1' });
+
+		expect(await api.createTopupCheckout('org-1', 'price_1', 'https://app.example/back')).toEqual({ url: 'https://checkout.stripe.com/c/pay/cs_1' });
+		expect(call.mock.calls).toEqual([['rrext_account_billing', { subcommand: 'credits_checkout', orgId: 'org-1', priceId: 'price_1', returnUrl: 'https://app.example/back' }]]);
+	});
 });

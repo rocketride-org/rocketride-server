@@ -31,12 +31,6 @@
             "type": "string",
             "required": true,
             "description": "User ID for authenticating with the Aparavi API."
-          },
-          "rocketride.aparavi.password": {
-            "type": "string",
-            "format": "rocketride.envkey",
-            "required": true,
-            "description": "Variable holding the Aparavi password. The value is the name of a Variable; the secret itself is stored encrypted on the server."
           }
         }
       }

@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_anthropic://",
+	"protocol": "rocketride.llm_anthropic://",
 	//
 	// Required:
 	//		Class type of the node - what it does

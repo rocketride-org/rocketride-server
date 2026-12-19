@@ -57,7 +57,7 @@ export interface PipelineComponent {
 	/** Unique identifier for this component within the pipeline */
 	id: string;
 
-	/** Component type/provider (e.g., 'webhook', 'response', 'ai_chat') */
+	/** Component provider: the node's full name (e.g., 'rocketride.webhook', 'rocketride.response', 'rocketride.llm_openai') */
 	provider: string;
 
 	/** Human-readable component name */
@@ -303,6 +303,8 @@ export interface PipeParameter {
 	minimum?: number;
 	/** Upper bound, when one is declared. */
 	maximum?: number;
+	/** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
+	items?: { type: string };
 }
 
 /** The `interfaces()` answer: which publication would answer, and what it offers. */

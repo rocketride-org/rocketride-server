@@ -32,7 +32,8 @@ from depends import depends
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-from typing import List, Callable, Dict, Any, Mapping, cast
+from typing import List, Callable, Dict, Any, Mapping, NamedTuple, cast
+from urllib.parse import urlsplit
 import numpy as np
 import re
 import time
@@ -65,6 +66,18 @@ _MAX_STALLS = 2
 
 # What an answer's sentence ends with when Weaviate gave no words of its own.
 _SEE_THE_LOG = 'the run log holds its message'
+
+# Where the address, the gRPC port and the key are set: the node's Weaviate connection.
+_CONNECTION = 'the connection chosen for this node in Agent Connections'
+
+# The HTTP port a connection's URL with no port is reached on, as the node's own port field defaulted to.
+_HTTP_PORT = 8080
+
+# The gRPC port of a connection that names none.
+_GRPC_PORT = 50051
+
+# The sentence a Weaviate Cloud host type on a connection with no key is refused with, before any client opens.
+NO_CLOUD_KEY = f'Weaviate: Weaviate Cloud needs an API key: check {_CONNECTION}'
 
 
 def _exception_names(e: BaseException) -> tuple[list[str], list]:
@@ -245,13 +258,15 @@ def _log_failed_start(e: BaseException) -> None:
 
 def _first_use_message(profile: str, reason: str, e: BaseException) -> str:
     """
-    The sentence a failed client start raises: the cause, and the node's field to fix.
+    The sentence a failed client start raises: the cause, and the connection's field to fix.
 
-    Never the host, the key or the client's text: ``_log_failed_start``
-    writes the client's error to the engine log, sanitized.
+    The address, the gRPC port and the key are the fields of the node's
+    Weaviate connection, so the sentence points there. Never the host, the
+    key or the client's text: ``_log_failed_start`` writes the client's error
+    to the engine log, sanitized.
 
     Args:
-        profile: The host type, ``'cloud'`` or ``'local'``.
+        profile: The node's host type, ``'cloud'`` or ``'local'``.
         reason: What ``_first_use_reason`` returned.
         e: What the client raised (a gRPC failure names the gRPC port).
 
@@ -259,16 +274,12 @@ def _first_use_message(profile: str, reason: str, e: BaseException) -> str:
         The message.
     """
     if reason == 'refused the key':
-        # The local branch has no key field: a server that wants one is the host type's matter
-        field = 'API key' if profile == 'cloud' else 'Type of Weaviate host'
-        return f"Weaviate: Weaviate refused the key: check the node's {field}"
-    if profile == 'cloud':
-        field = 'Host'
-    elif any('grpc' in name for name in _exception_names(e)[0]):
-        field = 'gRPC Port'
-    else:
-        field = 'Host and Port'
-    return f"Weaviate: could not reach Weaviate ({reason}): check the node's {field}"
+        # Either host type: the key, or the lack of one, is the connection's
+        return f'Weaviate: Weaviate refused the key: check the API key of {_CONNECTION}'
+    if profile != 'cloud' and any('grpc' in name for name in _exception_names(e)[0]):
+        # Only an own server is reached on the connection's gRPC port
+        return f'Weaviate: could not reach Weaviate ({reason}): check the gRPC port of {_CONNECTION}'
+    return f'Weaviate: could not reach Weaviate ({reason}): check the URL of {_CONNECTION}'
 
 
 #: gRPC reads grpc_proxy, https_proxy and http_proxy from the environment unless a channel turns that off.
@@ -312,69 +323,140 @@ def _additional_config() -> AdditionalConfig:
     )
 
 
-def _connect(config: Mapping) -> WeaviateClient:
-    """
-    Open the client for the node's host type; the client connects as it opens.
+class _Endpoint(NamedTuple):
+    """Where the connection says Weaviate answers, and its key."""
 
-    Three modes: Weaviate Cloud with the node's key, a local server with no
-    key, and a local server with a key.
+    # The URL with no scheme, spaces or trailing slashes: Weaviate Cloud's cluster address
+    cluster: str
+    # An own server's host and HTTP port, read from the URL
+    host: str
+    port: int
+    # An own server's gRPC port
+    grpc_port: int
+    # The key, stripped; empty when the connection holds none
+    key: str
+    # The URL said https://: an own server is reached over TLS, REST and gRPC both
+    secure: bool
+
+
+def _endpoint(fields: Mapping) -> _Endpoint:
+    """
+    Read the connection's fields: the URL, the gRPC port and the key.
+
+    The URL loses its surrounding spaces, a leading ``http://`` or
+    ``https://`` and its trailing slashes, as the node's host always did; an
+    own server's host and HTTP port are read from what is left, 8080 when it
+    names no port. Whether the URL said ``https://`` is kept, so an own
+    server named that way is reached over TLS. A connection naming no gRPC
+    port takes 50051.
 
     Args:
-        config: The control's resolved config (``IGlobal.config``).
+        fields: The connection's fields (``creds.fields``), by their short names.
+
+    Returns:
+        The endpoint.
+
+    Raises:
+        ValueError: The URL's port is not a port; the sentence names the connection, not the URL.
+    """
+    url = str(fields.get('url') or '').strip()
+    # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
+    cluster = re.sub(r'^https?://', '', url).rstrip('/')
+    parts = urlsplit(f'//{cluster}')
+    try:
+        port = parts.port or _HTTP_PORT
+    except ValueError:
+        # Never the URL itself: the sentence names where to fix it
+        raise ValueError(f'Weaviate: the URL names no usable port: check the URL of {_CONNECTION}') from None
+    return _Endpoint(
+        cluster=cluster,
+        host=parts.hostname or '',
+        port=port,
+        grpc_port=int(fields.get('grpcPort') or _GRPC_PORT),
+        key=str(fields.get('apikey') or '').strip(),
+        secure=url.startswith('https://'),
+    )
+
+
+def _connect(profile: str, endpoint: _Endpoint) -> WeaviateClient:
+    """
+    Open the client for the node's host type at the connection's endpoint; the client connects as it opens.
+
+    Weaviate Cloud with the connection's key; an own server with the
+    connection's key or none. An own server whose URL said ``https://`` is
+    reached over TLS for REST and gRPC (``connect_to_local`` only speaks
+    plain HTTP and an insecure gRPC channel, which would send a key in the
+    clear); one whose URL said ``http://`` or named no scheme is reached as
+    written, since a local server with a key commonly answers that way.
+
+    Args:
+        profile: The node's host type, ``'cloud'`` or ``'local'``.
+        endpoint: What the connection holds (``_endpoint``).
 
     Returns:
         The connected client.
     """
-    # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
-    host = re.sub(r'^https?://', '', (config['host'] or '').strip()).rstrip('/')
-    # The ports exist on the local branch, the key on the cloud branch
-    port = config.get('port')
-    grpc_port = config.get('grpc_port')
-    apikey = config.get('apikey')
-    if apikey is not None:
-        apikey = apikey.strip()
-
-    if config['profile'] == 'cloud':
+    if profile == 'cloud':
         return weaviate.connect_to_weaviate_cloud(
-            cluster_url=host,
-            auth_credentials=Auth.api_key(apikey),
+            cluster_url=endpoint.cluster,
+            auth_credentials=Auth.api_key(endpoint.key),
             additional_config=_additional_config(),
         )
-    if apikey is None or apikey == '':
+    if endpoint.secure:
+        return weaviate.connect_to_custom(
+            http_host=endpoint.host,
+            http_port=endpoint.port,
+            http_secure=True,
+            grpc_host=endpoint.host,
+            grpc_port=endpoint.grpc_port,
+            grpc_secure=True,
+            auth_credentials=Auth.api_key(endpoint.key) if endpoint.key else None,
+            additional_config=_additional_config(),
+        )
+    if not endpoint.key:
         return weaviate.connect_to_local(
-            host=host,
-            port=port,
-            grpc_port=grpc_port,
+            host=endpoint.host,
+            port=endpoint.port,
+            grpc_port=endpoint.grpc_port,
             additional_config=_additional_config(),
         )
     return weaviate.connect_to_local(
-        host=host,
-        port=port,
-        grpc_port=grpc_port,
-        auth_credentials=Auth.api_key(apikey),
+        host=endpoint.host,
+        port=endpoint.port,
+        grpc_port=endpoint.grpc_port,
+        auth_credentials=Auth.api_key(endpoint.key),
         additional_config=_additional_config(),
     )
 
 
-def open_client(config: Mapping) -> WeaviateClient:
+def open_client(config: Mapping, fields: Mapping) -> WeaviateClient:
     """
     Open the caller's one client, once, when the pipeline starts (``IGlobal._build_client``).
 
-    Opening the client is the node's first call to Weaviate (the save does
-    not probe): a failure is named here, never in the client's raw words,
-    which can carry the address. An HTTP answer that is not a refused key
-    (a 403: the key's roles) shows Weaviate's own words, sanitized, since
-    they say which permission is missing.
+    The host type is the node's; the URL, the gRPC port and the key are the
+    connection's. Weaviate Cloud on a connection with no key is refused
+    before any client opens. Opening the client is the node's first call to
+    Weaviate (the save does not probe): a failure is named here, never in
+    the client's raw words, which can carry the address. An HTTP answer that
+    is not a refused key (a 403: the key's roles) shows Weaviate's own words,
+    sanitized, since they say which permission is missing.
 
     Args:
-        config: The control's resolved config (``IGlobal.config``).
+        config: The control's resolved config (``IGlobal.config``): the host type.
+        fields: The node's Weaviate connection (``creds.fields``).
 
     Returns:
         The connected client; the IGlobal closes it in ``endGlobal``.
+
+    Raises:
+        ValueError: Weaviate Cloud on a connection with no key, or a URL whose port is not a port.
     """
     profile = config['profile']
+    endpoint = _endpoint(fields)
+    if profile == 'cloud' and not endpoint.key:
+        raise ValueError(NO_CLOUD_KEY)
     try:
-        return _connect(config)
+        return _connect(profile, endpoint)
     except Exception as e:
         reason = _first_use_reason(e)
         if reason is not None:

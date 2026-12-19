@@ -1,7 +1,7 @@
 {
 	"title": "RocketRide Wave",
 	"version": "1.0.0",
-	"protocol": "agent_rocketride://",
+	"protocol": "rocketride.agent_rocketride://",
 	"classType": ["agent", "tool"],
 	"capabilities": ["invoke", "experimental"],
 	"register": "filter",

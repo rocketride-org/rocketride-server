@@ -59,7 +59,9 @@ report('nav:click', { target: 'pricing' });
 - `report(event, props?, options?)`: forwards to the sink with `app` stamped
   into the props. Enforcement is string-ish only: a non-string or empty event
   name is a silent no-op, and nothing else is validated. It never throws:
-  telemetry must never break the app.
+  telemetry must never break the app. A sink that throws, or an async sink
+  whose promise rejects, is ignored the same way (never an unhandled
+  rejection).
 
 ## **Capture Options**
 

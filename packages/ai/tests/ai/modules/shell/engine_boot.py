@@ -60,7 +60,7 @@ def boot_engine(monkeypatch: Any, tmp_path: Any, published: Iterable[Any] = ()) 
     # the engine binary, which on a developer's machine holds exactly that.
     import ai.web.server as web_server_mod
 
-    monkeypatch.setattr(web_server_mod, 'load_dotenv', lambda *a, **k: False)
+    monkeypatch.setattr(web_server_mod, 'load_server_dotenv', lambda *a, **k: False)
     monkeypatch.delenv('RR_APIKEY', raising=False)
     monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
     manifests = list(published)

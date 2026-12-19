@@ -52,8 +52,8 @@ from test.framework.discovery import _parse_service_json
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'graph_hydradb'
 
-#: The node's logical type (its protocol, db_hydradb://).
-PROVIDER = 'db_hydradb'
+#: The node's logical type (its protocol, rocketride.db_hydradb://).
+PROVIDER = 'rocketride.db_hydradb'
 
 #: A key a saved pipe held, which no warning or error may name.
 KEY = 'hdb-SAVED-hydradb-key'  # gitleaks:allow (a fixture: a key a saved pipe held)
@@ -186,7 +186,7 @@ def test_a_refused_fetch_fails_the_start(monkeypatch):
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for name in ('IGlobal.py', 'IInstance.py', 'hydradb_client.py'):
-        assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name
+        assert 'ai.credentials' not in (NODE / name).read_text(encoding='utf-8'), name
 
 
 def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(monkeypatch, tmp_path):
