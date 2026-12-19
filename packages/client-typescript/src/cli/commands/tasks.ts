@@ -195,7 +195,7 @@ export function registerTaskCommands(program: Command): void {
 		.description('Start a new pipeline')
 		.addOption(envOption('--pipeline <file>', 'Path to pipeline configuration file (can use ROCKETRIDE_PIPELINE in .env or env var)', 'ROCKETRIDE_PIPELINE'))
 		.option('--token <token>', "Override the pipeline-id segment of the run's address (the pipeline's project_id): the run is addressed developerId.<token>.source; not a credential")
-		.option('--threads <num>', 'Number of threads to use for pipeline execution', parsePositiveCount, 4)
+		.option('--threads <num>', 'Number of threads to use for pipeline execution (default: server policy)', parsePositiveCount)
 		.option('--args <args...>', 'Additional arguments to pass to pipeline execution')
 		.action(async (options) => {
 			// The pipeline file is the local input a --json=FILE must not name
@@ -280,7 +280,7 @@ export function registerTaskCommands(program: Command): void {
 		.argument('<files...>', 'Files, wildcards, or directories to upload')
 		.addOption(envOption('--pipeline <file>', 'Pipeline file to start new task (can use ROCKETRIDE_PIPELINE in .env or env var)', 'ROCKETRIDE_PIPELINE'))
 		.addOption(envOption('--token <token>', 'Existing task token to use for uploads (can use ROCKETRIDE_TOKEN in .env or env var)', 'ROCKETRIDE_TOKEN'))
-		.option('--threads <num>', 'Number of threads to use for pipeline execution', parsePositiveCount, 4)
+		.option('--threads <num>', 'Number of threads to use for pipeline execution (default: server policy)', parsePositiveCount)
 		.option('--max-concurrent <num>', 'Maximum number of concurrent file uploads', parsePositiveCount, 5)
 		.option('--args <args...>', 'Additional arguments to pass to pipeline execution')
 		.action(async (files, options) => {

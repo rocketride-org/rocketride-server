@@ -312,7 +312,7 @@ def setup_parser() -> argparse.ArgumentParser:
         ),
     )
     start_parser.add_argument(
-        '--threads', type=positive_count, default=4, help='Number of threads (default: %(default)s)'
+        '--threads', type=positive_count, default=None, help='Number of threads (default: server policy)'
     )
     start_parser.add_argument(
         '--args', dest='pipeline_args', nargs=argparse.REMAINDER, help='Additional pipeline arguments'
@@ -342,7 +342,7 @@ def setup_parser() -> argparse.ArgumentParser:
         help='Existing task token to use for uploads (can use ROCKETRIDE_TOKEN in .env or env var)',
     )
     upload_parser.add_argument(
-        '--threads', type=positive_count, default=4, help='Number of threads (default: %(default)s)'
+        '--threads', type=positive_count, default=None, help='Number of threads (default: server policy)'
     )
     upload_parser.add_argument(
         '--max-concurrent',
