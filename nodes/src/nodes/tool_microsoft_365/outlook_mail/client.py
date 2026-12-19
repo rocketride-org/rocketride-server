@@ -44,6 +44,10 @@ MAX_TOP = 100
 # Graph accepts inline fileAttachment bodies only *below* 3 MB; larger files
 # need an upload session (not supported by this tool).
 MAX_INLINE_ATTACHMENT_BYTES = 3 * 1024 * 1024
+# Largest attachment outlook_mail_get_attachment returns; a larger one raises with its size.
+MAX_GET_ATTACHMENT_BYTES = 10 * 1024 * 1024
+# Cap on get_message's readable body; a longer one is cut and `truncated` says so.
+BODY_TEXT_CAP = 50000
 
 # Odata relational/function hints: a query containing one of these is passed
 # through as a raw $filter expression instead of being wrapped as a $search
@@ -172,7 +176,9 @@ def clean_message(msg: dict | None, *, full: bool = False) -> dict:
         body = msg.get('body') or {}
         content = body.get('content') or ''
         content_type = (body.get('contentType') or 'text').lower()
-        out['body'] = html_to_text(content) if content_type == 'html' else content
+        text = html_to_text(content) if content_type == 'html' else content
+        out['body'] = text[:BODY_TEXT_CAP]
+        out['truncated'] = len(text) > BODY_TEXT_CAP
     return out
 
 
