@@ -2507,7 +2507,10 @@ def test_indirect_module_global_rebind_from_config_is_refused(tmp_path, source):
 )
 def test_aliased_wrapped_or_iglobal_attr_memoised_config_is_refused(tmp_path, files):
     node = write_node(tmp_path, files)
-    assert rules(node) == ['module-cache']
+    if 'IInstance.py' in files:
+        assert findings(node, lines=False) == ['IInstance.py [module-cache]']
+    else:
+        assert rules(node) == ['module-cache']
 
 
 def test_unrelated_cache_method_and_non_config_iglobal_attr_are_allowed(tmp_path):
@@ -2557,6 +2560,7 @@ def test_list_slice_copy_is_allowed_while_slice_assign_and_index_mutation_are_re
         (
             '_ROWS = []\ndef f(row):\n    _ROWS[:] = [row]\n',
             '_ROWS = [[]]\ndef f(row):\n    _ROWS[0].append(row)\n',
+            '_ROWS = [[]]\ndef f(row):\n    _ROWS[:][0].append(row)\n',
         )
     ):
         sub = tmp_path / f'bad_{idx}'
@@ -2575,10 +2579,23 @@ def test_shadowed_namespace_builtins_are_allowed(tmp_path):
                 "    globals()['tag'] = self.config.tag\n"
                 "    vars(sys.modules[__name__])['tag'] = self.config.tag\n"
                 "    setattr(sys.modules[__name__], 'tag', self.config.tag)\n"
+                'def g(self, sys):\n'
+                '    sys.modules[__name__].tag = self.config.tag\n'
+                "    setattr(sys.modules[__name__], 'tag', self.config.tag)\n"
+                "    vars(sys.modules[__name__])['tag'] = self.config.tag\n"
+                "    sys.modules[__name__].__dict__['tag'] = self.config.tag\n"
             )
         },
     )
     assert rules(node) == []
+
+    real_sys_dir = tmp_path / 'real_sys'
+    real_sys_dir.mkdir()
+    real_sys = write_node(
+        real_sys_dir,
+        {'IInstance.py': ('import sys as s\ndef f(self):\n    s.modules[__name__].tag = self.config.tag\n')},
+    )
+    assert rules(real_sys) == ['module-cache']
 
 
 def test_nested_global_rebind_propagates_captured_config_taint_without_shadowed_params(tmp_path):
@@ -2646,7 +2663,7 @@ def test_chained_iglobal_attr_and_aliased_memoised_function_are_refused(tmp_path
             ),
         },
     )
-    assert rules(chained) == ['module-cache']
+    assert findings(chained) == ['IInstance.py:7 [module-cache]']
 
     shadowed_dir = tmp_path / 'shadowed_alias'
     shadowed_dir.mkdir()
@@ -2665,6 +2682,82 @@ def test_chained_iglobal_attr_and_aliased_memoised_function_are_refused(tmp_path
         },
     )
     assert rules(shadowed_alias) == []
+
+    sibling_dir = tmp_path / 'sibling_alias'
+    sibling_dir.mkdir()
+    sibling_alias = write_node(
+        sibling_dir,
+        {
+            'IInstance.py': (
+                'import functools\n'
+                '@functools.cache\n'
+                'def build(u):\n'
+                '    return u\n'
+                'def f(self):\n'
+                '    get = build\n'
+                '    return get("const")\n'
+                'def run(self, get):\n'
+                '    return get(self.config.tag)\n'
+            )
+        },
+    )
+    assert rules(sibling_alias) == []
+
+    nested_alias_dir = tmp_path / 'nested_alias'
+    nested_alias_dir.mkdir()
+    nested_alias = write_node(
+        nested_alias_dir,
+        {
+            'IInstance.py': (
+                'import functools\n'
+                '@functools.cache\n'
+                'def build(u):\n'
+                '    return u\n'
+                'def a(self):\n'
+                '    get = build\n'
+                '    return get("const")\n'
+                'def b(self):\n'
+                '    def inner():\n'
+                '        return fetch(self.config.tag)\n'
+                '    fetch = get\n'
+                '    get = build\n'
+                '    return inner()\n'
+            )
+        },
+    )
+    assert rules(nested_alias) == ['module-cache']
+
+    helper_self_dir = tmp_path / 'helper_self'
+    helper_self_dir.mkdir()
+    helper_self = write_node(
+        helper_self_dir,
+        {
+            'IGlobal.py': (
+                'class IGlobal(IGlobalBase):\n'
+                '    def beginGlobal(self):\n'
+                '        self.raw = self.config.url\n'
+                "        self.label = 'fixed'\n"
+                '        def copy(self):\n'
+                '            self.label = self.raw\n'
+                '        def capture():\n'
+                '            self.captured = self.raw\n'
+                '        capture()\n'
+                '    def endGlobal(self):\n'
+                '        self.raw = self.label = self.captured = None\n'
+            ),
+            'IInstance.py': (
+                'import functools\n'
+                '@functools.cache\n'
+                'def build(v):\n'
+                '    return v\n'
+                'def ok(self):\n'
+                '    return build(self.IGlobal.label)\n'
+                'def bad(self):\n'
+                '    return build(self.IGlobal.captured)\n'
+            ),
+        },
+    )
+    assert findings(helper_self) == ['IInstance.py:8 [module-cache]']
 
 
 def test_a_parameter_or_local_named_like_a_module_container_is_not_the_module(tmp_path):
