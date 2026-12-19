@@ -34,7 +34,8 @@ publish refuses in a pipe's content, the one check every deployment backend
 runs.
 """
 
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from collections import deque
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from rocketlib import ConfigError, reserved_problems, resolveConfig
 from rocketlib.config import _index_schema
@@ -457,6 +458,569 @@ def chain_depth_problems(pipeline: Dict[str, Any], sources: Iterable[str]) -> Li
     ]
 
 
+def _component_label(component_id: str, provider: Any) -> str:
+    """
+    Display label for a component in a lifecycle-region error, matching the engine's ``stack.cpp`` wording:
+    ``"<title>" (<id>)`` when the provider's definition declares a title, otherwise ``<id>``.
+    """
+    from rocketlib import IJson, getServiceDefinition
+
+    from . import node_store
+
+    if isinstance(provider, str) and provider:
+        try:
+            definition = getServiceDefinition(provider)
+            info = IJson.toDict(definition) if definition is not None else node_store.served(provider)
+        except Exception:
+            info = None
+        title = info.get('title') if isinstance(info, dict) else None
+        if isinstance(title, str) and title:
+            return f'"{title}" ({component_id})'
+    return component_id
+
+
+def _sources_reaching(
+    seeds: Iterable[str],
+    rev_edges: Dict[str, List[str]],
+    allowed: Set[str],
+    group_set: Set[str],
+    *,
+    strict: bool = False,
+    exclude: Optional[str] = None,
+) -> Set[str]:
+    """Sources in ``group_set`` that can reach any node in ``seeds`` over ``rev_edges`` within ``allowed``."""
+    seen: Set[str] = set()
+    pending: List[str] = []
+    found: Set[str] = set()
+    if strict:
+        for start in seeds:
+            for prev in rev_edges.get(start, ()):
+                if prev in allowed and prev not in seen:
+                    seen.add(prev)
+                    pending.append(prev)
+    else:
+        for start in seeds:
+            if start in allowed and start not in seen:
+                seen.add(start)
+                pending.append(start)
+    while pending:
+        node = pending.pop()
+        if node in group_set and node != exclude:
+            found.add(node)
+        for prev in rev_edges.get(node, ()):
+            if prev in allowed and prev not in seen:
+                seen.add(prev)
+                pending.append(prev)
+    return found
+
+
+def lifecycle_region_problems(pipeline: Dict[str, Any], sources: Iterable[str]) -> List[Dict[str, Any]]:
+    """
+    Lifecycle-region ownership and cycle errors that the engine's binder (``stack.cpp::computeLifecycleRegions``)
+    refuses when opening a pipeline from any of ``sources``.
+
+    For a single source, every check runs in strictly ``O(V + E)`` time regardless of the number of control roots:
+      1. Reachability over data and control edges (edges into the source are ignored, matching ``buildConnections``).
+      2. Head region over data edges, stopping at control-root barriers.
+      3. Head-region cycle check (Kahn's topological sort).
+      4. Control-root -> head-owned node overlap via a single 2-witness reverse BFS from ``head_claimed``.
+      5. Control-root vs control-root overlap via a single shared ``owner`` map across all control roots.
+      6. Data-fed control root driving a non-empty sub-pipeline.
+      7. Control-region cycle check via a single Kahn's topological sort across all control regions.
+
+    For multiple sources (e.g. ``publish_problem``), the union virtual super-source is checked first in ``O(V + E)``.
+    If it passes, monotonicity guarantees every individual source passes; if it reports a conflict, reverse reachability
+    isolates a single failing source or splits disjoint source groups so no pipeline that every start accepts is refused.
+
+    Args:
+        pipeline: The whole pipeline (``components``).
+        sources: The entry components to check from.
+
+    Returns:
+        Empty list when every source is valid, or a single ``{id, message}`` (or ``{message}`` for size caps) error.
+    """
+    components = pipeline.get('components')
+    order: List[str] = []
+    providers: Dict[str, Any] = {}
+    data_adj: Dict[str, List[str]] = {}
+    rev_data_adj: Dict[str, List[str]] = {}
+    ctrl_adj: Dict[str, List[str]] = {}
+    rev_ctrl_adj: Dict[str, List[str]] = {}
+    rev_all_adj: Dict[str, List[str]] = {}
+    raw_inputs: List[Tuple[str, str]] = []
+    raw_controls: List[Tuple[str, str]] = []
+
+    for component in components if isinstance(components, list) else []:
+        if not isinstance(component, dict):
+            continue
+        comp_id = component.get('id')
+        if not isinstance(comp_id, str) or not comp_id:
+            continue
+        if comp_id not in providers:
+            order.append(comp_id)
+            providers[comp_id] = component.get('provider')
+        inputs = component.get('input')
+        for entry in inputs if isinstance(inputs, list) else []:
+            upstream = entry.get('from') if isinstance(entry, dict) else None
+            if isinstance(upstream, str) and upstream:
+                raw_inputs.append((upstream, comp_id))
+        controls = component.get('control')
+        for entry in controls if isinstance(controls, list) else []:
+            upstream = entry.get('from') if isinstance(entry, dict) else None
+            if isinstance(upstream, str) and upstream:
+                raw_controls.append((upstream, comp_id))
+
+    if (
+        len(order) > MAX_CHECKED_COMPONENTS
+        or len(raw_inputs) > MAX_CHECKED_INPUTS
+        or len(raw_controls) > MAX_CHECKED_INPUTS
+    ):
+        return [
+            {
+                'message': (
+                    f'Pipeline has {len(order)} components, {len(raw_inputs)} lane inputs and '
+                    f'{len(raw_controls)} control connections; the checks measure at most '
+                    f'{MAX_CHECKED_COMPONENTS} components and {MAX_CHECKED_INPUTS} edges per kind: '
+                    'split it into smaller pipelines'
+                )
+            }
+        ]
+
+    # Deduplicate parallel lanes/controls between the same pair, keeping only edges between known components
+    seen_data: Set[Tuple[str, str]] = set()
+    for src, dst in raw_inputs:
+        if src in providers and dst in providers and (src, dst) not in seen_data:
+            seen_data.add((src, dst))
+            data_adj.setdefault(src, []).append(dst)
+            rev_data_adj.setdefault(dst, []).append(src)
+            rev_all_adj.setdefault(dst, []).append(src)
+
+    seen_ctrl: Set[Tuple[str, str]] = set()
+    for src, dst in raw_controls:
+        if src in providers and dst in providers and (src, dst) not in seen_ctrl:
+            seen_ctrl.add((src, dst))
+            ctrl_adj.setdefault(src, []).append(dst)
+            rev_ctrl_adj.setdefault(dst, []).append(src)
+            if (src, dst) not in seen_data:
+                rev_all_adj.setdefault(dst, []).append(src)
+
+    valid_sources = [src for src in dict.fromkeys(sources) if src in providers]
+    if not valid_sources:
+        return []
+
+    order_rank = {comp_id: idx for idx, comp_id in enumerate(order)}
+
+    def label(comp_id: Optional[str]) -> str:
+        if comp_id is None:
+            return 'the pipeline source'
+        return _component_label(comp_id, providers.get(comp_id))
+
+    def check_regions(
+        seeds: Sequence[str], single_source: Optional[str]
+    ) -> Optional[Tuple[str, Optional[str], Optional[str], Optional[str], Set[str], Optional[Dict[str, Any]]]]:
+        """
+        Check lifecycle regions from ``seeds`` (single source when ``single_source`` is set, else virtual super-source).
+
+        Returns ``None`` when valid, or ``(kind, root, node, other, extra_nodes, error_dict)``.
+        ``error_dict`` is formatted only when ``single_source`` is set.
+        """
+        # Phase 1: reachable set over data and control edges (ignoring edges into single_source)
+        reachable: Set[str] = set(seeds)
+        queue: deque[str] = deque(seeds)
+        while queue:
+            u = queue.popleft()
+            for nxt in data_adj.get(u, ()):
+                if nxt != single_source and nxt not in reachable:
+                    reachable.add(nxt)
+                    queue.append(nxt)
+            for nxt in ctrl_adj.get(u, ()):
+                if nxt != single_source and nxt not in reachable:
+                    reachable.add(nxt)
+                    queue.append(nxt)
+
+        # Control roots: nodes in reachable (other than single_source) with a control edge from a reachable node
+        control_roots: Set[str] = set()
+        for u in reachable:
+            for nxt in ctrl_adj.get(u, ()):
+                if nxt != single_source and nxt in reachable:
+                    control_roots.add(nxt)
+        root_order = sorted(control_roots, key=order_rank.__getitem__)
+
+        # Phase 2: head region over data edges, stopping at control-root barriers
+        head_claimed: Set[str] = set()
+        if single_source is not None:
+            pending = [nxt for nxt in data_adj.get(single_source, ()) if nxt in reachable and nxt != single_source]
+        else:
+            pending = list(seeds)
+        while pending:
+            node = pending.pop()
+            if node == single_source or node in head_claimed:
+                continue
+            head_claimed.add(node)
+            if node in control_roots:
+                continue
+            for nxt in data_adj.get(node, ()):
+                if nxt in reachable and nxt != single_source and nxt not in head_claimed:
+                    pending.append(nxt)
+
+        # Phase 3: head-region cycle check (Kahn's algorithm in O(|H| + E_H))
+        if head_claimed:
+            in_deg: Dict[str, int] = {u: 0 for u in head_claimed}
+            head_adj: Dict[str, List[str]] = {}
+            for u in head_claimed:
+                for v in data_adj.get(u, ()):
+                    if v in head_claimed:
+                        in_deg[v] += 1
+                        head_adj.setdefault(u, []).append(v)
+            ready = deque(u for u, deg in in_deg.items() if deg == 0)
+            emitted = 0
+            while ready:
+                u = ready.popleft()
+                emitted += 1
+                for v in head_adj.get(u, ()):
+                    in_deg[v] -= 1
+                    if in_deg[v] == 0:
+                        ready.append(v)
+            if emitted < len(head_claimed):
+                cycle_nodes = {u for u, deg in in_deg.items() if deg > 0}
+                first = min(cycle_nodes, key=order_rank.__getitem__)
+                return (
+                    'head_cycle',
+                    None,
+                    first,
+                    None,
+                    cycle_nodes,
+                    {
+                        'id': first,
+                        'message': (
+                            'Cycle detected in the pipeline connections reachable from lifecycle root '
+                            f'{label(None)}'
+                        ),
+                    }
+                    if single_source is not None
+                    else None,
+                )
+
+        if not root_order:
+            return None
+
+        # Phase 4 (Check 1): control root reaches a head-owned node via a single 2-witness reverse BFS (O(V + E)).
+        # Each non-root, non-head node stores up to 2 distinct head_claimed nodes it can reach without crossing any
+        # control_roots or head_claimed barrier; 2 witnesses guarantee at least one != root when any such path exists.
+        witnesses: Dict[str, List[str]] = {}
+        rev_queue: deque[Tuple[str, str]] = deque()
+        for h in sorted(head_claimed, key=order_rank.__getitem__):
+            for prev in rev_data_adj.get(h, ()):
+                if prev not in reachable or prev == single_source or prev in control_roots or prev in head_claimed:
+                    continue
+                w = witnesses.setdefault(prev, [])
+                if len(w) < 2 and h not in w:
+                    w.append(h)
+                    rev_queue.append((prev, h))
+        while rev_queue:
+            u, h = rev_queue.popleft()
+            for prev in rev_data_adj.get(u, ()):
+                if prev not in reachable or prev == single_source or prev in control_roots or prev in head_claimed:
+                    continue
+                w = witnesses.setdefault(prev, [])
+                if len(w) < 2 and h not in w:
+                    w.append(h)
+                    rev_queue.append((prev, h))
+
+        for root in root_order:
+            for nxt in data_adj.get(root, ()):
+                if nxt not in reachable or nxt == root or nxt == single_source:
+                    continue
+                if nxt in head_claimed:
+                    return (
+                        'head_overlap',
+                        root,
+                        nxt,
+                        None,
+                        reachable,
+                        {
+                            'id': root,
+                            'message': (
+                                f'Control node {label(root)} reaches node {label(nxt)} that the main flow owns; '
+                                "a control node's sub-pipeline must not be shared with the main pipeline or another "
+                                'start'
+                            ),
+                        }
+                        if single_source is not None
+                        else None,
+                    )
+                if nxt in control_roots:
+                    continue
+                for h in witnesses.get(nxt, ()):
+                    if h != root:
+                        return (
+                            'head_overlap',
+                            root,
+                            h,
+                            None,
+                            reachable,
+                            {
+                                'id': root,
+                                'message': (
+                                    f'Control node {label(root)} reaches node {label(h)} that the main flow owns; '
+                                    "a control node's sub-pipeline must not be shared with the main pipeline or "
+                                    'another start'
+                                ),
+                            }
+                            if single_source is not None
+                            else None,
+                        )
+
+        # Phase 5 (Check 2): two control roots reach the same node via one shared owner map (O(V + E))
+        owner: Dict[str, str] = {}
+        has_region: Set[str] = set()
+        for root in root_order:
+            pending = [nxt for nxt in data_adj.get(root, ()) if nxt in reachable and nxt != root and nxt != single_source]
+            while pending:
+                node = pending.pop()
+                if node == root or node == single_source or node in head_claimed:
+                    continue
+                prev_owner = owner.get(node)
+                if prev_owner is not None:
+                    if prev_owner == root:
+                        continue
+                    return (
+                        'two_owners',
+                        root,
+                        node,
+                        prev_owner,
+                        reachable,
+                        {
+                            'id': node,
+                            'message': (
+                                f'Pipeline node {label(node)} is reachable from two control roots '
+                                f'({label(prev_owner)} and {label(root)}) - a node has exactly one lifecycle owner'
+                            ),
+                        }
+                        if single_source is not None
+                        else None,
+                    )
+                owner[node] = root
+                has_region.add(root)
+                if node in control_roots:
+                    continue
+                for nxt in data_adj.get(node, ()):
+                    if nxt in reachable and nxt != root and nxt != single_source:
+                        pending.append(nxt)
+
+        # Phase 6 (Check 3): data-fed control root that drives a non-empty sub-pipeline (O(V))
+        for root in root_order:
+            if root not in has_region:
+                continue
+            if root in head_claimed:
+                return (
+                    'data_fed_root',
+                    root,
+                    root,
+                    None,
+                    reachable,
+                    {
+                        'id': root,
+                        'message': (
+                            f'Control node {label(root)} drives a sub-pipeline and is also data-fed '
+                            f'(owned by {label(None)}); an invoked node with a sub-pipeline must not take a '
+                            'data input'
+                        ),
+                    }
+                    if single_source is not None
+                    else None,
+                )
+            if root in owner:
+                parent_owner = owner[root]
+                return (
+                    'data_fed_root',
+                    root,
+                    root,
+                    parent_owner,
+                    reachable,
+                    {
+                        'id': root,
+                        'message': (
+                            f'Control node {label(root)} drives a sub-pipeline and is also data-fed '
+                            f'(owned by {label(parent_owner)}); an invoked node with a sub-pipeline must not take '
+                            'a data input'
+                        ),
+                    }
+                    if single_source is not None
+                    else None,
+                )
+
+        # Phase 7 (Check 4): cycle inside any control root's region via one Kahn's pass across all regions (O(V + E))
+        if owner:
+            in_deg = {u: 0 for u in owner}
+            region_adj: Dict[str, List[str]] = {}
+            for u, reg in owner.items():
+                for v in data_adj.get(u, ()):
+                    if v in owner and owner[v] == reg:
+                        in_deg[v] += 1
+                        region_adj.setdefault(u, []).append(v)
+            ready = deque(u for u, deg in in_deg.items() if deg == 0)
+            emitted = 0
+            while ready:
+                u = ready.popleft()
+                emitted += 1
+                for v in region_adj.get(u, ()):
+                    in_deg[v] -= 1
+                    if in_deg[v] == 0:
+                        ready.append(v)
+            if emitted < len(owner):
+                cycle_by_root: Dict[str, Set[str]] = {}
+                for u, deg in in_deg.items():
+                    if deg > 0:
+                        cycle_by_root.setdefault(owner[u], set()).add(u)
+                bad_root = min(cycle_by_root, key=order_rank.__getitem__)
+                return (
+                    'control_cycle',
+                    bad_root,
+                    bad_root,
+                    None,
+                    cycle_by_root[bad_root],
+                    {
+                        'id': bad_root,
+                        'message': (
+                            'Cycle detected in the pipeline connections reachable from lifecycle root '
+                            f'{label(bad_root)}'
+                        ),
+                    }
+                    if single_source is not None
+                    else None,
+                )
+
+        return None
+
+    # Deduplicate sources with identical outgoing edges and zero incoming edges (isomorphic subgraphs)
+    deduped: List[str] = []
+    seen_signatures: Set[Tuple[Tuple[str, ...], Tuple[str, ...]]] = set()
+    for src in valid_sources:
+        if not rev_data_adj.get(src) and not rev_ctrl_adj.get(src):
+            sig = (tuple(data_adj.get(src, ())), tuple(ctrl_adj.get(src, ())))
+            if sig in seen_signatures:
+                continue
+            seen_signatures.add(sig)
+        deduped.append(src)
+
+    # Separate sources that reach at least one control invoker from plain data-only sources:
+    # a plain source can never hit control-root ownership rules (only head cycles), so keeping them
+    # in their own group avoids false cross-source splits against control-invoking starts.
+    if len(deduped) > 1 and ctrl_adj:
+        all_nodes = set(providers)
+        ctrl_reach = _sources_reaching(ctrl_adj.keys(), rev_all_adj, all_nodes, set(deduped))
+        ctrl_group = [s for s in deduped if s in ctrl_reach]
+        plain_group = [s for s in deduped if s not in ctrl_reach]
+        worklist: List[List[str]] = [g for g in (plain_group, ctrl_group) if g]
+    else:
+        worklist = [deduped]
+    while worklist:
+        group = worklist.pop()
+        if not group:
+            continue
+        if len(group) == 1:
+            result = check_regions(group, group[0])
+            if result is not None:
+                assert result[5] is not None
+                return [result[5]]
+            continue
+
+        result = check_regions(group, None)
+        if result is None:
+            continue
+
+        kind, root, node, other, extra, _ = result
+        group_set = set(group)
+
+        def verify_single_or_drop(candidate: str) -> Optional[Dict[str, Any]]:
+            single_res = check_regions([candidate], candidate)
+            if single_res is not None:
+                assert single_res[5] is not None
+                return single_res[5]
+            rest = [s for s in group if s != candidate]
+            if rest:
+                worklist.append(rest)
+            return None
+
+        if kind == 'head_cycle':
+            # Prefer a source outside the cycle (edges into the cycle stay active)
+            s_cycle = _sources_reaching(extra, rev_data_adj, set(providers), group_set)
+            outside = [s for s in group if s in s_cycle and s not in extra]
+            cand = outside[0] if outside else next((s for s in group if s in s_cycle), group[0])
+            err = verify_single_or_drop(cand)
+            if err is not None:
+                return [err]
+            continue
+
+        if kind == 'control_cycle':
+            assert root is not None
+            invokers = [p for p in rev_ctrl_adj.get(root, ()) if p in providers]
+            s_root = _sources_reaching(invokers, rev_all_adj, set(providers), group_set, exclude=root)
+            if not s_root:
+                cand = root if root in group_set else group[0]
+            else:
+                outside = [s for s in group if s in s_root and s not in extra]
+                cand = outside[0] if outside else next(s for s in group if s in s_root)
+            err = verify_single_or_drop(cand)
+            if err is not None:
+                return [err]
+            continue
+
+        # Ownership conflicts (head_overlap, two_owners, data_fed_root): extra is the reachable set of group
+        assert root is not None
+        reachable = extra
+        inv_a = [p for p in rev_ctrl_adj.get(root, ()) if p in reachable]
+        s_a = _sources_reaching(inv_a, rev_all_adj, reachable, group_set, exclude=root)
+
+        if kind == 'head_overlap':
+            assert node is not None
+            s_b = _sources_reaching([node], rev_data_adj, reachable, group_set, strict=True, exclude=node)
+            synthetic = node if node in group_set and node in s_a else None
+        elif kind == 'two_owners':
+            assert other is not None
+            inv_b = [p for p in rev_ctrl_adj.get(other, ()) if p in reachable]
+            s_b = _sources_reaching(inv_b, rev_all_adj, reachable, group_set, exclude=other)
+            synthetic = other if not s_b and other in group_set else None
+        else:  # data_fed_root
+            if other is None:
+                s_b = _sources_reaching([root], rev_data_adj, reachable, group_set, strict=True, exclude=root)
+                synthetic = None
+            else:
+                inv_b = [p for p in rev_ctrl_adj.get(other, ()) if p in reachable]
+                s_b = _sources_reaching(inv_b, rev_all_adj, reachable, group_set, exclude=other)
+                synthetic = other if not s_b and other in group_set else None
+
+        common = [s for s in group if s in s_a and s in s_b]
+        if common:
+            err = verify_single_or_drop(common[0])
+            if err is not None:
+                return [err]
+            continue
+
+        if not s_a:
+            cand = root if root in group_set else group[0]
+            err = verify_single_or_drop(cand)
+            if err is not None:
+                return [err]
+            continue
+
+        if synthetic is not None:
+            err = verify_single_or_drop(synthetic)
+            if err is not None:
+                return [err]
+            continue
+
+        left = [s for s in group if s in s_a]
+        right = [s for s in group if s not in s_a]
+        if right:
+            worklist.append(right)
+        if left:
+            worklist.append(left)
+
+    return []
+
+
 #: The refusal of a pipeline no start can enter: no source the address, the default or the engine could pick
 NO_SOURCE_REFUSED = (
     'Pipeline has no source component: no component is a source node or marked "mode": "Source" in its config, '
@@ -618,6 +1182,7 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
         named = source_type_problem(pipeline)
         refused = [{'message': named}] if named else []
         refused = refused or chain_depth_problems(pipeline, sources)
+        refused = refused or lifecycle_region_problems(pipeline, sources)
         refused = refused or node_rule_problems(pipeline.get('components'), reached_ids(pipeline, sources))
     if refused:
         return _join_problems(refused)

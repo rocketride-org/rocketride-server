@@ -924,3 +924,196 @@ def test_component_problems_and_publish_problem_cap_large_refusals():
     param_errs = validate_parameters({'schema': 2, 'components': [], 'parameters': bad_params})
     assert len(param_errs) == MAX_PARAMETER_ERRORS + 1
     assert 'Additional parameter errors omitted' in param_errs[-1]['message']
+
+
+# ============================================================================
+# Lifecycle regions (control-node sub-pipeline ownership and cycles)
+# ============================================================================
+
+_REPO_ROOT = __import__('pathlib').Path(__file__).resolve().parents[6]
+
+
+@pytest.mark.parametrize(
+    ('filename', 'expected_substring'),
+    [
+        (
+            'incorrect-second-start-feeds-subpipe.pipe',
+            'reaches node "Prompt" (sub_head) that the main flow owns',
+        ),
+        (
+            'incorrect-second-start-feeds-subpipe-node.pipe',
+            'reaches node "Prompt" (sub_mid) that the main flow owns',
+        ),
+        (
+            'incorrect-subpipe-merges-into-main.pipe',
+            'reaches node "Prompt" (main_node) that the main flow owns',
+        ),
+        (
+            'incorrect-shared-subpipe-node.pipe',
+            'is reachable from two control roots ("Pipeline Tool" (pipe_tool_1) and "Pipeline Tool" (pipe_tool_2))',
+        ),
+        (
+            'incorrect-data-fed-tool-pipe.pipe',
+            'drives a sub-pipeline and is also data-fed',
+        ),
+    ],
+)
+def test_incorrect_example_pipes_are_refused_by_lifecycle_check_and_publish(filename, expected_substring):
+    """Every examples/incorrect pipe is refused at validate (lifecycle_region_problems) and at publish."""
+    import json
+
+    from ai.modules.task.component_checks import lifecycle_region_problems, publish_problem
+
+    pipe_path = _REPO_ROOT / 'examples' / 'incorrect' / filename
+    pipeline = json.loads(pipe_path.read_text(encoding='utf-8'))
+
+    problems = lifecycle_region_problems(pipeline, [pipeline['source']])
+    assert len(problems) == 1
+    assert expected_substring in problems[0]['message'], problems
+
+    refusal = publish_problem(pipeline)
+    assert refusal is not None and expected_substring in refusal, refusal
+
+
+@pytest.mark.parametrize('filename', ['tool-pipe-diamond.pipe', 'tool-pipe-nested.pipe'])
+def test_valid_tool_pipe_examples_pass_lifecycle_check(filename):
+    """Diamond and nested control-node sub-pipelines pass lifecycle_region_problems and publish_problem."""
+    import json
+
+    from ai.modules.task.component_checks import lifecycle_region_problems, publish_problem
+
+    pipe_path = _REPO_ROOT / 'examples' / filename
+    pipeline = json.loads(pipe_path.read_text(encoding='utf-8'))
+
+    assert lifecycle_region_problems(pipeline, [pipeline['source']]) == []
+    assert publish_problem(pipeline) is None
+
+
+def test_lifecycle_regions_valid_edge_cases_and_subpipe_cycle():
+    """Shared tool invoked by two agents and data-fed leaf control pass; cycle inside a sub-pipeline is refused."""
+    from ai.modules.task.component_checks import lifecycle_region_problems
+
+    # Same tool invoked by two agents (valid: one control root, one sub-pipeline)
+    shared_tool = {
+        'components': [
+            {'id': 's', 'provider': 'rocketride.chat'},
+            {'id': 'a1', 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': 's'}]},
+            {'id': 'a2', 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': 's'}]},
+            {
+                'id': 'tool',
+                'provider': 'rocketride.tool_pipe',
+                'control': [{'classType': 'tool', 'from': 'a1'}, {'classType': 'tool', 'from': 'a2'}],
+            },
+            {'id': 'sub', 'provider': 'rocketride.prompt', 'input': [{'lane': 'text', 'from': 'tool'}]},
+            # Data-fed control node with NO sub-pipeline is also valid
+            {
+                'id': 'leaf_ctrl',
+                'provider': 'rocketride.prompt',
+                'input': [{'lane': 'questions', 'from': 's'}],
+                'control': [{'classType': 'llm', 'from': 'a1'}],
+            },
+        ]
+    }
+    assert lifecycle_region_problems(shared_tool, ['s']) == []
+
+    # Cycle inside a control root's sub-pipeline (not reached by data edges from source alone)
+    sub_cycle = {
+        'components': [
+            {'id': 's', 'provider': 'rocketride.chat'},
+            {'id': 'a1', 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': 's'}]},
+            {'id': 'tool', 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': 'a1'}]},
+            {
+                'id': 'c1',
+                'provider': 'rocketride.prompt',
+                'input': [{'lane': 'text', 'from': 'tool'}, {'lane': 'text', 'from': 'c2'}],
+            },
+            {'id': 'c2', 'provider': 'rocketride.prompt', 'input': [{'lane': 'text', 'from': 'c1'}]},
+        ]
+    }
+    problems = lifecycle_region_problems(sub_cycle, ['s'])
+    assert len(problems) == 1
+    assert 'Cycle detected' in problems[0]['message'] and 'tool' in problems[0]['message']
+
+
+def test_lifecycle_regions_multi_source_does_not_false_reject_disjoint_starts():
+    """Two unrelated starts touching the same node (one via tool, one via data) both open cleanly, so neither fails."""
+    from ai.modules.task.component_checks import lifecycle_region_problems
+
+    disjoint = {
+        'components': [
+            {'id': 's1', 'provider': 'rocketride.chat'},
+            {'id': 's2', 'provider': 'rocketride.chat'},
+            {'id': 'a1', 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': 's1'}]},
+            {'id': 't1', 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': 'a1'}]},
+            {
+                'id': 'sub',
+                'provider': 'rocketride.prompt',
+                'input': [{'lane': 'text', 'from': 't1'}, {'lane': 'text', 'from': 's2'}],
+            },
+        ]
+    }
+    assert lifecycle_region_problems(disjoint, ['s1', 's2']) == []
+
+    # Add a third source that genuinely violates ownership on its own: must be caught
+    with_bad = {
+        'components': [
+            *disjoint['components'],
+            {'id': 's3', 'provider': 'rocketride.chat'},
+            {'id': 'a3', 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': 's3'}]},
+            {'id': 't3', 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': 'a3'}]},
+            {
+                'id': 'bad',
+                'provider': 'rocketride.prompt',
+                'input': [{'lane': 'text', 'from': 't3'}, {'lane': 'text', 'from': 's3'}],
+            },
+        ]
+    }
+    problems = lifecycle_region_problems(with_bad, ['s1', 's2', 's3'])
+    assert len(problems) == 1
+    assert 't3' in problems[0]['message'] and 'bad' in problems[0]['message']
+
+
+def test_lifecycle_regions_linear_time_on_adversarial_many_sources_and_roots():
+    """Many sources and many control roots complete in linear O(V + E) time, never O(|S|*|R|*(V+E))."""
+    import time
+
+    from ai.modules.task.component_checks import MAX_CHECKED_INPUTS, lifecycle_region_problems
+
+    # 1) Single source with 400 control roots feeding distinct nodes + a 400-node chain
+    components = [{'id': 's0', 'provider': 'rocketride.chat'}]
+    prev = 's0'
+    for i in range(400):
+        cid = f'm{i}'
+        components.append({'id': cid, 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': prev}]})
+        prev = cid
+    for i in range(400):
+        rid = f'r{i}'
+        components.append({'id': rid, 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': f'm{i}'}]})
+        components.append({'id': f'sub{i}', 'provider': 'rocketride.prompt', 'input': [{'lane': 'text', 'from': rid}]})
+
+    t0 = time.perf_counter()
+    assert lifecycle_region_problems({'components': components}, ['s0']) == []
+    elapsed_roots = time.perf_counter() - t0
+    assert elapsed_roots < 0.5, elapsed_roots
+
+    # 2) 500 sources feeding one hub with 100 control roots
+    multi = [{'id': f's{i}', 'provider': 'rocketride.chat'} for i in range(500)]
+    multi.append({'id': 'hub', 'provider': 'rocketride.prompt', 'input': [{'lane': 'questions', 'from': f's{i}'} for i in range(500)]})
+    for i in range(100):
+        multi.append({'id': f'r{i}', 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': 'hub'}]})
+        multi.append({'id': f'sub{i}', 'provider': 'rocketride.prompt', 'input': [{'lane': 'text', 'from': f'r{i}'}]})
+
+    t0 = time.perf_counter()
+    assert lifecycle_region_problems({'components': multi}, [f's{i}' for i in range(500)]) == []
+    elapsed_multi = time.perf_counter() - t0
+    assert elapsed_multi < 0.5, elapsed_multi
+
+    # 3) Control edge count over MAX_CHECKED_INPUTS is refused without walking
+    too_many = {
+        'components': [
+            {'id': 's0', 'provider': 'rocketride.chat'},
+            {'id': 'r0', 'provider': 'rocketride.tool_pipe', 'control': [{'classType': 'tool', 'from': 's0'}] * (MAX_CHECKED_INPUTS + 1)},
+        ]
+    }
+    capped = lifecycle_region_problems(too_many, ['s0'])
+    assert len(capped) == 1 and 'control connections' in capped[0]['message']

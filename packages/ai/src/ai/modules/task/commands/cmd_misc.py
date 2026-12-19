@@ -59,6 +59,7 @@ from ..component_checks import (
     no_source_problem,
     chain_depth_problems,
     component_problems,
+    lifecycle_region_problems,
     node_rule_problems,
     reached_ids,
     start_sources,
@@ -498,6 +499,7 @@ class MiscCommands(DAPConn):
                 # source node still starts it, so it is measured from those nodes, as publish measures it
                 measured = [source] if source else start_sources(pipeline)
                 config_errors = config_errors + chain_depth_problems(pipeline, measured)
+                config_errors = config_errors + lifecycle_region_problems(pipeline, measured)
             if config_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + config_errors
