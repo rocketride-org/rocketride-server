@@ -39,7 +39,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ConnectionManager, useShellConnection, useShellEvent } from 'shell';
 import type { CaptureSnapshot, CapturedEvent, EventRow, MonitorConfig } from '../types';
 import { EVENT_TYPE_NAMES, FLUSH_INTERVAL_MS, MAX_EVENTS } from '../types';
-import { summarize } from '../format';
+import { extractEventToken, summarize } from '../format';
 
 // =============================================================================
 // CONSTANTS
@@ -184,12 +184,17 @@ export function useEventCapture(): IUseEventCaptureResult {
 		// Only DAP events carry a capturable body.
 		if (event.type !== 'event') return;
 		// Record the event into the ring buffer and the metric accumulators.
+		const body = (event.body ?? {}) as Record<string, unknown>;
 		const captured: CapturedEvent = {
 			id: nextIdRef.current++,
 			time: Date.now(),
 			eventName: event.event ?? 'unknown',
-			body: (event.body ?? {}) as Record<string, unknown>,
-			token: (event.token ?? '') as string,
+			body,
+			token: extractEventToken({
+				token: event.token,
+				id: (event as { id?: unknown }).id,
+				body,
+			}),
 			seq: event.seq ?? 0,
 		};
 		eventsRef.current.push(captured);
