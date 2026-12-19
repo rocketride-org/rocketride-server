@@ -939,3 +939,93 @@ class TestProviderOwnership:
 
         assert code == 0
         assert build_calls == []
+
+
+class TestOtelLogRedaction:
+    """Export error logs and bridge stderr never leak signed query strings or URL userinfo."""
+
+    def test_scrub_urls_redacts_query_and_userinfo_without_crossing_query_or_fragment(self):
+        from rocketride.otelbridge.setup import scrub_urls
+
+        # Signed urllib3 relative path (report repro shape)
+        assert (
+            scrub_urls(
+                'Transient error HTTPConnectionPool(host=\'127.0.0.1\', port=1): '
+                'Max retries exceeded with url: /otel?sig=qa-r14-secret/v1/traces (Caused by NewConnectionError)'
+            )
+            == 'Transient error HTTPConnectionPool(host=\'127.0.0.1\', port=1): '
+            'Max retries exceeded with url: /otel?<redacted> (Caused by NewConnectionError)'
+        )
+
+        # Pathless URL with '@' in query string must keep host intact and redact query only
+        assert (
+            scrub_urls('export failed for https://collector.example.com:4318?email=alice@example.com&sig=s3cr3t')
+            == 'export failed for https://collector.example.com:4318?<redacted>'
+        )
+
+        # Pathless URL with BOTH userinfo and '@' in query string
+        assert (
+            scrub_urls('https://admin:p@ss@collector.example.com:4318?email=alice@example.com&sig=s3cr3t')
+            == 'https://<redacted>@collector.example.com:4318?<redacted>'
+        )
+
+        # Pathless URL with '@' in fragment must not mis-redact host as userinfo
+        assert scrub_urls('https://collector.example.com:4318#frag@ment') == 'https://collector.example.com:4318#frag@ment'
+
+        # Idempotent on already-redacted URLs and leaves normal prose question marks untouched
+        already = 'endpoint http://<redacted>@127.0.0.1:4318/otel?<redacted> failed? yes'
+        assert scrub_urls(already) == already
+
+    def test_log_filter_scrubs_exporter_args_and_exc_info_and_ignores_other_loggers(self):
+        import io
+        import logging
+
+        from rocketride.otelbridge.setup import _OTEL_LOG_FILTER, install_otel_log_redaction
+
+        install_otel_log_redaction()
+        # Idempotent: calling twice does not duplicate filter entries
+        install_otel_log_redaction()
+        otel_logger = logging.getLogger('opentelemetry.exporter.otlp.proto.http.trace_exporter')
+        assert otel_logger.filters.count(_OTEL_LOG_FILTER) == 1
+
+        buf = io.StringIO()
+        handler = logging.StreamHandler(buf)
+        otel_logger.addHandler(handler)
+        prev_propagate = otel_logger.propagate
+        otel_logger.propagate = False
+        try:
+            otel_logger.warning(
+                'Transient error %s encountered while exporting spans batch, retrying in %.2fs.',
+                RuntimeError('Max retries exceeded with url: /otel?sig=secret-123/v1/traces (%20)'),
+                0.95,
+            )
+            try:
+                raise RuntimeError('POST https://user:pw@collector.local:4318?sig=secret-456 failed')
+            except RuntimeError:
+                otel_logger.exception('export exception')
+        finally:
+            otel_logger.removeHandler(handler)
+            otel_logger.propagate = prev_propagate
+
+        logged = buf.getvalue()
+        assert 'secret-123' not in logged
+        assert 'secret-456' not in logged
+        assert 'user:pw' not in logged
+        assert '/otel?<redacted>' in logged
+        assert 'retrying in 0.95s.' in logged
+        assert 'https://<redacted>@collector.local:4318?<redacted>' in logged
+
+        # Unrelated loggers are untouched even if the filter runs on a shared handler
+        other_buf = io.StringIO()
+        other_handler = logging.StreamHandler(other_buf)
+        other_handler.addFilter(_OTEL_LOG_FILTER)
+        other_logger = logging.getLogger('unrelated.app.logger')
+        other_logger.addHandler(other_handler)
+        other_prev = other_logger.propagate
+        other_logger.propagate = False
+        try:
+            other_logger.warning('keep https://example.com?keep=1 verbatim')
+        finally:
+            other_logger.removeHandler(other_handler)
+            other_logger.propagate = other_prev
+        assert 'keep=1' in other_buf.getvalue()

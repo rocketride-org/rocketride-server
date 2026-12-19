@@ -57,6 +57,8 @@ Transport security:
 """
 
 import logging
+import re
+import traceback
 from typing import Any, Callable, Dict, Optional, Tuple
 
 # InsecureTransportError is re-exported here: build_providers raises it, so
@@ -71,6 +73,101 @@ _GRPC_INSTALL_HINT = 'pip install opentelemetry-exporter-otlp-proto-grpc'
 
 # Instrumentation scope name for tracer/meter lookups.
 SCOPE_NAME = 'rocketride.otelbridge'
+
+# Logger prefixes whose emitted records may carry OTLP collector URLs.
+_OTEL_LOGGER_PREFIXES = ('opentelemetry', 'urllib3', 'requests', 'rocketride.otelbridge')
+
+# Known exporter loggers to attach the filter to even before lazy import.
+_KNOWN_OTEL_LOGGERS = (
+    'opentelemetry',
+    'opentelemetry.exporter',
+    'opentelemetry.exporter.otlp.proto.http.trace_exporter',
+    'opentelemetry.exporter.otlp.proto.http.metric_exporter',
+    'opentelemetry.exporter.otlp.proto.http._client',
+    'opentelemetry.exporter.otlp.proto.grpc.trace_exporter',
+    'opentelemetry.exporter.otlp.proto.grpc.metric_exporter',
+    'urllib3',
+    'requests',
+    'rocketride.otelbridge',
+)
+
+# Strip query strings (including relative paths logged by urllib3, e.g.
+# "url: /otel?sig=secret/v1/traces") BEFORE userinfo redaction so a pathless
+# URL with '@' in its query string (e.g. "https://host:4318?user=a@b.com")
+# never has its host/query misread as userinfo.
+_URL_QUERY_RE = re.compile(r'\?[^\s\'"<>)\]#]+')
+
+# Exclude '?' and '#' as well as '/' and whitespace so userinfo matching
+# cannot cross out of the authority component into a query or fragment.
+_URL_USERINFO_RE = re.compile(r'([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/\'"<>?#]+@')
+
+
+def scrub_urls(text: str) -> str:
+    """Redact URL query strings and userinfo credentials from a log or error line."""
+    if '?' in text:
+        text = _URL_QUERY_RE.sub('?<redacted>', text)
+    if '://' in text and '@' in text:
+        text = _URL_USERINFO_RE.sub(r'\1<redacted>@', text)
+    return text
+
+
+def _is_otel_logger(name: str) -> bool:
+    """True when ``name`` is one of the OTel/HTTP loggers whose records may carry collector URLs."""
+    return any(name == prefix or name.startswith(prefix + '.') for prefix in _OTEL_LOGGER_PREFIXES)
+
+
+class _OtelUrlRedactionFilter(logging.Filter):
+    """Scrub collector query strings and userinfo from OTel/HTTP export error logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not _is_otel_logger(record.name):
+            return True
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        scrubbed = scrub_urls(rendered)
+        if scrubbed != rendered:
+            record.msg = scrubbed
+            record.args = None
+
+        if record.exc_text:
+            record.exc_text = scrub_urls(record.exc_text)
+        elif isinstance(record.exc_info, tuple) and len(record.exc_info) == 3 and record.exc_info[1] is not None:
+            formatted = ''.join(traceback.format_exception(*record.exc_info)).rstrip('\n')
+            scrubbed_exc = scrub_urls(formatted)
+            if scrubbed_exc != formatted:
+                record.exc_text = scrubbed_exc
+        return True
+
+
+_OTEL_LOG_FILTER = _OtelUrlRedactionFilter()
+
+
+def _attach_filter_once(target: Any) -> None:
+    """Attach :data:`_OTEL_LOG_FILTER` to a logger or handler if not already present."""
+    if _OTEL_LOG_FILTER not in getattr(target, 'filters', ()):
+        target.addFilter(_OTEL_LOG_FILTER)
+
+
+def install_otel_log_redaction() -> None:
+    """
+    Idempotently install URL redaction on OTel/HTTP exporter loggers and handlers.
+
+    Python's ``logging`` does not invoke filters on ancestor loggers during
+    propagation, so the filter is attached to each matching registered logger
+    (as well as known exporter logger names) AND to root/``lastResort``
+    handlers (scoped by logger-name prefix so unrelated logs stay untouched).
+    """
+    for name in _KNOWN_OTEL_LOGGERS:
+        _attach_filter_once(logging.getLogger(name))
+    for name, obj in list(logging.Logger.manager.loggerDict.items()):
+        if isinstance(obj, logging.Logger) and _is_otel_logger(name):
+            _attach_filter_once(obj)
+    for handler in list(logging.getLogger().handlers):
+        _attach_filter_once(handler)
+    if isinstance(logging.lastResort, logging.Handler):
+        _attach_filter_once(logging.lastResort)
 
 
 class OtelNotInstalledError(RuntimeError):
@@ -254,6 +351,7 @@ def build_providers(
     # unsafe to export with must not become acceptable just because the
     # caller brought its own mapper.
     validate_transport_security(config)
+    install_otel_log_redaction()
 
     try:
         from opentelemetry.sdk.metrics import MeterProvider
@@ -287,6 +385,9 @@ def build_providers(
                 reader = PeriodicExportingMetricReader(_build_metric_exporter(config))
                 meter_provider = MeterProvider(resource=resource, metric_readers=[reader])
             meter = meter_provider.get_meter(SCOPE_NAME)
+        # Re-run after lazy exporter imports so every newly created child logger
+        # under opentelemetry.exporter.* / urllib3.* also gets the filter directly.
+        install_otel_log_redaction()
     except BaseException:
         if tracer_provider is not None:
             try:
