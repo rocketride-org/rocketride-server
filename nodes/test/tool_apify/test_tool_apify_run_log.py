@@ -79,7 +79,7 @@ def test_a_run_is_waited_for_with_no_log_redirect_and_no_thread(monkeypatch, sdk
     # ``server`` is a property of the engine's base class: the node's own class shadows it
     monkeypatch.setattr(global_module.IGlobal, 'server', StandInServer({'apify': {'apikey': TOKEN}}))
     control = global_module.IGlobal()
-    control._config_restricted = control_config('tool_apify', {})
+    control._config_restricted = control_config('rocketride.tool_apify', {})
     # The control builds the real SDK client on the token and reads its run bounds from the config
     control.beginGlobal()
     assert isinstance(control.client, ApifyClient)

@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "scan_cropper://",
+	"protocol": "rocketride.scan_cropper://",
 	//
 	// Required:
 	//		Class type of the node - what it does. Also decides the docs-site

@@ -55,7 +55,7 @@ from rocketlib.config import LEGACY_ENGINE_KEYS
 
 from ai.common import node_config
 from ai.constants import CONST_ENGINE_IDLE_TTL
-from ai.egress.keyring import AccountRef
+from ai.credentials.keyring import AccountRef
 from ai.modules.task import caller_stamp, deploy_events, task_engine
 from ai.modules.task.task_control import DeploymentRef, global_key_of
 from ai.modules.task.task_credentials import NodeCredential, NodeScopes, with_connection
@@ -179,8 +179,8 @@ async def test_the_key_hashes_each_nodes_resolved_values_and_nothing_the_resolve
     prompt = plain.index_map.to_index('prompt_1')
     webhook = plain.index_map.to_index('webhook_1')
     expected = [None, None]
-    expected[prompt] = dict(sharing.DEFAULTS['prompt'])
-    expected[webhook] = dict(sharing.DEFAULTS['webhook'])
+    expected[prompt] = dict(sharing.DEFAULTS['rocketride.prompt'])
+    expected[webhook] = dict(sharing.DEFAULTS['rocketride.webhook'])
     assert plain.resolved_caller_config() == expected
     assert plain.global_key == global_key_of(expected)
 

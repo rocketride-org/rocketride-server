@@ -28,12 +28,13 @@ from rocketlib import IGlobalBase
 
 class IGlobal(IGlobalBase):
     def beginGlobal(self):
-        """Install the node's runtime requirements before any IEndpoint runs.
+        """Install the node's runtime requirements for this caller's instances.
 
-        Heavy deps (``aiohttp``) are imported lazily inside the methods that
-        use them so this hook has a chance to install them first. Calling
-        ``depends()`` at module top of ``IEndpoint.py`` doesn't work because
-        Python evaluates top-level imports before any function body.
+        The source endpoint cannot rely on this hook: it polls before any
+        object reaches the node, so before a caller's IGlobal is built, and
+        ``IEndpoint.py`` installs the same requirements as it loads. Here the
+        call finds the file already processed and returns at once; it stays so
+        the instance side never depends on which module loaded first.
         """
         from depends import depends  # type: ignore
 

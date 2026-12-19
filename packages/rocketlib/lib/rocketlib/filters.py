@@ -34,7 +34,7 @@ from .types import AVI_ACTION, OPEN_MODE, ENDPOINT_MODE, SERVICE_MODE, Entry, IC
 from .error import APERR, Ec
 from .config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
 from .doors import NodeDatabase, NodeFiles, NodeGraph, NodeState, NodeVector
-from .gateway import NodeServer, node_server
+from .server import NodeServer, node_server
 from .credentials import BindingServer
 
 if TYPE_CHECKING:

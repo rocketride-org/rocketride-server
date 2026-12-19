@@ -1,7 +1,7 @@
 {
 	"title": "GoHighLevel",
 	"version": "1.0.0",
-	"protocol": "tool_gohighlevel://",
+	"protocol": "rocketride.tool_gohighlevel://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

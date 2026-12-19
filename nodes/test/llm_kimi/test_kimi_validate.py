@@ -31,7 +31,7 @@ sys.path.insert(0, str(NODES_SRC))
 
 from llm_kimi import IValidator as kimi_validator  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_kimi'
+_LOGICAL_TYPE = 'rocketride.llm_kimi'
 
 
 @pytest.fixture

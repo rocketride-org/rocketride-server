@@ -170,7 +170,7 @@ export interface IAgentConnectionsStoreOptions {
 /** The nav group the entries fold under. */
 export const AGENT_CONNECTIONS_GROUP = { id: 'agent-connections', label: 'Agent Connections' };
 
-/** The group's nav position: after Environment Variables (20), before Integrations (30). */
+/** The group's nav position: after Account (10), before Integrations (30). */
 export const AGENT_CONNECTIONS_ORDER = 25;
 
 // =============================================================================

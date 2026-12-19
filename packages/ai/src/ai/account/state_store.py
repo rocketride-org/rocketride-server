@@ -29,7 +29,7 @@ session, a counter), never on its IGlobal: the balancer sends one control's
 calls to different replicas and the idle sweep forgets globals, so in-engine
 state is wrong by construction. The node names only its own key; the server
 builds the PHYSICAL key from the SCOPE the binding resolves to (a user, a
-team or an org, ``door_scope.resolve_door_scope``) and the node's key as
+team or an org, ``ai.doors.scope.resolve_door_scope``) and the node's key as
 given (``state_key``: org, scope owner, then the node's key, each escaped),
 so a node can never reach the rows of a scope its binding does not resolve to.
 

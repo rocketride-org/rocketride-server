@@ -1087,7 +1087,7 @@ _FULL_CONFIG = {'apiKeyId': 'kid', 'apiKeySecret': 'ksec', 'owner': 'acme', 'wor
 def _run_begin_global(cfg):
     """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
     g = _gmod.IGlobal()
-    g.glb = types.SimpleNamespace(logicalType='tool_guild', connConfig=cfg)
+    g.glb = types.SimpleNamespace(logicalType='rocketride.tool_guild', connConfig=cfg)
     g.beginGlobal()
     return g
 
@@ -1213,8 +1213,8 @@ def test_begin_global_reads_start_mode():
 
 @pytest.mark.parametrize('field', ['owner', 'workspace'])
 def test_begin_global_refuses_a_blank_owner_or_workspace(field):
-    """A whitespace-only value passes `required` but would address /api/workspaces//...: refused by name."""
-    with pytest.raises(ValueError, match=f'tool_guild: {field} must not be blank'):
+    """A whitespace-only value would address /api/workspaces//...: a required setting of only spaces is no value."""
+    with pytest.raises(ValueError, match=f'"{field}" is required'):
         _run_begin_global({**_FULL_CONFIG, field: '   '})
 
 
@@ -1310,7 +1310,7 @@ def test_verify_tls_is_the_controls_config():
     """The control's config holds verifyTls (it is no longer a param it refuses), and the IGlobal reads it."""
     from .framework.controls import control_config
 
-    assert control_config('tool_guild', {**_FULL_CONFIG, 'verifyTls': False}).verifyTls is False
+    assert control_config('rocketride.tool_guild', {**_FULL_CONFIG, 'verifyTls': False}).verifyTls is False
     assert _run_begin_global({**_FULL_CONFIG, 'verifyTls': False}).verify_tls is False
 
 

@@ -33,6 +33,12 @@ set(Python3_Interpreter_FOUND TRUE)
 # for the development end
 find_package(Python3 COMPONENTS Interpreter Development REQUIRED)
 target_link_libraries(engLib PUBLIC Python3::Python)
+# On Linux the python3 port is built with ThinLTO (see cmake/ports/python3):
+# libpython holds LLVM bitcode, which GNU ld cannot read. separate-code keeps
+# GNU ld's layout, in which no page of code also maps data
+if(ROCKETRIDE_PLAT_LIN)
+    target_link_options(engLib INTERFACE "-fuse-ld=lld" "-Wl,-z,separate-code")
+endif()
 
 # Find pybind11 module with CMake
 find_package(pybind11 REQUIRED)

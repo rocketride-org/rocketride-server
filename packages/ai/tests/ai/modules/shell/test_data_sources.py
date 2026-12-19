@@ -177,14 +177,46 @@ async def test_named_plans_bind_named_app(acct):
     assert set(both) == {'app', 'plans'} and both['app']['name'] == 'Brandy'
 
 
+# The hidden apps whose only reason is a required permission: who may open them, not whether their
+# prices are public. Their plans bind; the app itself stays hidden like every other one.
+STAFF_ONLY = ('rocketride.gated', 'acme.permgated')
+
+
 async def test_private_named_app_yields_nothing(acct):
     # A binding that says public: false hides the app without its manifest being read.
     del acct.artifacts[('org-acme', 'acme.unlisted', 1)]
     for app_id in HIDDEN:
+        if app_id in STAFF_ONLY:
+            continue
         acct.plans[app_id] = [{'name': f'{app_id} plan', 'price': '5', 'currency': 'usd'}]
         context = await ds.bind(_page('/pricing', [f'plans:{app_id}', f'app:{app_id}']))
         assert context == {'plans': [], 'app': None}, app_id
         assert ds.jsonld(context, f'{APP_URL}/pricing') == [], app_id
+
+
+async def test_an_app_only_staff_can_open_shows_its_plans_and_nothing_else(acct):
+    """Required permissions say who may open an app. A publicly listed app's prices are on sale to
+    everyone, so a page shows its plans; its name and description stay hidden.
+    """
+    for app_id in STAFF_ONLY:
+        acct.plans[app_id] = [{'name': 'Pro', 'price': '5', 'currency': 'usd'}]
+        context = await ds.bind(_page('/pricing', [f'plans:{app_id}', f'app:{app_id}']))
+        assert [plan['name'] for plan in context['plans']] == ['Pro'], app_id
+        assert context['app'] is None, app_id
+        assert await ds.app(app_id) is None, app_id
+
+
+async def test_a_failed_lookup_of_a_staff_only_apps_listing_leaves_out_its_plans_and_keeps_the_rest(acct, monkeypatch):
+    """Showing a hidden app's prices is extra: when that lookup fails, the page keeps its other data."""
+
+    async def down(_acct):
+        raise OSError('the registry is down')
+
+    monkeypatch.setattr(ds, 'public_sellers', down)
+    acct.plans['rocketride.gated'] = [{'name': 'Pro', 'price': '5', 'currency': 'usd'}]
+    context = await ds.bind(_page('/pricing', ['plans:rocketride.gated', 'app:acme.brandy']))
+    assert context['plans'] == []
+    assert context['app'] is not None and context['app']['name']
 
 
 async def test_a_malformed_winning_row_is_a_read_failure_as_in_the_page_map(acct):
@@ -199,11 +231,12 @@ async def test_a_malformed_winning_row_is_a_read_failure_as_in_the_page_map(acct
 
 def test_private_named_apps_reach_no_crawler_response(acct, shell_root):
     _seed()
-    for app_id in HIDDEN:
+    hidden = [app_id for app_id in HIDDEN if app_id not in STAFF_ONLY]
+    for app_id in hidden:
         acct.plans[app_id] = [{'name': f'LEAK {app_id} plan', 'price': '5', 'currency': 'usd'}]
-    _serve(*(_page(f'/p{i}', [f'plans:{a}', f'app:{a}']) for i, a in enumerate(HIDDEN)))
+    _serve(*(_page(f'/p{i}', [f'plans:{a}', f'app:{a}']) for i, a in enumerate(hidden)))
     client = _client()
-    for i, _ in enumerate(HIDDEN):
+    for i, _ in enumerate(hidden):
         resp = _crawl(client, f'/p{i}')
         assert resp.status_code == 200 and '<h1>Pricing</h1>' in resp.text
         assert '<ul></ul>' in resp.text and '<h2>' not in resp.text and 'LEAK' not in resp.text

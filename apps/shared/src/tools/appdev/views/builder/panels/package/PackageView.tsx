@@ -45,7 +45,7 @@
  * through the stock discard confirm before reverting to the baseline.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ViewMenu } from 'shell';
 import { Banner } from 'shell';
 import { Button } from 'shell';
@@ -57,6 +57,8 @@ import { SidebarMenu } from 'shell';
 import { AssetsPane } from '../../../../../../components/assets';
 import type { IAssetPaths, IAssetsHost } from '../../../../../../components/assets';
 import { RequirementsChecklist } from '../../../../../../components/requirements';
+import { changedListingFields, rebaseListingDraft } from '../../../../listing';
+import type { ListingField } from '../../../../listing';
 import { renderTemplate } from '../../../../templates';
 import type { AppBuilderStage, AppSummary, IAppBuilderHost, ListingDraft, PreflightCheck } from '../../../../types';
 import { ReviewView } from '../review/ReviewView';
@@ -76,6 +78,12 @@ export interface IPackageViewProps {
 	readOnly?: boolean;
 	/** Switch the builder to another stage — the Store tab's deploy handoff. */
 	onNavigate?: (stage: AppBuilderStage) => void;
+	/**
+	 * This view is the stage on screen. The builder keeps a stage view mounted
+	 * (hidden) once shown; while inactive its dialogs are closed, and on
+	 * becoming active again it re-reads the manifest. Default true.
+	 */
+	active?: boolean;
 }
 
 /** The PACKAGE side tabs, in page order (named-pipes mockups 1.3–1.8b). */
@@ -270,26 +278,16 @@ const styles: Record<string, React.CSSProperties> = {
 };
 
 // =============================================================================
-// DIRTY COMPARE
+// FORM FIELDS
 // =============================================================================
 
 /**
- * Canonical compare form of the fields THIS view edits, defaults applied —
- * so a toggle round-trip (undefined -> true) never reads as a change and
- * fields other panes own (mode, plans; the Assets pane's icon and readme)
- * never dirty the package form.
- *
- * @param d - The draft to canonicalize.
- * @returns A stable JSON string for equality comparison.
+ * The fields THIS form edits and saves. Fields other panes own (mode, plans;
+ * the Assets pane's icon and readme) never dirty it and are never sent by it;
+ * the compare applies defaults, so a toggle round-trip (undefined -> true)
+ * never reads as a change.
  */
-function packageFields(d: ListingDraft): string {
-	return JSON.stringify({
-		name: d.name ?? '',
-		description: d.description ?? '',
-		typecheck: d.typecheck !== false,
-		include: d.include ?? [],
-	});
-}
+const PACKAGE_FIELDS: readonly ListingField[] = ['name', 'description', 'typecheck', 'include'];
 
 // =============================================================================
 // COMPONENT
@@ -300,7 +298,7 @@ function packageFields(d: ListingDraft): string {
  *
  * @param props - See {@link IPackageViewProps}.
  */
-export const PackageView: React.FC<IPackageViewProps> = ({ host, app, readOnly = false, onNavigate }) => {
+export const PackageView: React.FC<IPackageViewProps> = ({ host, app, readOnly = false, onNavigate, active = true }) => {
 	// ── Side tab — persisted like the stage, so the page reopens where it was ──
 	const [section, setSection] = useState<PackageSection>(() => {
 		const raw = host.getPref?.(SECTION_PREF_KEY);
@@ -325,10 +323,17 @@ export const PackageView: React.FC<IPackageViewProps> = ({ host, app, readOnly =
 	const [error, setError] = useState('');
 	// Footer-Cancel discard confirm (the standard's guard before reverting).
 	const [confirmDiscard, setConfirmDiscard] = useState(false);
+	// The draft and its baseline as last rendered, for a load that resolves
+	// later: it carries the edits made meanwhile onto what it read.
+	const formRef = useRef({ draft, saved });
+	formRef.current = { draft, saved };
 
-	/** Load the manifest draft + readiness checks. Seeds BOTH the draft and
-	 *  the dirty baseline from the saved manifest. */
-	const refresh = useCallback(async (): Promise<void> => {
+	/** Load the manifest draft + readiness checks. Seeds the dirty baseline
+	 *  from the saved manifest. `keepEdits` carries the fields the user
+	 *  changed onto the read and takes every other field from disk (a clean
+	 *  form shows the read exactly); without it the draft IS the read (after
+	 *  a save, whose writer may normalize what it wrote). */
+	const refresh = useCallback(async (keepEdits: boolean): Promise<void> => {
 		setError('');
 		try {
 			const [d, c] = await Promise.all([
@@ -336,7 +341,8 @@ export const PackageView: React.FC<IPackageViewProps> = ({ host, app, readOnly =
 				host.runPreflight?.() ?? Promise.resolve([]),
 			]);
 			const loaded = d ?? { appId: app.id, mode: 'free' as const, name: app.name, description: app.description ?? '', plans: [], icon: '', readme: '', include: [] };
-			setDraft(loaded);
+			const prev = formRef.current;
+			setDraft(keepEdits ? rebaseListingDraft(prev.saved, prev.draft, loaded, PACKAGE_FIELDS) : loaded);
 			setSaved(loaded);
 			setChecks(c);
 		} catch (e) {
@@ -344,32 +350,45 @@ export const PackageView: React.FC<IPackageViewProps> = ({ host, app, readOnly =
 		}
 	}, [host, app.id, app.name, app.description]);
 
+	// Load while on screen: at mount, when the manifest's name or description
+	// changes (the host's file watch), and each time the stage is shown again,
+	// since a hidden view sees no edit made to package.json meanwhile (an
+	// include-only edit moves no prop at all).
 	useEffect(() => {
-		void refresh();
-	}, [refresh]);
+		if (active) void refresh(true);
+	}, [refresh, active]);
+
+	// A hidden view holds no dialog: its Modal would keep the keyboard (Tab,
+	// Escape) away from the stage on screen. The draft stays.
+	useEffect(() => {
+		if (!active) setConfirmDiscard(false);
+	}, [active]);
 
 	/** Persist the package form (identity + build), then re-check — the
 	 *  refresh re-seeds the baseline, so the footer dematerializes. The Store
 	 *  side tab saves the SAME listing (mode, plans) and the Assets pane its
 	 *  paths (icon, readme), each through its own write, so this save sends
-	 *  ONLY the form-owned fields and the writer leaves the rest as it is on
-	 *  disk: a Store or Assets save made since this pane loaded survives an
-	 *  Identity save, with no read-modify-write here. */
+	 *  ONLY the fields this draft changed and the writer leaves the rest as
+	 *  it is on disk: a Store or Assets save, or a package.json edit, made
+	 *  since this pane loaded survives an Identity save, with no
+	 *  read-modify-write here. */
 	const onSave = useCallback(async (): Promise<void> => {
-		if (!draft || !host.saveListing) return;
+		if (!draft || !saved || !host.saveListing) return;
 		setSaving(true);
 		setError('');
 		try {
-			// ONLY this form's fields: the writer leaves what the patch omits
-			// (mode, plans, icon, readme) as it is on disk.
-			await host.saveListing({ name: draft.name, description: draft.description, typecheck: draft.typecheck, include: draft.include });
-			await refresh();
+			// ONLY the fields this form changed: the writer leaves what the
+			// patch omits (an untouched include list, mode, plans, icon,
+			// readme) as it is on disk.
+			const patch = changedListingFields(saved, draft, PACKAGE_FIELDS);
+			if (Object.keys(patch).length > 0) await host.saveListing(patch);
+			await refresh(false);
 		} catch (e) {
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			setSaving(false);
 		}
-	}, [draft, host, refresh]);
+	}, [draft, saved, host, refresh]);
 
 	/** Confirmed discard: revert the draft to the saved baseline. */
 	const onDiscard = useCallback((): void => {
@@ -465,7 +484,7 @@ export const PackageView: React.FC<IPackageViewProps> = ({ host, app, readOnly =
 
 	// Dirty flag: any edited field differs from the saved baseline. Drives
 	// the materializing footer bar and gates the discard confirm.
-	const dirty = draft !== null && saved !== null && packageFields(draft) !== packageFields(saved);
+	const dirty = draft !== null && saved !== null && Object.keys(changedListingFields(saved, draft, PACKAGE_FIELDS)).length > 0;
 
 	// =====================================================================
 	// RENDER
@@ -572,10 +591,10 @@ export const PackageView: React.FC<IPackageViewProps> = ({ host, app, readOnly =
 					    listing and discarding the edits. */}
 					{storeMounted && (
 						<div style={{ display: section === 'store' ? 'contents' : 'none' }}>
-							<StoreView host={host} app={app} readOnly={readOnly} onNavigate={onNavigate} embedded />
+							<StoreView host={host} app={app} readOnly={readOnly} onNavigate={onNavigate} embedded active={active && section === 'store'} />
 						</div>
 					)}
-					{section === 'review' && <div style={styles.paneFill}><ReviewView host={host} app={app} readOnly={readOnly} /></div>}
+					{section === 'review' && <div style={styles.paneFill}><ReviewView host={host} app={app} readOnly={readOnly} active={active} /></div>}
 					{section === 'assets' && (
 						<div style={styles.paneBody}>
 							<Card header="Assets">

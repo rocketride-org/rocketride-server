@@ -11,9 +11,21 @@ the retired dev-overlay module: publish refreshes are platform behavior,
 not a dev feature, and they outlive the dev overlay's removal.
 """
 
+import asyncio
 from typing import Any, Sequence
 
 from rocketlib import debug
+
+# Seconds one refresh send may take. A session that has stopped reading its socket would otherwise hold the
+# caller (a publish, a disable, a remove) and everything it does after the refresh; the same bound as a
+# broadcast delivery (task_server.CONST_EVENT_SEND_TIMEOUT). The refresh is best effort: a send past it is
+# logged by its caller and the next connection is tried
+REFRESH_SEND_TIMEOUT = 5.0
+
+
+async def _send(conn: Any, event: str, body: Any) -> None:
+    """Send one refresh event to one connection, within :data:`REFRESH_SEND_TIMEOUT`."""
+    await asyncio.wait_for(conn.send_event(event, body=body), REFRESH_SEND_TIMEOUT)
 
 
 async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -> None:
@@ -81,9 +93,9 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
                         debug(f'[manifest_push] removed agents could not be resolved: {exc}')
 
                 info.apps = listed
-                await conn.send_event('apaext_account', body=info.to_push_result())
+                await _send(conn, 'apaext_account', info.to_push_result())
             except Exception as exc:
-                debug(f'[manifest_push] OSS account push failed: {exc}')
+                debug(f'[manifest_push] OSS account push failed: {exc!r}')
 
 
 async def push_refresh(server: Any, user_id: str, source: str) -> None:
@@ -108,6 +120,6 @@ async def push_refresh(server: Any, user_id: str, source: str) -> None:
         if not info or info.userId != user_id:
             continue
         try:
-            await conn.send_event('shell:manifestRefresh', body={'source': source})
+            await _send(conn, 'shell:manifestRefresh', {'source': source})
         except Exception as exc:
-            debug(f'[manifest_push] manifestRefresh push failed: {exc}')
+            debug(f'[manifest_push] manifestRefresh push failed: {exc!r}')

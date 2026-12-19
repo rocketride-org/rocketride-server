@@ -41,6 +41,6 @@ None.
 - **Not on a hosted server.** The node is refused there (`nosaas`): ending a
   task process would end it for every caller of a shared engine.
 - **Not in the catalog.** It is `internal`: the pipeline builder never offers
-  it. A pipeline that names it (`"provider": "test_crash"`) still loads it.
+  it. A pipeline that names it (`"provider": "rocketride.test_crash"`) still loads it.
 - **It does what it says.** A pipeline that sends it one of the texts above
   loses its task process, with everything that process held.

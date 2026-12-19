@@ -219,7 +219,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Type = LvlT == log::Lvl::ServiceFilesys ? "filesys"_tv
+    _const auto Type = LvlT == log::Lvl::ServiceFilesys ? "rocketride.filesys"_tv
                        : LvlT == log::Lvl::ServiceSmb   ? "smb"_tv
                                                         : "<unknown>"_tv;
 

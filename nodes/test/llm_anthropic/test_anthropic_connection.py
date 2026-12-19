@@ -47,7 +47,7 @@ def _iglobal(monkeypatch, server):
     cls.server = server
     glb = cls()
     glb.glb = SimpleNamespace(
-        controlId='c1', id='llm_1', name='llm_1', logicalType='llm_anthropic', physicalType='python',
+        controlId='c1', id='llm_1', name='llm_1', logicalType='rocketride.llm_anthropic', physicalType='python',
         capabilities=0, connConfig={'model': 'claude-sonnet-4-6'},
     )  # fmt: skip
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
@@ -136,4 +136,4 @@ def test_a_failed_async_client_closes_the_client_built_before_it(monkeypatch):
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in NODE_DIR.glob('*.py'):
         source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name
+        assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name

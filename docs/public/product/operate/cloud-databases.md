@@ -71,13 +71,13 @@ These limits apply to each database on RocketRide Cloud today:
 
 | Limit                 | Value                                                                                                                                                               |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Transactions at once  | Up to 6 server connections. A transaction that cannot get one waits up to 60 seconds, then fails. Each server process also allows 3 open transactions per database at once; a `begin` past that is refused, naming the limit. |
+| Transactions at once  | Up to 6 server connections. A transaction that cannot get one waits up to 60 seconds, then fails.                                                                   |
+| One operation         | 30 seconds at most (a statement, a graph query or a vector operation, whatever timeout the node asks for), then stopped as a timeout. One request or result holds 1 MiB at most and 25,000 rows at most: a larger result is refused, never cut. The one exception is a read that asks for its first rows (the SQL node's `get_data` tool, which reads up to its row limit and marks the answer `truncated`): it gets the first rows up to its limit, and a result past 1 MiB is still refused. |
 | Idle open transaction | Closed after 10 minutes.                                                                                                                                            |
 | Session state         | Connections are pooled per transaction, so `SET`, temporary tables, `LISTEN` and session advisory locks do not carry over to the next transaction. Use `SET LOCAL`. |
 
-Each node adds its own query timeouts and row caps; see its page. For example,
-the SQL node runs the queries it writes for a question read-only, with a
-60-second limit.
+Each node adds its own query timeouts and row caps below those; see its page.
+For example, the SQL node runs the queries it writes for a question read-only.
 
 There is no quota per database on storage, tables, rows or queries per minute.
 All databases run on one shared PostgreSQL cluster, so its disk, memory and

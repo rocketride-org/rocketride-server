@@ -212,7 +212,7 @@ def test_a_stack_row_without_a_component_keeps_its_slot(monkeypatch):
                 {
                     'index': 1,
                     'id': 'ask',
-                    'provider': 'prompt',
+                    'provider': 'rocketride.prompt',
                     'inputs': [{'from': 0, 'lane': 'questions'}],
                     'controls': [],
                 },
@@ -368,13 +368,13 @@ CHAIN = {
     'source': 'hook',
     'components': [
         # old shape on purpose: tells two specs apart; the stack order is tested, never a start
-        {'id': 'hook', 'provider': 'webhook', 'config': {'port': 1}},
-        {'id': 'parse', 'provider': 'parse', 'input': [{'lane': 'tags', 'from': 'hook'}]},
-        {'id': 'embed', 'provider': 'embedding', 'input': [{'lane': 'text', 'from': 'parse'}]},
-        {'id': 'store', 'provider': 'qdrant', 'input': [{'lane': 'documents', 'from': 'embed'}]},
+        {'id': 'hook', 'provider': 'rocketride.webhook', 'config': {'port': 1}},
+        {'id': 'parse', 'provider': 'rocketride.parse', 'input': [{'lane': 'tags', 'from': 'hook'}]},
+        {'id': 'embed', 'provider': 'rocketride.embedding', 'input': [{'lane': 'text', 'from': 'parse'}]},
+        {'id': 'store', 'provider': 'rocketride.qdrant', 'input': [{'lane': 'documents', 'from': 'embed'}]},
         {
             'id': 'llm',
-            'provider': 'llm_openai',
+            'provider': 'rocketride.llm_openai',
             'input': [{'lane': 'questions', 'from': 'parse'}, {'lane': 'questions', 'from': 'hook'}],
         },
     ],
@@ -387,17 +387,17 @@ CHAIN_SHUFFLED = {
     'components': [
         {
             'id': 'z_answer',
-            'provider': 'llm_openai',
+            'provider': 'rocketride.llm_openai',
             'name': 'Answer',
             'config': {'model': 'x'},
             'ui': {'position': {'x': 4}},
             'input': [{'from': 'src_9', 'lane': 'questions'}, {'from': 'a_parser', 'lane': 'questions'}],
         },
-        {'id': 'q_vectors', 'provider': 'qdrant', 'input': [{'lane': 'documents', 'from': 'm_embedder'}]},
-        {'id': 'a_parser', 'provider': 'parse', 'input': [{'lane': 'tags', 'from': 'src_9'}]},
-        {'id': 'm_embedder', 'provider': 'embedding', 'input': [{'lane': 'text', 'from': 'a_parser'}]},
+        {'id': 'q_vectors', 'provider': 'rocketride.qdrant', 'input': [{'lane': 'documents', 'from': 'm_embedder'}]},
+        {'id': 'a_parser', 'provider': 'rocketride.parse', 'input': [{'lane': 'tags', 'from': 'src_9'}]},
+        {'id': 'm_embedder', 'provider': 'rocketride.embedding', 'input': [{'lane': 'text', 'from': 'a_parser'}]},
         # old shape on purpose: tells two specs apart; the stack order is tested, never a start
-        {'id': 'src_9', 'provider': 'webhook', 'config': {'port': 2}},
+        {'id': 'src_9', 'provider': 'rocketride.webhook', 'config': {'port': 2}},
     ],
 }
 
@@ -406,22 +406,22 @@ SYMMETRIC = {
     'schema': 2,
     'source': 'chat',
     'components': [
-        {'id': 'chat', 'provider': 'chat'},
-        {'id': 'l_llm', 'provider': 'llm_openai', 'input': [{'lane': 'questions', 'from': 'chat'}]},
-        {'id': 'r_llm', 'provider': 'llm_openai', 'input': [{'lane': 'questions', 'from': 'chat'}]},
-        {'id': 'l_out', 'provider': 'response_answers', 'input': [{'lane': 'answers', 'from': 'l_llm'}]},
-        {'id': 'r_out', 'provider': 'response_answers', 'input': [{'lane': 'answers', 'from': 'r_llm'}]},
+        {'id': 'chat', 'provider': 'rocketride.chat'},
+        {'id': 'l_llm', 'provider': 'rocketride.llm_openai', 'input': [{'lane': 'questions', 'from': 'chat'}]},
+        {'id': 'r_llm', 'provider': 'rocketride.llm_openai', 'input': [{'lane': 'questions', 'from': 'chat'}]},
+        {'id': 'l_out', 'provider': 'rocketride.response_answers', 'input': [{'lane': 'answers', 'from': 'l_llm'}]},
+        {'id': 'r_out', 'provider': 'rocketride.response_answers', 'input': [{'lane': 'answers', 'from': 'r_llm'}]},
     ],
 }
 SYMMETRIC_SWAPPED = {
     'schema': 2,
     'source': 'c',
     'components': [
-        {'id': 'b2', 'provider': 'response_answers', 'input': [{'lane': 'answers', 'from': 'a2'}]},
-        {'id': 'b1', 'provider': 'response_answers', 'input': [{'lane': 'answers', 'from': 'a1'}]},
-        {'id': 'a2', 'provider': 'llm_openai', 'input': [{'lane': 'questions', 'from': 'c'}]},
-        {'id': 'a1', 'provider': 'llm_openai', 'input': [{'lane': 'questions', 'from': 'c'}]},
-        {'id': 'c', 'provider': 'chat'},
+        {'id': 'b2', 'provider': 'rocketride.response_answers', 'input': [{'lane': 'answers', 'from': 'a2'}]},
+        {'id': 'b1', 'provider': 'rocketride.response_answers', 'input': [{'lane': 'answers', 'from': 'a1'}]},
+        {'id': 'a2', 'provider': 'rocketride.llm_openai', 'input': [{'lane': 'questions', 'from': 'c'}]},
+        {'id': 'a1', 'provider': 'rocketride.llm_openai', 'input': [{'lane': 'questions', 'from': 'c'}]},
+        {'id': 'c', 'provider': 'rocketride.chat'},
     ],
 }
 
