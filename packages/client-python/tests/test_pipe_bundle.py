@@ -33,6 +33,8 @@ import pytest
 
 from rocketride._app_scaffold import PLACEHOLDER_ICON_SVG
 from rocketride._pipe_bundle import (
+    MAX_PIPE_BUNDLE_BYTES,
+    MAX_PIPE_BUNDLE_FILES,
     PIPE_ICON_SVG,
     default_store_block,
     pack_pipe,
@@ -454,6 +456,53 @@ def test_pack_refuses_a_non_pipe_invalid_json_an_invalid_block_and_an_oversized_
         pack_pipe(os.path.join(folder, 'block.pipe'))
     with pytest.raises(ValueError, match='big.md exceeds'):
         pack_pipe(os.path.join(folder, 'big.pipe'))
+
+
+def test_pack_enforces_bundle_file_count_and_unpacked_byte_caps(tmp_path):
+    # Entry-count cap: 1998 assets + README.md + .pipe = 2000 (allowed); 1999 assets = 2001 (refused)
+    assets_ok = [f'a/f{i:04d}.bin' for i in range(MAX_PIPE_BUNDLE_FILES - 2)]
+    files_ok = {
+        'ok.pipe': _pipe_json({'readme': 'README.md'}),
+        'README.md': '\n'.join(f'![f]({rel})' for rel in assets_ok),
+        **{rel: b'' for rel in assets_ok},
+    }
+    folder_ok = _folder(tmp_path, 'cap_files_ok', files_ok)
+    assert len(pack_pipe(os.path.join(folder_ok, 'ok.pipe')).files) == MAX_PIPE_BUNDLE_FILES
+
+    # Adding one more referenced asset pushes total entries to 2001
+    extra = 'a/extra.bin'
+    (tmp_path / 'pipelines' / 'cap_files_ok' / extra).write_bytes(b'')
+    readme_path = tmp_path / 'pipelines' / 'cap_files_ok' / 'README.md'
+    readme_path.write_text(readme_path.read_text(encoding='utf-8') + f'\n![f]({extra})', encoding='utf-8')
+    with pytest.raises(ValueError, match=f'too many files \\(> {MAX_PIPE_BUNDLE_FILES}\\)'):
+        pack_pipe(os.path.join(folder_ok, 'ok.pipe'))
+
+    # Unpacked-byte cap: 10 x 10 MiB assets + .pipe + README.md exceeds 100 MiB (104,857,600 bytes)
+    ten_mib = 10 * 1024 * 1024
+    big_dir = tmp_path / 'pipelines' / 'cap_bytes'
+    (big_dir / 'a').mkdir(parents=True)
+    pipe_bytes = _pipe_json({'readme': 'README.md'}).encode('utf-8')
+    (big_dir / 'big.pipe').write_bytes(pipe_bytes)
+    names = [f'a/z{i}.bin' for i in range(10)]
+    readme_bytes = '\n'.join(f'![f]({rel})' for rel in names).encode('utf-8')
+    (big_dir / 'README.md').write_bytes(readme_bytes)
+    for i, rel in enumerate(names):
+        p = big_dir / rel
+        with open(p, 'wb') as f:
+            if i < 9:
+                f.truncate(ten_mib)
+            else:
+                # Fit exact 100 MiB total first
+                exact_last = MAX_PIPE_BUNDLE_BYTES - len(pipe_bytes) - len(readme_bytes) - 9 * ten_mib
+                f.truncate(exact_last)
+    packed_exact = pack_pipe(str(big_dir / 'big.pipe'))
+    assert len(packed_exact.files) == 12
+
+    # One byte past the 100 MiB unpacked cap is refused locally
+    with open(big_dir / names[-1], 'ab') as f:
+        f.write(b'\x00')
+    with pytest.raises(ValueError, match=f'{MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit'):
+        pack_pipe(str(big_dir / 'big.pipe'))
 
 
 def test_scaffold_writes_the_pipe_with_the_default_block_a_readme_and_assets_and_no_icon(tmp_path):
