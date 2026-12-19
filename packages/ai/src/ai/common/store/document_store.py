@@ -1,5 +1,6 @@
 import json
 import threading
+import uuid
 from abc import abstractmethod, ABC
 from typing import List, Callable, Dict, Any, Optional, Set, Tuple
 from rocketlib import IInstanceBase, tool_function, warning
@@ -91,16 +92,21 @@ class DocumentStoreBase(ABC):
         """
 
     @abstractmethod
-    def addChunks(self, chunks: List[Doc]) -> None:
+    def addChunks(self, chunks: List[Doc]) -> Optional[List[str]]:
         """
         Write documents into the store.
 
         A batch that holds an object's chunk 0 replaces that object: its stored
         chunks are deleted first (see objectIdsToReplace). The chunks of an object
-        whose chunk 0 is not in the batch are added to the ones already stored.
+        whose chunk 0 is not in the batch are added to the ones already stored; on
+        a store that keys its chunks (chunkKeys, or pgvector's objectId and chunkId
+        columns), a chunk replaces the stored one of the same object and chunk ID.
 
         Args:
             chunks: The batch to write.
+
+        Returns:
+            On a store with exact_object_match, the batch's objects it kept in the trash; None elsewhere.
         """
 
     @staticmethod
@@ -126,6 +132,31 @@ class DocumentStoreBase(ABC):
                 seen.add(chunk.metadata.objectId)
                 objectIds.append(chunk.metadata.objectId)
         return objectIds
+
+    def chunkKeys(self, chunks: List[Doc]) -> List[uuid.UUID]:
+        """
+        Return each chunk's key: a uuid5 of its object ID and chunk ID, which a store writes as the point ID.
+
+        A chunk sent again gets the key of its stored copy, so the store's upsert replaces
+        that copy. The name hashed is the JSON array [objectId, chunkId, n], so two object
+        IDs that share words never meet. n counts the earlier chunks of the batch with the
+        same object and chunk ID (0 for the first): one batch that holds a chunk ID twice
+        (ner and llamaparse write every chunk as 0) keeps both.
+
+        Args:
+            chunks: The batch about to be written.
+
+        Returns:
+            One key per chunk, in batch order.
+        """
+        seen: Dict[Tuple[str, int], int] = {}
+        keys: List[uuid.UUID] = []
+        for chunk in chunks:
+            docKey = self._getDocKey(chunk)
+            repeat = seen.get(docKey, 0)
+            seen[docKey] = repeat + 1
+            keys.append(uuid.uuid5(uuid.NAMESPACE_OID, json.dumps([*docKey, repeat])))
+        return keys
 
     @abstractmethod
     def remove(self, objectIds: List[str]) -> None:
@@ -159,6 +190,12 @@ class DocumentStoreBase(ABC):
     # True; the list_documents tool and the document_count of stats are offered
     # only then, every other driver keeps its tool surface as it was.
     supports_document_listing: bool = False
+
+    # Optional capability: the driver matches an object ID exactly, so a write
+    # can tell an object in the trash from another one and keeps it there (its
+    # new chunks are written trashed) and addChunks returns them. The upsert tool
+    # then names such objects; on any other driver it says the trash was not checked.
+    exact_object_match: bool = False
 
     def listDocuments(
         self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
@@ -1191,14 +1228,20 @@ class VectorStoreToolMixin:
                 'success': {'type': 'boolean'},
                 'count': {'type': 'integer'},
                 'skipped': {'type': 'integer'},
+                'trashed': {'type': 'array', 'items': {'type': 'string'}},
+                'trash_checked': {'type': 'boolean'},
             },
         },
         description=(
             'Add or update documents in the vector database. Each document requires content text and an '
             'object ID. For each object ID, a call that includes chunk 0 replaces the chunks stored for it, '
             'and a call without chunk 0 adds to them. Documents without metadata.chunkId are numbered 0, 1, '
-            '2 ... per object ID, so such a call replaces. A call without chunk 0 that repeats a stored chunk '
-            'number can store a second copy of it: to change one chunk, send the whole object from chunk 0. '
+            '2 ... per object ID, so such a call replaces. A chunk number already stored is replaced where the '
+            'store keys chunks by object and chunk number; elsewhere, and for chunks written before the store '
+            'did, a call without chunk 0 stores a second copy: to change one chunk there, send the whole object '
+            'from chunk 0. A soft-deleted document written again stays soft-deleted with the new chunks, and '
+            '"trashed" lists it; a store that cannot check this writes the chunks live and answers '
+            '"trash_checked": false. '
             'Supply pre-computed "embedding" (float array) and "embedding_model" (string) per document: the stock '
             'store nodes bind no embedding provider for this path (IGlobal.embed_query), so a document without them '
             'is refused. A node that does bind one computes the missing embeddings itself. '
@@ -1306,10 +1349,15 @@ class VectorStoreToolMixin:
             return {'success': False, 'error': 'upsert: no valid documents provided'}
 
         try:
-            store.addChunks(docs)
+            trashed = store.addChunks(docs)
         except Exception as exc:
             return {'success': False, 'error': str(exc)}
-        return {'success': True, 'count': len(docs), 'skipped': skipped}
+        answer = {'success': True, 'count': len(docs), 'skipped': skipped}
+        if getattr(store, 'exact_object_match', False) is not True:
+            answer['trash_checked'] = False
+        elif trashed:
+            answer['trashed'] = trashed
+        return answer
 
     @tool_function(
         input_schema={

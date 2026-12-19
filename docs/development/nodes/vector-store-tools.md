@@ -83,6 +83,27 @@ Postgres drivers implement it with `GROUP BY objectId` and
 `COUNT(DISTINCT objectId)`; other drivers keep their tool surface unchanged
 until they implement both methods.
 
+## Writes: chunk keys and `exact_object_match`
+
+`addChunks` replaces every stored chunk of an object whose chunk 0 is in the
+batch (`objectIdsToReplace`). Any other chunk must replace the stored chunk of
+the same object and chunk ID, so a re-sent batch leaves one copy and a
+document written in several batches keeps every batch. The base gives each
+chunk its key with `chunkKeys(chunks)`: a uuid5 of the JSON array
+`[objectId, chunkId, n]`, where `n` counts earlier chunks of the batch with
+the same pair, so a batch that repeats a chunk ID keeps both. The driver
+writes that key as its point ID, encoded as the store needs (Milvus takes a
+63-bit hash of it and refuses a write over an ID that holds another chunk). The Postgres drivers key on their `objectId` and `chunkId` columns
+instead and replace inside the write's transaction.
+
+A driver that matches an object ID exactly sets `exact_object_match = True`
+(the two Postgres drivers do). Its `addChunks` keeps an object that is in the
+trash there, writes the new chunks trashed, and returns the IDs of those
+objects; the `upsert` tool lists them as `trashed`. On every other driver
+`addChunks` returns `None`, the new chunks are written live, and `upsert`
+answers `"trash_checked": false`. As with `supports_document_listing`, only
+the literal `True` counts.
+
 ## Trash: `markDeleted` and `markActive`
 
 `soft_delete` and `restore` call the driver methods every store already has.

@@ -31,7 +31,7 @@ def test_chunks_sent_without_numbers_are_numbered_in_order_per_object():
 
     result = Tools(store).upsert({'documents': [_doc('a', 'a0'), _doc('b', 'b0'), _doc('a', 'a1'), _doc('a', 'a2')]})
 
-    assert result == {'success': True, 'count': 4, 'skipped': 0}
+    assert result == {'success': True, 'count': 4, 'skipped': 0, 'trash_checked': False}
     assert _written(store) == [('a', 0, 'a0'), ('b', 0, 'b0'), ('a', 1, 'a1'), ('a', 2, 'a2')]
 
 
@@ -132,7 +132,7 @@ def test_skipped_documents_take_no_number():
         {'documents': [_doc('a', 'a0'), {'content': '', 'object_id': 'a'}, 'not a document', _doc('a', 'a1')]}
     )
 
-    assert result == {'success': True, 'count': 2, 'skipped': 2}
+    assert result == {'success': True, 'count': 2, 'skipped': 2, 'trash_checked': False}
     assert _written(store) == [('a', 0, 'a0'), ('a', 1, 'a1')]
 
 

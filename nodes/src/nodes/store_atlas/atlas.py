@@ -32,11 +32,10 @@ requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
 from typing import List, Callable, Dict, Any, Mapping, Optional
-from uuid import uuid4
 import sys
 import numpy as np
 
-from pymongo import MongoClient
+from pymongo import MongoClient, ReplaceOne
 from pymongo.collection import Collection
 from pymongo.errors import CollectionInvalid, OperationFailure
 from pymongo.database import Database
@@ -327,12 +326,16 @@ class Store(DocumentStoreBase):
         documents = []
         sum_size = 0
 
-        for chunk in chunks:
+        # Each chunk under its key (chunkKeys), written over its stored copy: a chunk sent again replaces it
+        def write(documents: List[Dict]) -> None:
+            self.collection.bulk_write([ReplaceOne({'_id': doc['_id']}, doc, upsert=True) for doc in documents])
+
+        for chunk, key in zip(chunks, self.chunkKeys(chunks)):
             if chunk.embedding is None:
                 raise Exception('No embedding in document')
 
             doc = {
-                '_id': str(uuid4()),
+                '_id': str(key),
                 'embedding': chunk.embedding,
                 'content': chunk.page_content,
                 'meta': chunk.metadata.__dict__,
@@ -344,13 +347,13 @@ class Store(DocumentStoreBase):
 
             # Flush when batch size or payload limit is reached
             if len(documents) >= 500 or sum_size > self.payload_limit:
-                self.collection.insert_many(documents)
+                write(documents)
                 documents = []
                 sum_size = 0
 
         # Insert remaining documents
         if documents:
-            self.collection.insert_many(documents)
+            write(documents)
 
     def remove(self, objectIds: List[str]) -> None:
         """Remove documents by object IDs."""

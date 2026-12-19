@@ -28,7 +28,6 @@ requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
 from typing import List, Callable, Dict, Any, Mapping
-from uuid import uuid4
 import re
 
 from astrapy import Collection, Database
@@ -437,16 +436,28 @@ class Store(DocumentStoreBase):
 
             valid_docs = [doc for doc in documents if is_valid_vector(doc.get('$vector', [1]))]
 
-            # Insert the new documents
+            # Insert the new documents and replace each stored copy in one request, so a failed write never
+            # leaves a chunk missing: the Data API takes at most 100 ids in one $in
             if len(valid_docs):
-                collection.insert_many(valid_docs)
+                ids = [doc['_id'] for doc in valid_docs]
+                stored = set()
+                for start in range(0, len(ids), 100):
+                    found = collection.find({'_id': {'$in': ids[start : start + 100]}}, projection={'_id': True})
+                    stored.update(row['_id'] for row in found)
+                fresh = [doc for doc in valid_docs if doc['_id'] not in stored]
+                if fresh:
+                    collection.insert_many(fresh)
+                for doc in valid_docs:
+                    if doc['_id'] in stored:
+                        replacement = {key: value for key, value in doc.items() if key != '_id'}
+                        collection.replace_one({'_id': doc['_id']}, replacement, upsert=True)
 
             # Clear them
             objectIds = []
             documents = []
 
-        # For each document, prepare the data for insertion
-        for chunk in chunks:
+        # For each document, under its key (chunkKeys): a chunk sent again replaces its stored copy
+        for chunk, key in zip(chunks, self.chunkKeys(chunks)):
             # Get the embedding
             embedding = chunk.embedding
 
@@ -460,7 +471,7 @@ class Store(DocumentStoreBase):
 
             # Create the document structure for AstraDB
             document = {
-                '_id': str(uuid4()),
+                '_id': str(key),
                 '$vector': DataAPIVector(embedding),
                 'content': chunk.page_content,
                 'meta': chunk.metadata.__dict__,  # Convert metadata to dict

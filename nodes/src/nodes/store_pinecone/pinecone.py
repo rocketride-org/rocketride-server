@@ -36,7 +36,6 @@ depends(requirements)
 from typing import List, Callable, Dict, Any, Mapping
 import sys
 import threading
-from uuid import uuid4
 
 # The client class IGlobal._build_client builds, once the requirements above are installed
 from pinecone.grpc import PineconeGRPC as Pinecone  # noqa: F401
@@ -883,8 +882,8 @@ class Store(DocumentStoreBase):
 
         sum_size = 0
         cur_size = 0
-        # For each document
-        for chunk in chunks:
+        # For each document, under its key (chunkKeys): a chunk sent again replaces its stored copy
+        for chunk, key in zip(chunks, self.chunkKeys(chunks)):
             # Get the embedding
             embedding = chunk.embedding
 
@@ -904,9 +903,8 @@ class Store(DocumentStoreBase):
                 metadata['isTable'] = False
                 metadata['tableId'] = 0
 
-            # Append the points // create a unique identifier that fits into an int64 id field
             vector_struct = {
-                'id': str(uuid4()),
+                'id': str(key),
                 'values': embedding,
                 'metadata': metadata,
             }

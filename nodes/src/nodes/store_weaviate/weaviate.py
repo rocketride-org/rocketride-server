@@ -43,7 +43,6 @@ from weaviate.classes.init import AdditionalConfig, GrpcConfig, Timeout, Auth
 from weaviate.classes.query import Filter, MetadataQuery
 from weaviate.collections.collection import Collection
 from weaviate.classes.config import VectorDistances
-from weaviate.util import generate_uuid5
 import weaviate.classes.config as wc
 
 from weaviate.exceptions import UnexpectedStatusCodeError, WeaviateBaseError
@@ -769,15 +768,14 @@ class Store(DocumentStoreBase):
 
         # Enter context manager
         with self.collectionObj.batch.dynamic() as batch:
-            # For each document
-            for chunk in chunks:
+            # For each document, under its key (chunkKeys): a chunk sent again replaces its stored copy
+            for chunk, key in zip(chunks, self.chunkKeys(chunks)):
                 # Build the object payload
                 data = {
                     'content': chunk.page_content,
                 }
                 data.update(chunk.metadata)
 
-                unique_identifier = ','.join([f'{key}={value}' for key, value in data.items()])
                 # Get the embedding
                 embedding = chunk.embedding
 
@@ -786,7 +784,7 @@ class Store(DocumentStoreBase):
                     raise Exception('No embedding in document')
 
                 # Add object (including vector) to batch queue
-                batch.add_object(properties=data, uuid=generate_uuid5(unique_identifier), vector=chunk.embedding)
+                batch.add_object(properties=data, uuid=str(key), vector=chunk.embedding)
 
         # Check for failed objects
         if len(self.collectionObj.batch.failed_objects) > 0:

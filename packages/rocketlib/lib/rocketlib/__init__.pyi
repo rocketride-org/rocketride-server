@@ -960,7 +960,10 @@ class NodeVector:
         """{exists, dims, model, setupRows}, and count (COUNT(*)) when count=True."""
         ...
     def upsert(self, collection: str, chunks: List[Dict[str, Any]], *, model: Optional[str] = None) -> Dict[str, Any]:
-        """{written}; replaces every chunk of each objectId named; refused when model is not the collection's."""
+        """{written}, and trashed (objects kept in the trash) when any; refused when model is not the collection's.
+
+        Chunk 0 replaces its object, any other chunk its (objectId, chunkId) row; an object in the trash stays there.
+        """
         ...
     def search(
         self,

@@ -31,7 +31,6 @@ from typing import List, Dict, Any, Callable, Mapping, cast
 import chromadb
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-import uuid
 import numpy as np
 import sys
 import re
@@ -555,7 +554,8 @@ class Store(DocumentStoreBase):
         sum_size = 0
         cur_size = 0
 
-        for chunk in chunks:
+        # Each chunk under its key (chunkKeys): a chunk sent again replaces its stored copy
+        for chunk, key in zip(chunks, self.chunkKeys(chunks)):
             embedding = chunk.embedding
 
             # If we do not have an embedding
@@ -564,7 +564,7 @@ class Store(DocumentStoreBase):
 
             metadata = {k: v for k, v in chunk.metadata.toDict().items() if v is not None}
 
-            ids.append(str(uuid.uuid4()))
+            ids.append(str(key))
             embeddings.append(embedding)
             metadatas.append(metadata)
             documents.append(chunk.page_content)

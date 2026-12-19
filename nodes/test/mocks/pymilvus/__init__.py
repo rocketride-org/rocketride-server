@@ -728,6 +728,24 @@ class MilvusClient:
     # Data Operations: Insert/Update/Delete
     # -------------------------------------------------------------------------
 
+    def get(
+        self, collection_name: str, ids: List[Any], output_fields: List[str] = None, **kwargs
+    ) -> List[Dict[str, Any]]:
+        """
+        Return the records whose ID is one of ``ids``, with the requested fields and their ID.
+
+        Used by the RocketRide store to check what its ids hold before a write.
+        """
+        wanted = {_normalize_id(record_id) for record_id in ids}
+        return [
+            {
+                'id': _normalize_id(record.get('id')),
+                **{field: _serialize_value(record[field]) for field in (output_fields or []) if field in record},
+            }
+            for record in MilvusClient._data.get(collection_name, [])
+            if _normalize_id(record.get('id')) in wanted
+        ]
+
     def upsert(self, collection_name: str, data: List[Dict[str, Any]]) -> Dict[str, Any]:
         """
         Insert or update records in a collection.

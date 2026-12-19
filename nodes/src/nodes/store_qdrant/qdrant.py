@@ -34,7 +34,6 @@ depends(requirements)
 
 # Load what we need
 from typing import List, Callable, Dict, Any, Mapping
-from uuid import uuid4
 import sys
 import numpy as np
 from qdrant_client import QdrantClient
@@ -461,7 +460,7 @@ class Store(DocumentStoreBase):
         paths: Dict[str, str] = {}
 
         # Scroll's offset is a point-ID cursor, not a count, and this driver
-        # writes random UUID point IDs, so an integer offset would never move
+        # writes UUID point IDs, so an integer offset would never move
         # the start. Read the first offset + limit records instead (scroll
         # orders by point ID, so the order is stable), in requests of at most
         # _OBJDIR_SCROLL_PAGE points that follow next_page_offset, and keep the
@@ -561,8 +560,8 @@ class Store(DocumentStoreBase):
 
         sum_size = 0
         cur_size = 0
-        # For each document
-        for chunk in chunks:
+        # For each document, under its key (chunkKeys): a chunk sent again replaces its stored copy
+        for chunk, key in zip(chunks, self.chunkKeys(chunks)):
             # Get the embedding
             embedding = chunk.embedding
 
@@ -572,7 +571,7 @@ class Store(DocumentStoreBase):
 
             # Append the points
             tmp_struct = PointStruct(
-                id=str(uuid4()), vector=embedding, payload={'content': chunk.page_content, 'meta': chunk.metadata}
+                id=str(key), vector=embedding, payload={'content': chunk.page_content, 'meta': chunk.metadata}
             )
             cur_size = sys.getsizeof(tmp_struct)
             sum_size += cur_size
