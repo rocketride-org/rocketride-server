@@ -24,6 +24,7 @@
 """Pure deploy/publish helpers (TS deploy-helpers twin)."""
 
 import asyncio
+import json
 import math
 from types import SimpleNamespace
 from unittest import mock
@@ -235,3 +236,38 @@ def test_app_deploy_stops_early_on_a_blank_key(apikey, capsys):
         assert asyncio.run(app.run_app(args)) == 1
     connect.assert_not_called()
     assert NO_DEPLOY_APIKEY_MESSAGE in capsys.readouterr().err
+
+
+def test_app_deploy_prints_its_link_after_publishing(tmp_path, capsys):
+    from rocketride.cli.commands import app
+
+    app_dir = tmp_path / 'apps' / 'clock-ui'
+    app_dir.mkdir(parents=True)
+    (app_dir / 'package.json').write_text(json.dumps({'name': 'clock-ui', 'appManifest': {'id': 'clock'}}))
+    client = SimpleNamespace(
+        developer_status=mock.AsyncMock(return_value={'developerId': 'acme'}),
+        deploy=SimpleNamespace(
+            add_app=mock.AsyncMock(
+                return_value={'artifact': {'registryVersion': 5, 'appVersion': '0.1.0', 'buildStatus': 'queued'}}
+            )
+        ),
+        wait_for_app_build=mock.AsyncMock(return_value={'registryVersion': 5, 'buildStatus': 'ok'}),
+        publish_app=mock.AsyncMock(return_value={'publish': {'audience': '@me', 'version': 5}}),
+    )
+    args = SimpleNamespace(
+        app_subcommand='deploy',
+        uri='https://deploy.test',
+        apikey='k',
+        folder='apps/clock-ui',
+        workspace=str(tmp_path),
+        comment=None,
+        verbose=False,
+        publish='me',
+        json=str(tmp_path / 'out.json'),
+    )
+    with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=client)):
+        assert asyncio.run(app.run_app(args)) == 0
+    assert 'Open: https://deploy.test/?appid=acme.clock' in capsys.readouterr().out
+    result = json.loads((tmp_path / 'out.json').read_text())
+    assert result['url'] == 'https://deploy.test/?appid=acme.clock'
+    assert result['registryVersion'] == 5

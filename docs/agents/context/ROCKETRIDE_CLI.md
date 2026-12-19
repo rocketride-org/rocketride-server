@@ -10,7 +10,7 @@ only one package has:
 |---|---|---|
 | `app dev`, `app publish`, `app unpublish`, `app disable`, `app versions`, `app where`, `app log`, `app submit`, `app withdraw`, `app reply`, `app developer status`, `app developer register` | Yes | No |
 | `deploy source-config` | Yes | No |
-| `app verify --store`, `app deploy --publish`, `init --deploy` | Yes | No |
+| `app verify --store`, `init --deploy` | Yes | No |
 | `diff`, `otel` | No | Yes |
 
 Both packages ship every other command and flag in this document, so a
@@ -218,9 +218,8 @@ is configured. `app create` reads the development connection
 developer id; `app verify` needs no connection.
 
 The Python package has only `app create`, `app verify`, and `app deploy`,
-and its `app verify` has no `--store` and its `app deploy` has no
-`--publish`. Every other command in this section needs the TypeScript
-package.
+and its `app verify` has no `--store`. Every other command in this section
+needs the TypeScript package.
 
 `[app]` takes an app folder, an app id (`personal.clock`), its name part
 (`clock`), its folder name (`clock-ui`), or nothing — the current
@@ -270,12 +269,19 @@ required.
   [--verbose] [--workspace <dir>]` — pack the app's source (App Builder
   rules: workspace-rooted layout, `appManifest.include`, gitignore +
   baseline filtering, size caps) and deploy it as the next registry
-  version; the server then builds it. `--publish @me|@<team>|=team/<tid>|@public`
-  waits for that build and publishes the new version in the same command.
-  Without it, deploying activates nothing.
+  version; the server then builds it. `--publish @me|@<team>|=team/<tid>|@org|@public`
+  waits for that build, publishes the new version in the same command, and
+  prints the link that opens it (`Open: <web app>/?appid=<developerId>.<slug>`;
+  `url` in `--json`). A failed build prints its log on stderr (with
+  `--json` too) and publishes nothing.
+  Without `--publish`, deploying activates nothing. It reads the
+  organization's developer id before packing, and stops with nothing packed
+  or uploaded when there is none (an org admin sets it once with
+  `npx rocketride app developer register <id>`).
 - `rocketride app publish [app] [version] [--to <target>]` — bind a
   version to an audience: `@me` (default), `@<team>` (a team by name) or
-  `=team/<tid>`, or `@public`; the retired `@team/<name>` and `@user` are refused
+  `=team/<tid>`, `@org` (the whole organization; org admins only), or
+  `@public`; the retired `@team/<name>` and `@user` are refused
   (`@public` needs an approved version on a reviewing server). Without a
   version, the newest version that has not failed; it waits for that
   version's build first.

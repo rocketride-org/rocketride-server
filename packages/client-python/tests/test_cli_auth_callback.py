@@ -104,6 +104,7 @@ def test_palettes_match_the_web_app_themes(mode, theme_id):
         ('https://api.rocketride.ai:8443', 'https://api.rocketride.ai:8443/'),
         ('http://localhost:5565', 'http://localhost:5565/'),
         ('https://rr.example.com/', 'https://rr.example.com/'),
+        ('https://ci:s3cret@rr.example.com', 'https://rr.example.com/'),
     ],
 )
 def test_web_app_url_for(server_base, expected):

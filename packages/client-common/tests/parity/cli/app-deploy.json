@@ -1,0 +1,107 @@
+[
+	{
+		"name": "app-deploy-publish-names-the-full-id",
+		"why": "app deploy --publish waits for and publishes <developerId>.<slug>, the name the server files the deploy under.",
+		"argv": ["app", "deploy", ".", "--publish", "me", "--uri", "{URI}", "--apikey", "k"],
+		"files": { "package.json": "{\"name\": \"clock-ui\", \"appManifest\": {\"id\": \"clock\", \"name\": \"Clock\"}}" },
+		"server": {
+			"rrext_deploy_app:developer_status": { "developerId": "acme" },
+			"rrext_deploy:add": { "artifact": { "registryVersion": 5, "appVersion": "0.1.0", "buildStatus": "queued" } },
+			"rrext_deploy_app:versions": { "versions": [{ "registryVersion": 5, "buildStatus": "ok", "state": "private" }] },
+			"rrext_deploy_app:publish": { "publish": { "audience": "@me", "version": 5 } }
+		},
+		"expect": {
+			"exit": 0,
+			"sent": [
+				{ "command": "rrext_deploy_app", "arguments": { "subcommand": "developer_status" } },
+				{ "command": "rrext_deploy", "arguments": { "subcommand": "add", "kind": "app", "metadata": {} } },
+				{ "command": "rrext_deploy_app", "arguments": { "subcommand": "versions", "appId": "acme.clock" } },
+				{ "command": "rrext_deploy_app", "arguments": { "subcommand": "publish", "appId": "acme.clock", "version": 5, "target": "@me" } }
+			]
+		}
+	},
+	{
+		"name": "app-deploy-no-developer-id-stops-before-upload",
+		"why": "An organization with no developer id is stopped before anything is packed or sent, with the command that sets one.",
+		"argv": ["app", "deploy", ".", "--uri", "{URI}", "--apikey", "k"],
+		"files": { "package.json": "{\"name\": \"clock-ui\", \"appManifest\": {\"id\": \"clock\", \"name\": \"Clock\"}}" },
+		"server": { "rrext_deploy_app:developer_status": { "developerId": null } },
+		"expect": {
+			"exit": 1,
+			"stderr": "Error: Your organization has no developer id yet; every app is deployed under one — an org admin sets it once with: npx rocketride app developer register <id>\n",
+			"sent": [{ "command": "rrext_deploy_app", "arguments": { "subcommand": "developer_status" } }]
+		}
+	},
+	{
+		"name": "app-deploy-drops-an-old-manifest-prefix",
+		"why": "A manifest id that still carries a prefix (old.clock) deploys as its slug, and the next step is a command both CLIs have.",
+		"argv": ["app", "deploy", ".", "--uri", "{URI}", "--apikey", "k"],
+		"files": { "package.json": "{\"name\": \"clock-ui\", \"appManifest\": {\"id\": \"old.clock\", \"name\": \"Clock\"}}" },
+		"server": {
+			"rrext_deploy_app:developer_status": { "developerId": "acme" },
+			"rrext_deploy:add": { "artifact": { "registryVersion": 5, "appVersion": "0.1.0", "buildStatus": "queued" } }
+		},
+		"expect": {
+			"exit": 0,
+			"stdout": "Deployed clock v5 (app 0.1.0); server build queued.\nDeploying activates nothing — to publish, run this deploy again with --publish @me\n"
+		}
+	},
+	{
+		"name": "app-deploy-failed-build",
+		"why": "A failed server build (here the version is marked failed while its build status still reads building) prints its log on stderr (so --json callers read it) and one CLI step on both sides, and nothing is published.",
+		"argv": ["app", "deploy", ".", "--publish", "me", "--uri", "{URI}", "--apikey", "k", "--json"],
+		"files": { "package.json": "{\"name\": \"clock-ui\", \"appManifest\": {\"id\": \"clock\", \"name\": \"Clock\"}}" },
+		"server": {
+			"rrext_deploy_app:developer_status": { "developerId": "acme" },
+			"rrext_deploy:add": { "artifact": { "registryVersion": 5, "appVersion": "0.1.0", "buildStatus": "queued" } },
+			"rrext_deploy_app:versions": { "versions": [{ "registryVersion": 5, "buildStatus": "building", "state": "failed" }] },
+			"rrext_deploy_app:build_log": { "appId": "acme.clock", "version": 5, "log": "vite: src/App.tsx(3): Cannot find module './Clock'" }
+		},
+		"expect": {
+			"exit": 1,
+			"stderr": "vite: src/App.tsx(3): Cannot find module './Clock'\nError: Version 5 of acme.clock failed its server build — fix the app and deploy it again\n"
+		}
+	},
+	{
+		"name": "app-deploy-refused-publish",
+		"why": "A refused publish after a good build says the version is deployed but not published, and how to publish, on both sides.",
+		"argv": ["app", "deploy", ".", "--publish", "@nope", "--uri", "{URI}", "--apikey", "k"],
+		"files": { "package.json": "{\"name\": \"clock-ui\", \"appManifest\": {\"id\": \"clock\", \"name\": \"Clock\"}}" },
+		"server": {
+			"rrext_deploy_app:developer_status": { "developerId": "acme" },
+			"rrext_deploy:add": { "artifact": { "registryVersion": 5, "appVersion": "0.1.0", "buildStatus": "queued" } },
+			"rrext_deploy_app:versions": { "versions": [{ "registryVersion": 5, "buildStatus": "ok", "state": "private" }] },
+			"rrext_deploy_app:publish": { "$error": "No team named nope" }
+		},
+		"expect": {
+			"exit": 1,
+			"stderr": "Error: No team named nope — acme.clock v5 is deployed and built but not published; deploy again with --publish @me, @<team>, =team/<tid> or @org\n"
+		}
+	},
+	{
+		"name": "app-deploy-refused-public-publish",
+		"why": "A refused @public publish leaves the cause to the server's sentence and does not say to deploy again, on both sides.",
+		"argv": ["app", "deploy", ".", "--publish", "@public", "--uri", "{URI}", "--apikey", "k"],
+		"files": { "package.json": "{\"name\": \"clock-ui\", \"appManifest\": {\"id\": \"clock\", \"name\": \"Clock\"}}" },
+		"server": {
+			"rrext_deploy_app:developer_status": { "developerId": "acme" },
+			"rrext_deploy:add": { "artifact": { "registryVersion": 5, "appVersion": "0.1.0", "buildStatus": "queued" } },
+			"rrext_deploy_app:versions": { "versions": [{ "registryVersion": 5, "buildStatus": "ok", "state": "private" }] },
+			"rrext_deploy_app:publish": { "$error": "Version 5 is not approved for the store yet" }
+		},
+		"expect": {
+			"exit": 1,
+			"stderr": "Error: Version 5 is not approved for the store yet — acme.clock v5 is deployed and built but not published\n"
+		}
+	},
+	{
+		"name": "app-deploy-missing-folder",
+		"why": "A folder that does not exist is named as such on both sides, before anything is sent.",
+		"argv": ["app", "deploy", "nope", "--uri", "{URI}", "--apikey", "k"],
+		"expect": {
+			"exit": 1,
+			"stderr": "Error: nope has no working copy here to deploy — pass the app folder\n",
+			"sent": []
+		}
+	}
+]

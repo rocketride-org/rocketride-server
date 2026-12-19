@@ -27,10 +27,11 @@
  * stubbed deployment client — plus app resolution (findApp) on a temp
  * workspace.
  *
- * App files carry the SLUG only (`clock`): the CLI sends the slug on every
- * SDK call and the server composes `<developerId>.<slug>` from the deploying
- * organization. A qualified id typed with no working copy passes through as
- * written for the server door to check.
+ * App files carry the SLUG only (`clock`): the server files a deploy as
+ * `<developerId>.<slug>` for the deploying organization. `app deploy` reads
+ * the developer id first and names that full id when it waits and publishes;
+ * the other verbs send the slug. A qualified id typed with no working copy
+ * passes through as written for the server door to check.
  */
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
@@ -91,6 +92,7 @@ function stubClient(overrides: Record<string, unknown> = {}) {
 			{ registryVersion: 2, state: 'private', buildStatus: 'building' },
 		]),
 		waitForAppBuild: stub({ registryVersion: 2, buildStatus: 'ok' }),
+		developerStatus: stub({ developerId: 'acme' }),
 		publishApp: stub({ publish: { audience: '@me', version: 2 } }),
 		submitApp: stub({ artifact: { state: 'submitted' } }),
 		withdrawApp: stub({ artifact: { state: 'private' } }),
@@ -265,30 +267,34 @@ describe('executeAppPublish', () => {
 });
 
 describe('executeAppDeploy', () => {
-	it('deploys the working copy and, with --publish, publishes the new version once built', async () => {
+	it('deploys the working copy and, with --publish, publishes the new version once built and prints its link', async () => {
 		const dir = writeApp('clock-ui', 'clock');
 		const client = stubClient();
+		const jsonFile = path.join(ws, 'out.json');
+		const out = new Output(jsonFile);
 
-		const code = await executeAppDeploy('clock', { ...target, workspace: ws, publish: 'me' }, new Output(undefined));
+		const code = await executeAppDeploy('clock', { ...target, workspace: ws, publish: 'me' }, out);
+		out.finish();
 
 		expect(code).toBe(0);
 		expect(client.deploy.addApp).toHaveBeenCalledWith(dir, expect.objectContaining({ workspaceRoot: ws }));
-		// the slug goes on the wire; the server composes the registry name
-		expect(client.waitForAppBuild).toHaveBeenCalledWith('clock', 5, expect.any(Object));
-		expect(client.publishApp).toHaveBeenCalledWith('clock', 5, '@me');
+		// the server files the deploy as <developerId>.<slug>, and the wait and the publish name it so
+		expect(client.waitForAppBuild).toHaveBeenCalledWith('acme.clock', 5, expect.any(Object));
+		expect(client.publishApp).toHaveBeenCalledWith('acme.clock', 5, '@me');
 		expect(logs.join('\n')).toContain('Deployed clock v5 (app 0.1.0)');
+		expect(logs.join('\n')).toContain('Open: https://deploy.test/?appid=acme.clock');
+		expect(JSON.parse(fs.readFileSync(jsonFile, 'utf8')).url).toBe('https://deploy.test/?appid=acme.clock');
 	});
 
-	it('prints the publish command instead when --publish is absent', async () => {
+	it('names the publish step instead when --publish is absent', async () => {
 		writeApp('clock-ui', 'clock');
 		const client = stubClient();
 
 		await executeAppDeploy('clock', { ...target, workspace: ws }, new Output(undefined));
 
 		expect(client.publishApp).not.toHaveBeenCalled();
-		// the printed command names the slug: `app publish clock` resolves the
-		// same working copy and sends the same slug
-		expect(logs.join('\n')).toContain('rocketride app publish clock 5 --to @me');
+		// the step both CLIs have: the same deploy with --publish
+		expect(logs.join('\n')).toContain('to publish, run this deploy again with --publish @me');
 	});
 
 	it('refuses an app with no local working copy', async () => {
