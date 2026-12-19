@@ -6855,9 +6855,16 @@ class TaskEngine(DAPBase):
                     loop = asyncio.get_running_loop()
                     drain_deadline = loop.time() + CONST_CANCEL_WAIT_TIMEOUT_SECONDS
                     try:
-                        await asyncio.wait_for(zero.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
-                        term_timeout = drain_deadline - loop.time()
-                        force_kill = term_timeout <= 0
+                        while getattr(self, '_in_flight', 0) > 0 and not getattr(self, '_drain_aborted', False):
+                            remaining = drain_deadline - loop.time()
+                            if remaining <= 0:
+                                force_kill = True
+                                break
+                            zero.clear()
+                            await asyncio.wait_for(zero.wait(), timeout=remaining)
+                        else:
+                            term_timeout = drain_deadline - loop.time()
+                            force_kill = term_timeout <= 0
                     except asyncio.TimeoutError:
                         force_kill = True
                     except asyncio.CancelledError:

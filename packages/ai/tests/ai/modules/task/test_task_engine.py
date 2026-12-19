@@ -4736,6 +4736,41 @@ async def test_stop_task_allows_admitted_continuation_during_graceful_drain():
 
 
 @pytest.mark.asyncio
+async def test_stop_task_rechecks_in_flight_after_drain_wake(monkeypatch):
+    """If a continuation enters request_in_flight after zero.set() before stop_task resumes, stop_task keeps waiting."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 5.0)
+    t = _stoppable_task()
+    release_first = asyncio.Event()
+    release_second = asyncio.Event()
+    second_started = asyncio.Event()
+
+    async def first_and_continuation():
+        with TaskEngine.request_in_flight(t, 'ctrl-1'):
+            await release_first.wait()
+        # Same event-loop turn as zero.set(): continuation enters before stop_task resumes.
+        with TaskEngine.request_in_flight(t, 'ctrl-1'):
+            second_started.set()
+            await release_second.wait()
+
+    work = asyncio.create_task(first_and_continuation())
+    await asyncio.sleep(0)
+
+    stop = asyncio.create_task(TaskEngine.stop_task(t, reason='user', graceful=True))
+    await asyncio.sleep(0.02)
+    t._launch.terminate.assert_not_called()
+
+    release_first.set()
+    await second_started.wait()
+    await asyncio.sleep(0.02)
+    assert t._in_flight == 1
+    t._launch.terminate.assert_not_called()
+
+    release_second.set()
+    await asyncio.gather(work, asyncio.wait_for(stop, timeout=2.0))
+    t._launch.terminate.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_release_hold_drains_before_releasing_last_hold_when_graceful():
     """Graceful release of the last hold stops and drains the engine before engine.release() closes bindings."""
     from ai.modules.task.task_server import TaskServer
