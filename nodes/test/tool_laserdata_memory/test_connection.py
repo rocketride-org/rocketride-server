@@ -49,7 +49,7 @@ def node(monkeypatch):
         monkeypatch.setattr(IGlobal, 'server', served)
         monkeypatch.setitem(sys.modules, 'depends', _depends_stub())
         glb = IGlobal()
-        glb.glb = SimpleNamespace(logicalType='tool_laserdata_memory', connConfig=_conn_config(cfg))
+        glb.glb = SimpleNamespace(logicalType='rocketride.tool_laserdata_memory', connConfig=_conn_config(cfg))
         made.append(glb)
         return glb
 

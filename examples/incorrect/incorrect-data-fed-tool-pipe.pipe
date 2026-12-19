@@ -4,7 +4,7 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Chat",
       "config": {},
       "ui": {
@@ -22,7 +22,7 @@
     },
     {
       "id": "agent_1",
-      "provider": "agent_crewai",
+      "provider": "rocketride.agent_crewai",
       "name": "CrewAI",
       "config": {
         "agent_description": "",
@@ -51,7 +51,7 @@
     },
     {
       "id": "agent_1_llm",
-      "provider": "llm_openai_api",
+      "provider": "rocketride.llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
         "model": "llama3.1",
@@ -78,7 +78,7 @@
     },
     {
       "id": "pipe_tool_1",
-      "provider": "tool_pipe",
+      "provider": "rocketride.tool_pipe",
       "name": "Pipeline Tool",
       "config": {
         "return_type": "answers",
@@ -111,7 +111,7 @@
     },
     {
       "id": "sub_a",
-      "provider": "prompt",
+      "provider": "rocketride.prompt",
       "name": "Prompt",
       "config": {
         "instructions": [
@@ -139,7 +139,7 @@
     },
     {
       "id": "sub_llm",
-      "provider": "llm_openai_api",
+      "provider": "rocketride.llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
         "model": "llama3.1",
@@ -166,7 +166,7 @@
     },
     {
       "id": "sub_resp",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {},
       "ui": {
@@ -190,7 +190,7 @@
     },
     {
       "id": "response_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {},
       "ui": {

@@ -581,7 +581,9 @@ describe('RocketRideClient lifecycle operations', () => {
 			error: { name: 'AuthenticationException' },
 		});
 		expect(onConnectError).not.toHaveBeenCalled();
-		expect(client.isAttached()).toBe(true);
+		// The server ends a connection whose login it refused: the client closes it too
+		await waitForLifecycle(() => socket.readyState === LifecycleBrowserWebSocket.CLOSED, 'refused socket closed');
+		expect(client.isAttached()).toBe(false);
 		expect(client.isAuthenticated()).toBe(false);
 	});
 

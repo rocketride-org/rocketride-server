@@ -59,7 +59,8 @@ a second call in wave 2, and then answers.
 With `verify_tool` set, the agent must call the check after its last change,
 and it cannot finish with the reason `done` until that check has run without
 failing. Every call to another tool counts as a change, so a check that passed
-before a later change no longer counts.
+before a later change no longer counts. A run that calls no other tool makes no
+change, so it can finish with `done` without calling the check.
 
 A check fails when the call errors or its result reports a failure the agent
 recognizes, such as `ok: false`, a non-zero `exit_code` or, for `tool_python`, a
@@ -97,9 +98,9 @@ loop with its LLM, memory and tools, then returns its answer.
 
 ```json
 [
-  { "id": "agent_1", "provider": "agent_rocketride",
+  { "id": "agent_1", "provider": "rocketride.agent_rocketride",
     "input": [{ "lane": "questions", "from": "chat_1" }] },
-  { "id": "agent_2", "provider": "agent_rocketride",
+  { "id": "agent_2", "provider": "rocketride.agent_rocketride",
     "config": { "agent_description": "Specialist: does arithmetic with its Python tool." },
     "control": [{ "classType": "tool", "from": "agent_1" }] }
 ]
@@ -109,8 +110,9 @@ loop with its LLM, memory and tools, then returns its answer.
 `control`. They can be its own, or shared with other agents.)
 
 - Handoffs nest: a sub-agent can have sub-agents of its own.
-- The agent that receives questions on a data lane cannot also be another
-  agent's tool. The engine refuses to start that pipeline.
+- An agent that receives questions on a data lane and also sends its output on
+  a data lane to other nodes cannot also be another agent's tool. The engine
+  refuses to start that pipeline.
 - Two sub-agents can be wired as tools of each other. Nothing in the
   engine stops them from calling back and forth: each call starts a new run
   with its own `max_waves`, so prefer a tree: one coordinator, specialists
@@ -162,10 +164,10 @@ live:
 
 ```json
 [
-  { "id": "agent_1", "provider": "agent_rocketride",
+  { "id": "agent_1", "provider": "rocketride.agent_rocketride",
     "config": { "instructions": ["Your long-term memory is the file memory/notes.md. At the start of every question, read it if it exists. When the user asks you to remember something, add it to that file."] },
     "input": [{ "lane": "questions", "from": "chat_1" }] },
-  { "id": "fs_1", "provider": "tool_filesystem",
+  { "id": "fs_1", "provider": "rocketride.tool_filesystem",
     "config": { "pathWhitelist": [{ "whitelistPattern": "^memory/" }] },
     "control": [{ "classType": "tool", "from": "agent_1" }] }
 ]
@@ -241,27 +243,37 @@ pipeline = {
     'project_id': 'agent-example',
     'source': 'chat_1',
     'components': [
-        {'id': 'chat_1', 'provider': 'chat', 'config': {}},
+        {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}},
         {
             'id': 'agent_1',
-            'provider': 'agent_rocketride',
+            'provider': 'rocketride.agent_rocketride',
             'config': {'max_waves': 10},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         },
         {
             'id': 'llm_1',
-            'provider': 'llm_anthropic',
+            'provider': 'rocketride.llm_anthropic',
             'config': {'model': 'claude-haiku-4-5'},
             'control': [{'classType': 'llm', 'from': 'agent_1'}],
         },
         {
             'id': 'mem_1',
-            'provider': 'memory_internal',
+            'provider': 'rocketride.memory_internal',
             'config': {},
             'control': [{'classType': 'memory', 'from': 'agent_1'}],
         },
-        {'id': 'py_1', 'provider': 'tool_python', 'config': {}, 'control': [{'classType': 'tool', 'from': 'agent_1'}]},
-        {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'agent_1'}]},
+        {
+            'id': 'py_1',
+            'provider': 'rocketride.tool_python',
+            'config': {},
+            'control': [{'classType': 'tool', 'from': 'agent_1'}],
+        },
+        {
+            'id': 'response_1',
+            'provider': 'rocketride.response',
+            'config': {},
+            'input': [{'lane': 'answers', 'from': 'agent_1'}],
+        },
     ],
 }
 

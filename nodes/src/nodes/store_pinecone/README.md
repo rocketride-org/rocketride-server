@@ -54,7 +54,18 @@ Default: **Pinecone Serverless Dense Index** (`serverless-dense`).
 
 ## Configuration
 
-Choose the profile that matches the target index, then provide the API key and collection name. New indexes use the selected profile; an existing index is checked against it on the store's first call to Pinecone. The profile selection matters at creation time, while the key and collection select which existing Pinecone resource this node connects to.
+Choose the profile that matches the target index and name the collection; the API key, and the collections it may reach, belong to the connection (see Connection). New indexes use the selected profile; an existing index is checked against it on the store's first call to Pinecone. The profile selection matters at creation time, while the connection's key and the collection select which existing Pinecone resource this node connects to.
+
+### Connection
+
+The node reaches Pinecone through an Agent Connections connection of the `pinecone` type, which each level (a person, a team, the workspace) chooses for the node in Settings > Agent Connections. The node's config holds no key; a run whose node has no Pinecone connection chosen is refused at start. The connection holds:
+
+- **API key**: the Pinecone project's API key. Pinecone's client finds each index's host from the key, so the connection names no URL.
+- **Collections**: the collections (indexes) the connection may reach. With none listed it reaches none.
+
+The collection is a parameter: a call may name another one, as long as the connection lists it. A call naming a collection the connection does not list is refused before anything is sent, with "This connection does not cover the collection '<name>': it covers ..." followed by the collections it lists.
+
+A pipeline saved before the key moved to the connection, which still stores `apikey` in the node's config, is refused at validate and at start with `unknown config key "apikey"`. Nothing converts it: remove the `apikey` field from the node's config and choose a Pinecone connection for the node.
 
 ### Index profile
 
@@ -69,7 +80,7 @@ existing index's deployment type.
 
 ### Collection
 
-The collection is the Pinecone index name and defaults to `rocketride`. Validation requires lowercase letters, numbers, and hyphens only; it rejects leading or trailing hyphens, consecutive hyphens, and names over 45 characters. Choose a name that identifies the one index this node will use. Change it to direct the node to a different Pinecone index, not to split a corpus inside one index. A validation warning flags a name that cannot be used by the configured service.
+The collection is the Pinecone index name and defaults to `rocketride`. Validation requires lowercase letters, numbers, and hyphens only; it rejects leading or trailing hyphens, consecutive hyphens, and names over 45 characters. Choose a name that identifies the one index this node will use. Change it to direct the node to a different Pinecone index, not to split a corpus inside one index; the node's connection must list that index among its collections. A validation warning flags a name that cannot be used by the configured service.
 
 ### Similarity and retrieval score
 
@@ -79,15 +90,16 @@ Retrieval Score (`score`, default `0.7`) is the minimum converted score a semant
 
 ### API key
 
-The API key is trimmed before the Pinecone client is created, and a key of
-blank spaces stops the node at start with "Pinecone: no API key: set the node's
-API key." Saving the node never contacts Pinecone: a save checks the settings'
-shape and the collection name, and
-warns about a key of blank spaces in the same words. The key is first used by
+The connection's API key is trimmed before the Pinecone client is created, and a
+key of blank spaces stops the node at start with "Pinecone: no API key: check the
+connection chosen for this node in Agent Connections". Saving the node never
+contacts Pinecone and never opens the connection: a save checks the settings'
+shape and the collection name. The key is first used by
 the store's first call, which names a refused key as "Pinecone: Pinecone refused
-the key: check the node's API key" and a service it cannot reach as "Pinecone:
-could not reach Pinecone (unreachable): check this server's network access to
-Pinecone" (or `timed out` / `TLS refused` in place of `unreachable`). Every later
+the key: check the connection chosen for this node in Agent Connections" and a
+service it cannot reach as "Pinecone: could not reach Pinecone (unreachable):
+check this server's network access to Pinecone" (or `timed out` / `TLS refused`
+in place of `unreachable`). Every later
 call to the index (query, upsert, update, delete) names the same failures in the
 same words. Any other answer, a 403 included (Pinecone sends it for a valid key
 whose roles, quota or a deletion-protection setting refuse the operation), reads
@@ -95,9 +107,10 @@ whose roles, quota or a deletion-protection setting refuse the operation), reads
 own explanation, with any address or key in it removed; a failure with no answer
 from Pinecone reads "Pinecone: the call to Pinecone failed (" with the error's
 kind and its words. The full error stays in the run log.
-Rotate or replace the key when authentication fails rather than changing the
-collection name. Keep one key per intended service boundary when the node should
-not see every index available to a broader application credential.
+Rotate or replace the connection's key when authentication fails rather than
+changing the collection name. Keep one key per intended service boundary when the
+node should not see every index available to a broader application credential,
+and list on the connection only the collections the node should reach.
 
 ### Tool Server Name
 
@@ -105,7 +118,7 @@ The tool-server name defaults to `pinecone` and labels this store in tool-respon
 
 ## Authentication
 
-Set the API key for the selected Pinecone profile. The runtime creates its client with that key; the store's first call uses it to find the index and, once, to compare an existing index's deployment mode with the profile. Saving the node does not use the key.
+The API key is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. When a caller's control starts, the node is served that caller's connection and builds one Pinecone client from its key, shared by every store that caller opens and closed when the control ends; the store's first call uses it to find the index and, once, to compare an existing index's deployment mode with the profile. Saving the node does not use the key. A connection edited while a control is running is served to that caller's next control.
 
 ## Notes
 

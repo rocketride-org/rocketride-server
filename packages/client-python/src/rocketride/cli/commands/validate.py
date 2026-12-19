@@ -226,4 +226,5 @@ async def run_validate(args) -> int:
             return 2
         return 0 if summary['invalid'] == 0 else 1
 
-    return await run_cli_command(args, action)
+    # The files it reads, globs expanded, are the inputs a --json=FILE must not name
+    return await run_cli_command(args, action, inputs=_expand_files(args.files))

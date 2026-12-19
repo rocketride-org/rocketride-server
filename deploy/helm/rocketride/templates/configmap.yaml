@@ -9,3 +9,7 @@ data:
   {{- range $key, $value := .Values.engine.env }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
+  {{- /* No store named: the engine's store is the chart's store volume, mounted at engine.store.mountPath */}}
+  {{- if include "rocketride.engine.chartStore" . }}
+  RR_STORE_URL: {{ printf "filesystem://%s" .Values.engine.store.mountPath | quote }}
+  {{- end }}

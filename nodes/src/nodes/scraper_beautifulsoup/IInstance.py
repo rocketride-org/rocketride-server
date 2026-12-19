@@ -24,7 +24,7 @@
 """
 scraper_beautifulsoup instance.
 
-Tool variant (``scraper_beautifulsoup://``) exposes four agent tools:
+Tool variant (``rocketride.scraper_beautifulsoup://``) exposes four agent tools:
 
 * ``fetch_page``  — a page as clean markdown, plain text, raw HTML, or its links;
 * ``extract``     — repeated items from a page via CSS selectors;
@@ -138,7 +138,7 @@ class IInstance(IInstanceBase):
     # -- source variant ---------------------------------------------------
 
     def renderObject(self, object: Entry):
-        """Deliver one configured source for the ``scraper_beautifulsoup_source://`` variant.
+        """Deliver one configured source for the ``rocketride.scraper_beautifulsoup_source://`` variant.
 
         The tool variant never receives ``renderObject`` (it is only invoked on
         pipeline-source pipes), but guard anyway so a non-source endpoint falls

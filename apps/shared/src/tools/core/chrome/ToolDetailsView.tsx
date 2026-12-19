@@ -38,7 +38,7 @@
 
 import React, { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { MarkdownRenderer } from 'shell';
+import { Button, MarkdownRenderer } from 'shell';
 
 // =============================================================================
 // TYPES
@@ -152,24 +152,6 @@ const styles = {
 		fontSize: 13,
 		margin: '0 0 12px',
 		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-	installBtn: {
-		padding: '4px 14px',
-		fontSize: 12.5,
-		border: 'none',
-		borderRadius: 3,
-		background: 'var(--rr-bg-button)',
-		color: 'var(--rr-fg-button)',
-		cursor: 'pointer',
-	} as CSSProperties,
-	removeBtn: {
-		padding: '4px 14px',
-		fontSize: 12.5,
-		border: '1px solid var(--rr-border)',
-		borderRadius: 3,
-		background: 'transparent',
-		color: 'var(--rr-text-primary)',
-		cursor: 'pointer',
 	} as CSSProperties,
 	noReadme: {
 		color: 'var(--rr-text-secondary)',
@@ -288,9 +270,9 @@ export const ToolDetailsView: React.FC<ToolDetailsViewProps> = ({ tool, installe
 					</div>
 					{tool.description && <p style={styles.description}>{tool.description}</p>}
 					{installed ? (
-						<button type="button" style={styles.removeBtn} disabled={!connected} onClick={onRemove}>Remove from tools</button>
+						<Button variant="secondary" small disabled={!connected} onClick={onRemove}>Remove from modules</Button>
 					) : (
-						<button type="button" style={styles.installBtn} disabled={!connected} onClick={onInstall}>Install</button>
+						<Button variant="primary" small disabled={!connected} onClick={onInstall}>Install</Button>
 					)}
 				</div>
 			</div>

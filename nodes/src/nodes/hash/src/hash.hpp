@@ -66,7 +66,7 @@ class IFilterGlobal;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "hash"_itv;
+_const auto Type = "rocketride.hash"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details

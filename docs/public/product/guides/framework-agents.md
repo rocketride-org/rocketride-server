@@ -48,7 +48,7 @@ Wire the LLM to the node's `llm` connection and tools to `tool`, as for any
 agent. Wire each Subagent to the Manager's `crewai` connection:
 
 ```json
-{ "id": "subagent_1", "provider": "agent_crewai_subagent",
+{ "id": "subagent_1", "provider": "rocketride.agent_crewai_subagent",
   "control": [{ "classType": "crewai", "from": "manager_1" }] }
 ```
 
@@ -87,8 +87,8 @@ function calling. An example pipeline ships with the node:
 
 - You rebuild the agent in node fields (role, goal, backstory, task,
   instructions). The node does not read your CrewAI or LlamaIndex configuration.
-- The model and tools come from RocketRide connections, not from CrewAI or
-  LlamaIndex settings.
+- The model and tools come from the LLM and tool nodes wired to the agent, not
+  from CrewAI or LlamaIndex settings.
 - CrewAI runs through its ReAct tool path, not native function calling.
 - All CrewAI runs in one process share one background event loop.
 - The optional Crew Planning step needs a model that returns strict JSON. A

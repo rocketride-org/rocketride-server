@@ -61,8 +61,9 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        # A key of spaces passes the schema's "required": AWS's SDK would take a blank
-        # key as none and fall back to the engine's own AWS identity, so it is named here
+        # AWS's SDK would take a blank key as none and fall back to the engine's own AWS
+        # identity. The schema's "required" refuses an empty key or one of spaces before
+        # this line; this names one again should a key ever reach here blank
         if not str(config.get('accessKey') or '').strip() or not str(config.get('secretKey') or '').strip():
             warning("Amazon Bedrock: no AWS key: set the node's Access key and Secret key.")
 

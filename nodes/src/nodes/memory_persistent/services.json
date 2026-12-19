@@ -1,7 +1,7 @@
 {
 	"title": "Persistent Memory",
 	"version": "1.0.0",
-	"protocol": "memory_persistent://",
+	"protocol": "rocketride.memory_persistent://",
 	"classType": ["memory"],
 	"capabilities": ["experimental"],
 	"register": "filter",

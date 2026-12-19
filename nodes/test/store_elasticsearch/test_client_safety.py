@@ -135,7 +135,7 @@ def test_opensearch_is_built_with_certificate_verification_on(monkeypatch):
     opensearchpy = _opensearch_py(monkeypatch)
 
     stored = {'basic': {'password': 'pw'}}
-    _iglobal('opensearch', stored)._begin_opensearch(_resolve('opensearch', stored))
+    _iglobal('rocketride.opensearch', stored)._begin_opensearch(_resolve('rocketride.opensearch', stored))
 
     # The node's client, then the start's probe
     assert opensearchpy.OpenSearch.call_count == 2
@@ -161,13 +161,13 @@ def _begin_elasticsearch(monkeypatch, error=None):
     if error is not None:
         stub.Store.return_value.client.options.return_value.info.side_effect = error
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
-    glb = _iglobal('elasticsearch', {})
+    glb = _iglobal('rocketride.elasticsearch', {})
     glb.backend = BACKEND_ELASTICSEARCH
     if error is None:
-        glb._begin_elasticsearch(_resolve('elasticsearch', {}), {})
+        glb._begin_elasticsearch(_resolve('rocketride.elasticsearch', {}), {})
     else:
         with pytest.raises(RuntimeError, match='could not reach Elasticsearch'):
-            glb._begin_elasticsearch(_resolve('elasticsearch', {}), {})
+            glb._begin_elasticsearch(_resolve('rocketride.elasticsearch', {}), {})
     return glb, stub.Store.return_value
 
 
@@ -186,13 +186,13 @@ def _begin_opensearch(monkeypatch, error=None):
     module = types.ModuleType('nodes.store_elasticsearch.opensearch_client')
     module.OpenSearchClient = wrapper
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.opensearch_client', module)
-    glb = _iglobal('opensearch', {'auth': 'none'})
+    glb = _iglobal('rocketride.opensearch', {'auth': 'none'})
     glb.backend = BACKEND_OPENSEARCH
     if error is None:
-        glb._begin_opensearch(_resolve('opensearch', {'auth': 'none'}))
+        glb._begin_opensearch(_resolve('rocketride.opensearch', {'auth': 'none'}))
     else:
         with pytest.raises(RuntimeError, match='could not reach OpenSearch'):
-            glb._begin_opensearch(_resolve('opensearch', {'auth': 'none'}))
+            glb._begin_opensearch(_resolve('rocketride.opensearch', {'auth': 'none'}))
     return glb, client, probe
 
 
@@ -237,7 +237,7 @@ def test_the_store_closes_its_elasticsearch_client(monkeypatch):
     """The store's close closes the Elasticsearch client it built."""
     elasticsearch, module = _elasticsearch_py(monkeypatch)
 
-    store = module.Store('elasticsearch', _resolve('elasticsearch', {}), {})
+    store = module.Store('elasticsearch', _resolve('rocketride.elasticsearch', {}), {})
     store.close()
 
     elasticsearch.Elasticsearch.return_value.close.assert_called_once_with()
@@ -314,7 +314,7 @@ def test_opensearch_trusts_the_operators_ca_and_keeps_verifying(monkeypatch, ope
     opensearchpy = _opensearch_py(monkeypatch)
 
     stored = {'basic': {'password': 'pw'}}
-    _iglobal('opensearch', stored)._begin_opensearch(_resolve('opensearch', stored))
+    _iglobal('rocketride.opensearch', stored)._begin_opensearch(_resolve('rocketride.opensearch', stored))
 
     assert opensearchpy.OpenSearch.call_count == 2
     for call in opensearchpy.OpenSearch.call_args_list:
@@ -328,7 +328,7 @@ def test_without_an_operator_ca_opensearch_keeps_its_own_verification(monkeypatc
     opensearchpy = _opensearch_py(monkeypatch)
 
     stored = {'basic': {'password': 'pw'}}
-    _iglobal('opensearch', stored)._begin_opensearch(_resolve('opensearch', stored))
+    _iglobal('rocketride.opensearch', stored)._begin_opensearch(_resolve('rocketride.opensearch', stored))
 
     for call in opensearchpy.OpenSearch.call_args_list:
         assert call.kwargs['verify_certs'] is True and 'ssl_context' not in call.kwargs
@@ -337,7 +337,7 @@ def test_without_an_operator_ca_opensearch_keeps_its_own_verification(monkeypatc
 def test_a_self_managed_elasticsearch_trusts_the_operators_ca(monkeypatch, operator_ca):
     elasticsearch, module = _elasticsearch_py(monkeypatch)
 
-    config = {**_resolve('elasticsearch', {}).to_dict(), 'host': 'https://es.internal'}
+    config = {**_resolve('rocketride.elasticsearch', {}).to_dict(), 'host': 'https://es.internal'}
     module.Store('elasticsearch', config, {})
 
     assert _carries(elasticsearch.Elasticsearch.call_args.kwargs['ssl_context'], operator_ca)
@@ -356,7 +356,7 @@ def test_over_http_no_context_is_passed(monkeypatch, operator_ca):
     """A cluster over http has no certificate: no context is passed, the operator's CA set or not."""
     elasticsearch, module = _elasticsearch_py(monkeypatch)
 
-    config = {**_resolve('elasticsearch', {}).to_dict(), 'host': 'http://es.internal'}
+    config = {**_resolve('rocketride.elasticsearch', {}).to_dict(), 'host': 'http://es.internal'}
     module.Store('elasticsearch', config, {})
 
     assert 'ssl_context' not in elasticsearch.Elasticsearch.call_args.kwargs

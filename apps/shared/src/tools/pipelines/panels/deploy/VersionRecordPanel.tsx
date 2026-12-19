@@ -56,8 +56,6 @@ export interface IVersionRecordPanelProps {
 	handleValidatePipeline: ComponentProps<typeof CanvasPanel>['handleValidatePipeline'];
 	/** Whether the host is connected (canvas status affordances). */
 	isConnected: boolean;
-	/** Whether the caller holds an active subscription (canvas gating). */
-	isSubscribed?: boolean;
 	/** Server host URL for {host} placeholder replacement. */
 	serverHost?: string;
 	/** Open an external link in the host's browser. */
@@ -97,7 +95,7 @@ const S = {
  * @param props - {@link IVersionRecordPanelProps}.
  * @returns The drawer element, or null while closed.
  */
-export const VersionRecordPanel: React.FC<IVersionRecordPanelProps> = ({ open, onClose, card, pipelineName, pipeline, loadError, servicesJson, handleValidatePipeline, isConnected, isSubscribed = true, serverHost = '', onOpenLink }) => {
+export const VersionRecordPanel: React.FC<IVersionRecordPanelProps> = ({ open, onClose, card, pipelineName, pipeline, loadError, servicesJson, handleValidatePipeline, isConnected, serverHost = '', onOpenLink }) => {
 	// Default width per open: 75% of the current viewport (the DetailPanel
 	// clamps to its usable band and a persisted drag width overrides).
 	const width = useMemo(() => Math.round(window.innerWidth * DEFAULT_HOST_FRACTION), []);
@@ -111,7 +109,7 @@ export const VersionRecordPanel: React.FC<IVersionRecordPanelProps> = ({ open, o
 		<DetailPanel open onClose={onClose} title={`${pipelineName || 'Pipeline'} v${card.version}`} subtitle={subtitle} width={width} persistKey="panelVersionRecordWidth" flushBody>
 			{pipeline ? (
 				<div style={S.canvasFill}>
-					<CanvasPanel oauth2RootUrl={OAUTH_ROOT_URL} project={pipeline} servicesJson={servicesJson} handleValidatePipeline={handleValidatePipeline} isConnected={isConnected} isSubscribed={isSubscribed} serverHost={serverHost} onOpenLink={onOpenLink} isReadonly />
+					<CanvasPanel oauth2RootUrl={OAUTH_ROOT_URL} project={pipeline} servicesJson={servicesJson} handleValidatePipeline={handleValidatePipeline} isConnected={isConnected} serverHost={serverHost} onOpenLink={onOpenLink} isReadonly />
 				</div>
 			) : (
 				<div style={S.stateMessage}>{loadError ? `Failed to load version: ${loadError}` : 'Loading version…'}</div>
