@@ -59,7 +59,15 @@ test('demoteTypeOnlyValueExports: type-only rocketride exports fail as values (T
 	for (const real of ['useShellConnection', 'DocTabs', 'BxPlus', 'BxPlusSquare', 'shellApi', 'getShellApi']) {
 		assert.ok(runtimeValues.has(real), `expected runtime value export ${real}`);
 	}
-	for (const typeOnly of ['PipeException', 'TASK_STATE', 'EVENT_TYPE', 'Question', 'RocketRideClient', 'SDK_VERSION']) {
+	const typeOnlyNames = [
+		'PipeException',
+		'TASK_STATE',
+		'EVENT_TYPE',
+		'Question',
+		'RocketRideClient',
+		'SDK_VERSION',
+	];
+	for (const typeOnly of typeOnlyNames) {
 		assert.equal(runtimeValues.has(typeOnly), false, `expected type-only export ${typeOnly}`);
 	}
 
@@ -78,7 +86,14 @@ test('demoteTypeOnlyValueExports: type-only rocketride exports fail as values (T
 		'app.ts': [
 			"import { PipeException, TASK_STATE, EVENT_TYPE, Question, RocketRideClient, SDK_VERSION } from 'shell';",
 			'export function check(err: unknown, state: number) {',
-			'  return [err instanceof PipeException, state === TASK_STATE.RUNNING, EVENT_TYPE.ALL, new Question(), new RocketRideClient({}), SDK_VERSION];',
+			'  return [',
+			'    err instanceof PipeException,',
+			'    state === TASK_STATE.RUNNING,',
+			'    EVENT_TYPE.ALL,',
+			'    new Question(),',
+			'    new RocketRideClient({}),',
+			'    SDK_VERSION,',
+			'  ];',
 			'}',
 			'',
 		].join('\n'),
@@ -92,9 +107,14 @@ test('demoteTypeOnlyValueExports: type-only rocketride exports fail as values (T
 	const goodDiags = typeCheck({
 		'shell.d.ts': shellDts,
 		'app.ts': [
-			"import type { PipeException, TASK_STATE, EVENT_TYPE, Question, RocketRideClient, SDK_VERSION, createSequelize } from 'shell';",
+			'import type {',
+			'  PipeException, TASK_STATE, EVENT_TYPE, Question, RocketRideClient, SDK_VERSION, createSequelize,',
+			"} from 'shell';",
 			"import { useShellConnection, DocTabs, BxPlus, BxPlusSquare, shellApi, getShellApi } from 'shell';",
-			'export type T = [PipeException, TASK_STATE, EVENT_TYPE, Question, RocketRideClient, typeof SDK_VERSION, typeof createSequelize];',
+			'export type T = [',
+			'  PipeException, TASK_STATE, EVENT_TYPE, Question, RocketRideClient,',
+			'  typeof SDK_VERSION, typeof createSequelize,',
+			'];',
 			'export const vals = [useShellConnection, DocTabs, BxPlus, BxPlusSquare, shellApi, getShellApi];',
 			'',
 		].join('\n'),
@@ -102,7 +122,7 @@ test('demoteTypeOnlyValueExports: type-only rocketride exports fail as values (T
 	assert.deepEqual(goodDiags, []);
 });
 
-test('demoteTypeOnlyValueExports: handles bare export, mixed const, overloads, namespaces, merged decls, aliases', () => {
+test('demoteTypeOnlyValueExports: handles bare export, mixed const, overloads, namespaces, merged, aliases', () => {
 	const dts = [
 		'export function bareFn(x: string): void;',
 		'export declare const liveConst: number, typeOnlyConst: string;',
@@ -141,12 +161,17 @@ test('demoteTypeOnlyValueExports: handles bare export, mixed const, overloads, n
 	assert.ok(badDiags.every((d) => d.code === 1362));
 });
 
-test('collectValueExports: excludes import type, export type, and type-only re-exports; follows explicit extensions', () => {
+test('collectValueExports: excludes type-only imports/exports and follows explicit extensions', () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-collect-vals-'));
 	try {
 		fs.writeFileSync(
 			path.join(dir, 'mod.ts'),
-			['export const realVal = 1;', 'export class TypeOnlyClass {}', 'export type { TypeOnlyClass as ReTypeOnly };', ''].join('\n')
+			[
+				'export const realVal = 1;',
+				'export class TypeOnlyClass {}',
+				'export type { TypeOnlyClass as ReTypeOnly };',
+				'',
+			].join('\n')
 		);
 		fs.writeFileSync(path.join(dir, 'star.ts'), 'export const fromStar = 2;\n');
 		fs.writeFileSync(
@@ -194,7 +219,8 @@ test('buildShellDts: declares SHELL_API_VERSION to match dist/index.js', () => {
 
 test('buildManifest: declares every external module imported by shell.d.ts (including optional peer sequelize)', () => {
 	const shellPkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8'));
-	const sdkPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'client-typescript', 'package.json'), 'utf8'));
+	const sdkPkgPath = path.join(REPO_ROOT, 'packages', 'client-typescript', 'package.json');
+	const sdkPkg = JSON.parse(fs.readFileSync(sdkPkgPath, 'utf8'));
 	const manifest = buildManifest(shellPkg, sdkPkg, 15);
 
 	assert.equal(manifest.peerDependencies?.sequelize, sdkPkg.peerDependencies.sequelize);
@@ -241,7 +267,10 @@ test('buildManifest: declares every external module imported by shell.d.ts (incl
 	for (const spec of imported) {
 		if (spec.startsWith('.')) continue;
 		const pkgName = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];
-		assert.ok(declared.has(pkgName), `shell.d.ts imports '${spec}' but '${pkgName}' is not declared in shell.tgz package.json`);
+		assert.ok(
+			declared.has(pkgName),
+			`shell.d.ts imports '${spec}' but '${pkgName}' is not declared in shell.tgz package.json`
+		);
 	}
 });
 

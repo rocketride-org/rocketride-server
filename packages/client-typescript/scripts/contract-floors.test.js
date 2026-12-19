@@ -63,6 +63,7 @@ const {
 	normalizeEol,
 	extractBundleBody,
 	assignPinAliases,
+	classBrandLines,
 	typeFloorLines,
 	PIN_HELPER_TYPES,
 	readFloorsIn,
@@ -462,7 +463,8 @@ test('typeFloorLines: a dropped optional property of a method inline options obj
 		'export enum KindEnum { A = "a", B = "b" }',
 		'export class Api {',
 		'  constructor(_opts?: { kind?: KindEnum; role?: string }) {}',
-		'  use(opts?: { token?: string; env?: Record<string, string>; codes?: { 404?: string }; extra?: number }): void;',
+		'  use(opts?: { token?: string; env?: Record<string, string>;',
+		'    codes?: { 404?: string }; extra?: number }): void;',
 		'  use(path: string): void;',
 		'  use(_arg?: unknown): void {}',
 		'  ns = { run(_opts?: { id?: string; flag?: boolean; extra?: number }): void {} };',
@@ -479,15 +481,19 @@ test('typeFloorLines: a dropped optional property of a method inline options obj
 	// Widening an options parameter to unknown (or ...args: unknown[]) passes.
 	const widened = grown
 		.replace(
-			'use(opts?: { token?: string; env?: Record<string, string>; codes?: { 404?: string }; extra?: number }): void;',
+			'use(opts?: { token?: string; env?: Record<string, string>;\n' +
+				'    codes?: { 404?: string }; extra?: number }): void;',
 			'use(opts?: unknown): void;'
 		)
-		.replace('run(_opts?: { id?: string; flag?: boolean; extra?: number }): void {}', 'run(..._args: unknown[]): void {}');
+		.replace(
+			'run(_opts?: { id?: string; flag?: boolean; extra?: number }): void {}',
+			'run(..._args: unknown[]): void {}'
+		);
 	assert.deepEqual(typeCheck(program(widened)), []);
 	// Dropping an optional inline option on a method, nested namespace, rest-param method,
 	// array element, rewritten-string-enum method/constructor, non-last overload, or numeric key fails.
 	assert.match(
-		typeCheck(program(grown.replace('env?: Record<string, string>; ', ''))).join('\n'),
+		typeCheck(program(grown.replace('env?: Record<string, string>;', ''))).join('\n'),
 		/Type 'true' is not assignable to type '"use\.env"'/
 	);
 	assert.match(
@@ -507,11 +513,25 @@ test('typeFloorLines: a dropped optional property of a method inline options obj
 		/Type 'true' is not assignable to type '"send\.mimetype"'/
 	);
 	assert.match(
-		typeCheck(program(grown.replace('ask(_opts?: { kind?: KindEnum; role?: string })', 'ask(_opts?: { kind?: KindEnum })'))).join('\n'),
+		typeCheck(
+			program(
+				grown.replace(
+					'ask(_opts?: { kind?: KindEnum; role?: string })',
+					'ask(_opts?: { kind?: KindEnum })'
+				)
+			)
+		).join('\n'),
 		/Type 'true' is not assignable to type '"ask\.role"'/
 	);
 	assert.match(
-		typeCheck(program(grown.replace('constructor(_opts?: { kind?: KindEnum; role?: string })', 'constructor(_opts?: { kind?: KindEnum })'))).join('\n'),
+		typeCheck(
+			program(
+				grown.replace(
+					'constructor(_opts?: { kind?: KindEnum; role?: string })',
+					'constructor(_opts?: { kind?: KindEnum })'
+				)
+			)
+		).join('\n'),
 		/Type 'true' is not assignable to type '"Api\.role"'/
 	);
 	assert.match(
@@ -528,11 +548,14 @@ test('typeFloorLines: narrowing method parameters or exported input interfaces f
 		'export interface Event { event: string; opt?: number; [k: string]: unknown }',
 		'export interface Tx { query(opts: { id?: string }): void; query(sql: string): void }',
 		'export declare class Item { label: string }',
+		'export declare class SubItem extends Item { tag: string }',
 		'export declare class StaticHelper { static validate(ref: Ref): void }',
 		'export declare class Api {',
 		'  static normalize(uri: string): string;',
 		'  getToken(opts: { projectId: string; source: string; teamId?: string }): Promise<string>;',
-		'  use(opts?: { app?: Ref; item?: Item; deep?: { a: { b: { c: { k?: KindEnum | number; item?: Item } } } } }): void;',
+		'  use(opts?: { app?: Ref; item?: Item; sub?: SubItem;',
+		'    deep?: { a: { b: { c: { k?: KindEnum | number; item?: Item } } } } }): void;',
+		'  inlineObj(opts: { label: string }): void;',
 		'  send(ev: Event): void;',
 		'  variadic(...args: string[]): void;',
 		'  accept(x: unknown): void;',
@@ -550,32 +573,46 @@ test('typeFloorLines: narrowing method parameters or exported input interfaces f
 		'check.ts': [
 			"import type * as FrozenNs from './frozen';",
 			"import type * as CurrentNs from './live';",
-			"import type { Item as Frozen_Item, Api as Frozen_Api } from './frozen';",
-			"import type { Item as Current_Item, Api as Current_Api, KindEnum as Current_KindEnum } from './live';",
+			"import type { Item as Frozen_Item, SubItem as Frozen_SubItem, Api as Frozen_Api } from './frozen';",
+			'import type {',
+			'  Item as Current_Item, SubItem as Current_SubItem, Api as Current_Api, KindEnum as Current_KindEnum,',
+			"} from './live';",
 			PIN_HELPER_TYPES,
-			'type _FPairs = [Frozen_Item, Current_Item];',
-			'type _CPairs = [Current_Item, Current_Item];',
+			...classBrandLines('./frozen', [
+				{ declName: 'Item', brandId: 'Item' },
+				{ declName: 'SubItem', brandId: 'SubItem' },
+			]),
+			'type _FPairs = [Frozen_Item, Current_Item] | [Frozen_SubItem, Current_SubItem];',
+			'type _CPairs = [Current_Item, Current_Item] | [Current_SubItem, Current_SubItem];',
 			'type _EPairs = [Current_KindEnum, string];',
-			'const _floor_n: _StrictSurface<typeof FrozenNs, _FPairs> = {} as _StrictSurface<typeof CurrentNs, _CPairs, _EPairs>;',
+			'const _floor_n: _StrictSurface<typeof FrozenNs, _FPairs> = ' +
+				'{} as _StrictSurface<typeof CurrentNs, _CPairs, _EPairs>;',
 			'void _floor_n;',
+			...typeFloorLines('Item', 'Item', 0, { fPairs: '_FPairs', cPairs: '_CPairs', ePairs: '_EPairs' }),
+			...typeFloorLines('SubItem', 'SubItem', 0, { fPairs: '_FPairs', cPairs: '_CPairs', ePairs: '_EPairs' }),
 			...typeFloorLines('Api', 'Api', 0, { fPairs: '_FPairs', cPairs: '_CPairs', ePairs: '_EPairs' }),
 			'export {};',
 			'',
 		].join('\n'),
 	});
-	// Additive growth passes (extra optional field, class with private + added method,
-	// rewritten string enum in unions/callbacks/containers/depth-4, extra trailing overload on Tx.query, extra optional param).
+	// Additive growth passes (extra optional field, class with private + added required field/method,
+	// subclass inheritance, rewritten string enum in unions/callbacks/containers/depth-4, extra overload).
 	const grown = [
 		'export enum KindEnum { A = "a", B = "b" }',
 		'export interface Ref { appId?: string; pipe: string; version?: number; extra?: boolean }',
 		'export interface Event { event: string; opt?: number; [k: string]: unknown }',
 		'export interface Tx { query(opts: { id?: string }): void; query(sql: string): void; query(n: number): void }',
-		'export class Item { label = ""; private secret = 1; added(): number { return this.secret; } }',
+		'export class Item { label = ""; req = 1; private secret = 1; added(): number { return this.secret; } }',
+		'export class SubItem extends Item { tag = ""; extra = true; }',
 		'export class StaticHelper { static validate(_ref: Ref): void {} }',
 		'export class Api {',
 		'  static normalize(uri: string): string { return uri; }',
-		'  async getToken(_opts: { projectId: string; source: string; teamId?: string; extra?: boolean }, _more?: number): Promise<string> { return ""; }',
-		'  use(_opts?: { app?: Ref; item?: Item; deep?: { a: { b: { c: { k?: KindEnum | number; item?: Item } } } } }): void {}',
+		'  async getToken(',
+		'    _opts: { projectId: string; source: string; teamId?: string; extra?: boolean }, _more?: number',
+		'  ): Promise<string> { return ""; }',
+		'  use(_opts?: { app?: Ref; item?: Item; sub?: SubItem;',
+		'    deep?: { a: { b: { c: { k?: KindEnum | number; item?: Item } } } } }): void {}',
+		'  inlineObj(_opts: { label: string }): void {}',
 		'  send(_ev: Event): void {}',
 		'  variadic(..._args: string[]): void {}',
 		'  accept(_x: unknown): void {}',
@@ -588,6 +625,35 @@ test('typeFloorLines: narrowing method parameters or exported input interfaces f
 		'',
 	].join('\n');
 	assert.deepEqual(typeCheck(program(grown)), []);
+	// Compatible class growth without privates does not exempt an unrelated inline object
+	// that shares the frozen class's shape from failing when a new required property is added.
+	const publicClassGrown = grown.replace(
+		'export class Item { label = ""; req = 1; private secret = 1; added(): number { return this.secret; } }',
+		'export class Item { label = ""; req = 1; }'
+	);
+	assert.deepEqual(typeCheck(program(publicClassGrown)), []);
+	assert.match(
+		typeCheck(
+			program(
+				publicClassGrown.replace(
+					'inlineObj(_opts: { label: string }): void {}',
+					'inlineObj(_opts: { label: string; req: number }): void {}'
+				)
+			)
+		).join('\n'),
+		/inlineObj/
+	);
+	assert.match(
+		typeCheck(
+			program(
+				grown.replace(
+					'inlineObj(_opts: { label: string }): void {}',
+					'inlineObj(_opts: { label: string; req: number }): void {}'
+				)
+			)
+		).join('\n'),
+		/inlineObj/
+	);
 	// Narrowing a method param property to a literal or making an optional field required fails.
 	assert.match(typeCheck(program(grown.replace('projectId: string', "projectId: 'only'"))).join('\n'), /getToken/);
 	assert.match(typeCheck(program(grown.replace('teamId?: string', 'teamId: string'))).join('\n'), /getToken/);

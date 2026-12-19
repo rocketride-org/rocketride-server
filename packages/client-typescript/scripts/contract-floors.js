@@ -261,34 +261,44 @@ function assignPinAliases(pins) {
  *    additive class/enum growth stays compatible.
  */
 const PIN_HELPER_TYPES = [
-	'type _AllKeys<T> = T extends unknown ? keyof T : never;',
+	'declare interface _ClsBrandRegistry {}',
+	'type _ClsBrandKey = keyof _ClsBrandRegistry;',
+	'type _AllKeys<T> = T extends unknown ? Exclude<keyof T, _ClsBrandKey> : never;',
 	'type _NeverKeys<T> = Exclude<{ [K in keyof T]: [T[K]] extends [never] ? K : never }[keyof T], undefined>;',
 	'type _Overlap<C, F> = C extends unknown ? ([C & F] extends [never] ? never : ' +
 		'[_NeverKeys<C & F>] extends [never] ? C : never) : never;',
 	'type _Served<C, F> = [Extract<C, F>] extends [never] ? _Overlap<C, F> : Extract<C, F>;',
-	'type _KnownKeys<T> = { [K in keyof T]: string extends K ? never : number extends K ? never : ' +
-		'symbol extends K ? never : K }[keyof T];',
+	'type _KnownKeys<T> = { [K in Exclude<keyof T, _ClsBrandKey>]: string extends K ? never : ' +
+		'number extends K ? never : symbol extends K ? never : K }[Exclude<keyof T, _ClsBrandKey>];',
 	'type _SkipDeep<T> = 0 extends 1 & T ? true : [T] extends [never] ? true : ' +
 		'T extends string | number | boolean | symbol | bigint | null | undefined | void | Date | RegExp | ' +
 		'Promise<any> | Map<any, any> | Set<any> | WeakMap<any, any> | WeakSet<any> | readonly any[] | ' +
 		'ArrayBuffer | ArrayBufferView ? true : false;',
 	'type _ObjKeys<T> = T extends unknown ? (_SkipDeep<T> extends true ? never : _KnownKeys<T>) : never;',
-	"type _IsPureArray<T extends readonly unknown[]> = number extends T['length'] ? ('0' extends keyof T ? false : true) : false;",
+	"type _IsPureArray<T extends readonly unknown[]> = number extends T['length'] ? " +
+		"('0' extends keyof T ? false : true) : false;",
 	'type _Overloads<T> = ' +
-		'T extends { (...a: infer A1): infer R1; (...a: infer A2): infer R2; (...a: infer A3): infer R3; (...a: infer A4): infer R4; (...a: infer A5): infer R5; (...a: infer A6): infer R6 } ? ' +
-		'((...a: A1) => R1) | ((...a: A2) => R2) | ((...a: A3) => R3) | ((...a: A4) => R4) | ((...a: A5) => R5) | ((...a: A6) => R6) : ' +
-		'T extends { (...a: infer A1): infer R1; (...a: infer A2): infer R2; (...a: infer A3): infer R3; (...a: infer A4): infer R4 } ? ' +
+		'T extends { (...a: infer A1): infer R1; (...a: infer A2): infer R2; (...a: infer A3): infer R3; ' +
+		'(...a: infer A4): infer R4; (...a: infer A5): infer R5; (...a: infer A6): infer R6 } ? ' +
+		'((...a: A1) => R1) | ((...a: A2) => R2) | ((...a: A3) => R3) | ' +
+		'((...a: A4) => R4) | ((...a: A5) => R5) | ((...a: A6) => R6) : ' +
+		'T extends { (...a: infer A1): infer R1; (...a: infer A2): infer R2; ' +
+		'(...a: infer A3): infer R3; (...a: infer A4): infer R4 } ? ' +
 		'((...a: A1) => R1) | ((...a: A2) => R2) | ((...a: A3) => R3) | ((...a: A4) => R4) : ' +
 		'T extends { (...a: infer A1): infer R1; (...a: infer A2): infer R2; (...a: infer A3): infer R3 } ? ' +
 		'((...a: A1) => R1) | ((...a: A2) => R2) | ((...a: A3) => R3) : ' +
-		'T extends { (...a: infer A1): infer R1; (...a: infer A2): infer R2 } ? ((...a: A1) => R1) | ((...a: A2) => R2) : ' +
+		'T extends { (...a: infer A1): infer R1; (...a: infer A2): infer R2 } ? ' +
+		'((...a: A1) => R1) | ((...a: A2) => R2) : ' +
 		'T extends (...a: infer A1) => infer R1 ? (...a: A1) => R1 : never;',
 	'type _CtorOverloads<T> = ' +
-		'T extends { new (...a: infer A1): infer R1; new (...a: infer A2): infer R2; new (...a: infer A3): infer R3; new (...a: infer A4): infer R4 } ? ' +
+		'T extends { new (...a: infer A1): infer R1; new (...a: infer A2): infer R2; ' +
+		'new (...a: infer A3): infer R3; new (...a: infer A4): infer R4 } ? ' +
 		'(new (...a: A1) => R1) | (new (...a: A2) => R2) | (new (...a: A3) => R3) | (new (...a: A4) => R4) : ' +
-		'T extends { new (...a: infer A1): infer R1; new (...a: infer A2): infer R2; new (...a: infer A3): infer R3 } ? ' +
+		'T extends { new (...a: infer A1): infer R1; new (...a: infer A2): infer R2; ' +
+		'new (...a: infer A3): infer R3 } ? ' +
 		'(new (...a: A1) => R1) | (new (...a: A2) => R2) | (new (...a: A3) => R3) : ' +
-		'T extends { new (...a: infer A1): infer R1; new (...a: infer A2): infer R2 } ? (new (...a: A1) => R1) | (new (...a: A2) => R2) : ' +
+		'T extends { new (...a: infer A1): infer R1; new (...a: infer A2): infer R2 } ? ' +
+		'(new (...a: A1) => R1) | (new (...a: A2) => R2) : ' +
 		'T extends abstract new (...a: infer A1) => infer R1 ? abstract new (...a: A1) => R1 : never;',
 	'type _DroppedTuple<FP extends readonly unknown[], CP extends readonly unknown[], D extends unknown[]> = ' +
 		'FP extends readonly [] ? never : ' +
@@ -298,15 +308,19 @@ const PIN_HELPER_TYPES = [
 		'FP extends readonly [(infer F0)?, ...infer FR] ? ' +
 		'(CP extends readonly [] ? _ObjKeys<NonNullable<F0>> | _DroppedTuple<FR, [], D> : ' +
 		'_IsPureArray<CP> extends true ? ' +
-		'(unknown extends CP[number] ? never : _DroppedKeys<NonNullable<F0>, NonNullable<CP[number]>, D>) | _DroppedTuple<FR, CP, D> : ' +
+		'(unknown extends CP[number] ? never : ' +
+		'_DroppedKeys<NonNullable<F0>, NonNullable<CP[number]>, D>) | _DroppedTuple<FR, CP, D> : ' +
 		'CP extends readonly [(infer C0)?, ...infer CR] ? ' +
-		'(unknown extends C0 ? never : _DroppedKeys<NonNullable<F0>, NonNullable<C0>, D>) | _DroppedTuple<FR, CR, D> : never) : never;',
+		'(unknown extends C0 ? never : ' +
+		'_DroppedKeys<NonNullable<F0>, NonNullable<C0>, D>) | _DroppedTuple<FR, CR, D> : never) : never;',
 	'type _EvalDropped<D> = [D] extends [never] ? true : [D];',
 	'type _PickDropped<R> = true extends R ? never : R extends [infer K] ? K : never;',
 	'type _BivariantCall<CO, FO> = CO extends (...a: infer CP) => infer CR ? ' +
-		'(FO extends (...a: infer FP) => infer FR ? ({ _(...a: CP): CR } extends { _(...a: FP): FR } ? CO : never) : never) : never;',
+		'(FO extends (...a: infer FP) => infer FR ? ' +
+		'({ _(...a: CP): CR } extends { _(...a: FP): FR } ? CO : never) : never) : never;',
 	'type _BivariantCtor<CO, FO> = CO extends abstract new (...a: infer CP) => infer CR ? ' +
-		'(FO extends abstract new (...a: infer FP) => infer FR ? ({ _(...a: CP): CR } extends { _(...a: FP): FR } ? CO : never) : never) : never;',
+		'(FO extends abstract new (...a: infer FP) => infer FR ? ' +
+		'({ _(...a: CP): CR } extends { _(...a: FP): FR } ? CO : never) : never) : never;',
 	'type _ServedCall<CO, FO> = [Extract<CO, FO>] extends [never] ? _BivariantCall<CO, FO> : Extract<CO, FO>;',
 	'type _ServedCtor<CO, FO> = [Extract<CO, FO>] extends [never] ? _BivariantCtor<CO, FO> : Extract<CO, FO>;',
 	'type _EvalOverload<FP extends readonly unknown[], S, D extends unknown[]> = ' +
@@ -314,12 +328,14 @@ const PIN_HELPER_TYPES = [
 	'type _EvalCtor<FP extends readonly unknown[], S, D extends unknown[]> = ' +
 		'S extends abstract new (...args: infer CP) => any ? _EvalDropped<_DroppedTuple<FP, CP, D>> : never;',
 	'type _DroppedOverloads<FO, CO, D extends unknown[]> = FO extends (...args: infer FP) => any ? ' +
-		'([_ServedCall<CO, FO>] extends [never] ? never : _PickDropped<_EvalOverload<FP, _ServedCall<CO, FO>, D>>) : never;',
+		'([_ServedCall<CO, FO>] extends [never] ? never : ' +
+		'_PickDropped<_EvalOverload<FP, _ServedCall<CO, FO>, D>>) : never;',
 	'type _DroppedCtors<FO, CO, D extends unknown[]> = FO extends abstract new (...args: infer FP) => any ? ' +
-		'([_ServedCtor<CO, FO>] extends [never] ? never : _PickDropped<_EvalCtor<FP, _ServedCtor<CO, FO>, D>>) : never;',
+		'([_ServedCtor<CO, FO>] extends [never] ? never : ' +
+		'_PickDropped<_EvalCtor<FP, _ServedCtor<CO, FO>, D>>) : never;',
 	'type _DroppedKeys<F, C, D extends unknown[] = [1, 1, 1]> = F extends unknown ? ' +
 		'([_Served<C, F>] extends [never] ? never : unknown extends _Served<C, F> ? never : ' +
-		'Exclude<keyof F, _AllKeys<_Served<C, F>>> | ' +
+		'Exclude<keyof F, _ClsBrandKey | _AllKeys<_Served<C, F>>> | ' +
 		'(D extends [unknown, ...infer Next] ? ' +
 		'_DroppedOverloads<_Overloads<F>, _Overloads<_Served<C, F>>, Next> | ' +
 		'_DroppedCtors<_CtorOverloads<F>, _CtorOverloads<_Served<C, F>>, Next> | ' +
@@ -327,8 +343,10 @@ const PIN_HELPER_TYPES = [
 		'(unknown extends CE ? never : _DroppedKeys<NonNullable<FE>, NonNullable<CE>, Next>) : never) : never) | ' +
 		'(_SkipDeep<F> extends true ? never : _SkipDeep<_Served<C, F>> extends true ? never : ' +
 		'{ [K in _KnownKeys<F> & keyof _Served<C, F>]: ' +
-		'(unknown extends _Served<C, F>[K] ? never : _DroppedKeys<NonNullable<F[K]>, NonNullable<_Served<C, F>[K]>, Next>) extends infer R ? ' +
-		'R extends string | number ? `${K & (string | number)}.${R}` : never : never }[_KnownKeys<F> & keyof _Served<C, F>]) : never)) : never;',
+		'(unknown extends _Served<C, F>[K] ? never : ' +
+		'_DroppedKeys<NonNullable<F[K]>, NonNullable<_Served<C, F>[K]>, Next>) extends infer R ? ' +
+		'R extends string | number ? `${K & (string | number)}.${R}` : never : never }' +
+		'[_KnownKeys<F> & keyof _Served<C, F>]) : never)) : never;',
 	'type _U2I<U> = (U extends any ? (k: U) => void : never) extends (k: infer I) => void ? I : never;',
 	'type _LookupPair<T, P> = P extends [infer From, infer To] ? ' +
 		'([keyof From] extends [never] ? never : [keyof T, keyof From] extends [keyof From, keyof T] ? ' +
@@ -339,7 +357,8 @@ const PIN_HELPER_TYPES = [
 		'(...a: { [K in keyof A]: _Swap<A[K], P, EP, D> }) => _Swap<R, P, EP, D> : never;',
 	'type _SwapCtor<O, P, EP, D extends unknown[]> = O extends abstract new (...a: infer A) => infer R ? ' +
 		'abstract new (...a: { [K in keyof A]: _Swap<A[K], P, EP, D> }) => _Swap<R, P, EP, D> : never;',
-	'type _SwapObj<T, P, EP, D extends unknown[]> = [keyof T] extends [never] ? unknown : { [K in keyof T]: _Swap<T[K], P, EP, D> };',
+	'type _SwapObj<T, P, EP, D extends unknown[]> = [Exclude<keyof T, _ClsBrandKey>] extends [never] ? ' +
+		'unknown : { [K in keyof T as Exclude<K, _ClsBrandKey>]: _Swap<T[K], P, EP, D> };',
 	'type _SwapBranch<T, P, EP, D extends unknown[]> = [_LookupPair<T, P>] extends [never] ? (' +
 		'D extends [unknown, ...infer Next] ? (' +
 		'[_Overloads<T>] extends [never] ? (' +
@@ -350,8 +369,10 @@ const PIN_HELPER_TYPES = [
 		'T extends ReadonlyMap<infer K, infer V> ? ReadonlyMap<_Swap<K, P, EP, Next>, _Swap<V, P, EP, Next>> : ' +
 		'T extends ReadonlySet<infer U> ? ReadonlySet<_Swap<U, P, EP, Next>> : ' +
 		'T extends readonly any[] ? { [K in keyof T]: _Swap<T[K], P, EP, Next> } : ' +
-		'T extends string | number | boolean | symbol | bigint | null | undefined | void | Date | RegExp | ArrayBuffer | ArrayBufferView ? T : ' +
-		'[keyof T] extends [never] ? T : { [K in keyof T]: _Swap<T[K], P, EP, Next> }) : ' +
+		'T extends string | number | boolean | symbol | bigint | null | undefined | void | Date | RegExp | ' +
+		'ArrayBuffer | ArrayBufferView ? T : ' +
+		'[Exclude<keyof T, _ClsBrandKey>] extends [never] ? T : ' +
+		'{ [K in keyof T as Exclude<K, _ClsBrandKey>]: _Swap<T[K], P, EP, Next> }) : ' +
 		'_U2I<_SwapCtor<_CtorOverloads<T>, P, EP, Next>> & _SwapObj<T, P, EP, Next>) : ' +
 		'_U2I<_SwapCall<_Overloads<T>, P, EP, Next>> & _SwapObj<T, P, EP, Next>) : T) : ' +
 		'_LookupPair<T, P> extends [infer R] ? R : T;',
@@ -359,22 +380,59 @@ const PIN_HELPER_TYPES = [
 		'0 extends 1 & T ? T : [T] extends [never] ? T : unknown extends T ? T : ' +
 		'[P, EP] extends [never, never] ? T : ' +
 		'[_LookupEnum<T, EP>] extends [never] ? (T extends unknown ? _SwapBranch<T, P, EP, D> : never) : ' +
-		'D extends [unknown, ...infer Next] ? (_LookupEnum<T, EP> extends [infer To, infer Rest] ? To | _Swap<Rest, P, EP, Next> : T) : T;',
-	'type _StrictCall<T, P, EP> = T extends (...a: infer A) => infer R ? (args: { [K in keyof A]: _Swap<A[K], P, EP> }) => R : never;',
-	'type _StrictCtor<T, P, EP> = T extends abstract new (...a: infer A) => infer R ? (args: { [K in keyof A]: _Swap<A[K], P, EP> }) => R : never;',
+		'D extends [unknown, ...infer Next] ? ' +
+		'(_LookupEnum<T, EP> extends [infer To, infer Rest] ? To | _Swap<Rest, P, EP, Next> : T) : T;',
+	'type _StrictCall<T, P, EP> = T extends (...a: infer A) => infer R ? ' +
+		'(args: { [K in keyof A]: _Swap<A[K], P, EP> }) => R : never;',
+	'type _StrictCtor<T, P, EP> = T extends abstract new (...a: infer A) => infer R ? ' +
+		'(args: { [K in keyof A]: _Swap<A[K], P, EP> }) => R : never;',
 	'type _StrictFns<T, P, EP> = [_Overloads<T>] extends [never] ? never : _U2I<_StrictCall<_Overloads<T>, P, EP>>;',
-	'type _StrictCtors<T, P, EP> = [_CtorOverloads<T>] extends [never] ? never : _U2I<_StrictCtor<_CtorOverloads<T>, P, EP>>;',
+	'type _StrictCtors<T, P, EP> = ' +
+		'[_CtorOverloads<T>] extends [never] ? never : _U2I<_StrictCtor<_CtorOverloads<T>, P, EP>>;',
 	'type _StrictSurface<T, P = never, EP = never, D extends unknown[] = [1, 1]> = ' +
 		'0 extends 1 & T ? unknown : [T] extends [never] ? never : ' +
 		'T extends unknown ? (D extends [unknown, ...infer Next] ? (' +
 		'_SkipDeep<T> extends true ? unknown : T extends (...a: any) => any ? unknown : ' +
-		'{ [K in keyof T as string extends K ? never : number extends K ? never : symbol extends K ? never : K]: ' +
+		'{ [K in keyof T as K extends _ClsBrandKey ? never : string extends K ? never : ' +
+		'number extends K ? never : symbol extends K ? never : K]: ' +
 		'[NonNullable<T[K]>] extends [never] ? unknown : ' +
 		'[_Overloads<NonNullable<T[K]>>] extends [never] ? ' +
 		'([_CtorOverloads<NonNullable<T[K]>>] extends [never] ? _StrictSurface<NonNullable<T[K]>, P, EP, Next> : ' +
-		'{ _ctors: _StrictCtors<NonNullable<T[K]>, P, EP>; _statics: _StrictSurface<Omit<NonNullable<T[K]>, \'prototype\'>, P, EP, Next> }) : ' +
+		'{ _ctors: _StrictCtors<NonNullable<T[K]>, P, EP>; ' +
+		"_statics: _StrictSurface<Omit<NonNullable<T[K]>, 'prototype'>, P, EP, Next> }) : " +
 		'_StrictFns<NonNullable<T[K]>, P, EP> }) : unknown) : never;',
 ].join('\n');
+
+/**
+ * Emit unique-symbol declaration-merging brands for frozen exported classes so
+ * `_LookupPair` matches only the actual frozen class declaration and never an
+ * unrelated inline object or interface that happens to share its public shape.
+ * Each brand property is optional so covariant assignability (`_t_`, `_floor_v`)
+ * still passes, and registered in `_ClsBrandRegistry` so key-retention helpers
+ * ignore it.
+ *
+ * @param {string} modulePath - Module specifier of the frozen `.d.ts`.
+ * @param {{ declName: string, brandId: string }[]} entries - Frozen class declarations.
+ * @returns {string[]} Generated TypeScript lines.
+ */
+function classBrandLines(modulePath, entries) {
+	if (entries.length === 0) return [];
+	const lines = [];
+	for (const { brandId } of entries) {
+		lines.push(`declare const _cls_${brandId}: unique symbol;`);
+	}
+	lines.push('declare interface _ClsBrandRegistry {');
+	for (const { brandId } of entries) {
+		lines.push(`\treadonly [_cls_${brandId}]: true;`);
+	}
+	lines.push('}');
+	lines.push(`declare module '${modulePath}' {`);
+	for (const { declName, brandId } of entries) {
+		lines.push(`\tinterface ${declName} { readonly [_cls_${brandId}]?: true; }`);
+	}
+	lines.push('}');
+	return lines;
+}
 
 /**
  * The four assertions of one type pin. Generic floors are applied at the
@@ -523,6 +581,7 @@ module.exports = {
 	normalizeEol,
 	extractBundleBody,
 	assignPinAliases,
+	classBrandLines,
 	typeFloorLines,
 	PIN_HELPER_TYPES,
 	readFloorsIn,

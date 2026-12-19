@@ -472,11 +472,13 @@ import type { AppRailVersion as Current_AppRailVersion } from './client/index.js
 import type { DeployTeamRef as Frozen_DeployTeamRef } from '../contract/versions/v2.0';
 import type { DeployTeamRef as Current_DeployTeamRef } from './client/index.js';
 
-type _AllKeys<T> = T extends unknown ? keyof T : never;
+declare interface _ClsBrandRegistry {}
+type _ClsBrandKey = keyof _ClsBrandRegistry;
+type _AllKeys<T> = T extends unknown ? Exclude<keyof T, _ClsBrandKey> : never;
 type _NeverKeys<T> = Exclude<{ [K in keyof T]: [T[K]] extends [never] ? K : never }[keyof T], undefined>;
 type _Overlap<C, F> = C extends unknown ? ([C & F] extends [never] ? never : [_NeverKeys<C & F>] extends [never] ? C : never) : never;
 type _Served<C, F> = [Extract<C, F>] extends [never] ? _Overlap<C, F> : Extract<C, F>;
-type _KnownKeys<T> = { [K in keyof T]: string extends K ? never : number extends K ? never : symbol extends K ? never : K }[keyof T];
+type _KnownKeys<T> = { [K in Exclude<keyof T, _ClsBrandKey>]: string extends K ? never : number extends K ? never : symbol extends K ? never : K }[Exclude<keyof T, _ClsBrandKey>];
 type _SkipDeep<T> = 0 extends 1 & T ? true : [T] extends [never] ? true : T extends string | number | boolean | symbol | bigint | null | undefined | void | Date | RegExp | Promise<any> | Map<any, any> | Set<any> | WeakMap<any, any> | WeakSet<any> | readonly any[] | ArrayBuffer | ArrayBufferView ? true : false;
 type _ObjKeys<T> = T extends unknown ? (_SkipDeep<T> extends true ? never : _KnownKeys<T>) : never;
 type _IsPureArray<T extends readonly unknown[]> = number extends T['length'] ? ('0' extends keyof T ? false : true) : false;
@@ -493,20 +495,48 @@ type _EvalOverload<FP extends readonly unknown[], S, D extends unknown[]> = S ex
 type _EvalCtor<FP extends readonly unknown[], S, D extends unknown[]> = S extends abstract new (...args: infer CP) => any ? _EvalDropped<_DroppedTuple<FP, CP, D>> : never;
 type _DroppedOverloads<FO, CO, D extends unknown[]> = FO extends (...args: infer FP) => any ? ([_ServedCall<CO, FO>] extends [never] ? never : _PickDropped<_EvalOverload<FP, _ServedCall<CO, FO>, D>>) : never;
 type _DroppedCtors<FO, CO, D extends unknown[]> = FO extends abstract new (...args: infer FP) => any ? ([_ServedCtor<CO, FO>] extends [never] ? never : _PickDropped<_EvalCtor<FP, _ServedCtor<CO, FO>, D>>) : never;
-type _DroppedKeys<F, C, D extends unknown[] = [1, 1, 1]> = F extends unknown ? ([_Served<C, F>] extends [never] ? never : unknown extends _Served<C, F> ? never : Exclude<keyof F, _AllKeys<_Served<C, F>>> | (D extends [unknown, ...infer Next] ? _DroppedOverloads<_Overloads<F>, _Overloads<_Served<C, F>>, Next> | _DroppedCtors<_CtorOverloads<F>, _CtorOverloads<_Served<C, F>>, Next> | (F extends readonly (infer FE)[] ? (_Served<C, F> extends readonly (infer CE)[] ? (unknown extends CE ? never : _DroppedKeys<NonNullable<FE>, NonNullable<CE>, Next>) : never) : never) | (_SkipDeep<F> extends true ? never : _SkipDeep<_Served<C, F>> extends true ? never : { [K in _KnownKeys<F> & keyof _Served<C, F>]: (unknown extends _Served<C, F>[K] ? never : _DroppedKeys<NonNullable<F[K]>, NonNullable<_Served<C, F>[K]>, Next>) extends infer R ? R extends string | number ? `${K & (string | number)}.${R}` : never : never }[_KnownKeys<F> & keyof _Served<C, F>]) : never)) : never;
+type _DroppedKeys<F, C, D extends unknown[] = [1, 1, 1]> = F extends unknown ? ([_Served<C, F>] extends [never] ? never : unknown extends _Served<C, F> ? never : Exclude<keyof F, _ClsBrandKey | _AllKeys<_Served<C, F>>> | (D extends [unknown, ...infer Next] ? _DroppedOverloads<_Overloads<F>, _Overloads<_Served<C, F>>, Next> | _DroppedCtors<_CtorOverloads<F>, _CtorOverloads<_Served<C, F>>, Next> | (F extends readonly (infer FE)[] ? (_Served<C, F> extends readonly (infer CE)[] ? (unknown extends CE ? never : _DroppedKeys<NonNullable<FE>, NonNullable<CE>, Next>) : never) : never) | (_SkipDeep<F> extends true ? never : _SkipDeep<_Served<C, F>> extends true ? never : { [K in _KnownKeys<F> & keyof _Served<C, F>]: (unknown extends _Served<C, F>[K] ? never : _DroppedKeys<NonNullable<F[K]>, NonNullable<_Served<C, F>[K]>, Next>) extends infer R ? R extends string | number ? `${K & (string | number)}.${R}` : never : never }[_KnownKeys<F> & keyof _Served<C, F>]) : never)) : never;
 type _U2I<U> = (U extends any ? (k: U) => void : never) extends (k: infer I) => void ? I : never;
 type _LookupPair<T, P> = P extends [infer From, infer To] ? ([keyof From] extends [never] ? never : [keyof T, keyof From] extends [keyof From, keyof T] ? ([T, From] extends [From, T] ? [To] : never) : never) : never;
 type _LookupEnum<T, EP> = string extends T ? never : (EP extends [infer From, infer To] ? ([From] extends [T] ? [To, Exclude<T, From>] : never) : never);
 type _SwapCall<O, P, EP, D extends unknown[]> = O extends (...a: infer A) => infer R ? (...a: { [K in keyof A]: _Swap<A[K], P, EP, D> }) => _Swap<R, P, EP, D> : never;
 type _SwapCtor<O, P, EP, D extends unknown[]> = O extends abstract new (...a: infer A) => infer R ? abstract new (...a: { [K in keyof A]: _Swap<A[K], P, EP, D> }) => _Swap<R, P, EP, D> : never;
-type _SwapObj<T, P, EP, D extends unknown[]> = [keyof T] extends [never] ? unknown : { [K in keyof T]: _Swap<T[K], P, EP, D> };
-type _SwapBranch<T, P, EP, D extends unknown[]> = [_LookupPair<T, P>] extends [never] ? (D extends [unknown, ...infer Next] ? ([_Overloads<T>] extends [never] ? ([_CtorOverloads<T>] extends [never] ? (T extends Promise<infer U> ? Promise<_Swap<U, P, EP, Next>> : T extends Map<infer K, infer V> ? Map<_Swap<K, P, EP, Next>, _Swap<V, P, EP, Next>> : T extends Set<infer U> ? Set<_Swap<U, P, EP, Next>> : T extends ReadonlyMap<infer K, infer V> ? ReadonlyMap<_Swap<K, P, EP, Next>, _Swap<V, P, EP, Next>> : T extends ReadonlySet<infer U> ? ReadonlySet<_Swap<U, P, EP, Next>> : T extends readonly any[] ? { [K in keyof T]: _Swap<T[K], P, EP, Next> } : T extends string | number | boolean | symbol | bigint | null | undefined | void | Date | RegExp | ArrayBuffer | ArrayBufferView ? T : [keyof T] extends [never] ? T : { [K in keyof T]: _Swap<T[K], P, EP, Next> }) : _U2I<_SwapCtor<_CtorOverloads<T>, P, EP, Next>> & _SwapObj<T, P, EP, Next>) : _U2I<_SwapCall<_Overloads<T>, P, EP, Next>> & _SwapObj<T, P, EP, Next>) : T) : _LookupPair<T, P> extends [infer R] ? R : T;
+type _SwapObj<T, P, EP, D extends unknown[]> = [Exclude<keyof T, _ClsBrandKey>] extends [never] ? unknown : { [K in keyof T as Exclude<K, _ClsBrandKey>]: _Swap<T[K], P, EP, D> };
+type _SwapBranch<T, P, EP, D extends unknown[]> = [_LookupPair<T, P>] extends [never] ? (D extends [unknown, ...infer Next] ? ([_Overloads<T>] extends [never] ? ([_CtorOverloads<T>] extends [never] ? (T extends Promise<infer U> ? Promise<_Swap<U, P, EP, Next>> : T extends Map<infer K, infer V> ? Map<_Swap<K, P, EP, Next>, _Swap<V, P, EP, Next>> : T extends Set<infer U> ? Set<_Swap<U, P, EP, Next>> : T extends ReadonlyMap<infer K, infer V> ? ReadonlyMap<_Swap<K, P, EP, Next>, _Swap<V, P, EP, Next>> : T extends ReadonlySet<infer U> ? ReadonlySet<_Swap<U, P, EP, Next>> : T extends readonly any[] ? { [K in keyof T]: _Swap<T[K], P, EP, Next> } : T extends string | number | boolean | symbol | bigint | null | undefined | void | Date | RegExp | ArrayBuffer | ArrayBufferView ? T : [Exclude<keyof T, _ClsBrandKey>] extends [never] ? T : { [K in keyof T as Exclude<K, _ClsBrandKey>]: _Swap<T[K], P, EP, Next> }) : _U2I<_SwapCtor<_CtorOverloads<T>, P, EP, Next>> & _SwapObj<T, P, EP, Next>) : _U2I<_SwapCall<_Overloads<T>, P, EP, Next>> & _SwapObj<T, P, EP, Next>) : T) : _LookupPair<T, P> extends [infer R] ? R : T;
 type _Swap<T, P, EP = never, D extends unknown[] = [1, 1, 1, 1, 1, 1]> = 0 extends 1 & T ? T : [T] extends [never] ? T : unknown extends T ? T : [P, EP] extends [never, never] ? T : [_LookupEnum<T, EP>] extends [never] ? (T extends unknown ? _SwapBranch<T, P, EP, D> : never) : D extends [unknown, ...infer Next] ? (_LookupEnum<T, EP> extends [infer To, infer Rest] ? To | _Swap<Rest, P, EP, Next> : T) : T;
 type _StrictCall<T, P, EP> = T extends (...a: infer A) => infer R ? (args: { [K in keyof A]: _Swap<A[K], P, EP> }) => R : never;
 type _StrictCtor<T, P, EP> = T extends abstract new (...a: infer A) => infer R ? (args: { [K in keyof A]: _Swap<A[K], P, EP> }) => R : never;
 type _StrictFns<T, P, EP> = [_Overloads<T>] extends [never] ? never : _U2I<_StrictCall<_Overloads<T>, P, EP>>;
 type _StrictCtors<T, P, EP> = [_CtorOverloads<T>] extends [never] ? never : _U2I<_StrictCtor<_CtorOverloads<T>, P, EP>>;
-type _StrictSurface<T, P = never, EP = never, D extends unknown[] = [1, 1]> = 0 extends 1 & T ? unknown : [T] extends [never] ? never : T extends unknown ? (D extends [unknown, ...infer Next] ? (_SkipDeep<T> extends true ? unknown : T extends (...a: any) => any ? unknown : { [K in keyof T as string extends K ? never : number extends K ? never : symbol extends K ? never : K]: [NonNullable<T[K]>] extends [never] ? unknown : [_Overloads<NonNullable<T[K]>>] extends [never] ? ([_CtorOverloads<NonNullable<T[K]>>] extends [never] ? _StrictSurface<NonNullable<T[K]>, P, EP, Next> : { _ctors: _StrictCtors<NonNullable<T[K]>, P, EP>; _statics: _StrictSurface<Omit<NonNullable<T[K]>, 'prototype'>, P, EP, Next> }) : _StrictFns<NonNullable<T[K]>, P, EP> }) : unknown) : never;
+type _StrictSurface<T, P = never, EP = never, D extends unknown[] = [1, 1]> = 0 extends 1 & T ? unknown : [T] extends [never] ? never : T extends unknown ? (D extends [unknown, ...infer Next] ? (_SkipDeep<T> extends true ? unknown : T extends (...a: any) => any ? unknown : { [K in keyof T as K extends _ClsBrandKey ? never : string extends K ? never : number extends K ? never : symbol extends K ? never : K]: [NonNullable<T[K]>] extends [never] ? unknown : [_Overloads<NonNullable<T[K]>>] extends [never] ? ([_CtorOverloads<NonNullable<T[K]>>] extends [never] ? _StrictSurface<NonNullable<T[K]>, P, EP, Next> : { _ctors: _StrictCtors<NonNullable<T[K]>, P, EP>; _statics: _StrictSurface<Omit<NonNullable<T[K]>, 'prototype'>, P, EP, Next> }) : _StrictFns<NonNullable<T[K]>, P, EP> }) : unknown) : never;
+declare const _cls_DAPException: unique symbol;
+declare const _cls_LoginAttemptCancelledError: unique symbol;
+declare const _cls_Answer: unique symbol;
+declare const _cls_Question: unique symbol;
+declare const _cls_DatabaseApi: unique symbol;
+declare const _cls_LogEventStream: unique symbol;
+declare const _cls_DataPipe: unique symbol;
+declare const _cls_RocketRideClient: unique symbol;
+declare interface _ClsBrandRegistry {
+	readonly [_cls_DAPException]: true;
+	readonly [_cls_LoginAttemptCancelledError]: true;
+	readonly [_cls_Answer]: true;
+	readonly [_cls_Question]: true;
+	readonly [_cls_DatabaseApi]: true;
+	readonly [_cls_LogEventStream]: true;
+	readonly [_cls_DataPipe]: true;
+	readonly [_cls_RocketRideClient]: true;
+}
+declare module '../contract/versions/v2.0' {
+	interface DAPException { readonly [_cls_DAPException]?: true; }
+	interface LoginAttemptCancelledError { readonly [_cls_LoginAttemptCancelledError]?: true; }
+	interface Answer { readonly [_cls_Answer]?: true; }
+	interface Question { readonly [_cls_Question]?: true; }
+	interface DatabaseApi { readonly [_cls_DatabaseApi]?: true; }
+	interface LogEventStream { readonly [_cls_LogEventStream]?: true; }
+	interface DataPipe { readonly [_cls_DataPipe]?: true; }
+	interface RocketRideClient { readonly [_cls_RocketRideClient]?: true; }
+}
 type _FPairs = [Frozen_DAPException, Current_DAPException] | [Frozen_LoginAttemptCancelledError, Current_LoginAttemptCancelledError] | [Frozen_Answer, Current_Answer] | [Frozen_Question, Current_Question] | [Frozen_DatabaseApi, Current_DatabaseApi] | [Frozen_LogEventStream, Current_LogEventStream] | [Frozen_DataPipe, Current_DataPipe] | [Frozen_RocketRideClient, Current_RocketRideClient];
 type _CPairs = [Current_DAPException, Current_DAPException] | [Current_LoginAttemptCancelledError, Current_LoginAttemptCancelledError] | [Current_Answer, Current_Answer] | [Current_Question, Current_Question] | [Current_DatabaseApi, Current_DatabaseApi] | [Current_LogEventStream, Current_LogEventStream] | [Current_DataPipe, Current_DataPipe] | [Current_RocketRideClient, Current_RocketRideClient];
 type _EPairs = [Current_QuestionType, string] | [Current_DatabaseDialect, string];

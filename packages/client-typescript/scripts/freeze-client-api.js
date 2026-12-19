@@ -124,6 +124,7 @@ const {
 	normalizeEol,
 	extractBundleBody,
 	assignPinAliases,
+	classBrandLines,
 	typeFloorLines,
 	PIN_HELPER_TYPES,
 	readFloorsIn,
@@ -858,6 +859,7 @@ function parseExportedTypeInfo(bundleBody) {
 			const arity = st.typeParameters ? st.typeParameters.length : 0;
 			const isInstClass =
 				ts.isClassDeclaration(st) &&
+				isExported(st) &&
 				arity === 0 &&
 				st.members.some(
 					(m) =>
@@ -898,7 +900,8 @@ function parseExportedTypeInfo(bundleBody) {
  * floor can legitimately drop a type, and only via a re-freeze.
  *
  * @param {string[]} keys - Ascending floor keys.
- * @returns {Map<string, {key: string, arity: number, isInstClass: boolean, isStringEnum: boolean}[]>} type -> its declaring floors, ascending.
+ * @returns {Map<string, {key: string, arity: number, isInstClass: boolean, isStringEnum: boolean}[]>}
+ *   Map of exported type name to its declaring floors, ascending.
  */
 function collectFrozenTypes(keys) {
 	const pins = new Map();
@@ -969,16 +972,23 @@ function generateConformance(keys) {
 	const fClassEntries = [];
 	const cClassEntries = new Set();
 	const eEnumEntries = new Set();
+	const brandsByKey = new Map();
 	for (const [name, pins] of names) {
-		pins.forEach(({ isInstClass, isStringEnum }, i) => {
+		pins.forEach(({ key, isInstClass, isStringEnum }, i) => {
 			if (isInstClass) {
-				fClassEntries.push(`[Frozen_${aliases.get(name)[i]}, Current_${name}]`);
+				const alias = aliases.get(name)[i];
+				fClassEntries.push(`[Frozen_${alias}, Current_${name}]`);
 				cClassEntries.add(`[Current_${name}, Current_${name}]`);
+				if (!brandsByKey.has(key)) brandsByKey.set(key, []);
+				brandsByKey.get(key).push({ declName: name, brandId: alias });
 			}
 			if (isStringEnum) {
 				eEnumEntries.add(`[Current_${name}, string]`);
 			}
 		});
+	}
+	for (const [key, entries] of brandsByKey) {
+		lines.push(...classBrandLines(`../contract/versions/v${key}`, entries));
 	}
 	const strictMaps =
 		fClassEntries.length > 0 || eEnumEntries.size > 0
@@ -1000,8 +1010,8 @@ function generateConformance(keys) {
 		lines.push(`const _floor_v${id}: typeof ClientApiV${id} = {} as typeof LiveClientApi;`);
 		lines.push(`void _floor_v${id};`);
 		lines.push(
-			`const _floor_b_v${id}: [_DroppedKeys<typeof ClientApiV${id}, typeof LiveClientApi>] extends [never] ? true : ` +
-				`_DroppedKeys<typeof ClientApiV${id}, typeof LiveClientApi> = true;`
+			`const _floor_b_v${id}: [_DroppedKeys<typeof ClientApiV${id}, typeof LiveClientApi>] extends [never] ` +
+				`? true : _DroppedKeys<typeof ClientApiV${id}, typeof LiveClientApi> = true;`
 		);
 		lines.push(`void _floor_b_v${id};`);
 		lines.push(`const _floor_n_v${id}: _StrictSurface<${fStrict}> = {} as _StrictSurface<${cStrict}>;`);

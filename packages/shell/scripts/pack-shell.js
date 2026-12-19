@@ -79,7 +79,8 @@ const esbuild = require('esbuild');
 function loadTypeScript() {
 	const paths = [APP_ROOT, REPO_ROOT];
 	try {
-		paths.push(path.dirname(require.resolve('dts-bundle-generator/package.json', { paths: [APP_ROOT, REPO_ROOT] })));
+		const dbgPkg = require.resolve('dts-bundle-generator/package.json', { paths: [APP_ROOT, REPO_ROOT] });
+		paths.push(path.dirname(dbgPkg));
 	} catch {
 		// Fall through to remaining candidates.
 	}
@@ -231,13 +232,14 @@ function demoteTypeOnlyValueExports(dtsText, runtimeValues) {
 	const typeExports = new Set();
 	const valueExports = new Set();
 
-	function stripExportModifier(st, mods, needsDeclare) {
+	function stripExportModifier(mods, needsDeclare) {
 		const exportMod = mods.find((m) => m.kind === ts.SyntaxKind.ExportKeyword);
 		const hasDeclare = mods.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword);
 		if (needsDeclare && !hasDeclare) {
 			splices.push([exportMod.getStart(sf), exportMod.getEnd(), 'declare']);
 		} else {
-			splices.push([exportMod.getStart(sf), exportMod.getEnd() + (dtsText[exportMod.getEnd()] === ' ' ? 1 : 0), '']);
+			const end = exportMod.getEnd() + (dtsText[exportMod.getEnd()] === ' ' ? 1 : 0);
+			splices.push([exportMod.getStart(sf), end, '']);
 		}
 	}
 
@@ -246,9 +248,11 @@ function demoteTypeOnlyValueExports(dtsText, runtimeValues) {
 		const hasExport = Boolean(mods && mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
 		const hasDefault = Boolean(mods && mods.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
 		if (ts.isVariableStatement(st)) {
-			const names = st.declarationList.declarations.filter((d) => ts.isIdentifier(d.name)).map((d) => d.name.text);
+			const names = st.declarationList.declarations
+				.filter((d) => ts.isIdentifier(d.name))
+				.map((d) => d.name.text);
 			if (hasExport && !hasDefault && names.some((n) => !runtimeValues.has(n))) {
-				stripExportModifier(st, mods, true);
+				stripExportModifier(mods, true);
 				for (const n of names) {
 					if (runtimeValues.has(n)) valueExports.add(n);
 					else typeExports.add(n);
@@ -263,17 +267,22 @@ function demoteTypeOnlyValueExports(dtsText, runtimeValues) {
 			ts.isIdentifier(st.name)
 		) {
 			if (hasExport && !hasDefault && !runtimeValues.has(st.name.text)) {
-				stripExportModifier(st, mods, true);
+				stripExportModifier(mods, true);
 				typeExports.add(st.name.text);
 			}
 		} else if ((ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) && st.name) {
 			// Merged declaration sharing a name with a demoted value (e.g. class + interface):
 			// strip `export` so the single trailing `export type { Name }` covers both cleanly.
 			if (hasExport && !hasDefault && demotedNames.has(st.name.text)) {
-				stripExportModifier(st, mods, false);
+				stripExportModifier(mods, false);
 				typeExports.add(st.name.text);
 			}
-		} else if (ts.isExportDeclaration(st) && !st.isTypeOnly && st.exportClause && ts.isNamedExports(st.exportClause)) {
+		} else if (
+			ts.isExportDeclaration(st) &&
+			!st.isTypeOnly &&
+			st.exportClause &&
+			ts.isNamedExports(st.exportClause)
+		) {
 			for (const el of st.exportClause.elements) {
 				if (el.isTypeOnly) continue;
 				const orig = el.propertyName ? el.propertyName.text : el.name.text;
@@ -316,7 +325,9 @@ function buildShellDts(frozenText, runtimeValues) {
 		const alreadyDeclared = sf.statements.some(
 			(st) =>
 				ts.isVariableStatement(st) &&
-				st.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === 'SHELL_API_VERSION')
+				st.declarationList.declarations.some(
+					(d) => ts.isIdentifier(d.name) && d.name.text === 'SHELL_API_VERSION'
+				)
 		);
 		if (!alreadyDeclared) {
 			out = `${out.trimEnd()}\nexport declare const SHELL_API_VERSION: number;\n`;
