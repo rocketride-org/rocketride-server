@@ -45,7 +45,7 @@ Architecture:
 """
 
 import time
-from typing import TYPE_CHECKING, Dict, Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from rocketride import EVENT_TYPE
 from rocketlib import validatePipeline
 from ai.common.dap import DAPConn, TransportBase
@@ -529,9 +529,19 @@ class MiscCommands(DAPConn):
 
             # What the pipeline's credentialed nodes need, recorded for the
             # Agent Connections screens under the key its dev run reads its
-            # choices under; the single-component form names no pipeline
+            # choices under; the single-component form names no pipeline.
+            # Missing-credential errors in ``credentials.errors`` are added
+            # below, so a structurally valid pipeline with unbound connections
+            # is still recorded; pipelines with pipeline-level errors or where
+            # every credentialed node failed schema/config validation are not.
             if 'components' in pipeline:
-                await self._record_validated_requirements(pipeline, identity, key=app_key, served_org=app_org)
+                await self._record_validated_requirements(
+                    pipeline,
+                    identity,
+                    key=app_key,
+                    served_org=app_org,
+                    errors=data.get('errors') or (),
+                )
 
             # The last await is behind: the credential findings were read from
             # the validating person's keyring, under their home team, so a
@@ -677,7 +687,13 @@ class MiscCommands(DAPConn):
         )
 
     async def _record_validated_requirements(
-        self, pipeline: Dict[str, Any], identity: Tuple[str, str], *, key: str = '', served_org: str = ''
+        self,
+        pipeline: Dict[str, Any],
+        identity: Tuple[str, str],
+        *,
+        key: str = '',
+        served_org: str = '',
+        errors: Sequence[Any] = (),
     ) -> None:
         """
         Record a validated dev pipeline's credential requirements in the keyring.
@@ -708,6 +724,10 @@ class MiscCommands(DAPConn):
             served_org: The org that publishes the app pipe (``AppPipeRef.org_id``):
                 another org's public app is recomputed from what ITS publisher
                 serves, as a run of it is; '' for the caller's own.
+            errors: Structural/schema/config validation errors collected before
+                credential checks; ignored for ``app:`` keys (whose rows come
+                from served versions) and used for ``dev:`` keys to skip
+                recording invalid pipelines or errored nodes.
         """
         try:
             user_id, org_id = identity
@@ -724,10 +744,33 @@ class MiscCommands(DAPConn):
             if _session_identity(getattr(self, '_account_info', None)) != identity:
                 self.debug_message('The requirements of a validated pipeline were not recorded: the session changed')
                 return
+            nodes = pipeline_requirements(pipeline)
+            if not key and errors:
+                component_ids = {
+                    c.get('id')
+                    for c in (pipeline.get('components') or ())
+                    if isinstance(c, Mapping) and isinstance(c.get('id'), str)
+                }
+                errored_ids: Set[str] = set()
+                for error in errors:
+                    node_id = error.get('id') if isinstance(error, Mapping) else None
+                    if (
+                        not isinstance(node_id, str)
+                        or not node_id
+                        or (node_id == 'pipeline' and 'pipeline' not in component_ids)
+                    ):
+                        # Pipeline-level structural/schema error: do not persist dev requirements
+                        return
+                    errored_ids.add(node_id)
+                if errored_ids:
+                    nodes = [node for node in nodes if node.get('node_id') not in errored_ids]
+                    # Every credentialed node failed validation (or none were valid): avoid writing empty/ghost rows
+                    if not nodes:
+                        return
             await record_requirements(
                 org_id,
                 key or pipeline_key_for(project_id),
-                pipeline_requirements(pipeline),
+                nodes,
                 user_id,
                 served_org=served_org if key else '',
             )

@@ -1552,6 +1552,10 @@ class FileKeyringBackend:
             doc = self._current()
         return sum(1 for choice in doc.choices if choice['org_id'] == org_id and choice['credential_id'] == row_id)
 
+    #: Most distinct ``dev:`` pipeline keys kept per ``(org_id, recorded_by)`` in ``requirements``; older dev keys
+    #: are evicted on write so repeated validations of throwaway dev projects cannot bloat ``credentials.json``.
+    _MAX_DEV_PIPELINES_PER_RECORDER = 256
+
     def put_requirements(
         self,
         *,
@@ -1594,7 +1598,38 @@ class FileKeyringBackend:
 
         def change(doc: _Doc) -> Tuple[_Doc, None]:
             others = [existing for existing in doc.requirements if _requirement_key(existing)[:3] != replaced]
-            return _Doc(doc.key_id, doc.accounts, doc.choices, others + entries), None
+            combined = others + entries
+            if entries and pipeline_key.startswith('dev:'):
+                # Bound unpublished dev: pipeline keys per (org, recorder) by evicting the oldest updated_at first
+                dev_latest: Dict[str, str] = {}
+                for row in combined:
+                    if (
+                        row['org_id'] == org_id
+                        and (row.get('recorded_by') or '') == (recorder or '')
+                        and row['pipeline_key'].startswith('dev:')
+                    ):
+                        pk = row['pipeline_key']
+                        ts = row.get('updated_at') or ''
+                        if pk not in dev_latest or ts > dev_latest[pk]:
+                            dev_latest[pk] = ts
+                overflow = len(dev_latest) - self._MAX_DEV_PIPELINES_PER_RECORDER
+                if overflow > 0:
+                    evict = set(
+                        sorted(
+                            (pk for pk in dev_latest if pk != pipeline_key),
+                            key=lambda pk: dev_latest[pk],
+                        )[:overflow]
+                    )
+                    combined = [
+                        row
+                        for row in combined
+                        if not (
+                            row['org_id'] == org_id
+                            and (row.get('recorded_by') or '') == (recorder or '')
+                            and row['pipeline_key'] in evict
+                        )
+                    ]
+            return _Doc(doc.key_id, doc.accounts, doc.choices, combined), None
 
         self._mutate(change)
 

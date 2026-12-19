@@ -2240,6 +2240,76 @@ async def test_on_rrext_validate_records_the_pipelines_requirements_under_its_de
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_skips_recording_requirements_for_invalid_pipelines(monkeypatch):
+    """A pipeline with structural/schema errors never writes ghost requirements; unbound valid ones still do."""
+    recorded = []
+
+    async def record(org_id, key, nodes, user_id=None, served_org=''):
+        recorded.append((org_id, key, nodes, user_id))
+
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'llm_1'}])
+    conn = _validate_conn(monkeypatch)
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+    component = {'id': 'llm_1', 'provider': 'rocketride.llm_anthropic', 'config': {}}
+    pipeline = {'schema': 2, 'project_id': 'badPipe', 'source': 'llm_1', 'components': [component]}
+
+    # Pipeline-level schema/structural error: must not persist requirements
+    monkeypatch.setattr(
+        cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [{'message': 'invalid config'}], 'warnings': []}
+    )
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+    assert recorded == []
+
+    # Node-level error covering every credentialed node: must not persist ghost requirements
+    monkeypatch.setattr(
+        cmd_misc,
+        'validatePipeline',
+        lambda payload, custom: {'errors': [{'id': 'llm_1', 'message': 'bad profile'}], 'warnings': []},
+    )
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+    assert recorded == []
+
+    # Mixed pipeline (one valid node, one errored node): records only the valid node
+    monkeypatch.setattr(
+        cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'llm_1'}, {'node_id': 'llm_2'}]
+    )
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+    assert recorded == [('org-1', 'dev:badPipe', [{'node_id': 'llm_2'}], 'user-1')]
+    recorded.clear()
+
+    # Structurally valid pipeline whose connection is merely unbound (credential error only): still recorded
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'llm_1'}])
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+
+    async def missing_cred(components, **kwargs):
+        return task_credentials.CredentialCheck(errors=[{'message': 'missing connection'}])
+
+    monkeypatch.setattr(cmd_misc, 'check_credentials', missing_cred)
+    body = (await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}}))['body']
+    assert body['errors'] == [{'message': 'missing connection'}]
+    assert recorded == [('org-1', 'dev:badPipe', [{'node_id': 'llm_1'}], 'user-1')]
+    recorded.clear()
+
+    # Valid pipeline with 0 credentialed nodes still calls record_requirements([], ...) to clear stale rows
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [])
+    monkeypatch.setattr(cmd_misc, 'check_credentials', AsyncMock(return_value=task_credentials.CredentialCheck()))
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+    assert recorded == [('org-1', 'dev:badPipe', [], 'user-1')]
+    recorded.clear()
+
+    # By-reference app: keys still invoke record_requirements (served_requirements.on_run) even when errors exist
+    monkeypatch.setattr(
+        cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [{'message': 'schema error'}], 'warnings': []}
+    )
+    await MiscCommands._record_validated_requirements(
+        conn, pipeline, ('user-1', 'org-1'), key='app:store.viewer/badPipe', served_org='org-1',
+        errors=[{'message': 'schema error'}],
+    )
+    assert recorded == [('org-1', 'app:store.viewer/badPipe', [], 'user-1')]
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_validate_of_an_apps_own_pipe_refuses_a_session_replaced_while_it_loads(monkeypatch):
     """The pipe was entitled to the session the validation began for: one replaced meanwhile gets no pipe and no rows."""
     from ai.modules.task.task_control import AppPipeRef

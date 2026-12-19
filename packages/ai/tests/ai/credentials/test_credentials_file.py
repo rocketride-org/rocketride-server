@@ -589,6 +589,41 @@ def test_requirements_are_recorded_per_pipeline_and_replaced_whole(ring, path):
     assert [row['pipeline_key'] for row in ring.requirements(org_id=ORG)] == ['dev:b']
 
 
+def test_dev_requirements_evict_oldest_dev_pipelines_past_cap_without_touching_published(ring, monkeypatch):
+    """Unpublished dev: requirements per recorder are bounded, while published/app/other-recorder rows stay intact."""
+    monkeypatch.setattr(ring, '_MAX_DEV_PIPELINES_PER_RECORDER', 2)
+    times = iter(
+        [
+            '2026-01-01T00:00:01Z',
+            '2026-01-01T00:00:01Z',
+            '2026-01-01T00:00:01Z',
+            '2026-01-01T00:00:02Z',
+            '2026-01-01T00:00:03Z',
+            '2026-01-01T00:00:04Z',
+            '2026-01-01T00:00:05Z',
+        ]
+    )
+    monkeypatch.setattr('ai.credentials.credentials_file._now', lambda: next(times))
+
+    ring.put_requirements(org_id=ORG, pipeline_key='acme.published', nodes=_needs(('pub_1', [])))
+    ring.put_requirements(org_id=ORG, pipeline_key='app:acme.viewer/p', nodes=_needs(('app_1', [])))
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:other-user', nodes=_needs(('n1', [])), recorded_by='user-other')
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:old', nodes=_needs(('n1', [])), recorded_by=USER)
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:mid', nodes=_needs(('n1', [])), recorded_by=USER)
+    # Refreshing dev:old makes dev:mid the oldest, so dev:new evicts dev:mid
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:old', nodes=_needs(('n1', ['read'])), recorded_by=USER)
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:new', nodes=_needs(('n1', [])), recorded_by=USER)
+
+    keys = [(row['pipeline_key'], row['recorded_by']) for row in ring.requirements(org_id=ORG)]
+    assert keys == [
+        ('acme.published', None),
+        ('app:acme.viewer/p', None),
+        ('dev:new', USER),
+        ('dev:old', USER),
+        ('dev:other-user', 'user-other'),
+    ]
+
+
 def test_each_recorder_keeps_their_own_requirements_of_one_dev_pipeline(ring, path):
     ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=_needs(('store_1', ['docs'])), recorded_by=USER)
     ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=_needs(('store_1', ['other'])), recorded_by='user-2')
