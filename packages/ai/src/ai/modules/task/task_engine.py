@@ -6370,20 +6370,22 @@ class TaskEngine(DAPBase):
         """
         Who the engine's own usage is reported for: the ``TaskMetrics`` identity arguments.
 
-        A private engine's remainder (what it used beyond what its callers
-        were attributed) is its owner's: the starting control's user, team
-        and org, for the app that control's spec run was started for (the
-        engine key holds the app, so every control here runs for it). A
-        SHARED engine has no owner: it reports no identity and writes no
-        remainder debit. Its callers' cost rides their usage rows (plan 8.3):
-        each request's own GPU, and at every report each control's share of
-        the engine's CPU while a request was in flight, as the server
-        measures the process tree, split by the requests' thread and child CPU
+        A private engine's busy CPU, all of it, is its owner's: the starting
+        control's user, team and org, for the app that control's spec run
+        was started for (the engine key holds the app, so every control here
+        runs for it). A scan's and a listener's engine are billed alike: each
+        runs its own source (``_runs_own_source``), so its whole run after
+        service-up is busy and its owner pays it. A SHARED engine has no
+        owner: it reports no identity and writes no owner debit. Its callers'
+        cost rides their usage rows: each request's own GPU, and at every
+        report the CPU each control's requests measured (thread and child),
+        scaled down when the window's measured CPU exceeds what the server
+        measured of the process tree while a request was in flight
         (``TaskMetrics._bill_cpu``). The CPU of the ``getPipe`` call itself
         (the credit gate, and on a fresh slot the node module's first import
         and the native ``beginFilterInstance``) runs before the request's
         stopwatch, inside its open's frame: it is in the window's unmeasured
-        remainder, split by share (R101).
+        remainder, which is charged to nobody.
 
         Returns:
             The keyword arguments naming the engine to its metrics.
@@ -6400,54 +6402,24 @@ class TaskEngine(DAPBase):
             'debit_remainder': not self.shared,
         }
 
-    def _runs_own_source(self, pipeline: Optional[Dict[str, Any]]) -> bool:
+    def _runs_own_source(self) -> bool:
         """
         Whether this private engine runs its own source's run: its whole run, after service-up, is busy (``TaskMetrics``).
 
-        A source that drives itself (``self_driven``) and is not a listener
-        is a ``scan``: it reads on its own from service-up until it ends, and
-        nothing of it passes through a request the server forwards, so the
-        run itself is the server's measure of work in progress. A request
-        source's work arrives as requests the server forwards
-        (``request_in_flight``). The kind is the entry source's declared
-        ``sourceKind``, read by the one rule (``source_kind``) from the same
-        catalog ``component_facts`` reads.
-
-        THE LISTENER SWITCH (R190, open with Rod): a listener (Discord,
-        Telegram, a webhook loop) handles its messages on bindings it opens
-        itself, inside the engine, which the server never forwards, so with
-        this False neither its loop nor its message handling is ever busy:
-        a private listener engine's CPU is not billed (today's behaviour,
-        kept until Rod rules). Rod's option (a), a listener billed like a
-        scan, is the ``!= 'listener'`` test below dropped.
-
-        Args:
-            pipeline: The pipeline as this start launches it.
+        A source that drives itself (``self_driven``: its declared
+        ``sourceKind`` is ``scan`` or ``listener``) works on its own from
+        service-up until it ends. A scan reads on its own; a listener
+        (Discord, Telegram, a webhook loop) handles its messages on bindings
+        it opens itself, inside the engine. Neither passes through a request
+        the server forwards, so the run itself is the server's measure of
+        work in progress, and the engine's owner pays it. A request source's
+        work arrives as requests the server forwards (``request_in_flight``),
+        and a shared engine is never self-driven.
 
         Returns:
-            True for a private engine whose entry source is a ``scan``.
+            True for a private engine whose entry source is a ``scan`` or a ``listener``.
         """
-        if self.shared or not self.self_driven:
-            return False
-        entry = next(
-            (
-                component
-                for component in (pipeline or {}).get('components', []) or []
-                if str(component.get('id')) == str(self.source)
-            ),
-            None,
-        )
-        if entry is None:
-            return False
-        provider = str(entry.get('provider') or '')
-        try:
-            from rocketlib import getServiceDefinition
-
-            service = getServiceDefinition(provider) or node_store.served(provider) or {}
-        except Exception as e:  # noqa: BLE001 - a source that cannot be read is judged by its bindings alone
-            self.debug_message(f'Could not read the source kind of "{self.source}": {e}')
-            return False
-        return source_kind(service) != 'listener'
+        return not self.shared and self.self_driven
 
     async def start_task(self) -> None:
         """
@@ -6565,9 +6537,8 @@ class TaskEngine(DAPBase):
             # The run fetches its own nodes once it has started, into its launch's own folder: runs share
             # no nodes folder, so two of them may run two versions of one node at once. Every control that
             # attaches later runs this engine's spec, so its nodes are these, at these versions
-            # Whether the run's own source is a scan, read from what is
-            # launched. The answer alone is kept
-            own_source = self._runs_own_source(checked)
+            # Whether the run is its own source's: a private scan or listener
+            own_source = self._runs_own_source()
             # Let the copies go out of scope
             del checked, spec
 

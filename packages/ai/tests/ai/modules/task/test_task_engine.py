@@ -2959,6 +2959,79 @@ async def test_subprocess_env_drops_engine_credentials(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# _runs_own_source / _metrics_identity — who a self-driven engine's run is billed to
+# ---------------------------------------------------------------------------
+
+
+def test_a_private_listeners_run_is_busy_and_billed_to_its_owner(monkeypatch):
+    """A private listener engine runs its own source: 1.5 s of CPU with no request in flight is billed to its owner.
+
+    The engine's metrics are built as ``start_task`` builds them: ``own_source``
+    from ``_runs_own_source`` and the identity from ``_metrics_identity``.
+    After service-up one sample measures 1500 ms with no request in flight;
+    at 0.001 tokens per ms the owner (user-1, team-1, org-1) is debited 1.5
+    tokens of ``cpu_utilization``. On the code before, a listener did not run
+    its own source, the sample was idle, and nothing was debited.
+    """
+    from ai.modules.task import task_engine, task_metrics
+
+    t = _task(pipeline={'components': [{'id': 'src-id', 'provider': 'telegram'}]})
+    t.self_driven = True
+    t.app_id = ''
+    import rocketlib
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None, raising=False)
+    monkeypatch.setattr(
+        task_engine.node_store,
+        'served',
+        lambda provider: {'sourceKind': 'listener'} if provider == 'telegram' else None,
+    )
+    own_source = TaskEngine._runs_own_source(t)
+    assert own_source is True
+
+    fake_psutil = MagicMock()
+    fake_psutil.cpu_count = MagicMock(return_value=4)
+    monkeypatch.setattr(task_metrics, 'psutil', fake_psutil)
+    debit = AsyncMock(return_value=True)
+    account = MagicMock(apply_debit=debit)
+    account.get_billing_rates.return_value = {'cpu_compute': 0.001}
+    monkeypatch.setitem(sys.modules, 'ai.account', MagicMock(account=account))
+    status = SimpleNamespace(
+        metrics=SimpleNamespace(
+            cpu_percent=0.0,
+            cpu_memory_mb=0.0,
+            gpu_memory_mb=0.0,
+            gpu_percent=None,
+            peak_cpu_percent=0.0,
+            peak_cpu_memory_mb=0.0,
+            peak_gpu_memory_mb=0.0,
+            avg_cpu_percent=0.0,
+            avg_cpu_memory_mb=0.0,
+            avg_gpu_memory_mb=0.0,
+        ),
+        tokens=SimpleNamespace(
+            cpu_utilization=0.0, cpu_memory=0.0, gpu_memory=0.0, gpu_inference=0.0, custom={}, total=0.0
+        ),
+    )
+    metrics = task_metrics.TaskMetrics(
+        pid=1234,
+        task_status=status,
+        own_pipes=True,
+        own_source=own_source,
+        **TaskEngine._metrics_identity(t),
+    )
+    metrics.set_service_up(True)
+    metrics._sample_cpu_ms = 1500.0
+    metrics._accumulate_sample(0.25)  # no request in flight
+    asyncio.run(metrics._report_to_billing_system())
+
+    lines = {call.kwargs['description']: call.kwargs for call in debit.await_args_list}
+    assert lines['cpu_utilization']['amount'] == pytest.approx(1.5)
+    assert (lines['cpu_utilization']['org_id'], lines['cpu_utilization']['user_id']) == ('org-1', 'user-1')
+    assert lines['cpu_utilization']['team_id'] == 'team-1'
+
+
+# ---------------------------------------------------------------------------
 # _accumulate_analytics — run analytics in the status body
 # ---------------------------------------------------------------------------
 
@@ -5620,12 +5693,12 @@ async def test_start_task_retries_a_run_log_open_that_failed_in_the_previous_run
     assert t._run_log_failed == set()
 
 
-@pytest.mark.parametrize(('kind', 'expected'), [('listener', False), ('scan', True)])
+@pytest.mark.parametrize(('kind', 'expected'), [('listener', True), ('scan', True)])
 async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypatch, kind, expected):
-    """CodeRabbit (#3750 AQ8D2, #3767): the metrics bill the source the run LAUNCHES, by its kind.
+    """CodeRabbit (#3750 AQ8D2, #3767): the metrics of the engine a run launches bill its own source's run.
 
-    A private engine bills its whole run only when its entry source is a scan
-    (``own_source``): a listener is never billed its idle CPU, and a scan is.
+    A private self-driven engine bills its whole run (``own_source``),
+    a listener's as a scan's.
     """
     import ai.account
     import rocketlib
