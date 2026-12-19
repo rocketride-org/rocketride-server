@@ -31,8 +31,8 @@
 // NOT THE CONTRACT. `shell:freeze` bundles api.ts alone, so nothing here is
 // frozen by this file. Most of these members are on the barrel as well and are
 // frozen THERE; the few that are not (the client op constants, WorkspaceStore,
-// Partition, DEFAULT_STORE_TOOL_PINS, encodeMessageData and the external-URL
-// guard) are in-repo only. The packed shell.tgz does not carry this entry
+// Partition, encodeMessageData and the external-URL guard) are in-repo
+// only. The packed shell.tgz does not carry this entry
 // either: pack-shell.js crafts its own exports map and ships one .d.ts, the
 // frozen barrel, so offering this door to standalone repos needs a types
 // artifact for it first.
@@ -60,14 +60,18 @@ export { SHELL_PARTITION, WorkspaceStore, appPartition } from './workspace/works
 export type { Partition } from './workspace/workspaceStore';
 export type { ChangeKind, CommitResult, LayerMeta, PendingState, WorkspaceFs } from './workspace/workspaceFs';
 
-// Dev-tool pins: pure string handling over a prefs bag.
+// The sidebar's module list: its reader, its writer and the edits, pure
+// string handling over a prefs bag.
 export {
 	BUILTIN_PIN_PREFIX,
-	DEFAULT_STORE_TOOL_PINS,
 	DEV_TOOL_PINS_KEY,
-	readDevToolPinsOrDefault,
+	addModule,
+	readModuleList,
+	removeModule,
 	storeToolIds,
+	writeModuleList,
 } from './workspace/devToolPins';
+export type { ModuleListStore } from './workspace/devToolPins';
 
 // The app-configuration shapes a host reads and mirrors.
 export type { AppConfiguration, AppManifestEntry, SettingSchema } from './components/workspace/types';

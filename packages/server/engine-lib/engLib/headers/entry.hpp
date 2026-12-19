@@ -573,6 +573,18 @@ public:
 
     EntryJson response;
 
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The content type the object's data was declared with when its
+    ///		pipe was opened, parameters included (text/plain;
+    ///		charset=UTF-8): a parser takes it as its hint for the type and
+    ///		the charset. Read from json ("mimeType", which the data
+    ///		connection sets through Entry.fromDict) and never written to
+    ///		it: a hint for this open, not a property of the object, so no
+    ///		serialized form of an entry carries it
+    //-----------------------------------------------------------------
+    EntryValue<Text> mimeType;
+
     uint32_t attempt;
 
     //-----------------------------------------------------------------
@@ -627,6 +639,7 @@ public:
         docModifyTime.reset();
         objectTags.reset();
         instanceTags.reset();
+        mimeType.reset();
     }
 
     //-----------------------------------------------------------------
@@ -791,6 +804,8 @@ public:
         if (auto value = val.getKey("instanceTags")) entry.instanceTags(*value);
         if (auto value = val.getKey("isContainer"))
             entry.isContainer(value->asBool());
+        if (auto value = val.getKey("mimeType"))
+            entry.mimeType(value->asString());
 
         // These are not normally passed
         if (allFields) {

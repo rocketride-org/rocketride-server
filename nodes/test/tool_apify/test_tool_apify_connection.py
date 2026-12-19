@@ -52,7 +52,7 @@ def _iglobal(monkeypatch, server):
     monkeypatch.setattr(module.IGlobal, 'server', server)
     iglobal = module.IGlobal()
     # The control's resolved config, which beginGlobal reads its run bounds from
-    iglobal._config_restricted = control_config('tool_apify', {})
+    iglobal._config_restricted = control_config('rocketride.tool_apify', {})
     return iglobal
 
 
@@ -81,4 +81,4 @@ def test_a_refused_fetch_fails_the_start(monkeypatch):
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in NODE.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+        assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name

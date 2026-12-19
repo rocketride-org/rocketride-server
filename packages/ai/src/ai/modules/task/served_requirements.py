@@ -67,7 +67,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from rocketlib import warning
 
-from ai.egress.keyring import keyring_backend
+from ai.credentials.keyring import keyring_backend
 
 from .task_credentials import APP_KEY_PREFIX, app_key_for, is_dev_key, pipeline_requirements
 
@@ -200,7 +200,7 @@ async def _served(
         if (
             public_only
             and kind == 'app'
-            and needs_subscription({**row, 'orgId': row.get('orgId') or org_id}, caller_org)
+            and needs_subscription({**row, 'orgId': row.get('orgId') or org_id}, caller_org, account.platform_org_id())
         ):
             if subscribed is None:
                 # Asked directly, never through org_subscribed, which reads a failed lookup as "no":
@@ -241,14 +241,15 @@ def _platform_part(flat: Mapping[str, Any]) -> Dict[str, Any]:
     Returns:
         ``{'components': [...]}``, the form ``node_store.resolve`` takes.
     """
-    from ai.account.node_deploy import pipeline_node_name
+    from ai.account.node_deploy import PLATFORM_NAMESPACE
 
     components = flat.get('components')
     return {
         'components': [
             component
             for component in (components if isinstance(components, list) else [])
-            if isinstance(component, dict) and '.' not in str(pipeline_node_name(component.get('provider')))
+            if isinstance(component, dict)
+            and str(component.get('provider') or '').partition('.')[0].lower() == PLATFORM_NAMESPACE
         ]
     }
 

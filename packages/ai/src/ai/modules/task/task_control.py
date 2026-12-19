@@ -55,6 +55,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import math
 import re
 import time
 import uuid
@@ -121,6 +122,52 @@ def expand_note(note: Any, address: str, project_id: str) -> Any:
     if isinstance(note, dict):
         return {key: fill(value) for key, value in note.items()}
     return fill(note)
+
+
+# ==== The idle ttl ==============================================================
+
+
+def parse_ttl(value: Any) -> float:
+    """
+    A ``ttl`` argument as the control's idle time-to-live: seconds, 0 for no idle limit.
+
+    The value is kept as the caller sent it: the idle clock and its expiry
+    schedule are monotonic floats, so a fraction of a second is a timeout of
+    that length. Truncating it to whole seconds would turn every ttl under
+    one second into 0, which means no timeout at all.
+
+    Args:
+        value: The ``ttl`` the request carries (the caller substitutes the
+            default for an absent or null one before this).
+
+    Returns:
+        The ttl in seconds, as given: an int stays an int.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` (``field='ttl'``) when the value is
+            not a number (a bool, a string, a list, ...), not finite (an
+            integer too large for a float included), or negative.
+    """
+    # Step 1: a JSON number only; a bool is an int to Python, never a number of seconds
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TaskError(
+            TaskError.INVALID_ARGUMENT, 'ttl must be a number of seconds (0 for no idle limit)', field='ttl'
+        )
+
+    # Step 2: inf and nan never compare as a deadline, and a negative ttl has already expired. An int too
+    # large for a float (a JSON integer of any length reads as one) cannot be a deadline either:
+    # math.isfinite raises OverflowError converting it, so it is refused as not finite
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite or value < 0:
+        raise TaskError(
+            TaskError.INVALID_ARGUMENT,
+            'ttl must be a finite number of seconds, 0 or more (0: no idle limit)',
+            field='ttl',
+        )
+    return value
 
 
 if TYPE_CHECKING:
@@ -649,6 +696,12 @@ class OpenPipe:
         opener: Who opened the pipe: ``caller_stamp.caller_identity`` of the
             open's account.
         bytes: The bytes the pipe's writes carried.
+        stream_high: The highest ``streamSeq`` among the stream frames sent
+            to the engine as events; -1 before the first.
+        stream_bracket: The in-flight bracket of those events while no
+            acknowledged write after them has been answered
+            (``DataCommands._stream_began``); None when none is open.
+        stream_timer: The timer that ends that bracket when nothing ends it.
     """
 
     engine: 'TaskEngine'
@@ -656,6 +709,9 @@ class OpenPipe:
     correlation_id: str
     opener: Tuple[str, str, str]
     bytes: int = 0
+    stream_high: int = -1
+    stream_bracket: Any = None
+    stream_timer: Any = None
 
 
 # ==== The engine a spec runs on ==================================================
@@ -803,6 +859,11 @@ class TaskControl:
         ttl: The control's idle ttl in seconds; 0 means no idle limit.
         last_activity: Monotonic time of the last request through this
             control: the control's OWN idle clock (plan 7.1).
+        last_pipeline_event: Monotonic time of the last pipeline event of
+            THIS control's work on its engine (0.0 = none): an event of one of
+            its request trees, or any event of a self-driven engine, which only
+            its one control holds (``TaskEngine._credit_pipeline_event``). A
+            dev run counts it as activity (``idle_seconds``).
         expiry_gen: The control's entry in the server's idle-expiry heap
             (0 = not scheduled); a heap entry with another value is stale.
         inflight: Requests running through this control right now. While
@@ -955,7 +1016,8 @@ class TaskControl:
     # Caller-side run settings: never part of the engine key
     parameters: Dict[str, Any] = field(default_factory=dict)
     trace_level: Optional[str] = None
-    ttl: int = 0
+    # Idle time-to-live in seconds, a fraction kept (parse_ttl); 0 is no idle limit
+    ttl: float = 0
 
     # Each credentialed node's keyring row, scopes and resolved value, by node
     # id, resolved with the spec as one record. The map is replaced whole in
@@ -993,6 +1055,9 @@ class TaskControl:
     # The control's own idle clock and its idle-expiry heap entry: activity
     # through one control never keeps another alive (plan 7.1)
     last_activity: float = field(default_factory=time.monotonic)
+    # The last pipeline event of this control's own work: another holder's
+    # events on the same engine never move it
+    last_pipeline_event: float = 0.0
     expiry_gen: int = 0
     inflight: int = 0
     registered_at: float = 0.0
@@ -1660,6 +1725,7 @@ class TaskControl:
         shared: bool,
         tokens: Optional[Dict[str, Any]] = None,
         advisory: Optional[Dict[str, int]] = None,
+        in_flight: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
@@ -1670,7 +1736,8 @@ class TaskControl:
         only the first holder's. On a private engine the
         engine's counters are the owner's own work and pass through. On a
         shared engine they are every holder's work: the counts become this
-        control's own, the tokens this control's own share (R107), rates and
+        control's own (``requestsInFlight`` among them: this control's
+        requests not answered yet), the tokens this control's own share (R107), rates and
         engine-level diagnostics (warnings, errors, component stats, slowest
         documents, metrics, the status message, the exit text) are scrubbed,
         the body names this control, and no holder count rides anywhere
@@ -1691,6 +1758,11 @@ class TaskControl:
                 (``TaskEngine.control_tokens``); None shows no tokens.
             advisory: What was measured for this control there
                 (``TaskEngine.control_advisory``); None shows none.
+            in_flight: On a shared engine, this control's requests the engine
+                that produced ``status`` has not answered yet
+                (``TaskEngine.control_in_flight``). The engine passes its own
+                when it emits a status, because the control may have moved to
+                another engine since; None reads the control's current engine.
 
         Returns:
             The projected status body.
@@ -1731,6 +1803,9 @@ class TaskControl:
             currentObject='',
             currentSize=0,
         )
+        # The engine's figure counts every holder's requests: this control reads its own
+        if 'requestsInFlight' in body:
+            body['requestsInFlight'] = in_flight if in_flight is not None else self.task.control_in_flight(self.key)
         # Step 2a: a shared engine names nobody; the body names this control
         # (its name already did, above)
         if 'project_id' in body:
@@ -1967,8 +2042,9 @@ class TaskControl:
         """
         Seconds since the last activity through this control.
 
-        A dev run also counts its engine's pipeline events as activity, as a
-        dev run always has; a deployment run uses its ttl as a run window.
+        A dev run also counts the pipeline events of its own work as activity
+        (``last_pipeline_event``), never those of another holder of its
+        engine; a deployment run uses its ttl as a run window.
 
         Args:
             now: Monotonic time to measure at (default: now).
@@ -1979,9 +2055,9 @@ class TaskControl:
         # Step 1: the control's own last request
         last = self.last_activity
 
-        # Step 2: a dev run's pipeline events count as its activity
-        if self.run_kind == 'dev' and self.task is not None:
-            last = max(last, self.task.last_pipeline_event)
+        # Step 2: a dev run's own pipeline events count as its activity
+        if self.run_kind == 'dev':
+            last = max(last, self.last_pipeline_event)
 
         now = time.monotonic() if now is None else now
         return max(0.0, now - last)

@@ -29,7 +29,7 @@ TEST_CASE("store::hash") {
     // Text section
     //-----------------------------------------------------------------
     SECTION("text") {
-        IFilterTest filter({"hash"_itv});
+        IFilterTest filter({"rocketride.hash"_itv});
 
         auto text = "Lorem ipsum"_tv;
 
@@ -59,7 +59,7 @@ TEST_CASE("store::hash") {
     // Text section
     //-----------------------------------------------------------------
     SECTION("partitioned text") {
-        IFilterTest filter({"hash"_itv});
+        IFilterTest filter({"rocketride.hash"_itv});
 
         auto text = {
             "Lorem ipsum dolor sit amet, consectetur adipiscing elit, "_tv,
@@ -128,7 +128,7 @@ TEST_CASE("store::hash") {
     // Text section
     //-----------------------------------------------------------------
     SECTION("partitioned text vs full text") {
-        IFilterTest filter({"hash"_itv});
+        IFilterTest filter({"rocketride.hash"_itv});
 
         // APPLAT-4352 SHA-512 Signature Change changes the way of computing
         // hash. now it is computed only from data part but not from tags. So if
@@ -173,7 +173,7 @@ TEST_CASE("store::hash") {
     // Text section
     //-----------------------------------------------------------------
     SECTION("file") {
-        IFilterTest filter({"hash"_itv});
+        IFilterTest filter({"rocketride.hash"_itv});
 
         auto file = "ocr.bmp"_tv;
 

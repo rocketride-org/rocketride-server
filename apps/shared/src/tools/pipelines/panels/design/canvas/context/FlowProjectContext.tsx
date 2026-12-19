@@ -183,9 +183,6 @@ export interface IFlowProjectContext {
 	isConnected?: boolean;
 	cloudConnectionConfigured?: boolean;
 
-	/** Whether the user has an active subscription. When false, run buttons show a lock icon. */
-	isSubscribed?: boolean;
-
 	/** Saved viewport to restore on load — passed separately, not in the project. */
 	initialViewport?: { x: number; y: number; zoom: number };
 
@@ -266,7 +263,6 @@ export interface IFlowProjectProviderProps {
 	onOpenTool?: OpenToolHandler;
 	isConnected?: boolean;
 	cloudConnectionConfigured?: boolean;
-	isSubscribed?: boolean;
 	initialViewport?: { x: number; y: number; zoom: number };
 	/** Whether the document has unsaved changes. Controls the save button's active state. */
 	isDirty?: boolean;
@@ -290,7 +286,7 @@ export interface IFlowProjectProviderProps {
  * The host application passes props that are tunneled through this context
  * so deeply nested components can access them without prop drilling.
  */
-export function FlowProjectProvider({ children, project: currentProject, isReadonly = false, taskStatuses, componentPipeCounts, totalPipes, servicesJson: rawServicesJson, servicesJsonError, getNodeSchema, inventory, inventoryConnectorTitleMap, handleValidatePipeline, onContentChanged, onViewportChange, onUndo, onRedo, oauth2RootUrl, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onOpenLink, googlePickerDeveloperKey, googlePickerClientId, onRunPipeline, onStopPipeline, onOpenStatus, serverHost, onCreateEndpointKey, onOpenTool, isConnected, cloudConnectionConfigured, isSubscribed, initialViewport, isDirty, isNew, onSave, onOpenCloudSetup, onExport }: IFlowProjectProviderProps): ReactElement {
+export function FlowProjectProvider({ children, project: currentProject, isReadonly = false, taskStatuses, componentPipeCounts, totalPipes, servicesJson: rawServicesJson, servicesJsonError, getNodeSchema, inventory, inventoryConnectorTitleMap, handleValidatePipeline, onContentChanged, onViewportChange, onUndo, onRedo, oauth2RootUrl, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onOpenLink, googlePickerDeveloperKey, googlePickerClientId, onRunPipeline, onStopPipeline, onOpenStatus, serverHost, onCreateEndpointKey, onOpenTool, isConnected, cloudConnectionConfigured, initialViewport, isDirty, isNew, onSave, onOpenCloudSetup, onExport }: IFlowProjectProviderProps): ReactElement {
 	// --- Toolchain state ---------------------------------------------------
 
 	const [toolchainState, setToolchainState] = useState<IToolchainState>(DEFAULT_TOOLCHAIN_STATE);
@@ -423,7 +419,6 @@ export function FlowProjectProvider({ children, project: currentProject, isReado
 		onOpenTool,
 		isConnected,
 		cloudConnectionConfigured,
-		isSubscribed,
 		initialViewport,
 		isDirty,
 		isNew,
@@ -438,7 +433,7 @@ export function FlowProjectProvider({ children, project: currentProject, isReado
 		oauth2RootUrl, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens,
 		onOpenLink, googlePickerDeveloperKey, googlePickerClientId,
 		onRunPipeline, onStopPipeline, onOpenStatus, serverHost, onCreateEndpointKey, onOpenTool, isConnected,
-		cloudConnectionConfigured, isSubscribed, initialViewport, isDirty, isNew, onSave, onOpenCloudSetup, onExport,
+		cloudConnectionConfigured, initialViewport, isDirty, isNew, onSave, onOpenCloudSetup, onExport,
 	]);
 
 	return <FlowProjectContext.Provider value={value}>{children}</FlowProjectContext.Provider>;

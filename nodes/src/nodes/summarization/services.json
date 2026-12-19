@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "summarization://",
+	"protocol": "rocketride.summarization://",
 	//
 	// Required:
 	//		Class type of the node - what it does

@@ -64,7 +64,7 @@ import { SignedOutScreen } from './SignedOutScreen';
 import { AuthPhase } from '../../types/connection';
 import { isFramedShell, tabSession, updateTabSession } from '../../util/devGate';
 import { explainUnbuiltApp, type UnbuiltAppText } from '../../util/unbuiltApp';
-import { awaitsSubscription, checkoutFallback } from '../../util/appServing';
+import { awaitsSubscription, checkoutAppOf, checkoutFallback } from '../../util/appServing';
 
 /**
  * Whether the tab's auth phase demands the signed-out SURFACE instead of an
@@ -591,9 +591,10 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 		if (subGateActive && activeManifest) {
 			if (subGateTriggeredRef.current === activeAppId) return;
 			subGateTriggeredRef.current = activeAppId;
-			// AppManifestEntry structurally satisfies the minimal ShellAppEntry
-			// contract, so it is passed directly.
-			ConnectionManager.getInstance().emit('shell:subscribe', { app: activeManifest });
+			// The checkout is the app's own, or the platform plan's for a dev
+			// tool (checkoutAppOf). AppManifestEntry structurally satisfies the
+			// minimal ShellAppEntry contract, so it is passed directly.
+			ConnectionManager.getInstance().emit('shell:subscribe', { app: checkoutAppOf(activeManifest) });
 		} else {
 			subGateTriggeredRef.current = null;
 		}
@@ -603,7 +604,9 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 	// bundle to show. The last active app that WAS served is remembered; when
 	// the checkout of the active, still-withheld app is closed without a
 	// purchase, the shell switches back to it while it is another app and is
-	// still served, else home (checkoutFallback).
+	// still served, else home (checkoutFallback). A withheld dev tool's
+	// checkout is the platform plan's (checkoutAppOf), so the dismissed id is
+	// matched against the active app's checkout, not the active app.
 	const lastServedAppRef = useRef<string | null>(null);
 	useEffect(() => {
 		if (activeManifest && !awaitsSubscription(activeManifest)) lastServedAppRef.current = activeAppId;
@@ -611,7 +614,7 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 	useEffect(() => {
 		const cm = ConnectionManager.getInstance();
 		return cm.on('shell:checkoutDismissed', ({ appId }: { appId: string }) => {
-			if (appId !== activeAppId || !awaitsSubscription(activeManifest)) return;
+			if (!activeManifest || appId !== checkoutAppOf(activeManifest).id || !awaitsSubscription(activeManifest)) return;
 			cm.emit('shell:switchApp', { appId: checkoutFallback(lastServedAppRef.current, activeAppId, appManifest) });
 		});
 	}, [activeAppId, activeManifest, appManifest]);
