@@ -76,12 +76,12 @@ RocketRide server, which builds and serves it.
 mkdir my-app && cd my-app
 npm init -y
 npm install rocketride react react-dom
-npx rocketride init
+npx rocketride init --no-install
 npm install -D @rsbuild/core @rsbuild/plugin-react @module-federation/rsbuild-plugin typescript
 npm install -D ./.rocketride/shell/shell.tgz
 ```
 
-`npx rocketride init` downloads the server-matched `shell.tgz` (containing `shell.d.ts`) into `.rocketride/shell/shell.tgz`. Installing it as a devDependency gives TypeScript local type declarations for `import { ... } from 'shell'` while Module Federation (`import: false` in `rsbuild.config.ts`) supplies the runtime singleton from the shell host.
+`npx rocketride init --no-install` downloads the server-matched `shell.tgz` (containing `shell.d.ts`) into `.rocketride/shell/shell.tgz` without requiring `pnpm`. Installing it as a devDependency gives TypeScript local type declarations for `import { ... } from 'shell'` while Module Federation (`import: false` in `rsbuild.config.ts`) supplies the runtime singleton from the shell host. Because `rocketride init` adds `.rocketride/` to `.gitignore`, on a fresh checkout run `npx rocketride init --no-install` (using a global or `npx` RocketRide CLI) before `npm install` so `.rocketride/shell/shell.tgz` exists on disk.
 
 ### 2. Project structure
 

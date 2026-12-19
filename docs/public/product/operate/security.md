@@ -53,9 +53,10 @@ inherit the engine's full environment, only an allowlist:
   below does not run, so any other variable matching one of these prefixes
   (such as `NVIDIA_API_KEY`, `HUGGINGFACE_API_KEY`, `HF_AUTH_TOKEN`,
   `UV_PUBLISH_TOKEN`, `UV_INDEX_<NAME>_PASSWORD`, or `PIP_PASSWD`) passes to
-  built-in (non-published-node) tasks without opt-in, except host-specific path
-  and cache variables (such as `HF_HOME`) that the Docker and Kubernetes
-  launchers strip so containers and pods use their own image or runtime values
+  built-in (non-published-node) tasks without opt-in, except host-specific path,
+  cache, and `uv` runtime variables (such as `HF_HOME`, `UV_NO_CACHE`, and
+  `UV_LINK_MODE`) that the Docker and Kubernetes launchers strip so containers
+  and pods use their own image or runtime values
   — tasks running a published node use exact-name filtering as described below
   — keep sensitive variables out of the engine's environment if tasks should
   not read them

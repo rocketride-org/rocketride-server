@@ -99,6 +99,11 @@ describe('profile without a completed session', () => {
 });
 
 describe('profile timed run and standalone stop session identity', () => {
+	beforeEach(() => {
+		// runCliCommand arms a 2s forced exit; it must never fire inside the test worker
+		jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+	});
+
 	afterEach(() => {
 		jest.clearAllTimers();
 		jest.useRealTimers();
@@ -125,7 +130,9 @@ describe('profile timed run and standalone stop session identity', () => {
 
 		const runProgram = new Command();
 		registerProfileCommands(runProgram);
-		await runProgram.parseAsync(['node', 'rocketride', 'profile', 'run', '--token', 'TOK-1', '--duration', '0.02', '--uri', 'http://127.0.0.1:9']);
+		const runPromise = runProgram.parseAsync(['node', 'rocketride', 'profile', 'run', '--token', 'TOK-1', '--duration', '0.02', '--uri', 'http://127.0.0.1:9']);
+		await jest.advanceTimersByTimeAsync(25);
+		await runPromise;
 		expect(process.exitCode).toBe(0);
 		expect(calls).toEqual([{ cmd: 'rrext_cprofile_start', args: { target: 'TOK-1', detached: true } }]);
 		expect(stops[0]).toEqual({ target: 'TOK-1', session: 'timed-A' });

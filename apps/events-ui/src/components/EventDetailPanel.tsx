@@ -24,7 +24,7 @@
 // EVENTS-UI — EVENT DETAIL PANEL (record slide-over)
 // =============================================================================
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { DetailPanel, LabelValue, Section } from 'shell';
 // The platform's standard JSON presentation layer — the shared JsonTree, now a
@@ -138,6 +138,9 @@ export const EventDetailPanel: React.FC<IEventDetailPanelProps> = ({ event, onCl
 	// Bind mode overrides to the selected event object and derive synchronously during render so
 	// switching to another event (or a recycled capture ID after clear()) never inherits Raw mode.
 	const [modeOverride, setModeOverride] = useState<{ event: EventRow; mode: BodyViewMode } | null>(null);
+	useEffect(() => {
+		if (!event) setModeOverride(null);
+	}, [event]);
 	const viewMode: BodyViewMode = event && modeOverride?.event === event ? modeOverride.mode : initialViewMode;
 	const rawBodyText = useMemo(() => (event && viewMode === 'raw' ? formatEventBodyRaw(event.body) : null), [event, viewMode]);
 
