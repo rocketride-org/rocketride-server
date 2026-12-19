@@ -150,6 +150,15 @@ whatever `RR_SUBPROCESS_ENV` says:
   or falls inside a variable or family it never passes) is refused: the
   engine does not start, and no task starts, until the entry is replaced by
   the names the tasks need. The error names the entry
+- an `RR_SUBPROCESS_ENV` entry naming a vendor tracing or telemetry switch
+  (`LANGSMITH_*`, `LANGCHAIN_*`, `OTEL_*`, `MISTRAL_OTLP_*`,
+  `MISTRAL_SDK_TELEMETRY`, `ENABLE_GCS_PYTHON_CLIENT_OTEL_TRACES`), or a prefix
+  spanning or inside one, refuses server start and every task's start, naming
+  the entry. None of these reaches a task by default on any engine; self-hosted
+  opt-in is unchanged
+- Google Cloud Application Default Credentials on `db_firestore` and
+  `tool_vertex_search` are refused, naming Service Account JSON instead; a
+  self-hosted engine is unchanged
 - a variable that passes only by a prefix does
   not pass when its name looks like a secret: a `_`-separated part of it
   starts or ends with `TOKEN`, `TOKENS`, `AUTHTOKEN`, `APITOKEN`,
@@ -186,6 +195,14 @@ whatever `RR_SUBPROCESS_ENV` says:
   option, never its value. A `--trace` value that is not the engine's own
   trace level names (such as `debugOut`), separated by commas without spaces,
   refuses the run; the same holds for the `trace` parameter of `POST /task`
+
+On every engine, hosted or self-hosted, `HYDRA_DB_BASE_URL`, `REDUCTO_BASE_URL`,
+`TWELVELABS_BASE_URL`, and `LLAMA_CLOUD_BASE_URL` are no longer read by their
+nodes; set the address in the node's connection (Custom endpoint or region).
+While one is set in the engine's environment (for `HYDRA_DB_BASE_URL`, when it
+names an endpoint other than the public API), any pipeline holding its node is
+refused before start, even when the variable is not opted in via
+`RR_SUBPROCESS_ENV`.
 
 On every engine, hosted or self-hosted, a pipeline may not hold the engine's
 `$ENV[...]` macro, which would read the engine's own environment: whatever

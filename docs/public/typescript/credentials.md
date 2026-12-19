@@ -318,6 +318,26 @@ await client.credentials.delete(connectionId);
 
 Deletes the connection and every choice of it. Same roles as `update`.
 
+## TLS and CA certificates
+
+- **S3 and Azure Blob connections** always verify TLS certificates.
+  `verifyCertificate` is removed and refused if sent (`fields names
+  verifyCertificate: no field of a s3 connection` / `azure_blob`). For a private
+  or self-signed store, supply its certificate in the connection's CA
+  certificate field (on Windows for S3, install it in the Windows certificate
+  store).
+- **Exclusive CA trust:** setting a server CA (`caCertificate`, or `sslrootcert`
+  for MySQL and MariaDB) on a Qdrant, Hotdata, MySQL/MariaDB, HydraDB, or Cognee
+  connection trusts that CA and `RR_OUTBOUND_CA_FILE` only — not public roots
+  alongside them (matching Postgres, Chroma, and Milvus). Clear the CA field if
+  the server uses a public certificate.
+- **CA field validation and limit:** connection CA fields (`caCertificate`,
+  `sslrootcert`) must contain valid PEM certificate text and are capped at
+  64 KB. This is enforced on save and at node start for every node except S3 and
+  Azure Blob Storage (whose engine still loads an existing stored CA over 64 KB
+  until the connection is saved again). Put large provider bundles in the
+  server's `RR_OUTBOUND_CA_FILE`.
+
 ## Testing a connection
 
 ```typescript
