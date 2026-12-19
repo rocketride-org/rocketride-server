@@ -367,3 +367,62 @@ def test_a_canvas_note_names_no_node_and_gets_no_namespace_sentence():
     # A node named bare beside it is still the one refused
     pipeline['components'].append({'id': 'llm_1', 'provider': 'llm_openai'})
     assert node_name_problem(pipeline).startswith('Pipeline component "llm_1" names its node "llm_openai"')
+
+
+@pytest.mark.parametrize(
+    'provider',
+    [
+        'rocketride.discord',
+        'rocketride.telegram',
+        'rocketride.filestore_source',
+        'rocketride.scraper_beautifulsoup_source',
+    ],
+)
+def test_resolve_implied_source_recognizes_modeless_python_source_nodes(provider):
+    """Python source nodes that declare no top-level mode resolve as the implied source."""
+    pipeline = {'schema': 2, 'components': [{'id': 'src_1', 'provider': provider, 'config': {'type': provider}}]}
+    assert resolve_implied_source(pipeline) == 'src_1'
+
+
+def test_resolve_implied_source_distinguishes_modeless_and_mode_declared_sources():
+    """Two modeless sources raise MultipleSourcesError, while a mode-declaring source without mode still yields None."""
+    two = {
+        'schema': 2,
+        'components': [
+            {'id': 'disc_1', 'provider': 'rocketride.discord', 'config': {'type': 'rocketride.discord'}},
+            {'id': 'tg_1', 'provider': 'rocketride.telegram', 'config': {'type': 'rocketride.telegram'}},
+        ],
+    }
+    with pytest.raises(pipeline_module.MultipleSourcesError):
+        resolve_implied_source(two)
+
+    unmarked_webhook = {'schema': 2, 'components': [{'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {}}]}
+    assert resolve_implied_source(unmarked_webhook) is None
+
+    mixed = {
+        'schema': 2,
+        'components': [
+            {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}},
+            {'id': 'disc_1', 'provider': 'rocketride.discord', 'config': {'type': 'rocketride.discord'}},
+        ],
+    }
+    with pytest.raises(pipeline_module.MultipleSourcesError):
+        resolve_implied_source(mixed)
+
+
+def test_resolve_implied_source_and_node_name_problem_use_node_store_served():
+    """Rail-served modeless source nodes resolve via node_store.served and enforce full type names."""
+    from ai.modules.task import node_store
+
+    served_node = {
+        'entry': {},
+        'definition': {'classType': ['source'], 'properties': ['type', {'name': 'parameters', 'properties': []}]},
+    }
+    pipeline = {
+        'schema': 2,
+        'components': [{'id': 'src_1', 'provider': 'acme.custom_source', 'config': {'type': 'custom_source'}}],
+    }
+    with node_store.using({'acme.custom_source': served_node}):
+        assert resolve_implied_source(pipeline) == 'src_1'
+        problem = node_name_problem(pipeline)
+        assert problem is not None and 'acme.custom_source' in problem
