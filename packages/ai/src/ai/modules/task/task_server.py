@@ -7652,7 +7652,8 @@ class TaskServer(DAPBase):
             # and ``ttl`` are ignored, and the reply names them (``ignored``).
             # A run with no person (an unattended team, org or public run)
             # has no personal layer to keep
-            launch_args = args
+            # Keep the control's current threads and engine arguments when the owner omits them
+            launch_args = {**self._spec_launch_args(control), **args}
             kept_roots = None
             kept_nodes = None
             compared: Optional[str] = None

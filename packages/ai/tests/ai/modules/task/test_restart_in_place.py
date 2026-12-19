@@ -2632,6 +2632,27 @@ async def test_a_refused_restart_writes_no_requirement_and_names_no_connection(c
 
 
 @pytest.mark.asyncio
+async def test_owners_restart_keeps_threads_and_arguments_when_omitted(catalog, engines):
+    """Owner's restart without threads/args keeps the Play run's engine options (in place and across shape moves)."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', threads=8, args=['--trace=debugOut'])
+    engine = control.task
+    assert engine._threads == 8 and engine._launch_args.get('args') == ['--trace=debugOut']
+
+    same = await _restart(ts, control, _pipeline(), user='user-a')
+    assert same['engineKey'] == engine.engine_key and control.task is engine and not control.moved
+
+    rewired = _rewired()
+    moved = await _restart(ts, control, rewired, user='user-a')
+    assert moved['engineKey'] != engine.engine_key and control.moved
+    assert control.moved_to.threads == 8 and control.moved_to.launch_args.get('args') == ['--trace=debugOut']
+
+    override = await _restart(ts, control, rewired, user='user-a', threads=16)
+    assert override['engineKey'] != moved['engineKey']
+    assert control.moved_to.threads == 16 and control.moved_to.launch_args.get('args') == ['--trace=debugOut']
+
+
+@pytest.mark.asyncio
 async def test_another_persons_restart_keeps_the_runs_threads(catalog, engines):
     """user-a's @spec run on 8 threads, restarted by sys.admin asking for 2: it stays on its engine of 8."""
     ts = _server()
