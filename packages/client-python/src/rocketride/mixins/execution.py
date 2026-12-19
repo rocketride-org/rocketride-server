@@ -577,7 +577,7 @@ class ExecutionMixin(DAPClient):
         elif pipeline is not None and filepath is not None:
             # Both given: one of them would be run and the other ignored without a word
             raise ValueError('Pass exactly one of pipeline, filepath or app')
-        elif not pipeline and not filepath:
+        elif pipeline is None and not filepath:
             raise ValueError('Pipeline configuration or file path is required and must be specified')
 
         # Build execution request with all parameters: the pipeline (a deep
@@ -590,7 +590,7 @@ class ExecutionMixin(DAPClient):
                 arguments['source'] = source
         else:
             # Load pipeline configuration from file if needed
-            if not pipeline:
+            if pipeline is None:
                 pipeline_config = await self._read_pipeline_file(filepath)
             else:
                 # Keep behavior consistent with filepath-based loading
