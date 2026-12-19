@@ -26,6 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import (
+    BigInteger,
     DateTime,
     Float,
     Integer,
@@ -589,6 +590,11 @@ def test_is_datetime_string_rejects_non_string_input(base):
     [
         (None, Text),
         (42, Integer),
+        (2**31 - 1, Integer),
+        (-(2**31), Integer),
+        (2**31, BigInteger),  # past 32-bit INTEGER (PostgreSQL refuses it)
+        (4155551234, BigInteger),
+        (-(2**31) - 1, BigInteger),
         (3.14, Float),
         (True, Integer),  # bool → Integer (SQL stores 0/1)
         (False, Integer),
@@ -1474,6 +1480,26 @@ def test_create_table_from_data_handles_widening_int_to_float(base):
 )
 def test_table_from_data_never_narrows_a_column_once_a_value_was_seen(rows, expected):
     """A first-row string followed by integers stays text (was: INTEGER, which PostgreSQL refused for 'abc')."""
+    from ai.common.database.db_global_base import table_from_data
+
+    _, columns = table_from_data('t', rows)
+    assert columns['a'][0] == expected
+
+
+@pytest.mark.parametrize(
+    'rows, expected',
+    [
+        ([{'a': 4155551234}], 'BIGINT'),
+        ([{'a': 5}, {'a': 4155551234}], 'BIGINT'),
+        ([{'a': 4155551234}, {'a': 5}], 'BIGINT'),
+        ([{'a': 4155551234}, {'a': 2.5}], 'FLOAT'),
+        ([{'a': 2.5}, {'a': 4155551234}], 'FLOAT'),
+        ([{'a': 4155551234}, {'a': 'abc'}], 'VARCHAR(255)'),
+    ],
+    ids=['long int', 'int then long', 'long then int', 'long then float', 'float then long', 'long then string'],
+)
+def test_table_from_data_types_a_long_whole_number_bigint(rows, expected):
+    """A whole number past 32 bits makes the column BIGINT (was: INTEGER, which PostgreSQL refused for the batch)."""
     from ai.common.database.db_global_base import table_from_data
 
     _, columns = table_from_data('t', rows)
