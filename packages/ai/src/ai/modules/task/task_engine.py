@@ -2407,6 +2407,8 @@ class TaskEngine(DAPBase):
 
         # Control keys that have attempted to start profiling on this engine launch
         self._profile_controls: set[str] = set()
+        # Retired profiler owners whose bounded release failed before reaching DataConn
+        self._pending_profile_releases: set[str] = set()
 
         # Controls that let go of this engine while it may still print their
         # credentials (their IGlobals' teardown, the exit message): their values
@@ -3104,6 +3106,7 @@ class TaskEngine(DAPBase):
         self._redial: Optional[asyncio.TimerHandle] = None
         # Forget any prior launch's profiler claimants
         self._profile_controls: set[str] = set()
+        self._pending_profile_releases: set[str] = set()
 
     def _data_uri(self) -> str:
         """The address of this run's ``/task/data``; the runtime decides it, never the task.
@@ -3486,15 +3489,20 @@ class TaskEngine(DAPBase):
         Called when a control releases its hold while the engine keeps running
         for other controls (and if a start completes after the control already
         lost its hold). Best-effort and bounded so a wedged engine never stalls
-        control termination.
+        control termination; if the release fails on a running engine, the owner
+        stays queued in ``_pending_profile_releases`` for retry before the next
+        profiler start.
         """
         if not control_id:
             return False
-        was_tracked = control_id in self._profile_controls
-        self._profile_controls.discard(control_id)
-        if not force and not was_tracked:
-            return False
+        profile_controls = self.__dict__.setdefault('_profile_controls', set())
+        pending = self.__dict__.setdefault('_pending_profile_releases', set())
+        was_tracked = control_id in profile_controls or control_id in pending
         if self.state is not EngineState.RUNNING:
+            profile_controls.discard(control_id)
+            pending.discard(control_id)
+            return False
+        if not force and not was_tracked:
             return False
 
         frame = {
@@ -3504,11 +3512,24 @@ class TaskEngine(DAPBase):
         try:
             await asyncio.wait_for(self._send_data(frame), timeout=5.0)
         except Exception as e:  # noqa: BLE001 - best effort; never block control release
-            self.debug_message(
-                f'Could not release profiler of control {control_id} on engine "{self.engine_key}": {e}'
-            )
+            profile_controls.discard(control_id)
+            pending.add(control_id)
+            self.debug_message(f'Could not release profiler of control {control_id} on engine "{self.engine_key}": {e}')
             return False
+        profile_controls.discard(control_id)
+        pending.discard(control_id)
         return True
+
+    async def flush_pending_profiler_releases(self, for_control: Optional[str] = None) -> None:
+        """Retry unconfirmed profiler releases for retired controls before a new session starts."""
+        pending = self.__dict__.get('_pending_profile_releases')
+        if not pending or self.state is not EngineState.RUNNING:
+            return
+        holds = getattr(self, '_holds', ())
+        for stale_id in list(pending):
+            if stale_id in holds and stale_id != for_control:
+                continue
+            await self.release_profiler(stale_id, force=True)
 
     def trace_ref(self, trace_id: int) -> str:
         """
@@ -3948,9 +3969,7 @@ class TaskEngine(DAPBase):
         """
         if not self._exit_event_seen and stop_reason is None:
             self._status.exitCode = exit_code if exit_code is not None else 1
-            self._status.exitMessage = (
-                (self._last_output_reason() if self._status.exitCode != 0 else None) or 'Stopped'
-            )
+            self._status.exitMessage = (self._last_output_reason() if self._status.exitCode != 0 else None) or 'Stopped'
             if exit_code == 0 and self._launcher.isolated:
                 self._crash = (
                     'the task ended without reporting its end, as it does when its connection to the engine drops'
@@ -4486,10 +4505,37 @@ class TaskEngine(DAPBase):
         """
         metrics = self._task_metrics
         if metrics is not None:
-            return metrics.control_tokens(control_key)
-        final = self._final_control_tokens.get(control_key)
-        # A copy: the body is handed out and must not change what is kept
-        return {**final, 'custom': dict(final['custom'])} if final is not None else None
+            result = metrics.control_tokens(control_key)
+        else:
+            final = self._final_control_tokens.get(control_key)
+            # A copy: the body is handed out and must not change what is kept
+            result = {**final, 'custom': dict(final['custom'])} if final is not None else None
+        # Private engines charge CPU to the engine owner's cumulative debit rather than
+        # per-control usage rows; retain that CPU on the launch control's isolated status
+        # without duplicating it onto other holders of the same engine.
+        if not self.shared and control_key and control_key == getattr(self, '_first_holder', ''):
+            status_tokens = getattr(getattr(self, '_status', None), 'tokens', None)
+            owner_cpu = round(float(getattr(status_tokens, 'cpu_utilization', 0.0) or 0.0), 1)
+            if owner_cpu > 0.0:
+                if result is None:
+                    result = {
+                        'cpu_utilization': 0.0,
+                        'cpu_memory': 0.0,
+                        'gpu_memory': 0.0,
+                        'gpu_inference': 0.0,
+                        'custom': {},
+                        'total': 0.0,
+                    }
+                result['cpu_utilization'] = owner_cpu
+                result['total'] = round(
+                    result.get('cpu_utilization', 0.0)
+                    + result.get('cpu_memory', 0.0)
+                    + result.get('gpu_memory', 0.0)
+                    + result.get('gpu_inference', 0.0)
+                    + sum(result.get('custom', {}).values()),
+                    1,
+                )
+        return result
 
     def control_in_flight(self, control_key: str) -> int:
         """

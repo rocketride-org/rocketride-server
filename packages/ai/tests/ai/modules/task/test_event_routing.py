@@ -602,6 +602,38 @@ async def test_multi_holder_private_engine_isolates_pipeflow_counts_and_project_
     assert engine.multi_holder and a.status_view()['totalCount'] == 0
 
 
+@pytest.mark.asyncio
+async def test_multi_holder_private_engine_preserves_owner_cpu_tokens_without_duplicating(catalog, engines):
+    """Switching a private engine to multi-holder retains the launch control's CPU tokens without copying to B."""
+    ts = _server()
+    a, b = await _two_holders(ts, shared=False)
+    engine = a.task
+    assert engine is b.task and not engine.shared and engine.multi_holder
+    assert engine._first_holder == a.key
+
+    engine._status.tokens.cpu_utilization = 4.2
+    engine._status.tokens.total = 4.2
+
+    st_a = a.status_view()
+    st_b = b.status_view()
+    ev_a = engine._project_status(a.key, engine._status.model_dump())
+    ev_b = engine._project_status(b.key, engine._status.model_dump())
+
+    assert st_a['tokens']['cpu_utilization'] == 4.2
+    assert st_a['tokens']['total'] == 4.2
+    assert ev_a['tokens']['cpu_utilization'] == 4.2
+    assert ev_a['tokens']['total'] == 4.2
+    assert st_b['tokens']['cpu_utilization'] == 0.0
+    assert st_b['tokens']['total'] == 0.0
+    assert ev_b['tokens']['cpu_utilization'] == 0.0
+
+    # Leaving B keeps A's CPU tokens intact (never drops to 0 under sticky multi_holder)
+    engine.release(b.key)
+    after = a.status_view()
+    assert after['tokens']['cpu_utilization'] == 4.2
+    assert after['tokens']['total'] == 4.2
+
+
 def test_project_status_fills_the_open_tool_notes_node_id_with_the_controls_source():
     """A source's `open-tool` note (plan 3.6) names the node as `{source}`: the
     last segment of the control's address IS the source's component id, so

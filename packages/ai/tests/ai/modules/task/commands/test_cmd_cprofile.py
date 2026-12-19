@@ -356,27 +356,119 @@ async def test_proxy_start_refuses_when_hold_dropped_before_send():
     control.task._send_data.assert_not_awaited()
 
 
+class _SnapshotHoldsTask:
+    """Stand-in matching TaskEngine.holds returning a fresh frozenset snapshot on every access."""
+
+    def __init__(self, initial_holds):
+        self._holds = set(initial_holds)
+        self._profile_controls = set()
+        self._pending_profile_releases = set()
+        self.engine_key = 'hash-1:user-1'
+        self.shared = False
+        self.wait_for_running = AsyncMock()
+        self._send_data = AsyncMock(return_value={'body': {'status': 'started'}})
+        self.release_profiler = AsyncMock(return_value=True)
+
+    @property
+    def holds(self):
+        return frozenset(self._holds)
+
+
 @pytest.mark.asyncio
 async def test_proxy_start_releases_and_refuses_if_hold_dropped_mid_flight():
-    """If the hold drops while start is in flight, the proxy releases and refuses instead of returning started."""
+    """If the hold drops while start is in flight, the proxy re-reads snapshot holds, releases, and refuses."""
     control = _running_control()
     control.key = TARGET
-    control.task.holds = {TARGET: True}
-    control.task._profile_controls = set()
-    control.task.release_profiler = AsyncMock(return_value=True)
+    task = _SnapshotHoldsTask([TARGET])
+    control.task = task
 
     async def drop_hold_during_send(_req):
-        control.task.holds.pop(TARGET, None)
+        task._holds.discard(TARGET)
         return {'body': {'status': 'started'}}
 
-    control.task._send_data = AsyncMock(side_effect=drop_hold_during_send)
+    task._send_data = AsyncMock(side_effect=drop_hold_during_send)
     server = _server_for(control)
     conn = _make_conn(account_info=_account_info(), server=server)
 
     with pytest.raises(PermissionError, match='Access denied'):
         await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
 
-    control.task.release_profiler.assert_awaited_once_with(TARGET, force=True)
+    task.release_profiler.assert_awaited_once_with(TARGET, force=True)
+
+
+@pytest.mark.asyncio
+async def test_proxy_start_releases_on_send_exception_if_hold_dropped_mid_flight():
+    """If the hold drops and _send_data raises, the post-await except branch re-reads snapshot holds and releases."""
+    control = _running_control()
+    control.key = TARGET
+    task = _SnapshotHoldsTask([TARGET])
+    control.task = task
+
+    async def drop_and_fail(_req):
+        task._holds.discard(TARGET)
+        raise RuntimeError('transient send error')
+
+    task._send_data = AsyncMock(side_effect=drop_and_fail)
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    with pytest.raises(RuntimeError, match='transient send error'):
+        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+
+    task.release_profiler.assert_awaited_once_with(TARGET, force=True)
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_profiler_release_is_retried_before_surviving_control_starts():
+    """A failed bounded release stays queued on TaskEngine and flushes before a surviving control starts."""
+    from ai.modules.task.task_engine import EngineState, TaskEngine
+
+    engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_key = 'shared-key'
+    engine.shared = True
+    engine.state = EngineState.RUNNING
+    engine._holds = {'ctrl-a': True, 'ctrl-b': True}
+    engine._profile_controls = {'ctrl-a'}
+    engine._pending_profile_releases = set()
+    engine.debug_message = MagicMock()
+    engine.wait_for_running = AsyncMock()
+
+    sent = []
+
+    async def flaky_send(frame):
+        sent.append(frame)
+        if len(sent) == 1:
+            raise TimeoutError('data channel busy')
+        return {'body': {'status': 'started' if frame['command'] == 'rrext_cprofile_start' else 'released'}}
+
+    engine._send_data = AsyncMock(side_effect=flaky_send)
+
+    # Control A drops its hold and bounded release fails transiently
+    engine._holds.pop('ctrl-a')
+    assert await engine.release_profiler('ctrl-a') is False
+    assert 'ctrl-a' in engine._pending_profile_releases
+
+    # Surviving Control B starts profiling: pending release for ctrl-a flushes first, then start proceeds
+    control_b = _running_control()
+    control_b.key = 'ctrl-b'
+    control_b.task = engine
+    server = _server_for(control_b)
+    acct = _account_info()
+    acct.sysPermissions = ['sys.admin']
+    conn = _make_conn(account_info=acct, server=server)
+
+    resp = await CProfileCommands.on_rrext_cprofile_start(
+        conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET, 'session': 'b'}}
+    )
+    assert resp['body']['status'] == 'started'
+    assert 'ctrl-a' not in engine._pending_profile_releases
+    assert [f['command'] for f in sent] == [
+        'rrext_cprofile_release',
+        'rrext_cprofile_release',
+        'rrext_cprofile_start',
+    ]
+    assert sent[1]['arguments']['_owner'] == 'control:ctrl-a'
+    assert sent[2]['arguments']['_owner'] == 'control:ctrl-b'
 
 
 # ---------------------------------------------------------------------------

@@ -241,8 +241,10 @@ class CProfileCommands(DAPConn):
             # Wait for the task to reach running state (engine_start_failed if it never does)
             await wait_running(task)
 
-            holds = getattr(task, 'holds', None)
             if action == 'start' and control_key:
+                if hasattr(task, 'flush_pending_profiler_releases'):
+                    await task.flush_pending_profiler_releases(for_control=control_key)
+                holds = getattr(task, 'holds', None)
                 if holds is not None and control_key not in holds:
                     raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
                 profile_controls = getattr(task, '_profile_controls', None)
@@ -254,24 +256,31 @@ class CProfileCommands(DAPConn):
             try:
                 subprocess_response = await task._send_data(fwd_request)
             except BaseException:
-                if action == 'start' and control_key and holds is not None and control_key not in holds:
+                current_holds = getattr(task, 'holds', None)
+                if action == 'start' and control_key and current_holds is not None and control_key not in current_holds:
                     if hasattr(task, 'release_profiler'):
                         await task.release_profiler(control_key, force=True)
                 raise
 
-            if action == 'start' and control_key and holds is not None and control_key not in holds:
+            current_holds = getattr(task, 'holds', None)
+            if action == 'start' and control_key and current_holds is not None and control_key not in current_holds:
                 if hasattr(task, 'release_profiler'):
                     await task.release_profiler(control_key, force=True)
                 raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
 
             body = subprocess_response.get('body')
             if isinstance(body, dict):
+                pending_releases = getattr(task, '_pending_profile_releases', None)
                 if action == 'start':
                     if body.get('status') == 'started':
                         control._profile_engine = task
+                        if control_key and isinstance(pending_releases, set):
+                            pending_releases.discard(control_key)
                     elif getattr(control, '_profile_engine', None) is not task:
                         control._profile_engine = None
                 elif action == 'stop' and body.get('status') == 'completed':
+                    if control_key and isinstance(pending_releases, set):
+                        pending_releases.discard(control_key)
                     if getattr(control, '_profile_engine', None) is task:
                         control._profile_engine = None
         finally:
