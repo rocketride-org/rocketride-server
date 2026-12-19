@@ -472,9 +472,34 @@ import type { AppRailVersion as Current_AppRailVersion } from './client/index.js
 import type { DeployTeamRef as Frozen_DeployTeamRef } from '../contract/versions/v2.0';
 import type { DeployTeamRef as Current_DeployTeamRef } from './client/index.js';
 
+type _AllKeys<T> = T extends unknown ? keyof T : never;
+type _NeverKeys<T> = Exclude<{ [K in keyof T]: [T[K]] extends [never] ? K : never }[keyof T], undefined>;
+type _Overlap<C, F> = C extends unknown ? ([C & F] extends [never] ? never : [_NeverKeys<C & F>] extends [never] ? C : never) : never;
+type _Served<C, F> = [Extract<C, F>] extends [never] ? _Overlap<C, F> : Extract<C, F>;
+type _KnownKeys<T> = { [K in keyof T]: string extends K ? never : number extends K ? never : symbol extends K ? never : K }[keyof T];
+type _SkipDeep<T> = 0 extends 1 & T ? true : [T] extends [never] ? true : T extends string | number | boolean | symbol | bigint | null | undefined | void | Date | RegExp | Promise<any> | Map<any, any> | Set<any> | WeakMap<any, any> | WeakSet<any> | readonly any[] | ArrayBuffer | ArrayBufferView ? true : false;
+type _ObjKeys<T> = T extends unknown ? (_SkipDeep<T> extends true ? never : _KnownKeys<T>) : never;
+type _IsPureArray<T extends readonly unknown[]> = number extends T['length'] ? ('0' extends keyof T ? false : true) : false;
+type _Overloads<T> = T extends { (...a: infer A1): infer R1; (...a: infer A2): infer R2; (...a: infer A3): infer R3; (...a: infer A4): infer R4 } ? ((...a: A1) => R1) | ((...a: A2) => R2) | ((...a: A3) => R3) | ((...a: A4) => R4) : T extends { (...a: infer A1): infer R1; (...a: infer A2): infer R2; (...a: infer A3): infer R3 } ? ((...a: A1) => R1) | ((...a: A2) => R2) | ((...a: A3) => R3) : T extends { (...a: infer A1): infer R1; (...a: infer A2): infer R2 } ? ((...a: A1) => R1) | ((...a: A2) => R2) : T extends (...a: infer A1) => infer R1 ? (...a: A1) => R1 : never;
+type _CtorOverloads<T> = T extends { new (...a: infer A1): infer R1; new (...a: infer A2): infer R2; new (...a: infer A3): infer R3; new (...a: infer A4): infer R4 } ? (new (...a: A1) => R1) | (new (...a: A2) => R2) | (new (...a: A3) => R3) | (new (...a: A4) => R4) : T extends { new (...a: infer A1): infer R1; new (...a: infer A2): infer R2; new (...a: infer A3): infer R3 } ? (new (...a: A1) => R1) | (new (...a: A2) => R2) | (new (...a: A3) => R3) : T extends { new (...a: infer A1): infer R1; new (...a: infer A2): infer R2 } ? (new (...a: A1) => R1) | (new (...a: A2) => R2) : T extends abstract new (...a: infer A1) => infer R1 ? abstract new (...a: A1) => R1 : never;
+type _DroppedTuple<FP extends readonly unknown[], CP extends readonly unknown[], D extends unknown[]> = FP extends readonly [] ? never : _IsPureArray<FP> extends true ? (FP extends readonly (infer FE)[] ? (CP extends readonly [] ? _ObjKeys<NonNullable<FE>> : unknown extends CP[number] ? never : _DroppedKeys<NonNullable<FE>, NonNullable<CP[number]>, D>) : never) : FP extends readonly [(infer F0)?, ...infer FR] ? (CP extends readonly [] ? _ObjKeys<NonNullable<F0>> | _DroppedTuple<FR, [], D> : _IsPureArray<CP> extends true ? (unknown extends CP[number] ? never : _DroppedKeys<NonNullable<F0>, NonNullable<CP[number]>, D>) | _DroppedTuple<FR, CP, D> : CP extends readonly [(infer C0)?, ...infer CR] ? (unknown extends C0 ? never : _DroppedKeys<NonNullable<F0>, NonNullable<C0>, D>) | _DroppedTuple<FR, CR, D> : never) : never;
+type _EvalDropped<D> = [D] extends [never] ? true : [D];
+type _PickDropped<R> = true extends R ? never : R extends [infer K] ? K : never;
+type _BivariantCall<CO, FO> = CO extends (...a: infer CP) => infer CR ? (FO extends (...a: infer FP) => infer FR ? ({ _(...a: CP): CR } extends { _(...a: FP): FR } ? CO : never) : never) : never;
+type _BivariantCtor<CO, FO> = CO extends abstract new (...a: infer CP) => infer CR ? (FO extends abstract new (...a: infer FP) => infer FR ? ({ _(...a: CP): CR } extends { _(...a: FP): FR } ? CO : never) : never) : never;
+type _ServedCall<CO, FO> = [Extract<CO, FO>] extends [never] ? _BivariantCall<CO, FO> : Extract<CO, FO>;
+type _ServedCtor<CO, FO> = [Extract<CO, FO>] extends [never] ? _BivariantCtor<CO, FO> : Extract<CO, FO>;
+type _EvalOverload<FP extends readonly unknown[], S, D extends unknown[]> = S extends (...args: infer CP) => any ? _EvalDropped<_DroppedTuple<FP, CP, D>> : never;
+type _EvalCtor<FP extends readonly unknown[], S, D extends unknown[]> = S extends abstract new (...args: infer CP) => any ? _EvalDropped<_DroppedTuple<FP, CP, D>> : never;
+type _DroppedOverloads<FO, CO, D extends unknown[]> = FO extends (...args: infer FP) => any ? ([_ServedCall<CO, FO>] extends [never] ? never : _PickDropped<_EvalOverload<FP, _ServedCall<CO, FO>, D>>) : never;
+type _DroppedCtors<FO, CO, D extends unknown[]> = FO extends abstract new (...args: infer FP) => any ? ([_ServedCtor<CO, FO>] extends [never] ? never : _PickDropped<_EvalCtor<FP, _ServedCtor<CO, FO>, D>>) : never;
+type _DroppedKeys<F, C, D extends unknown[] = [1, 1, 1]> = F extends unknown ? ([_Served<C, F>] extends [never] ? never : unknown extends _Served<C, F> ? never : Exclude<keyof F, _AllKeys<_Served<C, F>>> | (D extends [unknown, ...infer Next] ? _DroppedOverloads<_Overloads<F>, _Overloads<_Served<C, F>>, Next> | _DroppedCtors<_CtorOverloads<F>, _CtorOverloads<_Served<C, F>>, Next> | (F extends readonly (infer FE)[] ? (_Served<C, F> extends readonly (infer CE)[] ? (unknown extends CE ? never : _DroppedKeys<NonNullable<FE>, NonNullable<CE>, Next>) : never) : never) | (_SkipDeep<F> extends true ? never : _SkipDeep<_Served<C, F>> extends true ? never : { [K in _KnownKeys<F> & keyof _Served<C, F>]: (unknown extends _Served<C, F>[K] ? never : _DroppedKeys<NonNullable<F[K]>, NonNullable<_Served<C, F>[K]>, Next>) extends infer R ? R extends string | number ? `${K & (string | number)}.${R}` : never : never }[_KnownKeys<F> & keyof _Served<C, F>]) : never)) : never;
+
 // VALUE floors — the live surface must still satisfy every frozen floor.
 const _floor_v2_0: typeof ClientApiV2_0 = {} as typeof LiveClientApi;
 void _floor_v2_0;
+const _floor_b_v2_0: [_DroppedKeys<typeof ClientApiV2_0, typeof LiveClientApi>] extends [never] ? true : _DroppedKeys<typeof ClientApiV2_0, typeof LiveClientApi> = true;
+void _floor_b_v2_0;
 
 // TYPE floors — each frozen exported type must still be satisfied (_t_)
 // and keep every key it declares (_k_: optionality removed on both sides,
@@ -484,11 +509,6 @@ void _floor_v2_0;
 // Keys are collected across every branch of a union (_AllKeys), and each
 // frozen branch must keep its own keys (_b_, _DroppedKeys), so a key
 // dropped from one branch of a union type is caught too.
-type _AllKeys<T> = T extends unknown ? keyof T : never;
-type _NeverKeys<T> = Exclude<{ [K in keyof T]: [T[K]] extends [never] ? K : never }[keyof T], undefined>;
-type _Overlap<C, F> = C extends unknown ? ([C & F] extends [never] ? never : [_NeverKeys<C & F>] extends [never] ? C : never) : never;
-type _Served<C, F> = [Extract<C, F>] extends [never] ? _Overlap<C, F> : Extract<C, F>;
-type _DroppedKeys<F, C> = F extends unknown ? ([_Served<C, F>] extends [never] ? never : Exclude<keyof F, _AllKeys<_Served<C, F>>>) : never;
 const _t_MissingCredential: Frozen_MissingCredential = {} as Current_MissingCredential;
 void _t_MissingCredential;
 const _k_MissingCredential: { [K in _AllKeys<Frozen_MissingCredential>]-?: K } = {} as { [K in _AllKeys<Current_MissingCredential>]-?: K };

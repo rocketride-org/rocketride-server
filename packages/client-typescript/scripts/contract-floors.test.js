@@ -421,6 +421,102 @@ test('typeFloorLines: a generic pin is applied at its frozen arity', () => {
 	]);
 });
 
+test('typeFloorLines: a dropped optional property of a method inline options object fails its pin', () => {
+	const frozen = [
+		'export declare const KindEnum: { readonly A: "a" };',
+		'export type KindEnum = string;',
+		'export declare class Api {',
+		'  constructor(opts?: { kind?: KindEnum; role?: string });',
+		'  use(opts?: { token?: string; env?: Record<string, string>; codes?: { 404?: string } }): void;',
+		'  ns: { run(opts?: { id?: string; flag?: boolean }): void };',
+		'  log(opts?: { env?: string }, ...rest: any[]): void;',
+		'  send(files: Array<{ name: string; mimetype?: string }>): void;',
+		'  ask(opts?: { kind?: KindEnum; role?: string }): void;',
+		'  tx(opts: { nodeId?: string }, fn: () => void): void;',
+		'  tx(fn: () => void): void;',
+		'}',
+		'',
+	].join('\n');
+	const program = (live) => ({
+		'frozen.d.ts': frozen,
+		'live.ts': live,
+		'check.ts': [
+			"import type * as FrozenNs from './frozen';",
+			"import type * as CurrentNs from './live';",
+			"import type { Api as Frozen_Api } from './frozen';",
+			"import type { Api as Current_Api } from './live';",
+			PIN_HELPER_TYPES,
+			'const _floor_b: [_DroppedKeys<typeof FrozenNs, typeof CurrentNs>] extends [never] ? true : ' +
+				'_DroppedKeys<typeof FrozenNs, typeof CurrentNs> = true;',
+			'void _floor_b;',
+			...typeFloorLines('Api', 'Api', 0),
+			'export {};',
+			'',
+		].join('\n'),
+	});
+	// Additive growth passes (extra option, new trailing overload, widening to unknown / rest).
+	const grown = [
+		'export enum KindEnum { A = "a", B = "b" }',
+		'export class Api {',
+		'  constructor(_opts?: { kind?: KindEnum; role?: string }) {}',
+		'  use(opts?: { token?: string; env?: Record<string, string>; codes?: { 404?: string }; extra?: number }): void;',
+		'  use(path: string): void;',
+		'  use(_arg?: unknown): void {}',
+		'  ns = { run(_opts?: { id?: string; flag?: boolean; extra?: number }): void {} };',
+		'  log(_opts?: { env?: string }, ..._rest: any[]): void {}',
+		'  send(_files: Array<{ name: string; mimetype?: string }>): void {}',
+		'  ask(_opts?: { kind?: KindEnum; role?: string }): void {}',
+		'  tx(opts: { nodeId?: string }, fn: () => void): void;',
+		'  tx(fn: () => void): void;',
+		'  tx(_a: unknown, _b?: unknown): void {}',
+		'}',
+		'',
+	].join('\n');
+	assert.deepEqual(typeCheck(program(grown)), []);
+	// Widening an options parameter to unknown (or ...args: unknown[]) passes.
+	const widened = grown
+		.replace(
+			'use(opts?: { token?: string; env?: Record<string, string>; codes?: { 404?: string }; extra?: number }): void;',
+			'use(opts?: unknown): void;'
+		)
+		.replace('run(_opts?: { id?: string; flag?: boolean; extra?: number }): void {}', 'run(..._args: unknown[]): void {}');
+	assert.deepEqual(typeCheck(program(widened)), []);
+	// Dropping an optional inline option on a method, nested namespace, rest-param method,
+	// array element, rewritten-string-enum method/constructor, non-last overload, or numeric key fails.
+	assert.match(
+		typeCheck(program(grown.replace('env?: Record<string, string>; ', ''))).join('\n'),
+		/Type 'true' is not assignable to type '"use\.env"'/
+	);
+	assert.match(
+		typeCheck(program(grown.replace('404?: string', ''))).join('\n'),
+		/Type 'true' is not assignable to type '"use\.codes\.404"'/
+	);
+	assert.match(
+		typeCheck(program(grown.replace('flag?: boolean; ', ''))).join('\n'),
+		/Type 'true' is not assignable to type '"ns\.run\.flag"'/
+	);
+	assert.match(
+		typeCheck(program(grown.replace('env?: string', ''))).join('\n'),
+		/Type 'true' is not assignable to type '"log\.env"'/
+	);
+	assert.match(
+		typeCheck(program(grown.replace('; mimetype?: string', ''))).join('\n'),
+		/Type 'true' is not assignable to type '"send\.mimetype"'/
+	);
+	assert.match(
+		typeCheck(program(grown.replace('ask(_opts?: { kind?: KindEnum; role?: string })', 'ask(_opts?: { kind?: KindEnum })'))).join('\n'),
+		/Type 'true' is not assignable to type '"ask\.role"'/
+	);
+	assert.match(
+		typeCheck(program(grown.replace('constructor(_opts?: { kind?: KindEnum; role?: string })', 'constructor(_opts?: { kind?: KindEnum })'))).join('\n'),
+		/Type 'true' is not assignable to type '"Api\.role"'/
+	);
+	assert.match(
+		typeCheck(program(grown.replace('nodeId?: string', ''))).join('\n'),
+		/Type 'true' is not assignable to type '"tx\.nodeId"'/
+	);
+});
+
 // =============================================================================
 // RELEASED-FLOOR IMMUTABILITY
 // =============================================================================

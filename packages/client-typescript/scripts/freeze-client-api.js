@@ -942,10 +942,18 @@ function generateConformance(keys) {
 		lines.push(`import type { ${name} as Current_${name} } from './client/index.js';`);
 	}
 	lines.push('');
+	lines.push(PIN_HELPER_TYPES);
+	lines.push('');
 	lines.push('// VALUE floors — the live surface must still satisfy every frozen floor.');
 	for (const key of keys) {
-		lines.push(`const _floor_v${idFor(key)}: typeof ClientApiV${idFor(key)} = {} as typeof LiveClientApi;`);
-		lines.push(`void _floor_v${idFor(key)};`);
+		const id = idFor(key);
+		lines.push(`const _floor_v${id}: typeof ClientApiV${id} = {} as typeof LiveClientApi;`);
+		lines.push(`void _floor_v${id};`);
+		lines.push(
+			`const _floor_b_v${id}: [_DroppedKeys<typeof ClientApiV${id}, typeof LiveClientApi>] extends [never] ? true : ` +
+				`_DroppedKeys<typeof ClientApiV${id}, typeof LiveClientApi> = true;`
+		);
+		lines.push(`void _floor_b_v${id};`);
 	}
 	lines.push('');
 	lines.push('// TYPE floors — each frozen exported type must still be satisfied (_t_)');
@@ -956,7 +964,6 @@ function generateConformance(keys) {
 	lines.push('// Keys are collected across every branch of a union (_AllKeys), and each');
 	lines.push('// frozen branch must keep its own keys (_b_, _DroppedKeys), so a key');
 	lines.push('// dropped from one branch of a union type is caught too.');
-	lines.push(PIN_HELPER_TYPES);
 	for (const [name, pins] of names) {
 		pins.forEach(({ arity }, i) => {
 			lines.push(...typeFloorLines(name, aliases.get(name)[i], arity));
