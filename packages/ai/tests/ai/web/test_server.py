@@ -71,6 +71,13 @@ class TestAccessLogRedaction:
         for name in UVICORN_LOGGERS:
             assert len(redactors(name)) == 1, (name, logging.getLogger(name).filters)
 
+    def test_configure_server_bounds_graceful_shutdown(self):
+        from ai.constants import CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT
+
+        ws = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+        assert ws.server.config.timeout_graceful_shutdown == CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT
+        assert ws.server.config.timeout_graceful_shutdown > 0
+
 
 # ============================================================================
 # ALLOWED_MODULES constant tests
