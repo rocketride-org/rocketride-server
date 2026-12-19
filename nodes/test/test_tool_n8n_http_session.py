@@ -315,6 +315,7 @@ def test_a_real_session_trusts_the_system_store(monkeypatch, tmp_path):
             http.close()
 
 
+@pytest.mark.full
 def test_trigger_webhook_enforces_total_wall_clock_timeout_on_dripping_body():
     """Total wall-clock timeout bounds dripping Content-Length, multi-byte chunked, and gzip bodies (R15-C05-07-b1)."""
     import gzip
