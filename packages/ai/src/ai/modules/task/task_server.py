@@ -5855,8 +5855,9 @@ class TaskServer(DAPBase):
 
         A SPEC call (plan 3.3, 3.4): the caller's control with the same
         ``(rung, project_id, hash(resolved config))`` is reused (with
-        ``useExisting``, their live control of that ``project_id`` whatever
-        its configuration); otherwise one is created and holds the engine
+        ``useExisting``, preferring a matching spec and otherwise attaching to
+        their most recently active live control of that ``project_id``);
+        otherwise one is created and holds the engine
         for the spec's shape, started when none is live. A spec whose config differs under the same
         ``project_id`` is simply another control on the same engine. An
         ``env`` the call sends (an older client's) is applied to nothing and
@@ -5988,7 +5989,8 @@ class TaskServer(DAPBase):
         # request with no pipeline, refused by the guard below.
         args = request.get('arguments') or {}
         # useExisting: attach to the caller's live @spec control of this
-        # project_id whatever its configuration (the running spec is kept)
+        # project_id, preferring an exact spec match and otherwise falling back
+        # to the most recently active live control (the running spec is kept)
         use_existing = bool(args.get('useExisting', False))
 
         # An env an older client still sends fills nothing (the server fills
@@ -6196,6 +6198,8 @@ class TaskServer(DAPBase):
         # configuration, or the same configs rewired (another engine), is
         # left alone, another control. A deployment run is one per index
         # key: the pin path attaches before it starts
+        fallback_control: Optional[TaskControl] = None
+        matched_control: Optional[TaskControl] = None
         for existing_control in self._task_control.lookup(control.index_key):
             engine = existing_control.task
             if engine.state is EngineState.STOPPING and not existing_control.dormant:
@@ -6217,29 +6221,37 @@ class TaskServer(DAPBase):
                 continue
             if control.rung != 'spec':
                 raise ValueError(f'Pipeline is already running (task {existing_control.id}); stop it and run again.')
-            if not use_existing and not _same_spec(existing_control):
-                continue
+            if _same_spec(existing_control):
+                matched_control = existing_control
+                break
+            if use_existing and fallback_control is None:
+                fallback_control = existing_control
+
+        reused_control = matched_control if matched_control is not None else fallback_control
+        if reused_control is not None:
             # The same identity, or useExisting on the caller's live control
-            # of this project_id: a dormant control's engine starts again
-            # under its key, and the caller gets the control it already has;
-            # a useExisting attach keeps the control's spec and says so
+            # of this project_id (preferring an exact spec match when several
+            # are live, else the most recently active): a dormant control's
+            # engine starts again under its key, and the caller gets the
+            # control it already has; a useExisting attach keeps the control's
+            # spec and says so
             if use_existing:
-                _note_attached(existing_control)
+                _note_attached(reused_control)
             # An attach is activity on the control: its idle ttl runs from
             # this call, before a dormant engine's start below can take long
-            existing_control.touch()
+            reused_control.touch()
             # Reusing asks the account nothing about databases: the engine
             # holds none, and each handle a binding opens is authorized at
             # its open, with the binding's own caller (R7 §7.5)
-            await self.ensure_engine(existing_control)
+            await self.ensure_engine(reused_control)
             # A wait on a start: a source that runs by itself and already
             # finished cleanly started (TaskEngine.wait_for_running). The
             # start has settled: the idle clock runs from here, not from
             # before a start that may have outlasted the ttl
             if wait_for_running:
-                await existing_control.task.wait_for_running(start=True)
-                existing_control.touch()
-            return _return_results(existing_control, reused=True)
+                await reused_control.task.wait_for_running(start=True)
+                reused_control.touch()
+            return _return_results(reused_control, reused=True)
 
         # The moment the deployment's state is known good: the dispatch's read,
         # or now for a run that resolved no deployment
@@ -6264,13 +6276,20 @@ class TaskServer(DAPBase):
             # caller gets that control and takes no hold of its own, never a
             # second control of the same spec; useExisting attaches to it as
             # it runs. A deployment run reads as already running, as above
+            fallback_twin: Optional[TaskControl] = None
             for twin in self._task_control.lookup(control.index_key):
                 # A live twin on this engine, of this spec (or any spec, for useExisting)
                 if twin.task is not engine or not twin.live or not (use_existing or _same_spec(twin)):
                     continue
                 if control.rung != 'spec':
                     raise ValueError(f'Pipeline is already running (task {twin.id}); stop it and run again.')
-                reused = twin
+                if _same_spec(twin):
+                    reused = twin
+                    return
+                if fallback_twin is None:
+                    fallback_twin = twin
+            if fallback_twin is not None:
+                reused = fallback_twin
                 return
             # A deployment disabled or removed while the artifact loaded or the
             # engine started never gets a registered control (plan 7.2)

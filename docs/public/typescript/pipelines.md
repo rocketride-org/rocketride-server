@@ -100,10 +100,12 @@ override the run's pipeline id is the `token` value, so look it up with
 `projectId: 'runB'`; the config's original `project_id` finds the run started
 without an override, if any.
 
-**Check `reused` before trusting the result.** `useExisting` attaches to the
-control already live for that `project_id` whatever its configuration, rather than
-resolving the one you submitted, and the result's `reused` flag is `true` when that
-happened. A reused control keeps the configuration it was created with — the
+**Check `reused` before trusting the result.** `useExisting` attaches to a
+control already live for that `project_id` rather than starting a new one, and
+the result's `reused` flag is `true` when that happened. When several controls
+are live for that `project_id`, `useExisting` prefers the one matching the
+submitted configuration and otherwise attaches to the most recently active one
+(listing `'pipeline'` in `ignored`). A reused control keeps the configuration it was created with — the
 pipeline in this call is ignored, edits included — along with whatever state it has
 accumulated. Benchmarks and A/B comparisons are where an unnoticed reuse costs the
 most. Call `restart()` to apply new configuration to a running task: it puts the

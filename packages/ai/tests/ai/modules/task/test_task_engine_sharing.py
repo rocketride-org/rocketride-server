@@ -563,6 +563,44 @@ async def test_use_existing_attaches_to_the_live_control_of_the_project_whatever
 
 
 @pytest.mark.asyncio
+async def test_use_existing_prefers_matching_spec_over_newer_other_control(catalog, engines):
+    """When several controls share a project_id, useExisting prefers the exact spec match before falling back."""
+    ts = _server()
+    spec_a = _pipeline(instructions=['Alpha.'])
+    spec_b = _pipeline(instructions=['Beta.'])
+    spec_c = _pipeline(instructions=['Gamma.'])
+
+    a = await _start(ts, spec_a, user='user-a')
+    b = await _start(ts, spec_b, user='user-a')
+
+    async def _use_existing(pipeline):
+        return await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline, 'useExisting': True}},
+            MagicMock(),
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='acme',
+        )
+
+    # Asking for the older spec_a matches a with nothing ignored (even with b strictly more recent)
+    a.last_activity = b.last_activity - 10.0
+    got_a = await _use_existing(spec_a)
+    assert (got_a['token'], got_a['reused'], got_a['ignored']) == (a.control_id, True, [])
+
+    # Asking for spec_b still matches b when a is strictly more recently active
+    b.last_activity = a.last_activity - 10.0
+    got_b = await _use_existing(spec_b)
+    assert (got_b['token'], got_b['reused'], got_b['ignored']) == (b.control_id, True, [])
+
+    # Asking for an unmatched spec_c falls back to the most recently active control (b) and reports ignored=['pipeline']
+    a.last_activity = b.last_activity - 10.0
+    got_c = await _use_existing(spec_c)
+    assert (got_c['token'], got_c['reused'], got_c['ignored']) == (b.control_id, True, ['pipeline'])
+
+
+@pytest.mark.asyncio
 async def test_specs_differing_only_in_parameters_share_one_engine(catalog, engines):
     """The parameters map is per control: one engine, each control keeps its own map."""
     ts = _server()
