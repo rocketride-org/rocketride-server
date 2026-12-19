@@ -30,7 +30,7 @@ import { DAPClient } from './core/DAPClient.js';
 import { observeRejection } from './core/DAPBase.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
 import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
-import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_ACKS_OUTSTANDING, STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
+import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_ACKS_OUTSTANDING, STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW, SUBMIT_INLINE_MAX, UPLOAD_CHUNK_SIZE, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
@@ -2979,26 +2979,94 @@ export class RocketRideClient extends DAPClient {
 					upload_time: 0,
 				});
 
-				// Step 3: Transfer data in chunks
+				// Step 3: Transfer data in ~1 MiB chunks (matching Python send_files()).
+				// Slice oversized chunks (e.g. Node File.stream() yielding the whole buffer at once)
+				// and coalesce tiny chunks (e.g. 64 KiB stream reads) so every pipe.write() is <= 1 MiB.
+				const writeChunk = async (chunk: Uint8Array): Promise<void> => {
+					await pipe!.write(chunk);
+					bytesUploaded += chunk.length;
+
+					// Send progress updates during transfer
+					sendUploadEvent({
+						action: 'write',
+						filepath: file.name,
+						bytes_sent: bytesUploaded,
+						file_size: fileSize,
+						upload_time: (Date.now() - startTime) / 1000,
+					});
+				};
+
+				const flushPending = async (parts: Uint8Array[], totalBytes: number): Promise<void> => {
+					if (totalBytes === 0) return;
+					if (parts.length === 1) {
+						await writeChunk(parts[0]!);
+						return;
+					}
+					const merged = new Uint8Array(totalBytes);
+					let pos = 0;
+					for (const part of parts) {
+						merged.set(part, pos);
+						pos += part.length;
+					}
+					await writeChunk(merged);
+				};
+
 				const reader = file.stream().getReader();
+				let streamDone = false;
+				let pendingParts: Uint8Array[] = [];
+				let pendingBytes = 0;
 				try {
 					while (true) {
 						const { done, value } = await reader.read();
-						if (done) break;
+						if (done) {
+							streamDone = true;
+							break;
+						}
+						if (!value || value.length === 0) continue;
 
-						await pipe.write(value);
-						bytesUploaded += value.length;
+						let offset = 0;
 
-						// Send progress updates during transfer
-						sendUploadEvent({
-							action: 'write',
-							filepath: file.name,
-							bytes_sent: bytesUploaded,
-							file_size: fileSize,
-							upload_time: (Date.now() - startTime) / 1000,
-						});
+						// Top off any partial chunk buffered from earlier small reads.
+						if (pendingBytes > 0) {
+							const take = Math.min(UPLOAD_CHUNK_SIZE - pendingBytes, value.length);
+							pendingParts.push(take === value.length ? value : value.subarray(0, take));
+							pendingBytes += take;
+							offset += take;
+							if (pendingBytes === UPLOAD_CHUNK_SIZE) {
+								const partsToFlush = pendingParts;
+								const bytesToFlush = pendingBytes;
+								pendingParts = [];
+								pendingBytes = 0;
+								await flushPending(partsToFlush, bytesToFlush);
+							}
+						}
+
+						// Emit full 1 MiB slices directly without copying.
+						while (value.length - offset >= UPLOAD_CHUNK_SIZE) {
+							const slice = offset === 0 && value.length === UPLOAD_CHUNK_SIZE ? value : value.subarray(offset, offset + UPLOAD_CHUNK_SIZE);
+							await writeChunk(slice);
+							offset += UPLOAD_CHUNK_SIZE;
+						}
+
+						// Keep any trailing < 1 MiB remainder for coalescing with the next read or EOF.
+						if (offset < value.length) {
+							const rem = offset === 0 ? value : value.subarray(offset);
+							pendingParts.push(rem);
+							pendingBytes += rem.length;
+						}
+					}
+
+					if (pendingBytes > 0) {
+						const partsToFlush = pendingParts;
+						const bytesToFlush = pendingBytes;
+						pendingParts = [];
+						pendingBytes = 0;
+						await flushPending(partsToFlush, bytesToFlush);
 					}
 				} finally {
+					if (!streamDone) {
+						await reader.cancel().catch(() => {});
+					}
 					reader.releaseLock();
 				}
 

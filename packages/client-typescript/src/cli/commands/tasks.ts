@@ -369,19 +369,22 @@ export function registerTaskCommands(program: Command): void {
 
 				// step: send the files and collect per-file results
 				const startTime = Date.now();
-				const fileObjects = validFiles.map((filePath) => {
-					const stats = fs.statSync(filePath);
-					const content = fs.readFileSync(filePath);
-					return {
-						file: new File([content], path.basename(filePath), {
-							type: 'application/octet-stream',
-							lastModified: stats.mtimeMs,
-						}),
-						objinfo: { filepath: filePath, size: stats.size },
-					};
-				});
 				let results: UPLOAD_RESULT[];
 				try {
+					const fileObjects = await Promise.all(
+						validFiles.map(async (filePath) => {
+							const stats = fs.statSync(filePath);
+							// Prefer a disk-backed Blob so large files stream in 1 MiB chunks without loading into RAM
+							const part: BlobPart = typeof fs.openAsBlob === 'function' ? await fs.openAsBlob(filePath, { type: 'application/octet-stream' }) : fs.readFileSync(filePath);
+							return {
+								file: new File([part], path.basename(filePath), {
+									type: 'application/octet-stream',
+									lastModified: stats.mtimeMs,
+								}),
+								objinfo: { filepath: filePath, size: stats.size },
+							};
+						})
+					);
 					results = await client.sendFiles(fileObjects, taskToken!, maxConcurrent);
 				} finally {
 					// step: tear down a pipeline this command started — in a

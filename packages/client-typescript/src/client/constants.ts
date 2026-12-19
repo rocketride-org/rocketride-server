@@ -100,6 +100,9 @@ export const STREAM_EVENT = 'rrext_write_stream';
 /** Bytes per stream frame (255 KB). One shared constant with the Python SDK. */
 export const STREAM_CHUNK = 255 * 1024;
 
+/** Bytes per file-upload write chunk in `sendFiles()` (1 MiB, matching Python `send_files()`). */
+export const UPLOAD_CHUNK_SIZE = 1024 * 1024;
+
 /** Events sent between two acknowledged writes: with the frame size, about 8 MB in flight per pipe. */
 export const STREAM_WINDOW = 32;
 
