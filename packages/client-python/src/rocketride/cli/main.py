@@ -300,8 +300,9 @@ def setup_parser() -> argparse.ArgumentParser:
         description=(
             'Check the development connection (ROCKETRIDE_URI / ROCKETRIDE_APIKEY): that the server answers '
             'and accepts the API key, and which account the key signs in as. Changes nothing; exits 1 when a '
-            'check fails. To check the deployment target, pass its address and key: '
-            'rocketride status --uri <deploy uri> --apikey <deploy key>'
+            'check fails. To check the deployment target, with both of its variables exported in the shell '
+            '(an empty one falls back to the development value in .env), run: '
+            'ROCKETRIDE_URI="$ROCKETRIDE_DEPLOY_URI" ROCKETRIDE_APIKEY="$ROCKETRIDE_DEPLOY_APIKEY" rocketride status'
         ),
     )
     _add_connection_args(status_parser)

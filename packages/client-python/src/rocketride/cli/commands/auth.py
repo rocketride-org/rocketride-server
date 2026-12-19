@@ -876,6 +876,23 @@ async def run_init(args) -> int:
 STATUS_TIMEOUT_MS = 15000
 
 
+def _unreachable_reason(err: BaseException) -> str:
+    """
+    Why the probe failed, in the same words as the TypeScript CLI: a refused connection and a
+    timeout are named, since the socket's own text differs by language and system; anything else
+    is the error's own message.
+    """
+    seen, cause = set(), err
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, ConnectionRefusedError):
+            return 'connection refused'
+        if isinstance(cause, (TimeoutError, asyncio.TimeoutError)):
+            return f'no answer within {STATUS_TIMEOUT_MS // 1000} seconds'
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    return str(err)
+
+
 async def run_status(args) -> int:
     """
     Report the server, the API key and the signed-in account, changing nothing.
@@ -908,7 +925,7 @@ async def run_status(args) -> int:
                 hint = f'this is the local default address; start the local server, or point {ENV_DEV_URI} in .env (or --uri) at your server: `rocketride init --uri <server>` sets it'
             else:
                 hint = f'check the server address ({ENV_DEV_URI} in .env, or --uri)'
-            return out.fail(f'Cannot reach the server at {shown}: {err}', hint)
+            return out.fail(f'Cannot reach the server at {shown}: {_unreachable_reason(err)}', hint)
         mode = 'cloud' if 'saas' in (info.get('capabilities') or []) else 'self-hosted'
         version = info.get('version') or ''
         out.line(f'Server: {shown} ({mode}{f", version {version}" if version else ""})')

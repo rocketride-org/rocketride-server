@@ -117,8 +117,11 @@ loop is a command.
   within 15 seconds, the server speaks another protocol than this CLI, no
   `ROCKETRIDE_APIKEY`, key refused, account waitlisted), with the reason and
   the fix on stderr. `--json` gives `{"server": {...}, "account": {...}}`.
-  It does not read the deployment pair; to check that target, run
-  `rocketride status --uri <deploy uri> --apikey <deploy key>`.
+  It does not read the deployment pair; to check that target, with both
+  of its variables exported in the shell (an empty one falls back to the
+  development value in `.env`), run
+  `ROCKETRIDE_URI="$ROCKETRIDE_DEPLOY_URI" ROCKETRIDE_APIKEY="$ROCKETRIDE_DEPLOY_APIKEY" rocketride status`,
+  which keeps the key off the command line.
 
 ## Validate
 

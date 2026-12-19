@@ -590,7 +590,10 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 		info = await RocketRideClient.getServerInfo(uri, STATUS_TIMEOUT_MS);
 	} catch (err) {
 		const hint = uri === CONST_DEFAULT_WEB_LOCAL ? `this is the local default address; start the local server, or point ${ENV_DEV_URI} in .env (or --uri) at your server: \`rocketride init --uri <server>\` sets it` : `check the server address (${ENV_DEV_URI} in .env, or --uri)`;
-		return out.fail(`Cannot reach the server at ${shown}: ${err instanceof Error ? err.message : String(err)}`, hint);
+		// A refused connection and a timeout are named, in the Python CLI's words: the socket's own text differs by language and system
+		const message = err instanceof Error ? err.message : String(err);
+		const reason = message.includes('ECONNREFUSED') ? 'connection refused' : message.startsWith('Connection timeout after') ? `no answer within ${STATUS_TIMEOUT_MS / 1000} seconds` : message;
+		return out.fail(`Cannot reach the server at ${shown}: ${reason}`, hint);
 	}
 	const mode = (info.capabilities || []).includes('saas') ? 'cloud' : 'self-hosted';
 	const version = info.version || '';
@@ -845,7 +848,7 @@ pair unless --no-deploy.`,
 	const statusCmd = program
 		.command('status')
 		.summary('Check the development connection: server, API key and signed-in account (exit 1 when one fails)')
-		.description('Check the development connection (ROCKETRIDE_URI / ROCKETRIDE_APIKEY): that the server answers and accepts the API key, and which account the key signs in as. Changes nothing; exits 1 when a check fails. To check the deployment target, pass its address and key: rocketride status --uri <deploy uri> --apikey <deploy key>')
+		.description('Check the development connection (ROCKETRIDE_URI / ROCKETRIDE_APIKEY): that the server answers and accepts the API key, and which account the key signs in as. Changes nothing; exits 1 when a check fails. To check the deployment target, with both of its variables exported in the shell (an empty one falls back to the development value in .env), run: ROCKETRIDE_URI="$ROCKETRIDE_DEPLOY_URI" ROCKETRIDE_APIKEY="$ROCKETRIDE_DEPLOY_APIKEY" rocketride status')
 		.action(async (options) => {
 			await runCliCommand(options, (out) => runStatus(options, out));
 		});

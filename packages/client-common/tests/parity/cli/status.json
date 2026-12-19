@@ -21,6 +21,16 @@
 		"expect": { "exit": 0, "json": { "server": { "uri": "{URI}", "mode": "self-hosted" }, "account": { "name": "ann@example.com", "email": "ann@example.com" } } }
 	},
 	{
+		"name": "status-refused",
+		"why": "A server that refuses the connection exits 1 with the same reason from both CLIs, not the socket's own text.",
+		"argv": ["status", "--uri", "{DEAD}", "--apikey", "k"],
+		"expect": {
+			"exit": 1,
+			"stdout": "",
+			"stderr": "Error: Cannot reach the server at {DEAD}: connection refused — check the server address (ROCKETRIDE_URI in .env, or --uri)\n"
+		}
+	},
+	{
 		"name": "status-no-key",
 		"why": "With no API key, status still checks the server, then exits 1 naming the variable to set.",
 		"argv": ["status", "--uri", "{URI}"],

@@ -176,8 +176,14 @@ It exits 1 at the first check that fails, with the reason and the fix: the
 server or its sign-in does not answer within 15 seconds, the server and the CLI are on
 releases that do not speak the same protocol, no API key is set, the server
 refuses the key, or the account is waitlisted. `--json` prints the same facts as one JSON value.
-It checks the development connection (`ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`); to check the
-deployment target, pass its `--uri` and `--apikey`.
+It checks the development connection (`ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`). To check the
+deployment target, export both of its variables in the shell (an empty one falls back to the
+development value in `.env`) and point the development pair at them, which keeps the key off the
+command line:
+
+```bash
+ROCKETRIDE_URI="$ROCKETRIDE_DEPLOY_URI" ROCKETRIDE_APIKEY="$ROCKETRIDE_DEPLOY_APIKEY" rocketride status
+```
 
 ### start
 
