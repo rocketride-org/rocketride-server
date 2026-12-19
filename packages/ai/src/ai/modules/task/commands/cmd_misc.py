@@ -957,13 +957,14 @@ class MiscCommands(DAPConn):
                 rows,
                 args,
                 # Name-ish/text fields of a task row
-                searchable_keys=('id', 'name', 'source', 'provider', 'projectId'),
+                searchable_keys=('id', 'controlId', 'name', 'source', 'provider', 'projectId'),
                 # Default sort mirrors the dashboard's display order: the
                 # task registry iterates in creation order (oldest first),
                 # i.e. ascending 'startTime' (the row's launch timestamp);
-                # the 'id' row key is the deterministic tiebreak.
+                # 'controlId' is unique per control even when two controls
+                # share an address, so it gives a deterministic tiebreak.
                 default_sort=('startTime', 'asc'),
-                tiebreak_key='id',
+                tiebreak_key='controlId',
             )
             return self.build_response(request, body=body)
 
@@ -1198,8 +1199,10 @@ class MiscCommands(DAPConn):
                 else:
                     elapsed = 0
 
+                control_id = getattr(control, 'control_id', None) or getattr(control, 'key', None) or control.id
                 row: Dict[str, Any] = {
                     'id': control.id,
+                    'controlId': control_id,
                     'name': task_status.get('name', control.source),
                     # The control's address: what a front end hands to
                     # tool()/interfaces to reach this run (plan 3.6)

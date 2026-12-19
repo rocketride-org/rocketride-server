@@ -78,6 +78,7 @@ class DASHBOARD_TASK(TypedDict, total=False):
     """Details for a single managed task."""
 
     id: str  # Human-readable task identifier (token_hash[:8].source)
+    controlId: str  # Unique control handle (=control/<32 hex>) distinguishing controls at the same address
     name: str  # Display name ({task_name|task_id}.{component_name|source})
     projectId: str  # Project identifier
     source: str  # Source component identifier

@@ -14,7 +14,7 @@ import type { DashboardEvent as _DashboardEvent, DashboardResponse as _Dashboard
 
 export type { DashboardOverview, DashboardConnection, DashboardEvent, TaskEvent, ListPageRequest, ListPageResponse } from 'rocketride';
 
-export type DashboardTask = _DashboardTask & { awaitingRequestAfterRestart?: boolean };
+export type DashboardTask = _DashboardTask & { controlId?: string; awaitingRequestAfterRestart?: boolean };
 export type DashboardResponse = Omit<_DashboardResponse, 'tasks'> & { tasks: DashboardTask[] };
 
 /** Wrapper for activity events from either channel. */

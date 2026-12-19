@@ -3286,3 +3286,59 @@ async def test_dashboard_and_list_tasks_carry_awaiting_request_after_restart(mon
     listed_by_id = {t['id']: t for t in listed['rows']}
     assert listed_by_id['acme.moved.webhook_1']['awaitingRequestAfterRestart'] is True
     assert 'awaitingRequestAfterRestart' not in listed_by_id['acme.done.webhook_1']
+
+
+@pytest.mark.asyncio
+async def test_dashboard_and_list_tasks_distinguish_sibling_controls_by_control_id(monkeypatch):
+    """Two live controls under one project_id/address carry distinct controlId values on dashboard and list_tasks."""
+    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
+
+    caller = SimpleNamespace(
+        userId='user-1',
+        auth='ak_caller',
+        userToken='ak_caller_secret_token',
+        organization={'id': 'org-1', 'permissions': ['task.monitor'], 'teams': []},
+    )
+
+    def _make_sibling(control_id, name):
+        return SimpleNamespace(
+            id='rocketride.same-proj.webhook_1',
+            key=control_id,
+            control_id=control_id,
+            address='rocketride.same-proj.webhook_1',
+            userId='user-1',
+            teamId=None,
+            source='webhook_1',
+            project_id='same-proj',
+            run_kind='dev',
+            owner_kind='user',
+            owner_id='user-1',
+            pinned_version=None,
+            provider='rocketride.webhook',
+            ttl=600,
+            idle_seconds=lambda: 1.0,
+            engine_state='running',
+            status_view=lambda n=name: {'name': n, 'completed': False, 'state': 3, 'status': 'Running', 'startTime': 950.0},
+            task=SimpleNamespace(get_status=lambda: SimpleNamespace()),
+            launch_type=SimpleNamespace(value='EXECUTE'),
+        )
+
+    c_b = _make_sibling('=control/' + 'b' * 32, 'qa run two')
+    c_a = _make_sibling('=control/' + 'a' * 32, 'qa run one')
+
+    server = MagicMock()
+    server._task_control = {c_b.key: c_b, c_a.key: c_a}
+    server._connections = {}
+    server._server = SimpleNamespace(_startTime=900.0)
+
+    conn = _make_conn(account_info=caller, server=server)
+    dash = (await MiscCommands.on_rrext_dashboard(conn, {}))['body']
+    assert len(dash['tasks']) == 2
+    assert {t['controlId'] for t in dash['tasks']} == {c_a.control_id, c_b.control_id}
+    assert all(t['id'] == 'rocketride.same-proj.webhook_1' for t in dash['tasks'])
+
+    listed = (await MiscCommands.on_rrext_list_tasks(conn, {}))['body']
+    assert [t['controlId'] for t in listed['rows']] == [c_a.control_id, c_b.control_id]
+
+    filtered = (await MiscCommands.on_rrext_list_tasks(conn, {'arguments': {'search': 'b' * 16}}))['body']
+    assert [t['controlId'] for t in filtered['rows']] == [c_b.control_id]

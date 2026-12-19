@@ -33,7 +33,7 @@ import type { CellBadgeVariant, GridColumnDefinition } from 'shell';
 import type { DashboardResponse, DashboardTask } from '../types';
 import { formatNumber, formatTimeAgo, formatUptime } from 'shell';
 import { ConnectionRecordPanel } from './ConnectionRecordPanel';
-import { isTaskFinished, TaskRecordPanel, taskStatusText } from './TaskRecordPanel';
+import { isTaskFinished, TaskRecordPanel, taskRowKey, taskStatusText } from './TaskRecordPanel';
 
 // =============================================================================
 // TYPES
@@ -318,10 +318,11 @@ export const OverviewGrid: React.FC<IOverviewGridProps> = ({ data, onRefresh }) 
 		// Task rows: live metrics while running, dimmed exit state afterwards.
 		const taskRow = (task: DashboardTask): ConnTaskRow => {
 			const m = task.metrics as Record<string, number> | null;
+			const rowId = taskRowKey(task);
 			return {
-				key: `task-${task.id}`,
+				key: `task-${rowId}`,
 				kind: 'task',
-				taskId: task.id,
+				taskId: rowId,
 				name: task.name || task.id,
 				detail: `${task.provider} · ${task.projectId?.slice(0, 8) ?? ''}${task.source ? ` · ${task.source}` : ''}`,
 				messagesIn: null,

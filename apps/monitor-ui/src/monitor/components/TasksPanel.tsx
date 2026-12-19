@@ -36,7 +36,7 @@ import type { GridColumnDefinition } from 'shell';
 import type { IDataGridHandle, IDataGridPage, IDataGridPageRequest } from 'shell';
 import type { DashboardTask } from '../types';
 import { formatNumber, formatUptime } from 'shell';
-import { isTaskFinished, TaskRecordPanel, taskStatusText, taskStatusVariant } from './TaskRecordPanel';
+import { isTaskFinished, TaskRecordPanel, taskRowKey, taskStatusText, taskStatusVariant } from './TaskRecordPanel';
 
 // =============================================================================
 // TYPES
@@ -44,7 +44,7 @@ import { isTaskFinished, TaskRecordPanel, taskStatusText, taskStatusVariant } fr
 
 /** Flattened grid row: one dashboard task, pre-derived to display fields. */
 interface TaskRow extends Record<string, unknown> {
-	/** Internal task identifier (stable row key). */
+	/** Stable row key (unique controlId when present, falling back to task.id). */
 	id: string;
 	/** Display name (falls back to the task id when unnamed). */
 	name: string;
@@ -214,7 +214,7 @@ function taskRow(task: DashboardTask): TaskRow {
 	// Metrics only exist while a task runs; completed rows show placeholders.
 	const m = task.metrics as Record<string, number> | null;
 	return {
-		id: task.id,
+		id: taskRowKey(task),
 		name: task.name || task.id,
 		detail: `${task.provider} · ${task.launchType} · ${task.projectId?.slice(0, 8) ?? ''}`,
 		source: task.source,

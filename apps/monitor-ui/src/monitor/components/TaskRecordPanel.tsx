@@ -121,6 +121,18 @@ const styles = {
 // =============================================================================
 
 /**
+ * Stable per-control row identifier: prefers the unique `controlId` handle so
+ * multiple live controls sharing an address (`id`) never collide in grids or
+ * record-panel lookups, falling back to `id` on older servers.
+ *
+ * @param task - The task wire row.
+ * @returns A unique row key for this control.
+ */
+export function taskRowKey(task: Pick<DashboardTask, 'id' | 'controlId'>): string {
+	return task.controlId || task.id;
+}
+
+/**
  * Whether a task has truly finished (as opposed to a moved control waiting for
  * its next request after `restart()`, whose status still carries `completed: true`).
  *
@@ -231,10 +243,10 @@ function gaugeValue(pct: number, label: string, color: string): ReactNode {
  * @returns The record panel, or null while closed.
  */
 export const TaskRecordPanel: React.FC<ITaskRecordPanelProps> = ({ taskId, tasks, onClose }) => {
-	// Step 1: live record resolution — look the stored id up in the CURRENT
+	// Step 1: live record resolution — look the stored key up in the CURRENT
 	// rows so every parent re-render (each 3s poll) refreshes the open panel.
 	const lastKnownRef = useRef<DashboardTask | null>(null);
-	const live = taskId != null ? tasks.find((task) => task.id === taskId) : undefined;
+	const live = taskId != null ? (tasks.find((task) => taskRowKey(task) === taskId) ?? tasks.find((task) => task.id === taskId)) : undefined;
 	useEffect(() => {
 		// Cache the latest resolved snapshot (a plain memo write; the ref is
 		// only read by this component's own render).
@@ -244,9 +256,10 @@ export const TaskRecordPanel: React.FC<ITaskRecordPanelProps> = ({ taskId, tasks
 	}, [live]);
 
 	// Step 2: fall back to the last-known snapshot when the row is absent from
-	// the current rows — the id guard ensures a stale cache from a previously
+	// the current rows — the key guard ensures a stale cache from a previously
 	// inspected task can never render.
-	const record = live ?? (lastKnownRef.current?.id === taskId ? lastKnownRef.current : null);
+	const cached = lastKnownRef.current;
+	const record = live ?? (cached != null && (taskRowKey(cached) === taskId || cached.id === taskId) ? cached : null);
 	if (record == null) {
 		return null;
 	}
@@ -285,6 +298,11 @@ export const TaskRecordPanel: React.FC<ITaskRecordPanelProps> = ({ taskId, tasks
 				<LabelValue label="ID" mono>
 					{record.id}
 				</LabelValue>
+				{record.controlId && (
+					<LabelValue label="Control ID" mono>
+						{record.controlId}
+					</LabelValue>
+				)}
 				<LabelValue label="Source">{record.source}</LabelValue>
 				{record.provider && <LabelValue label="Provider">{record.provider}</LabelValue>}
 				{record.projectId && (
