@@ -17,7 +17,7 @@ class Table:
     @staticmethod
     def parse_markdown_table(md: str):
         def to_number(val):
-            """Convert string to int/float if it prints back unchanged."""
+            """Convert string to int/float if it prints back unchanged or is a plain decimal such as 2.50."""
             try:
                 num = int(val)
             except ValueError:
@@ -27,16 +27,16 @@ class Table:
                     return val
                 if not math.isfinite(num):
                     return val
-            # Keeps 007, 01234, 1e3, nan as text.
-            return num if str(num) == val else val
+            # A NUMERIC value prints as 2.50; leading zeros (007), exponents (1e3) and nan still stay text.
+            return num if str(num) == val or re.fullmatch(r'-?(?:0|[1-9][0-9]*)\.[0-9]+', val) else val
 
         lines = [line.strip() for line in md.strip().splitlines() if '|' in line]
 
         if not lines:
             return [], []
 
-        # Drop only the outer pipes so empty first/last cells are kept.
-        rows = [re.split(r'\s*\|\s*', line.removeprefix('|').removesuffix('|').strip()) for line in lines]
+        # Drop only the outer pipes so empty first/last cells are kept; str.split stays linear on long cells.
+        rows = [[cell.strip() for cell in line.removeprefix('|').removesuffix('|').split('|')] for line in lines]
 
         has_header = False
         if len(rows) > 1:
@@ -46,7 +46,8 @@ class Table:
                 has_header = True
 
         if has_header:
-            headers = rows[0]
+            # An empty header (the corner cell of a table with row labels) is named by position.
+            headers = [h or Table._excel_column_name(i) for i, h in enumerate(rows[0])]
             data_rows = rows[2:]
         else:
             data_rows = rows
