@@ -89,6 +89,7 @@ from rocketlib import (
     monitorFailed,
     monitorMetrics as _monitor,
     releaseGlobals,
+    error as monitorError,
     warning,
 )
 from ai.common.avi.descriptor import description_to_payload
@@ -1929,6 +1930,9 @@ class DataConn(DAPConn):
         hold_started = None
         stopwatch = None  # set once the thread works for the binding's request tree
         step = None  # the step's mark on this thread (_metrics._begin_step)
+        entry = None
+        open_started = False
+        open_completed = False
 
         try:
             # Create an entry object from the provided object metadata
@@ -1975,7 +1979,9 @@ class DataConn(DAPConn):
             self._warn_on_unconsumed_lane(mime_type, lane, pipe_instance)
 
             # Open the object for processing
+            open_started = True
             pipe_instance.open(entry)
+            open_completed = True
 
             # Create and store the DataConnPipe instance
             current_time = time.time()
@@ -2014,13 +2020,44 @@ class DataConn(DAPConn):
 
             return conn_pipe
 
-        except BaseException:
+        except BaseException as exc:
             # Clean up pipe if allocated. The pipe was HELD from getPipe
             # to here, so the failed open books its hold like any other
             # (plan 8.1); a failure before the pipe was taken bills nothing.
             # BaseException: a cancellation (or SystemExit) from node code
             # must not leak the pipe and leave the held-pipe count up (R106)
             if pipe_instance:
+                # Count the failed request and close any trace opened by pipe.open()
+                # before putPipe clears the pipe's binding/traceId (R15-C11-01-b2).
+                try:
+                    size = entry.size if entry is not None and getattr(entry, 'hasSize', False) else 0
+                    monitorFailed(size)
+                except Exception:
+                    pass
+                if open_started:
+                    if not open_completed:
+                        try:
+                            file_name = getattr(entry, 'fileName', None)
+                            obj_name = obj.get('name') if isinstance(obj, dict) else None
+                            entry_name = getattr(entry, 'name', None)
+                            doc_name = (
+                                (file_name if isinstance(file_name, str) and file_name else None)
+                                or (obj_name if isinstance(obj_name, str) and obj_name else None)
+                                or (entry_name if isinstance(entry_name, str) and entry_name else None)
+                                or 'request'
+                            )
+                            pipe_instance.emitTrace(
+                                'END',
+                                _traceComponent(doc_name),
+                                {'result': 'error', 'error': str(exc)},
+                            )
+                        except Exception:
+                            pass
+                    if isinstance(exc, Exception):
+                        try:
+                            monitorError(str(exc))
+                        except Exception:
+                            pass
                 # Read before putPipe: the slot may be re-stamped by
                 # another binding the moment it is back in the pool
                 try:

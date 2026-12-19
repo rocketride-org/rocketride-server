@@ -3189,3 +3189,106 @@ def test_the_worker_pool_is_two_per_engine_thread_and_never_smaller_than_asyncio
         data_conn._size_worker_pool(loop, not_a_count)
 
     assert loop.sizes == [28, 128]
+
+
+@pytest.mark.asyncio
+async def test_failed_open_counts_failure_closes_trace_and_reports_error(monkeypatch):
+    """R15-C11-01-b2: a node raising in pipe.open() counts failed, closes the opened trace, and emits monitorError."""
+    pipe = MagicMock(pipeId=7, traceId=41)
+    pipe.open.side_effect = ValueError('qa_startfail: widget setting missing')
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    entry = MagicMock(hasSize=True, size=128)
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: entry)
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(ValueError, match='widget setting missing'):
+        await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            _process_arguments(object={'name': 'q0.txt'}),
+        )
+
+    assert failed_sizes == [128]
+    pipe.emitTrace.assert_called_once_with(
+        'END',
+        'q0.txt',
+        {'result': 'error', 'error': 'qa_startfail: widget setting missing'},
+    )
+    assert emitted_errors == ['qa_startfail: widget setting missing']
+    target.putPipe.assert_called_once_with(pipe)
+
+
+@pytest.mark.asyncio
+async def test_failure_before_pipe_open_counts_failure_without_stray_end_trace(monkeypatch):
+    """R15-C11-01-b2: a failure before pipe.open() still counts failed and does not emit an orphan END trace."""
+    pipe = MagicMock(pipeId=7, traceId=42)
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    conn._determine_lane = MagicMock(side_effect=ValueError('unsupported mime'))
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(ValueError, match='unsupported mime'):
+        await conn._process({'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments())
+
+    assert failed_sizes == [0]
+    pipe.emitTrace.assert_not_called()
+    assert emitted_errors == []
+    target.putPipe.assert_called_once_with(pipe)
+
+
+@pytest.mark.asyncio
+async def test_failed_open_prefers_entry_file_name_for_end_trace(monkeypatch):
+    """R15-C11-01-b2: synthetic END trace prefers entry.fileName over a generated obj['name']."""
+    pipe = MagicMock(pipeId=7, traceId=43)
+    pipe.open.side_effect = ValueError('open refused')
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    entry = MagicMock(hasSize=False, fileName='report.pdf')
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: entry)
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(ValueError, match='open refused'):
+        await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            _process_arguments(object={'name': 'random-uuid-name', 'url': 'file:///tmp/report.pdf'}),
+        )
+
+    assert failed_sizes == [0]
+    pipe.emitTrace.assert_called_once_with(
+        'END',
+        'report.pdf',
+        {'result': 'error', 'error': 'open refused'},
+    )
+    assert emitted_errors == ['open refused']
+    target.putPipe.assert_called_once_with(pipe)
+
+
+@pytest.mark.asyncio
+async def test_failure_after_pipe_open_skips_synthetic_end_trace(monkeypatch):
+    """R15-C11-01-b2: if _begin() raises after pipe.open() succeeded, putPipe closes the trace instead of a duplicate END."""
+    pipe = MagicMock(pipeId=7, traceId=44)
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    conn._begin = MagicMock(side_effect=RuntimeError('begin failed'))
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(RuntimeError, match='begin failed'):
+        await conn._process({'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments())
+
+    assert failed_sizes == [0]
+    pipe.open.assert_called_once()
+    pipe.emitTrace.assert_not_called()
+    assert emitted_errors == ['begin failed']
+    target.putPipe.assert_called_once_with(pipe)
