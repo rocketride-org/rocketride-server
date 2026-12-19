@@ -2471,6 +2471,72 @@ def test_indirect_module_global_rebind_from_config_is_refused(tmp_path, source):
     assert rules(node) == ['module-cache']
 
 
+@pytest.mark.parametrize(
+    'files',
+    [
+        {
+            'IInstance.py': (
+                'from functools import lru_cache as memo\n'
+                '@memo(maxsize=None)\n'
+                'def _session(n):\n    return {}\n'
+                'def f(self):\n    return _session(self.IGlobal.config.tag)\n'
+            )
+        },
+        {
+            'IInstance.py': (
+                'import functools\n'
+                'def _raw(n):\n    return {}\n'
+                '_session = functools.lru_cache(maxsize=None)(_raw)\n'
+                'def f(self):\n    return _session(self.IGlobal.config.tag)\n'
+            )
+        },
+        {
+            'IGlobal.py': (
+                'class IGlobal(IGlobalBase):\n'
+                '    def beginGlobal(self):\n        self.url = self.config.url\n'
+                '    def endGlobal(self):\n        self.url = None\n'
+            ),
+            'IInstance.py': (
+                'import functools\n'
+                '@functools.lru_cache(maxsize=None)\n'
+                'def _session(n):\n    return {}\n'
+                'def f(self):\n    return _session(self.IGlobal.url)\n'
+            ),
+        },
+    ],
+)
+def test_aliased_wrapped_or_iglobal_attr_memoised_config_is_refused(tmp_path, files):
+    node = write_node(tmp_path, files)
+    assert rules(node) == ['module-cache']
+
+
+def test_unrelated_cache_method_and_non_config_iglobal_attr_are_allowed(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': (
+                'class IGlobal(IGlobalBase):\n'
+                '    def beginGlobal(self):\n'
+                "        self.label = 'const'\n"
+                '    def endGlobal(self):\n'
+                '        self.label = None\n'
+            ),
+            'IInstance.py': (
+                'import functools\n'
+                '@functools.lru_cache(maxsize=None)\n'
+                'def _helper(label):\n'
+                '    return label\n'
+                'class IInstance(IInstanceBase):\n'
+                '    def writeText(self, text):\n'
+                "        client = self.store.cache('default')\n"
+                '        self.api.client(self.IGlobal.config.url)\n'
+                '        return _helper(self.IGlobal.label)\n'
+            ),
+        },
+    )
+    assert rules(node) == []
+
+
 def test_a_parameter_or_local_named_like_a_module_container_is_not_the_module(tmp_path):
     node = write_node(
         tmp_path,

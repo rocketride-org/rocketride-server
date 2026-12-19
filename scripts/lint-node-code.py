@@ -2526,16 +2526,72 @@ def static_text(expr: Optional[ast.AST], constants: Dict[str, str]) -> 'tuple[st
     return text, True
 
 
+def _is_iglobal_class(node: ast.ClassDef) -> bool:
+    """True when ``node`` defines an ``IGlobal`` subclass."""
+    return node.name == 'IGlobal' or any(
+        (isinstance(b, ast.Name) and b.id == 'IGlobalBase')
+        or (isinstance(b, ast.Attribute) and b.attr == 'IGlobalBase')
+        for b in node.bases
+    )
+
+
+def iglobal_tainted_attrs(trees: Iterable[ast.Module]) -> Tuple[Set[str], Set[str]]:
+    """Attributes assigned from config or credentials on ``IGlobal`` (``self.<attr> = ...``)."""
+    config_attrs: Set[str] = set()
+    cred_attrs: Set[str] = set()
+    for tree in trees:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef) or not _is_iglobal_class(node):
+                continue
+            for item in node.body:
+                if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                cfg_taint = function_taint(item)
+                crd_taint = credential_taint(item)
+                for sub in ast.walk(item):
+                    val = assigned_value(sub)
+                    if val is None:
+                        continue
+                    is_cfg = mentions_config(val, cfg_taint)
+                    is_crd = mentions_credential(val, crd_taint)
+                    if not (is_cfg or is_crd):
+                        continue
+                    for t in write_targets(sub):
+                        if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == 'self':
+                            if is_cfg:
+                                config_attrs.add(t.attr)
+                            if is_crd:
+                                cred_attrs.add(t.attr)
+    return config_attrs, cred_attrs
+
+
 class FileLint:
     """Run every rule over one parsed source file."""
 
-    def __init__(self, path: Path, rel: str, tree: ast.Module, params: Set[str], providers: Set[str]):
+    def __init__(
+        self,
+        path: Path,
+        rel: str,
+        tree: ast.Module,
+        params: Set[str],
+        providers: Set[str],
+        *,
+        iglobal_config_attrs: Optional[Set[str]] = None,
+        iglobal_cred_attrs: Optional[Set[str]] = None,
+    ):
         """Hold the file's tree, its display path, the node's param names and its providers."""
         self.path = path
         self.rel = rel
         self.tree = tree
         self.params = params
         self.providers = providers
+        if iglobal_config_attrs is None or iglobal_cred_attrs is None:
+            local_cfg, local_crd = iglobal_tainted_attrs((tree,))
+            self.iglobal_config_attrs = local_cfg if iglobal_config_attrs is None else iglobal_config_attrs
+            self.iglobal_cred_attrs = local_crd if iglobal_cred_attrs is None else iglobal_cred_attrs
+        else:
+            self.iglobal_config_attrs = iglobal_config_attrs
+            self.iglobal_cred_attrs = iglobal_cred_attrs
         self.findings: List[Finding] = []
         # Findings of a rule that only warns (WARN_RULES): kept apart, so a caller counting findings sees none
         self.warnings: List[Finding] = []
@@ -3221,31 +3277,114 @@ class FileLint:
         _check_global_rebinds(self.tree, set())
 
         # Step 4: a memoised function called with config-derived arguments.
+        imported_roots = set(imports)
+        for imp in ast.walk(self.tree):
+            if isinstance(imp, ast.Import):
+                for alias in imp.names:
+                    imported_roots.add((alias.asname or alias.name).split('.')[0])
+
+        def _is_memo_callable(expr: ast.AST, *, require_imported: bool = False) -> bool:
+            raw = dotted_name(expr)
+            if not raw:
+                return False
+            if require_imported and raw.partition('.')[0] not in imported_roots:
+                return False
+            resolved = resolve_imported(raw, imports)
+            return bool(resolved and resolved.rpartition('.')[2] in MEMO_DECORATORS)
+
+        memo_decs: Set[str] = set()
         memo: Set[str] = set()
+        while True:
+            before = (len(memo_decs), len(memo))
+            for sub in ast.walk(self.tree):
+                val = assigned_value(sub)
+                if val is None:
+                    continue
+                if _is_memo_callable(val, require_imported=True):
+                    for t in write_targets(sub):
+                        memo_decs.update(assigned_names(t))
+                elif isinstance(val, ast.Call):
+                    fn = val.func
+                    if isinstance(fn, ast.Call) and (
+                        _is_memo_callable(fn.func, require_imported=True)
+                        or (isinstance(fn.func, ast.Name) and fn.func.id in memo_decs)
+                    ):
+                        for t in write_targets(sub):
+                            memo.update(assigned_names(t))
+                    elif _is_memo_callable(fn, require_imported=True):
+                        # ``lru_cache(fn)`` / ``cache(fn)`` wraps a callable; ``lru_cache(maxsize=None)`` or
+                        # ``lru_cache(128)`` builds a decorator factory.
+                        dest = memo if (val.args and not val.keywords and not isinstance(val.args[0], ast.Constant)) else memo_decs
+                        for t in write_targets(sub):
+                            dest.update(assigned_names(t))
+                    elif isinstance(fn, ast.Name) and fn.id in memo_decs:
+                        for t in write_targets(sub):
+                            memo.update(assigned_names(t))
+            if (len(memo_decs), len(memo)) == before:
+                break
         for func in functions(self.tree):
             if isinstance(func, ast.Lambda):
                 continue
             for dec in func.decorator_list:
                 target = dec.func if isinstance(dec, ast.Call) else dec
-                if (isinstance(target, ast.Name) and target.id in MEMO_DECORATORS) or (
-                    isinstance(target, ast.Attribute) and target.attr in MEMO_DECORATORS
-                ):
+                if _is_memo_callable(target) or (isinstance(target, ast.Name) and target.id in memo_decs):
                     memo.add(func.name)
+
+        def _reads_iglobal(expr: ast.AST, attrs: Set[str], in_iglobal: bool) -> bool:
+            if not attrs:
+                return False
+            for sub in ast.walk(expr):
+                if isinstance(sub, ast.Attribute) and sub.attr in attrs:
+                    owner = sub.value
+                    if isinstance(owner, ast.Attribute) and owner.attr == 'IGlobal':
+                        return True
+                    if isinstance(owner, ast.Name) and (owner.id == 'IGlobal' or (in_iglobal and owner.id == 'self')):
+                        return True
+            return False
+
         if memo:
+            iglobal_funcs = {
+                id(f)
+                for cls in ast.walk(self.tree)
+                if isinstance(cls, ast.ClassDef) and _is_iglobal_class(cls)
+                for f in functions(cls)
+            }
             for func in functions(self.tree):
+                in_iglobal = id(func) in iglobal_funcs
                 tainted = function_taint(func)
                 credentials = credential_taint(func)
+                # Propagate local bindings of config/credential-tainted IGlobal attributes (e.g. ``u = self.IGlobal.url``).
+                for extra, attrs in ((tainted, self.iglobal_config_attrs), (credentials, self.iglobal_cred_attrs)):
+                    if not attrs:
+                        continue
+                    while True:
+                        before = len(extra)
+                        for sub in ast.walk(func):
+                            val = assigned_value(sub)
+                            if val is not None and (
+                                _reads_iglobal(val, attrs, in_iglobal) or mentions_names(val, set(), extra)
+                            ):
+                                for t in write_targets(sub):
+                                    extra.update(assigned_names(t))
+                        if len(extra) == before:
+                            break
                 for sub in ast.walk(func):
                     if call_name(sub) in memo:
                         args = list(sub.args) + [k.value for k in sub.keywords]
-                        if any(mentions_config(a, tainted) for a in args):
+                        if any(
+                            mentions_config(a, tainted) or _reads_iglobal(a, self.iglobal_config_attrs, in_iglobal)
+                            for a in args
+                        ):
                             self.add(
                                 'module-cache',
                                 sub,
                                 f'"{call_name(sub)}" is memoised for the life of the process and called with '
                                 'config: the cache is keyed across controls',
                             )
-                        elif any(mentions_credential(a, credentials) for a in args):
+                        elif any(
+                            mentions_credential(a, credentials) or _reads_iglobal(a, self.iglobal_cred_attrs, in_iglobal)
+                            for a in args
+                        ):
                             self.add(
                                 'module-cache',
                                 sub,
@@ -4413,8 +4552,9 @@ def lint_node(node_dir: Path, warnings: Optional[List[Finding]] = None) -> List[
     params = param_names(node_dir)
     providers = provider_names(node_dir)
 
-    # Step 2: every source, parsed and linted; one that does not parse is a finding of its own
+    # Step 2: every source, parsed first so cross-file IGlobal config/credential attributes are visible
     findings: List[Finding] = []
+    parsed: List[Tuple[Path, str, ast.Module]] = []
     for path in node_sources(node_dir):
         rel = path.relative_to(node_dir.parent).as_posix()
         try:
@@ -4427,7 +4567,13 @@ def lint_node(node_dir: Path, warnings: Optional[List[Finding]] = None) -> List[
             # and the read, a parser that gives up on deeply nested source.
             findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
             continue
-        lint = FileLint(path, rel, tree, params, providers)
+        parsed.append((path, rel, tree))
+
+    ig_cfg_attrs, ig_crd_attrs = iglobal_tainted_attrs(tree for _, _, tree in parsed)
+    for path, rel, tree in parsed:
+        lint = FileLint(
+            path, rel, tree, params, providers, iglobal_config_attrs=ig_cfg_attrs, iglobal_cred_attrs=ig_crd_attrs
+        )
         try:
             findings.extend(lint.run())
             if warnings is not None:
