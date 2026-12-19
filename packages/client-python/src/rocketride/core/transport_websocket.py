@@ -60,6 +60,7 @@ from typing import Dict, Any, Union, Optional
 from .constants import (
     CONST_DEFAULT_SERVICE,
     CONST_SOCKET_TIMEOUT,
+    CONST_WS_CLOSE_TIMEOUT,
     CONST_WS_MAX_SIZE,
     CONST_WS_PING_INTERVAL,
     CONST_WS_PING_TIMEOUT,
@@ -290,12 +291,21 @@ class TransportWebSocket(TransportBase):
         Does not notify the application — call _cleanup() for that.
         Safe to call multiple times.
         """
-        if self._websocket:
-            try:
-                await self._websocket.close()
-            except Exception:
-                pass
+        ws = self._websocket
+        if ws:
             self._websocket = None
+            try:
+                # websockets.connect() uses close_timeout=CONST_WS_CLOSE_TIMEOUT
+                # so its own close handshake finishes cleanly first; the outer
+                # bound protects any socket whose close() does not self-bound.
+                await asyncio.wait_for(ws.close(), timeout=CONST_WS_CLOSE_TIMEOUT + 0.5)
+            except Exception:
+                transport = getattr(ws, 'transport', None)
+                if transport is not None:
+                    try:
+                        transport.abort()
+                    except Exception:
+                        pass
 
     async def _drain_message_tasks(self) -> None:
         """
@@ -492,9 +502,12 @@ class TransportWebSocket(TransportBase):
         """
         try:
             while self._connected:
-                if self._is_fastapi_websocket():
+                ws = self._websocket
+                if ws is None:
+                    break
+                if fastapi and WebSocket is not None and isinstance(ws, WebSocket):
                     # FastAPI WebSocket receiving
-                    message = await self._websocket.receive()
+                    message = await ws.receive()
 
                     if message['type'] == 'websocket.disconnect':
                         if fastapi and WebSocketDisconnect:
@@ -503,7 +516,7 @@ class TransportWebSocket(TransportBase):
                             raise ConnectionError('Connection closed')
 
                     elif message['type'] == 'websocket.ping':
-                        await self._websocket.pong(message.get('bytes', b''))
+                        await ws.pong(message.get('bytes', b''))
                         self._debug_message('Responded to client ping')
                         continue
 
@@ -521,7 +534,7 @@ class TransportWebSocket(TransportBase):
 
                 else:
                     # websockets library receiving
-                    data = await self._websocket.recv()
+                    data = await ws.recv()
 
                 # While draining, discard incoming packets — don't create new tasks
                 if self._draining:
@@ -610,7 +623,7 @@ class TransportWebSocket(TransportBase):
                 self._uri,
                 ping_interval=CONST_WS_PING_INTERVAL,
                 ping_timeout=CONST_WS_PING_TIMEOUT,
-                close_timeout=CONST_SOCKET_TIMEOUT,
+                close_timeout=CONST_WS_CLOSE_TIMEOUT,
                 open_timeout=effective_open_timeout,
                 max_size=CONST_WS_MAX_SIZE,  # the server's own limit, so no answer it may send is refused
                 compression=None,
