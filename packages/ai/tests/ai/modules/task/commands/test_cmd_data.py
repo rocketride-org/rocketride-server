@@ -909,6 +909,34 @@ async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_its_tree(cata
 
 
 @pytest.mark.asyncio
+async def test_open_with_pipe_id_is_refused_without_retiring_live_pipe(catalog, engines, engine_log):
+    """An open naming a pipeId is refused before forwarding and leaves the live pipe and control counts untouched."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    slot = await _opened(ts, conn)
+    record = control.open_pipes[slot][0]
+    await _frame(conn, subcommand='write', pipeId=slot, traceId=record.trace_id, data=b'abc')
+    sent_before = len(engine_log)
+
+    with pytest.raises(ValueError, match='An open request names no pipeId'):
+        await _frame(
+            conn,
+            subcommand='open',
+            pipeId=slot,
+            traceId=record.trace_id,
+            object={'name': 'x'},
+            mimeType='text/plain',
+        )
+
+    assert len(engine_log) == sent_before
+    assert control.open_pipes[slot] == [record]
+    assert (control.stats.totalCount, control.stats.failedCount) == (1, 0)
+    await _frame(conn, subcommand='close', pipeId=slot, traceId=record.trace_id)
+    assert (control.stats.totalCount, control.stats.completedCount, control.stats.failedCount) == (1, 1, 0)
+
+
+@pytest.mark.asyncio
 async def test_frames_of_an_open_pipe_stay_on_the_engine_it_opened_on(catalog, engines, engine_log):
     """The record pins the engine: later frames go where the pipe opened, whatever the control holds now."""
     ts = _server()

@@ -293,6 +293,10 @@ class DataCommands(DAPConn):
             if subcommand == 'process' and pipe_id is not None:
                 raise ValueError('A process request names no pipeId: it opens, writes and closes its own')
 
+            # An open starts a binding of its own: it never names an existing pipe
+            if subcommand == 'open' and pipe_id is not None:
+                raise ValueError('An open request names no pipeId: it opens a new pipe')
+
             # A stream frame belongs to an open pipe, never to a binding of its own
             if subcommand == 'write_stream' and pipe_id is None:
                 raise ValueError('A write_stream frame names the pipeId of an open pipe')
