@@ -85,9 +85,12 @@ from ai.account.roots import format_root
 from ai.account.store import StorageNotFoundError
 from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
 from .task_home import _is_link_status, _server_running
+from rocketlib import warning
 
 if TYPE_CHECKING:
     from ai.account.file_store import FileStore
+
+    from .task_control import TaskControl
 
 # =============================================================================
 # CONSTANTS
@@ -422,6 +425,36 @@ def live_writer(
     """
     writer = WRITERS.get(continuum_key(owner, project_id, source, run_kind, version))
     return writer if writer is not None and (writer.is_live or writer.is_opening) else None
+
+
+def record_moves(control: 'TaskControl', writer: 'Optional[RunLogWriter]') -> None:
+    """
+    Write the version moves ``control`` still owes its run log, when the log is open to take them.
+
+    A move is recorded at once when a writer of the continuum is open, and
+    otherwise when one next opens. It never fails or delays the call that made
+    the move: a record that cannot be written is said in the server log.
+
+    Args:
+        control: The run that moved (``unlogged_moves``).
+        writer: The writer of its continuum, or None.
+    """
+    if not control.unlogged_moves or writer is None or not writer.is_live:
+        return
+    moves, control.unlogged_moves = control.unlogged_moves, []
+    for move in moves:
+        try:
+            writer.append_restart(**move)
+        except Exception as e:
+            unrecorded_move(move, e)
+
+
+def unrecorded_move(move: Dict[str, Any], why: Any) -> None:
+    """The server log's line for a version move its run's log does not have."""
+    warning(
+        f'The run log of {move["controlId"]} has no record of its move from version {move["fromVersion"]} '
+        f'to version {move["toVersion"]} by {move["user"] or "?"}: {why}'
+    )
 
 
 # =============================================================================
@@ -1508,6 +1541,17 @@ class RunLogWriter:
         continuum's own key, so a span opens only in its own org's continuum.
         """
         return self._org_id, writer_key(self._scope_id, self._stream)
+
+    def append_restart(self, **fields: Any) -> None:
+        """
+        Append a ``restart`` marker: the run was put on another version and its chapter goes on.
+
+        Args:
+            **fields: Who, which run, from and to which version (never tokens or credentials).
+        """
+        # Another engine may number events of this continuum too: the marker's seq comes after all it was offered
+        self._raise_seq_floor(self.last_offered_seq + 1)
+        self._append_event(self._stamp(_lifecycle_event('restart', **fields)))
 
     def _append_event(self, message: Dict[str, Any]) -> None:
         """

@@ -46,7 +46,7 @@ from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
 from ..types import SessionChanged, require_session, session_standing, standing_holds
-from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
+from .engine_access import call_by_name, engine_for, refuse_data_to_self_driven, takes_any_rung, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
 _SESSION_CHANGED = 'The session changed while the request was prepared: send it again'
@@ -309,13 +309,6 @@ class DataCommands(DAPConn):
             # Who the frame is from, as an open pipe compares it: the account
             # (user and org, or the unattended principal), never the socket
             caller = caller_stamp.caller_identity(info)
-            control = await self._control_for(request, subcommand, pipe_id)
-
-            # The control was resolved for that session (an address awaits the
-            # resolver): one a second `auth` replaced meanwhile is refused
-            # here, before the store gate, the team re-check or a dormant
-            # engine's start can run under the next session (R314)
-            require_session(self, epoch, _SESSION_CHANGED)
 
             # Step 2: the binding this frame belongs to: a new one, or the one
             # the named pipe was opened on. A new one is its control's on the
@@ -328,13 +321,11 @@ class DataCommands(DAPConn):
             # replaced during their awaits is refused with no await before the
             # binding is admitted and the frame's _caller minted
             if pipe_id is None:
-                frame = await self._new_binding(control, arguments, info, epoch)
-                require_session(self, epoch, _SESSION_CHANGED)
-                # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
-                # never by the credential; a connection that does not say so is not it
-                dispatch = getattr(self, 'deploy_dispatch', False) is True
-                self._server.admit_binding(control, frame.engine, frame.correlation_id, info, dispatch=dispatch)
+                control, frame = await self._begin_binding(request, subcommand, arguments, info, epoch)
+                # Admitted above, on the control that answers; the frame carries their stamped form
+                arguments.pop('params', None)
             else:
+                control = self.get_control(request, 'task.data')
                 frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
 
             # Step 3: forward with the caller stamped, as activity of this
@@ -460,47 +451,84 @@ class DataCommands(DAPConn):
 
     # ==== The steps ===================================================================
 
-    async def _control_for(
-        self, request: Dict[str, Any], subcommand: Optional[str], pipe_id: Optional[Any] = None
-    ) -> 'TaskControl':
+    async def _begin_binding(
+        self, request: Dict[str, Any], subcommand: Optional[str], arguments: Dict[str, Any], account: Any, epoch: int
+    ) -> Tuple['TaskControl', '_Frame']:
         """
-        The caller's control for the request's token slot.
+        Start a binding on the caller's control for the request's token slot, up to its admission.
 
-        A frame that STARTS a binding (an ``open``, or a standalone ``tool``
-        call naming no pipe) takes a CONTROL ID or an ADDRESS: an address,
-        bare or rooted, resolves through ``TaskServer.resolve_target`` the
-        way submit() does and starts a publication nobody has called
-        recently (plan section 1: send, pipe and both HTTP doors; plan 3.6
-        for the tool borrow). The open answers with the control id, and
-        every later frame of the pipe names that id: a frame on an open pipe
-        takes a CONTROL ID only, so it can never land on a sibling control
-        the address would resolve to by then. A ``=control/`` value in the
-        slot is a control id, anything else an address. Either way the registry hit
-        is followed by the caller check, never by the id alone.
+        A frame that STARTS a binding (an ``open``, a one-frame request, or a
+        standalone ``tool`` call naming no pipe) takes a CONTROL ID or an
+        ADDRESS: an address, bare or rooted, resolves through
+        ``TaskServer.resolve_target`` the way submit() does and starts a
+        publication nobody has called recently (plan section 1: send, pipe and
+        both HTTP doors; plan 3.6 for the tool borrow), and a bare one whose
+        copy is withdrawn or moved meanwhile begins again on the copy that
+        serves it now (``call_by_name``). The open answers with the control id, and every
+        later frame of the pipe names that id: a frame on an open pipe takes a
+        CONTROL ID only, so it can never land on a sibling control the address
+        would resolve to by then. A ``=control/`` value in the slot is a
+        control id, anything else an address. Either way the registry hit is
+        followed by the caller check, never by the id alone.
 
         Args:
             request: The DAP request.
             subcommand: The frame kind.
-            pipe_id: The slot the frame names, None for a frame that opens
-                its own binding.
+            arguments: The frame's arguments, left as they are.
+            account: The handler's session snapshot.
+            epoch: The snapshot's ``_session_epoch``.
 
         Returns:
-            The control.
+            The control and the admitted frame.
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for the retired ``team`` option
-                or a bad target; as ``resolve_target`` otherwise.
+                or a bad target; as ``resolve_target`` and ``_new_binding`` otherwise.
         """
-        arguments = request.get('arguments') or {}
-        token = arguments.get('token')
-        if subcommand in ('open', 'tool', 'process') and pipe_id is None:
+
+        async def admitted(control: 'TaskControl', may_look_again: bool) -> Tuple['TaskControl', '_Frame']:
+            """The binding on ``control``, refused when the session, or the control's engine or version, changed meanwhile."""
+            # The control was resolved for that session (an address awaits the
+            # resolver): one a second `auth` replaced meanwhile is refused
+            # here, before the store gate, the team re-check or a dormant
+            # engine's start can run under the next session (R314)
+            require_session(self, epoch, _SESSION_CHANGED)
+            # What _new_binding checks (payment, params) stands for this version
+            version = control.version if may_look_again else None
+            frame = await self._new_binding(control, arguments, account, epoch)
+            if may_look_again:
+                # The wait for a starting engine comes before the admission, not after it: a copy withdrawn or
+                # moved during it has not had the request, so the call may still go to another
+                control.begin_request()
+                try:
+                    await wait_running(frame.engine)
+                finally:
+                    control.end_request()
+            require_session(self, epoch, _SESSION_CHANGED)
+            # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
+            # never by the credential; a connection that does not say so is not it
+            dispatch = getattr(self, 'deploy_dispatch', False) is True
+            self._server.admit_binding(
+                control, frame.engine, frame.correlation_id, account, dispatch=dispatch, version=version
+            )
+            return control, frame
+
+        if subcommand in ('open', 'tool', 'process'):
             # The retired team option is refused on every frame that starts a
             # binding, whichever form its token slot takes
             refuse_team_option(arguments)
+            token = arguments.get('token')
             if not is_control_id(token):
-                resolution = await self._server.resolve_target(self._account_info, str(token or ''), 'task.data')
-                return resolution.control
-        return self.get_control(request, 'task.data')
+                name = str(token or '')
+                return await call_by_name(
+                    self,
+                    account,
+                    name,
+                    lambda resolution: admitted(resolution.control, takes_any_rung(name)),
+                    epoch=epoch,
+                    refusal=_SESSION_CHANGED,
+                )
+        return await admitted(self.get_control(request, 'task.data'), False)
 
     async def _new_binding(
         self, control: 'TaskControl', arguments: Dict[str, Any], account: Any, epoch: int
@@ -510,7 +538,7 @@ class DataCommands(DAPConn):
 
         Args:
             control: The caller's control.
-            arguments: The frame's arguments; ``params`` is consumed here.
+            arguments: The frame's arguments; ``params`` is read, and left for a call that begins again.
             account: The handler's session snapshot: the store gate checks
                 its key scope (R314), never a session that replaced it.
             epoch: The snapshot's ``_session_epoch``: the team re-check and a
@@ -554,7 +582,7 @@ class DataCommands(DAPConn):
         # node's descriptors (plan 5.4 item 5); a rejected key never reaches
         # the engine. The per-node form is the stamp's to resolve, against the
         # control as it is when the open goes out (the credit check awaits)
-        admitted = caller_stamp.admit_params(control, arguments.pop('params', None))
+        admitted = caller_stamp.admit_params(control, arguments.get('params'))
 
         # Step 4: credit, on the control's paying unit, before any bytes reach
         # the subprocess (plan 0 S9); the engine-side gate stays for the
