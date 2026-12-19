@@ -2350,6 +2350,29 @@ describe('RocketRideClient SSE dispatch', () => {
 		expect(setEvents.mock.calls).toEqual(subscriptions);
 	});
 
+	it('clears abandoned DataPipe SSE callbacks on disconnect, logout, and detach', async () => {
+		const client = loggedIn(true);
+		const onSSE = async () => undefined;
+
+		client._ssePipeCallbacks.set(1, onSSE);
+		client._sseTraceCallbacks.set('n.e.1', onSSE);
+		await client.onDisconnected('Connection lost', true);
+		expect(client._ssePipeCallbacks.size).toBe(0);
+		expect(client._sseTraceCallbacks.size).toBe(0);
+
+		client._ssePipeCallbacks.set(2, onSSE);
+		client._sseTraceCallbacks.set('n.e.2', onSSE);
+		await client.logout();
+		expect(client._ssePipeCallbacks.size).toBe(0);
+		expect(client._sseTraceCallbacks.size).toBe(0);
+
+		client._ssePipeCallbacks.set(3, onSSE);
+		client._sseTraceCallbacks.set('n.e.3', onSSE);
+		await client.detach();
+		expect(client._ssePipeCallbacks.size).toBe(0);
+		expect(client._sseTraceCallbacks.size).toBe(0);
+	});
+
 	it("routes a one-frame request's events by the number the frame went out under", async () => {
 		const client = loggedIn(true);
 		const seen: string[] = [];

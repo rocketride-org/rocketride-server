@@ -1367,6 +1367,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	protected _onTransportEpochInvalidated(epoch: number, reason: Error): void {
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		super._onTransportEpochInvalidated(epoch, reason);
 	}
 
@@ -1725,6 +1726,7 @@ export class RocketRideClient extends DAPClient {
 	private async _detach(deauthenticate: boolean): Promise<void> {
 		this._clearReconnectTimer();
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const operation = this._lifecycleOperation;
 		const ownerGeneration = this._lifecycleGeneration;
 		const inFlight = Boolean(operation && !operation.settled);
@@ -1792,6 +1794,7 @@ export class RocketRideClient extends DAPClient {
 		this._clearReconnectTimer();
 		// No restore retry or reconcile may ask after the deauth (the server ends an unauthenticated socket that does) (R403)
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const operation = this._lifecycleOperation;
 		const endpoint = operation?.endpoint ?? this._uri;
 		const wasAuthenticated = this._authenticated;
@@ -3307,6 +3310,7 @@ export class RocketRideClient extends DAPClient {
 	async onDisconnected(reason: string, hasError: boolean): Promise<void> {
 		// The next login restores every monitor, so no restore retry or reconcile outlives the connection (R403)
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const ownerGeneration = this._lifecycleGeneration;
 		const operation = this._lifecycleOperation;
 		if (operation && this._isCurrentOperation(operation) && !operation.cancellationReason) {
@@ -3696,6 +3700,15 @@ export class RocketRideClient extends DAPClient {
 		this._monitorOverlapped.clear();
 		this._monitorAcked.clear();
 		this._cancelMonitorRetries();
+	}
+
+	/**
+	 * Clears all open DataPipe SSE callbacks when a session or transport ends
+	 * (the server tears down open pipes on disconnect, detach, and logout).
+	 */
+	private _clearSsePipeCallbacks(): void {
+		this._ssePipeCallbacks.clear();
+		this._sseTraceCallbacks.clear();
 	}
 
 	/**

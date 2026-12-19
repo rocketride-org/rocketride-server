@@ -356,8 +356,9 @@ class EventMixin(DAPClient):
             client = RocketRideClient(uri, auth, on_disconnected=my_disconnect_handler)
         """
         # The next connect restores every monitor, so no restore retry or
-        # reconcile outlives the connection
+        # reconcile outlives the connection; open DataPipes also end with it
         self._end_monitor_session()
+        self._clear_sse_pipe_callbacks()
         told, self._caller_connected = self._caller_connected, False
         if told and self._caller_on_disconnected is not None:
             try:
@@ -544,6 +545,12 @@ class EventMixin(DAPClient):
     def _unregister_sse_pipe(self, trace_id: str) -> None:
         """Remove a pipe-scoped SSE callback by its request tree's traceId. Called by DataPipe after close()."""
         self._sse_pipe_callbacks.pop(trace_id, None)
+
+    def _clear_sse_pipe_callbacks(self) -> None:
+        """Clear all open DataPipe SSE callbacks when the session or transport ends."""
+        callbacks = getattr(self, '_sse_pipe_callbacks', None)
+        if callbacks is not None:
+            callbacks.clear()
 
     def _register_sse_request(self, request_seq: int, callback: Callable) -> None:
         """Register a request-scoped SSE callback under the request's own number, before the request is sent."""
