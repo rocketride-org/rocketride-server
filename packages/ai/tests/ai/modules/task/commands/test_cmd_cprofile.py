@@ -471,6 +471,83 @@ async def test_unconfirmed_profiler_release_is_retried_before_surviving_control_
     assert sent[2]['arguments']['_owner'] == 'control:ctrl-b'
 
 
+@pytest.mark.asyncio
+async def test_in_flight_profiler_release_waits_and_does_not_clear_newer_claim():
+    """A new start waits for an in-flight release, and an older release cannot discard a newer profiler claim."""
+    import asyncio
+
+    from ai.modules.task.task_engine import EngineState, TaskEngine
+
+    engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_key = 'shared-key'
+    engine.shared = True
+    engine.state = EngineState.RUNNING
+    engine._holds = {'ctrl-a': True}
+    engine._profile_controls = {'ctrl-a'}
+    engine._pending_profile_releases = set()
+    engine.debug_message = MagicMock()
+    engine.wait_for_running = AsyncMock()
+
+    release_started = asyncio.Event()
+    finish_release = asyncio.Event()
+    sent = []
+
+    async def gated_send(frame):
+        sent.append(frame['command'])
+        if frame['command'] == 'rrext_cprofile_release' and len(sent) == 1:
+            release_started.set()
+            await finish_release.wait()
+            return {'body': {'status': 'released'}}
+        return {'body': {'status': 'started'}}
+
+    engine._send_data = AsyncMock(side_effect=gated_send)
+
+    # An older release is still in flight when ctrl-a rejoins and starts profiling again.
+    old_release = asyncio.create_task(engine.release_profiler('ctrl-a'))
+    await asyncio.wait_for(release_started.wait(), timeout=2)
+
+    control_a = _running_control()
+    control_a.key = 'ctrl-a'
+    control_a.task = engine
+    server = _server_for(control_a)
+    acct = _account_info()
+    acct.sysPermissions = ['sys.admin']
+    conn = _make_conn(account_info=acct, server=server)
+
+    start_task = asyncio.create_task(
+        CProfileCommands.on_rrext_cprofile_start(
+            conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET, 'session': 's2'}}
+        )
+    )
+    await asyncio.sleep(0)
+    assert sent == ['rrext_cprofile_release']
+
+    finish_release.set()
+    assert await old_release is True
+    resp = await asyncio.wait_for(start_task, timeout=2)
+    assert resp['body']['status'] == 'started'
+    assert sent == ['rrext_cprofile_release', 'rrext_cprofile_start']
+    assert 'ctrl-a' in engine._profile_controls
+
+    # Even if an older release overlaps directly with a newer claim_profiler, completing or failing it preserves the claim.
+    overlap_started = asyncio.Event()
+    overlap_finish = asyncio.Event()
+
+    async def overlapping_release(_frame):
+        overlap_started.set()
+        await overlap_finish.wait()
+        return {'body': {'status': 'released'}}
+
+    engine._send_data = AsyncMock(side_effect=overlapping_release)
+    stale_ok = asyncio.create_task(engine.release_profiler('ctrl-a'))
+    await asyncio.wait_for(overlap_started.wait(), timeout=2)
+    engine.claim_profiler('ctrl-a')
+    overlap_finish.set()
+    assert await stale_ok is True
+    assert 'ctrl-a' in engine._profile_controls
+    assert 'ctrl-a' not in engine._pending_profile_releases
+
+
 # ---------------------------------------------------------------------------
 # Crashed engine reporting instead of silent restart (R14-C05-08-b1)
 # ---------------------------------------------------------------------------

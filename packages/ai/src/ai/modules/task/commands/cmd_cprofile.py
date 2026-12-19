@@ -247,9 +247,12 @@ class CProfileCommands(DAPConn):
                 holds = getattr(task, 'holds', None)
                 if holds is not None and control_key not in holds:
                     raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
-                profile_controls = getattr(task, '_profile_controls', None)
-                if isinstance(profile_controls, set):
-                    profile_controls.add(control_key)
+                if hasattr(task, 'claim_profiler'):
+                    task.claim_profiler(control_key)
+                else:
+                    profile_controls = getattr(task, '_profile_controls', None)
+                    if isinstance(profile_controls, set):
+                        profile_controls.add(control_key)
 
             # Forward the command — _send_data builds a fresh DAP envelope
             # with its own seq for the eaas→subprocess hop

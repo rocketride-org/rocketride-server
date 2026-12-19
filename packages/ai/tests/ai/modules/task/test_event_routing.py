@@ -1672,3 +1672,75 @@ async def test_what_a_fetch_hands_out_comes_back_masked_in_that_controls_engine_
     for value in (password, basic):
         assert value not in seen
     assert 'svc-writer' in seen and seen.count('***') >= 4
+
+
+@pytest.mark.asyncio
+async def test_late_flow_event_after_release_hold_uses_original_component_map(catalog, engines):
+    """After release_hold removes the old Drain, late flow events still translate stack indexes via the request's map."""
+    ts = _server()
+    old_pipeline = {
+        'schema': 2,
+        'project_id': 'proj-1',
+        'source': 'webhook_old',
+        'components': [
+            {'id': 'webhook_old', 'provider': 'rocketride.webhook', 'config': {}},
+            {
+                'id': 'prompt_old',
+                'provider': 'rocketride.prompt',
+                'config': {},
+                'input': [{'lane': 'questions', 'from': 'webhook_old'}],
+            },
+        ],
+    }
+    new_pipeline = {
+        'schema': 2,
+        'project_id': 'proj-1',
+        'source': 'webhook_new',
+        'components': [
+            {'id': 'webhook_new', 'provider': 'rocketride.webhook', 'config': {}},
+            {
+                'id': 'prompt_new',
+                'provider': 'rocketride.prompt',
+                'config': {},
+                'input': [{'lane': 'questions', 'from': 'webhook_new'}],
+            },
+        ],
+    }
+    control = await _start(ts, old_pipeline)
+    old_engine = control.task
+    old_map = control.index_map
+    task_events, _ = _capture(ts)
+    logs = _logged(old_engine)
+
+    wire = old_engine.trace_ref(7)
+    ts.trace_owners.claim(wire, control.key, 11, index_map=old_map)
+
+    # Control switches to a replacement pipeline whose stack indexes map to different author IDs,
+    # then drops its hold and Drain on old_engine and closes the trace into grace.
+    control.pipeline = new_pipeline
+    control.source = 'webhook_new'
+    control.index_cache = None
+    assert control.index_map.author('0') == 'webhook_new'
+    assert control.index_map.author('1') == 'prompt_new'
+    old_engine.release(control.key)
+    control.draining = []
+    ts.trace_owners.release(wire)
+
+    await old_engine.on_event(
+        {
+            'event': 'apaevt_flow',
+            'body': {'op': 'enter', 'component': '1', 'pipes': ['doc-1', '0', '1'], 'traceId': 7},
+        }
+    )
+
+    flow_deliveries = [
+        call.kwargs['event']['body']
+        for call in task_events.await_args_list
+        if call.kwargs.get('key') == control.key and call.kwargs['event'].get('event') == 'apaevt_flow'
+    ]
+    assert len(flow_deliveries) == 1
+    assert flow_deliveries[0]['component'] == 'prompt_old'
+    assert flow_deliveries[0]['pipes'] == ['doc-1', 'webhook_old', 'prompt_old']
+    logged_body = logs[0].append.call_args.args[0]['body']
+    assert logged_body['component'] == 'prompt_old'
+    assert logged_body['pipes'] == ['doc-1', 'webhook_old', 'prompt_old']

@@ -374,6 +374,7 @@ class SubmitCommands(DAPConn):
             # is final when the binding ends (R327)
             owners = self._server.trace_owners
             team, version = control.publication()
+            index_map = getattr(control, 'index_map', None)
             trace_id = task.trace_ref(trace_number)
             owners.claim(
                 trace_id,
@@ -386,6 +387,7 @@ class SubmitCommands(DAPConn):
                 version=version,
                 app_id=control.app_id,
                 request_seq=request_seq,
+                index_map=index_map,
             )
             task.bind_tree(correlation_id, trace_id)
             control.stats.totalCount += 1
@@ -432,6 +434,7 @@ class SubmitCommands(DAPConn):
                         team=team,
                         version=version,
                         app_id=control.app_id,
+                        index_map=index_map,
                     )
                     owners.release(ran_as)
                     task.bind_tree(correlation_id, ran_as)

@@ -88,6 +88,7 @@ class TraceOwner:
     version: Optional[int] = None
     app_id: str = ''
     request_seq: Optional[int] = None
+    index_map: Any = None
 
 
 # ==== The registry ===============================================================
@@ -123,6 +124,7 @@ class TraceOwners:
         version: Optional[int] = None,
         app_id: str = '',
         request_seq: Optional[int] = None,
+        index_map: Any = None,
     ) -> None:
         """
         Record that ``trace_id`` belongs to ``control_key``, opened by ``conn_id``, paid by ``billing``.
@@ -156,6 +158,7 @@ class TraceOwners:
                 version=version,
                 app_id=app_id,
                 request_seq=request_seq,
+                index_map=index_map,
             ),
         )
 
@@ -207,6 +210,7 @@ class TraceOwners:
             version=owner.version,
             app_id=owner.app_id,
             request_seq=owner.request_seq,
+            index_map=owner.index_map,
         )
 
     def sweep(self, now: Optional[float] = None) -> None:

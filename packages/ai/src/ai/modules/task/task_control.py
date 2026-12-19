@@ -1197,7 +1197,12 @@ class TaskControl:
             self.index_cache = index_map_of(self.pipeline or {}, self.source)
         return self.index_cache
 
-    def author_flow(self, body: Dict[str, Any], engine: Optional['TaskEngine'] = None) -> Dict[str, Any]:
+    def author_flow(
+        self,
+        body: Dict[str, Any],
+        engine: Optional['TaskEngine'] = None,
+        index_map: Optional[IndexMap] = None,
+    ) -> Dict[str, Any]:
         """
         A flow event body as this control's user wrote the pipeline: stack indexes become author ids (C.23).
 
@@ -1210,13 +1215,17 @@ class TaskControl:
         Args:
             body: This control's copy of an ``apaevt_flow`` body, updated in place.
             engine: The engine the event came from, or None for the control's own.
+            index_map: The request's original component map, when retained past drain removal.
 
         Returns:
             The same body.
         """
-        # Step 1: the names of the pipeline the event's request opened under: a drained engine's own, else this one's
-        drained = next((drain.index_map for drain in self.draining if drain.engine is engine), None)
-        names = drained if drained is not None else self.index_map
+        # Step 1: the names of the pipeline the event's request opened under: the trace's own map, a drained engine's, else this one's
+        if index_map is not None:
+            names = index_map
+        else:
+            drained = next((drain.index_map for drain in self.draining if drain.engine is engine), None)
+            names = drained if drained is not None else self.index_map
 
         # Step 2: the components it names, by those names
         if body.get('op') in ('enter', 'leave'):
