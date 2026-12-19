@@ -136,6 +136,10 @@ frame cannot change it. For example:
 followed immediately by the `\n` byte and the raw payload bytes -- `data` never
 appears in the JSON itself.
 
+Reserved keys such as `_caller` are stripped from client `arguments` on every
+data subcommand, and per-call `params` reach the pipeline only for parameters it
+declares (undeclared keys are denied by default).
+
 ### Responses
 
 The engine answers each request with a **response** that echoes the original

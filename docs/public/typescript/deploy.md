@@ -149,15 +149,24 @@ at a `ready` deployment; `@me`/`@team` bindings accept any internal-eligible
 (not `failed`) deployment. So there is no separate "publish-and-wait". Public
 listing is: submit → approve → repoint the public pointer.
 
-App ids are partitioned by the caller org's **developer id**: every app is
-`<developerId>.<name>` (globally unique), so an org can only deploy/publish
-ids inside its own namespace (the platform holds `rocketride`). Deploying an app, or
-publishing one from your own namespace, requires the org to have claimed a
-developer id (pinning another organization's store app to `@me` or `@team`
-does not): an org admin claims it once, permanently, with `client.registerDeveloper(id)`
-(RocketRide Cloud only), and `client.developerStatus()` reads it back. A self-hosted
-server registers nothing: its namespace is `rocketride`, and `client.developerStatus()`
-reports that.
+Deployment and publication rows carry the composed audience (`=user/<uid>`,
+`=team/<tid>`, `=org/<oid>`, `@public`) in `teamId` instead of `user~{uid}`, a
+bare team id, or `~public`, alongside `audience`, `rung`, and `handle`. Pass the
+value back unchanged, and read `rung` and `handle` instead of parsing `teamId`
+(`teamNameOf` and `wireTeamIdOf` remain as deprecated pass-throughs). Team names
+are unique per org ignoring case, and `me`, `org`, `spec`, `public`, `team`, and
+`user` are reserved team names (case-insensitive).
+
+Apps, pipelines, and nodes share one namespace per **developer id**: every id is
+`<developerId>.<name>` (one short id per org, with a fixed kind), so publishing
+a pipe under an app's short id in the same org (or the reverse) is refused.
+Deploying an app, or publishing one from your own namespace, requires the org to
+have claimed a developer id (pinning another organization's store app to `@me`
+or `@team` does not): an org admin claims it once, permanently, with
+`client.registerDeveloper(id)` (RocketRide Cloud only), and
+`client.developerStatus()` reads it back. A self-hosted server registers
+nothing: its namespace is `rocketride`, and `client.developerStatus()` reports
+that.
 
 The lifecycle, verb by verb: scaffold with `deploy.createApp`, pre-check with
 `deploy.verifyApp`, then pack and deploy with `deploy.addApp` (or the raw
@@ -181,7 +190,9 @@ to `null` counts as left out. `deploy.addApp` is refused with
 `Version <n> of <appId> cannot be published: ...`, each naming every field that
 does not fit. An entry already stored that the type cannot carry is left out of
 the sign-in of the users it reaches, with a server warning, rather than failing
-their sign-in: publish a corrected version.
+their sign-in: publish a corrected version. The 2.0 TypeScript app SDK drops
+`devEntries` from its shell-side `AppManifestEntry` (keeping `dev` for local dev
+apps registered by the shell).
 
 The four `deploy.`-prefixed verbs live on `client.deploy`; every other verb is a
 method on the client itself (`client.listDeployments(...)`,
