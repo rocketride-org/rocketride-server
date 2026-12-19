@@ -2040,6 +2040,37 @@ async def test_delete_before_time_dropping_all_segments_advances_horizon_past_dr
     assert await live_writer.end_run('ok') is True
 
 
+@pytest.mark.asyncio
+async def test_delete_before_future_time_keeps_live_open_chapter(istore, spool_root, monkeypatch):
+    """delete(before_time=future) during a live run drops older sealed segments without dropping the open chapter (R14-C03-08-b3)."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    # One completed run followed by one live run.
+    first = await open_writer(istore, spool_root, stamp, raise_floor)
+    first.append(stamp(output_event('first-run')))
+    assert await first.end_run('ok') is True
+
+    live = await open_writer(istore, spool_root, stamp, raise_floor)
+    live_begin_seq = live.chapter_begin_seq
+    live.append(stamp(output_event('live-before-delete')))
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    result = await reader.delete(before_time=time.time() + 60.0)
+    assert result['deletedSegments'] == 1
+
+    mid = await reader.chapters()
+    assert [ch['beginSeq'] for ch in mid['chapters']] == [live_begin_seq]
+    assert mid['chapters'][0]['endTime'] is None
+
+    live.append(stamp(output_event('live-after-delete')))
+    assert await live.end_run('ok') is True
+
+    after = await reader.chapters()
+    assert [ch['beginSeq'] for ch in after['chapters']] == [live_begin_seq]
+    assert after['chapters'][0]['endTime'] is not None
+    assert after['chapters'][0]['outcome'] == 'ok'
+
+
 # =============================================================================
 # EVERY STORED LINE IS BOUNDED, WHATEVER CARRIES ITS SIZE
 # =============================================================================

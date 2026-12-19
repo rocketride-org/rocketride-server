@@ -2894,7 +2894,7 @@ class RunLogReader:
         else:
             cutoff = before_time or 0
             control['chapters'] = [
-                ch for ch in control.get('chapters', []) if (ch.get('endTime') or time.time()) >= cutoff
+                ch for ch in control.get('chapters', []) if ch.get('endTime') is None or float(ch['endTime']) >= cutoff
             ]
             control['startTime'] = control['segments'][0].get('startTime') if control['segments'] else None
             if writer is not None:
