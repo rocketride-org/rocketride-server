@@ -356,12 +356,33 @@ def _enum_values(enum: Any) -> Optional[List[Any]]:
     return None
 
 
-def _coerce(value: Any, descriptor: Dict[str, Any]) -> Any:
-    """Coerce a string to the leaf's declared scalar type; a value of any other kind, or text that does not parse, is returned as it is."""
+def coerce(value: Any, descriptor: Dict[str, Any]) -> Any:
+    """
+    Coerce a string to the leaf's declared scalar type.
+
+    For a source that can only send text (the HTTP doors' query string). The
+    validator stays the judge: text that does not parse is handed back as it
+    is, so the leaf's own check refuses it with its usual message.
+
+    Args:
+        value: The value as received.
+        descriptor: The leaf's descriptor; its ``type`` decides.
+
+    Returns:
+        An ``int`` for an integer leaf; an ``int`` or ``float`` for a number
+        leaf (a float when the text has a point or an exponent); ``True`` for
+        ``true``/``1``/``yes``/``on`` and ``False`` for
+        ``false``/``0``/``no``/``off`` (any case) on a boolean leaf. A value
+        that is not a string, a leaf of any other type, and text that does
+        not parse are returned unchanged.
+    """
+    # Step 1: only text aimed at a number, integer or boolean leaf converts
     kind = descriptor.get('type')
     if not isinstance(value, str) or kind not in ('number', 'integer', 'boolean'):
         return value
     text = value.strip()
+
+    # Step 2: a number or an integer, when the text is one
     try:
         if kind == 'integer':
             return int(text)
@@ -369,12 +390,18 @@ def _coerce(value: Any, descriptor: Dict[str, Any]) -> Any:
             return float(text) if ('.' in text or 'e' in text.lower()) else int(text)
     except ValueError:
         return value
+
+    # Step 3: a boolean, in the forms people write one
     lowered = text.lower()
     if lowered in ('true', '1', 'yes', 'on'):
         return True
     if lowered in ('false', '0', 'no', 'off'):
         return False
     return value
+
+
+#: The module's own name for ``coerce``.
+_coerce = coerce
 
 
 def _type_error(kind: str, value: Any) -> Optional[str]:
@@ -398,12 +425,16 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
     """
     Check one value against its leaf descriptor, appending any problem to ``problems``.
 
-    Step 1: required leaves need a value. Step 2: type, enum, bounds, every
-    value as written.
+    Step 1: required leaves need a value; text of nothing but whitespace is
+    none. Step 2: type, enum, bounds, every value as written.
     """
     kind = descriptor.get('type')
-    if value is None or value == '':
-        if descriptor.get('required') and kind not in UNCHECKED_TYPES:
+    required = bool(descriptor.get('required')) and kind not in UNCHECKED_TYPES
+    # Step 1: a missing value. For a required leaf, text that strips to nothing is missing too: a pasted
+    # blank must not stand in for a host, a name or a prompt. An optional leaf keeps it as written, where
+    # whitespace may be the value itself (a separator); the value is never rewritten either way
+    if value is None or value == '' or (required and isinstance(value, str) and not value.strip()):
+        if required:
             problems.append(f'"{key}" is required')
         return
     if kind in UNCHECKED_TYPES:

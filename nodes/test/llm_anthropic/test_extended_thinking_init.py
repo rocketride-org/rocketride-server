@@ -56,7 +56,7 @@ def _load_node_module():
 
 def _view(config):
     """The config as the node reads it: resolved through the engine's schema."""
-    schema = rocketlib.getServiceSchema('llm_anthropic')
+    schema = rocketlib.getServiceSchema('rocketride.llm_anthropic')
     assert schema is not None, 'llm_anthropic is not registered with the engine'
     return resolveConfig(schema, {'model': _MODEL, **config})
 

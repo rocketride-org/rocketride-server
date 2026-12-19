@@ -35,9 +35,10 @@ read it through ``self.settings`` and nothing else, so it is the whole trust
 boundary between a client and the engine (plan 0 S2, 5.3). Its
 ``traceLevel`` is what the engine binds the pipe at (``getPipe(level)``,
 plan 7.4) for the whole transaction, open to close: the level the OPEN
-asked for (``pipelineTraceLevel``), else the control's own. A shared engine
-serves every caller of a publication, so the level is the pipe's, never
-the engine's.
+asked for (``pipelineTraceLevel``), else the control's own, else ``none``.
+An engine may serve several controls (every caller of a publication, or
+one owner's runs of one shape), so the level is the pipe's, never the
+engine's.
 
 - STRIP first: every reserved key a client sent (``_caller``, ``_ctx``,
   ``config``, ``controlId``, ``globalKey``) is deleted from the request's ``arguments``, at
@@ -247,12 +248,64 @@ def requested_trace_level(arguments: Mapping[str, Any]) -> Optional[str]:
     return level
 
 
+def admit_params(control: 'TaskControl', values: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """
+    Admit a request's per-call params up front, by public name and by value (plan 5.4 item 5).
+
+    Both halves run here, so a caller is refused at once for a name the
+    pipeline does not expose or a value its leaf refuses, before an engine is
+    started or a byte is sent. The per-node form this resolves is NOT kept:
+    the stamp resolves it again (:func:`stamp_params`), against the control
+    as it is when the frame goes out, so the config and the params one stamp
+    carries are one snapshot. A restart that changed the control's parameters
+    map in between is met there: a name the new map no longer exposes is
+    refused, one it does goes to the new map's target, never the old one's.
+
+    Args:
+        control: The control the request resolved to.
+        values: The caller's ``params`` (public name -> value), or None.
+
+    Returns:
+        The admitted values by public name, what the stamp's ``admitted_params`` takes.
+
+    Raises:
+        TaskError: TASK_PARAM_REJECTED for an unknown name or a refused value.
+    """
+    admitted = control.check_params(values)
+    control.resolve_params(admitted)
+    return admitted
+
+
+def stamp_params(control: 'TaskControl', admitted: Optional[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """
+    The per-node params a stamp carries: ``admitted`` checked and resolved against the control now.
+
+    The one place the per-node form is made for a frame, so it always follows
+    the control's current parameters map and node targets, the same reading
+    the stamp's ``config`` and ``globalKey`` take.
+
+    Args:
+        control: The control the frame goes out through.
+        admitted: The admitted values by public name (:func:`admit_params`), or None.
+
+    Returns:
+        ``{nodeId: {path: value}}``; empty when there are none.
+
+    Raises:
+        TaskError: TASK_PARAM_REJECTED when the control's map or a leaf no
+            longer takes a value admitted before.
+    """
+    if not admitted:
+        return {}
+    return control.resolve_params(control.check_params(admitted))
+
+
 def mint(
     account_info: 'AccountInfo',
     control: 'TaskControl',
     *,
     correlation_id: str,
-    params: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    admitted_params: Optional[Mapping[str, Any]] = None,
     subcommand: Optional[str] = None,
     pipe_id: Any = None,
     trace_level: Optional[str] = None,
@@ -265,11 +318,15 @@ def mint(
         account_info: The request's account.
         control: The control the request resolved to.
         correlation_id: The server-minted request id (the open's; its frames reuse it).
-        params: The admitted per-call params, per node (``{nodeId: {configKey: value}}``).
+        admitted_params: The admitted per-call params by PUBLIC NAME
+            (``{name: value}``, :func:`admit_params`). The stamp's ``params``
+            (per node, ``{nodeId: {configKey: value}}``) are resolved from
+            them HERE (:func:`stamp_params`), against the control as it is
+            now, so they match the ``config`` beside them.
         subcommand: The frame kind.
         pipe_id: The slot the frame names, or None for a frame that starts its own binding.
         trace_level: The level the open asked for (``requested_trace_level``),
-            or None for the control's own.
+            or None for the control's own (``none`` when the control has none).
         trace_number: The bare trace id the server numbered the request with
             (``TaskEngine.next_trace``), on a frame that starts a binding; the
             engine starts the request tree under it. None leaves the engine
@@ -284,8 +341,16 @@ def mint(
         write/close/cancel and an attached tool call carry every other field
         (``controlId`` and ``globalKey`` included), only ``config`` is left
         out.
+
+    Raises:
+        TaskError: TASK_PARAM_REJECTED when the control no longer takes an
+            admitted value (:func:`stamp_params`).
     """
     organization = getattr(account_info, 'organization', None) or {}
+    # The per-node params, read from the control in the same step as its
+    # config and fingerprint below: one snapshot, whatever a restart changed
+    # since the values were admitted
+    params = stamp_params(control, admitted_params)
     stamp: Dict[str, Any] = {
         # Through which control: its handle
         'controlId': control.control_id,
@@ -307,10 +372,12 @@ def mint(
         'address': control.address,
         'rung': control.rung,
         # Per node, by schema path: what IInstanceBase.settings overlays
-        'params': {node: dict(values) for node, values in (params or {}).items()},
+        'params': {node: dict(values) for node, values in params.items()},
         # The level the engine binds the pipe at: the request's, else the
-        # control's (a published agent's shared engine defaults to none)
-        'traceLevel': trace_level or control.trace_level,
+        # control's, else none. Never left for the engine to fill: its default
+        # is the level its first starter asked for, and one owner's runs share
+        # a private engine, so a run that asked for no trace would be traced
+        'traceLevel': trace_level or control.trace_level or 'none',
         'correlationId': correlation_id,
     }
     # The frame that starts a binding builds the control's IGlobal set: its
@@ -330,7 +397,7 @@ def prepare(
     arguments: Mapping[str, Any],
     *,
     correlation_id: str,
-    params: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    admitted_params: Optional[Mapping[str, Any]] = None,
     caller: Any = None,
     trace_number: Optional[int] = None,
 ) -> Dict[str, Any]:
@@ -342,7 +409,8 @@ def prepare(
         control: The resolved control.
         arguments: The request's ``arguments``.
         correlation_id: The server-minted request id.
-        params: The admitted per-call params, per node.
+        admitted_params: The admitted per-call params by public name; ``mint``
+            resolves their per-node form.
         caller: The account the ``_caller`` is minted from: a handler's
             session snapshot, so every frame of one request carries the
             same session even when a second ``auth`` replaces the
@@ -359,7 +427,9 @@ def prepare(
         stamped its own context.
 
     Raises:
-        TaskError: TASK_INVALID_ARGUMENT for a trace level the engine has not.
+        TaskError: TASK_INVALID_ARGUMENT for a trace level the engine has not;
+            TASK_PARAM_REJECTED when the control no longer takes an admitted
+            value (``mint``).
     """
     # Step 1: the one pass-through: a server-made connection forwards the
     # context it stamped itself
@@ -375,7 +445,7 @@ def prepare(
         conn._account_info if caller is None else caller,
         control,
         correlation_id=correlation_id,
-        params=params,
+        admitted_params=admitted_params,
         subcommand=arguments.get('subcommand'),
         pipe_id=arguments.get('pipeId'),
         trace_level=trace_level,

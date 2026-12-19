@@ -76,7 +76,7 @@ per page). See https://landing.ai/pricing-agentic-apis.
 | --- | --- |
 | Class type | data |
 | Capabilities |  |
-| Protocol | `landing_ai_extract://` |
+| Protocol | `rocketride.landing_ai_extract://` |
 
 **Data lanes**
 
@@ -102,7 +102,7 @@ per page). See https://landing.ai/pricing-agentic-apis.
 | --- | --- |
 | Class type | data |
 | Capabilities |  |
-| Protocol | `landing_ai_parse://` |
+| Protocol | `rocketride.landing_ai_parse://` |
 
 **Data lanes**
 

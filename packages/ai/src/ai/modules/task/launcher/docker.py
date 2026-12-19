@@ -49,16 +49,19 @@ import stat
 import sys
 import tarfile
 import time
+import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from rocketlib import debug, nodesSourceDir
 
+from ai.common.utils.outbound import CA_FILE_VARIABLE
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
 from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
-from .base import Launch, Launcher, LaunchSpec, check_launch_line, task_argv
+from .base import Launch, Launcher, LaunchSpec, check_launch_line, finish_through_cancels, task_argv
+from .base import wait_through_cancels
 from .subprocess import write_launch_line
 
 if TYPE_CHECKING:
@@ -70,6 +73,11 @@ CONST_TASK_DATA_PORT_CONTAINER = 5570
 # Seconds a short docker command may take: a daemon that takes the connection and
 # never answers would otherwise hang every task start
 CONST_CLI_TIMEOUT = 60.0
+
+# After a create its CLI's timeout cut short, how long the rollback looks for what the runtime may still make, and how
+# often. The API server gives up a request after 60 s by default; the docker daemon has no such bound
+CONST_LATE_CREATE_WINDOW = CONST_CLI_TIMEOUT
+CONST_LATE_CREATE_POLL = 2.0
 
 # Seconds the look for an oom event may take; the engine asks it while it ends a task that crashed
 CONST_OOM_LOOK_TIMEOUT = 2.0
@@ -83,6 +91,8 @@ CONST_CONTAINER_DATA_PATH = '/opt/data'
 
 # Where the host directories named in docker.mounts are mounted inside a container
 CONST_CONTAINER_MOUNT_ROOT = '/opt/mounts'
+# The folder under the data directory that holds what is copied in beside the task file
+CONST_STAGED_DIR = 'mounts'
 
 # The image's own user and group (rocketride); the group can write what a run installs
 CONST_IMAGE_UID = 1000
@@ -334,6 +344,96 @@ def engine_version() -> str:
     return '.'.join(str(getVersion()['version']).split('.')[:3])
 
 
+def container_name(task_id: str) -> str:
+    """
+    A new container name for a task: ``rr-<task id>-<12 hex>``.
+
+    Chosen before ``docker create`` runs: a create cut short gives no id back
+    while the daemon may make the container all the same, and the rollback
+    removes it by this name, looking for it for one more CLI timeout
+    (``remove_made_late``). One the daemon makes later still is never
+    started, and stays until the engine's next start sweeps it. The id is cut
+    to what a name allows; the suffix tells two runs of one task, and two
+    engines on one daemon, apart.
+
+    Args:
+        task_id: The task's id.
+
+    Returns:
+        The name.
+    """
+    stem = re.sub(r'[^A-Za-z0-9_.-]+', '-', task_id).strip('-_.')[:40].strip('-_.') or 'task'
+    return f'rr-{stem}-{uuid.uuid4().hex[:12]}'
+
+
+async def answer_through_cancels(command: Awaitable[CliResult]) -> CliResult:
+    """
+    Run a create to its answer, even when the caller is cancelled meanwhile.
+
+    The runtime makes what a create asks for once the request has reached it,
+    its CLI killed or not: the docker daemon a container (measured on Linux),
+    the API server a Job (measured on k3s). A removal right after the kill can
+    find nothing yet, and the thing is made after it. So a cancel waits for the
+    answer, through further cancels, and then goes on: the caller's rollback
+    then comes after the create, and finds what it made. The CLI's own timeout
+    still bounds the wait.
+
+    Args:
+        command: The CLI command, not started yet.
+
+    Returns:
+        Its result.
+
+    Raises:
+        asyncio.CancelledError: When cancelled, once the command has ended.
+    """
+    running = asyncio.ensure_future(command)
+    try:
+        return await asyncio.shield(running)
+    except asyncio.CancelledError:
+        await wait_through_cancels(running)
+        # Its own error (a refusal, a timeout) is taken here, or asyncio reports it as never retrieved
+        if not running.cancelled():
+            running.exception()
+        raise
+
+
+async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]) -> bool:
+    """
+    Remove what a create its CLI's timeout cut short may still make: at once, then for ``CONST_LATE_CREATE_WINDOW``.
+
+    The runtime makes it once the request has reached it, its CLI killed or
+    not, so a removal right after the kill can find nothing, and the thing
+    comes after it. ``remove`` is tried every ``CONST_LATE_CREATE_POLL``
+    seconds until it removes something or the window ends, each try given
+    what is left of the window; what the runtime makes later still is the
+    engine's next start's sweep's. Failed tries are logged once, at the end.
+
+    Args:
+        what: What is looked for, for the log.
+        remove: Removes it by its name within the seconds given: True when there was something to remove, False
+            when there was nothing; raises when the try failed.
+
+    Returns:
+        Whether something was removed.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + CONST_LATE_CREATE_WINDOW
+    failed, last = 0, ''
+    while True:
+        try:
+            if await remove(max(deadline - loop.time(), CONST_LATE_CREATE_POLL)):
+                return True
+        except Exception as e:
+            failed, last = failed + 1, str(e)
+        if loop.time() >= deadline:
+            break
+        await asyncio.sleep(CONST_LATE_CREATE_POLL)
+    if failed:
+        debug(f'{what}: {failed} looks for it after its create timed out failed, the last: {last}')
+    return False
+
+
 def docker_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict[str, str]:
     """
     The docker runtime's settings: ``server.config['docker']``, then ``RR_DOCKER_*``, then defaults.
@@ -564,17 +664,26 @@ def rewrite_loopback(address: str, gateway: str = HOST_GATEWAY) -> str:
     return _swap_loopback_host(address, gateway)
 
 
-def task_tar(data: bytes, uid: int = CONST_IMAGE_UID, gid: int = CONST_IMAGE_GID) -> bytes:
+def task_tar(
+    data: bytes,
+    uid: int = CONST_IMAGE_UID,
+    gid: int = CONST_IMAGE_GID,
+    files: Optional[Mapping[str, bytes]] = None,
+) -> bytes:
     """
-    The task file as a one-member tar stream for ``docker cp -``.
+    The task file, and the files staged beside it, as a tar stream for ``docker cp -``.
 
-    The header sets owner and mode, so the file is 0600 and belongs to the
-    user the task runs as, and the engine writes no copy of it to disk.
+    The headers set owner and mode, so each file is 0600 and belongs to the
+    user the task runs as, and the engine writes no copy of any to disk. A
+    file the operator keeps readable by root alone (the CA file) is readable
+    by the task this way, with nothing of the operator's changed and no
+    staged copy to remove: it ends with the container.
 
     Args:
         data: The task file.
         uid: The task's uid.
         gid: The task's gid.
+        files: Further files, by their path under the data directory.
 
     Returns:
         The tar archive.
@@ -582,6 +691,14 @@ def task_tar(data: bytes, uid: int = CONST_IMAGE_UID, gid: int = CONST_IMAGE_GID
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode='w') as tar:
         tar.addfile(tar_member('task.json', 0o600, len(data), uid=uid, gid=gid), io.BytesIO(data))
+        folders = set()
+        for name in sorted(files or {}):
+            folder = name.rpartition('/')[0]
+            if folder and folder not in folders:
+                folders.add(folder)
+                tar.addfile(tar_member(folder, 0o700, directory=True, uid=uid, gid=gid))
+            content = (files or {})[name]
+            tar.addfile(tar_member(name, 0o600, len(content), uid=uid, gid=gid), io.BytesIO(content))
     return buffer.getvalue()
 
 
@@ -780,8 +897,8 @@ class DockerCli:
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout)
         except BaseException as e:
-            # A timeout or a cancel: the command does not go on alone (a create would leave a
-            # container nobody removes), and its pipes are read to their end, or it is never reaped
+            # A timeout or a cancel: the command does not go on alone, and its pipes are read to
+            # their end, or it is never reaped
             if process.returncode is None:
                 try:
                     process.kill()
@@ -1322,6 +1439,7 @@ class DockerLauncher(Launcher):
         container_env: Mapping[str, str],
         mounts: Sequence[Tuple[str, str, str]],
         port: Optional[int],
+        name: str,
     ) -> List[str]:
         """
         The ``docker create`` argv.
@@ -1335,6 +1453,7 @@ class DockerLauncher(Launcher):
             container_env: The container's environment.
             mounts: ``(source, target, mode)`` bind mounts.
             port: The published port, or None to dial the container IP.
+            name: The container's name (``container_name``).
 
         Returns:
             The arguments after ``docker``.
@@ -1346,6 +1465,8 @@ class DockerLauncher(Launcher):
         args = [
             'create',
             '-i',
+            '--name',
+            name,
             # The daemon removes the container when it exits, even if this engine died first
             '--rm',
             # Never a pull while a task starts: a missing image is an error saying how to get it
@@ -1416,6 +1537,37 @@ class DockerLauncher(Launcher):
         fix = 'run ./builder container:build' if default else 'pull or load it'
         return DockerError(f'Image {image} not found; {fix} (the runtime never pulls while a task starts)')
 
+    def staged_files(self, spec: LaunchSpec, overrides: Dict[str, str]) -> Dict[str, bytes]:
+        """
+        The files copied into the container beside the task file: the operator's CA file, when the task is given it.
+
+        Copied in, not mounted: a bind mount keeps the host file's owner and mode, and a CA file readable by
+        root alone could not be read by the user the task runs as. The variable is pointed at the copy.
+
+        Args:
+            spec: What to launch.
+            overrides: The container's values of the engine's variables; the CA file's is added.
+
+        Returns:
+            Each file's content by its path under the data directory.
+
+        Raises:
+            DockerError: The variable names a file this server cannot read.
+        """
+        ca_file = str(spec.env.get(CA_FILE_VARIABLE) or '').strip()
+        if not ca_file:
+            return {}
+        try:
+            with open(ca_file, 'rb') as handle:
+                content = handle.read()
+        except OSError as error:
+            raise DockerError(
+                f'{CA_FILE_VARIABLE} is copied into task containers, but its file cannot be read ({error.strerror})'
+            ) from None
+        name = f'{CONST_STAGED_DIR}/{CA_FILE_VARIABLE}'
+        overrides[CA_FILE_VARIABLE] = f'{CONST_CONTAINER_DATA_PATH}/{name}'
+        return {name: content}
+
     def mounted_directories(self, spec: LaunchSpec) -> Tuple[List[Tuple[str, str, str]], Dict[str, str]]:
         """
         The host directories a task is told about through a variable named in ``docker.mounts``.
@@ -1458,6 +1610,7 @@ class DockerLauncher(Launcher):
             target = f'{CONST_CONTAINER_MOUNT_ROOT}/{name}'
             mounts.append((path, target, 'ro'))
             overrides[name] = target
+
         return mounts, overrides
 
     async def _wait_started(self, container_id: str, process: asyncio.subprocess.Process) -> None:
@@ -1552,26 +1705,45 @@ class DockerLauncher(Launcher):
         check_launch_line(self, spec.launch_line)
         await self.prepare()
         mounts, overrides = self.mounted_directories(spec)
+        staged = self.staged_files(spec, overrides)
 
         port: Optional[int] = None
+        name = container_name(spec.task_id)
         container_id = ''
         process: Optional[asyncio.subprocess.Process] = None
         try:
             if self.published:
                 port = self._server.assign_port()
             env = self.container_env(spec, overrides)
-            try:
-                created = await self._cli.run(self.create_args(spec, env, mounts, port), env=self.cli_env(env))
-            except DockerError as e:
-                missing = self.image_missing(str(e))
-                if missing:
-                    raise missing from e
-                raise
-            container_id = created.stdout.strip()
+            args = self.create_args(spec, env, mounts, port, name)
+            cli_env = self.cli_env(env)
+            # Until the daemon answers, the container may be made: a create the CLI's timeout cut short gives
+            # no id, and the rollback looks for it by its name
+            container_id = name
+
+            async def create() -> CliResult:
+                """The create to its answer, which says what the rollback removes, a stop come meanwhile or not."""
+                nonlocal container_id
+                try:
+                    answer = await self._cli.run(args, env=cli_env, check=False)
+                except OSError:
+                    # The CLI did not start: no create reached the daemon
+                    container_id = ''
+                    raise
+                # Refused: no container was made
+                container_id = answer.stdout.strip() if answer.returncode == 0 else ''
+                return answer
+
+            # A stop waits for the daemon's answer, then the rollback removes what it made
+            created = await answer_through_cancels(create())
+            if created.returncode != 0:
+                detail = created.stderr.strip() or created.stdout.strip()
+                failed = DockerError(f'docker create failed (exit {created.returncode}): {detail}')
+                raise self.image_missing(str(failed)) or failed
             owner = self.user or (CONST_IMAGE_UID, CONST_IMAGE_GID)
             await self._cli.run(
                 ['cp', '-', f'{container_id}:{CONST_CONTAINER_DATA_PATH}'],
-                stdin=task_tar(spec.task_file, *owner),
+                stdin=task_tar(spec.task_file, *owner, files=staged),
             )
             process = await self._cli.attach(['start', '-a', '-i', container_id])
             try:
@@ -1587,29 +1759,81 @@ class DockerLauncher(Launcher):
                     f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s'
                 ) from None
         except BaseException:
-            # The attached CLI goes with the container: left alone, its pipes stay open
-            if process is not None:
-                if process.returncode is None:
-                    try:
-                        process.kill()
-                    except ProcessLookupError:
-                        pass
-                _, said = await process.communicate()
-                # What the task wrote before its start failed: its crash message, for one
-                if said:
-                    debug(
-                        f'[docker] task {spec.task_id} before its start failed: {said.decode(errors="replace")[-4000:]}'
-                    )
-            # The start's own failure is the one to report: what the rollback meets is logged
-            removed = await self._remove_quietly(container_id) if container_id else True
-            # A container docker start ran keeps its published port until it is gone, as in cleanup()
-            if port and (removed or process is None):
-                self._server.release_port(port)
+            # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
+            # or the container and its port stay with no launch to give them back
+            rollback = self._roll_back(spec.task_id, process, container_id, port, unanswered=container_id == name)
+            await finish_through_cancels(rollback)
             raise
         launch = DockerLaunch(process, address, self._cli, container_id, port, self._server)
         if spec.launch_line is not None:
             launch.deliver(spec.launch_line)
         return launch
+
+    async def _roll_back(
+        self,
+        task_id: str,
+        process: Optional[asyncio.subprocess.Process],
+        container_id: str,
+        port: Optional[int],
+        unanswered: bool = False,
+    ) -> None:
+        """
+        Undo a start that failed or was stopped: reap the attached CLI, remove the container, then give the port back.
+
+        The port goes back once the container is gone, or when ``docker start`` never ran: one that started and could
+        not be removed may still hold it, as in ``DockerLaunch.cleanup``.
+
+        Args:
+            task_id: The task's id, for the log.
+            process: The attached ``docker start``, or None before it ran.
+            container_id: The container, or its name until its create answered; '' when none was made.
+            port: The published port, or None.
+            unanswered: The create never answered (its CLI's timeout): the daemon may make the container later.
+        """
+        # The attached CLI goes with the container: left alone, its pipes stay open
+        if process is not None:
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            _, said = await process.communicate()
+            # What the task wrote before its start failed: its crash message, for one
+            if said:
+                debug(f'[docker] task {task_id} before its start failed: {said.decode(errors="replace")[-4000:]}')
+        # The start's own failure is the one to report: what the rollback meets is logged
+        if unanswered:
+            removed = await remove_made_late(
+                f'[docker] container {container_id}', lambda timeout: self._remove_if_made(container_id, timeout)
+            )
+        else:
+            removed = await self._remove_quietly(container_id) if container_id else True
+        # A container docker start ran keeps its published port until it is gone, as in cleanup()
+        if port and (removed or process is None):
+            self._server.release_port(port)
+
+    async def _remove_if_made(self, name: str, timeout: float) -> bool:
+        """
+        ``rm -f`` by name of a container a create cut short may have made.
+
+        Args:
+            name: The container's name.
+            timeout: Seconds the CLI may take.
+
+        Returns:
+            True when there was one, or the daemon is already removing it; False when there was none.
+
+        Raises:
+            DockerError: If the daemon refused, or the CLI did not end within ``timeout``.
+        """
+        result = await self._cli.run(['rm', '-f', name], check=False, timeout=timeout)
+        said = result.stderr.lower()
+        # It names the container it removed; from docker 20.10 an rm -f of none ends with 0 and says nothing
+        if (result.returncode == 0 and result.stdout.strip()) or 'already in progress' in said:
+            return True
+        if result.returncode == 0 or 'no such container' in said:
+            return False
+        raise DockerError(f'docker rm failed (exit {result.returncode}): {result.stderr.strip()}')
 
     async def _remove_quietly(self, container_id: str) -> bool:
         """
@@ -1618,7 +1842,7 @@ class DockerLauncher(Launcher):
         The engine's next startup sweep removes what is left.
 
         Args:
-            container_id: The container.
+            container_id: The container, or its name when its create was cut short.
 
         Returns:
             True when the container is gone, or the daemon is already removing it.

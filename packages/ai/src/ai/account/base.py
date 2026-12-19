@@ -32,96 +32,19 @@
 
 import asyncio
 import os
-import re
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from rocketlib import debug
 
-# What clients see in place of a stored environment value. A secret is
-# written once and never read back; sending the mask back keeps the value.
-# The SDKs export the same string as CONST_ENV_MASK.
-ENV_MASK = '••••••••'
-
-# The environment names accepted: a .env key ends at whitespace, '=' or '#',
-# a quote is stripped from it, and the process environment ends at a NUL
-ENV_NAME = re.compile(r'ROCKETRIDE_[^\s=#\'"\0]+')
-
-_NOT_STRINGS = 'Environment names and values must be strings; nothing was saved.'
-
-
-def _is_change(name: Any, value: Any) -> bool:
-    """A name with a value that sets (str), deletes (None) or keeps (ENV_MASK)."""
-    return isinstance(name, str) and (value is None or isinstance(value, str))
-
-
-def check_env_changes(changes: Dict[str, Optional[str]]) -> None:
-    """
-    Refuse a write of environment changes before anything is stored.
-
-    A value sets, None deletes, ENV_MASK keeps the stored value. Every name
-    begins with ROCKETRIDE_, and a name given a new value must also match
-    ENV_NAME; a delete or a kept mask skips that rule, so a name an older
-    server stored under the plain prefix can still be kept or deleted.
-
-    Args:
-        changes: Names to set, delete or keep.
-
-    Raises:
-        ValueError: Naming the refused names, never a value; nothing was saved.
-    """
-    if not all(_is_change(name, value) for name, value in changes.items()):
-        raise ValueError(_NOT_STRINGS)
-    rejected = sorted(
-        name
-        for name, value in changes.items()
-        if not name.startswith('ROCKETRIDE_') or (value not in (None, ENV_MASK) and not ENV_NAME.fullmatch(name))
-    )
-    if rejected:
-        # Names only: the values are secrets and must not reach a log or a client
-        raise ValueError(
-            'Unsupported environment variable name(s): '
-            + ', '.join(rejected)
-            + ". Names begin with 'ROCKETRIDE_' and hold no whitespace, '=', '#', quote or NUL; nothing was saved."
-        )
-    # A key typed after the mask in an editor's field: storing it would hide it for good
-    typed_on_mask = sorted(
-        name for name, value in changes.items() if value not in (None, ENV_MASK) and value.startswith(ENV_MASK)
-    )
-    if typed_on_mask:
-        raise ValueError(
-            'The value of ' + ', '.join(typed_on_mask) + ' begins with the mask; replace it whole. Nothing was saved.'
-        )
-
-
-def env_changes(args: Dict[str, Any]) -> Dict[str, Optional[str]]:
-    """
-    The changes an ``update_env`` / ``set_env`` request asks for, checked.
-
-    Args:
-        args: The request arguments: ``env`` (name to value) and ``delete`` (names).
-
-    Returns:
-        A name to its value, None to delete, ENV_MASK to keep.
-
-    Raises:
-        ValueError: The request is malformed, names one variable in both
-            ``env`` and ``delete``, or ``check_env_changes`` refuses it.
-    """
-    raw = args.get('env', {})
-    deleted = args.get('delete', [])
-    if not isinstance(raw, dict) or not isinstance(deleted, list):
-        raise ValueError('`env` must be an object and `delete` a list; nothing was saved.')
-    if not all(isinstance(name, str) for name in deleted):
-        raise ValueError(_NOT_STRINGS)
-    both = sorted(name for name in deleted if name in raw)
-    if both:
-        raise ValueError('Both set and deleted: ' + ', '.join(both) + '. Send one of the two; nothing was saved.')
-    changes: Dict[str, Optional[str]] = dict(raw)
-    changes.update({name: None for name in deleted})
-    check_env_changes(changes)
-    return changes
+# The answer to every account subcommand that read, wrote or listed a stored
+# environment variable (get_env, set_env, update_env, env_keys). Nothing
+# reads stored variables; a node takes its secret from its connection.
+STORED_ENV_REMOVED = (
+    'Stored environment variables have been removed: nothing reads them. '
+    'A node takes a secret from its connection (Settings > Agent Connections).'
+)
 
 
 class DbDecision(NamedTuple):
@@ -759,7 +682,7 @@ class AccountBase(ABC):
         builds the key. The response is ``{"database", "role", "dsn",
         "created"}`` (only ``dsn`` is read). The endpoint is idempotent (same
         tenant -> same DSN; the password is derived, not stored); the doors
-        service keeps each target's DSN for 5 minutes (``ai.egress.doors.targets``).
+        service keeps each target's DSN for 5 minutes (``ai.doors.targets``).
 
         When the environment is not configured (the open-source default), this
         raises; the doors then serve SQLite files instead and never call it.
@@ -785,48 +708,6 @@ class AccountBase(ABC):
         import asyncio
 
         return await asyncio.to_thread(self._call_db_broker, broker_url, broker_token, body, extra_headers=headers)
-
-    async def lookup_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> Optional[str]:
-        """
-        The DSN of a cloud database that already exists, or None when it does not; nothing is created.
-
-        The provisioner's ``/lookup`` sits beside ``/provision`` (the configured
-        URL's last segment swapped, as its other routes are reached) and takes
-        the same body, token and grant. It answers from its registry and
-        creates, locks and writes nothing. The connection test
-        (``ai.egress.doors.probe``) asks it for a database no door opened
-        lately, where ``resolve_db_dsn`` would create the database.
-
-        Args:
-            client_id: The tenant's org id, as ``resolve_db_dsn`` takes it.
-            scope: ``'org'``, ``'team'`` or ``'user'``.
-            owner_id: The team id or user id for team and user scope.
-
-        Returns:
-            The DSN, as ``resolve_db_dsn`` returns it, or None when the provisioner has no such database.
-
-        Raises:
-            NotImplementedError: broker environment not configured, or its URL
-                does not end in ``/provision`` (so it names no sibling route).
-            ValueError: as ``resolve_db_dsn``.
-            RuntimeError: as ``resolve_db_dsn``; an older provisioner, which
-                has no ``/lookup``, answers 404.
-        """
-        broker_url, broker_token, body, headers = self._broker_call(client_id, scope, owner_id)
-        base = broker_url.rstrip('/')
-        if not base.endswith('/provision'):
-            raise NotImplementedError('RR_DB_BROKER_URL does not end in /provision, so it names no look-only route')
-
-        import asyncio
-
-        return await asyncio.to_thread(
-            self._call_db_broker,
-            base[: -len('/provision')] + '/lookup',
-            broker_token,
-            body,
-            extra_headers=headers,
-            absent_is_none=True,
-        )
 
     def _broker_call(self, client_id: str, scope: str, owner_id: str) -> Tuple[str, str, dict, dict]:
         """
@@ -916,9 +797,7 @@ class AccountBase(ABC):
         )
 
     @staticmethod
-    def _call_db_broker(
-        url: str, token: str, body: dict, *, extra_headers: dict | None = None, absent_is_none: bool = False
-    ) -> Optional[str]:
+    def _call_db_broker(url: str, token: str, body: dict, *, extra_headers: dict | None = None) -> str:
         """Blocking POST of ``body`` to the provisioner; runs in a worker thread.
 
         Stdlib-only on purpose: the account layer has no async-HTTP dependency,
@@ -976,9 +855,6 @@ class AccountBase(ABC):
         except Exception as e:
             raise RuntimeError(f'DB broker unreachable: {e}') from e
 
-        # The look-only route's answer for a database that does not exist: no DSN, and no error
-        if absent_is_none and isinstance(body, dict) and body.get('exists') is False:
-            return None
         dsn = body.get('dsn') if isinstance(body, dict) else None
         if not dsn or not isinstance(dsn, str):
             raise RuntimeError('DB broker response did not include a DSN')
@@ -1006,8 +882,8 @@ class AccountBase(ABC):
         """
         Decide whether a door handle may open on a target the scope rule already picked (R7 §7.5).
 
-        Called by the server's doors listener once per handle open, after
-        ``door_scope.resolve_door_scope`` decided WHICH target, and before any
+        Called by the server's doors service once per handle open, after
+        ``ai.doors.scope.resolve_door_scope`` decided WHICH target, and before any
         database is provisioned or reached. It decides only whether that
         target is still live for the actor (C16): the actor an enabled member
         of the org, the team in the org, for ``named_team`` the actor a member
@@ -1058,7 +934,7 @@ class AccountBase(ABC):
         """
         What the credential a caller presented may reach, for the doors' ``target.limits`` (R7 C21).
 
-        Called by the server's doors listener on the server's loop when a
+        Called by the server's doors service on the server's loop when a
         handle of a binding with a caller opens, before
         ``authorize_door_target``. The doors never see the credential: only
         the limits this returns, which are not secret, travel on.
@@ -1092,7 +968,7 @@ class AccountBase(ABC):
         """
         A person's teams in an org, as their own session would list them.
 
-        Called by the doors (``door_scope.resolve_door_scope_live``) for a
+        Called by the doors (``ai.doors.scope.resolve_door_scope_live``) for a
         person's own run with no caller (a schedule, a listener, a scan) that
         names ``=team/<tid>``: such a run carries none of the person's
         memberships, so the id is judged against this list, by the rule a
@@ -1512,8 +1388,9 @@ class AccountBase(ABC):
     def platform_org_id(self) -> str:
         """The org the platform's own seeds are registered under.
 
-        The org ``seed_apps_from_manifest`` and ``seed_nodes_from_manifest``
-        are run with: where a seeded node's rail rows are. A standalone
+        The org ``seed_apps_from_manifest``, ``seed_nodes_from_manifest`` and
+        ``seed_pipes_from_manifest`` are run with: where a seeded node's rail
+        rows are. A standalone
         server has one org, ``'local'``; the SaaS account names its platform
         org.
 
@@ -1541,6 +1418,27 @@ class AccountBase(ABC):
 
         return await seed_nodes_from_manifest(self, org_id, actor)
 
+    async def seed_pipes_from_manifest(self, org_id: str, actor: dict) -> dict:
+        """Walk pipes.json and seed every platform pipeline that is absent or changed.
+
+        The pipelines' counterpart of ``seed_nodes_from_manifest``, run after
+        it (a pipe is checked against the nodes it names): each entry becomes
+        what a deploy of its folder and a publish to ``@public`` write, a
+        pre-approved rail version of kind 'pipe' named ``rocketride.<pipeId>``
+        and its public binding, so the name resolves for every org. A pipeline
+        whose newest seed version matches the build is left as it is.
+
+        Args:
+            org_id: Owning org: the platform org on SaaS, 'local' on OSS.
+            actor: Audit actor for the registry rows.
+
+        Returns:
+            ``{total, seeded, skipped, failed}`` counts, plus ``error`` when pipes.json is missing.
+        """
+        from .seed_pipes import seed_pipes_from_manifest
+
+        return await seed_pipes_from_manifest(self, org_id, actor)
+
     async def deployments_history_append(
         self, org_id: str, project_id: str, action: str, actor: dict, version: int = None, data: dict = None
     ) -> None:
@@ -1552,9 +1450,23 @@ class AccountBase(ABC):
         """
         await self._deployment_backend().history_append(org_id, project_id, action, actor, version=version, data=data)
 
-    async def deployments_set_state(self, org_id: str, team_id: str, project_id: str, state: str, actor: dict) -> dict:
-        """Enable/disable/error/soft-remove a team deployment."""
-        return await self._deployment_backend().set_state(org_id, team_id, project_id, state, actor)
+    async def deployments_set_state(
+        self,
+        org_id: str,
+        team_id: str,
+        project_id: str,
+        state: str,
+        actor: dict,
+        only_version: 'int | None' = None,
+    ) -> dict:
+        """Enable/disable/error/soft-remove a team deployment.
+
+        ``only_version`` writes only while the deployment still points at that version, and raises
+        ``deployment_backend.DeploymentMoved`` otherwise (``DeploymentBackend.set_state``).
+        """
+        return await self._deployment_backend().set_state(
+            org_id, team_id, project_id, state, actor, only_version=only_version
+        )
 
     async def deployments_schedule_set(
         self,

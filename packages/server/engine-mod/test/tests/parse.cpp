@@ -69,7 +69,7 @@ class ParseFilterTest : public GenericParseFilterTest {
 public:
     ParseFilterTest()
         : GenericParseFilterTest(
-              {"parse"_itv, "response"}) {}
+              {"rocketride.parse"_itv, "rocketride.response"}) {}
 };
 
 /**
@@ -79,7 +79,8 @@ class ParseFilterTestWithOCR : public GenericParseFilterTest {
 public:
     ParseFilterTestWithOCR()
         : GenericParseFilterTest(
-              {"parse"_itv, "ocr", "response"}) {}
+              {"rocketride.parse"_itv, "rocketride.ocr",
+               "rocketride.response"}) {}
 };
 
 TEST_CASE("store::parse") {

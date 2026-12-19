@@ -37,7 +37,7 @@ namespace engine::store::filter::azure {
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "azure"_itv;
+_const auto Type = "rocketride.azure"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details

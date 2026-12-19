@@ -41,7 +41,13 @@ from ai.modules.task import deployment_failures as failures
 from ai.modules.task.task_control import DeploymentRef
 
 PUBLISHER = {'userId': 'user-pub', 'display': 'Publisher', 'email': 'pub@example.com'}
-PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': []}
+#: A webhook source as the canvas writes one: a published pipe's source names a component it holds
+WEBHOOK = {
+    'id': 'webhook_1',
+    'provider': 'rocketride.webhook',
+    'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+}
+PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': [WEBHOOK]}
 NAME = 'acme.proj-1'
 TEAM = 'team-pub'
 

@@ -43,24 +43,23 @@ from ..types import SessionChanged, TaskError, require_session, require_standing
 _STORE_CHANGES = frozenset({'fs_write', 'fs_close', 'fs_delete', 'fs_mkdir', 'fs_rmdir', 'fs_rename', 'fs_put_json'})
 
 
-def _store_session_changed(subcommand: str, args: Dict[str, Any]) -> str:
+def _store_session_changed(subcommand: str) -> str:
     """
     The refusal of a store request whose session was replaced while it ran.
 
-    A write open counts as a change: an open that spans a session change
-    closes its write handle, which can commit an empty file
-    (``_store_fs_open``).
+    An open of either mode is not a change: an open that spans a session
+    change ends its handle unsaved (a write handle is discarded, so the file
+    keeps its content; ``_store_fs_open``), and sending it again is safe.
 
     Args:
         subcommand: The store subcommand that ran.
-        args: Its arguments (an open's ``mode``).
 
     Returns:
         For a change, that it may have been made and how to see it (sending
-        it again could make it twice); for a read, that its answer was not
-        sent.
+        it again could make it twice); for a read or an open, that its answer
+        was not sent.
     """
-    if subcommand in _STORE_CHANGES or (subcommand == 'fs_open' and args.get('mode', 'r') == 'w'):
+    if subcommand in _STORE_CHANGES:
         return (
             'The session changed while the request ran, so its answer was not sent: look at the file to see what stands'
         )
@@ -214,9 +213,9 @@ class StoreCommands(DAPConn):
                     raise
                 except Exception:
                     if not standing_holds(self, standing):
-                        raise SessionChanged(_store_session_changed(subcommand, args)) from None
+                        raise SessionChanged(_store_session_changed(subcommand)) from None
                     raise
-                require_standing(self, standing, _store_session_changed(subcommand, args))
+                require_standing(self, standing, _store_session_changed(subcommand))
                 return response
             else:
                 raise ValueError(f'Unknown subcommand: {subcommand}')
@@ -269,7 +268,7 @@ class StoreCommands(DAPConn):
         mode = args.get('mode', 'r')
 
         if mode == 'w':
-            # Create a write handle tied to this connection for cleanup on disconnect
+            # Create a write handle tied to this connection: one still open when the connection ends is discarded
             handle_id = await fs.open_write(path)
             body = {'handle': handle_id}
         else:
@@ -279,12 +278,14 @@ class StoreCommands(DAPConn):
 
         # The session ended (deauth, or an auth replacing the identity) while
         # the open was awaiting the backend. The session's handle cleanup may
-        # have run before this handle was registered, so close it here: it
-        # must not outlive the session that opened it
+        # have run before this handle was registered, so end it here: it
+        # must not outlive the session that opened it. A write handle is
+        # discarded, as the session's cleanup discards one: nothing was
+        # written to it, and a commit would replace the file with an empty one
         if self._session_epoch != epoch or not self._authenticated:
             try:
                 if mode == 'w':
-                    await fs.close_write(handle_id)
+                    await fs.discard_write(handle_id)
                 else:
                     await fs.close_read(handle_id)
             except Exception as e:
@@ -461,12 +462,12 @@ class StoreCommands(DAPConn):
         """
         Write a JSON value in ONE operation — no handle, no round trips.
 
-        The handle sequence (fs_open -> fs_write -> fs_close) leaves a
-        committable write handle open between messages, and disconnect
-        cleanup commits it: a client that dies after fs_open overwrites the
-        file with an empty buffer. This subcommand exists so a caller that
-        is writing a whole small document (a workspace file, a prefs blob)
-        never opens that window.
+        The handle sequence (fs_open -> fs_write -> fs_close) takes three
+        round trips and leaves a write handle open between messages: a write
+        still open when the connection ends is discarded, so the document is
+        saved only if the client lived to send fs_close. This subcommand
+        writes a whole small document (a workspace file, a prefs blob) in one
+        request, saved or not as that one request is.
 
         Optional ``ifVersion`` makes the write conditional, decided
         atomically by the storage backend (``FileStore.put_json_with_version``):

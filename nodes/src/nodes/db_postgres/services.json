@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "db_postgres://",
+	"protocol": "rocketride.db_postgres://",
 	//
 	// Required:
 	//		Class type of the node - what it does

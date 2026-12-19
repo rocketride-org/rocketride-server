@@ -28,9 +28,12 @@
 // the SCM changes list) routes through here, so "what opens what" is decided
 // exactly once:
 //
-//   pipelines/**.pipe   → the pipeline canvas (Documents adapter — editable,
-//                         saves through the view); `.pipe` is the one
-//                         pipeline spelling (plan §9)
+//   **.pipe             → the pipeline canvas (Documents adapter — editable,
+//                         saves through the view) for a pipe anywhere under
+//                         apps/, nodes/ or pipelines/, by the one document
+//                         URI pipelineDocUri gives it; `.pipe` is the one
+//                         pipeline spelling (plan §9). A pipe in the
+//                         read-only .rocketride/ reference opens as text.
 //   apps/<folder>/*.rrapp → the App Builder panel for that app (the .rrapp
 //                         is a contentless trigger marker, same as VS Code)
 //   **.rrnode           → the Node Designer — SEAM ONLY today: the designer
@@ -46,8 +49,10 @@ import type { Documents } from 'shell';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { getDocs } from '../../../docs';
 import { isPipelineFile } from '../projectStore';
+import { pipelineDocUri, pipelineViewPath } from '../projectVfs';
 import { builderDocKey, readAppPackage } from '../../preview/session/appStore';
 import { getMediaInfo } from 'shared/utils/mediaTypes';
+import { isWritable } from './workspace';
 
 // =============================================================================
 // CONSTANTS
@@ -75,9 +80,12 @@ export async function openWorkspaceFile(path: string, opts: { appByFolder?: bool
 	const leaf = path.split('/').pop() ?? path;
 
 	// ── Pipeline canvas ──────────────────────────────────────────────────
-	// The Documents adapter speaks pipelines-mount-relative paths.
-	if (path.startsWith('pipelines/') && isPipelineFile(leaf)) {
-		await docs.openDocument(path.slice('pipelines/'.length));
+	// The Documents adapter speaks pipelines-mount-relative URIs; a pipe
+	// outside the mount (an app's own) has one too, so every surface that
+	// opens it lands on the same tab. Only a pipe the workspace can save
+	// opens here: the read-only reference falls through to the text viewer.
+	if (isPipelineFile(leaf) && isWritable(path)) {
+		await docs.openDocument(pipelineDocUri(path));
 		return true;
 	}
 
@@ -141,7 +149,25 @@ export async function openWorkspaceFile(path: string, opts: { appByFolder?: bool
 /** The workspace path a tab shows: a text tab's file, or a canvas's pipeline. Null for any other tab, since a page's key can read like a pipeline folder. */
 function tabPath(uri: string, isStatic: boolean | undefined): string | null {
 	if (uri.startsWith('file:')) return uri.slice('file:'.length);
-	return isStatic ? null : `pipelines/${uri}`;
+	return isStatic ? null : pipelineViewPath(uri);
+}
+
+/**
+ * Discards every pipeline canvas document at or under a workspace path, whatever
+ * its dirty state, after the file or folder was deleted: content that lingers
+ * would come back if a new file took the same name.
+ *
+ * @param docs - The app's Documents, or null before it exists.
+ * @param path - The deleted workspace path.
+ */
+export function discardPipelineDocuments(docs: Documents | null, path: string): void {
+	if (!docs) return;
+	const { documents } = docs.getState();
+	for (const [uri, doc] of Object.entries(documents)) {
+		if (doc?.static || uri.startsWith('file:')) continue;
+		const at = pipelineViewPath(uri);
+		if (at === path || at.startsWith(`${path}/`)) docs.discardDocument(uri);
+	}
 }
 
 /**
@@ -167,7 +193,7 @@ export async function renameWithTabs(view: IWorkspaceFileSystem, docs: Documents
 		for (const [uri, path] of open) {
 			const at = moved ? to + path.slice(from.length) : path;
 			if (uri.startsWith('file:')) docs.openStaticDocument(`file:${at}`, at.split('/').pop() ?? at);
-			else await docs.openDocument(at.slice('pipelines/'.length));
+			else await docs.openDocument(pipelineDocUri(at));
 		}
 	}
 }
