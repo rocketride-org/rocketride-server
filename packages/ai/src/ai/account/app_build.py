@@ -1112,14 +1112,16 @@ class AppBuildWorker:
             phase = str(prior.get('phase') or 'build')
             now = time.time()
             content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
-            existing_log = (await self._read_log(content_root)).rstrip()
+            existing_log = await self._read_log(content_root)
             interrupted = (
                 f'== failed ({phase}) ==\nbuild interrupted after {prior_attempt} attempt(s) (max {_MAX_ATTEMPTS})'
             )
-            await self._write_log(
-                content_root,
-                [existing_log, interrupted] if existing_log else [interrupted],
-            )
+            if existing_log is not None:
+                prior_text = existing_log.rstrip()
+                await self._write_log(
+                    content_root,
+                    [prior_text, interrupted] if prior_text else [interrupted],
+                )
             failed_build: Dict[str, Any] = {
                 'status': 'failed',
                 'attempt': prior_attempt,
@@ -1549,29 +1551,47 @@ class AppBuildWorker:
             except Exception as exc:
                 debug(f'[app_build] deploy event failed: {exc}')
 
-    async def _read_log(self, content_root: str) -> str:
-        """Read any existing ``build.log`` so an interruption footer can append without losing prior diagnostics."""
+    async def _read_log(self, content_root: str) -> Optional[str]:
+        """Read any existing ``build.log`` in full so an interruption footer preserves prior diagnostics.
+
+        Returns ``''`` when the log is confirmed missing or empty, and ``None`` on a read error so
+        the caller preserves any unread stored object instead of overwriting it.
+        """
         if not content_root:
             return ''
         log_path = f'{content_root}/build.log'
         try:
-            from ai.account.store import Store
+            from ai.account.store import StorageNotFoundError, Store
 
             store = Store.instance()._store
             opened = await store.open_read(log_path)
-        except Exception:
+        except (StorageNotFoundError, FileNotFoundError):
             return ''
+        except Exception as exc:
+            debug(f'[app_build] build.log open failed: {exc}')
+            return None
         context = opened.get('context')
         size = int(opened.get('size') or 0)
         try:
             if size <= 0:
                 return ''
-            max_bytes = 256 * 1024
-            offset = max(0, size - max_bytes)
-            data = await store.read_chunk(log_path, context, offset, max_bytes)
-            return data.decode('utf-8', errors='replace')
-        except Exception:
+            chunks = bytearray()
+            offset = 0
+            while offset < size:
+                chunk = await store.read_chunk(log_path, context, offset, min(4_194_304, size - offset))
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+                offset += len(chunk)
+            if offset < size:
+                debug(f'[app_build] build.log short read ({offset}/{size} bytes); preserving stored object')
+                return None
+            return chunks.decode('utf-8', errors='replace')
+        except (StorageNotFoundError, FileNotFoundError):
             return ''
+        except Exception as exc:
+            debug(f'[app_build] build.log read failed: {exc}')
+            return None
         finally:
             try:
                 await store.close_read(log_path, context)

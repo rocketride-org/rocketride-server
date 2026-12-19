@@ -1160,3 +1160,58 @@ async def test_interrupted_build_at_max_attempts_preserves_saved_failure_log(mon
     saved = (home / 'build.log').read_text(encoding='utf-8')
     assert 'error TS2322: nope' in saved
     assert f'build interrupted after {app_build._MAX_ATTEMPTS} attempt(s)' in saved
+
+
+@pytest.mark.asyncio
+async def test_interrupted_build_at_max_attempts_preserves_existing_log_on_read_error(
+    monkeypatch, build_store, toolchain
+):
+    """A transient store read failure at _MAX_ATTEMPTS preserves the stored build.log instead of clobbering it."""
+    from ai.account.store import StorageError, Store
+
+    rail = _FakeRail(
+        _app_source_zip(),
+        {'status': 'building', 'attempt': app_build._MAX_ATTEMPTS, 'phase': 'typecheck'},
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    home.mkdir(parents=True, exist_ok=True)
+    prior_log = '== typecheck ==\nsrc/App.tsx(1,1): error TS2322: keep me'
+    (home / 'build.log').write_text(prior_log, encoding='utf-8')
+
+    async def fail_open_read(_path):
+        raise StorageError('transient S3 head_object failure')
+
+    monkeypatch.setattr(Store.instance()._store, 'open_read', fail_open_read)
+
+    requeue = await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1)
+
+    assert requeue is False
+    assert rail.stamps[-1]['status'] == 'failed'
+    assert (home / 'build.log').read_text(encoding='utf-8') == prior_log
+
+
+@pytest.mark.asyncio
+async def test_interrupted_build_at_max_attempts_preserves_full_large_log(monkeypatch, build_store, toolchain):
+    """Appending the interruption footer at _MAX_ATTEMPTS keeps the entire >256 KiB stored log intact."""
+    rail = _FakeRail(
+        _app_source_zip(),
+        {'status': 'building', 'attempt': app_build._MAX_ATTEMPTS, 'phase': 'build'},
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    home.mkdir(parents=True, exist_ok=True)
+    large_log = 'BEGIN-DIAGNOSTIC-LINE\n' + ('a' * (300 * 1024)) + '\nEND-DIAGNOSTIC-LINE'
+    (home / 'build.log').write_text(large_log, encoding='utf-8')
+
+    requeue = await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1)
+
+    assert requeue is False
+    assert rail.stamps[-1]['status'] == 'failed'
+    saved = (home / 'build.log').read_text(encoding='utf-8')
+    assert saved.startswith('BEGIN-DIAGNOSTIC-LINE\n')
+    assert 'END-DIAGNOSTIC-LINE' in saved
+    assert f'build interrupted after {app_build._MAX_ATTEMPTS} attempt(s)' in saved
+    assert len(saved.encode('utf-8')) > len(large_log.encode('utf-8'))
