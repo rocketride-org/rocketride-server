@@ -195,7 +195,7 @@ from .launcher import Launcher, create_launcher
 from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, resolve_implied_source
-from .commands.cmd_monitor import owner_key
+from .commands.cmd_monitor import MonitorCommands, PreparedBroadcastEvent, owner_key
 from .address import (
     Address,
     Target,
@@ -3707,6 +3707,7 @@ class TaskServer(DAPBase):
         """
         what = f'server event {event.get("event", "?")!r}'
         type_mask = getattr(type, 'value', type)
+        prepared = PreparedBroadcastEvent.for_server(event)
         for conn_id, conn in list(self._connections.items()):
             monitors = getattr(conn, '_monitors', None)
             if isinstance(monitors, dict):
@@ -3714,9 +3715,17 @@ class TaskServer(DAPBase):
                 if not (getattr(wild, 'value', wild) & type_mask):
                     continue
             try:
-                await self._send_within(
-                    conn_id, conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id), what
-                )
+                if (
+                    isinstance(conn, MonitorCommands)
+                    and conn.__class__.send_server_event is MonitorCommands.send_server_event
+                    and 'send_server_event' not in getattr(conn, '__dict__', {})
+                ):
+                    if not prepared.matches_monitors(conn._monitors, type):
+                        continue
+                    send = conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id, prepared=prepared)
+                else:
+                    send = conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id)
+                await self._send_within(conn_id, send, what)
             except Exception as e:
                 self.debug_message(f'Failed to broadcast server event to connection: {e}')
 
@@ -4021,9 +4030,28 @@ class TaskServer(DAPBase):
         # RuntimeError on the next iteration; matches broadcast_server_event.
         # Deliver concurrently so one slow monitor cannot head-of-line block
         # healthy subscribers behind it.
+        control = self._task_control.get(key)
+        prepared = (
+            PreparedBroadcastEvent.for_task(control, event)
+            if control is not None and hasattr(control, 'run_kind')
+            else None
+        )
+
+        def _uses_prepared(conn: Any) -> bool:
+            return (
+                prepared is not None
+                and isinstance(conn, MonitorCommands)
+                and type(conn).send_task_event is MonitorCommands.send_task_event
+                and 'send_task_event' not in getattr(conn, '__dict__', {})
+            )
+
         async def _deliver_one(conn_id: int, conn: TaskConn) -> None:
             try:
-                await self._send_within(conn_id, conn.send_task_event(event_type, key=key, event=event), what)
+                if _uses_prepared(conn):
+                    send = conn.send_task_event(event_type, key=key, event=event, prepared=prepared)
+                else:
+                    send = conn.send_task_event(event_type, key=key, event=event)
+                await self._send_within(conn_id, send, what)
             except PermissionError:
                 # A normal outcome: the connection may not see this run
                 return
@@ -4039,6 +4067,8 @@ class TaskServer(DAPBase):
                 return True
             if not monitors:
                 return False
+            if _uses_prepared(conn):
+                return prepared.matches_monitors(monitors, event_type)
             return any(bool(getattr(pref, 'value', pref) & event_mask) for pref in monitors.values())
 
         others = [

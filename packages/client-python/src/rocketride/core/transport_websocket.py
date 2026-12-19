@@ -879,6 +879,35 @@ class TransportWebSocket(TransportBase):
             if binary_data:
                 arguments['data'] = binary_data
 
+    async def send_text_raw(self, text: str) -> None:
+        """Send an already-serialized JSON DAP text frame without re-running json.dumps()."""
+        if not self.is_connected():
+            raise ConnectionError('WebSocket not connected. Call connect() or accept() first.')
+
+        if not self._websocket:
+            raise ConnectionError('WebSocket connection lost before send')
+
+        try:
+            if self._is_fastapi_websocket():
+                await self._websocket.send_text(text)
+            else:
+                self._refuse_over_limit(len(text) if text.isascii() else len(text.encode('utf-8')))
+                await self._websocket.send(text)
+
+        except asyncio.TimeoutError:
+            self._connected = False
+            self._debug_message(f'WebSocket send timeout after {CONST_SOCKET_TIMEOUT}s')
+            raise ConnectionError(f'Send timeout after {CONST_SOCKET_TIMEOUT} seconds')
+
+        except (ConnectionResetError, BrokenPipeError) as e:
+            self._connected = False
+            self._debug_message(f'Connection lost during send: {e}')
+            raise ConnectionError(f'Connection lost during send: {e}')
+
+        except Exception as e:
+            self._debug_message(f'Failed to send message: {e}')
+            raise
+
     def _refuse_over_limit(self, size: int) -> None:
         """
         Refuse a message the server would not take, before a client connection sends it.

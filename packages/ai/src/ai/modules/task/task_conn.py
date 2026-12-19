@@ -60,6 +60,7 @@ of concerns through specialized command handler classes.
 """
 
 import asyncio
+import inspect
 import time
 from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
 from rocketride import EVENT_TYPE
@@ -515,6 +516,37 @@ class TaskConn(
             message = legacy_wire.encode(message)
         # Delegate to the parent transport send implementation
         await super().send(message)
+
+    async def send_prepared_event(self, prepared: Any) -> None:
+        """
+        Send a pre-serialized broadcast DAP event without repeating backstop/json.dumps.
+
+        Falls back to ``send_event()`` whenever debug protocol logging is active,
+        the transport lacks ``send_text_raw``, or a test overrode ``send``/``send_event``.
+        """
+        transport = getattr(self, '_transport', None)
+        debug_on = getattr(transport, '_debug_protocol_on', None)
+        if (
+            transport is not None
+            and inspect.iscoroutinefunction(getattr(transport, 'send_text_raw', None))
+            and 'send' not in getattr(transport, '__dict__', {})
+            and not (callable(debug_on) and debug_on())
+            and type(self).build_event is DAPConn.build_event
+            and 'build_event' not in self.__dict__
+            and type(self).send_event is DAPConn.send_event
+            and 'send_event' not in self.__dict__
+            and type(self).send is TaskConn.send
+            and 'send' not in self.__dict__
+        ):
+            self._messages_out += 1
+            self._last_activity = time.time()
+            text = prepared.render(self._protocol, self._next_seq())
+            await transport.send_text_raw(text)
+            return
+        if prepared.control is None and prepared.control_id == '':
+            await self.send_event(prepared.event_name, body=prepared.body)
+        else:
+            await self.send_event(prepared.event_name, id=prepared.control_id, body=prepared.body)
 
     async def on_receive(self, message: Optional[Dict[str, Any]] = None) -> None:
         """
