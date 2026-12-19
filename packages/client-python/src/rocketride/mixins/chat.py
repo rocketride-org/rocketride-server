@@ -50,10 +50,12 @@ Usage:
     structured_data = response['data']['answer'].getJson()
 """
 
+from typing import Optional
+
 from ..core import DAPClient
 from ..core.constants import SUBMIT_INLINE_MAX
 from ..schema import Question
-from ..types import PIPELINE_RESULT
+from ..types import PIPELINE_RESULT, PipelineTraceLevel
 
 try:
     import json5
@@ -90,6 +92,7 @@ class ChatMixin(DAPClient):
         token: str,
         question: Question,
         on_sse=None,
+        pipeline_trace_level: Optional[PipelineTraceLevel] = None,
     ) -> PIPELINE_RESULT:
         """
         Ask a question to RocketRide's AI and get an intelligent response.
@@ -106,6 +109,10 @@ class ChatMixin(DAPClient):
                 or its address, which the open resolves the way ``submit()`` resolves a name
             question: A Question object containing your query, instructions,
                      examples, and any context you want to provide
+            pipeline_trace_level: The trace level of this question's request ('none', 'metadata',
+                'summary', 'full'); None is the control's own. Anything but 'none' makes the run,
+                an agent's model and tool calls included, emit ``flow`` events (read them with
+                ``flow_calls``); at 'full' they carry the calls' data and token use
 
         Returns:
             Dict containing the AI response (PIPELINE_RESULT):
@@ -178,13 +185,25 @@ class ChatMixin(DAPClient):
             # A larger one, and a server that does not name the request among its features, keep the pipe below
             if len(question_data) <= SUBMIT_INLINE_MAX and self._one_frame():
                 return await self._process(
-                    token, objinfo, 'application/rocketride-question', question_data, None, on_sse
+                    token,
+                    objinfo,
+                    'application/rocketride-question',
+                    question_data,
+                    None,
+                    on_sse,
+                    pipeline_trace_level=pipeline_trace_level,
                 )
 
             # Set up a data pipe to send the question to the AI system.
             # No provider filter — chat() works with chat, webhook, and dropper sources.
             # The rocketride-question MIME type routes to the 'questions' lane.
-            pipe = await self.pipe(token, objinfo, 'application/rocketride-question', on_sse=on_sse)
+            pipe = await self.pipe(
+                token,
+                objinfo,
+                'application/rocketride-question',
+                on_sse=on_sse,
+                pipeline_trace_level=pipeline_trace_level,
+            )
 
             try:
                 # Open the communication channel to the AI

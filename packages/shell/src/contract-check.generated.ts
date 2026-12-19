@@ -964,6 +964,8 @@ import type { DeployFailureData as Frozen_DeployFailureData } from '../contract/
 import type { DeployFailureData as Current_DeployFailureData } from './api';
 import type { DeployFailure as Frozen_DeployFailure } from '../contract/versions/v15';
 import type { DeployFailure as Current_DeployFailure } from './api';
+import type { FlowCall as Frozen_FlowCall } from '../contract/versions/v15';
+import type { FlowCall as Current_FlowCall } from './api';
 import type { LogSnapshot as Frozen_LogSnapshot } from '../contract/versions/v15';
 import type { LogSnapshot as Current_LogSnapshot } from './api';
 import type { LogShowItem as Frozen_LogShowItem } from '../contract/versions/v15';
@@ -2028,6 +2030,8 @@ const _t_DeployFailureData: Frozen_DeployFailureData = {} as Current_DeployFailu
 void _t_DeployFailureData;
 const _t_DeployFailure: Frozen_DeployFailure = {} as Current_DeployFailure;
 void _t_DeployFailure;
+const _t_FlowCall: Frozen_FlowCall = {} as Current_FlowCall;
+void _t_FlowCall;
 const _t_LogSnapshot: Frozen_LogSnapshot = {} as Current_LogSnapshot;
 void _t_LogSnapshot;
 const _t_LogShowItem: Frozen_LogShowItem = {} as Current_LogShowItem;

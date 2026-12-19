@@ -2832,6 +2832,43 @@ export interface LogTraceDetail {
     /** Every event belonging to this trace, seq-ordered, fully reconstructed. */
     events: LogEvent[];
 }
+/**
+ * One component call of a trace, as `flowCalls()` pairs it from `apaevt_flow` enter and leave events.
+ *
+ * Every key is always present; a value the events did not carry is null.
+ */
+export interface FlowCall {
+    /** The pipe slot (the flow body's `id`); null when the event has none. */
+    pipe: number | null;
+    /** The component called, as the pipeline names it (e.g. `llm_openai_1`). */
+    component: string;
+    /** The lane, or `invoke` (a control call, such as an agent's model or tool call). */
+    lane: string;
+    /** The invoke's type, e.g. `IInvokeLLM.Ask` (`full` trace level only). */
+    type: string | null;
+    /** When the call was entered (epoch seconds). */
+    start: number;
+    /** When the call was left (epoch seconds); null while it is open. */
+    end: number | null;
+    /** `end - start`; null while the call is open. */
+    seconds: number | null;
+    /** `continue`, `skip` or `error`; null while the call is open. */
+    result: string | null;
+    /** The error text of a call whose result is `error`. */
+    error: string | null;
+    /**
+     * The token use an invoke's answer reports (an agent's model calls: `input`, `output`,
+     * `cache_read`, `cache_creation`, `model`; with `calls` and `breakdown` when it made several
+     * model calls). `full` trace level only. Always null for a pipeline's own LLM node on a lane:
+     * its tokens ride on the answers lane, in the next component's enter.
+     */
+    tokens: Record<string, unknown> | null;
+    /**
+     * True when the server cut the call's trace data for size (the run log cuts an event over
+     * 64 KB, the live stream a payload over 1 MB), so `type` and `tokens` may be missing.
+     */
+    truncated: boolean;
+}
 /** Items delivered to the `play()` callback. */
 export interface LogPlayItem {
     /** One reconstructed event, delivered in seq order. */
@@ -7152,6 +7189,33 @@ export declare class LogEventStream {
     /** Dispose the session (stops playback, clears caches). A second call does nothing. */
     closeEventStream(): void;
 }
+/**
+ * Pair a run's `apaevt_flow` enter and leave events into one row per component call, with its time and tokens.
+ *
+ * Takes the events as they arrive: a monitor's `onEvent` messages (subscribe to `flow`) or
+ * `LogEventStream.getTrace()`'s `events`. Anything that is not an `apaevt_flow` event is
+ * skipped. An agent's model and tool calls are rows of their own, with lane `invoke`.
+ *
+ * A leave closes the most recent open call of the same component, as the Trace pane does, but
+ * per request (`id` + `traceId`), because a pipe slot serves many requests. Calls to one
+ * component that overlap in one request (an agent's parallel tool calls, or parallel sub-agent
+ * model calls) are paired newest-first too, so their `end`, `seconds` and `tokens` can be
+ * swapped between rows; the totals per component stay right. `begin` and `end` are not used,
+ * so a call still open at `end` stays open. Times are the `eventTime` stamps, so
+ * `seconds` is the server's view of each call. `type` and `tokens` need trace level `full`;
+ * at `metadata` and `summary` the rows carry times and results only. `tokens` is read from an
+ * invoke's answer (an agent's model calls); a pipeline's own LLM node reports its tokens on the
+ * answers lane, not on its own row. `truncated` marks a call whose trace data the server cut
+ * for size, so a null `type` or `tokens` there means "cut", not "none".
+ *
+ * @param events - Event messages, each `{ event, body }`.
+ * @returns One row per entered call, in the order the calls were entered; a call with no leave
+ *   yet has `end`, `seconds` and `result` null.
+ */
+export declare function flowCalls(events: ReadonlyArray<{
+    event?: unknown;
+    body?: unknown;
+}>): FlowCall[];
 declare class LogApi {
     /** @param client - The parent RocketRideClient that owns this namespace. */
     constructor(client: RocketRideClient);
@@ -8180,11 +8244,14 @@ export declare class RocketRideClient extends DAPClient {
     }>, token: string, maxConcurrent?: number): Promise<UPLOAD_RESULT[]>;
     /**
      * Ask a question to RocketRide's AI and get an intelligent response.
+     *
+     * @param options.pipelineTraceLevel - The trace level of this question's request ('none' | 'metadata' | 'summary' | 'full'); undefined is the control's own. Anything but 'none' makes the run, an agent's model and tool calls included, emit 'flow' events (read them with flowCalls); at 'full' they carry the calls' data and token use.
      */
     chat(options: {
         token: string;
         question: Question;
         onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
+        pipelineTraceLevel?: PipelineTraceLevel;
     }): Promise<PIPELINE_RESULT>;
     /**
      * Hear every server event this client receives, beside the caller's own
