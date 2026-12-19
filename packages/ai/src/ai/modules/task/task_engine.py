@@ -151,6 +151,7 @@ from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAU
 from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, wait_through_cancels
 from .engine_key import (
     IndexMap,
+    avoid_mocks_flag,
     index_map_of,
     key_control,
     pipeline_stack,
@@ -6587,7 +6588,7 @@ class TaskEngine(DAPBase):
             subprocess_env = await self._build_subprocess_env()
 
             # avoidMocks: strip RR_MOCK so node.py loads real libraries
-            if self._pipeline.get('avoidMocks'):
+            if avoid_mocks_flag(self._pipeline):
                 subprocess_env.pop('RR_MOCK', None)
 
             # A stop that arrived during the awaits above (building the
