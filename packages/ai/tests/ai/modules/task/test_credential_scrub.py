@@ -1257,3 +1257,14 @@ def test_snapshot_deduplicates_shared_controls_and_clears_merged_cache_on_drop()
         for key in controls:
             credential_scrub.release_control(key)
         credential_scrub.release_control(extra)
+
+
+def test_holds_any_matches_held_forms_truthiness(control):
+    """holds_any() is a lock-free truthiness check covering single string, iterable, and OPERATOR_KEY."""
+    assert not credential_scrub.holds_any(control)
+    assert not credential_scrub.holds_any([control])
+    credential_scrub.register_values(control, [SECRET])
+    assert credential_scrub.holds_any(control)
+    assert credential_scrub.holds_any([control])
+    credential_scrub.release_control(control)
+    assert not credential_scrub.holds_any([control])

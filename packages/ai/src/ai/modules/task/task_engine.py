@@ -69,6 +69,7 @@ from typing import (
     Callable,
     Deque,
     Dict,
+    FrozenSet,
     Any,
     Iterable,
     Iterator,
@@ -4702,12 +4703,40 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f"The step that follows an event's numbering failed; the event is delivered: {e}")
 
+    #: Envelope/body keys carried by an engine ``output`` event before server stamping; when an ``output`` event has
+    #: only these keys with scalar metadata and ``mask_event`` already scrubbed ``body['output']`` for the receiving
+    #: control, ``_sealed_copies`` can skip re-walking the event (``writer.append`` still escapes and stamps ``seal``).
+    _OUTPUT_MESSAGE_KEYS = frozenset({'type', 'event', 'seq', '__id', 'body'})
+    _OUTPUT_BODY_KEYS = frozenset({'category', 'output', 'traceId', 'eventTime', 'logSeq'})
+
+    @classmethod
+    def _is_safe_masked_output(cls, message: Any, body: Any) -> bool:
+        """Whether an ``output`` event carries only already-masked text and scalar protocol/stamp metadata."""
+        if not isinstance(message, dict) or not isinstance(body, dict):
+            return False
+        if not set(message).issubset(cls._OUTPUT_MESSAGE_KEYS) or not set(body).issubset(cls._OUTPUT_BODY_KEYS):
+            return False
+        if message.get('type', 'event') != 'event' or message.get('event') != 'output':
+            return False
+        seq = message.get('seq')
+        if seq is not None and (isinstance(seq, bool) or not isinstance(seq, int)):
+            return False
+        event_time = body.get('eventTime')
+        if event_time is not None and (isinstance(event_time, bool) or not isinstance(event_time, (int, float))):
+            return False
+        log_seq = body.get('logSeq')
+        if log_seq is not None and (isinstance(log_seq, bool) or not isinstance(log_seq, int)):
+            return False
+        category = body.get('category', '')
+        return isinstance(category, str) and len(category) < credential_scrub.MIN_LENGTH
+
     async def _forward_task_event(
         self,
         type: EVENT_TYPE,
         message: Dict[str, Any] = None,
         numbered: Optional[Callable[[Dict[str, Any]], None]] = None,
         target_keys: Optional[Set[str]] = None,
+        already_masked: FrozenSet[str] = frozenset(),
     ):
         """
         Deliver one engine event to the controls it belongs to (plan 7.5), or to the ops stream.
@@ -4771,7 +4800,7 @@ class TaskEngine(DAPBase):
         # again until every writer is live or this engine's own. Nothing from
         # this check to the appends of Step 5 awaits
         for _pass in range(_RUN_LOG_RESOLVE_PASSES):
-            writers = await self._resolve_run_logs(targets)
+            writers = await self._resolve_run_logs(targets, already_masked=already_masked)
             if all(w is None or w.is_live or w in self._run_logs.values() for w in writers.values()):
                 break
         else:
@@ -4845,8 +4874,13 @@ class TaskEngine(DAPBase):
             # under another project id holding the engine is not
             self._name_control(key, event)
             # The control's copy and the stored copy, from one scan: each held value of the control ``***`` in the
-            # copy it receives, sealed in place in the copy its run log keeps (run_log_seal)
-            event, stored = self._sealed_copies(key, writer, event)
+            # copy it receives, sealed in place in the copy its run log keeps (run_log_seal). An ``output`` line
+            # already scrubbed by ``mask_event`` for this control has no pipeline data to seal; ``writer.append``
+            # escapes and stamps it.
+            if key in already_masked:
+                stored = event
+            else:
+                event, stored = self._sealed_copies(key, writer, event)
             if writer is not None and id(writer) not in recorded:
                 recorded.add(id(writer))
                 # A shared engine's status record carries its receiving control's own counts and tokens: the
@@ -4876,7 +4910,9 @@ class TaskEngine(DAPBase):
                 engine=self if action == 'begin' else None,
             )
 
-    async def _resolve_run_logs(self, targets: List[Tuple[Any, ...]]) -> Dict[str, Optional[RunLogWriter]]:
+    async def _resolve_run_logs(
+        self, targets: List[Tuple[Any, ...]], *, already_masked: FrozenSet[str] = frozenset()
+    ) -> Dict[str, Optional[RunLogWriter]]:
         """
         The run-log writer of each receiving control, with the run-log key of each org its copy would be sealed for.
 
@@ -4898,7 +4934,7 @@ class TaskEngine(DAPBase):
         # nothing after Step 3 may await, or a later event could be appended first
         for key, _opener, _late in targets:
             writer = writers.get(key)
-            if writer is not None and credential_scrub.held_forms([key]):
+            if writer is not None and key not in already_masked and credential_scrub.holds_any([key]):
                 org_id = writer.seal_scope[0]
                 if org_id and run_log_seal.KEYS.cached(org_id) is None:
                     try:
@@ -5647,13 +5683,16 @@ class TaskEngine(DAPBase):
         # data is never masked. A trace is capped first (cap_trace_payload, the same cap the flow below applies,
         # which then passes it through): the scan never walks more than the 1 MB a reader can be shown, and a value
         # the cut splits is masked at the preview's end (credential_scrub.mask_event)
+        masked_keys: FrozenSet[str] = frozenset()
         if event_type in credential_scrub.TEXT_MEMBERS:
             if event_type == 'apaevt_trace' and isinstance(body, dict) and body.get('trace'):
                 body['trace'] = cap_trace_payload(body['trace'])
             # A node line the engine's sink cut arrives in pieces: its output is masked across the cut with this
             # engine's carry
             cuts = self._output_cuts if event_type == 'output' else None
-            credential_scrub.mask_event(event_type, body, self._event_masking_keys(body), cuts)
+            mkeys = self._event_masking_keys(body)
+            credential_scrub.mask_event(event_type, body, mkeys, cuts)
+            masked_keys = frozenset(mkeys)
 
         # A trace id from the engine is its bare counter, an integer, which
         # _forward_task_event prefixes with this engine's id, so it can name a
@@ -5857,9 +5896,11 @@ class TaskEngine(DAPBase):
             if len(self._status_trace) > 5000:
                 self._status_trace = self._status_trace[-5000:]
 
+            safe_output = bool(masked_keys) and self._is_safe_masked_output(message, body)
             await self._forward_task_event(
                 EVENT_TYPE.OUTPUT,
                 message,
+                already_masked=masked_keys if safe_output else frozenset(),
             )
 
         else:

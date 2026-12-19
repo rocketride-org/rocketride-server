@@ -1002,6 +1002,11 @@ def _holds_any(control_keys: Sequence[str]) -> bool:
     return any((held := _held.get(key)) is not None and bool(held.counts) for key in control_keys)
 
 
+def holds_any(control_keys: Iterable[str]) -> bool:
+    """Whether any of the named controls (or the operator's group) holds a form: lock-free truthiness check."""
+    return _holds_any(_keys(control_keys))
+
+
 def _snapshot(control_keys: Sequence[str]) -> List[str]:
     """
     The held forms of the named controls, longest first and deduplicated, taken once for a whole event.
