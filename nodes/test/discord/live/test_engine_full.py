@@ -284,8 +284,8 @@ def _with_capture(
     README requires of a capture database. It holds no login: its service
     declares a ``postgres`` credential, so a ``postgres`` connection with the
     test database's address, user and password is added to the keyring and
-    chosen for the node at the person's own level, under the key the
-    pipeline's dev run reads its choices under, as the node test framework's
+    made the person's own choice for the node (``use``), under the key the
+    pipeline's dev run reads it under, as the node test framework's
     runner does (``framework/runner.py``). Its id is appended to
     ``connections`` for the ``capture`` fixture to delete. ``user`` replaces
     ``DISCORD_E2E_PG_USER`` as the database user (same password).
@@ -315,11 +315,7 @@ def _with_capture(
     )
     connections.append(created['id'])
     engine.run(
-        engine.client.credentials.choose(
-            f'dev:{pipeline["project_id"]}',
-            CAPTURE_NODE_ID,
-            [{'level': {'kind': 'user'}, 'connectionId': created['id']}],
-        ),
+        engine.client.credentials.use(f'dev:{pipeline["project_id"]}', CAPTURE_NODE_ID, created['id']),
         timeout=60,
     )
 
@@ -493,8 +489,8 @@ def fake_llm(engine):
     """The scripted fake model, and the keyring connection every fake-model pipeline's LLM node runs on.
 
     The connection (``openai_compatible``: the fake's URL and a dummy key) is
-    added and chosen for ``FAKE_LLM_NODE_ID`` at the person's own level under
-    the key the pipeline's dev run reads (``dev:<PROJECT_ID>``), as the node
+    added and made the person's own choice for ``FAKE_LLM_NODE_ID`` (``use``)
+    under the key the pipeline's dev run reads (``dev:<PROJECT_ID>``), as the node
     test framework's runner does (``framework/runner.py``). One choice serves
     the module: every ``_fake`` pipeline has the same project id and node id.
     Plain http to the loopback fake passes the egress proxy on a server of
@@ -516,11 +512,7 @@ def fake_llm(engine):
         )
         connection_id = created['id']
         engine.run(
-            engine.client.credentials.choose(
-                f'dev:{PROJECT_ID}',
-                FAKE_LLM_NODE_ID,
-                [{'level': {'kind': 'user'}, 'connectionId': connection_id}],
-            ),
+            engine.client.credentials.use(f'dev:{PROJECT_ID}', FAKE_LLM_NODE_ID, connection_id),
             timeout=60,
         )
         yield server

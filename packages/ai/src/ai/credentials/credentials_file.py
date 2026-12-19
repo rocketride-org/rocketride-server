@@ -1365,7 +1365,10 @@ class FileKeyringBackend:
         The accounts of one provider a person may use in one org.
 
         Their own come first, then their home team's, then the org's (plan
-        §4); within each layer, by name. Only accounts of ``org_id`` are
+        §4); within each layer, oldest first: by ``created_at``, and two of
+        the same second in the order the file keeps them, which is the order
+        they were added (a level's default with none set is its first
+        usable one, ``task_credentials.level_default``). Only accounts of ``org_id`` are
         listed, their own included: nothing crosses an org. A run with no
         caller passes its owner's ids.
 
@@ -1396,7 +1399,8 @@ class FileKeyringBackend:
                 and account['provider'] == provider
                 and account['status'] == ACTIVE
             ]
-            found.extend(_account_ref(account) for account in sorted(layer, key=lambda account: account['name']))
+            # A stable sort: accounts of one second keep the file's order, the order they were added in
+            found.extend(_account_ref(account) for account in sorted(layer, key=lambda account: account['created_at']))
         return found
 
     def secret(self, row_id: str) -> str:

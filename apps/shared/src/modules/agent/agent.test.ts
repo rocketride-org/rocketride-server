@@ -96,18 +96,23 @@ function nodeReads(services: Record<string, Record<string, unknown>>, asked: str
 	};
 }
 
-/** One active connection of the person's, as `credentials.list` gives it. */
-function connection(scope: 'user' | 'team' | 'org', scopeId: string, type: string, problem?: string): Record<string, unknown> {
-	return { id: `${scope}-${type}`, scope, scopeId, scopeName: scopeId, type, name: type, origin: '', status: 'active', fields: {}, scopes: [], createdAt: null, updatedAt: null, canEdit: true, ...(problem ? { problem } : {}) };
+/** One connection the overview lists for the person, as `credentials.overview` gives it: active unless said. */
+function connection(scope: 'user' | 'team' | 'org', scopeId: string, type: string, problem?: string, status = 'active'): Record<string, unknown> {
+	return { id: `${scope}-${type}`, scope, scopeId, scopeName: scopeId, type, name: type, origin: '', status, fields: {}, scopes: [], createdAt: null, updatedAt: null, canEdit: true, ...(problem ? { problem } : {}) };
 }
 
 /** The person's home team. */
 const HOME_TEAM = { id: 'team-home', name: 'Home' };
 
+/** An overview of the person's connections and uses, as `credentials.overview` gives it. */
+function overview(connections: unknown[], uses: unknown[] = []): Record<string, unknown> {
+	return { ctx: { user: { id: 'u1', name: 'u1' }, homeTeam: HOME_TEAM, teamsAdministered: [], workspace: { id: 'org-1', name: 'Acme' }, workspaceAdmin: false }, connections, uses };
+}
+
 /** The client calls a turn reads its model with: the engine's nodes, and the person's own Anthropic and OpenAI connections. */
 const MODEL_READS = {
 	...nodeReads(SERVICES),
-	credentials: { list: async () => [connection('user', 'u1', 'anthropic'), connection('user', 'u1', 'openai')], context: async () => ({ homeTeam: HOME_TEAM }), agents: async () => [] },
+	credentials: { overview: async () => overview([connection('user', 'u1', 'anthropic'), connection('user', 'u1', 'openai')]) },
 };
 
 /** What a node without native tool calling answers a turn question with, before any provider call. */
@@ -458,7 +463,7 @@ test("auto: a teammate's server edit to a file the agent created refuses the Und
 });
 
 // =============================================================================
-// THE MODEL'S CONNECTION — none chosen, a refused key, and one published pipeline per provider
+// THE MODEL'S CONNECTION — none to use, a refused key, and one published pipeline per provider
 // =============================================================================
 
 /**
@@ -513,7 +518,7 @@ test("with no connection the turn ends on the connection card: Choose connection
 	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
 	const [row] = closingRows(session, chat);
 	assert.equal(submits, 1, 'a refused start is not tried again');
-	assert.equal(row.text, 'The agent has no Anthropic connection to use. Choose one in Agent Connections, then press Continue.');
+	assert.equal(row.text, 'The agent has no Anthropic connection to use. Add one in Agent Connections, then press Continue.');
 	assert.deepEqual(
 		row.card?.actions?.map((action) => [action.id, action.label]),
 		[
@@ -679,8 +684,9 @@ test('a model that refuses tools is asked in text, and its next turn skips the n
 	assert.match(usageMeta(first), /1 request not counted/);
 });
 
-test("the picker has a tab per provider with a usable connection at the person's own, home-team or org level, reads each one's choice under its published pipeline, and counts only the home team's choice", async () => {
-	const agent = (provider: string, choices: Record<string, unknown>) => ({ key: agentKey(provider), name: `Agent: ${provider}`, nodes: [{ nodeId: `llm_${provider}_1`, title: 'LLM', type: provider, scopes: [], choices: { teams: {}, ...choices } }] });
+test("the picker has a tab per provider with a usable connection the overview lists, and reads under its published pipeline what the server resolved each one's use to", async () => {
+	const using = { credentialId: 'c2', name: 'n', scope: 'team', scopeId: HOME_TEAM.id, scopeName: 'Home' };
+	const use = (provider: string, resolved: unknown) => ({ agentKey: agentKey(provider), agentName: `Agent: ${provider}`, kind: 'agent', nodeId: `llm_${provider}_1`, nodeTitle: 'LLM', type: provider, scopes: [], using: resolved, missing: [], choice: null, options: [] });
 	const services = {
 		...SERVICES,
 		'rocketride.llm_gemini': node({ title: 'Gemini', credentials: 'gemini', default: 'models/gemini-3.1-pro-preview', models: { 'models/gemini-3.1-pro-preview': 'Gemini 3.1 Pro Preview' } }),
@@ -691,17 +697,16 @@ test("the picker has a tab per provider with a usable connection at the person's
 		connection('user', 'u1', 'anthropic'),
 		connection('team', HOME_TEAM.id, 'gemini'),
 		connection('org', 'org-1', 'mistral'),
-		// another team's connection: the person's runs never read it
-		connection('team', 'team-other', 'openai'),
+		// a disabled connection: no run uses it
+		connection('user', 'u1', 'openai', undefined, 'disabled'),
 		connection('user', 'u1', 'xai', 'saved with an address of its own'),
 	];
 	const asked: string[] = [];
 	const client = {
 		...nodeReads(services, asked),
 		credentials: {
-			list: async () => connections,
-			context: async () => ({ homeTeam: HOME_TEAM }),
-			agents: async () => [agent('anthropic', { teams: { 'team-other': 'c9' } }), agent('gemini', { teams: { [HOME_TEAM.id]: 'c2' } }), { ...agent('mistral', { user: 'c3' }), key: 'dev:rocket-agent-mistral' }],
+			// The server's answer for each use is read as it is: nothing is resolved on the client
+			overview: async () => overview(connections, [use('anthropic', null), use('gemini', using), { ...use('mistral', using), agentKey: 'dev:rocket-agent-mistral' }]),
 		},
 	};
 	const offers = await readModelOffers(() => client as never);
@@ -721,8 +726,7 @@ test("the picker has a tab per provider with a usable connection at the person's
 	const offline = {
 		...client,
 		credentials: {
-			...client.credentials,
-			list: async () => {
+			overview: async () => {
 				throw new Error('offline');
 			},
 		},

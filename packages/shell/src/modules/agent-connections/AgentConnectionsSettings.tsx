@@ -21,27 +21,27 @@
 // SOFTWARE.
 
 /**
- * AgentConnectionsSettings — the "Agent Connections" settings group, in both
+ * AgentConnectionsSettings — the "Agent Connections" settings entry, in both
  * hosts.
  *
- * One nav group at order 25 (after Account). It is not called
- * "Connections": VS Code's Settings already has a Connections group for the
- * Development / Deployment servers. Its first entry, "Connections", is the
- * landing: the services the person has connections to, each opening its
- * service page, and Add Connection. The agents follow, each with a red count
- * of nodes needing attention. "Agent" is the UI word for a pipeline.
+ * One nav entry at order 25 (after Account), with a red count of the uses
+ * that need the person. It is not called "Connections": VS Code's Settings
+ * already has a Connections group for the Development / Deployment servers.
+ * Its page is the Agent Connections content ({@link AgentConnections}): what
+ * needs the person on top, then every service, or every app and agent, with
+ * the connection each use resolves to. "Agent" is the UI word for a pipeline.
  *
  * Mounting: a built-in group of the shell. The shell's settingsBuiltins
  * (which SettingsProvider imports) calls
  * {@link registerAgentConnectionsSettings} once per realm as it loads; it
  * registers a section SOURCE (registerSettingsSections), and every
- * SettingsPage in the realm lists the group: the cloud's Settings overlay and
+ * SettingsPage in the realm lists the entry: the cloud's Settings overlay and
  * VS Code's Settings tab alike, with no app having loaded first.
+
  */
 
 import { CSSProperties, ReactElement, useSyncExternalStore } from 'react';
 import { Banner } from '../../components/banner/Banner';
-import { BxGridAlt, BxLockOpen } from '../../components/BoxIcon';
 import { Button } from '../../components/button/Button';
 import { EmptyState } from '../../components/empty-state/EmptyState';
 import { registerSettingsSections } from '../../components/workspace/settingsSections';
@@ -50,12 +50,11 @@ import { ConnectionManager } from '../../connection/connection';
 import type { SettingsRichSection } from '../../providers/SettingsProvider';
 import { commonStyles } from '../../themes/styles';
 
+import { AgentConnections } from './AgentConnections';
 import type { AgentConnectionsApi } from './api';
-import { AgentPage } from './AgentPage';
-import { LandingPage } from './LandingPage';
 import { sdkAgentConnectionsApi } from './sdkApi';
 import type { IAgentConnectionsClient } from './sdkApi';
-import { AGENT_CONNECTIONS_GROUP, AGENT_CONNECTIONS_ORDER, createAgentConnectionsStore } from './store';
+import { AGENT_CONNECTIONS_ORDER, createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore, INavEntry } from './store';
 
 // =============================================================================
@@ -103,20 +102,18 @@ const styles = {
 
 /** Props for {@link AgentConnectionsPage}. */
 export interface IAgentConnectionsPageProps {
-	/** The group's store. */
+	/** The store. */
 	store: AgentConnectionsStore;
-	/** The nav entry this page shows. */
-	entry: INavEntry;
 }
 
 /**
- * One page of the group: the Connections landing or an agent's page, or the
- * state while there is neither (loading, not connected, failed).
+ * The entry's page: the Agent Connections content, or the state while there
+ * is nothing to show (loading, not connected, failed).
  *
  * @param props - {@link IAgentConnectionsPageProps}.
  * @returns The page.
  */
-export function AgentConnectionsPage({ store, entry }: IAgentConnectionsPageProps): ReactElement {
+export function AgentConnectionsPage({ store }: IAgentConnectionsPageProps): ReactElement {
 	const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
 
 	// A reload that failed while data stays on screen: why, with Retry
@@ -137,17 +134,15 @@ export function AgentConnectionsPage({ store, entry }: IAgentConnectionsPageProp
 	return (
 		<div>
 			{reloadError}
-			<PageBody store={store} entry={entry} />
+			<PageBody store={store} />
 		</div>
 	);
 }
 
 /** Props for {@link PageBody}. */
 interface IPageBodyProps {
-	/** The group's store. */
+	/** The store. */
 	store: AgentConnectionsStore;
-	/** The entry shown. */
-	entry: INavEntry;
 }
 
 /**
@@ -156,23 +151,18 @@ interface IPageBodyProps {
  * @param props - {@link IPageBodyProps}.
  * @returns The body.
  */
-function PageBody({ store, entry }: IPageBodyProps): ReactElement {
+function PageBody({ store }: IPageBodyProps): ReactElement {
 	const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
 	const data = state.data;
 
-	// Step 1: the landing, or an agent's page while it is still listed
-	if (data && entry.page.kind === 'landing') return <LandingPage ctx={data.ctx} types={data.types} connections={data.connections} actions={store.actions} />;
-	if (data && entry.page.kind === 'agent') {
-		const key = entry.page.key;
-		const agent = data.agents.find((candidate) => candidate.key === key);
-		if (agent) return <AgentPage agent={agent} ctx={data.ctx} connections={data.connections} types={data.types} actions={store.actions} />;
-	}
+	// Step 1: the content, over what was loaded (it stays on screen through a reload)
+	if (data) return <AgentConnections overview={data.overview} types={data.types} actions={store.actions} />;
 
 	// Step 2: no server to ask
 	if (state.phase === 'offline') {
 		return (
 			<div style={styles.content}>
-				<EmptyState title="Not connected" description="Connect to a RocketRide server to choose the connections your agents use." />
+				<EmptyState title="Not connected" description="Connect to a RocketRide server to choose the connections your apps and agents use." />
 			</div>
 		);
 	}
@@ -194,18 +184,9 @@ function PageBody({ store, entry }: IPageBodyProps): ReactElement {
 	}
 
 	// Step 4: still loading
-	if (!data) {
-		return (
-			<div style={styles.content}>
-				<span style={styles.muted}>Loading…</span>
-			</div>
-		);
-	}
-
-	// Step 5: an agent no longer listed (its last credentialed node removed)
 	return (
 		<div style={styles.content}>
-			<EmptyState title="This agent no longer connects to a service" description="An agent is listed here while it has a node that connects to a service (Qdrant, OpenAI, Google…)." />
+			<span style={styles.muted}>Loading…</span>
 		</div>
 	);
 }
@@ -215,24 +196,20 @@ function PageBody({ store, entry }: IPageBodyProps): ReactElement {
 // =============================================================================
 
 /**
- * A nav entry as a settings rich section: in the group, at its order, with
- * its count, icon and page.
+ * The nav entry as a settings rich section: at its order, with its count
+ * and page (no icon: the top-level entries beside it have none).
  *
- * @param store - The group's store.
+ * @param store - The store.
  * @param entry - The entry.
  * @returns The section.
  */
 function sectionOf(store: AgentConnectionsStore, entry: INavEntry): SettingsRichSection {
-	// An agent's icon is the grid glyph; the Connections landing's the open lock (keys)
-	const icon = entry.page.kind === 'agent' ? <BxGridAlt size={15} /> : <BxLockOpen size={15} />;
 	return {
 		id: entry.id,
 		title: entry.title,
-		group: AGENT_CONNECTIONS_GROUP,
 		order: AGENT_CONNECTIONS_ORDER,
 		...(entry.count !== undefined ? { count: entry.count, severity: 'error' as const } : {}),
-		icon,
-		render: () => <AgentConnectionsPage store={store} entry={entry} />,
+		render: () => <AgentConnectionsPage store={store} />,
 	};
 }
 
@@ -347,7 +324,7 @@ export function identityKey(account: IIdentityAccount | undefined): string | nul
 }
 
 /**
- * Registers the "Agent Connections" settings group in this realm, over the
+ * Registers the "Agent Connections" settings entry in this realm, over the
  * realm's connected client. Registering again replaces the earlier
  * registration (one group per realm). The shell calls it once, from
  * settingsBuiltins as SettingsProvider loads; nothing outside the shell does.

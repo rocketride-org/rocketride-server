@@ -72,7 +72,7 @@ const DIRECT: DirectConnection = {
 };
 
 /** The keyring of a fake client: a choice is accepted and kept nowhere. */
-const KEYRING = { choose: async () => ({ teams: {} }) };
+const KEYRING = { use: async (agentKey: string, nodeId: string, credentialId: string | null) => ({ agentKey, nodeId, choice: credentialId }) };
 
 // A revival starts the record as the realm's list holds it now, and refuses
 // one the list no longer holds: the realm resolving a direct connection
@@ -236,9 +236,9 @@ describe('a record saved in the old profile form', () => {
 		const configs: unknown[] = [];
 		const client = {
 			credentials: {
-				choose: async () => {
-					calls.push('credentials.choose');
-					return { teams: {} };
+				use: async (agentKey: string, nodeId: string, credentialId: string | null) => {
+					calls.push('credentials.use');
+					return { agentKey, nodeId, choice: credentialId };
 				},
 			},
 			use: async (spec: { pipeline: { components: Array<{ provider: string; config: unknown }> } }) => {
@@ -296,14 +296,14 @@ describe('a record saved in the old profile form', () => {
 	it('a current nested record is started with its config as saved', async () => {
 		const fake = recordingClient();
 		await resolveEndpoint(fake.client, NESTED);
-		assert.deepEqual(fake.calls, ['credentials.choose', 'use']);
+		assert.deepEqual(fake.calls, ['credentials.use', 'use']);
 		assert.deepEqual(fake.configs, [{ mysql: { database: 'shop' } }]);
 	});
 
 	it('a flat record still goes through, its login fields left out as before', async () => {
 		const fake = recordingClient();
 		await resolveEndpoint(fake.client, DIRECT);
-		assert.deepEqual(fake.calls, ['credentials.choose', 'use']);
+		assert.deepEqual(fake.calls, ['credentials.use', 'use']);
 		assert.deepEqual(fake.configs, [{}]);
 	});
 

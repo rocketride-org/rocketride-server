@@ -23,7 +23,7 @@ For every node in the approved topology, in order:
    rules in prose ("if `batch_size` set, `max_batch_wait_ms` is required"), and the selector
    (`model`, `profile`, ...) and its branches for LLM/embedding/store nodes. (Forcing function 10.)
 3. **Fill only fields the schema defines.** A node whose schema has no key field (LLM, embedding,
-   store and the other connection-backed nodes) takes its key from the connection chosen for it in
+   store and the other connection-backed nodes) takes its key from its connection in
    Settings > Agent Connections: write no key at all. A node that can also take its own key
    (`telegram`'s `botToken` with `authMode: "connection"`, `tool_masky`'s `apikey` left empty)
    runs on its connection too — never a literal key in a shared pipeline, never a
@@ -91,7 +91,7 @@ Hand the validated `.pipe` to `rocketride-running-pipelines`.
 | "I'll run the checklist once at the end" | Per node, as a gate, stated yes/no. A checklist skimmed once is a checklist skipped. |
 | "validate() erred but I fixed it in the text" | A fix you didn't re-validate is a guess. Re-call validate() until errors == []. |
 | "Zero errors but warnings — ship it" | Read each warning; fix or justify. Warnings are often the real bug. |
-| "Hardcode the key just for the test" | Never on a node with a connection: its key is the connection chosen for it, and a literal key leaks. A node with no connection takes its key in its own setting. A `${...}` placeholder is never filled. |
+| "Hardcode the key just for the test" | Never on a node with a connection: its key is its connection, and a literal key leaks. A node with no connection takes its key in its own setting. A `${...}` placeholder is never filled. |
 | "Skip the cost gate, it's a small run" | Present Gate C.5 regardless; let the user decide. |
 
 ## Supporting files

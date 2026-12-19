@@ -118,8 +118,8 @@ export function directNodeId(provider: string): string {
 }
 
 /**
- * The agent key a temp pipeline reads its connection choices under: the dev
- * key of its project id.
+ * The agent key a temp pipeline reads the person's connection choice under:
+ * the dev key of its project id.
  *
  * @param pair - The record and its connection.
  * @returns `dev:sqlconn-<record id>-<connection id>`.
@@ -151,9 +151,9 @@ export async function forgetDirectPair(client: RocketRideClient, pair: DirectPai
 		return;
 	}
 
-	// Step 1: the choice, cleared at the person's own level, where the resolver made it
+	// Step 1: the person's own choice for the node, where the resolver made it, cleared
 	try {
-		await client.credentials.choose(`${DEV_AGENT_KEY_PREFIX}${projectId}`, directNodeId(pair.provider), [{ level: { kind: 'user' }, connectionId: null }]);
+		await client.credentials.use(`${DEV_AGENT_KEY_PREFIX}${projectId}`, directNodeId(pair.provider), null);
 	} catch (err) {
 		console.log('[sql-ui] could not clear the connection choice of a retired temp pipeline', projectId, err);
 	}

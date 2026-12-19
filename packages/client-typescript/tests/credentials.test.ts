@@ -49,24 +49,51 @@ describe('CredentialsApi', () => {
 		expect(await new CredentialsApi(fakeClient({})).types()).toEqual([]);
 	});
 
-	it('agents sends the agents subcommand and unwraps the list', async () => {
-		const agent = { key: 'dev:docBrain', name: 'Doc brain', nodes: [{ nodeId: 'qdrant_1', title: 'Knowledge base', type: 'qdrant', scopes: ['invoices'], choices: { user: 'row-1', teams: {} } }] };
-		const client = fakeClient({ agents: [agent] });
-		expect(await new CredentialsApi(client).agents()).toEqual([agent]);
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'agents' });
-		expect(await new CredentialsApi(fakeClient({})).agents()).toEqual([]);
+	it('overview sends the overview subcommand and returns the server\'s answer unchanged', async () => {
+		const using = { credentialId: 'row-1', name: 'prod-vectors', scope: 'user', scopeId: 'user-1', scopeName: 'Ada Lovelace' };
+		const use = {
+			agentKey: 'dev:docBrain', agentName: 'Doc brain', kind: 'agent', nodeId: 'qdrant_1', nodeTitle: 'Knowledge base', type: 'qdrant', scopes: ['invoices'],
+			using, missing: [], choice: null,
+			options: [{ ...using, selectable: true, isDefault: true, canEdit: true }, { credentialId: 'row-9', name: 'team-vectors', scope: 'team', scopeId: 'team-1', scopeName: 'Builders', selectable: false, isDefault: true, note: 'your connection is used', canEdit: false }],
+		};
+		const overview = {
+			ctx: { user: { id: 'user-1', name: 'Ada Lovelace' }, homeTeam: { id: 'team-1', name: 'Builders' }, teamsAdministered: [], workspace: { id: 'org-1', name: 'Acme' }, workspaceAdmin: false },
+			connections: [{ ...record, isDefault: true, usedBy: 1 }],
+			uses: [use],
+		};
+		const client = fakeClient(overview);
+		const answered = await new CredentialsApi(client).overview();
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'overview' });
+		expect(answered).toEqual(overview);
+		// The server's own answer for the use, read as is: no ladder on the client
+		expect(answered.uses[0].using?.credentialId).toBe('row-1');
+		expect(answered.connections[0].isDefault).toBe(true);
 	});
 
-	it('choose sends the agent, node and one change per level and returns the choices', async () => {
-		const choices = { user: 'row-1', teams: {} };
-		const client = fakeClient({ agentKey: 'dev:docBrain', nodeId: 'qdrant_1', choices });
-		const changes = [
-			{ level: { kind: 'user' as const }, connectionId: 'row-1' },
-			{ level: { kind: 'team' as const, teamId: 'team-1' }, connectionId: null },
-		];
-		expect(await new CredentialsApi(client).choose('dev:docBrain', 'qdrant_1', changes)).toEqual(choices);
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'choose', agentKey: 'dev:docBrain', nodeId: 'qdrant_1', changes });
-		expect(await new CredentialsApi(fakeClient({})).choose('dev:docBrain', 'qdrant_1', changes)).toEqual({ teams: {} });
+	it('use sends the agent, the node and the connection, and returns the stored choice', async () => {
+		const client = fakeClient({ agentKey: 'dev:docBrain', nodeId: 'qdrant_1', choice: 'row-2' });
+		expect(await new CredentialsApi(client).use('dev:docBrain', 'qdrant_1', 'row-2')).toEqual({ agentKey: 'dev:docBrain', nodeId: 'qdrant_1', choice: 'row-2' });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'use', agentKey: 'dev:docBrain', nodeId: 'qdrant_1', credentialId: 'row-2' });
+	});
+
+	it('use sends a null connection to clear the choice', async () => {
+		const client = fakeClient({ agentKey: 'dev:docBrain', nodeId: 'qdrant_1', choice: null });
+		expect((await new CredentialsApi(client).use('dev:docBrain', 'qdrant_1', null)).choice).toBeNull();
+		// The null is sent, not left out: it is what clears
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'use', agentKey: 'dev:docBrain', nodeId: 'qdrant_1', credentialId: null });
+	});
+
+	it('setDefault sends the credential and returns the record', async () => {
+		const client = fakeClient({ ...record, isDefault: true });
+		const made = await new CredentialsApi(client).setDefault('row-1');
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'setDefault', credentialId: 'row-1' });
+		expect(made.isDefault).toBe(true);
+	});
+
+	it('has no agents or choose: the overview and use replace them', () => {
+		const api = new CredentialsApi(fakeClient({})) as unknown as Record<string, unknown>;
+		expect(api.agents).toBeUndefined();
+		expect(api.choose).toBeUndefined();
 	});
 
 	it('allow sends the credential and the scopes and returns the record', async () => {
@@ -81,6 +108,12 @@ describe('CredentialsApi', () => {
 		const created = await new CredentialsApi(client).create({ type: 'qdrant', scope: 'user', name: 'prod-vectors', fields: { 'url': 'https://q.example.com' }, secretFields: { 'apikey': 'k' } });
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'user', name: 'prod-vectors', fields: { 'url': 'https://q.example.com' }, secretFields: { 'apikey': 'k' } });
 		expect(created).toEqual(summary);
+	});
+
+	it('create answers whether the new connection is its level\'s default', async () => {
+		// The first connection a level adds is its default with nothing stored
+		const created = await new CredentialsApi(fakeClient({ ...summary, isDefault: true })).create({ type: 'qdrant', scope: 'user', name: 'prod-vectors', secretFields: { 'apikey': 'k' } });
+		expect(created.isDefault).toBe(true);
 	});
 
 	it('create sends empty fields when none are given, and never an origin (the type has it)', async () => {

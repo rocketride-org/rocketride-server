@@ -26,14 +26,16 @@
 //
 // Every operation of the seam is one subcommand of the server's
 // `rrext_credentials` command, reached through `client.credentials`:
-//   - context            → `context`  (who the caller is to these screens);
+//   - overview           → `overview` (the caller, the connections they see,
+//     and every use with the connection the server resolved for it);
 //   - connectionTypes    → `types`    (the credential types and their fields);
-//   - listAgents         → `agents`   (credentialed nodes and their choices);
-//   - setNodeChoices     → `choose`;
-//   - listConnections    → `list`     (with `scopeId`, `usedBy`, `canEdit`);
+//   - setUse             → `use`      (the caller's own choice for one use);
+//   - setDefault         → `setDefault`;
 //   - getConnection      → `get`      (one, with `secretFieldsHeld` or `heldUnknown`);
 //   - create / update / delete / test (a saved one) / allowAccess → `create`,
 //     `update`, `delete`, `test`, `allow`.
+// The server resolves the ladder; nothing here works out which connection a
+// use gets.
 // A refusal is the server's answer: an ordinary Error, shown to the person.
 //
 // WHAT THE SERVER DOES NOT ANSWER, and the screens therefore leave blank:
@@ -52,11 +54,11 @@
 // console from here.
 // =============================================================================
 
-import type { AgentConnections, ConnectionsContext, CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialSummary, CredentialTestResult, CredentialTypeInfo, NodeChoiceChange, NodeChoices, ServiceProperty, UpdateCredentialParams } from 'rocketride';
+import type { ConnectionsContext, CreateCredentialParams, CredentialRecord, CredentialSummary, CredentialTestResult, CredentialTypeInfo, CredentialUse, CredentialUseChoice, CredentialUseOption, CredentialUsing, CredentialsOverview, ServiceProperty, UpdateCredentialParams } from 'rocketride';
 import { flattenLeaves, isFlagged } from '../../components/node-config/model';
 
 import { seamError } from './connectionForm';
-import type { AgentConnectionsApi, IAgent, IAgentConnectionsContext, IConnection, IConnectionType, ICreateConnectionInput, INodeChoices, LevelRef } from './api';
+import type { AgentConnectionsApi, IAgentConnectionsContext, IConnection, IConnectionType, ICreateConnectionInput, IOverview, IUse, IUseOption, IUsing, LevelRef } from './api';
 
 // =============================================================================
 // TYPES
@@ -69,20 +71,18 @@ import type { AgentConnectionsApi, IAgent, IAgentConnectionsContext, IConnection
 export interface IAgentConnectionsClient {
 	/** The SDK's credentials namespace (`rrext_credentials`). */
 	readonly credentials: {
-		/** Who the caller is to the screens. */
-		context(): Promise<ConnectionsContext>;
+		/** Everything the screens show, resolved for the caller. */
+		overview(): Promise<CredentialsOverview>;
 		/** The credential types. */
 		types(): Promise<CredentialTypeInfo[]>;
-		/** The agents with a credentialed node. */
-		agents(): Promise<AgentConnections[]>;
-		/** Sets or clears one node's choices. */
-		choose(agentKey: string, nodeId: string, changes: NodeChoiceChange[]): Promise<NodeChoices>;
+		/** Sets, or clears, the caller's own choice for one use. */
+		use(agentKey: string, nodeId: string, credentialId: string | null): Promise<CredentialUseChoice>;
+		/** Makes a credential its level's default for its type. */
+		setDefault(credentialId: string): Promise<CredentialRecord>;
 		/** Adds scopes to what a connection allows. */
 		allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
-		/** Every credential the person can see. */
-		list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
-		/** One credential, with which secret fields it holds; an SDK of an earlier release has none. */
-		get?(credentialId: string): Promise<CredentialRecord>;
+		/** One credential, with which secret fields it holds. */
+		get(credentialId: string): Promise<CredentialRecord>;
 		/** Adds a credential. */
 		create(params: CreateCredentialParams): Promise<CredentialSummary>;
 		/** Changes a credential. */
@@ -158,38 +158,6 @@ export function typesFromServer(types: readonly CredentialTypeInfo[]): IConnecti
 }
 
 /**
- * The server's choices as the seam names them.
- *
- * @param choices - One node's choices.
- * @returns A copy, a level that chose none absent.
- */
-function choicesFromServer(choices: NodeChoices): INodeChoices {
-	return { ...(choices.user ? { user: choices.user } : {}), teams: { ...(choices.teams ?? {}) }, ...(choices.org ? { org: choices.org } : {}) };
-}
-
-/**
- * The server's agents as the seam names them.
- *
- * @param agents - The SDK's answer.
- * @returns The agents, each node with what it needs and its choices.
- */
-export function agentsFromServer(agents: readonly AgentConnections[]): IAgent[] {
-	return agents.map((agent) => ({
-		key: agent.key,
-		name: agent.name,
-		// The node's component only when the server records one: a Test for the node then checks what it needs
-		nodes: agent.nodes.map((node) => ({
-			nodeId: node.nodeId,
-			title: node.title,
-			type: node.type,
-			scopes: [...(node.scopes ?? [])],
-			choices: choicesFromServer(node.choices),
-			...(node.provider ? { provider: node.provider } : {}),
-		})),
-	}));
-}
-
-/**
  * A keyring owner as a level: a team's is the team its `scopeId` names.
  *
  * @param scope - The owner's kind.
@@ -243,10 +211,64 @@ export function connectionFromRecord(record: CredentialRecord, types: readonly I
 		...warningsOf(record),
 		...(record.usedBy !== undefined ? { usedBy: record.usedBy } : {}),
 		canEdit: record.canEdit,
+		...(record.isDefault !== undefined ? { isDefault: record.isDefault } : {}),
 		// A `get` answer says which secret fields it holds, or why it cannot; a listing says neither
 		...(record.secretFieldsHeld !== undefined ? { secretFieldsHeld: [...record.secretFieldsHeld] } : {}),
 		...(record.heldUnknown ? { heldUnknown: true as const, ...(record.heldUnknownReason !== undefined ? { heldUnknownReason: record.heldUnknownReason } : {}) } : {}),
 	};
+}
+
+/**
+ * The connection a use resolves to, as the seam names it.
+ *
+ * @param using - The server's answer.
+ * @returns The connection, its owner as a level.
+ */
+function usingFromServer(using: CredentialUsing): IUsing {
+	return { connectionId: using.credentialId, name: using.name, level: levelOfScope(using.scope, using.scopeId), ownerName: using.scopeName };
+}
+
+/**
+ * One picker line, as the seam names it.
+ *
+ * @param option - The server's line.
+ * @returns The line.
+ */
+function optionFromServer(option: CredentialUseOption): IUseOption {
+	return { ...usingFromServer(option), selectable: option.selectable === true, isDefault: option.isDefault === true, canEdit: option.canEdit === true, ...(typeof option.note === 'string' && option.note.length > 0 ? { note: option.note } : {}) };
+}
+
+/**
+ * One use, as the seam names it: what the server resolved, copied field by field.
+ *
+ * @param use - The server's use.
+ * @returns The use.
+ */
+function useFromServer(use: CredentialUse): IUse {
+	return {
+		agentKey: use.agentKey,
+		agentName: use.agentName,
+		kind: use.kind === 'app' ? 'app' : 'agent',
+		nodeId: use.nodeId,
+		nodeTitle: use.nodeTitle,
+		type: use.type,
+		scopes: [...(use.scopes ?? [])],
+		using: use.using ? usingFromServer(use.using) : null,
+		missing: [...(use.missing ?? [])],
+		choice: use.choice ?? null,
+		options: (use.options ?? []).map(optionFromServer),
+	};
+}
+
+/**
+ * The server's overview as the seam names it.
+ *
+ * @param overview - The SDK's answer.
+ * @param types - The types, for their secret fields.
+ * @returns The caller, the connections they see and every use.
+ */
+export function overviewFromServer(overview: CredentialsOverview, types: readonly IConnectionType[]): IOverview {
+	return { ctx: contextFromServer(overview.ctx), connections: overview.connections.map((record) => connectionFromRecord(record, types)), uses: overview.uses.map(useFromServer) };
 }
 
 /**
@@ -310,38 +332,26 @@ export function sdkAgentConnectionsApi(client: IAgentConnectionsClient): AgentCo
 	};
 
 	return {
-		async context() {
-			return contextFromServer(await surfaced(() => client.credentials.context()));
+		async overview() {
+			// One answer, resolved by the server; the types name each connection's secret fields
+			const [overview, known] = await Promise.all([surfaced(() => client.credentials.overview()), types()]);
+			return overviewFromServer(overview, known);
 		},
 
 		connectionTypes: types,
 
-		async listAgents() {
-			return agentsFromServer(await surfaced(() => client.credentials.agents()));
+		async setUse(agentKey, nodeId, choice) {
+			// The caller's own choice for one use; the server refuses a connection that is not theirs or not of its type
+			await surfaced(() => client.credentials.use(agentKey, nodeId, choice));
 		},
 
-		async setNodeChoices(agentKey, nodeId, changes) {
-			// One change per level; the server refuses a level or a connection that is not the caller's
-			await surfaced(() => client.credentials.choose(agentKey, nodeId, changes));
-		},
-
-		async listConnections() {
-			// Every credential the person can see, each as a connection
-			const [records, known] = await Promise.all([surfaced(() => client.credentials.list()), types()]);
-			return records.map((record) => connectionFromRecord(record, known));
+		async setDefault(connectionId) {
+			await surfaced(() => client.credentials.setDefault(connectionId));
 		},
 
 		async getConnection(connectionId: string) {
-			// One credential, with the names of the secret fields it holds (or why that is not known). An SDK
-			// without get answers the listed row, which names none held, so the form offers no Remove
-			const get = client.credentials.get?.bind(client.credentials);
-			if (!get) {
-				const [records, known] = await Promise.all([surfaced(() => client.credentials.list()), types()]);
-				const record = records.find((row) => row.id === connectionId);
-				if (!record) throw new Error('No credential with that id is yours to use');
-				return connectionFromRecord(record, known);
-			}
-			const [record, known] = await Promise.all([surfaced(() => get(connectionId)), types()]);
+			// One credential, with the names of the secret fields it holds (or why that is not known)
+			const [record, known] = await Promise.all([surfaced(() => client.credentials.get(connectionId)), types()]);
 			return connectionFromRecord(record, known);
 		},
 
@@ -371,6 +381,8 @@ export function sdkAgentConnectionsApi(client: IAgentConnectionsClient): AgentCo
 				status: summary.status,
 				...warningsOf(summary),
 				canEdit: true,
+				// Whether it became its level's default (the first of its type there)
+				...(summary.isDefault !== undefined ? { isDefault: summary.isDefault } : {}),
 			};
 		},
 

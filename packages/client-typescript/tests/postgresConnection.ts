@@ -26,10 +26,10 @@
  * The keyring connection a live e2e suite's `db_postgres` node logs in with.
  *
  * The node holds no host, user or password: its service declares a `postgres`
- * credential, so a run is refused until a connection is chosen for the node.
+ * credential, so a run is refused until a connection resolves for the node.
  * A suite adds a `postgres` connection with the test database's address and
- * login, chooses it for the node at the person's own level under the key the
- * pipeline's dev run reads its choices under (`dev:<project_id>`), runs, then
+ * login, chooses it for the node as the person's own choice (`use`) under the
+ * key the pipeline's dev run reads it under (`dev:<project_id>`), runs, then
  * deletes it, as the node test framework does for every node that declares a
  * credential (nodes/test/framework/runner.py).
  *
@@ -60,7 +60,7 @@ export const PG_CONFIG = {
  * names in its config.
  *
  * @param client - A connected client, signed in as the person the run is for.
- * @param projectId - The pipeline's `project_id`: its dev run reads its choices under `dev:<project_id>`.
+ * @param projectId - The pipeline's `project_id`: its dev run reads the person's choice under `dev:<project_id>`.
  * @param nodeId - The `db_postgres` component's id.
  * @param prefix - What the connection's name starts with, so a leftover is easy to find.
  * @returns The connection's id, for {@link removePostgresConnection}.
@@ -80,10 +80,12 @@ export async function addPostgresConnection(client: RocketRideClient, projectId:
 		secretFields: { password: PG_CONFIG.password },
 	});
 
-	// Step 2: chosen for the node at the person's own level; a refused choice
-	// deletes the connection, since the caller never receives its id to remove it
+	// Step 2: chosen for the node as the person's own choice for this use, so an
+	// older postgres connection of theirs (their default) is not the one used; a
+	// refused choice deletes the connection, since the caller never receives its
+	// id to remove it
 	try {
-		await client.credentials.choose(`dev:${projectId}`, nodeId, [{ level: { kind: 'user' }, connectionId: created.id }]);
+		await client.credentials.use(`dev:${projectId}`, nodeId, created.id);
 	} catch (error) {
 		await removePostgresConnection(client, created.id);
 		throw error;

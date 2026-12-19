@@ -98,7 +98,7 @@ class MissingCredential(TypedDict):
             the person can view that lists no target it is the whole list,
             and the connection must list a target, or another be chosen.
         credentialId: For a connection that does not allow enough: that
-            connection's id. Absent when the connection chosen for the node
+            connection's id. Absent when the connection used for the node
             is not one the person can view (their credentials ``list`` does
             not show it, or the run is another person's), and on every
             other reason.
@@ -257,8 +257,8 @@ class DAPException(Exception):
         """
         The agent (pipeline) a ``TASK_AUTH_REQUIRED`` refusal is about, or None.
 
-        Its key as its connections are kept: the ``key`` of its
-        ``AgentConnections`` entry (``client.credentials``).
+        Its key as its connections are kept: the ``agentKey`` of its uses in
+        ``client.credentials.overview()``.
         """
         key = self.dap_result.get('pipelineKey')
         return key if isinstance(key, str) and key else None

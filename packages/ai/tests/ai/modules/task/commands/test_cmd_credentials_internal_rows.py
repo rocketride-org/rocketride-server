@@ -19,7 +19,7 @@ from ai.credentials.keyring import RUN_LOG_KEY_TYPE, keyring_backend, set_keyrin
 from ai.modules.task import node_credentials, task_credentials
 from ai.modules.task.types import TaskError
 
-from .test_cmd_credentials import ORG, ORG_ADMIN, USER, _AdminKeyring, _call, _choose, _conn, _ids, _info
+from .test_cmd_credentials import ORG, ORG_ADMIN, USER, _AdminKeyring, _call, _conn, _ids, _info, _use
 
 pytestmark = pytest.mark.asyncio
 
@@ -58,11 +58,19 @@ async def test_creating_a_row_of_the_internal_type_is_refused(keyring):
 
 
 async def test_choosing_an_internal_row_by_its_id_is_refused(keyring):
-    _with_internal_row(keyring)
+    # One of the person's own, of the internal type, for a use recorded as that type: still never theirs to choose
+    keyring.add('my-run-log-key', ORG, 'user', USER, provider=RUN_LOG_KEY_TYPE)
     keyring.need('qdrant_1', RUN_LOG_KEY_TYPE)
     with pytest.raises(PermissionError):
-        await _choose(_conn(_info(**ORG_ADMIN)), org='run-log-key')
+        await _use(_conn(_info(**ORG_ADMIN)), 'my-run-log-key')
     assert keyring.chosen() == {}
+
+
+async def test_an_internal_row_is_never_made_a_default(keyring):
+    _with_internal_row(keyring)
+    with pytest.raises(PermissionError):
+        await _call(_conn(_info(**ORG_ADMIN)), 'setDefault', credentialId='run-log-key')
+    assert keyring.choices == {}
 
 
 @pytest.mark.parametrize('subcommand', ['update', 'delete', 'allow', 'test'])

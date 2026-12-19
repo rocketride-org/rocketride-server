@@ -68,8 +68,8 @@ async def _list_components(client, tasks, args: Dict[str, Any]) -> dict:
                 # type is not served here): it cannot run for this caller
                 skipped += 1
                 continue
-            # Which connection runs it is chosen per pipeline in Agent
-            # Connections; the pipeline names none, so there is no wiring
+            # Which connection runs it is the caller's ladder per use (their
+            # default, unless they chose another); the pipeline names none, so there is no wiring
             entry['connection'] = spec.connection
         # A node that takes its secret in its own setting is listed like any
         # other: the secret is written in its config (describe_component's

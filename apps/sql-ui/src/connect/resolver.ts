@@ -27,9 +27,9 @@
 // starts one for it — a two-node spec (a `tools` source hosting the
 // configured database node) through `client.use()`, which answers the id
 // of the caller's @spec control in the token slot. The node holds no login:
-// before each start the record's keyring connection is chosen for it at the
-// person's own level, under the key the temp pipeline's run reads its
-// choices under. The project id names the record AND the connection
+// before each start the record's keyring connection is made the person's own
+// choice for it (`credentials.use`), under the key the temp pipeline's run
+// reads it under. The project id names the record AND the connection
 // (`sqlconn-<id>-<connection id>`, directPipe.ts), so a live control the
 // start attaches to was started with that connection, whoever started it
 // (R315). That control id is what
@@ -287,9 +287,12 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 			}
 		}
 
-		// Step 4: the record's connection, chosen for the node before the
-		// run reads its choices, under the key only this connection is ever
-		// chosen under. The record is read once more first, with nothing
+		// Step 4: the record's connection, made the person's own choice for the
+		// node before the run resolves it, under the key only this connection is
+		// ever chosen under: the person's default for the type may be another of
+		// their connections, so the choice is set on every start (choosing the
+		// current default stores nothing, and the next start sets it again if the
+		// default has moved). The record is read once more first, with nothing
 		// awaited between that read and the choice: a commit that retired this
 		// pair during the stop above (the record deleted, or moved to another
 		// connection) refuses the start, and one that lands after the read
@@ -298,7 +301,7 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 		if (current && !(now?.mode === 'direct' && now.connectionId === pair.connectionId && now.provider === pair.provider)) {
 			throw new Error(`${record.name} was deleted or moved to another connection while it was starting, so it is not started with the previous one`);
 		}
-		await client.credentials.choose(directAgentKey(pair), nodeId, [{ level: { kind: 'user' }, connectionId: record.connectionId }]);
+		await client.credentials.use(directAgentKey(pair), nodeId, record.connectionId);
 
 		// Step 5: the temp pipeline, its node config without any login field
 		// an old record may still hold

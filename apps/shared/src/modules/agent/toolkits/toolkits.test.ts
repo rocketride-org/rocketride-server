@@ -1304,7 +1304,7 @@ test('a pipeline save validates each source when the file picks none, one at a t
 });
 
 test('a save validate fails on a node with no usable connection, naming it and Agent Connections, leaves out the engine error that says the same, carries warnings without failing, and adds nothing for a conversion field', async () => {
-	const unboundSaid = 'llm_1 has no connection it may use';
+	const unboundSaid = 'The pipeline needs a credential for "llm_1" (openai: no OpenAI connection yet: create one)';
 	const { client } = scriptedClient({
 		getServices: { services: CATALOG },
 		validate: {
@@ -1313,7 +1313,7 @@ test('a save validate fails on a node with no usable connection, naming it and A
 			// An older server's conversion notes: nothing reads them any more
 			conversion: [{ id: 'llm_1', message: 'apikey moved to the connection' }],
 			credentials: [
-				{ id: 'llm_1', provider: 'rocketride.llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen', message: unboundSaid },
+				{ id: 'llm_1', provider: 'rocketride.llm_openai', type: 'openai', status: 'unbound', reason: 'no_connection_of_type', message: unboundSaid },
 				{ id: 'search_1', provider: 'rocketride.search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
 				{ id: 'search_2', provider: 'rocketride.search_exa', type: 'exa', status: 'bound', level: 'user', connection: { id: 'c2', name: 'Exa mine' } },
 			],
@@ -1322,12 +1322,12 @@ test('a save validate fails on a node with no usable connection, naming it and A
 	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	const validation = await validateSaved(() => client, ws, 'pipelines/p.pipe');
 	assert.deepEqual(validation, {
-		errors: ['llm_1: questions lane has no answer route', 'llm_1 (rocketride.llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections', 'search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
+		errors: ['llm_1: questions lane has no answer route', 'llm_1 (rocketride.llm_openai): no connection it may use (The pipeline needs a credential for "llm_1" (openai: no OpenAI connection yet: create one)); add a connection of its type in Agent Connections', 'search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
 		notes: ['llm_1: model is deprecated'],
 	});
 	assert.equal(
 		validateNote(validation, (t) => t),
-		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (rocketride.llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections\n- search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated'
+		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (rocketride.llm_openai): no connection it may use (The pipeline needs a credential for "llm_1" (openai: no OpenAI connection yet: create one)); add a connection of its type in Agent Connections\n- search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated'
 	);
 	// step: warnings and notes alone leave the save valid
 	assert.equal(validateNote({ errors: [], notes: ['llm_1: model is deprecated'] }, (t) => t), '\n\nvalidate: OK\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated');
@@ -1345,14 +1345,14 @@ test('a save validate leaves out the engine error for a node with no usable conn
 			],
 			warnings: [],
 			credentials: [
-				{ id: 'llm_1', provider: 'rocketride.llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen' },
+				{ id: 'llm_1', provider: 'rocketride.llm_openai', type: 'openai', status: 'unbound', reason: 'no_connection_of_type' },
 				{ id: 'search_1', provider: 'rocketride.search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
 			],
 		},
 	});
 	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	assert.deepEqual(await validateSaved(() => client, ws, 'pipelines/p.pipe'), {
-		errors: ['llm_1: questions lane has no answer route', 'llm_1 (rocketride.llm_openai): no connection it may use; choose a connection in Agent Connections', 'search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
+		errors: ['llm_1: questions lane has no answer route', 'llm_1 (rocketride.llm_openai): no connection it may use; add a connection of its type in Agent Connections', 'search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
 		notes: [],
 	});
 });
@@ -2578,8 +2578,9 @@ test('show_view hands the host the app or pipeline a path names, says what the u
 // =============================================================================
 
 test("ask_user kind connection names the node and opens the agent's own Agent Connections page when the list has it, else the landing; a missing node and the old variable kind are refused", async () => {
-	const { client } = scriptedClient({ 'credentials.agents': [{ key: 'dev:docBrain', name: 'docBrain', nodes: [] }] });
-	const offline = scriptedClient({ 'credentials.agents': () => Promise.reject(new Error('offline')) }).client;
+	const use = { agentKey: 'dev:docBrain', agentName: 'docBrain', kind: 'agent', nodeId: 'llm_openai_1', nodeTitle: 'LLM', type: 'openai', scopes: [], using: null, missing: [], choice: null, options: [] };
+	const { client } = scriptedClient({ 'credentials.overview': { ctx: {}, connections: [], uses: [use] } });
+	const offline = scriptedClient({ 'credentials.overview': () => Promise.reject(new Error('offline')) }).client;
 	const question = 'llm_openai_1 has no OpenAI connection it may use. Choose one, then press Continue.';
 	const ask = async (args: Record<string, unknown>, from: RocketRideClient = client) => {
 		const toolkit = new AskUserToolkit(() => from);

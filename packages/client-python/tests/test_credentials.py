@@ -85,37 +85,99 @@ async def test_types_sends_the_types_subcommand_and_unwraps_the_list():
 
 
 @pytest.mark.asyncio
-async def test_agents_sends_the_agents_subcommand_and_unwraps_the_list():
-    node = {
+async def test_overview_sends_the_overview_subcommand_and_returns_the_servers_answer_unchanged():
+    using = {
+        'credentialId': 'row-1',
+        'name': 'prod-vectors',
+        'scope': 'user',
+        'scopeId': 'user-1',
+        'scopeName': 'Ada Lovelace',
+    }
+    use = {
+        'agentKey': 'dev:docBrain',
+        'agentName': 'Doc brain',
+        'kind': 'agent',
         'nodeId': 'qdrant_1',
-        'title': 'Knowledge base',
+        'nodeTitle': 'Knowledge base',
         'type': 'qdrant',
         'scopes': ['invoices'],
-        'choices': {'user': 'row-1', 'teams': {}},
+        'using': using,
+        'missing': [],
+        'choice': None,
+        'options': [
+            {**using, 'selectable': True, 'isDefault': True, 'canEdit': True},
+            {
+                'credentialId': 'row-9',
+                'name': 'team-vectors',
+                'scope': 'team',
+                'scopeId': 'team-1',
+                'scopeName': 'Builders',
+                'selectable': False,
+                'isDefault': True,
+                'note': 'your connection is used',
+                'canEdit': False,
+            },
+        ],
     }
-    agent = {'key': 'dev:docBrain', 'name': 'Doc brain', 'nodes': [node]}
-    fake = FakeClient({'agents': [agent]})
-    assert await CredentialsApi(fake).agents() == [agent]
-    assert fake.calls == [('rrext_credentials', {'subcommand': 'agents'})]
-    assert await CredentialsApi(FakeClient({})).agents() == []
+    overview = {
+        'ctx': {
+            'user': {'id': 'user-1', 'name': 'Ada Lovelace'},
+            'homeTeam': {'id': 'team-1', 'name': 'Builders'},
+            'teamsAdministered': [],
+            'workspace': {'id': 'org-1', 'name': 'Acme'},
+            'workspaceAdmin': False,
+        },
+        'connections': [{**RECORD, 'isDefault': True, 'usedBy': 1}],
+        'uses': [use],
+    }
+    fake = FakeClient(overview)
+    answered = await CredentialsApi(fake).overview()
+    assert answered == overview
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'overview'})]
+    # The server's own answer for the use, read as is: no ladder on the client
+    assert answered['uses'][0]['using']['credentialId'] == 'row-1'
 
 
 @pytest.mark.asyncio
-async def test_choose_sends_the_agent_node_and_one_change_per_level_and_returns_the_choices():
-    choices = {'user': 'row-1', 'teams': {}}
-    fake = FakeClient({'agentKey': 'dev:docBrain', 'nodeId': 'qdrant_1', 'choices': choices})
-    changes = [
-        {'level': {'kind': 'user'}, 'connectionId': 'row-1'},
-        {'level': {'kind': 'team', 'teamId': 'team-1'}, 'connectionId': None},
-    ]
-    assert await CredentialsApi(fake).choose('dev:docBrain', 'qdrant_1', changes) == choices
+async def test_use_sends_the_agent_the_node_and_the_connection_and_returns_the_stored_choice():
+    fake = FakeClient({'agentKey': 'dev:docBrain', 'nodeId': 'qdrant_1', 'choice': 'row-2'})
+    assert await CredentialsApi(fake).use('dev:docBrain', 'qdrant_1', 'row-2') == {
+        'agentKey': 'dev:docBrain',
+        'nodeId': 'qdrant_1',
+        'choice': 'row-2',
+    }
     assert fake.calls == [
         (
             'rrext_credentials',
-            {'subcommand': 'choose', 'agentKey': 'dev:docBrain', 'nodeId': 'qdrant_1', 'changes': changes},
+            {'subcommand': 'use', 'agentKey': 'dev:docBrain', 'nodeId': 'qdrant_1', 'credentialId': 'row-2'},
         )
     ]
-    assert await CredentialsApi(FakeClient({})).choose('dev:docBrain', 'qdrant_1', changes) == {'teams': {}}
+
+
+@pytest.mark.asyncio
+async def test_use_sends_a_none_connection_to_clear_the_choice():
+    fake = FakeClient({'agentKey': 'dev:docBrain', 'nodeId': 'qdrant_1', 'choice': None})
+    assert (await CredentialsApi(fake).use('dev:docBrain', 'qdrant_1', None))['choice'] is None
+    # The None is sent, not left out: it is what clears
+    assert fake.calls[0][1] == {
+        'subcommand': 'use',
+        'agentKey': 'dev:docBrain',
+        'nodeId': 'qdrant_1',
+        'credentialId': None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_set_default_sends_the_credential_and_returns_the_record():
+    fake = FakeClient({**RECORD, 'isDefault': True})
+    made = await CredentialsApi(fake).set_default('row-1')
+    assert made['isDefault'] is True
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'setDefault', 'credentialId': 'row-1'})]
+
+
+def test_agents_and_choose_are_gone_overview_and_use_replace_them():
+    assert not hasattr(CredentialsApi, 'agents')
+    assert not hasattr(CredentialsApi, 'choose')
 
 
 @pytest.mark.asyncio
@@ -180,6 +242,18 @@ async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summa
             },
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_create_answers_whether_the_new_connection_is_its_levels_default():
+    """The first connection a level adds is its default with nothing stored: the create answer says so."""
+    from rocketride.types.credentials import CredentialSummary
+
+    assert 'isDefault' in CredentialSummary.__optional_keys__
+    created = await CredentialsApi(FakeClient({**SUMMARY, 'isDefault': True})).create(
+        type='qdrant', scope='user', name='prod-vectors', secret_fields={'apikey': 'k'}
+    )
+    assert created['isDefault'] is True
 
 
 @pytest.mark.asyncio
@@ -359,6 +433,8 @@ def test_a_not_required_member_is_optional_on_every_supported_python():
     assert CredentialTargetResult.__optional_keys__ == {'scope', 'status', 'code', 'refusal', 'tier', 'pgvector'}
     assert CredentialTargetResult.__required_keys__ == {'ok', 'message'}
     assert CredentialRecord.__optional_keys__ == {
+        # Whether it is its level's default for its type: every answer that carries a connection sets it
+        'isDefault',
         'usedBy',
         'problem',
         'sendingTo',

@@ -27,7 +27,7 @@
  *
  * The converted LLM schemas refuse a config `apikey`: the chat pipeline
  * carries none, and `connectChatLLM` makes a connection from the env key and
- * chooses it for the node under the run's `dev:<project id>` key. The Python
+ * chooses it for the node (`use`) under the run's `dev:<project id>` key. The Python
  * side is `tests/test_chat_pipeline_connection.py`.
  */
 
@@ -42,17 +42,17 @@ const DUMMY = 'sk-test-dummy'; // gitleaks:allow
 const VARIABLES = ['ROCKETRIDE_OPENAI_KEY', 'ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_GEMINI_KEY', 'ROCKETRIDE_OLLAMA_HOST'];
 
 /** A client whose `credentials` records what it was asked. */
-function makeClient(refuseChoose = false, refuseDelete = false): { client: RocketRideClient; calls: unknown[][] } {
+function makeClient(refuseUse = false, refuseDelete = false): { client: RocketRideClient; calls: unknown[][] } {
 	const calls: unknown[][] = [];
 	const credentials = {
 		create: async (params: Record<string, unknown>) => {
 			calls.push(['create', params]);
 			return { id: 'cred-1' };
 		},
-		choose: async (agentKey: string, nodeId: string, changes: unknown) => {
-			calls.push(['choose', agentKey, nodeId, changes]);
-			if (refuseChoose) throw new Error('That level is not yours to choose for');
-			return { teams: {} };
+		use: async (agentKey: string, nodeId: string, credentialId: string | null) => {
+			calls.push(['use', agentKey, nodeId, credentialId]);
+			if (refuseUse) throw new Error('That connection is not yours to use');
+			return { agentKey, nodeId, choice: credentialId };
 		},
 		delete: async (credentialId: string) => {
 			calls.push(['delete', credentialId]);
@@ -90,7 +90,7 @@ describe('the chat pipeline LLM connection', () => {
 		const disconnect = await connectChatLLM(client, 'ts-chat-1234');
 		expect(calls[0][0]).toBe('create');
 		expect(calls[0][1]).toMatchObject({ type, scope: 'user', secretFields: { apikey: DUMMY } });
-		expect(calls[1]).toEqual(['choose', 'dev:ts-chat-1234', node, [{ level: { kind: 'user' }, connectionId: 'cred-1' }]]);
+		expect(calls[1]).toEqual(['use', 'dev:ts-chat-1234', node, 'cred-1']);
 
 		await disconnect();
 		expect(calls[2]).toEqual(['delete', 'cred-1']);
@@ -99,8 +99,8 @@ describe('the chat pipeline LLM connection', () => {
 	it('removes a connection that could not be chosen, and rethrows', async () => {
 		process.env.ROCKETRIDE_OPENAI_KEY = DUMMY;
 		const { client, calls } = makeClient(true);
-		await expect(connectChatLLM(client, 'ts-chat-1234')).rejects.toThrow('not yours to choose');
-		expect(calls.map((call) => call[0])).toEqual(['create', 'choose', 'delete']);
+		await expect(connectChatLLM(client, 'ts-chat-1234')).rejects.toThrow('not yours to use');
+		expect(calls.map((call) => call[0])).toEqual(['create', 'use', 'delete']);
 		expect(calls[2]).toEqual(['delete', 'cred-1']);
 	});
 
@@ -111,7 +111,7 @@ describe('the chat pipeline LLM connection', () => {
 		await expect(disconnect()).rejects.toThrow('keyring unavailable');
 	});
 
-	it('keeps the choose error when the rollback removal fails too, and names the connection left, never the key', async () => {
+	it('keeps the use error when the rollback removal fails too, and names the connection left, never the key', async () => {
 		process.env.ROCKETRIDE_OPENAI_KEY = DUMMY;
 		const { client } = makeClient(true, true);
 		const logged: string[] = [];
@@ -119,7 +119,7 @@ describe('the chat pipeline LLM connection', () => {
 			logged.push(String(message));
 		});
 		try {
-			await expect(connectChatLLM(client, 'ts-chat-1234')).rejects.toThrow('not yours to choose');
+			await expect(connectChatLLM(client, 'ts-chat-1234')).rejects.toThrow('not yours to use');
 		} finally {
 			log.mockRestore();
 		}
@@ -131,9 +131,9 @@ describe('the chat pipeline LLM connection', () => {
 		process.env.ROCKETRIDE_OPENAI_KEY = DUMMY;
 		const { client, calls } = makeClient();
 		await connectChatLLM(client, 'ts-chat-1234');
-		const choose = calls.find((call) => call[0] === 'choose')!;
-		expect(choose[1]).toBe('dev:ts-chat-1234');
-		expect(choose[1]).not.toBe(`dev:${getChatPipeline().project_id}`);
+		const use = calls.find((call) => call[0] === 'use')!;
+		expect(use[1]).toBe('dev:ts-chat-1234');
+		expect(use[1]).not.toBe(`dev:${getChatPipeline().project_id}`);
 	});
 
 	it('makes no connection for Ollama', async () => {

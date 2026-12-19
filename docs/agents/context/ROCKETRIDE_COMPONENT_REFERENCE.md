@@ -385,7 +385,7 @@ Replace `"rocketride.chat"` with the source's full name, the same value as its `
 
 ### LLM Nodes
 
-The `model` field selects the model. A node whose schema has a `credentials` block (`llm_openai`, `llm_anthropic` and the other converted providers) holds no key: its key is the connection chosen for the node in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps), and with none chosen the run is refused. Validate refuses an `apikey` written for such a node. Read the schema file for available models.
+The `model` field selects the model. A node whose schema has a `credentials` block (`llm_openai`, `llm_anthropic` and the other converted providers) holds no key: its key is the node's connection in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps), and with none chosen the run is refused. Validate refuses an `apikey` written for such a node. Read the schema file for available models.
 
 ```json
 "config": { "model": "gpt-4o" }
@@ -502,11 +502,11 @@ Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder. A `${...}` in a pipeline is 
 }
 ```
 
-- **A secret (API key, token, password) is the node's connection.** A node that takes its credentials from a connection (one with a `credentials` block: most LLM, embedding and store nodes, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) gets its API key or password from the connection chosen for it in Settings > Agent Connections; the node's own secret setting (`telegram`'s `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such as `llm_bedrock`, has no connection: its secret is written in its own setting. Google nodes sign in with the node's own "Login with Google", which writes the token into its `userAuth` field.
+- **A secret (API key, token, password) is the node's connection.** A node that takes its credentials from a connection (one with a `credentials` block: most LLM, embedding and store nodes, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) gets its API key or password from its connection in Settings > Agent Connections; the node's own secret setting (`telegram`'s `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such as `llm_bedrock`, has no connection: its secret is written in its own setting. Google nodes sign in with the node's own "Login with Google", which writes the token into its `userAuth` field.
 - **Any other value is written in the node's setting:** model name, URL, collection, ids, paths, prompts.
 - **A value that should vary per request is a pipeline parameter:** a field the node marks `"param": true`, mapped in the pipeline's `parameters` and passed per call with `submit`/`pipe`/`send` params. Only a param field can be one, never a secret.
 
-Never put a key in `.env` or any other file: validate's `credentials[]` reports, per node, whether the connection chosen for it is `bound`, `unbound` or `insufficient`.
+Never put a key in `.env` or any other file: validate's `credentials[]` reports, per node, whether its connection is `bound`, `unbound` or `insufficient`.
 
 **A field a credential scope reads is always written in.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in. A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the node checks each call's collection against that list instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
 

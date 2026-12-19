@@ -222,9 +222,8 @@ async def _private_run(client, seen: List[str]) -> None:
         type='exa', scope='user', name=f'masking-{project[:8]}', secret_fields={'apikey': SECRET}
     )
     seen.append(('connection', mine['id']))
-    await client.credentials.choose(
-        f'dev:{project}', _NODE_ID, [{'level': {'kind': 'user'}, 'connectionId': mine['id']}]
-    )
+    # The person's own choice for the node: an older exa connection of theirs (their default) would hold no SECRET
+    await client.credentials.use(f'dev:{project}', _NODE_ID, mine['id'])
     started = await client.use(pipeline=pipeline)
     token = started['token']
     await client.add_monitor({'token': token}, _MONITOR_TYPES)
@@ -257,9 +256,7 @@ async def _shared_run(client, seen: List[str], tmp: Path) -> None:
         await client.deploy.deploy(project, version, audience)
         # A publication's choices are kept under its registry name, the same on every rung (pipeline_key_for); the
         # caller's run takes the caller's own choice first
-        await client.credentials.choose(
-            f'{developer}.{project}', _NODE_ID, [{'level': {'kind': 'user'}, 'connectionId': mine}]
-        )
+        await client.credentials.use(f'{developer}.{project}', _NODE_ID, mine)
         names.append(f'{audience}/{developer}.{project}')
         # Watched before its first call: a monitor's catch-up replays only status and task snapshots, so a watch
         # taken after the call would miss the events the call itself sent

@@ -148,11 +148,10 @@ rocketride validate ./rag.pipe
 
 The first `validate` reports the file as `invalid`, names each node that has no
 connection, and exits with status 1. A node shows `no OpenAI connection yet:
-create one` when you have no connection of its type, or `no connection chosen`
-when you have one but have not chosen it for this node. That is expected: it
-still records what the pipeline needs.
+create one` when neither you, your home team nor the workspace has a connection
+of its type. That is expected: it still records what the pipeline needs.
 
-Choose the Qdrant and OpenAI connections described above (for the Claude
+Add the Qdrant and OpenAI connections described above if none is there (for the Claude
 variant, OpenAI for `embed_1` and Anthropic for `llm_1`), validate again (it
 now reports `valid`), then start it:
 

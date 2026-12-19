@@ -243,11 +243,28 @@ def _layers(ring):
     }
 
 
-def test_usable_lists_own_then_team_then_org(ring):
+def test_usable_lists_own_then_team_then_org_each_oldest_first(ring):
+    # user_b was added before user_a, so it comes first whatever the names: a level's default with none set
     ids = _layers(ring)
     found = ring.usable(org_id=ORG, user_id=USER, team_id=TEAM, provider='openai')
-    assert [ref.row_id for ref in found] == [ids['user_a'], ids['user_b'], ids['team'], ids['org']]
+    assert [ref.row_id for ref in found] == [ids['user_b'], ids['user_a'], ids['team'], ids['org']]
     assert [ref.scope for ref in found] == ['user', 'user', 'team', 'org']
+
+
+def test_usable_orders_a_level_by_when_each_was_added_before_the_files_order(ring):
+    first = ring.create(ORG, 'user', USER, 'openai', 'alpha', _sealed('a')).id
+    second = ring.create(ORG, 'user', USER, 'openai', 'beta', _sealed('b')).id
+    # The first one's time moved later (a file written by hand, or restored): the time decides, not the file's order
+    with open(ring.path, encoding='utf-8') as f:
+        doc = json.load(f)
+    for account in doc['accounts']:
+        if account['id'] == first:
+            account['created_at'] = '2099-01-01T00:00:00Z'
+    with open(ring.path, 'w', encoding='utf-8') as f:
+        json.dump(doc, f)
+
+    found = ring.usable(org_id=ORG, user_id=USER, team_id=None, provider='openai')
+    assert [ref.row_id for ref in found] == [second, first]
 
 
 def test_usable_skips_the_layers_a_run_does_not_have(ring):
@@ -257,8 +274,8 @@ def test_usable_skips_the_layers_a_run_does_not_have(ring):
         ids['org'],
     ]
     assert [r.row_id for r in ring.usable(org_id=ORG, user_id=USER, team_id=None, provider='openai')] == [
-        ids['user_a'],
         ids['user_b'],
+        ids['user_a'],
         ids['org'],
     ]
     assert ring.usable(org_id=ORG, user_id=USER, team_id=TEAM, provider='mistral') == []

@@ -266,7 +266,7 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 	it('use() refused for credentials carries the nodes, the page and the agent', async () => {
 		const client = new RocketRideClient({ env: {} });
 		const missing = [
-			{ node: 'qdrant_1', type: 'qdrant', reason: 'no connection chosen' },
+			{ node: 'qdrant_1', type: 'qdrant', reason: 'no credential of this type', text: '"qdrant_1" (qdrant: no Qdrant connection yet: create one)' },
 			{ node: 'qdrant_2', type: 'qdrant', reason: 'needs additional access', scopes: ['docs'], credentialId: 'row-1' },
 		];
 		const authUrl = 'https://app.example.com/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagent%3Adev%253AdocBrain';
@@ -284,11 +284,11 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 
 	it('validate() keeps the nodes of the credential refusal it rewrites the message of', async () => {
 		const client = new RocketRideClient({ env: {} });
-		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_AUTH_REQUIRED', missing: [{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }], pipelineKey: 'dev:p' });
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_AUTH_REQUIRED', missing: [{ node: 'q', type: 'qdrant', reason: 'no credential of this type' }], pipelineKey: 'dev:p' });
 
 		const caught = (await client.validate({ pipeline: { schema: 2, components: [] } }).catch((e: unknown) => e)) as CommandException;
 
-		expect(caught.missing).toEqual([{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }]);
+		expect(caught.missing).toEqual([{ node: 'q', type: 'qdrant', reason: 'no credential of this type' }]);
 		expect(caught.pipelineKey).toBe('dev:p');
 		// A server with no public origin sends no page
 		expect(caught.authUrl).toBeUndefined();

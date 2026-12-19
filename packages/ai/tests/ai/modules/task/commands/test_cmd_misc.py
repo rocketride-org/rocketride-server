@@ -32,7 +32,7 @@ from ai.modules.task.commands import cmd_misc
 from ai.modules.task.commands.cmd_misc import MiscCommands
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
-from ai.modules.task.task_credentials import pipeline_key
+from ai.modules.task.task_credentials import DEFAULT_KEY, pipeline_key
 
 
 # ---------------------------------------------------------------------------
@@ -2522,14 +2522,14 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
     pipeline = {
         'schema': 2,
         'project_id': 'docBrain',
-        'source': 'unchosen_1',
+        'source': 'short_1',
         'components': [
             _qdrant('empty_1', ''),
             _qdrant('named_1', 'My Collection'),
             _qdrant('percent_1', 'a%62'),
             _qdrant('slash_1', 'a/b'),
             _qdrant('qdrant.store', 'docs'),
-            _qdrant('unchosen_1', 'docs'),
+            _qdrant('short_1', 'absent'),
             _qdrant('more_1', 'stinky'),
             _qdrant('allowed_1', 'docs'),
         ],
@@ -2548,12 +2548,13 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
     dotted = [message for node, message in every if node == 'qdrant.store']
     assert any('is not a valid address segment' in message for message in dotted)
     # The run's own texts: its reasons, and what the chosen connection does not allow
-    assert errors['unchosen_1'] == (
-        'The pipeline needs a credential for "unchosen_1" (qdrant: no connection chosen: choose a Qdrant connection)'
+    assert errors['short_1'] == (
+        'The pipeline needs a credential for "short_1" (qdrant: your Qdrant connection used for it does not list '
+        'collection absent; add it to that connection, or choose another connection)'
     )
     assert errors['more_1'] == (
-        'The pipeline needs a credential for "more_1" (qdrant: your Qdrant connection chosen for it does not list '
-        'collection stinky; add it to that connection, or choose another)'
+        'The pipeline needs a credential for "more_1" (qdrant: your Qdrant connection used for it does not list '
+        'collection stinky; add it to that connection, or choose another connection)'
     )
     assert 'allowed_1' not in errors
     # No message holds the value a field refused holds
@@ -2561,7 +2562,10 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
     assert 'My Collection' not in text and 'a%62' not in text and 'a/b' not in text
     # The person's ladder, under the key their dev run reads its choices under; never a node refused from the .pipe
     asked = {(owner, key, node) for _, owner, _, key, node in connections.asked}
-    assert ('user', 'dev:docBrain', 'unchosen_1') in asked and ('team', 'dev:docBrain', 'unchosen_1') in asked
+    # Their own choice for the use, and their level's default of the type (DEFAULT_KEY, the type as node id)
+    assert ('user', 'dev:docBrain', 'short_1') in asked and ('user', DEFAULT_KEY, 'qdrant') in asked
+    # A team's choice for the use is no longer read
+    assert ('team', 'dev:docBrain', 'short_1') not in asked
     refused = ('empty_1', 'named_1', 'percent_1', 'slash_1', 'qdrant.store')
     assert not [node for *_, node in connections.asked if node in refused]
     # What the pipeline needs is recorded, and no warning is given
@@ -2599,14 +2603,14 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_the_session
         return original(**arguments)
 
     connections.choice = signed_in_again
-    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('short_1', 'absent'), _qdrant('more_1', 'stinky')]
+    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'short_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
     # The .pipe's own refusal stays; nothing either keyring lookup found is answered
     ids = [entry['id'] for entry in reply['body']['errors']]
-    assert 'slash_1' in ids and 'unchosen_1' not in ids and 'more_1' not in ids
+    assert 'slash_1' in ids and 'short_1' not in ids and 'more_1' not in ids
     assert connections.asked[-1][-1] == 'more_1'
 
 
@@ -2641,14 +2645,14 @@ async def test_on_rrext_validate_answers_the_keyring_across_a_refresh_but_not_ac
         return original(**arguments)
 
     connections.choice = refreshed
-    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('short_1', 'absent'), _qdrant('more_1', 'stinky')]
+    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'short_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
     ids = [entry['id'] for entry in reply['body']['errors']]
     assert 'slash_1' in ids
-    assert ('unchosen_1' in ids) is answered
+    assert ('short_1' in ids) is answered
 
 
 @pytest.mark.asyncio
@@ -2663,15 +2667,15 @@ async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_cha
         conn._account_info = SimpleNamespace(userId='user-2', devTeam='team-1', organization={'id': 'org-1'})
 
     monkeypatch.setattr(cmd_misc, 'record_requirements', signed_in_again)
-    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('short_1', 'absent'), _qdrant('more_1', 'stinky')]
+    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'short_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
     # Both lookups ran for user-1 and found something; neither finding reaches user-2
-    assert {node for *_, node in connections.asked} == {'unchosen_1', 'more_1'}
+    assert {node for *_, key, node in connections.asked if key != DEFAULT_KEY} == {'short_1', 'more_1'}
     ids = [entry['id'] for entry in reply['body']['errors']]
-    assert 'slash_1' in ids and 'unchosen_1' not in ids and 'more_1' not in ids
+    assert 'slash_1' in ids and 'short_1' not in ids and 'more_1' not in ids
 
 
 @pytest.mark.asyncio
@@ -2716,19 +2720,19 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_a_refresh_m
         return original(**arguments)
 
     connections.choice = refreshed
-    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('short_1', 'absent'), _qdrant('more_1', 'stinky')]
+    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'short_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
-    # The ladder walked team-1 for unchosen_1; after the refresh, neither node's finding is answered
-    assert ('team', 'team-1', 'unchosen_1') in {(kind, owner, node) for _, kind, owner, _, node in connections.asked}
+    # The ladder was walked for short_1; after the refresh, neither node's finding is answered
+    assert ('user', 'user-1', 'short_1') in {(kind, owner, node) for _, kind, owner, _, node in connections.asked}
     ids = [entry['id'] for entry in reply['body']['errors']]
-    assert 'slash_1' in ids and 'unchosen_1' not in ids and 'more_1' not in ids
+    assert 'slash_1' in ids and 'short_1' not in ids and 'more_1' not in ids
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('failing', ['unchosen_1', 'more_1'], ids=['the first lookup', 'a later lookup'])
+@pytest.mark.parametrize('failing', ['short_1', 'more_1'], ids=['the first lookup', 'a later lookup'])
 async def test_on_rrext_validate_warns_when_the_keyring_does_not_answer_and_keeps_what_it_found(
     monkeypatch, connections, failing
 ):
@@ -2743,8 +2747,8 @@ async def test_on_rrext_validate_warns_when_the_keyring_does_not_answer_and_keep
         return original(**arguments)
 
     connections.choice = silent
-    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('short_1', 'absent'), _qdrant('more_1', 'stinky')]
+    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'short_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2752,7 +2756,7 @@ async def test_on_rrext_validate_warns_when_the_keyring_does_not_answer_and_keep
     assert '/secret/path' not in json.dumps(reply['body']) and 'OSError' not in json.dumps(reply['body'])
     # The .pipe's own refusal, and the finding of the lookup that completed before the failure
     ids = [entry['id'] for entry in reply['body']['errors']]
-    assert ids == (['slash_1'] if failing == 'unchosen_1' else ['slash_1', 'unchosen_1'])
+    assert ids == (['slash_1'] if failing == 'short_1' else ['slash_1', 'short_1'])
 
 
 @pytest.mark.asyncio
@@ -2770,8 +2774,8 @@ async def test_on_rrext_validate_reads_no_connection_once_the_session_is_another
     pipeline = {
         'schema': 2,
         'project_id': 'docBrain',
-        'source': 'unchosen_1',
-        'components': [_qdrant('unchosen_1', 'docs')],
+        'source': 'short_1',
+        'components': [_qdrant('short_1', 'absent')],
     }
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
@@ -2858,8 +2862,8 @@ async def test_on_rrext_validate_tells_a_person_who_cannot_view_the_chosen_conne
 
     errors = {entry['id']: entry['message'] for entry in reply['body']['errors']}
     assert errors['more_1'] == (
-        'The pipeline needs a credential for "more_1" (qdrant: the Qdrant connection your team chose for it does not '
-        "allow everything the node needs; ask that team's admin to change it, or choose a connection of your own)"
+        'The pipeline needs a credential for "more_1" (qdrant: the Qdrant connection your team provides does not '
+        "allow everything the node needs; ask that team's admin to change it, or add a connection of your own)"
     )
     [entry] = reply['body']['credentials']
     assert entry == {

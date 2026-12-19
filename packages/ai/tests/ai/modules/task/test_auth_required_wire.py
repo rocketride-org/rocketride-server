@@ -37,7 +37,7 @@ from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.types import TaskError, connections_url
 
 APP_URL = 'https://app.example.com'
-MISSING = [{'node': 'qdrant_1', 'type': 'qdrant', 'reason': 'no connection chosen'}]
+MISSING = [{'node': 'qdrant_1', 'type': 'qdrant', 'reason': 'no credential of this type'}]
 
 
 def _refusal(**fields) -> TaskError:

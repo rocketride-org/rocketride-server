@@ -25,7 +25,7 @@
 A published agent's requirements, as a function of the versions actually served.
 
 A member who never ran a published pipeline, or an app's pipe, must still see
-what its nodes need, so they can choose connections before the first run. The
+what its nodes need, so they see each use and its connection before the first run. The
 requirement rows of a published key (``<developerId>.<pipeId>``) and of an
 app's pipe key (``app:<appId>/<projectId>``) are therefore one function of
 the SERVED versions, recomputed WHOLE:
@@ -56,7 +56,7 @@ Across servers, two serve changes to one artifact in the same instant on two
 replicas can still write in the wrong order: the rows then show one served
 version's needs too few or too many until the next serve change or the next
 process's first run of the key recomputes them. A choice is never refused or
-granted by the rows; they only say what a member is offered to choose for.
+granted by the rows; they only say which uses a member is shown (``rrext_credentials`` ``overview``).
 """
 
 from __future__ import annotations

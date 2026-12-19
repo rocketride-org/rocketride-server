@@ -98,7 +98,7 @@ export interface ModelPickerProps {
 
 /**
  * The conversation's model: a ghost button showing the model a turn would ask (the conversation's own
- * id until the offers are read), with a warning mark when its provider has no connection chosen or no
+ * id until the offers are read), with a warning mark when its provider has no connection to use or no
  * provider is reachable. A tab per provider the user can reach, listing the models its node offers;
  * the toggle only changes the list, choosing a row (or entering a typed name) picks. A conversation
  * whose own model is not offered now says so, and which model it uses instead. "Add a provider" opens
@@ -157,7 +157,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, off
 
 	return (
 		<div ref={anchorRef} style={styles.anchor}>
-			<Button variant="ghost" small disabled={disabled} ariaExpanded={open} title={noProvider ? NO_PROVIDER : connectionMissing ? `No ${current.title} connection chosen` : notOffered ? notOfferedText(notOffered, title) : 'The model this chat uses'} onClick={toggle}>
+			<Button variant="ghost" small disabled={disabled} ariaExpanded={open} title={noProvider ? NO_PROVIDER : connectionMissing ? `No ${current.title} connection to use` : notOffered ? notOfferedText(notOffered, title) : 'The model this chat uses'} onClick={toggle}>
 				{(connectionMissing || noProvider) && <TriangleAlert size={12} style={styles.warning} />}
 				<span style={styles.label}>{title}</span>
 				<ChevronDown size={12} />
@@ -181,11 +181,11 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, off
 						) : (
 							<TypedModel key={listed.id} initial={listed.id === model?.provider ? model.model : ''} onPick={(name) => pick(listed.id, name)} />
 						)}
-						{listed.connection === 'chosen' && <div style={styles.status}>Uses your {listed.title} connection</div>}
+						{listed.connection === 'chosen' && <div style={styles.status}>Has a {listed.title} connection to use</div>}
 						{listed.connection === 'missing' && (
 							<div style={styles.status}>
 								<TriangleAlert size={12} style={styles.warning} />
-								No {listed.title} connection chosen
+								No {listed.title} connection to use
 								<Button variant="ghost" small onClick={() => goTo(listed.section)}>
 									{CHOOSE_CONNECTIONS}
 								</Button>

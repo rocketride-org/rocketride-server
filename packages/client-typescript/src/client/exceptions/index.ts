@@ -31,7 +31,7 @@ export interface MissingCredential {
 	node: string;
 	/** The credential type the node declares (a provider, such as `qdrant`). */
 	type: string;
-	/** Why it cannot run, in words a person reads (no connection chosen, needs additional access, ...). */
+	/** Why it cannot run, in words a person reads (no credential of this type, needs additional access, ...). */
 	reason: string;
 	/**
 	 * The scope names and targets the node needs. Beside `credentialId`: what
@@ -45,7 +45,7 @@ export interface MissingCredential {
 	scopes?: string[];
 	/**
 	 * For a connection that does not allow enough: that connection's id.
-	 * Absent when the connection chosen for the node is not one the person
+	 * Absent when the connection used for the node is not one the person
 	 * can view (their credentials `list` does not show it, or the run is
 	 * another person's), and on every other reason.
 	 */
@@ -157,7 +157,7 @@ export class DAPException extends Error {
 
 	/**
 	 * The agent (pipeline) a `TASK_AUTH_REQUIRED` refusal is about, as its
-	 * connections are kept: the `key` of its `AgentConnections` entry.
+	 * connections are kept: the `agentKey` of its uses in `credentials.overview()`.
 	 */
 	public readonly pipelineKey?: string;
 

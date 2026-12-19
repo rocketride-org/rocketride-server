@@ -295,9 +295,10 @@ The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment.
 The model key is not part of the pipeline. Validate the pipeline before the
 first run, for example with `await client.validate(pipeline=pipeline)`.
 Validating records which connection each node needs, so `agent-example` then
-appears in Settings > Agent Connections. Add an Anthropic connection there,
-choose it for the `llm_1` node, then run the script. A run whose model node has
-no connection chosen is refused (`TASK_AUTH_REQUIRED`).
+appears in Settings > Agent Connections. Add an Anthropic connection there (your
+first one of a type is your default, which every node of that type uses unless
+you choose another of your own for it), then run the script. A run whose model
+node has no connection of its type is refused (`TASK_AUTH_REQUIRED`).
 
 `tool_python` runs code the agent writes in a sandbox: a default list of standard
 modules with no network or file access. On a self-hosted engine you can allow

@@ -58,7 +58,9 @@ file-download URLs handed out by the platform are plain HTTP redirects.)
   session.
 - **Secrets are connections, held server-side**: API keys for LLM
   providers, database credentials and other secrets are connections
-  (Settings > Agent Connections), chosen for each node that uses one. Every
+  (Settings > Agent Connections); each node that uses one gets the person's
+  own choice for it, else their default for its type, else their home
+  team's, else the workspace's. Every
   other value is written in the node's settings, or passed per call as a
   pipeline parameter where the node marks the field as one. Nothing fills
   a `${ROCKETRIDE_...}` placeholder: it is text like any other in its

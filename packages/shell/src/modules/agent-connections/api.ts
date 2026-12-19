@@ -38,16 +38,24 @@
 //
 // THE MODEL. A CONNECTION is a keyring credential: a named entry of one
 // credential TYPE (`qdrant`, `google`) owned by one LEVEL — the person
-// (`user`), one team (`team` + id) or the workspace (`org`). An AGENT is a
-// pipeline; each of its nodes that reaches a service declares a type. Each
-// level may CHOOSE, per (agent, node), one of ITS OWN connections of the
-// node's type — never another level's. A run resolves the node's connection
-// for the person running it by the ladder: their own choice, else their HOME
-// team's, else the workspace's, else none (the node cannot run for them).
-// The FIRST level that chose decides: when its connection can no longer be
-// used (deleted, disabled, needing a new sign-in) the run is refused; it does
-// not fall to the next level. A node NEEDS scopes (names and targets, such as
-// a collection); the connection it resolves to must ALLOW each of them.
+// (`user`), one team (`team` + id) or the workspace (`org`). Each level has
+// at most one DEFAULT connection per type: the first it adds, until another
+// is made the default. A USE is one node of an app or agent that reaches a
+// service; it declares a type and the scopes it needs.
+//
+// THE LADDER, which the SERVER resolves for the caller and answers with each
+// use (`using`), so no client works it out for itself:
+//   1. the connection of their own the person chose for the use;
+//   2. else their own default for the type;
+//   3. else their home team's default for the type;
+//   4. else the workspace's default for the type;
+//   5. else none: the use needs their attention.
+// A person chooses only among connections of their own. While they have one
+// for a type, their team's and the workspace's are listed but never used;
+// while their team provides one, the workspace's is listed but never used.
+// A use never stores a team or a team's connection, so a change of team needs
+// no migration: the answer follows the person.
+// A connection must ALLOW each scope the use needs (`missing` lists the rest).
 //
 // No secret ever comes back through this seam: a connection carries its
 // non-secret fields, the paths of the secret fields it holds, and at most a
@@ -124,72 +132,82 @@ export interface IConnectionType {
 }
 
 // =============================================================================
-// AGENTS AND THEIR NODES
+// USES
 // =============================================================================
 
-/**
- * The choices made for one node, by level: connection ids. A level absent
- * here has made no choice (it uses its default).
- *
- * The caller sees their own choice, their home team's and every team they
- * administer, and the workspace's: the levels their ladder and their sections
- * read. They change only the ones they may (their own; a team's as its admin;
- * the workspace's as its admin).
- */
-export interface INodeChoices {
-	/** The person's own choice. */
-	user?: string;
-	/** Each team's choice, by team id. */
-	teams: Record<string, string>;
-	/** The workspace's choice. */
-	org?: string;
+/** What kind of thing a use belongs to. */
+export type UseKind = 'app' | 'agent';
+
+/** The connection a use resolves to for the caller. */
+export interface IUsing {
+	/** The connection. */
+	connectionId: string;
+	/** Its name. */
+	name: string;
+	/** Its owner level. */
+	level: LevelRef;
+	/** The owner's display name: the person, the team or the workspace. */
+	ownerName: string;
 }
 
-/** One node of an agent that connects to a service. */
-export interface IAgentNode {
+/**
+ * One line of a use's picker, in the order the server answers them: the
+ * workspace's connection, the home team's, then the person's own.
+ */
+export interface IUseOption extends IUsing {
+	/** Whether the person may choose it for the use: only a connection of their own is. */
+	selectable: boolean;
+	/** Whether it is its owner's default for the type. */
+	isDefault: boolean;
+	/** Why it is not the one used, in a few words (`team connection is used`, `your connection is used`); absent when nothing needs saying. */
+	note?: string;
+	/** Whether the caller may change or delete it. */
+	canEdit: boolean;
+}
+
+/**
+ * One node of an app or agent that reaches a service, as the caller's run
+ * would resolve it now.
+ */
+export interface IUse {
+	/** The app's or agent's key, as its run reads its choices (`dev:<project>`, `<developerId>.<pipeId>`, `app:<appId>/<pipe>`). */
+	agentKey: string;
+	/** Its display name. */
+	agentName: string;
+	/** Whether it is an app or an agent. */
+	kind: UseKind;
 	/** The node's component id in the `.pipe`. */
 	nodeId: string;
 	/** The node's display title (`Knowledge base`). */
-	title: string;
+	nodeTitle: string;
 	/** The credential type the node declares. */
 	type: string;
-	/** What the node reaches, resolved from its config (a collection, `sheets`); a connection must grant each. */
+	/** What the node reaches, resolved from its config (a collection, `sheets`); a connection must allow each. */
 	scopes: string[];
-	/** The choices made for it. */
-	choices: INodeChoices;
 	/** The node's component (`store_postgres`), once the server records it: what a Test for the node checks it needs. */
 	provider?: string;
+	/** The connection a run would use for the caller now; null when none resolves (the use needs their attention). */
+	using: IUsing | null;
+	/** The scopes the use needs that `using` does not allow yet; empty when it allows them all, or when nothing resolves. */
+	missing: string[];
+	/** The connection of their own the caller chose for this use, or null (the ladder decides). */
+	choice: string | null;
+	/** The picker's lines, in order. */
+	options: IUseOption[];
 }
 
 /**
- * An agent (a pipeline) with the nodes that connect to a service.
+ * Everything the screens show, resolved for the caller in one answer.
  *
- * Server: `rrext_credentials` `agents`: every published agent of the
- * workspace with a credentialed node, and the caller's own dev pipelines
- * (never another person's), keyed as the run reads its choices
- * (`dev:<project>`, `<developerId>.<pipeId>`).
+ * Server: `rrext_credentials` `overview`.
  */
-export interface IAgent {
-	/** The agent's key, as its run reads its choices. */
-	key: string;
-	/** Its display name. */
-	name: string;
-	/** Its credentialed nodes, in pipeline order. */
-	nodes: IAgentNode[];
-}
-
-/**
- * One level's change to one node's choice: a connection of that level, or
- * null to go back to the level's default.
- *
- * Server: `rrext_credentials` `choose`, refused for a level the caller may
- * not change, or a connection the level does not own.
- */
-export interface INodeChoiceChange {
-	/** The level whose choice changes. */
-	level: LevelRef;
-	/** The connection, or null for the level's default. */
-	connectionId: string | null;
+export interface IOverview {
+	/** The caller. */
+	ctx: IAgentConnectionsContext;
+	/** Every connection the caller sees: their own, their home team's and the workspace's. */
+	connections: IConnection[];
+	/** Every use of the apps and agents the caller can run, each resolved for them. */
+	uses: IUse[];
 }
 
 // =============================================================================
@@ -202,8 +220,8 @@ export type ConnectionStatus = 'active' | 'disabled' | 'auth_required';
 /**
  * A connection as the caller may see it: never a secret.
  *
- * Server: `rrext_credentials` `list`: the caller's own, their home team's,
- * those of the teams they administer and the workspace's, with `usedBy`,
+ * Server: `rrext_credentials` `overview`: the caller's own, their home team's
+ * and the workspace's, with `usedBy`, `isDefault`,
  * `canEdit`, what each allows (`grants`) and, for one that cannot be used
  * though active, why (`problem`). The server answers no
  * `secretHint`, `account` or `lastTest`, and not which secret fields a
@@ -268,8 +286,10 @@ export interface IConnection {
 	warnings?: string[];
 	/** Its last test, when the server keeps one. */
 	lastTest?: { ok: boolean; at: string; message?: string };
-	/** How many node choices (any level, any agent) name it; absent when the server does not count. */
+	/** How many of the caller's uses resolve to it; absent when the server does not count. */
 	usedBy?: number;
+	/** Whether it is its owner's default for its type: what every use of the type resolves to at that level. */
+	isDefault?: boolean;
 	/** Whether the caller may change or delete it. */
 	canEdit: boolean;
 }
@@ -384,21 +404,19 @@ export interface IConnectionTestResult {
 
 /** The operations the Agent Connections screens need. */
 export interface AgentConnectionsApi {
-	/** The caller: home team, administered teams, workspace, workspace-admin flag. */
-	context(): Promise<IAgentConnectionsContext>;
+	/** Everything the screens show, resolved for the caller: who they are, the connections they see, and every use with the connection it resolves to. */
+	overview(): Promise<IOverview>;
 	/** The credential types the catalog declares. */
 	connectionTypes(): Promise<IConnectionType[]>;
-	/** The agents the caller can run that have a credentialed node, each node with its choices. */
-	listAgents(): Promise<IAgent[]>;
-	/** Changes one node's choices, one change per level (only levels the caller may change). */
-	setNodeChoices(agentKey: string, nodeId: string, changes: INodeChoiceChange[]): Promise<void>;
-	/** Every connection the caller can see: their own, their home team's and administered teams', the workspace's. */
-	listConnections(): Promise<IConnection[]>;
-	/** Adds a connection at a level the caller may write. */
+	/** Sets what the caller's runs use for one use: a connection of their own, or null to let the ladder decide. */
+	setUse(agentKey: string, nodeId: string, choice: string | null): Promise<void>;
+	/** Makes a connection its owner's default for its type (the caller must be able to change it). */
+	setDefault(connectionId: string): Promise<void>;
+	/** Adds a connection at a level the caller may write; the first of its type at that level becomes the level's default. */
 	createConnection(input: ICreateConnectionInput): Promise<IConnection>;
 	/** Changes a connection the caller may change. */
 	updateConnection(connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection>;
-	/** Deletes a connection; every choice of it goes back to its level's default. */
+	/** Deletes a connection; every use that chose it goes back to the ladder, and a default passes to the level's next connection of the type. */
 	deleteConnection(connectionId: string): Promise<void>;
 	/** Tests a saved connection, or one not added yet. */
 	testConnection(target: ConnectionTestTarget): Promise<IConnectionTestResult>;

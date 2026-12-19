@@ -27,16 +27,17 @@
  *
  * The signed-in person's keyring, as the Agent Connections screens use it. A
  * connection is a keyring credential owned by one level: the person, a team or
- * the workspace (the org). Each level chooses, per node of an agent (a
- * pipeline), one of its own connections; a run resolves a node for its person
- * by the ladder: their own choice, else their home team's, else the
- * workspace's. Every method sends one subcommand of the `rrext_credentials`
- * command and acts for the connection's own person, org and teams; none
- * returns a secret.
+ * the workspace (the org). Each level has one default connection per type: the
+ * one it set, else its oldest usable one. A use (a node of an app or agent
+ * that reaches a service) resolves for its person by the ladder: the
+ * connection of their own they chose for it, else their own default, else
+ * their home team's, else the workspace's. Every method sends one subcommand
+ * of the `rrext_credentials` command and acts for the connection's own
+ * person, org and teams; none returns a secret.
  */
 
 import type { RocketRideClient } from './client.js';
-import type { AgentConnections, ConnectionsContext, CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialSummary, CredentialTestResult, CredentialTypeInfo, NodeChoiceChange, NodeChoices, UpdateCredentialParams } from './types/credentials.js';
+import type { ConnectionsContext, CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialsOverview, CredentialSummary, CredentialTestResult, CredentialTypeInfo, CredentialUseChoice, UpdateCredentialParams } from './types/credentials.js';
 
 // =============================================================================
 // CREDENTIALS API CLASS
@@ -77,15 +78,17 @@ export class CredentialsApi {
 	}
 
 	/**
-	 * Lists the agents (pipelines) with a node that needs a connection: every
-	 * published agent of the org, and the person's own dev pipelines (never
-	 * another person's).
+	 * Reads everything the Agent Connections screens show, resolved by the
+	 * server for the person: who they are, the connections they see (their
+	 * own, their home team's and the workspace's) and every use (a node of an
+	 * app or agent that needs a connection) with the connection it resolves
+	 * to now. Every published agent and app of the org is listed, and the
+	 * person's own dev pipelines (never another person's).
 	 *
-	 * @returns Each agent with its credentialed nodes: what each needs and the choices of the levels the person sees.
+	 * @returns The person's context, connections and uses; each use answers what it uses (`using`), what it still needs (`missing`), the person's own choice and the options it offers.
 	 */
-	async agents(): Promise<AgentConnections[]> {
-		const body = await this.client.call<{ agents?: AgentConnections[] }>('rrext_credentials', { subcommand: 'agents' });
-		return body.agents ?? [];
+	async overview(): Promise<CredentialsOverview> {
+		return this.client.call<CredentialsOverview>('rrext_credentials', { subcommand: 'overview' });
 	}
 
 	// =========================================================================
@@ -93,19 +96,29 @@ export class CredentialsApi {
 	// =========================================================================
 
 	/**
-	 * Sets or clears the choices of one node of one agent, one change per level.
-	 * Each level takes only its own connections. The person changes their own
-	 * level, a team's as its team admin, the workspace's as an org admin; the
-	 * server refuses any other.
+	 * Sets or clears what the person's own runs use for one use. Only a
+	 * connection of the person's own, active and of the use's type, can be
+	 * chosen; the server refuses any other. Choosing their current default for
+	 * the type stores nothing: the ladder gives the same answer.
 	 *
-	 * @param agentKey - The agent's key, from {@link agents}.
+	 * @param agentKey - The app's or agent's key, from {@link overview}.
 	 * @param nodeId - The node's component id in the pipeline.
-	 * @param changes - One change per level; `connectionId: null` clears the level's choice.
-	 * @returns The node's choices as they now are.
+	 * @param credentialId - One of the person's own connections, or null to clear their choice.
+	 * @returns The use and the person's stored choice for it, null when none is stored.
 	 */
-	async choose(agentKey: string, nodeId: string, changes: NodeChoiceChange[]): Promise<NodeChoices> {
-		const body = await this.client.call<{ choices?: NodeChoices }>('rrext_credentials', { subcommand: 'choose', agentKey, nodeId, changes });
-		return body.choices ?? { teams: {} };
+	async use(agentKey: string, nodeId: string, credentialId: string | null): Promise<CredentialUseChoice> {
+		return this.client.call<CredentialUseChoice>('rrext_credentials', { subcommand: 'use', agentKey, nodeId, credentialId });
+	}
+
+	/**
+	 * Makes a connection its level's default for its type: the one every use
+	 * of that level falls back to. The same roles as {@link update}.
+	 *
+	 * @param credentialId - The connection's id, from {@link list} or {@link overview}.
+	 * @returns The connection as it now is (`isDefault` true); it never carries a secret.
+	 */
+	async setDefault(credentialId: string): Promise<CredentialRecord> {
+		return this.client.call<CredentialRecord>('rrext_credentials', { subcommand: 'setDefault', credentialId });
 	}
 
 	/**

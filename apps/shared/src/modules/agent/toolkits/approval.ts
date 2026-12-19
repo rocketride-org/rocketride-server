@@ -482,7 +482,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	// Agent Connections: the user's connections and which node uses which
 	'credentials.context': FREE,
 	'credentials.types': FREE,
-	'credentials.agents': FREE,
+	'credentials.overview': FREE,
 	'credentials.list': FREE,
 	'credentials.get': FREE,
 	'credentials.test': FREE,
@@ -490,7 +490,8 @@ const CLIENT_POLICY: ClientPolicy = {
 	'credentials.update': never(CONNECTIONS),
 	'credentials.delete': never(CONNECTIONS),
 	'credentials.allow': never(CONNECTIONS),
-	'credentials.choose': never(CONNECTIONS),
+	'credentials.use': never(CONNECTIONS),
+	'credentials.setDefault': never(CONNECTIONS),
 
 	// database: SQL on a database node of a pipeline the agent runs
 	'database.query': ask(async ([o]) => ({ title: 'Run SQL on a pipeline database', detail: brief(field(o, 'sql')) }), { grant: 'sqlQueries' }),

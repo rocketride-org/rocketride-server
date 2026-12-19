@@ -25,20 +25,19 @@ Credentials API namespace for the RocketRide Python SDK.
 
 The signed-in person's keyring, as the Agent Connections screens use it. A
 connection is a keyring credential owned by one level: the person, a team or
-the workspace (the org). Each level chooses, per node of an agent (a
-pipeline), one of its own connections; a run resolves a node for its person
-by the ladder: their own choice, else their home team's, else the
-workspace's. Every method sends one subcommand of the ``rrext_credentials``
-command and acts for the connection's own person, org and teams; none
-returns a secret.
+the workspace (the org). Each level has one default connection per type: the
+one it set, else its oldest usable one. A use (a node of an app or agent
+that reaches a service) resolves for its person by the ladder: the
+connection of their own they chose for it, else their own default, else
+their home team's, else the workspace's. Every method sends one subcommand
+of the ``rrext_credentials`` command and acts for the connection's own
+person, org and teams; none returns a secret.
 
 Usage:
-    who = await client.credentials.context()
-    agents = await client.credentials.agents()
+    overview = await client.credentials.overview()
+    use = overview['uses'][0]
     mine = await client.credentials.list(scope='user')
-    await client.credentials.choose(
-        agents[0]['key'], 'qdrant_1', [{'level': {'kind': 'user'}, 'connectionId': mine[0]['id']}]
-    )
+    await client.credentials.use(use['agentKey'], use['nodeId'], mine[0]['id'])
     await client.credentials.allow(mine[0]['id'], ['invoices'])
 """
 
@@ -47,16 +46,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Sequence
 
 from .types.credentials import (
-    AgentConnections,
     ConnectionsContext,
     CredentialRecord,
     CredentialScope,
+    CredentialsOverview,
     CredentialStatus,
     CredentialSummary,
     CredentialTestResult,
     CredentialTypeInfo,
-    NodeChoiceChange,
-    NodeChoices,
+    CredentialUseChoice,
 )
 
 if TYPE_CHECKING:
@@ -128,50 +126,64 @@ class CredentialsApi:
         body = await self._client.call('rrext_credentials', subcommand='types')
         return body.get('types', [])
 
-    async def agents(self) -> list[AgentConnections]:
+    async def overview(self) -> CredentialsOverview:
         """
-        List the agents (pipelines) with a node that needs a connection.
+        Read everything the Agent Connections screens show, resolved by the server for the person.
 
-        Every published agent of the org, and the person's own dev pipelines
-        (never another person's).
+        Who they are, the connections they see (their own, their home team's
+        and the workspace's) and every use (a node of an app or agent that
+        needs a connection) with the connection it resolves to now. Every
+        published agent and app of the org is listed, and the person's own
+        dev pipelines (never another person's).
 
         Returns:
-            Each agent with its credentialed nodes: what each needs and the
-            choices of the levels the person sees.
+            ``{ctx, connections, uses}``: each use answers what it uses
+            (``using``), what it still needs (``missing``), the person's own
+            choice and the options it offers.
         """
-        body = await self._client.call('rrext_credentials', subcommand='agents')
-        return body.get('agents', [])
+        return await self._client.call('rrext_credentials', subcommand='overview')
 
     # =========================================================================
     # CHOOSING
     # =========================================================================
 
-    async def choose(self, agent_key: str, node_id: str, changes: Sequence[NodeChoiceChange]) -> NodeChoices:
+    async def use(self, agent_key: str, node_id: str, credential_id: Optional[str]) -> CredentialUseChoice:
         """
-        Set or clear the choices of one node of one agent, one change per level.
+        Set or clear what the person's own runs use for one use.
 
-        Each level takes only its own connections. The person changes their
-        own level, a team's as its team admin, the workspace's as an org
-        admin; the server refuses any other.
+        Only a connection of the person's own, active and of the use's type,
+        can be chosen; the server refuses any other. Choosing their current
+        default for the type stores nothing: the ladder gives the same
+        answer.
 
         Args:
-            agent_key: The agent's key, from :meth:`agents`.
+            agent_key: The app's or agent's key, from :meth:`overview`.
             node_id: The node's component id in the pipeline.
-            changes: ``{'level': {'kind': ..., 'teamId'?: ...},
-                'connectionId': id or None}`` per level; None clears the
-                level's choice.
+            credential_id: One of the person's own connections, or None to
+                clear their choice.
 
         Returns:
-            The node's choices as they now are.
+            The use and the person's stored choice for it, None when none is
+            stored.
         """
-        body = await self._client.call(
-            'rrext_credentials',
-            subcommand='choose',
-            agentKey=agent_key,
-            nodeId=node_id,
-            changes=[dict(change) for change in changes],
+        return await self._client.call(
+            'rrext_credentials', subcommand='use', agentKey=agent_key, nodeId=node_id, credentialId=credential_id
         )
-        return body.get('choices', {'teams': {}})
+
+    async def set_default(self, credential_id: str) -> CredentialRecord:
+        """
+        Make a connection its level's default for its type; the same roles as :meth:`update`.
+
+        The default is the one every use of that level falls back to.
+
+        Args:
+            credential_id: The connection's id, from :meth:`list` or :meth:`overview`.
+
+        Returns:
+            The connection as it now is (``isDefault`` True); it never
+            carries a secret.
+        """
+        return await self._client.call('rrext_credentials', subcommand='setDefault', credentialId=credential_id)
 
     async def allow(self, credential_id: str, scopes: Sequence[str]) -> CredentialRecord:
         """

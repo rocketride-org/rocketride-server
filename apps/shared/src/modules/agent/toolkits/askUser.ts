@@ -67,7 +67,7 @@ const DESCRIPTION = `Ask the user a question and end the turn. Their reply comes
 - kind: "question" (default) or "connection" for a node they must choose a connection for in Agent Connections.
 - choices: for a question, up to ${MAX_CHOICES} short answers to offer as buttons.
 - node: for kind "connection", the node's component id as the pipeline names it, such as llm_openai_1 (letters, digits, _ . and -, at most 64 characters).
-- agent: for kind "connection", optional: the pipeline's agent key as rocketride_client's credentials.agents() lists it, so the button opens that pipeline's own page.
+- agent: for kind "connection", optional: the pipeline's agent key (agentKey) as rocketride_client's credentials.overview() lists it among its uses, so the button opens that pipeline's own page.
 
 Call it alone or last in a step, because nothing after it in the turn runs.`;
 
@@ -104,7 +104,7 @@ export class AskUserToolkit extends AgentToolkit {
 						kind: { type: 'string', enum: ['question', 'connection'], description: 'question (default) or connection' },
 						choices: { type: 'array', items: { type: 'string' }, description: `Up to ${MAX_CHOICES} short answers to offer` },
 						node: { type: 'string', description: 'For kind connection: the node that needs one, such as llm_openai_1' },
-						agent: { type: 'string', description: "For kind connection, optional: the pipeline's agent key as credentials.agents() lists it" },
+						agent: { type: 'string', description: "For kind connection, optional: the pipeline's agent key (agentKey) as credentials.overview() lists it among its uses" },
 					},
 					required: ['question'],
 					additionalProperties: false,
@@ -148,7 +148,7 @@ export class AskUserToolkit extends AgentToolkit {
 	private async listedAgent(key: string): Promise<string> {
 		if (!key) return '';
 		try {
-			return (await requireClient(this.client).credentials.agents()).some((agent) => agent.key === key) ? key : '';
+			return (await requireClient(this.client).credentials.overview()).uses.some((use) => use.agentKey === key) ? key : '';
 		} catch (err) {
 			console.log(`[agent] could not read the agents Agent Connections lists: ${messageOf(err)}`);
 			return '';

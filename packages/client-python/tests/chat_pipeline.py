@@ -147,7 +147,7 @@ def get_chat_pipeline() -> Dict[str, Any]:
 
 async def connect_chat_llm(client: Any, project_id: str) -> Optional[str]:
     """
-    Give the chat pipeline's LLM node its connection: a keyring connection made from the env key, chosen at the person's own level.
+    Give the chat pipeline's LLM node its connection: a keyring connection made from the env key, the person's own choice for the node.
 
     The choice is kept under the key the run reads it under: a dev run's
     ``dev:<project id>``, where the project id is the ``token`` override when
@@ -175,14 +175,11 @@ async def connect_chat_llm(client: Any, project_id: str) -> Optional[str]:
         secret_fields={'apikey': key},
     )
     try:
-        await client.credentials.choose(
-            f'dev:{project_id}',
-            component['id'],
-            [{'level': {'kind': 'user'}, 'connectionId': created['id']}],
-        )
+        # The person's own choice for this use: an older connection of theirs of the type (their default) is not used
+        await client.credentials.use(f'dev:{project_id}', component['id'], created['id'])
     except BaseException:
         # The connection was made but never chosen: it goes, so a failed setup
-        # leaves nothing behind. The choose failure stays the one raised; a
+        # leaves nothing behind. The use failure stays the one raised; a
         # removal that fails too is reported by the connection's id (never
         # the key), so it can be removed by hand
         try:

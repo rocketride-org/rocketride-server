@@ -23,21 +23,34 @@ keyring credential of one type, owned by one **level**:
 | A team | `team` | one team (`scopeId` says which) |
 | The workspace | `org` | the organization |
 
-Neither the `.pipe` nor the node's config names a connection. Instead, each level
-**chooses**, per node of an agent (a pipeline), one of its own connections. A run
-resolves a node for its person by a ladder:
+Neither the `.pipe` nor the node's config names a connection. A **use** is one
+node of an app or agent (a pipeline) that reaches a service: it declares a type and
+the scopes it needs. Each level has one **default** connection per type: the one
+the level set (`setDefault`), else, with none set or the one set not usable, the
+level's oldest connection of the type that a run can use. So the first connection a
+level adds is its default with nothing to set, and when a default is deleted the
+next oldest takes over.
 
-1. the person's own choice for that node, else
-2. their home team's choice, else
-3. the workspace's choice.
+A run resolves a use for its person by one ladder:
 
-The first level that chose decides. A choice whose connection is gone, disabled or
-of another type is not passed over for a lower level's: the run is refused for that
-node, and that level changes its choice. When no level chose, the run is refused
-too; nothing is chosen automatically, not even an only connection.
+1. the connection of their own they chose for that use, else
+2. their own default for the type, else
+3. their home team's default for the type, else
+4. the workspace's default for the type.
 
-A node is listed for choosing once the server has recorded what it needs, which it
-does when the pipeline is validated or run.
+A connection a run cannot use (disabled, needing a new sign-in, of another type,
+with a `problem`) is skipped at every rung: the walk goes on to the next. When no
+rung gives one, the run is refused for that use. A run with no person (unattended)
+starts at the publication's team's default.
+
+A person may choose, for one use, only one of their own connections of the use's
+type. Teams and the workspace do not choose per use: they own connections and a
+default. While you have a connection of your own of the type, the team's and the
+workspace's are listed and never used; while your home team has one, the
+workspace's is listed and never used.
+
+A use is listed once the server has recorded what it needs, which it does when the
+pipeline is validated or run.
 
 **No call ever returns a secret.** Answers carry a connection's name, owner, type,
 origin, non-secret fields and scopes. Which secret fields a connection holds is not
@@ -45,17 +58,19 @@ answered either.
 
 ## Who may change what
 
-| Level | To add, change, delete, or choose for it |
+| Level | To add, change, delete, or set its default |
 | --- | --- |
 | Your own (`user`) | no role |
 | A team's (`team`) | team admin (`team.admin` on that team; an org admin holds it on every team) |
 | The workspace's (`org`) | org admin |
 
+Choosing a connection for one use (`use`) is always your own, for your own runs.
+
 `list()` marks each connection with `canEdit`. A connection you cannot see, or may
 not change, is refused with one message whatever the reason, so an answer never
 tells another org's or person's connection apart from none.
 
-## The screens: context, types, agents
+## The screens: context, types, overview
 
 ```typescript
 const who = await client.credentials.context();
@@ -65,13 +80,11 @@ const who = await client.credentials.context();
 const types = await client.credentials.types();
 for (const t of types) console.log(t.type, t.label, t.fields.map((f) => f.path));
 
-const agents = await client.credentials.agents();
-for (const agent of agents) {
-	for (const node of agent.nodes) console.log(agent.key, node.nodeId, node.type, node.scopes, node.choices);
-}
+const { ctx, connections, uses } = await client.credentials.overview();
+for (const use of uses) console.log(use.agentKey, use.nodeId, use.type, use.using?.name ?? 'needs a connection', use.missing);
 ```
 
-- `context()`: who you are to these screens: your home team (whose choices your
+- `context()`: who you are to these screens: your home team (whose defaults your
   runs fall back to), the teams you administer, and whether you administer the
   workspace.
 - `types()`: every credential type, sorted by label. Each has `fields` (the type's
@@ -80,41 +93,61 @@ for (const agent of agents) {
   fields that decide where its key goes: every non-secret field but `scopes`), and
   `scopePatterns: true` on a type whose scopes may be patterns (`*` is every
   bucket, collection or database it reaches).
-- `agents()`: every published agent of the org, plus your own dev pipelines (never
-  another person's), each with the nodes that need a connection. A node carries
-  its type, the `scopes` it needs (scope names and targets, such as a collection's
-  name; a connection must allow each), and `choices`: `{ user?, teams: { [teamId]:
-  connectionId }, org? }` for the levels you see. A level absent from `choices`
-  chose none.
+- `overview()`: everything these screens show, resolved by the server for you, in
+  one answer (`CredentialsOverview`):
+  - `ctx`: exactly what `context()` answers.
+  - `connections`: your own, your home team's and the workspace's (not those of
+    other teams you administer), each as `list()` shows it, with `isDefault` and
+    `usedBy` (how many of your uses resolve to it).
+  - `uses`: every published agent and app of the org, plus your own dev pipelines
+    (never another person's), one entry per node that needs a connection, sorted by
+    `agentKey` then position. Each `CredentialUse` carries `agentKey`,
+    `agentName`, `kind` (`'app'` for an `app:` key, else `'agent'`), `nodeId`,
+    `nodeTitle`, `type`, the `scopes` it needs (scope names and targets, such as a
+    collection's name; a connection must allow each), and:
+    - `using`: the connection the ladder gives you now (`credentialId`, `name`,
+      `scope`, `scopeId`, `scopeName`), or `null` when none does and the use needs
+      your attention. Read it as it is: it is the server's answer, never work it out
+      on the client.
+    - `missing`: the scopes the use needs that `using` does not allow; `[]` when
+      none, or when nothing resolves.
+    - `choice`: your own choice for this use as stored, or `null`.
+    - `options`: what the use may reach, in order: the workspace's default for the
+      type, your home team's, then each of your own that a run can use, oldest
+      first. Each `CredentialUseOption` has `selectable` (true only for your own),
+      `isDefault`, `canEdit`, and a `note` when something needs saying (`team
+      connection is used`, `your connection is used`).
 
 ## Choosing
 
-`choose(agentKey, nodeId, changes)` sets or clears one node's choice at one or
-more levels, one change per level:
+`use(agentKey, nodeId, credentialId)` sets what your own runs use for one use;
+`null` clears your choice, and the ladder answers from your default:
 
 ```typescript
-import type { NodeChoiceChange } from 'rocketride';
-
-const mine = await client.credentials.list({ scope: 'user', type: 'qdrant' });
-const changes: NodeChoiceChange[] = [{ level: { kind: 'user' }, connectionId: mine[0].id }];
-const home = who.homeTeam;
-// Also clear the home team's choice, but only where this person may change it (a team admin, or an org
-// admin): every level in one call is checked before any is kept, so one refused level refuses them all
-if (home && (who.workspaceAdmin || who.teamsAdministered.some((t) => t.id === home.id))) {
-	changes.push({ level: { kind: 'team', teamId: home.id }, connectionId: null });
-}
-const choices = await client.credentials.choose(agents[0].key, 'qdrant_1', changes);
-console.log(choices); // { user: '...', teams: {}, ... }
+const { uses } = await client.credentials.overview();
+const use = uses.find((u) => u.nodeId === 'qdrant_1')!;
+const pick = use.options.find((o) => o.selectable && o.name === 'Prod Qdrant')!;
+const chosen = await client.credentials.use(use.agentKey, use.nodeId, pick.credentialId);
+console.log(chosen); // { agentKey: '...', nodeId: 'qdrant_1', choice: '...' }
+await client.credentials.use(use.agentKey, use.nodeId, null); // back to your default
 ```
 
-A level is `{ kind: 'user' }`, `{ kind: 'team', teamId }` or `{ kind: 'org' }`;
-each level appears once. `connectionId` must be one of that level's own
-connections, active and of the node's type; `null` clears the level's choice.
-Every level and connection is checked before any choice is kept. Returns the
-node's choices as they now are.
+The connection must be your own (`user`), active, and of the use's type; any other
+is refused. Choosing your current default for the type stores nothing (it clears a
+stored choice), since the ladder gives the same answer, so `choice` comes back
+`null`. Returns `{ agentKey, nodeId, choice }` (`CredentialUseChoice`).
+
+`setDefault(credentialId)` makes a connection its level's default for its type,
+with the same roles as `update`. It returns the connection as `list()` shows it,
+with `isDefault: true`:
+
+```typescript
+const made = await client.credentials.setDefault(connectionId);
+console.log(made.isDefault); // true
+```
 
 `allow(credentialId, scopes)` adds scopes or targets to what a connection allows,
-keeping the ones it has. When a run is refused because a chosen connection lacks
+keeping the ones it has. When a run is refused because the connection a node uses lacks
 access, the refusal (`TASK_AUTH_REQUIRED`, one `missing` entry per node) names the
 connection and what it is missing, and `allow` takes exactly that. The connection
 is named only when you can view it:
@@ -129,7 +162,7 @@ try {
 	for (const entry of err.missing ?? []) {
 		// '/per-call' is a marker, not a name to allow
 		const needed = (entry.scopes ?? []).filter((s) => s !== '/per-call');
-		// Nothing allow can fix here (no connection chosen, one you cannot view, or no scope to add): the refusal stands
+		// Nothing allow can fix here (no connection to use, one you cannot view, or no scope to add): the refusal stands
 		if (!entry.credentialId || !needed.length) throw err;
 		await client.credentials.allow(entry.credentialId, needed);
 	}
@@ -181,7 +214,8 @@ console.log(created.id, created.status); // a summary; never the secret
   refused. The connection's origin is its type's; the call takes none.
 
 Returns a `CredentialSummary`: `id`, `scope`, `scopeId`, `scopeName`, `type`,
-`name`, `origin`, `status`.
+`name`, `origin`, `status`, and `isDefault` (the first connection a level adds of a
+type is its default).
 
 ### List
 
@@ -196,7 +230,8 @@ team's (your home team's, then those of the teams you administer), then the
 workspace's; within each, by type and then name. Each filter (`type`, `scope`,
 `status`) is optional. Each row carries `fields`, `scopes`, `status` (`active`,
 `disabled`, or `auth_required` for a sign-in to renew), `createdAt`, `updatedAt`,
-`canEdit`, and `usedBy` (how many node choices name it, at any level, in any agent).
+`canEdit`, `usedBy` (how many node choices name it, in any agent), and
+`isDefault` (whether it is its level's default for its type).
 
 ### Get
 
@@ -316,7 +351,9 @@ check them, as above.
 await client.credentials.delete(connectionId);
 ```
 
-Deletes the connection and every choice of it. Same roles as `update`.
+Deletes the connection and every choice of it. Same roles as `update`. A deleted
+default needs no replacing: the level's next oldest usable connection of the type
+becomes its default.
 
 ## Testing a connection
 
@@ -338,8 +375,9 @@ server that ran tests.
 ## Types
 
 Exported from `rocketride`: `ConnectionsContext`, `ConnectionsTeam`,
-`CredentialTypeInfo`, `AgentConnections`, `AgentNode`, `NodeChoices`,
-`NodeChoiceChange`, `ConnectionLevel`, `CredentialSummary`, `CredentialRecord`,
+`CredentialTypeInfo`, `CredentialsOverview`, `CredentialUse`, `CredentialUsing`,
+`CredentialUseOption`, `CredentialUseChoice`, `CredentialUseKind`
+(`'app' | 'agent'`), `CredentialSummary`, `CredentialRecord`,
 `CreateCredentialParams`, `UpdateCredentialParams`, `CredentialListFilter`,
 `CredentialScope` (`'user' | 'team' | 'org'`), `CredentialStatus`
 (`'active' | 'disabled' | 'auth_required'`), `CredentialTestResult`,

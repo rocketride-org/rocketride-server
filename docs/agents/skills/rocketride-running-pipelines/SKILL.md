@@ -76,7 +76,7 @@ state that truthfully, you have not earned the run — do the missing step inste
 `requests.get`, `readFileSync` inside the async flow — they freeze the websocket keepalive and the
 connection drops (~60s) with `Connection closed` / `Connection closed unexpectedly`. Use async
 equivalents. The client's own `ROCKETRIDE_URI` / `ROCKETRIDE_APIKEY` come from the environment
-(or `.env`), never from code; a pipeline's keys are the connections chosen for its nodes
+(or `.env`), never from code; a pipeline's keys are its nodes' connections
 (Settings > Agent Connections), or the node's own key setting for a node with no connection,
 never a `${...}` placeholder (nothing fills one).
 
@@ -96,7 +96,7 @@ Saving / publishing is billable / public — treat like an irreversible action (
 | "I'll fetch the output with get_run_result" | No such tool exists. Results come inline from `run_pipeline(inputs)`/`send_data`; run evidence is the `log_*` tools. |
 | "I'll poll once and report 'in progress'" | Poll in a loop to completion; report the final result, not a snapshot. |
 | "I'll read input() for the question" | Blocking I/O kills the event loop. Use async input / pass the question in. |
-| "I'll hardcode the key to test quickly" | The key is the connection chosen for the node; only a node with no connection takes it in its own setting. No `${...}` placeholder. |
+| "I'll hardcode the key to test quickly" | The key is the node's connection; only a node with no connection takes it in its own setting. No `${...}` placeholder. |
 | "It failed; I'll retry silently a few times" | Report the failure and ask / hand to debugging; don't burn money on silent retries. |
 | "Save to cloud since they'll probably want it" | Gate D is a choice. Don't publish/bill without an explicit yes. |
 

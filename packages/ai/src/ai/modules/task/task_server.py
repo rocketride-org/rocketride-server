@@ -6437,8 +6437,8 @@ class TaskServer(DAPBase):
             TaskError: TASK_INVALID_ARGUMENT for a malformed parameters map, a
                 root the owner cannot reach, or a pipeline writing the server's
                 ``credential`` key; TASK_ENGINE_START_FAILED for a spec that
-                cannot be keyed; TASK_AUTH_REQUIRED naming every node no keyring
-                row can be chosen for.
+                cannot be keyed; TASK_AUTH_REQUIRED naming every node the ladder
+                gives no keyring row (no usable connection of its type at any rung).
             OutOfCreditsError: A dev run whose org may not spend.
             ValueError: A pre-launch refusal (a node's variable
                 still set on the engine, the hosted policy, or on a hosted
@@ -6518,7 +6518,7 @@ class TaskServer(DAPBase):
         control.config_hash = config_hash(content)
 
         # Step 4a: each node whose service declares a credential: the keyring
-        # row a level chose for its caller, and the value its config carries under
+        # row the ladder gives its caller, and the value its config carries under
         # ``credential``. Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
         # credential never shares an IGlobal with another control. Another

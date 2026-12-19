@@ -17,8 +17,9 @@ definition still has one, is not read.
 
 A node with a `credentials` block runs on a keyring connection: its
 definition names the credential type, and its key lives in a keyring
-connection that each level (the person, a team, the workspace) chooses for
-the node per pipeline. Such a node is listed by that block, and its
+connection the ladder gives the caller's run: the one of their own they
+chose for the node, else their own default of the type, else their home
+team's, else the workspace's. Such a node is listed by that block, and its
 readiness comes from the caller's connections of the type
 (`client.credentials.list`):
 
@@ -34,8 +35,8 @@ listed by `credentials.list` too, but a run resolves by the ladder (own,
 home team, workspace), so its connections never serve the caller's runs and
 are not counted. The home team comes from `credentials.context`.
 
-It is never 'configured' (which connection a node runs on is chosen per
-pipeline, and checking that choice is not this catalog's job) and never has
+It is never 'configured' (which connection a node runs on is the ladder's
+per use, and checking it is not this catalog's job) and never has
 a `wiring`: the `.pipe` names no connection. Its setup block lists usable
 connections by id, name and level only. The reply goes to a third-party
 model, so no field value of a connection ever rides in it.
@@ -435,9 +436,9 @@ def connection_kinds(specs: Iterable[Integration]) -> List[str]:
 def _connection_setup_block(spec: Integration, state: dict) -> dict:
     """The setup block of a node that runs on a keyring connection.
 
-    It says where to add a connection of the node's type and that it must be
-    chosen for the node, and lists the caller's usable connections by id,
-    name and level only: no field value of a connection, and no secret.
+    It says where to add a connection of the node's type and which one a run
+    uses, and lists the caller's usable connections by id, name and level
+    only: no field value of a connection, and no secret.
     """
     label = spec.connection_label or spec.connection
     if state['status'] == UNAVAILABLE_HERE:
@@ -448,8 +449,10 @@ def _connection_setup_block(spec: Integration, state: dict) -> dict:
     else:
         how = (
             f'Add a new {label} connection in RocketRide: Settings > Agent Connections (your own, '
-            "your home team's or the workspace's), then choose it for this node in each agent (pipeline) "
-            'that uses it. The pipeline names no connection and the node takes no key in its config.'
+            "your home team's or the workspace's). A run uses your own default connection of the type, else "
+            "your home team's, else the workspace's; to use another of your own for this node, choose it for "
+            'the node in the agent (pipeline). The pipeline names no connection and the node takes no key in '
+            'its config.'
         )
         if spec.scopes:
             how += ' The connection must allow what this node needs (see scopes).'
@@ -496,8 +499,9 @@ def describe_state(spec: Integration, state: dict) -> dict:
     shared by every credential-aware tool result.
 
     A connection node's block is `status`, `connection` (the type), `scopes`
-    and `setup`, always: even 'connected' still needs a connection chosen
-    for the node in each pipeline. Any other node's block is `status`
+    and `setup`, always: 'connected' says a connection of the type serves
+    the caller's runs, and `setup` says which one a run uses and how to
+    choose another of their own. Any other node's block is `status`
     ('set on the node') and `setup`, naming its secret settings.
 
     No block carries `wiring`, `missing` or `candidates` any more: the

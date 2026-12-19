@@ -34,7 +34,7 @@
  */
 
 import { Answer, Question, agentConnectionsSection } from 'rocketride';
-import type { AgentConnections, AnswerError, CredentialRecord, PIPELINE_RESULT, RocketRideClient, ServiceDefinition, ServiceProperty, ServiceSummary, SUBMIT_RESULT } from 'rocketride';
+import type { AnswerError, CredentialRecord, CredentialUse, PIPELINE_RESULT, RocketRideClient, ServiceDefinition, ServiceProperty, ServiceSummary, SUBMIT_RESULT } from 'rocketride';
 
 import { isAuthRequiredRefusal, pipelineKeyOf } from '../../tools/pipelines/authRequired';
 import { listsModel, ModelFailure, modelAmong, modelSetting, type ChatModel, type ModelChoice, type ModelOffer, type ModelRequest, type ModelResponse, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
@@ -176,29 +176,29 @@ function readProviderRead(c: RocketRideClient): Promise<ProviderRead> {
 
 
 /**
- * Whether a run can use the connection for the person: active, served as saved (no `problem`), and at
- * a level a run reads (their own, their home team's or the org's; task_credentials.select_account).
+ * Whether a run can use the connection: active and served as saved (no `problem`). The overview lists
+ * only the connections a run of the person reads (their own, their home team's and the workspace's).
  */
-function usable(connection: CredentialRecord, homeTeamId: string | undefined): boolean {
-	return !connection.problem && (connection.scope !== 'team' || connection.scopeId === homeTeamId);
+function usable(connection: CredentialRecord): boolean {
+	return connection.status === 'active' && !connection.problem;
 }
 
 /** The providers, and those the person can reach: with at least one usable connection of their type. */
 interface Reach {
 	readonly all: readonly Provider[];
 	readonly reachable: readonly Provider[];
-	readonly homeTeamId: string | undefined;
+	/** The uses the person sees, each with what the server resolved it to for them (`using`). */
+	readonly uses: readonly CredentialUse[];
 	/** The providers `all` lacks because their node could not be read: the engine has them. */
 	readonly unread: readonly ProviderId[];
 }
 
-/** One read of the engine's providers and the person's connections, or null when either cannot be read. Connections are read fresh, so one added since counts. */
+/** One read of the engine's providers and the person's connections overview, or null when either cannot be read. The overview is read fresh, so a connection added since counts. */
 async function readReach(c: RocketRideClient): Promise<Reach | null> {
 	try {
-		const [{ providers: all, unread }, connections, { homeTeam }] = await Promise.all([readProviderRead(c), c.credentials.list({ status: 'active' }), c.credentials.context()]);
-		const homeTeamId = homeTeam?.id;
-		const types = new Set(connections.filter((connection) => usable(connection, homeTeamId)).map((connection) => connection.type));
-		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId, unread };
+		const [{ providers: all, unread }, { connections, uses }] = await Promise.all([readProviderRead(c), c.credentials.overview()]);
+		const types = new Set(connections.filter(usable).map((connection) => connection.type));
+		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), uses, unread };
 	} catch (err) {
 		console.log(`[agent] could not read the providers or connections: ${messageOf(err)}`);
 		return null;
@@ -235,9 +235,9 @@ const PUBLISHER = 'rocketride';
 
 /**
  * The provider's published pipeline, by its registry name: `rocketride.rocket-agent-<provider>`,
- * published to the store (`@public`) so it resolves for every org. It is also the key the server keeps every
- * level's connection choice for it under, and the agent's key in Agent Connections, so one choice
- * covers every chat and every model of the provider.
+ * published to the store (`@public`) so it resolves for every org. It is also the key the server keeps the
+ * person's connection choice for it under, and the agent's key in Agent Connections, so one choice (or
+ * the person's default for the type) covers every chat and every model of the provider.
  */
 function agentKeyOf(provider: ProviderId): string {
 	return `${PUBLISHER}.rocket-agent-${provider}`;
@@ -318,7 +318,7 @@ function failureOf(provider: Provider, cause: { thrown: unknown } | { answer: st
 	if ('thrown' in cause) {
 		if (isAuthRequiredRefusal(cause.thrown)) {
 			const section = agentConnectionsSection(pipelineKeyOf(cause.thrown) || agentKeyOf(provider.id));
-			return new ModelFailure(`Choose the agent's ${title} connection.`, { retryable: false, billed: false, key: { state: 'missing', provider: title, section } });
+			return new ModelFailure(`The agent has no ${title} connection to use.`, { retryable: false, billed: false, key: { state: 'missing', provider: title, section } });
 		}
 		const code = typeof cause.thrown === 'object' && cause.thrown !== null && 'code' in cause.thrown ? cause.thrown.code : undefined;
 		if (typeof code === 'string') return new ModelFailure(messageOf(cause.thrown), { retryable: ENGINE_GONE_CODES.has(code), billed: false });
@@ -413,7 +413,7 @@ export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatMo
 				throw new ModelFailure(`The agent broke a turn rule: ${messageOf(error)}`, { retryable: false, billed: false });
 			}
 			const provider = await providerFor(c, choice.provider);
-			// step: a connection chosen since the control started does not reach it, so a fresh send ends the
+			// step: a connection added or chosen since the control started does not reach it, so a fresh send ends the
 			// caller's own control of the pipeline first and the submit below starts another, which reads the
 			// connection again; a request this person has open on it in another chat ends with it
 			const last = o?.fresh ? lastControl.get(address) : undefined;
@@ -463,41 +463,29 @@ async function providerFor(c: RocketRideClient, id: ProviderId): Promise<Provide
 // =============================================================================
 
 /**
- * Everything the picker shows: the providers the person can reach, and whether a connection is chosen
- * for each one's published pipeline. Connections and choices are read fresh every call. A pipeline
- * the person's org has never run is not listed among their agents yet (the server records its needs
- * for the org on its first run there), so it reads 'unknown', and its first turn ends on the
- * connection card, which opens its Agent Connections page.
+ * Everything the picker shows: the providers the person can reach, and whether a connection resolves
+ * for each one's published pipeline. The overview is read fresh every call. A pipeline the person's
+ * org has never run is not listed among their uses yet (the server records its needs for the org on
+ * its first run there), so it reads 'unknown', and its first turn ends on the connection card, which
+ * opens its Agent Connections page.
  *
- * @returns One offer per reachable provider, none when nothing is reachable; null when the providers or connections cannot be read.
+ * @returns One offer per reachable provider, none when nothing is reachable; null when the providers or the overview cannot be read.
  */
 export async function readModelOffers(client: ClientGetter): Promise<ProviderOffer[] | null> {
 	const c = client();
 	if (!c) return null;
 	const reach = await readReach(c);
 	if (!reach) return null;
-	const agents = await readAgents(c);
-	return reach.reachable.map((provider) => ({ ...provider, connection: connectionOf(agents, provider.id, reach.homeTeamId), section: agentConnectionsSection(agentKeyOf(provider.id)) }));
-}
-
-/** The user's agents, or null when they cannot be read: the picker then says nothing, and the turn finds out. */
-async function readAgents(client: RocketRideClient): Promise<readonly AgentConnections[] | null> {
-	try {
-		return await client.credentials.agents();
-	} catch (err) {
-		console.log(`[agent] could not read the agents' connections: ${messageOf(err)}`);
-		return null;
-	}
+	return reach.reachable.map((provider) => ({ ...provider, connection: connectionOf(reach.uses, provider.id), section: agentConnectionsSection(agentKeyOf(provider.id)) }));
 }
 
 /**
- * Whether a level a run reads chose a connection for the provider's agent: the person's own, their
- * home team's or the org's. Another team's choice is not one their run uses. 'unknown' when the agents
- * could not be read, or the agent is not listed.
+ * Whether a connection resolves for the provider's agent for the person, as the server answered it
+ * (`using`): the server walks the ladder, so nothing is resolved here. 'unknown' when the agent's
+ * node is not listed among the person's uses.
  */
-function connectionOf(agents: readonly AgentConnections[] | null, provider: ProviderId, homeTeamId: string | undefined): ProviderOffer['connection'] {
-	const node = agents?.find((agent) => agent.key === agentKeyOf(provider))?.nodes.find((n) => n.nodeId === nodeIdOf(provider));
-	if (!node) return 'unknown';
-	const { user, teams, org } = node.choices;
-	return user || org || (homeTeamId !== undefined && teams?.[homeTeamId]) ? 'chosen' : 'missing';
+function connectionOf(uses: readonly CredentialUse[], provider: ProviderId): ProviderOffer['connection'] {
+	const use = uses.find((u) => u.agentKey === agentKeyOf(provider) && u.nodeId === nodeIdOf(provider));
+	if (!use) return 'unknown';
+	return use.using ? 'chosen' : 'missing';
 }

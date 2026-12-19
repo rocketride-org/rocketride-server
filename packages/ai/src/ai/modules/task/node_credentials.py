@@ -39,9 +39,10 @@ Nothing in the request is trusted for identity:
 2. The node is named by the engine's component id, which is its first starter's: a control that wrote other ids
    for the same shape is asked for the component at the same stack index, by the id its own pipeline wrote. The
    node must be in the control's pipeline, and its declaration (``when`` included) must name the type.
-3. The row is the one chosen for the binding's caller: for the control's own caller (and work with no caller)
-   the row the control's start chose; for any other caller the control admits, the choice ladder walked again
-   for them (their own choice, their home team's, the org's), so a person is never handed another person's row.
+3. The row is the one the ladder gives the binding's caller: for the control's own caller (and work with no
+   caller) the row the control's start resolved; for any other caller the control admits, the ladder walked again
+   for them (their own choice, their own default, their home team's, the org's), so a person is never handed
+   another person's row.
    That caller's row is held to the checks the start made of the control's own: it allows every name and target
    the node needs, and lists a target for a per-call node.
 
@@ -222,11 +223,11 @@ async def _callers_account(
     control: 'TaskControl', caller: 'AccountInfo', node_id: str, decl: Any, stored: Mapping[str, Any], scopes: Any
 ) -> Any:
     """
-    The row a start for this caller would choose for the node: their own choice, their home team's, the org's.
+    The row a start for this caller would resolve for the node: the ladder (``task_credentials.TypeLadder``).
 
-    Each level chooses only among its own rows, so the control caller's personal row, and a team's the caller is
-    not a home member of, are never reached; a caller of another org is refused before anything is read. The row
-    chosen is held to the checks the run's start made of the control's own row
+    Their own choice, else their own default, else their home team's, else the org's, so the control caller's
+    personal row, and a team's the caller is not a home member of, are never reached; a caller of another org is
+    refused before anything is read. The row is held to the checks the run's start made of the control's own row
     (:func:`~.task_credentials.resolve_credentials`): it lists a target for a per-call node, and it allows every
     name and target the node needs.
 
@@ -243,7 +244,7 @@ async def _callers_account(
         The row (``keyring.AccountRef``).
 
     Raises:
-        ChannelRefused: ``unavailable`` when no level of theirs chose a usable row, it is not the one the node's
+        ChannelRefused: ``unavailable`` when no rung of their ladder has a usable row, it is not the one the node's
             config names, or it does not allow what the node needs.
     """
     from ai.account.models import home_team

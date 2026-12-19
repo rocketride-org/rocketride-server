@@ -179,15 +179,15 @@ own beside `message`, so a client never reads them out of the prose:
 	"request_seq": 3,
 	"command": "execute",
 	"success": false,
-	"message": "The pipeline needs a credential for \"llm_openai_1\" (openai: none_chosen: choose a OpenAI connection)",
+	"message": "The pipeline needs a credential for \"llm_openai_1\" (openai: no OpenAI connection yet: create one)",
 	"code": "TASK_AUTH_REQUIRED",
 	"missing": [
 		{
 			"node": "llm_openai_1",
 			"type": "openai",
-			"reason": "none_chosen",
+			"reason": "no credential of this type",
 			"scopes": [],
-			"text": "\"llm_openai_1\" (openai: none_chosen: choose a OpenAI connection)"
+			"text": "\"llm_openai_1\" (openai: no OpenAI connection yet: create one)"
 		}
 	],
 	"trace": { "file": "task_credentials.py", "lineno": 2609 }

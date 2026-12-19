@@ -135,7 +135,7 @@ export function getChatPipeline() {
 
 /**
  * Gives the chat pipeline's LLM node its connection: a keyring connection made
- * from the env key, chosen for the node at the person's own level.
+ * from the env key, chosen for the node as the person's own choice (`use`).
  *
  * The choice is kept under the key the run reads it under: a dev run's
  * `dev:<project id>`, where the project id is the `token` override when the
@@ -162,10 +162,11 @@ export async function connectChatLLM(client: RocketRideClient, projectId: string
 		await client.credentials.delete(created.id);
 	};
 	try {
-		await client.credentials.choose(`dev:${projectId}`, component.id, [{ level: { kind: 'user' }, connectionId: created.id }]);
+		// The person's own choice for this use: an older connection of theirs of the type (their default) is not used
+		await client.credentials.use(`dev:${projectId}`, component.id, created.id);
 	} catch (err) {
 		// The connection was made but never chosen: it goes, so a failed setup
-		// leaves nothing behind. The choose failure stays the one thrown; a
+		// leaves nothing behind. The use failure stays the one thrown; a
 		// removal that fails too is reported by the connection's id (never the key)
 		try {
 			await remove();

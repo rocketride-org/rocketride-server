@@ -39,9 +39,9 @@ engine. This module is the one door between the server and that store:
   so people can manage their credentials in it: add, change, allow more on,
   delete and list (``rrext_credentials`` ``create``, ``update``, ``allow``,
   ``delete`` and ``list``; the Add connection form is ``create``). Optional,
-  and checked per subcommand: a registered backend serves choosing
-  (``agents``, ``choose``, ``test``) with none of the five, and each
-  management subcommand whose calls it lacks is refused.
+  and checked per subcommand: a registered backend serves ``overview``,
+  ``use`` and ``test`` with none of the five, and each management subcommand
+  whose calls it lacks is refused.
 - :func:`set_keyring_backend` and :func:`keyring_backend`: registration. The
   backend may be registered after the server starts, so every caller reads it
   at the moment it needs it.
@@ -244,9 +244,12 @@ class KeyringBackend(Protocol):
     A keyring store: the server's database in the cloud, a file on OSS.
 
     Every method is synchronous. A choice is one level's (a person's, a
-    team's or the org's) row for one node of one pipeline; each level chooses
-    only among its own rows, and a run walks the levels. A requirement is
-    what one node of a pipeline needs: its credential type and scopes.
+    team's or the org's) row under a pipeline key and a node id; each level
+    chooses only among its own rows. The server keeps two kinds: a person's
+    choice for one node of one pipeline, and a level's default per type
+    (``task_credentials.DEFAULT_KEY`` with the type as the node id). A store
+    keeps both alike and needs to know neither. A requirement is what one
+    node of a pipeline needs: its credential type and scopes.
     """
 
     def get(self, row_id: str) -> Optional[AccountRef]:
@@ -273,7 +276,10 @@ class KeyringBackend(Protocol):
             provider: The credential type.
 
         Returns:
-            Their own rows first, then their home team's, then the org's.
+            Their own rows first, then their home team's, then the org's;
+            within each level OLDEST FIRST (creation order, ties by a stable
+            key of the store's): a level with no default set defaults to its
+            first row here (``task_credentials.level_default``).
         """
         ...
 
@@ -326,9 +332,8 @@ class KeyringBackend(Protocol):
         """
         The row one level chose for one node of one pipeline.
 
-        One level only: the walk from a person's own choice to their home
-        team's to the org's is the caller's (``task_credentials.select_account``),
-        one call per level.
+        One level only: the ladder that reads a person's choice and each
+        level's default is the caller's (``task_credentials.TypeLadder``).
 
         Args:
             org_id: The org.
@@ -382,7 +387,10 @@ class KeyringBackend(Protocol):
 
     def choices_of(self, *, org_id: str, row_id: str) -> int:
         """
-        How many node choices name one row: every level's, in every pipeline.
+        How many choices name one row: every level's, under every pipeline key.
+
+        A default (``task_credentials.DEFAULT_KEY``) is a choice too, and counted
+        here; the server leaves it out of what it counts as uses.
 
         Args:
             org_id: The caller's org: a row of another org counts none.
@@ -445,7 +453,7 @@ class KeyringBackend(Protocol):
             ``scopes``, ``title``, ``pipeline``, ``recorded_by`` (the
             person's id, or None for rows nobody recorded) and
             ``updated_at``. Every recorder's rows are answered: who is shown
-            which is the server's rule (``rrext_credentials`` ``agents``),
+            which is the server's rule (``rrext_credentials`` ``overview``),
             not the store's.
         """
         ...

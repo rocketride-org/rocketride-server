@@ -500,7 +500,7 @@ export function undoParts(state: 'ready' | 'waiting' | { unavailable: string }):
  * The request for a connection the model needs. The turn's answer row shows its question.
  */
 export function keyRequest({ provider, section, state }: KeyTrouble): NeedsInputRequest {
-	const question = state === 'missing' ? `The agent has no ${provider} connection to use. Choose one in Agent Connections, then press Continue.` : `${provider} refused the key in the agent's connection. Fix it in Agent Connections, then press Continue.`;
+	const question = state === 'missing' ? `The agent has no ${provider} connection to use. Add one in Agent Connections, then press Continue.` : `${provider} refused the key in the agent's connection. Fix it in Agent Connections, then press Continue.`;
 	return { id: crypto.randomUUID().slice(0, 8), kind: 'connection', question, section };
 }
 
