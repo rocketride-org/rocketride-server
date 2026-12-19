@@ -712,6 +712,7 @@ class OpenPipe:
     stream_high: int = -1
     stream_bracket: Any = None
     stream_timer: Any = None
+    last_activity: float = field(default_factory=lambda: time.monotonic())
 
 
 # ==== The engine a spec runs on ==================================================

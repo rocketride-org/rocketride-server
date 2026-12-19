@@ -3987,3 +3987,57 @@ async def test_use_skips_control_terminated_during_wait_for_running_without_leak
     )
     assert result['reused'] is False and result['token'] != first.control_id
     assert result['ignored'] == []
+
+
+@pytest.mark.asyncio
+async def test_ttl_does_not_release_control_while_open_pipe_is_within_reap_timeout(catalog, engines, clock):
+    """An open pipe holds a short-ttl control alive between writes up to CONST_DATA_PIPE_TIMEOUT (R04-C04-08-b1)."""
+    from ai.modules.task.commands.cmd_data import DataCommands
+
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=10)
+    control.task._send_data = AsyncMock(
+        side_effect=[
+            {'body': {'pipeId': 1, 'traceId': '1.1.1'}},
+            {'body': {'ok': True}},
+            {'body': {'text': ['done']}},
+        ]
+    )
+    conn = DataCommands.__new__(DataCommands)
+    conn._server = ts
+    conn._account_info = _account('user-a')
+    conn._connection_id = 1
+    conn._session_epoch = 0
+    conn._transport = None
+    conn.get_control = lambda req, perm='': ts.control_by_id(
+        (req.get('arguments') or {}).get('token') or '', conn._account_info, perm or None
+    )
+    conn._require_credit = AsyncMock()
+    conn.debug_message = MagicMock()
+    conn.build_response = lambda req, body=None: {'body': body}
+
+    await DataCommands.on_rrext_process(
+        conn, {'command': 'rrext_process', 'arguments': {'token': control.control_id, 'subcommand': 'open'}}
+    )
+    # Pause 50s (> ttl=10, < CONST_DATA_PIPE_TIMEOUT=60): still alive
+    clock.advance(50)
+    await ts._ttl_cycle()
+    assert control.key in ts._task_control
+
+    # Write refreshes OpenPipe.last_activity, so surviving past the original 60s mark works
+    await DataCommands.on_rrext_process(
+        conn,
+        {
+            'command': 'rrext_process',
+            'arguments': {'token': control.control_id, 'subcommand': 'write', 'pipeId': 1, 'traceId': '1.1.1', 'data': b'x'},
+        },
+    )
+    clock.advance(55)  # t=105 (55s after write < 60s reap timeout)
+    await ts._ttl_cycle()
+    assert control.key in ts._task_control
+
+    # Past CONST_DATA_PIPE_TIMEOUT (t=110 = 60s after write), abandoned pipe no longer holds the control
+    clock.advance(5)
+    await ts._ttl_cycle()
+    await asyncio.gather(*list(ts._ttl_stops))
+    assert control.key not in ts._task_control

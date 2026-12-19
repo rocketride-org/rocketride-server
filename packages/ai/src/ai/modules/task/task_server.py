@@ -114,6 +114,7 @@ from ai.constants import (
     CONST_ENGINE_RESTART_BACKOFF,
     CONST_ENGINE_RESTART_MAX_PER_HOUR,
     CONST_TTL_CHECK,
+    CONST_DATA_PIPE_TIMEOUT,
     CONST_TTL_MIN_SLEEP,
     CONST_MAX_UNAUTHED_CONNS_PER_IP,
     CONST_MAX_UNAUTHED_IPS,
@@ -1451,6 +1452,24 @@ class TaskServer(DAPBase):
             deadline = now - idle + control.ttl
             if deadline > now:
                 heapq.heappush(self._control_expiry, (deadline, gen, key))
+                continue
+
+            # An open pipe on a live engine is a request in flight between
+            # frames while the engine still holds it, bounded by the engine's
+            # zombie-pipe reap timeout (CONST_DATA_PIPE_TIMEOUT) so an abandoned
+            # pipe cannot hold a control past its reap (R04-C04-08-b1).
+            live_pipe_until = max(
+                (
+                    record.last_activity + CONST_DATA_PIPE_TIMEOUT
+                    for held in control.open_pipes.values()
+                    for record in held
+                    if record.engine.is_live
+                ),
+                default=0.0,
+            )
+            if live_pipe_until > now:
+                recheck = max(min(live_pipe_until, now + max(control.ttl, CONST_TTL_MIN_SLEEP)), now + CONST_TTL_MIN_SLEEP)
+                heapq.heappush(self._control_expiry, (recheck, gen, key))
                 continue
 
             # Its own idle time reached its ttl: release this hold only.

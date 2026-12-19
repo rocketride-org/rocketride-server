@@ -745,6 +745,8 @@ class DataCommands(DAPConn):
             ):
                 _stream_settled(frame.record)
             control.end_request()
+            if frame.record is not None:
+                frame.record.last_activity = control.last_activity
             # The engine the frame went to dates its idle time from it, at the
             # instant the control's own clock just took: a pipe finishing on an
             # engine a restart moved the control off keeps that engine from
@@ -802,6 +804,7 @@ class DataCommands(DAPConn):
                 trace_id=trace_id,
                 correlation_id=frame.correlation_id,
                 opener=opener,
+                last_activity=control.last_activity,
             )
         )
         control.stats.totalCount += 1
