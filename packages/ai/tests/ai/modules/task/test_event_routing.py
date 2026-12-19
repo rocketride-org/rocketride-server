@@ -160,6 +160,31 @@ async def test_a_late_event_within_the_grace_still_reaches_its_owner_stamped_lat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('shared', [True, False])
+async def test_a_late_event_within_grace_reaches_owner_after_move_off_engine(catalog, engines, shared):
+    """After a move drops A's hold on the old engine, A's late event still routes to A only (R04-C04-07-b1)."""
+    ts = _server()
+    a, b = await _two_holders(ts, shared=shared)
+    old_engine = a.task
+    task_events, ops = _capture(ts)
+    _unlogged(old_engine)
+    ref = old_engine.trace_ref(7)
+    ts.trace_owners.claim(ref, a.key, 11)
+    ts.trace_owners.release(ref)
+    old_engine.release(a.key)
+    assert a.key not in old_engine.holds and b.key in old_engine.holds
+
+    await old_engine._forward_task_event(EVENT_TYPE.SSE, {'event': 'apaevt_sse', 'body': {'traceId': 7, 'type': 'x'}})
+
+    ops.assert_not_awaited()
+    task_events.assert_awaited_once()
+    kwargs = task_events.await_args.kwargs
+    assert kwargs['key'] == a.key and kwargs['opener'] == 11
+    assert kwargs['event']['body']['controlId'] == a.key and kwargs['event']['body']['late'] is True
+    assert old_engine._event_masking_keys({'traceId': 7}) == [a.key]
+
+
+@pytest.mark.asyncio
 async def test_an_event_of_a_released_tree_goes_to_ops_on_a_shared_engine_never_to_the_next_holder(catalog, engines):
     ts = _server()
     a, _b = await _two_holders(ts, shared=True)

@@ -3722,7 +3722,7 @@ class TaskEngine(DAPBase):
         if isinstance(trace_id, int) and not isinstance(trace_id, bool):
             owners = getattr(self._server, 'trace_owners', None)
             owner = owners.owner(self.trace_ref(trace_id)) if owners is not None else None
-            if owner is not None and owner.control_key in getattr(self, '_holds', ()):
+            if owner is not None and (owner.control_key in getattr(self, '_holds', ()) or owner.late):
                 return [owner.control_key]
         return self.masking_keys()
 
@@ -5052,9 +5052,14 @@ class TaskEngine(DAPBase):
         holders = [(key, None, False) for key in self._holds if self._runs_here(key)]
         trace_id = body.get('traceId')
         if isinstance(trace_id, str) and trace_id:
-            # Step 1: a pipe-tagged event goes to the tree's owner, the opener first
+            # Step 1: a pipe-tagged event goes to the tree's owner, the opener first.
+            # Inside the post-close grace, a late event from this engine's own tree
+            # still reaches its owning control even after a promotion/restart moved
+            # that control's hold onto another engine (R04-C04-07-b1).
             owner = self._server.trace_owners.owner(trace_id)
-            if owner is not None and owner.control_key in self._holds:
+            if owner is not None and (
+                owner.control_key in self._holds or (owner.late and self._own_trace(trace_id) is not None)
+            ):
                 return [(owner.control_key, owner.conn_id, owner.late)]
             # Step 2: an unknown or released tree: on a private engine every
             # binding is the owner's (a scan source's own getPipe has no
