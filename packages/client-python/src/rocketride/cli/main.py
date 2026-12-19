@@ -333,12 +333,12 @@ def setup_parser() -> argparse.ArgumentParser:
     upload_parser.add_argument('files', nargs='+', help='Files, wildcards, or directories to upload')
     upload_parser.add_argument(
         '--pipeline',
-        default=os.getenv('ROCKETRIDE_PIPELINE'),
+        default=None,
         help='Pipeline file to start new task (can use ROCKETRIDE_PIPELINE in .env or env var)',
     )
     upload_parser.add_argument(
         '--token',
-        default=os.getenv('ROCKETRIDE_TOKEN'),
+        default=None,
         help='Existing task token to use for uploads (can use ROCKETRIDE_TOKEN in .env or env var)',
     )
     upload_parser.add_argument(

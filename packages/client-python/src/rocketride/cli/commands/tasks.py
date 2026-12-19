@@ -159,8 +159,30 @@ async def run_upload(args) -> int:
     except Exception as error:  # noqa: BLE001
         find_error = error
 
+    # Resolve --pipeline vs --token: an explicit CLI flag overrides the other
+    # option's environment default; passing both on the CLI is refused.
+    pipeline_from_cli = args.pipeline is not None
+    token_from_cli = args.token is not None
+    if pipeline_from_cli and token_from_cli:
+        pipeline: Optional[str] = args.pipeline
+        token: Optional[str] = args.token
+    elif pipeline_from_cli:
+        pipeline = args.pipeline
+        token = None
+    elif token_from_cli:
+        pipeline = None
+        token = args.token
+    else:
+        pipeline = os.getenv('ROCKETRIDE_PIPELINE')
+        token = os.getenv('ROCKETRIDE_TOKEN')
+
     async def action(out: Output) -> int:
-        if not args.pipeline and not args.token:
+        if pipeline_from_cli and token_from_cli:
+            return out.fail(
+                'Cannot specify both --pipeline and --token for the upload command',
+                'pass --pipeline to start a fresh run, or --token to upload to an existing task',
+            )
+        if not pipeline and not token:
             return out.fail(
                 'Either --pipeline or --token must be specified for the upload command',
                 'pass one of them or set ROCKETRIDE_PIPELINE/ROCKETRIDE_TOKEN in .env',
@@ -210,11 +232,11 @@ async def run_upload(args) -> int:
         client = await connect_client(args.uri, args.apikey, on_event=on_event)
 
         # step: resolve the task token (start a pipeline when asked to)
-        task_token = args.token
-        manage_pipeline = bool(args.pipeline) and not args.token
+        task_token = token
+        manage_pipeline = bool(pipeline) and not token
         terminate_pipeline = False
         if manage_pipeline:
-            pipeline_config = load_pipeline_config(args.pipeline)
+            pipeline_config = load_pipeline_config(pipeline)
             # Keep the pipeline's own project_id so chosen Agent Connections (dev:<project_id>)
             # resolve; only mint an upload-<uuid> id when a dict pipeline omits project_id.
             use_kwargs: Dict[str, Any] = {
@@ -285,4 +307,5 @@ async def run_upload(args) -> int:
     # The pipeline file and the files to upload are the local inputs a --json=FILE must not name: the
     # arguments as typed first (so a refusal names a file as it was typed), then every file a folder
     # or pattern came to
-    return await run_cli_command(args, action, inputs=[args.pipeline, *(args.files or []), *found.files])
+    protected_pipeline = pipeline if (pipeline and (pipeline_from_cli or not token)) else None
+    return await run_cli_command(args, action, inputs=[protected_pipeline, *(args.files or []), *found.files])

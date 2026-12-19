@@ -381,3 +381,141 @@ describe('rocketride upload --pipeline: preserves project_id for connection choi
 		expect(terminated).toEqual(['=control/test-upload']);
 	});
 });
+
+describe('rocketride upload: --pipeline vs --token precedence', () => {
+	const savedEnv = { token: process.env.ROCKETRIDE_TOKEN, pipeline: process.env.ROCKETRIDE_PIPELINE };
+
+	beforeEach(() => {
+		delete process.env.ROCKETRIDE_TOKEN;
+		delete process.env.ROCKETRIDE_PIPELINE;
+	});
+
+	afterEach(() => {
+		if (savedEnv.token === undefined) delete process.env.ROCKETRIDE_TOKEN;
+		else process.env.ROCKETRIDE_TOKEN = savedEnv.token;
+		if (savedEnv.pipeline === undefined) delete process.env.ROCKETRIDE_PIPELINE;
+		else process.env.ROCKETRIDE_PIPELINE = savedEnv.pipeline;
+	});
+
+	async function runRaw(...args: string[]): Promise<void> {
+		const program = new Command();
+		registerTaskCommands(program);
+		await program.parseAsync(['upload', ...args], { from: 'user' });
+	}
+
+	function stubClientWithUse() {
+		const used: unknown[] = [];
+		const tokens: string[] = [];
+		const connect = jest.spyOn(common, 'connectClient').mockImplementation(async () => {
+			return {
+				use: jest.fn(async (opts: unknown) => {
+					used.push(opts);
+					return { token: 'started-token' };
+				}),
+				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>, token: string) => {
+					tokens.push(token);
+					return files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }));
+				}),
+				terminate: jest.fn(async () => undefined),
+			} as unknown as RocketRideClient;
+		});
+		return { used, tokens, connect };
+	}
+
+	it('honors explicit --pipeline even when ROCKETRIDE_TOKEN is set in env', async () => {
+		process.env.ROCKETRIDE_TOKEN = 'env-token';
+		const file = write('a.txt');
+		const missingPipe = path.join(workDir, 'does-not-exist.pipe');
+		const { tokens } = stubClientWithUse();
+
+		await runRaw('--pipeline', missingPipe, file);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(tokens).toEqual([]);
+	});
+
+	it('starts the pipeline when --pipeline is explicit and ROCKETRIDE_TOKEN is set in env', async () => {
+		process.env.ROCKETRIDE_TOKEN = 'env-token';
+		const file = write('a.txt');
+		const pipe = write('p.pipe', JSON.stringify({ components: [] }));
+		const { used, tokens } = stubClientWithUse();
+
+		await runRaw('--pipeline', pipe, file);
+
+		expect(process.exitCode).toBe(0);
+		expect(used).toHaveLength(1);
+		expect(tokens).toEqual(['started-token']);
+	});
+
+	it('honors explicit --token even when ROCKETRIDE_PIPELINE is set in env', async () => {
+		process.env.ROCKETRIDE_PIPELINE = path.join(workDir, 'does-not-exist.pipe');
+		const file = write('a.txt');
+		const { used, tokens } = stubClientWithUse();
+
+		await runRaw('--token', 'cli-token', file);
+
+		expect(process.exitCode).toBe(0);
+		expect(used).toHaveLength(0);
+		expect(tokens).toEqual(['cli-token']);
+	});
+
+	it('refuses when both --pipeline and --token are passed explicitly', async () => {
+		const file = write('a.txt');
+		const pipe = write('p.pipe', JSON.stringify({ components: [] }));
+		const { connect } = stubClientWithUse();
+
+		await runRaw('--pipeline', pipe, '--token', 'cli-token', file);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(connect).not.toHaveBeenCalled();
+		expect(errors.join('\n')).toContain('Cannot specify both --pipeline and --token');
+	});
+
+	it('protects explicit --pipeline from --json overwrite even when --token is also passed', async () => {
+		const file = write('a.txt');
+		const original = JSON.stringify({ components: [] });
+		const pipe = write('p.pipe', original);
+		const { connect } = stubClientWithUse();
+
+		await runRaw('--pipeline', pipe, '--token', 'cli-token', `--json=${pipe}`, file);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(connect).not.toHaveBeenCalled();
+		expect(fs.readFileSync(pipe, 'utf8')).toBe(original);
+	});
+
+	it('falls back to ROCKETRIDE_TOKEN over ROCKETRIDE_PIPELINE when neither flag is passed', async () => {
+		process.env.ROCKETRIDE_TOKEN = 'env-token';
+		process.env.ROCKETRIDE_PIPELINE = write('p.pipe', JSON.stringify({ components: [] }));
+		const file = write('a.txt');
+		const { used, tokens } = stubClientWithUse();
+
+		await runRaw(file);
+
+		expect(process.exitCode).toBe(0);
+		expect(used).toHaveLength(0);
+		expect(tokens).toEqual(['env-token']);
+	});
+
+	it('starts ROCKETRIDE_PIPELINE from env when only ROCKETRIDE_PIPELINE is set', async () => {
+		process.env.ROCKETRIDE_PIPELINE = write('p.pipe', JSON.stringify({ components: [] }));
+		const file = write('a.txt');
+		const { used, tokens } = stubClientWithUse();
+
+		await runRaw(file);
+
+		expect(process.exitCode).toBe(0);
+		expect(used).toHaveLength(1);
+		expect(tokens).toEqual(['started-token']);
+	});
+
+	it('refuses when neither flags nor env vars provide pipeline or token', async () => {
+		const file = write('a.txt');
+		const { connect } = stubClientWithUse();
+
+		await runRaw(file);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(connect).not.toHaveBeenCalled();
+	});
+});
