@@ -829,6 +829,8 @@ class FilesystemStore(IStore):
             raise ValueError(f'Invalid filesystem URL: {url}')
 
         raw = url[len('filesystem://') :]
+        if '\x00' in raw:
+            raise ValueError('Filesystem store URL path must not contain NUL bytes')
         if not raw or not Path(raw).is_absolute():
             raise ValueError(f'Filesystem store URL requires an absolute path: filesystem://{store_display_name(raw)}')
 

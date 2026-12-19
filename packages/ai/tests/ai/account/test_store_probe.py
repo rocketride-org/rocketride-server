@@ -667,6 +667,13 @@ def test_filesystem_probe_and_sweeper_convert_symlink_loop_runtime_error(tmp_pat
     assert 'RuntimeError: Symlink loop from' in exc.value.reason
 
 
+def test_filesystem_constructor_rejects_nul_bytes(tmp_path):
+    """A filesystem URL containing a NUL byte is rejected at construction with ValueError."""
+    bad_root = f'{tmp_path.as_posix()}/bad\x00store'
+    with pytest.raises(ValueError, match='NUL'):
+        FilesystemStore(f'filesystem://{bad_root}')
+
+
 def test_filesystem_sweeper_and_probe_share_one_canonical_root(tmp_path, monkeypatch):
     """Redirecting a symlink after first resolution cannot split sweeper and operational roots."""
     if sys.platform == 'win32':

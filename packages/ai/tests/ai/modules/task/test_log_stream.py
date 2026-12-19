@@ -109,6 +109,20 @@ def open_session(reader):
     return LogEventStream(_StubClient(reader), PROJECT, SOURCE)
 
 
+def make_monotonic_stamp(step: float = 0.01):
+    """Wrap make_stamp with a strictly-increasing clock anchored behind now so seeks never collide on coarse clocks."""
+    base_stamp, raise_floor, state = make_stamp()
+    clock = [time.time() - 60.0]
+
+    def stamp(message, *, event_time=None):
+        if event_time is None:
+            clock[0] += step
+            event_time = clock[0]
+        return base_stamp(message, event_time=event_time)
+
+    return stamp, raise_floor, state
+
+
 async def seed_rich(istore, spool_root, monkeypatch):
     """
     One completed run exercising the whole codec across several segments:
@@ -118,7 +132,7 @@ async def seed_rich(istore, spool_root, monkeypatch):
     # Tiny seal size forces multiple segments (and thus keyframes + the
     # same-segment-only delta rule) out of a small event count.
     monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 700)
-    stamp, raise_floor, _ = make_stamp()
+    stamp, raise_floor, _ = make_monotonic_stamp()
     writer = await open_writer(istore, spool_root, stamp, raise_floor)
 
     # Trace 7 opens near the start and closes near the end (cross-segment).
@@ -346,13 +360,7 @@ class TestSeededReads:
         # Anchored just BEHIND now: retention and the backstop seal judge
         # segment times against the real clock, so a synthetic epoch would
         # read as ancient and be sealed/evicted out of the stream.
-        base_stamp, raise_floor, _ = make_stamp()
-        clock = [time.time() - 60.0]
-
-        def stamp(message, *, event_time=None):
-            clock[0] += 1.0
-            return base_stamp(message, event_time=clock[0])
-
+        stamp, raise_floor, _ = make_monotonic_stamp(step=1.0)
         writer = await open_writer(istore, spool_root, stamp, raise_floor)
 
         def emit(ev):
@@ -430,7 +438,7 @@ class TestSeededReads:
     async def test_get_traces_open_across_seal_keeps_begin_seq_and_calls(self, istore, spool_root, monkeypatch):
         """A trace open across a segment seal keeps its true beginSeq, beginTime, and call count (R14-C03-03-b2)."""
         monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 700)
-        stamp, raise_floor, _ = make_stamp()
+        stamp, raise_floor, _ = make_monotonic_stamp()
         writer = await open_writer(istore, spool_root, stamp, raise_floor)
 
         # Trace 7 opens, enters once, then forces a seal while still inside the frame, then enters again and ends.
@@ -510,7 +518,7 @@ class TestSeededReads:
     async def test_get_traces_includes_sse_only_segment_in_touched(self, istore, spool_root, monkeypatch):
         """An SSE-only segment for a seeded open trace is added to touched without incrementing calls."""
         monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 700)
-        stamp, raise_floor, _ = make_stamp()
+        stamp, raise_floor, _ = make_monotonic_stamp()
         writer = await open_writer(istore, spool_root, stamp, raise_floor)
 
         writer.append(stamp(flow_op('begin', pid=7, component='loader')))

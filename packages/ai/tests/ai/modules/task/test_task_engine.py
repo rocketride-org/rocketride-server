@@ -3658,6 +3658,19 @@ def test_cap_trace_payload_measures_utf8_bytes_not_ascii_escapes():
     assert len(_json.dumps(capped, ensure_ascii=False).encode('utf-8')) <= CONST_TRACE_PAYLOAD_CAP
 
 
+def test_cap_trace_payload_measures_lone_surrogates_as_ascii_escaped():
+    """Lone-surrogate traces expand to \\uXXXX escapes when serialized and must not bypass the 1 MB cap."""
+    import json as _json
+
+    blob = {'data': '\ud800' * 200_000}
+    expected_bytes = len(_json.dumps(blob, ensure_ascii=True).encode('utf-8'))
+    assert expected_bytes > CONST_TRACE_PAYLOAD_CAP
+    capped = cap_trace_payload(blob)
+    assert capped['truncated'] is True
+    assert capped['originalBytes'] == expected_bytes
+    assert len(_json.dumps(capped, ensure_ascii=True).encode('utf-8')) <= CONST_TRACE_PAYLOAD_CAP
+
+
 # ---------------------------------------------------------------------------
 # on_event: pipeline activity
 # ---------------------------------------------------------------------------
@@ -4324,6 +4337,16 @@ async def test_refusal_warning_becomes_exit_message_when_no_exit_event():
     assert t._status.exitMessage == (
         'Refusing to run: node_a and node_b cannot be installed together: six==1.* vs six==2.'
     )
+
+
+@pytest.mark.asyncio
+async def test_refusal_warning_after_running_does_not_become_exit_message():
+    """A warning starting with Refusing to run emitted by a running task is not reused as exitMessage on later failure."""
+    t = _exit_task()
+    t._status.warnings = ['Warning*Refusing to run: transient node check*/srv/node.py:512']
+    await TaskEngine._apply_process_exit_code(t, 1, t._stop_reason, was_running=True)
+    assert t._status.exitCode == 1
+    assert t._status.exitMessage == 'Stopped'
 
 
 @pytest.mark.asyncio

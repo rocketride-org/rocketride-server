@@ -688,9 +688,10 @@ def _dumps_jsonl(value: Any) -> str:
     text = json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str)
     try:
         text.encode('utf-8')
-        return text
     except UnicodeEncodeError:
         return json.dumps(value, ensure_ascii=True, separators=(',', ':'), default=str)
+    # Escape Unicode line/paragraph/next-line separators so JSONL records never split under splitlines() or JS parsers.
+    return text.replace('\u2028', '\\u2028').replace('\u2029', '\\u2029').replace('\u0085', '\\u0085')
 
 
 def _utf8_json_bytes(value: Any) -> int:
@@ -2702,7 +2703,7 @@ class RunLogReader:
         except Exception:
             return []
         text = raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
-        return [line for line in text.splitlines() if line.strip()]
+        return [line for line in text.split('\n') if line.strip()]
 
     # -------------------------------------------------------------------------
     # RAW SEGMENT FETCH (DVR v2 bulk path)

@@ -2332,3 +2332,38 @@ async def test_writer_stores_non_ascii_as_utf8_within_cap_and_reader_counts_utf8
     page = await reader.read(from_seq=e1['body']['logSeq'], max_bytes=4_000)
     assert [e['body']['logSeq'] for e in page['events']] == [e1['body']['logSeq']]
     assert page['nextSeq'] == e2['body']['logSeq']
+
+
+@pytest.mark.asyncio
+async def test_writer_and_reader_preserve_unicode_line_separators_across_store_reads(istore, spool_root, monkeypatch):
+    """U+2028, U+2029, and U+0085 stay escaped on disk and round-trip intact through store-backed read()."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+    payloads = [
+        'first\u2028second',
+        'para\u2029break',
+        'nel\u0085next',
+        'ordinary-日本語-text',
+    ]
+    for text in payloads:
+        writer.append(stamp(output_event(text)))
+    assert writer._active_path is not None
+    assert writer._active_bytes == os.path.getsize(writer._active_path)
+
+    raw_text = open(writer._active_path, encoding='utf-8').read()
+    for sep in ('\u2028', '\u2029', '\u0085'):
+        assert sep not in raw_text
+    assert '日本語' in raw_text
+
+    await writer.end_run('ok')
+    await writer._drain_uploads()
+
+    for name in os.listdir(spool_root):
+        os.remove(os.path.join(spool_root, name))
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    events = (await reader.read())['events']
+    outputs = [e['body']['output'] for e in events if e.get('event') == 'output']
+    assert outputs == payloads
