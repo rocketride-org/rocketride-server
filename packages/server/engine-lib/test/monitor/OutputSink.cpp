@@ -37,6 +37,10 @@
 #include <io.h>
 #include <sys/stat.h>
 #else
+#include <poll.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -301,6 +305,125 @@ TEST_CASE("monitor::sink::reader") {
         REQUIRE(got == "first\nsecond half\n");
     }
 }
+
+#if !ROCKETRIDE_PLAT_WIN
+namespace {
+struct ChildResult {
+    int status = 0;
+    std::string out;
+    std::string err;
+};
+
+ChildResult runEngineSnippet(const std::string &pyCode) {
+    const std::string exe =
+        std::string{_ts(application::execDir() / "engine").c_str()};
+    int outPipe[2]{-1, -1};
+    int errPipe[2]{-1, -1};
+    REQUIRE(::pipe(outPipe) == 0);
+    REQUIRE(::pipe(errPipe) == 0);
+
+    const pid_t pid = ::fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        struct rlimit rl {0, 0};
+        ::setrlimit(RLIMIT_CORE, &rl);
+        ::dup2(outPipe[1], STDOUT_FILENO);
+        ::dup2(errPipe[1], STDERR_FILENO);
+        ::close(outPipe[0]);
+        ::close(outPipe[1]);
+        ::close(errPipe[0]);
+        ::close(errPipe[1]);
+        char *const argv[] = {const_cast<char *>(exe.c_str()),
+                              const_cast<char *>("-c"),
+                              const_cast<char *>(pyCode.c_str()),
+                              const_cast<char *>("--monitor=app"), nullptr};
+        ::execv(exe.c_str(), argv);
+        ::_exit(127);
+    }
+
+    ::close(outPipe[1]);
+    ::close(errPipe[1]);
+
+    ChildResult res;
+    pollfd fds[2] = {{outPipe[0], POLLIN, 0}, {errPipe[0], POLLIN, 0}};
+    int openFds = 2;
+    char buf[4096];
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (openFds > 0 && std::chrono::steady_clock::now() < deadline) {
+        const int r = ::poll(fds, 2, 100);
+        if (r <= 0) continue;
+        for (int i = 0; i < 2; ++i) {
+            if (fds[i].fd < 0 || !fds[i].revents) continue;
+            ssize_t n = 0;
+            do {
+                n = ::read(fds[i].fd, buf, sizeof(buf));
+            } while (n < 0 && errno == EINTR);
+            if (n > 0) {
+                (i == 0 ? res.out : res.err)
+                    .append(buf, static_cast<size_t>(n));
+            } else {
+                ::close(fds[i].fd);
+                fds[i].fd = -1;
+                --openFds;
+            }
+        }
+    }
+    for (auto &p : fds)
+        if (p.fd >= 0) ::close(p.fd);
+
+    bool exited = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const pid_t w = ::waitpid(pid, &res.status, WNOHANG);
+        if (w == pid) {
+            exited = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!exited) {
+        ::kill(pid, SIGKILL);
+        while (::waitpid(pid, &res.status, 0) < 0 && errno == EINTR) {
+        }
+        FAIL("engine child did not exit within timeout");
+    }
+    return res;
+}
+}  // namespace
+
+// R14-C05-03-b1: os.abort() must not terminate the process before the signal
+// listener drains the output sink's held partial line and writes >EXIT
+TEST_CASE("monitor::sink::abort") {
+    const auto enginePath = application::execDir() / "engine";
+    if (!file::exists(enginePath)) {
+        WARN("engine binary not found next to engtest; skipping");
+        return;
+    }
+
+    SECTION("os.abort() preserves an unterminated final stdout line") {
+        auto res = runEngineSnippet(
+            "import os; os.write(1, b'R14B1_STDOUT_NO_NL'); os.abort()");
+        CAPTURE(res.status, res.out, res.err);
+        REQUIRE(WIFSIGNALED(res.status));
+        REQUIRE(WTERMSIG(res.status) == SIGABRT);
+        const auto linePos = res.out.find("R14B1_STDOUT_NO_NL");
+        const auto exitPos = res.out.find(">EXIT*");
+        REQUIRE(linePos != std::string::npos);
+        REQUIRE(exitPos != std::string::npos);
+        REQUIRE(linePos < exitPos);
+    }
+
+    SECTION("os.abort() preserves an unterminated final stderr line") {
+        auto res = runEngineSnippet(
+            "import os; os.write(2, b'R14B1_STDERR_NO_NL'); os.abort()");
+        CAPTURE(res.status, res.out, res.err);
+        REQUIRE(WIFSIGNALED(res.status));
+        REQUIRE(WTERMSIG(res.status) == SIGABRT);
+        REQUIRE(res.err.find("R14B1_STDERR_NO_NL") != std::string::npos);
+        REQUIRE(res.out.find(">EXIT*") != std::string::npos);
+    }
+}
+#endif
 
 #if ROCKETRIDE_PLAT_WIN
 namespace {

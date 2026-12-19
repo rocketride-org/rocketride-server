@@ -22,15 +22,38 @@
 // =============================================================================
 
 #include <apLib/ap.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
 #include <signal.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <atomic>
+
 namespace ap::application::signal {
 
 namespace {
 
-// When a signal is encountered this gets set and the condition is signalled
-int g_pending{};
-async::MutexLock g_lock;
-async::Condition g_cond;
+static_assert(std::atomic<bool>::is_always_lock_free,
+              "signalHandler requires lock-free std::atomic<bool>");
+
+// Self-pipe carrying caught signal numbers from signalHandler() to listener()
+// (0 is the shutdown sentinel written by deinit()). Kept open for process
+// lifetime once created in init() so an in-flight signalHandler() never races
+// with deinit() closing or reusing the fds.
+int g_sigPipe[2]{-1, -1};
+
+// Read end polled by a fatally-signalled thread while listener() drains output
+// and runs dev::fatality(). Kept open for process lifetime like g_sigPipe.
+int g_fatalWaitPipe[2]{-1, -1};
+
+// PID that started g_listener; a forked child has no listener thread.
+pid_t g_listenerPid{};
+
+// True once the first fatal signal has been forwarded to listener().
+std::atomic<bool> g_fatalHandled{false};
 
 // Listener thread context
 std::optional<async::Thread> g_listener;
@@ -46,16 +69,125 @@ _const std::array SigList = {
     // Non critical signals
     SIGINT, SIGQUIT, SIGHUP};
 
-void signalHandler(int signal) noexcept {
-    auto guard = g_lock.acquire();
-    g_pending = signal;
-    g_cond.notifyAll(guard);
+bool isFatalSignal(int sig) noexcept {
+    switch (sig) {
+        case SIGFPE:
+        case SIGILL:
+        case SIGSEGV:
+        case SIGBUS:
+        case SIGABRT:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool makePipe(int (&fds)[2], bool nonBlockWrite) noexcept {
+    if (::pipe(fds) != 0) return false;
+    ::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    ::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    if (nonBlockWrite) {
+        const int flags = ::fcntl(fds[1], F_GETFL, 0);
+        if (flags >= 0) ::fcntl(fds[1], F_SETFL, flags | O_NONBLOCK);
+    }
+    return true;
+}
+
+void closePipe(int (&fds)[2]) noexcept {
+    for (int &fd : fds) {
+        if (fd >= 0) {
+            ::close(fd);
+            fd = -1;
+        }
+    }
+}
+
+// Async-signal-safe: restores SIG_DFL, unblocks sig on this thread, and
+// re-raises it so the process terminates with that signal.
+void restoreDefaultAndReraise(int sig) noexcept {
+    struct sigaction dfl {};
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    ::sigaction(sig, &dfl, nullptr);
+
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, sig);
+    ::pthread_sigmask(SIG_UNBLOCK, &set, nullptr);
+    ::raise(sig);
+}
+
+// Strictly async-signal-safe: uses only getpid, lock-free atomic<bool>,
+// write, clock_gettime, poll, sigaction, sigemptyset, sigaddset,
+// pthread_sigmask, raise, and _exit.
+void signalHandler(int sig) noexcept {
+    const int savedErrno = errno;
+
+    // A forked child has no listener thread: restore default action and
+    // re-raise for all intercepted signals so none are swallowed or sent to
+    // the parent's pipe.
+    if (::getpid() != g_listenerPid) {
+        restoreDefaultAndReraise(sig);
+        if (isFatalSignal(sig)) ::_exit(128 + sig);
+        errno = savedErrno;
+        return;
+    }
+
+    if (!isFatalSignal(sig)) {
+        if (g_sigPipe[1] >= 0) {
+            const unsigned char b = static_cast<unsigned char>(sig);
+            while (::write(g_sigPipe[1], &b, 1) < 0 && errno == EINTR) {
+            }
+        }
+        errno = savedErrno;
+        return;
+    }
+
+    // dev::fatality() already finished reporting and called std::abort().
+    if (dev::fatalityFinished().load(std::memory_order_acquire)) {
+        restoreDefaultAndReraise(sig);
+        ::_exit(128 + sig);
+    }
+
+    // Forward only the first fatal signal to the listener thread.
+    if (!g_fatalHandled.exchange(true, std::memory_order_acq_rel) &&
+        g_sigPipe[1] >= 0) {
+        const unsigned char b = static_cast<unsigned char>(sig);
+        while (::write(g_sigPipe[1], &b, 1) < 0 && errno == EINTR) {
+        }
+    }
+
+    // Hold the crashing thread so abort() does not immediately reset SIGABRT
+    // to SIG_DFL and kill the process before listener() drains OutputSink and
+    // emits >EXIT (and so a faulting thread does not spin re-faulting).
+    // Bounded in case listener() deadlocks on a lock held by this thread.
+    if (g_fatalWaitPipe[0] >= 0) {
+        struct timespec start {}, now {};
+        ::clock_gettime(CLOCK_MONOTONIC, &start);
+        constexpr int64_t MaxWaitMs = 5000;
+        for (;;) {
+            if (dev::fatalityFinished().load(std::memory_order_acquire)) break;
+            ::clock_gettime(CLOCK_MONOTONIC, &now);
+            const int64_t elapsedMs =
+                (now.tv_sec - start.tv_sec) * 1000 +
+                (now.tv_nsec - start.tv_nsec) / 1'000'000;
+            if (elapsedMs >= MaxWaitMs) break;
+            pollfd p{g_fatalWaitPipe[0], POLLIN, 0};
+            const int remaining = static_cast<int>(MaxWaitMs - elapsedMs);
+            const int r = ::poll(&p, 1, remaining);
+            if (r >= 0) break;
+            if (errno != EINTR) break;
+        }
+    }
+
+    restoreDefaultAndReraise(sig);
+    ::_exit(128 + sig);
 }
 
 // Setup all the signal handlers
 void enableHandler() noexcept {
     // Setup sigaction object
-    struct sigaction sigact;
+    struct sigaction sigact {};
     sigact.sa_handler = signalHandler;
     sigact.sa_flags = 0;
 
@@ -104,9 +236,22 @@ void listener() noexcept {
     auto guard = util::Guard{disableHandler};
 
     while (!async::cancelled(false)) {
-        auto guard = g_lock.acquire();
-        g_cond.wait(guard, [&] { return g_pending; }, {}, false);
-        if (auto signal = _exch(g_pending, 0)) processSignal(signal);
+        pollfd p{g_sigPipe[0], POLLIN, 0};
+        const int ready = ::poll(&p, 1, -1);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) continue;
+
+        unsigned char sig = 0;
+        const ssize_t n = ::read(g_sigPipe[0], &sig, 1);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        if (sig == 0 || async::cancelled(false)) break;
+        processSignal(static_cast<int>(sig));
     }
 }
 
@@ -118,12 +263,21 @@ void init() noexcept {
     // Ignore SIGPIPE
     ::signal(SIGPIPE, SIG_IGN);
 
+    ASSERTD_MSG(!g_listener, "Signals already initialized");
+
+    const bool sigPipeOk = makePipe(g_sigPipe, true);
+    const bool waitPipeOk = sigPipeOk && makePipe(g_fatalWaitPipe, false);
+    if (!waitPipeOk) closePipe(g_sigPipe);
+    ASSERTD_MSG(waitPipeOk, "Failed to create signal pipes");
+    g_listenerPid = ::getpid();
+    g_fatalHandled.store(false, std::memory_order_relaxed);
+    dev::fatalityFinished().store(false, std::memory_order_relaxed);
+
     // Install synchronously (not on the listener thread) so any handler layered
     // on later -- notably Crashpad in plat::init() -- reliably sits on top of
     // ours and can chain back. Doing this on the thread raced with Crashpad.
     enableHandler();
 
-    ASSERTD_MSG(!g_listener, "Signals already initialized");
     g_listener.emplace(_location, "Signal Listener", listener);
     ASSERTD_MSG(!g_listener->start(), "Failed to start signal listener");
 
@@ -133,11 +287,17 @@ void init() noexcept {
 }
 
 void deinit() noexcept {
-    auto guard = g_lock.acquire();
-    if (!g_listener->running()) return;
+    // A forked child inherits atexit(deinit), g_sigPipe, and g_listener, but
+    // not the listener thread: never write the shutdown sentinel to the
+    // parent's pipe or touch the non-existent thread handle.
+    if (::getpid() != g_listenerPid) return;
+    if (!g_listener || !g_listener->running()) return;
     g_listener->cancel();
-    g_cond.notifyAll(guard);
-    guard = {};
+    if (g_sigPipe[1] >= 0) {
+        const unsigned char stop = 0;
+        while (::write(g_sigPipe[1], &stop, 1) < 0 && errno == EINTR) {
+        }
+    }
     g_listener->stop();
 }
 

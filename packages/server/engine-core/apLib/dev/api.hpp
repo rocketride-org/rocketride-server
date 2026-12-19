@@ -92,6 +92,7 @@ template <typename... DebugInfo>
     // existing platform-safe quickExit).
     if (async::cancelled(location, true) || !keepAbort)
         application::quickExit(1);
+    fatalityFinished().store(true, std::memory_order_release);
     std::abort();
 #else
     std::quick_exit(1);

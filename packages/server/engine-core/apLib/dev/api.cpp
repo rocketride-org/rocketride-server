@@ -50,6 +50,7 @@ bool dumpsEnabled() noexcept {
 
 size_t g_nextSlot = 1;
 std::map<size_t, FatalityHandler> g_fatalityHandlers;
+std::atomic<bool> g_fatalityFinished{false};
 
 bool &bugCheck() noexcept {
     static bool check = plat::IsDebug ? true : false;
@@ -60,6 +61,8 @@ bool &fatalityExecuting() noexcept {
     static bool flag = false;
     return flag;
 }
+
+std::atomic<bool> &fatalityFinished() noexcept { return g_fatalityFinished; }
 
 size_t registerFatalityHandler(FatalityHandler &&handler) noexcept {
     auto slot = g_nextSlot++;
