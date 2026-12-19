@@ -2011,6 +2011,24 @@ class TestPreview:
         resp = await conn._deploy_preview({}, {'schedule': 'manual'})
         assert resp['body'] == {'valid': True, 'next': []}
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_count', [True, False, 0, -1, '3'])
+    async def test_preview_rejects_non_positive_int_and_bool_count(self, account_stub, bad_count):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='count must be a positive integer'):
+            await conn._deploy_preview({}, {'schedule': '*/5 * * * *', 'count': bad_count})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_ttl', [True, False, 0, -5, '60', 1.5])
+    async def test_schedule_set_rejects_bool_and_non_positive_int_ttl(self, account_stub, bad_ttl):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='ttl must be a positive integer'):
+            await conn._deploy_schedule_set(
+                {},
+                {'projectId': 'proj-1', 'sourceId': 'fs_1', 'teamId': '@me', 'schedule': '0 9 * * *', 'ttl': bad_ttl},
+            )
+        account_stub.deployments_schedule_set.assert_not_awaited()
+
 
 # ============================================================================
 # interfaces — the publication that answers an address, by classType (plan 3.6)
