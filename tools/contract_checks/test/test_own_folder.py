@@ -1015,34 +1015,72 @@ def test_a_file_that_changes_during_the_runs_install_is_an_install_failure(two_c
     assert code == 0
 
 
-@pytest.mark.parametrize('change', ['marked', 'went-away'])
-def test_a_refused_file_that_changes_during_its_install_is_not_handed_on(two_components, monkeypatch, capsys, change):
-    """The engine refused the file as it read it: one changed or gone meanwhile is an install failure, not a process."""
-    own = two_components['own_node']
-    fake, installed = _refuse({own})
+def _changes_when_refused(file: Path, change: str):
+    """A cli.depends that refuses ``file`` as the engine would, after it gets a ``disable`` marker or goes away."""
+    fake, _ = _refuse({file})
 
     def depends(path: str, shared: bool = True) -> None:
-        if Path(path) == own:
+        if Path(path) == file:
             if change == 'went-away':
-                own.unlink()
+                file.unlink()
             else:
-                own.write_text(own.read_text(encoding='utf-8') + '# contract-check: disable\n', encoding='utf-8')
+                file.write_text(file.read_text(encoding='utf-8') + '# contract-check: disable\n', encoding='utf-8')
         fake(path, shared)
 
-    def never(command, check):
-        raise AssertionError('no process is started for a file that changed')
+    return depends
 
-    monkeypatch.setattr(cli, 'depends', depends)
-    monkeypatch.setattr(cli.subprocess, 'run', never)
 
-    code = cli.main([])
+def _no_process(command, check):
+    raise AssertionError('no process is started for a file that changed')
+
+
+@pytest.mark.parametrize('change', ['marked', 'went-away'])
+def test_a_refused_file_that_changes_during_its_install_is_not_handed_on_and_its_packages_read_as_not_installed(
+    two_components, monkeypatch, capsys, change
+):
+    """
+    The engine refused the file as it read it: one changed or gone meanwhile is an install failure, not a process.
+
+    The file never went into the engine's packages, and its node runs with other versions: its packages read as not
+    installed, though importable, as in a process of its own that cannot install its file. The other component is
+    still checked.
+    """
+    own = two_components['own_node']
+    monkeypatch.setattr(cli, 'depends', _changes_when_refused(own, change))
+    monkeypatch.setattr(cli.subprocess, 'run', _no_process)
+
+    code = cli.main(['--verbose'])
 
     out, err = capsys.readouterr()
     assert f'[install-failed] {own}: RuntimeError: the file changed or went away during its install' in err
     assert f'[own-folder] {own}' not in out
-    # As after any install failure of the run: its components are checked against the engine's packages
-    assert '2 passed, 0 skipped, 0 failed' in out
+    assert '[OK  ] t/ok_node/ccownfolderpkg' in out
+    assert '[SKIP] t/own_node/ccownfolderpkg: ccownfolderpkg: its requirements file could not be installed' in out
+    assert '1 passed, 1 skipped, 0 failed' in out
     assert code == 0
+
+
+@pytest.mark.parametrize(
+    'pattern, rows, summary, exit_code',
+    [([], 1, '1 passed, 1 skipped, 1 failed', 1), (['--pattern=t/ok_node'], 0, '1 passed, 0 skipped, 0 failed', 0)],
+    ids=['selected', 'filtered-out'],
+)
+def test_a_component_with_another_file_beside_a_withheld_one_is_a_failure_of_a_run_that_selects_it(
+    two_components, monkeypatch, capsys, pattern, rows, summary, exit_code
+):
+    """Its other file's packages read as not installed with the withheld file's: their checks do not run."""
+    own = two_components['own_node']
+    (own.parent / 'requirements_extra.txt').write_text('ccownfolderpkg\n', encoding='utf-8')
+    monkeypatch.setattr(cli, 'depends', _changes_when_refused(own, 'marked'))
+    monkeypatch.setattr(cli.subprocess, 'run', _no_process)
+
+    code = cli.main(pattern)
+
+    out = capsys.readouterr().out
+    failure = '[FAIL] t/own_node: holds more than one requirements file, and one changed after the engine refused it'
+    assert out.count(failure) == rows
+    assert summary in out
+    assert code == exit_code
 
 
 def test_the_run_installs_a_file_as_it_read_it_before_the_markers(two_components, monkeypatch, capsys):
