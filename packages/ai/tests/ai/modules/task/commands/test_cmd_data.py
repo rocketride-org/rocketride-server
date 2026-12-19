@@ -1448,7 +1448,7 @@ def session_end(monkeypatch) -> List[str]:
     """The bindings ended, by correlation id; the process Store's handle close (the session end's await) stubbed."""
     ended: List[str] = []
     monkeypatch.setattr(TaskEngine, 'end_binding', lambda self, correlation_id: ended.append(correlation_id))
-    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(close_all_handles=AsyncMock())))
+    monkeypatch.setattr(Store.instance(), 'close_all_handles', AsyncMock())
     return ended
 
 
@@ -1804,7 +1804,7 @@ async def test_an_open_in_flight_when_another_person_signs_in_answers_no_pipe_id
         in_close.set()
         await close_release.wait()
 
-    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(close_all_handles=held_close)))
+    monkeypatch.setattr(Store.instance(), 'close_all_handles', held_close)
 
     opening = asyncio.create_task(
         TaskConn.on_receive(
@@ -1851,7 +1851,7 @@ async def test_a_refresh_keeps_the_sessions_file_handles_and_another_person_clos
     across it; another person closes them. Before this change a refresh closed them too.
     """
     close = AsyncMock()
-    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(close_all_handles=close)))
+    monkeypatch.setattr(Store.instance(), 'close_all_handles', close)
     ts = _server()
     control = await _start(ts, _pipeline())
     mine = _session_data_conn(ts, control)

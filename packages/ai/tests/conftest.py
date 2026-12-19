@@ -113,6 +113,7 @@ def _reset_store_singleton():
     session, making any singleton-reaching test order-dependent and stateful.
     """
     try:
+        from ai.account import account
         from ai.account.store import Store
     except ImportError as exc:
         # ai.account needs engine-env modules (rocketlib). In a plain venv
@@ -125,13 +126,16 @@ def _reset_store_singleton():
         yield
         return
 
-    if _SESSION_STORE_URL:
-        os.environ['RR_STORE_URL'] = _SESSION_STORE_URL
-    Store.reset()
+    def _reset() -> None:
+        if _SESSION_STORE_URL:
+            os.environ['RR_STORE_URL'] = _SESSION_STORE_URL
+        Store.reset()
+        account._deployments_backend = None
+        account._desktop_backend_instance = None
+
+    _reset()
     yield
-    if _SESSION_STORE_URL:
-        os.environ['RR_STORE_URL'] = _SESSION_STORE_URL
-    Store.reset()
+    _reset()
 
 
 @pytest.fixture(autouse=True)
