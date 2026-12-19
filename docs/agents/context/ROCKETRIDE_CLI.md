@@ -280,7 +280,8 @@ required.
   `npx rocketride app developer register <id>`).
 - `rocketride app publish [app] [version] [--to <target>]` — bind a
   version to an audience: `@me` (default), `@<team>` (a team by name) or
-  `=team/<tid>`, or `@public`; the retired `@team/<name>` and `@user` are refused
+  `=team/<tid>`, `@org` (the whole organization; org admins only), or
+  `@public`; the retired `@team/<name>` and `@user` are refused
   (`@public` needs an approved version on a reviewing server). Without a
   version, the newest version that has not failed; it waits for that
   version's build first.
