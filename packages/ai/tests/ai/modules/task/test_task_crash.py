@@ -359,7 +359,8 @@ async def test_a_fatal_error_before_the_monitor_stops_its_task(server):
         # A folder the engine's own folder lacks; no space, which the server would split on
         with pytest.raises(RuntimeError) as stopped:
             await client.use(pipeline=_pipeline(server['provider']), args=['--log.file=missing/task.log'])
-        assert str(stopped.value) == 'Stopped', server['log'].read_text(errors='replace')
+        assert 'Failed to open log file' in str(stopped.value), server['log'].read_text(errors='replace')
+        assert str(stopped.value) != 'Stopped unexpectedly', server['log'].read_text(errors='replace')
     finally:
         await client.disconnect()
 

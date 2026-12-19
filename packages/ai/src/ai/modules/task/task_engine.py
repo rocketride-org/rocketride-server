@@ -3860,6 +3860,18 @@ class TaskEngine(DAPBase):
                     self._process_killed = False
         return engine.returncode
 
+    def _last_output_reason(self) -> Optional[str]:
+        """The task's last error, warning, or C++ ``Fatal:`` console line (for abnormal exits)."""
+        said = (self._status.errors or self._status.warnings or [None])[-1]
+        if said:
+            return said
+        for chunk in reversed(getattr(self, '_status_trace', ())):
+            for part in reversed(str(chunk).splitlines()):
+                text = part.strip()
+                if text.startswith('Fatal:'):
+                    return text[:500]
+        return None
+
     async def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
         """Record the subprocess exit code when the task sent no >EXIT event this run.
 
@@ -3889,7 +3901,9 @@ class TaskEngine(DAPBase):
         """
         if not self._exit_event_seen and stop_reason is None:
             self._status.exitCode = exit_code if exit_code is not None else 1
-            self._status.exitMessage = 'Stopped'
+            self._status.exitMessage = (
+                (self._last_output_reason() if self._status.exitCode != 0 else None) or 'Stopped'
+            )
             if exit_code == 0 and self._launcher.isolated:
                 self._crash = (
                     'the task ended without reporting its end, as it does when its connection to the engine drops'
@@ -4178,7 +4192,7 @@ class TaskEngine(DAPBase):
                 # What the run last said, when it said anything: a run that refuses itself (its nodes
                 # could not be fetched or installed) warns why and exits, and without this the log
                 # holds only its exit code
-                said = (self._status.errors or self._status.warnings or [None])[-1]
+                said = self._last_output_reason()
                 reason = f': {said}' if said else ''
                 self.debug_task_message(f'terminated abnormally with exit code {exit_code}{reason}')
             self._status.state = TASK_STATE.CANCELLED.value
@@ -4299,7 +4313,7 @@ class TaskEngine(DAPBase):
         # A ttl-window expiry is SUCCESS: the run stayed up exactly as
         # configured, then shut down. Only a real stop (or abnormal exit)
         # reads as cancelled; a crash, or a start that failed, is an error.
-        if (self._crash or start_failed) and stop_reason is None:
+        if (self._crash or start_failed or self.state is EngineState.FAILED) and stop_reason is None:
             outcome = 'error'
         elif self._status.state == TASK_STATE.CANCELLED.value:
             outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
