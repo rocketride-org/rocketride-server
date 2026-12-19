@@ -12,7 +12,8 @@ not a dev feature, and they outlive the dev overlay's removal.
 """
 
 import asyncio
-from typing import Any, Sequence
+from contextlib import nullcontext
+from typing import Any, Dict, List, Sequence, Tuple
 
 from rocketlib import debug
 
@@ -26,6 +27,23 @@ REFRESH_SEND_TIMEOUT = 5.0
 async def _send(conn: Any, event: str, body: Any) -> None:
     """Send one refresh event to one connection, within :data:`REFRESH_SEND_TIMEOUT`."""
     await asyncio.wait_for(conn.send_event(event, body=body), REFRESH_SEND_TIMEOUT)
+
+
+def _tile_scope_key(info: Any) -> Tuple[Any, ...]:
+    """Scope identity for memoizing desktop tile resolution across connections of one user."""
+    org = getattr(info, 'organization', None)
+    if isinstance(org, dict):
+        org_id = str(org.get('id') or '')
+        dev_id = str(org.get('developerId') or '')
+        teams = tuple(str(t.get('id') or '') for t in (org.get('teams') or []) if isinstance(t, dict) and t.get('id'))
+    else:
+        org_id = str(getattr(org, 'id', '') or '')
+        dev_id = str(getattr(org, 'developerId', '') or '')
+        teams = ()
+    team_order = tuple(str(t) for t in (getattr(info, 'teamOrder', None) or ()))
+    endpoints_raw = getattr(info, 'endpoints', None)
+    endpoints = tuple(str(e) for e in endpoints_raw) if isinstance(endpoints_raw, (list, tuple, set)) else endpoints_raw
+    return (org_id, dev_id, teams, team_order, endpoints)
 
 
 async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -> None:
@@ -57,45 +75,56 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
         except Exception as exc:
             debug(f'[manifest_push] push_account_update failed for {user_id}: {exc}')
     else:
-        # OSS: rebuild the apps list directly (single implicit user).
-        # One rebuild serves every connection: the list depends only on
-        # user_id, and each rebuild re-walks the deployment registry and
-        # mints a signed URL per deployed app.
-        try:
-            apps = await account.get_apps_for_user(user_id, [])
-        except Exception as exc:
-            debug(f'[manifest_push] OSS apps rebuild failed: {exc}')
-            apps = None
-        for conn in list(server._connections.values()):
-            info = getattr(conn, '_account_info', None)
-            if apps is None or not info or info.userId != user_id:
-                continue
+        # OSS: rebuild the apps list and desktop agent tiles once per distinct
+        # connection scope, never once per idle connection.
+        targets = [
+            (conn, info)
+            for conn in list(server._connections.values())
+            if (info := getattr(conn, '_account_info', None)) and info.userId == user_id
+        ]
+        if not targets:
+            return
+        snap_fn = getattr(account, '_deployments_read_snapshot', None)
+        with snap_fn() if callable(snap_fn) else nullcontext():
             try:
-                # The OSS authenticate() decoration already rode in with the
-                # rebuilt list (free + the user's real desktop membership);
-                # the desktop's agents follow, as authenticate() appends them.
-                listed = [a for a in apps if a.get('id')] + await account.desktop_pipe_tiles(info)
-
-                # A pipe just taken off the desktop is in neither part, so a
-                # session merging this push by id would keep showing it as
-                # held: it follows, off the desktop, resolved as this
-                # connection's identity reaches it. A name already listed
-                # (an app, or a pipe added back meanwhile) is left as listed,
-                # and a failed lookup costs the extra entries, never the push.
-                shown = {a.get('id') for a in listed}
-                gone = [name for name in removed if name not in shown]
-                if gone:
-                    from ai.account.pipe_deploy import removed_pipe_entries
-
-                    try:
-                        listed += await removed_pipe_entries(account, info, gone)
-                    except Exception as exc:
-                        debug(f'[manifest_push] removed agents could not be resolved: {exc}')
-
-                info.apps = listed
-                await _send(conn, 'apaext_account', info.to_push_result())
+                apps = await account.get_apps_for_user(user_id, [])
             except Exception as exc:
-                debug(f'[manifest_push] OSS account push failed: {exc!r}')
+                debug(f'[manifest_push] OSS apps rebuild failed: {exc}')
+                return
+            base_apps = [a for a in apps if a.get('id')]
+            listed_by_scope: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
+            for conn, info in targets:
+                try:
+                    scope_key = _tile_scope_key(info)
+                    cached = listed_by_scope.get(scope_key)
+                    if cached is None:
+                        # The OSS authenticate() decoration already rode in with the
+                        # rebuilt list (free + the user's real desktop membership);
+                        # the desktop's agents follow, as authenticate() appends them.
+                        listed = list(base_apps) + await account.desktop_pipe_tiles(info)
+
+                        # A pipe just taken off the desktop is in neither part, so a
+                        # session merging this push by id would keep showing it as
+                        # held: it follows, off the desktop, resolved as this
+                        # connection's identity reaches it. A name already listed
+                        # (an app, or a pipe added back meanwhile) is left as listed,
+                        # and a failed lookup costs the extra entries, never the push.
+                        shown = {a.get('id') for a in listed}
+                        gone = [name for name in removed if name not in shown]
+                        if gone:
+                            from ai.account.pipe_deploy import removed_pipe_entries
+
+                            try:
+                                listed += await removed_pipe_entries(account, info, gone)
+                            except Exception as exc:
+                                debug(f'[manifest_push] removed agents could not be resolved: {exc}')
+                        listed_by_scope[scope_key] = listed
+                        cached = listed
+
+                    info.apps = [dict(a) for a in cached]
+                    await _send(conn, 'apaext_account', info.to_push_result())
+                except Exception as exc:
+                    debug(f'[manifest_push] OSS account push failed: {exc!r}')
 
 
 async def push_refresh(server: Any, user_id: str, source: str) -> None:

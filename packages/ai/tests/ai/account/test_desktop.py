@@ -1179,3 +1179,59 @@ async def test_oss_handle_public_scans_each_meta_at_most_once(monkeypatch):
     assert result['body']['total'] == 4
     assert get_apps_calls == 0
     assert read_counts and max(read_counts.values()) == 1
+
+
+@pytest.mark.asyncio
+async def test_push_account_computes_desktop_pipe_tiles_once_across_many_connections(monkeypatch):
+    """R01-C07-03-b2: K open connections of the same user compute desktop_pipe_tiles and removed_pipe_entries once."""
+    from types import SimpleNamespace
+
+    from ai.account import pipe_deploy
+
+    tile_calls = 0
+    removed_calls = 0
+
+    class _Acct:
+        _service = None
+
+        async def get_apps_for_user(self, user_id, orgs):
+            return [{'id': 'rocketride.playground', 'appStatus': 'free', 'onDesktop': True}]
+
+        async def desktop_pipe_tiles(self, info):
+            nonlocal tile_calls
+            tile_calls += 1
+            return [{'id': 'rocketride.bot1', 'kind': 'pipe', 'appStatus': 'free', 'onDesktop': True}]
+
+    async def fake_removed(acct, info, names):
+        nonlocal removed_calls
+        removed_calls += 1
+        return [{'id': n, 'kind': 'pipe', 'appStatus': 'free', 'onDesktop': False} for n in names]
+
+    monkeypatch.setattr('ai.account.account', _Acct())
+    monkeypatch.setattr(pipe_deploy, 'removed_pipe_entries', fake_removed)
+
+    sent: List[Any] = []
+    conns = {}
+    for i in range(6):
+        info = SimpleNamespace(
+            userId='local',
+            organization={'id': 'local', 'developerId': 'rocketride', 'teams': [{'id': 'local'}]},
+            teamOrder=['local'],
+            endpoints=None,
+            apps=[],
+        )
+        info.to_push_result = lambda _i=info: {'apps': list(_i.apps)}
+
+        async def _send_event(name, body=None, _idx=i):
+            sent.append((_idx, name, body))
+
+        conns[i] = SimpleNamespace(_account_info=info, send_event=_send_event)
+
+    server = SimpleNamespace(_connections=conns)
+    await manifest_push.push_account(server, 'local', removed=('rocketride.removed1',))
+
+    assert tile_calls == 1
+    assert removed_calls == 1
+    assert len(sent) == 6
+    assert all([a['id'] for a in body['apps']] == ['rocketride.playground', 'rocketride.bot1', 'rocketride.removed1'] for _, _, body in sent)
+    assert conns[0]._account_info.apps is not conns[1]._account_info.apps
