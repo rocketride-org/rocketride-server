@@ -394,6 +394,27 @@ async def test_a_name_call_never_attaches_to_a_control_an_app_started(catalog, e
 
 
 @pytest.mark.asyncio
+async def test_a_bare_name_passes_over_an_apps_spec_run_to_the_publication(catalog, engines, deployments):
+    """Pins control_key's ``@<appId>`` suffix: a bare name never reaches a control an app started.
+
+    The caller's own spec run of the address is the first rung a name tries;
+    the app's spec run of that address is keyed apart, so with a publication
+    to fall to the name answers from ``@me``, a control of its own that names
+    no app, and the app's control is left as it was.
+    """
+    ts = _server()
+    deployments.deploy('=user/user-a', billing='team-1')
+    started = await _execute(_conn(ts, _caller()), pipeline=_pipeline(), appId='acme.viewer')
+    assert started['address'] == ADDRESS
+
+    control = await sharing._resolve(ts, ADDRESS, _caller(), 'task.data')
+
+    assert control.key != started['token']
+    assert (control.rung, control.app_id, control.index_key) == ('me', '', f'me.user-a.{ADDRESS}')
+    assert ts._task_control[started['token']].app_id == 'acme.viewer'
+
+
+@pytest.mark.asyncio
 async def test_a_published_rung_is_never_started_for_an_app(catalog, engines):
     """The trusted dispatch pays through the publication: an app there is refused, never dropped in silence."""
     ts = _server()
