@@ -377,3 +377,90 @@ async def test_proxy_start_releases_and_refuses_if_hold_dropped_mid_flight():
         await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
 
     control.task.release_profiler.assert_awaited_once_with(TARGET, force=True)
+
+
+# ---------------------------------------------------------------------------
+# Crashed engine reporting instead of silent restart (R14-C05-08-b1)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'handler',
+    [
+        CProfileCommands.on_rrext_cprofile_stop,
+        CProfileCommands.on_rrext_cprofile_status,
+        CProfileCommands.on_rrext_cprofile_report,
+        CProfileCommands.on_rrext_cprofile_report_tree,
+        CProfileCommands.on_rrext_cprofile_threads,
+    ],
+)
+async def test_crashed_dormant_engine_fails_non_start_profiler_calls_without_restarting(handler):
+    """Non-start profiler calls fail with TASK_ENGINE_UNAVAILABLE instead of silently spawning a fresh engine."""
+    from ai.modules.task.types import TaskError
+
+    control = _running_control()
+    control.dormant = True
+    control.task.dormant_reason = 'crash'
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    with pytest.raises(TaskError, match='crashed') as err:
+        await handler(conn, {'arguments': {'target': TARGET}})
+
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE
+    server.ensure_engine.assert_not_awaited()
+    control.task._send_data.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cprofile_start_restarts_crashed_dormant_engine_and_recovers_after_data_restart():
+    """start() restarts a crashed engine; non-start calls also flag a lost active session after a data restart."""
+    from ai.modules.task.types import TaskError
+
+    control = _running_control()
+    control.key = TARGET
+    crashed_engine = control.task
+    crashed_engine.holds = {TARGET: True}
+    crashed_engine._profile_controls = set()
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    # Start an active session on engine 1.
+    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET, 'session': 's1'}})
+    assert control._profile_engine is crashed_engine
+
+    # Engine 1 crashes and another request has already replaced it with a live engine 2.
+    crashed_engine.dormant_reason = 'crash'
+    fresh_engine = SimpleNamespace(
+        wait_for_running=AsyncMock(),
+        _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
+        engine_key='hash-1:user-1',
+        shared=False,
+        holds={TARGET: True},
+        _profile_controls=set(),
+    )
+    control.task = fresh_engine
+
+    with pytest.raises(TaskError, match='crashed') as err:
+        await CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {'target': TARGET}})
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE
+    fresh_engine._send_data.assert_not_awaited()
+
+    # Starting a new session on a crashed-dormant control calls ensure_engine and binds the fresh engine.
+    control.task = crashed_engine
+    control.dormant = True
+    server.ensure_engine = AsyncMock(return_value=fresh_engine)
+    conn.verify_team_permission = MagicMock()
+
+    response = await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET, 'session': 's2'}})
+    assert response['body'] == {'status': 'started'}
+    server.ensure_engine.assert_awaited_once()
+    assert control._profile_engine is fresh_engine
+
+    # Stopping the active session clears _profile_engine.
+    control.task = fresh_engine
+    control.dormant = False
+    fresh_engine._send_data.return_value = {'body': {'status': 'completed'}}
+    await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET}})
+    assert control._profile_engine is None

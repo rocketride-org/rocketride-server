@@ -55,7 +55,7 @@ from typing import TYPE_CHECKING, Dict, Any, Optional
 from ai.common.dap import DAPConn, TransportBase
 from .engine_access import engine_for, wait_running
 from ..engine_key import key_owner
-from ..types import TaskPermissionDenied
+from ..types import TaskError, TaskPermissionDenied
 from ai.common.cprofile_manager import profiler
 
 # Only import for type checking to avoid circular import errors
@@ -187,10 +187,45 @@ class CProfileCommands(DAPConn):
         # A profile is engine-level signal: a private engine or sys.admin only
         self._check_profile_access(control)
 
+        # A control whose engine crashed must not silently spawn a fresh engine
+        # on stop/status/report/threads calls and report as if no session ever
+        # ran (R14-C05-08-b1). Starting a new session explicitly restarts it.
+        prev_engine = getattr(control, '_profile_engine', None)
+        if action != 'start':
+            if control.dormant and getattr(control.task, 'dormant_reason', None) == 'crash':
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    'The task engine crashed and its profiling session and data were lost; '
+                    'start a new profiling session to restart the engine',
+                    reason='crash',
+                )
+            if (
+                prev_engine is not None
+                and prev_engine is not control.task
+                and getattr(prev_engine, 'dormant_reason', None) == 'crash'
+            ):
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    'The task engine crashed and was restarted; the active profiling session and its data were lost',
+                    reason='crash',
+                )
+
         # The engine to profile: one that stopped on its inactivity timer
         # starts again under the same key (plan 7.2), after the caller's team
         # access is re-checked for the restart
         task = await engine_for(self, control, 'task.control')
+
+        # Re-check after engine_for in case a concurrent crash/restart replaced
+        # the profiled engine while awaiting, or clear stale non-crash references.
+        prev_engine = getattr(control, '_profile_engine', None)
+        if action != 'start' and prev_engine is not None and prev_engine is not task:
+            if getattr(prev_engine, 'dormant_reason', None) == 'crash':
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    'The task engine crashed and was restarted; the active profiling session and its data were lost',
+                    reason='crash',
+                )
+            control._profile_engine = None
 
         # A request into the engine is activity of this control only, and in
         # flight through it until the answer comes back
@@ -228,6 +263,17 @@ class CProfileCommands(DAPConn):
                 if hasattr(task, 'release_profiler'):
                     await task.release_profiler(control_key, force=True)
                 raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
+
+            body = subprocess_response.get('body')
+            if isinstance(body, dict):
+                if action == 'start':
+                    if body.get('status') == 'started':
+                        control._profile_engine = task
+                    elif getattr(control, '_profile_engine', None) is not task:
+                        control._profile_engine = None
+                elif action == 'stop' and body.get('status') == 'completed':
+                    if getattr(control, '_profile_engine', None) is task:
+                        control._profile_engine = None
         finally:
             control.end_request()
 
