@@ -1070,3 +1070,34 @@ async def test_job_writes_build_log_before_terminal_stamp(monkeypatch, build_sto
 
     assert log_existed_at_terminal == [True]
     assert not home.exists()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_build_at_max_attempts_fails_without_rerunning(monkeypatch, build_store, toolchain):
+    """R08-C05-10-b1: a build left 'building' after _MAX_ATTEMPTS crashes fails terminally on restart."""
+    rail = _FakeRail(
+        _app_source_zip(),
+        {'status': 'building', 'attempt': app_build._MAX_ATTEMPTS, 'phase': 'install'},
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    requeue = await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1)
+
+    assert requeue is False
+    assert fake.calls == []
+    final = rail.stamps[-1]
+    assert final['status'] == 'failed'
+    assert final['attempt'] == app_build._MAX_ATTEMPTS
+    assert final['phase'] == 'install'
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    assert 'interrupted' in (home / 'build.log').read_text(encoding='utf-8')
+
+    # Re-entering _run_job on an already-failed row at _MAX_ATTEMPTS is a no-op (no stamp or log clobber).
+    stamps_before = len(rail.stamps)
+    (home / 'build.log').write_text('original diagnostics', encoding='utf-8')
+    assert await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1) is False
+    assert len(rail.stamps) == stamps_before
+    assert (home / 'build.log').read_text(encoding='utf-8') == 'original diagnostics'

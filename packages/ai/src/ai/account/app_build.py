@@ -1102,9 +1102,36 @@ class AppBuildWorker:
 
         metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
         prior = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
-        if prior.get('status') == 'ok':
-            return False  # already built (requeue race) — nothing to do.
-        attempt = int(prior.get('attempt') or 0) + 1
+        if prior.get('status') in ('ok', 'failed'):
+            return False  # already terminal (requeue race) — nothing to do.
+        prior_attempt = int(prior.get('attempt') or 0)
+        if prior_attempt >= _MAX_ATTEMPTS:
+            # Earlier attempts already spent the retry budget (e.g. a server crash cut the
+            # last attempt short in 'building' and _startup_sweep requeued it): fail it
+            # terminally instead of rerunning across restarts without bound.
+            phase = str(prior.get('phase') or 'build')
+            now = time.time()
+            content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
+            await self._write_log(
+                content_root,
+                [f'== failed ({phase}) ==\nbuild interrupted after {prior_attempt} attempt(s) (max {_MAX_ATTEMPTS})'],
+            )
+            failed_build: Dict[str, Any] = {
+                'status': 'failed',
+                'attempt': prior_attempt,
+                'queuedAt': prior.get('queuedAt') or now,
+                'startedAt': prior.get('startedAt') or now,
+                'endedAt': now,
+                'phase': phase,
+            }
+            await self._stamp(org_id, app_id, version, failed_build)
+            await _BuildFeed(self._server, org_id, app_id, version).status('failed')
+            error(
+                f'[app_build] {app_id} v{version}: interrupted build exhausted '
+                f'attempts ({prior_attempt}/{_MAX_ATTEMPTS})'
+            )
+            return False
+        attempt = prior_attempt + 1
 
         build: Dict[str, Any] = {
             'status': 'building',
