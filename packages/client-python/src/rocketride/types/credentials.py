@@ -301,7 +301,7 @@ class AgentNode(TypedDict):
         scopes: What it needs, resolved from its config: scope names and
             targets (a collection's name); a connection must allow each.
         choices: The choices made for it.
-        provider: The node's component (``store_postgres``), when the
+        provider: The node's component (``rocketride.postgres``), when the
             server records it: what a Test for the node checks it needs.
     """
 

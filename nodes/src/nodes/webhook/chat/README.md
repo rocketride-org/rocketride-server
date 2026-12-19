@@ -32,16 +32,16 @@ answers it, and `response_answers` sends the answer back to the Playground.
   "project_id": "chat-example",
   "source": "source_1",
   "components": [
-    { "id": "source_1", "provider": "chat", "config": {} },
+    { "id": "source_1", "provider": "rocketride.chat", "config": {} },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": { "model": "gpt-4o-mini" },
       "input": [{ "lane": "questions", "from": "source_1" }]
     },
     {
       "id": "target_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {},
       "input": [{ "lane": "answers", "from": "llm_1" }]
     }

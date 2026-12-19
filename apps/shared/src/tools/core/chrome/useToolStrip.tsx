@@ -45,10 +45,10 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { ConnectionManager, ToolHostProvider, createLoopbackPeer, createToolChannel } from 'shell';
 import { appPartition } from 'shell';
-import type { DevToolProps, IPrefsHub, ToolChannel } from 'shell';
+import type { DevToolProps, IPrefsHub, ModuleListEdit, ToolChannel } from 'shell';
 import type { BuiltinToolServices } from '../ToolContext';
 import { builtinServesHost, getBuiltinTools } from '../registry';
-import { isStoreToolPin, pinIdOf } from 'shell';
+import { addModule, pinIdOf, removeModule } from 'shell';
 import type { SidebarToolItem } from './SidebarChrome';
 
 /** One Store row for a builtin (enable/disable, never uninstall) — the
@@ -73,16 +73,13 @@ export interface ToolStripConfig {
 	 *  (`app:<id>`), which is a separate retained topic, not a key prefix. */
 	prefsHub: IPrefsHub;
 	/**
-	 * The one toolbar list (`devToolPins`), which IS the enablement:
-	 * a builtin is enabled when the list names it, disabled when it does
-	 * not. No second key can disagree with the list.
-	 *
-	 * EMPTY means untouched, not "everything off" — a person who has never
-	 * arranged their toolbar sees every builtin.
+	 * The module list as its reader answers it (`readModuleList`), which IS
+	 * the enablement: a builtin is enabled when the list names it, disabled
+	 * when it does not. No second key can disagree with the list.
 	 */
 	pins: readonly string[];
-	/** Persists a new toolbar list. */
-	onPinsChange: (next: string[]) => void;
+	/** Applies one edit to the module list through its writer. */
+	onPinsEdit: (edit: ModuleListEdit) => void;
 	/** Per-tool sidebar channel; omit for stable loopback channels (builtins
 	 *  with no isolated frame document). */
 	channelFor?: (toolId: string) => ToolChannel;
@@ -121,7 +118,7 @@ export interface ToolStrip {
  * @returns Strip items, store rows, and the activation handlers.
  */
 export function useToolStrip(config: ToolStripConfig): ToolStrip {
-	const { host, services, prefsHub, pins, onPinsChange, channelFor, documentsFor, revealTool } = config;
+	const { host, services, prefsHub, pins, onPinsEdit, channelFor, documentsFor, revealTool } = config;
 
 	// Stable loopback channels for hosts without per-tool transports — one
 	// per tool for the realm's lifetime, so mounts keep their identities (a
@@ -140,42 +137,16 @@ export function useToolStrip(config: ToolStripConfig): ToolStrip {
 		[channelFor]
 	);
 
-	/** Enabled = named by the list. An empty list is "never arranged", so
-	 *  everything shows; only a list that exists can withhold anything. */
-	const isEnabled = useCallback(
-		(toolId: string) => pins.length === 0 || pins.includes(pinIdOf(toolId)),
-		[pins],
-	);
+	/** Enabled = named by the list. */
+	const isEnabled = useCallback((toolId: string) => pins.includes(pinIdOf(toolId)), [pins]);
 
-	/**
-	 * Flips one builtin by adding it to the list or taking it out.
-	 *
-	 * Turning the FIRST one off has to materialise the list: until then it
-	 * is empty (meaning "all of them"), and removing an id from an empty
-	 * list would say nothing. The materialised list is every builtin this
-	 * host serves, in registration order, plus the store tools already
-	 * pinned — i.e. exactly what was on screen a moment ago.
-	 */
+	/** Flips one builtin: enabling adds it at the end of the list, disabling takes it out. */
 	const toggleBuiltin = useCallback(
 		(toolId: string, enabled: boolean) => {
 			const pinId = pinIdOf(toolId);
-			if (pins.length === 0) {
-				if (enabled) return; // already shown — nothing to record
-				const everything = [
-					// A builtin's manifest id IS its pin id (`builtin.<tool>`).
-					...getBuiltinTools().filter((t) => builtinServesHost(t, host)).map((t) => t.manifest.id),
-					...pins.filter(isStoreToolPin),
-				];
-				onPinsChange(everything.filter((id) => id !== pinId));
-				return;
-			}
-			if (enabled) {
-				if (!pins.includes(pinId)) onPinsChange([...pins, pinId]);
-				return;
-			}
-			onPinsChange(pins.filter((id) => id !== pinId));
+			onPinsEdit(enabled ? addModule(pinId) : removeModule(pinId));
 		},
-		[pins, host, onPinsChange],
+		[onPinsEdit],
 	);
 
 	const builtinStoreRows = useMemo<BuiltinStoreRow[]>(

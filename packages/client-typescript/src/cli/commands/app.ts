@@ -41,7 +41,7 @@
 import { Command } from 'commander';
 import type { RocketRideClient } from '../../client/client';
 import { parseRegistryVersion, pickPublishVersion } from '../../client/deploy-helpers';
-import { addConnectionOptions, addDeployConnectionOptions, connectClient, connectDeploy, formatWhen, onInterrupt, runCliCommand } from '../common';
+import { addConnectionOptions, addDeployConnectionOptions, addJsonOption, connectClient, connectDeploy, formatWhen, onInterrupt, runCliCommand } from '../common';
 import { openBrowser } from './auth';
 import type { ConnectionOptions } from '../common';
 import type { Output } from '../output';
@@ -637,15 +637,15 @@ serving the app; a team or @public binding can keep it on your desktop.`,
 	// ── app verify ───────────────────────────────────────────────────────
 	// The no-side-effect precheck: everything `app deploy` needs, verified
 	// locally with no server connection at all.
-	appCmd
+	const verifyCmd = appCmd
 		.command('verify [app]')
 		.description('Pre-check an app for deploy: manifest, id grammar, assets, includes, pack dry run')
 		.option('--store', 'Also check the public store-submission bar (description, pricing plans)')
 		.option(workspaceOption, workspaceHelp)
-		.option('--json [file]', 'Output the result as a JSON value (to stdout, or to the given file)')
 		.action(async (app, options) => {
 			await runCliCommand(options, (out) => executeAppVerify(app, options, out));
 		});
+	addJsonOption(verifyCmd);
 
 	// ── app deploy ───────────────────────────────────────────────────────
 	// Deployment-target verbs below: read the ROCKETRIDE_DEPLOY_* pair; an

@@ -25,13 +25,14 @@
 
 /**
  * Pipeline that routes the json lane into the dedicated Return JSON response
- * node (response_json://), which writes each input lane into the object
- * results. The json values land in response["json"] as an array (one entry per
- * writeJson call), mirroring how the response node handles the table lane.
+ * node (rocketride.response_json://), which writes each input lane into the
+ * object results. The json values land in response["json"] as an array (one
+ * entry per writeJson call), mirroring how the response node handles the table
+ * lane.
  */
 class JsonFilterTest : public IFilterTest {
 public:
-    JsonFilterTest() : IFilterTest({"response_json"}) {}
+    JsonFilterTest() : IFilterTest({"rocketride.response_json"}) {}
 
     /// Returns the array of json values the response node captured, or a null
     /// value if the json lane was not written to the object results.

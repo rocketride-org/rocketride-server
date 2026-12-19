@@ -22,7 +22,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import type { StatusDataPoint, TimeRange } from './types';
-import { gpuPercentSeries } from './gpuSeries';
 
 import { Chart, ChartDataset, LineController, CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler } from 'chart.js';
 
@@ -233,21 +232,6 @@ export const CompletionsChart: React.FC<CompletionsChartProps> = ({ dataPoints, 
 							pointHoverBorderWidth: 2,
 							yAxisID: 'y2',
 						},
-						{
-							label: 'GPU Memory',
-							data: [],
-							backgroundColor: colors.redFill,
-							borderColor: colors.red,
-							borderWidth: 2,
-							fill: false,
-							tension: 0.4,
-							pointRadius: 0,
-							pointHoverRadius: 4,
-							pointHoverBackgroundColor: colors.red,
-							pointHoverBorderColor: colors.white,
-							pointHoverBorderWidth: 2,
-							yAxisID: 'y2',
-						},
 					],
 				},
 				options: {
@@ -431,11 +415,7 @@ export const CompletionsChart: React.FC<CompletionsChartProps> = ({ dataPoints, 
 		const failedData = filtered.map((p) => p.failedDelta);
 		const cpuPercentData = filtered.map((p) => p.cpuPercent || 0);
 		const cpuMemoryData = filtered.map((p) => (p.cpuMemoryMb || 0) / 1000);
-		const gpuMemoryData = filtered.map((p) => (p.gpuMemoryMb || 0) / 1000);
-		const gpuPercentData = gpuPercentSeries(filtered);
 		const showFailures = hasFailures(filtered);
-		// Absent on every point means there is no GPU reading to draw, so the series stays off
-		const showGpuPercent = filtered.some((p) => typeof p.gpuPercent === 'number');
 
 		const datasets: ChartDataset<'line', (number | null)[]>[] = [
 			{
@@ -483,21 +463,6 @@ export const CompletionsChart: React.FC<CompletionsChartProps> = ({ dataPoints, 
 				pointHoverBorderWidth: 2,
 				yAxisID: 'y2',
 			},
-			{
-				label: 'GPU Memory',
-				data: gpuMemoryData,
-				backgroundColor: colors.redFill,
-				borderColor: colors.red,
-				borderWidth: 2,
-				fill: false,
-				tension: 0.4,
-				pointRadius: 0,
-				pointHoverRadius: 4,
-				pointHoverBackgroundColor: colors.red,
-				pointHoverBorderColor: colors.white,
-				pointHoverBorderWidth: 2,
-				yAxisID: 'y2',
-			},
 		];
 
 		if (showFailures) {
@@ -515,24 +480,6 @@ export const CompletionsChart: React.FC<CompletionsChartProps> = ({ dataPoints, 
 				pointHoverBorderColor: colors.white,
 				pointHoverBorderWidth: 2,
 				yAxisID: 'y',
-			});
-		}
-
-		if (showGpuPercent) {
-			datasets.push({
-				label: 'GPU %',
-				data: gpuPercentData,
-				backgroundColor: colors.purpleFill,
-				borderColor: colors.purple,
-				borderWidth: 2,
-				fill: false,
-				tension: 0.4,
-				pointRadius: 0,
-				pointHoverRadius: 4,
-				pointHoverBackgroundColor: colors.purple,
-				pointHoverBorderColor: colors.white,
-				pointHoverBorderWidth: 2,
-				yAxisID: 'y1',
 			});
 		}
 

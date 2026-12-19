@@ -234,8 +234,8 @@ jobs:
             org.opencontainers.image.revision=${{ steps.revision.outputs.sha }}
 
       # Before signing, as for the engine image: a node image whose engine is
-      # dumpable, or whose cache cannot install a node offline, should not
-      # acquire a signature.
+      # dumpable, whose cache cannot install a node offline, or whose tiktoken
+      # encodings do not load offline, should not acquire a signature.
       - name: Check the node image
         env:
           DIGEST: ${{ steps.node.outputs.digest }}

@@ -75,6 +75,23 @@ CONST_BILLING_API_TIMEOUT = 10.0  # seconds timeout for HTTP requests to billing
 # Admins manage rates via the Billing Rates page in the admin UI.
 
 # =============================================================================
+# Metric Figure Bounds
+# =============================================================================
+# One pair of bounds for both ends of a snapshot: the engine holds every
+# figure it books at them (ai.web.metrics), and the task server takes no
+# snapshot figure above them (ai.modules.task.task_metrics).
+
+# The most a timer (ms) may book at once or hold in all: about 31 years. A
+# larger figure is held at this bound, so no sum ever reaches infinity
+CONST_TIMER_MAX = 1e12
+
+# The most a counter may book at once or hold in all, and the largest whole
+# number an event may hold: the largest integer a JSON reader keeps exactly.
+# The engine writes each snapshot as JSON with 64-bit integers, so a larger
+# one would stop every snapshot after it
+CONST_COUNTER_MAX = 2**53
+
+# =============================================================================
 # Task Engine Configuration
 # =============================================================================
 CONST_DEFAULT_MAX_THREADS = 64  # default thread pool size for task execution
@@ -87,6 +104,10 @@ CONST_SUBPROCESS_BUFFER_LIMIT = 16 * 1024 * 1024  # bytes for subprocess stdin/s
 CONST_STATUS_UPDATE_CANCEL_TIMEOUT = 2.0  # seconds to wait for status update task cancellation
 CONST_FAILURE_RECORD_TIMEOUT = 10.0  # seconds a shared engine's teardown waits for its deployment failure record
 CONST_STATUS_HISTORY_LIMIT = 1000  # max error/warning messages retained per task in memory (was 50; see #1414)
+# Characters of one message the task status keeps (each error and warning, the status line): a normal traceback is
+# kept whole, a longer message keeps its beginning and its end around a marker naming how many characters were cut.
+# The whole status rides on every status event and into the run log, so an uncapped message is sent again each time
+CONST_STATUS_MESSAGE_CHARS = 8 * 1024
 CONST_DEFAULT_TTL = 15 * 60  # default time-to-live for idle tasks in seconds (15 minutes)
 CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity before it stops (policy default, 15 minutes)
 CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine restarts; doubles per attempt
@@ -97,11 +118,12 @@ CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe
 # What the login answer names in `serverFeatures`. 'process': a whole small request runs in one rrext_process
 # frame (cmd_data), and a request's SSE events reach the connection that opened it with no subscription,
 # stamped with the request's own number. The SDKs share the name (FEATURE_ONE_FRAME)
-CONST_SERVER_FEATURES = ('process',)
+CONST_SERVER_FEATURES = ('process', 'stream')  # 'stream': a pipe's data as rrext_write_stream frames (cmd_data)
 CONST_ACCEPT_PROTOCOL_1 = (
     True  # a login with no `protocol` is protocol 1, translated at the connection (plan 11.3); False refuses it
 )
-CONST_TTL_CHECK = 60  # check for tasks to kill every 60 seconds
+CONST_TTL_CHECK = 60  # the longest the TTL monitor sleeps: it wakes at the earliest idle deadline, at most this late
+CONST_TTL_MIN_SLEEP = 0.05  # the shortest the TTL monitor sleeps between passes, so a sub-second ttl cannot spin it
 
 # =============================================================================
 # Run Logging (per-task JSONL event continuum) Configuration
@@ -119,9 +141,17 @@ CONST_LOG_SEGMENT_BYTES = 16 * 1024 * 1024  # 16 MB
 # low-volume long-lived streams at <= 1 object/day).
 CONST_LOG_BACKSTOP_SEAL_SECONDS = 24 * 60 * 60  # 24 hours
 
-# Ring size: fixed length of the control file's segments array; the oldest
-# segment is evicted (store + spool) when the ring is full.
-CONST_LOG_SEGMENTS = 64  # 64 x 16 MB = 1 GB retained per stream
+# Retained bytes: the stored size a stream's sealed segments may add up to;
+# past it the oldest segment is evicted (store + spool), and the newest sealed
+# segment always stays. Every run end seals a segment whatever its size, so the
+# budget is counted in bytes, never in segments.
+CONST_LOG_RETAINED_BYTES = 1024 * 1024 * 1024  # 1 GB retained per stream
+
+# Catalog length: the most segments a control file lists. It bounds the
+# control file's own size (rewritten whole at every seal) for a stream of
+# very many small runs, far above what the byte budget holds in full
+# segments (64); the oldest segment is evicted past it.
+CONST_LOG_SEGMENTS = 4096
 
 # Chapters cap: newest-N run chapters kept in the control file (in addition
 # to horizon trimming) so the control file stays small under rapid dev runs.
@@ -132,7 +162,7 @@ CONST_LOG_CHAPTERS = 512
 CONST_LOG_EVENT_PAYLOAD_BYTES = 64 * 1024  # 64 KB
 
 # Stream history age per run kind (seconds): segments wholly older than this
-# are evicted even if the ring is not full.
+# are evicted even when the stream is under its byte budget.
 CONST_LOG_HISTORY_SECONDS_DEV = 7 * 24 * 60 * 60  # 7 days
 CONST_LOG_HISTORY_SECONDS_DEPLOY = 30 * 24 * 60 * 60  # 30 days
 
@@ -182,12 +212,6 @@ CONST_AUTH_MAX_ATTEMPTS_PER_CONN = 5  # max rrext_account_authenticate calls per
 CONST_DEFAULT_WEB_PORT = 5565  # default web server port
 CONST_DEFAULT_WEB_HOST = 'localhost'  # default bind address (localhost only; use 0.0.0.0 in Docker/K8s)
 CONST_WEB_WS_MAX_SIZE = 250 * 1024 * 1024  # maximum WebSocket message size in bytes (250MB)
-
-# Fallback for RR_SIGNING_KEY (the /task/fetch capability-JWT HMAC secret)
-# when .env/.config leaves it unset, so a fresh install serves signed fetch
-# URLs out of the box. Replacing it for production is the operator's job —
-# the value is deliberately self-describing.
-CONST_DEFAULT_SIGNING_KEY = '<your signing key here -- replace in production>'
 
 # =============================================================================
 # Data Connection Configuration

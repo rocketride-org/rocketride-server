@@ -126,6 +126,19 @@ def test_an_unchanged_login_after_set_env_keeps_its_session():
     assert client._apikey == 'session-token'
 
 
+def test_whitespace_around_the_key_is_never_sent(monkeypatch):
+    # A .env saved on Windows, or a key mounted from a secret file, ends the value with a line break
+    monkeypatch.setenv('ROCKETRIDE_APIKEY', 'from-process\r\n')
+    assert _login_sends(RocketRideClient(uri='http://127.0.0.1:9', env={})) == 'from-process'
+    assert _login_sends(RocketRideClient(uri='http://127.0.0.1:9', env={'ROCKETRIDE_APIKEY': ' k2\n'})) == 'k2'
+    assert _login_sends(RocketRideClient(uri='http://127.0.0.1:9', auth='\tk1 ', env={})) == 'k1'
+    client = RocketRideClient(uri='http://127.0.0.1:9', auth='k1', env={})
+    client.set_env({'ROCKETRIDE_APIKEY': 'k3\n'})
+    assert _login_sends(client) == 'k3'
+    # Whitespace inside the key is part of it
+    assert _login_sends(client, ' k 4 ') == 'k 4'
+
+
 def test_set_env_without_the_key_falls_back_as_before(monkeypatch):
     monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
     client = RocketRideClient(uri='http://127.0.0.1:9', auth='k1', env={})

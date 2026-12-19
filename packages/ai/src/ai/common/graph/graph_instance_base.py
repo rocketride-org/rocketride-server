@@ -48,7 +48,7 @@ import json
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from rocketlib import IInstanceBase, debug, error, monitorUser, tool_function, warning
 from rocketlib.types import IInvokeLLM
@@ -73,6 +73,14 @@ DEFAULT_ROW_LIMIT = 250
 
 # What a QuestionType member the schema does not have compares as: equal to no question's type.
 _NO_MEMBER = object()
+
+# What the caller gets for a question failure whose text the node did not write; the cause goes to
+# the log only, since an exception's text can carry the LLM's reply or a driver's internals
+_QUESTION_FAILED = 'Failed to answer the question'
+
+
+class _QuestionFailed(RuntimeError):
+    """A question failure with a message this module wrote for the caller, raised when no lane can carry it."""
 
 
 class GraphInstanceBase(IInstanceBase, ABC):
@@ -845,6 +853,10 @@ class GraphInstanceBase(IInstanceBase, ABC):
             self._answerExecute(question_text, lanes)
             return
 
+        # The lanes this question's answer has already reached: a failure after
+        # them goes only to the others, never after a real answer on the same lane
+        written: Set[str] = set()
+
         try:
             generated = self._buildQuery(question_text)
             query = generated.get('query', '')
@@ -853,13 +865,13 @@ class GraphInstanceBase(IInstanceBase, ABC):
             # The EXPLAIN repair loop gave up: `query` still holds the broken Cypher,
             # not an answer. Emit the error instead of printing it as a prose answer.
             if generated.get('error'):
-                self._emitError(generated['error'], lanes)
+                self._emitError(generated['error'], lanes, written)
                 return
             # The LLM claimed a valid query but it carries a write/admin clause: same
             # rule — surface the rejection, never emit the unsafe query as prose.
             refused = self._read_violation(query) if is_valid and query else None
             if refused:
-                self._emitError(self._read_refusal(refused), lanes)
+                self._emitError(self._read_refusal(refused), lanes, written)
                 return
 
             executed = is_valid and bool(query)
@@ -868,24 +880,55 @@ class GraphInstanceBase(IInstanceBase, ABC):
                 self.IGlobal._run_query(query, **self._session_args(), settings=self.settings) if executed else query
             )
 
-            self._emit(result, lanes, executed=executed)
+            self._emit(result, lanes, executed=executed, written=written)
 
         except Exception as e:
-            # A refusal is the answer the wired lanes get; any other failure is logged
+            # A rejection above already failed the question with its own message
+            if isinstance(e, _QuestionFailed):
+                raise
+
+            # The failure goes to the wired lanes the answer has not reached yet
+            unwritten = [lane for lane in lanes if lane not in written]
+
+            # A refusal is the answer the wired lanes get, in its own sentence
             refusal = self._refusal(e)
             if refusal is not None:
-                self._emitError(refusal, lanes)
+                self._emitError(refusal, unwritten)
                 return
-            error(f'Error handling question: {e}')
 
-    def _emitError(self, message: str, lanes) -> None:
-        """Emit a validation/safety error to the wired lanes, never a broken query as prose."""
+            # Any other failure: the cause goes to the log, and the caller learns the
+            # question failed, on the lanes or (with none left to carry it) by the raise
+            error(f'Error handling question: {e}')
+            self._emitError(_QUESTION_FAILED, unwritten)
+
+    def _emitError(self, message: str, lanes, written: Optional[Set[str]] = None) -> None:
+        """
+        Emit a validation/safety error to the wired lanes, never a broken query as prose.
+
+        Args:
+            message: The sentence the caller reads.
+            lanes: The wired output lanes.
+            written: When given, each lane is added to it once its write returned, so a
+                failure of a later write is not reported again on a lane this message reached.
+
+        Raises:
+            _QuestionFailed: Neither the text nor the answers lane is wired, so no
+                lane carries the error; the question fails with ``message`` instead
+                of completing with no output.
+        """
+        # A table carries no error: with no text or answers lane the object itself fails
+        if 'text' not in lanes and 'answers' not in lanes:
+            raise _QuestionFailed(message)
+        # Each lane is recorded once its write has gone out, as an answer's lanes are (_emit)
+        written = written if written is not None else set()
         if 'text' in lanes:
             self.instance.writeText(message)
+            written.add('text')
         if 'answers' in lanes:
             answer = Answer()
             answer.setAnswer(json.dumps({'error': message}))
             self.instance.writeAnswers(answer)
+            written.add('answers')
 
     def _answerExecute(self, statement: str, lanes) -> None:
         """Run a raw statement from the EXECUTE lane path and emit the result."""
@@ -916,15 +959,29 @@ class GraphInstanceBase(IInstanceBase, ABC):
         except Exception as e:
             error(f'Error handling execute question: {e}')
 
-    def _emit(self, result: Any, lanes, *, executed: bool) -> None:
-        """Write a query result to whichever of the text/table/answers lanes are wired."""
+    def _emit(self, result: Any, lanes, *, executed: bool, written: Optional[Set[str]] = None) -> None:
+        """Write a query result to whichever of the text/table/answers lanes are wired.
+
+        Args:
+            result: The query's rows, or the LLM's prose answer.
+            lanes: The wired output lanes.
+            executed: Whether ``result`` is rows of an executed query.
+            written: When given, each lane is added to it once its write returned,
+                so a caller that sees a later write fail knows which lanes already
+                carry the answer.
+        """
+        # Each lane is recorded once its write has gone out
+        written = written if written is not None else set()
         if 'text' in lanes:
             self.instance.writeText(str(result))
+            written.add('text')
 
         if 'table' in lanes and executed and result:
             self.instance.writeTable(self._formatResultAsMarkdown(result))
+            written.add('table')
 
         if 'answers' in lanes:
             answer = Answer()
             answer.setAnswer(self._formatResultAsMarkdown(result) if executed and result else str(result))
             self.instance.writeAnswers(answer)
+            written.add('answers')

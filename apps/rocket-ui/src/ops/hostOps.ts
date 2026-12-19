@@ -42,8 +42,15 @@ async function probeStripeKey(): Promise<StripeKeyInfo> {
  */
 export function registerRocketHostOps(): () => void {
 	const impls: OpImplTable<HostOpMap> = {
+		// The shell's default (shell ops/hostOps.ts), kept the same here.
 		'host.openExternal': (p) => {
-			window.open(assertExternalUrl(p.url), '_blank', 'noopener');
+			// No 'noopener' feature: with it window.open always returns null,
+			// so a blocked popup would look like a successful open (and a token
+			// checkout would close its dialog with no payment page open).
+			const tab = window.open(assertExternalUrl(p.url), '_blank');
+			if (!tab) throw new Error('The browser blocked the new tab. Allow pop-ups for this site and try again.');
+			// What noopener did: the opened page gets no handle on this one.
+			tab.opener = null;
 		},
 		'host.stripeKey': () => probeStripeKey(),
 		// This host's framework pages render as shell OVERLAYS (the modal
@@ -51,16 +58,12 @@ export function registerRocketHostOps(): () => void {
 		// directory here. `popup` is the only mode served today — a full
 		// loadPage-as-document-tab surface arrives with the page unification.
 		'host.openPage': (p) => {
-			if (!['account', 'settings', 'environment'].includes(p.page)) {
+			if (!['account', 'settings'].includes(p.page)) {
 				throw new Error(`Unknown framework page: ${p.page}`);
 			}
-			// 'environment' and 'account' are legacy vocabulary: both are
-			// Settings sections now — deep-link instead of standalone overlays.
-			// An 'account' open's first arg may name a sub-page ('billing').
-			if (p.page === 'environment') {
-				ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section: 'environment' } as never);
-				return;
-			}
+			// 'account' is legacy vocabulary: it is a Settings section now —
+			// deep-link instead of a standalone overlay. An 'account' open's
+			// first arg may name a sub-page ('billing').
 			if (p.page === 'account') {
 				const sub = p.args?.[0];
 				const section = sub === 'billing' ? 'account:billing' : sub === 'api-keys' ? 'account:keys' : 'account:profile';
@@ -77,8 +80,7 @@ export function registerRocketHostOps(): () => void {
 		},
 		// NOT here: the prefs ops. The WORKSPACE MANAGER serves those (shell
 		// ops/prefsHost.ts), because it is the single writer and this
-		// module has no handle on it. host.envSlots is a multi-connection
-		// (VS Code dev/deploy) concern.
+		// module has no handle on it.
 	};
 
 	// ── host:connection — the LEVEL-DRIVEN system topic ─────────────────────

@@ -167,7 +167,7 @@ def real_node(cfg: dict):
 
         glb = IGlobal()
         glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
-        glb.glb = SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
+        glb.glb = SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
         on_connection = glb.config.authType == 'pat' and not glb.config.get('credentialMap')
         server = connection_server() if on_connection else SimpleNamespace(credentials=no_connection)
         # ``server`` is a property of the engine's base class: the node's own class shadows it

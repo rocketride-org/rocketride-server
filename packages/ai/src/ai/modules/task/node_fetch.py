@@ -36,9 +36,8 @@ run's two channel signals and never once the pipeline is running.
 
 The server decides what a run is served. Each node is resolved on the rail
 for the run's owner, through that owner's rungs (``@me``, a team, ``@org``,
-``@public``), when the server prepares the run (``node_store.resolve_kinds``):
-a seeded node by ``node_deploy.resolve_platform_nodes``, a published node by
-``node_deploy.resolve_nodes``. A request names nodes by the name the pipeline uses
+``@public``), when the server prepares the run (``node_store.resolve_kinds``,
+``node_deploy.resolve_nodes``). A request names nodes by the name the pipeline uses
 and nothing else: never an owner, a version or a path. A node the run asks
 for that its owner is not served is not handed over.
 """

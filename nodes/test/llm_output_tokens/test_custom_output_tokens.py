@@ -150,7 +150,7 @@ def _sent(monkeypatch, conn_config: dict) -> tuple:
     """
     monkeypatch.setattr(openai_client, 'ChatOpenAI', _RecordingClient)
     monkeypatch.setattr(openai_client, 'OpenAI', _RecordingClient)
-    schema = rocketlib.getServiceSchema('llm_openai')
+    schema = rocketlib.getServiceSchema('rocketride.llm_openai')
     assert schema is not None, 'llm_openai is not registered with the engine'
     view = resolveConfig(schema, conn_config)
 
