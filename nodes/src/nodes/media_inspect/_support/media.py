@@ -262,13 +262,33 @@ def _probe_ffmpeg(path: str | Path, *, process) -> dict:
     The same metadata read from `ffmpeg -i` output. Only used where PyAV is not
     installed (the engine always has it — it is in requirements.txt); it keeps
     the node runnable, and testable, on a bare toolchain.
+
+    Args:
+        path: The recording to read.
+        process: The calling node's ``self.process``, which runs ffmpeg.
+
+    Returns:
+        dict: The same keys `probe` returns.
+
+    Raises:
+        RuntimeError: ffmpeg could not open the input (no ``Input #0`` header),
+            with the last lines it printed; or it timed out.
     """
+    # `ffmpeg -i` with no output always exits nonzero, so the exit code says nothing;
+    # what it printed about the input is the answer
     text = (
         _run_process(
             [ffmpeg_exe(), '-hide_banner', '-nostdin', '-i', str(path)], process=process, check=False, timeout=60
         ).stderr
         or ''
     )
+
+    # No `Input #0` header: ffmpeg could not open the input at all. That is a
+    # failure with ffmpeg's reason, not a recording with no streams and no length
+    fmt = _FORMAT_RE.search(text)
+    if not fmt:
+        tail = ' '.join(text.strip().splitlines()[-6:])
+        raise RuntimeError(f'ffmpeg could not read {Path(path).name}: {tail or "no output"}')
     duration_ms = 0
     match = _DURATION_RE.search(text)
     if match:
@@ -280,7 +300,6 @@ def _probe_ffmpeg(path: str | Path, *, process) -> dict:
         rate = _FPS_RE.search(line)
         fps = float(rate.group(1)) if rate else 0.0
     audio = _AUDIO_RE.search(text)
-    fmt = _FORMAT_RE.search(text)
     sar = 1.0
     coded_w = int(video.group(2)) if video else 0
     coded_h = int(video.group(3)) if video else 0
@@ -313,7 +332,7 @@ def _probe_ffmpeg(path: str | Path, *, process) -> dict:
         'audio_codec': audio.group(1) if audio else None,
         'audio_channels': _CHANNEL_NAMES.get(audio.group(3), 2) if audio else 0,
         'audio_sample_rate': int(audio.group(2)) if audio else 0,
-        'container': fmt.group(1) if fmt else '',
+        'container': fmt.group(1),
         'size_bytes': os.path.getsize(path),
         'pix_fmt': pix_fmt,
         'color_range': {'mpeg': 'tv', 'limited': 'tv', 'jpeg': 'pc', 'full': 'pc'}.get(ranges[0], ranges[0])

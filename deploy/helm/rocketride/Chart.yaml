@@ -3,7 +3,10 @@ name: rocketride
 description: A Helm chart for deploying RocketRide data processing engine (community/self-hosted)
 type: application
 version: 0.1.0
-appVersion: '3.1.2'
+# The engine version, and the default engine image tag (engine.image.tag empty). It is the server version in the
+# root package.json, which a release tags the image with (rocketride-engine:<version>): change both in the same
+# version bump (tests/test_deploy_config.py checks they agree).
+appVersion: '4.0.0'
 keywords:
   - ai
   - ml

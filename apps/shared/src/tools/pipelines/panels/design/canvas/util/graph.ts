@@ -91,18 +91,20 @@ export const DEFAULT_EDGE: Partial<Edge> = {
  *
  * @example
  * ```ts
- * const id = generateNodeId(nodes, 'llm_openai');
+ * const id = generateNodeId(nodes, 'rocketride.llm_openai');
  * // => "llm_openai_1" (or "llm_openai_2" if _1 already exists)
  * ```
  */
 export const generateNodeId = (existingNodes: { id: string }[] = [], provider: string): string => {
+	// A component id holds no dot, so it starts with the node's name without its namespace
+	const name = provider.slice(provider.lastIndexOf('.') + 1);
 	let num = 1;
-	let proposedId = `${provider}_${num}`;
+	let proposedId = `${name}_${num}`;
 
 	// Increment the suffix until we find an ID that isn't already in use
 	while (existingNodes.some((node) => node.id === proposedId)) {
 		num++;
-		proposedId = `${provider}_${num}`;
+		proposedId = `${name}_${num}`;
 	}
 
 	return proposedId;

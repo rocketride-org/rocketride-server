@@ -31,7 +31,7 @@
 
 import { appSlugOf } from 'rocketride';
 import { scopedPrefs, type Documents, type PrefsStore, type RocketRideClient } from 'shell';
-import { DEFAULT_MODEL, modelSetting, parseModelChoice, type ModelChoice } from 'shared/modules/agent/model';
+import { modelSetting, parseModelChoice, type ModelChoice } from 'shared/modules/agent/model';
 import { GRANTS, grantsFrom, type AgentDevSession, type AgentHost, type ApprovalControls, type ApprovalPrefs, type ApprovalSettings, type PreviewApp } from 'shared/modules/agent/host';
 import { messageOf } from 'shared/modules/agent/toolkits/common';
 import type { AgentReport } from 'shared/modules/agent/turn';
@@ -225,8 +225,8 @@ const approvalFeed = new ApprovalFeed();
 // THE LAST MODEL — what a new agent chat starts with
 // =============================================================================
 
-/** The last pick as the settings now stand; a missing or garbled value reads as the default. */
-let lastModel: ModelChoice = DEFAULT_MODEL;
+/** The last pick as the settings now stand; undefined for none (the setting's empty default) or a garbled value. */
+let lastModel: ModelChoice | undefined;
 
 /**
  * Pushes the workspace settings into the agent's approvals and last model.
@@ -235,7 +235,7 @@ let lastModel: ModelChoice = DEFAULT_MODEL;
 export function feedApprovalSettings(settings: Readonly<Record<string, unknown>>, write: SettingWriter): void {
 	writeSetting = write;
 	approvalFeed.push(settings);
-	lastModel = parseModelChoice(settings[AGENT_MODEL_KEY]) ?? DEFAULT_MODEL;
+	lastModel = parseModelChoice(settings[AGENT_MODEL_KEY]);
 }
 
 // =============================================================================

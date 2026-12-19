@@ -1,1 +1,1 @@
-# Tests for ai.egress.*
+# Tests for ai.credentials.*

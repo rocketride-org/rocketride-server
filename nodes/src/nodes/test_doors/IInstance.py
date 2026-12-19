@@ -266,7 +266,7 @@ class IInstance(IInstanceBase):
             ``{"found": bool, "markers": [the _DB_MARKERS it contains]}``.
         """
         # The engine's own lookup, so the probe reads exactly the file the engine read
-        from ai.modules.data.data_server import task_file_path
+        from ai.task_file import task_file_path
 
         # Step 1: the file, when this engine was started with one
         path = task_file_path(sys.argv)

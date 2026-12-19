@@ -70,6 +70,11 @@ FAKE_DEPLOYMENT = {'projectId': 'proj-1', 'teamId': 'team-1', 'version': 3, 'sta
 # stable across runs, where the control id names ONE run.
 FAKE_ADDRESS = 'acme.proj-fake.src-fake'
 
+# The provider of the entry source use() answers with, and its service
+# definition: a source its callers send data to, as the webhook declares it.
+FAKE_SOURCE_PROVIDER = 'rocketride.webhook'
+FAKE_SOURCE_DEF = {'title': 'Webhook', 'classType': ['source', 'webhook'], 'sourceKind': 'request'}
+
 
 class FakeEngineClient:
     def __init__(
@@ -87,7 +92,6 @@ class FakeEngineClient:
         base_url='http://localhost:5565',
         fs_stat_result=None,
         fs_get_url_result='https://signed.example/f?sig=abc',
-        env_keys=None,
         auth=None,
         credential_types=None,
         credential_records=None,
@@ -149,15 +153,15 @@ class FakeEngineClient:
             if services is not None
             else {
                 'services': {
-                    'ocr': {
+                    'rocketride.ocr': {
                         'title': 'OCR',
-                        'protocol': 'ocr',
+                        'protocol': 'rocketride.ocr',
                         'classType': ['source'],
                         'description': 'Optical character recognition component',
                     },
-                    'anthropic': {
+                    'rocketride.anthropic': {
                         'title': 'Anthropic LLM',
-                        'protocol': 'anthropic',
+                        'protocol': 'rocketride.anthropic',
                         'classType': ['agent', 'tool'],
                         'description': 'Anthropic-backed LLM component',
                     },
@@ -166,6 +170,9 @@ class FakeEngineClient:
             }
         )
         self._service_defs = service_defs if service_defs is not None else dict(self._services.get('services', {}))
+        # The entry source use() answers with (FAKE_SOURCE_PROVIDER) is always
+        # defined, so a start tool that reads its source's kind finds it
+        self._service_defs.setdefault(FAKE_SOURCE_PROVIDER, dict(FAKE_SOURCE_DEF))
         self._validate_result = validate_result if validate_result is not None else {'errors': [], 'warnings': []}
         self._resolve_config_result = resolve_config_result or {}
         self.resolve_config_calls = []
@@ -185,8 +192,6 @@ class FakeEngineClient:
         # for tests asserting engine_factory() built a per-caller client from
         # the right ContextVar-carried value (rather than the service config).
         self.auth = auth
-        self._env_keys = env_keys if env_keys is not None else []
-        self.get_environment_keys_calls = 0
         # -- Agent Connections (credentials.types / credentials.list) --
         # credential_types: the types the server serves ([{type, label, ...}])
         # or an exception to raise; credential_records: every record the
@@ -244,6 +249,7 @@ class FakeEngineClient:
             'address': FAKE_ADDRESS,
             'projectId': 'proj-fake',
             'source': 'src-fake',
+            'provider': FAKE_SOURCE_PROVIDER,
             **kwargs,
         }
 
@@ -394,12 +400,6 @@ class FakeEngineClient:
         if isinstance(self.log_trace_result, Exception):
             raise self.log_trace_result
         return self.log_trace_result
-
-    async def get_environment_keys(self):
-        self.get_environment_keys_calls += 1
-        if isinstance(self._env_keys, Exception):
-            raise self._env_keys
-        return list(self._env_keys)
 
     async def credential_types(self):
         self.credential_types_calls += 1

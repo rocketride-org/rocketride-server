@@ -53,7 +53,7 @@ _CONTROL_SPACE = r'\x09-\x0d\x1c-\x1f'
 #: able to name a team that is already there, whatever it was called when it was made.
 SCOPE_NAME_MAX_LENGTH = 64
 
-#: The scope words the server's resolver takes (ai.modules.task.door_scope.scope_word): @me, @team, @org or
+#: The scope words the server's resolver takes (ai.doors.scope.scope_word): @me, @team, @org or
 #: @<team name>, any case, a team by its id (=team/<tid>, the kind in any case), and '', which an
 #: old pipe may still store and which is read as @org. A team name is read trimmed, as
 #: account.roots.check_team_name reads it: it is not empty, . or .., never starts with @ or =, never holds /, a

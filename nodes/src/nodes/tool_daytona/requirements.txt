@@ -1,5 +1,5 @@
-# Newest version importable next to agent_crewai: crewai pins opentelemetry-sdk
-# ~=1.34 (semconv 0.55b) while daytona>=0.141 requires
-# opentelemetry-instrumentation-aiohttp-client>=0.59b0 (semconv >=0.59b0),
-# which makes the engine-wide constraints solve unsatisfiable.
+# The release the node is written against. Its httpx, websockets and aiofiles
+# ranges are below the versions the engine's base set resolves to, so a run
+# that holds this node resolves its nodes together with the base files and
+# keeps those three packages in its own folder.
 daytona==0.140.0

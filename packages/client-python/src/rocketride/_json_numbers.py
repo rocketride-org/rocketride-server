@@ -34,13 +34,16 @@ Both halves are needed, and one without the other reads as a fix while leaving t
 * ``parse_finite_float`` covers the ones arithmetic produces -- ``1e400`` arrives through
   ``parse_float`` as a finite-looking literal and becomes ``inf`` without it.
 
-Used by ``pipediff`` for a ``.pipe`` read and by the ``validate`` command. What does NOT take this
+Used by ``pipediff`` for a ``.pipe`` read and by the ``validate`` command, and -- through
+``refuse_nonfinite`` -- by the client's ``use``, ``submit``, ``validate``, ``restart`` and
+``deploy.add`` for a pipeline built in code. What does NOT take this
 policy is named in the module that skips it, rather than left for a reader to discover.
 
 Functions:
     parse_finite_float: Python's float rounding, refusing overflow and underflow-to-zero.
     reject_json_constant: Refuse NaN, Infinity and -Infinity.
-    refuse_nonfinite: The same refusal after the parse, for a reader that takes no hooks.
+    refuse_nonfinite: The same refusal after the parse, for a reader that takes no hooks, and
+        before a send, for a value built in code.
     refuse_underflowing_literals: The underflow half for a reader that takes no hooks, read from
         the file's own text, because by then the parsed value cannot show it.
 """
@@ -132,13 +135,21 @@ def reject_json_constant(literal: str) -> None:
     raise ValueError(f'non-JSON numeric constant {literal!r}')
 
 
-def refuse_nonfinite(value: Any, *, path: str = '') -> None:
+def refuse_nonfinite(value: Any, *, path: str = '', subject: str = '', _seen: set[int] | None = None) -> None:
     """
     Walk a parsed document and refuse any float that is not finite.
 
     For a reader that cannot take the hooks above. ``json5`` is the case this exists for: it
     accepts ``NaN`` and ``Infinity`` as JSON5 syntax rather than as an extension, and it offers no
     ``parse_float`` or ``parse_constant``, so the only place left to look is the result.
+
+    And for a value built in code, which never was text: ``use``, ``submit``, ``validate``,
+    ``restart`` and ``deploy.add`` walk the pipeline they are handed before sending it, because
+    ``json.dumps`` writes a non-finite float as the literal ``NaN`` or ``Infinity`` -- not JSON, yet
+    accepted by the server's ``json.loads`` -- so the setting would validate and run. Those callers
+    pass ``subject``, and the message then reads as the TypeScript client's ``refuseNonFinite``
+    does: what the value is, then where the number sits. A value built in code can refer to itself,
+    so each container is walked once.
 
     What this CANNOT see: a literal that underflows. ``1e-400`` is already ``0.0`` by the time a
     walk reaches it, and ``0.0`` is what a plain ``0`` gives too, so the two are the same value and
@@ -155,22 +166,43 @@ def refuse_nonfinite(value: Any, *, path: str = '') -> None:
         value: The parsed document, or any part of one.
         path: Where in the document this part came from. Left empty by every caller; it is how the
             walk carries its position into itself.
+        subject: What the value is (``'the pipeline'``), named first in the message, for a caller
+            that sends the value rather than reading it from a file. Empty for a file reader, which
+            names the file itself when it wraps the error.
+        _seen: The ids of the containers already walked. Left empty by every caller; it is how the
+            walk carries its cycle guard into itself.
 
     Raises:
         ValueError: A float in the document is NaN, inf or -inf.
     """
+    # A float is judged: NaN, inf and -inf are the three no JSON reader is obliged to accept
     if isinstance(value, float):
         if not math.isfinite(value):
+            if subject:
+                raise ValueError(
+                    f'{subject} holds the non-finite number {value!r} at {path or "its root"}, which is not '
+                    f'JSON; write a finite value, or carry it as a string'
+                )
             where = path or 'the document'
             raise ValueError(f'{where} holds the non-finite number {value!r}, which is not JSON')
         return
+
+    # Only a container holds more numbers, and each is walked once: a cycle is json.dumps's to
+    # refuse, not a reason to recurse until the stack runs out
+    if not isinstance(value, (dict, list, tuple)):
+        return
+    seen = set() if _seen is None else _seen
+    if id(value) in seen:
+        return
+    seen.add(id(value))
+
+    # An object's entries by key, an array's by index, as the path a reader looks them up by
     if isinstance(value, dict):
         for key, item in value.items():
-            refuse_nonfinite(item, path=f'{path}.{key}' if path else str(key))
+            refuse_nonfinite(item, path=f'{path}.{key}' if path else str(key), subject=subject, _seen=seen)
         return
-    if isinstance(value, (list, tuple)):
-        for index, item in enumerate(value):
-            refuse_nonfinite(item, path=f'{path}[{index}]')
+    for index, item in enumerate(value):
+        refuse_nonfinite(item, path=f'{path}[{index}]', subject=subject, _seen=seen)
 
 
 def _end_of_literal(text: str, start: int) -> tuple[int, bool]:

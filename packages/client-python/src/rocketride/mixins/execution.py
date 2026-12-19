@@ -197,7 +197,7 @@ class ExecutionMixin(DAPClient):
         on_sse=None,
         threads: int = None,
         args: List[str] = None,
-        ttl: int = None,
+        ttl: float = None,
         pipeline_trace_level: Optional[PipelineTraceLevel] = None,
         app_id: str = None,
         app: Optional[AppPipeRef] = None,
@@ -268,8 +268,9 @@ class ExecutionMixin(DAPClient):
 
         Raises:
             ValueError: Not exactly one of name/pipeline/filepath/app, an
-                ``app`` that lacks a member or comes with ``app_id``, or data
-                that is neither str nor bytes.
+                ``app`` that lacks a member or comes with ``app_id``, data
+                that is neither str nor bytes, or a pipeline holding NaN,
+                inf or -inf (named by its path, before anything is sent).
             RuntimeError: The server refused (not found, missing
                 ``project_id``, permission ...), or does not support
                 ``submit``.
@@ -305,8 +306,11 @@ class ExecutionMixin(DAPClient):
             arguments['app'] = _app_argument(app)
         else:
             spec = await self._read_pipeline_file(filepath) if filepath is not None else pipeline
-            spec = copy.deepcopy(spec.get('pipeline', spec) if isinstance(spec, dict) else spec)
-            arguments['pipeline'] = spec
+            spec = spec.get('pipeline', spec) if isinstance(spec, dict) else spec
+            # json.dumps would send a non-finite setting as a NaN/Infinity literal the server accepts:
+            # refused, by where it is, before anything is sent
+            refuse_nonfinite(spec, subject='the pipeline')
+            arguments['pipeline'] = copy.deepcopy(spec)
         # A string payload with no type is text on EVERY path. ``send()`` applies that rule in the
         # branch that encodes a string, which covers the streaming path below; the inline path
         # never reached it -- a ``mimetype`` of None is dropped from the arguments and the server
@@ -370,8 +374,12 @@ class ExecutionMixin(DAPClient):
 
         # Step 4: stream on the control the server answered with: its id
         # rides the token slot, so the data path lands on that control
-        # without a second resolution.
-        result = await self.send(stamps['token'], data, objinfo, sent_type, on_sse=on_sse, params=params)
+        # without a second resolution. The call's trace level rides the
+        # pipe's open, as it rode the inline request: a named control's own
+        # level is the publication's, so the open is where the caller's binds
+        result = await self._send_through_pipe(
+            stamps['token'], data, objinfo, sent_type, on_sse, params, pipeline_trace_level=pipeline_trace_level
+        )
         return {**(result or {}), **stamps}
 
     async def use(
@@ -384,7 +392,7 @@ class ExecutionMixin(DAPClient):
         threads: int = None,
         use_existing: bool = None,
         args: List[str] = None,
-        ttl: int = None,
+        ttl: float = None,
         pipelineTraceLevel: Optional[PipelineTraceLevel] = None,
         name: str = None,
         env: Dict[str, str] = None,
@@ -495,7 +503,8 @@ class ExecutionMixin(DAPClient):
         Raises:
             ValueError: If not exactly one of filepath, pipeline or app is
                 provided, ``app`` lacks a member, ``token`` or ``app_id``
-                rides beside it, or API key missing
+                rides beside it, API key missing, or the pipeline holds
+                NaN, inf or -inf (named by its path, before anything is sent)
             RuntimeError: If pipeline execution fails to start. An
                 ``app_id`` that is not ``developerId.slug`` is refused with
                 the server's code ``TASK_INVALID_ARGUMENT``
@@ -527,14 +536,20 @@ class ExecutionMixin(DAPClient):
                 'project_id': 'e30fee74-0f71-4af2-8dab-5d89deee8f84',
                 'source': 'webhook_1',
                 'components': [
-                    {'id': 'webhook_1', 'provider': 'webhook', 'config': {}},
-                    {'id': 'ai_chat_1', 'provider': 'ai_chat', 'config': {'model': 'gpt-4'},
-                     'input': [{'from': 'webhook_1', 'lane': 'output'}]},
-                    {'id': 'response_1', 'provider': 'response', 'config': {},
-                     'input': [{'from': 'ai_chat_1', 'lane': 'answer'}]}
+                    {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}},
+                    {'id': 'llm_openai_1', 'provider': 'rocketride.llm_openai', 'config': {'model': 'gpt-4o'},
+                     'input': [{'from': 'webhook_1', 'lane': 'questions'}]},
+                    {'id': 'response_answers_1', 'provider': 'rocketride.response_answers', 'config': {'laneName': 'answers'},
+                     'input': [{'from': 'llm_openai_1', 'lane': 'answers'}]}
                 ]
             }
             result = await client.use(pipeline=config)
+
+            # This pipeline takes questions, so ask through chat(); a string
+            # given to send() is plain text, which nothing here listens for
+            question = Question()
+            question.addQuestion('Summarize the quarterly report')
+            response = await client.chat(token=result['token'], question=question)
 
         Pipeline Configuration Format (PipelineConfig):
             {
@@ -542,9 +557,9 @@ class ExecutionMixin(DAPClient):
                 "source": "entry_component_id",
                 "project_id": "unique-guid",
                 "components": [
-                    {"id": "comp_1", "provider": "webhook", "config": {...}},
-                    {"id": "comp_2", "provider": "ai_chat", "config": {...},
-                     "input": [{"from": "comp_1", "lane": "output"}]}
+                    {"id": "comp_1", "provider": "rocketride.webhook", "config": {...}},
+                    {"id": "comp_2", "provider": "rocketride.llm_openai", "config": {...},
+                     "input": [{"from": "comp_1", "lane": "questions"}]}
                 ]
             }
 
@@ -559,6 +574,9 @@ class ExecutionMixin(DAPClient):
             if pipeline is not None or filepath is not None:
                 raise ValueError('Pass exactly one of pipeline, filepath or app')
             _refuse_beside_app(token=token, app_id=app_id)
+        elif pipeline is not None and filepath is not None:
+            # Both given: one of them would be run and the other ignored without a word
+            raise ValueError('Pass exactly one of pipeline, filepath or app')
         elif not pipeline and not filepath:
             raise ValueError('Pipeline configuration or file path is required and must be specified')
 
@@ -577,6 +595,10 @@ class ExecutionMixin(DAPClient):
             else:
                 # Keep behavior consistent with filepath-based loading
                 pipeline_config = pipeline.get('pipeline', pipeline) if isinstance(pipeline, dict) else pipeline
+
+            # json.dumps would send a non-finite setting as a NaN/Infinity literal the server accepts:
+            # refused, by where it is, before anything is sent
+            refuse_nonfinite(pipeline_config, subject='the pipeline')
 
             # Create a deep copy to avoid modifying the original
             processed_config = copy.deepcopy(pipeline_config)
@@ -731,7 +753,9 @@ class ExecutionMixin(DAPClient):
             team_id: Address the team's deploy run; empty for your own dev run.
 
         Raises:
-            ValueError: If ``token`` is missing or empty.
+            ValueError: If ``token`` is missing or empty, or the pipeline
+                holds NaN, inf or -inf (named by its path, before anything
+                is sent).
             RuntimeError: If the restart fails (a foreign ``token`` is
                 ``permission_denied``); the control is then left as it was.
         """
@@ -744,7 +768,11 @@ class ExecutionMixin(DAPClient):
                 'restart() needs the control id in token: read it with get_task_token(project_id, source) first'
             )
 
-        # Step 2: the control to restart and the configuration it takes
+        # Step 2: json.dumps would send a non-finite setting as a NaN/Infinity literal the server
+        # accepts, so the control would restart with it: refused, by where it is, before the call
+        refuse_nonfinite(pipeline, subject='the pipeline')
+
+        # Step 3: the control to restart and the configuration it takes
         arguments: Dict[str, Any] = {
             'token': token,
             'projectId': project_id,
@@ -754,7 +782,7 @@ class ExecutionMixin(DAPClient):
         if team_id:
             arguments['teamId'] = team_id
 
-        # Step 3: one round-trip; a refusal keeps the server's code. The
+        # Step 4: one round-trip; a refusal keeps the server's code. The
         # control keeps its id, so there is nothing to return
         request = self.build_request(
             command='restart',

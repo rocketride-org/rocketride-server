@@ -54,35 +54,54 @@ namespace engine::monitor {
 
 void LineSplitter::feed(std::string_view in, std::string &out) noexcept {
     for (char ch : in) {
-        // A '>' that starts a line, also after blanks, is escaped. The escape
-        // and the '>' go on together, so a line with no room for both is
-        // ended first: no line grows past maxLine
-        if (m_lineStart && ch == '>') {
-            if (m_line.size() + 2 > m_maxLine) flush(out);
-            m_line.push_back('\\');
-        }
+        // A line is ended by the sink only when a byte of the node's line has
+        // no room left on it: a line that fills maxLine exactly and is then
+        // ended by the node's own newline goes on whole, plain, and a line cut
+        // here always has that byte for its next piece, never an empty last
+        // piece. A '>' that starts a line, also after blanks, goes on with its
+        // escape, so it needs room for both
+        const bool escape = m_lineStart && ch == '>';
+        if (ch != '\n' && m_line.size() + (escape ? 2 : 1) > m_maxLine)
+            flush(out);
+
+        // Ended there, the line goes on in a piece's frame, where the '>'
+        // starts nothing (flush cleared the line start): no escape
+        if (escape && m_lineStart) m_line.push_back('\\');
+
+        // A line starts again after any line break; blanks keep a line start
+        // open, anything else closes it
         if (ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v')
             m_lineStart = true;
         else if (ch != ' ' && ch != '\t')
             m_lineStart = false;
         m_line.push_back(ch);
 
-        // A line goes on once it ends, or once it is as long as a line may be
+        // A line goes on once the node ends it. The end of a line that was cut
+        // is its last piece, framed as one, so the reader joins it to the
+        // pieces before it
         if (ch == '\n') {
+            if (m_cut) out += LastPieceTag;
             out += m_line;
             m_line.clear();
-        } else if (m_line.size() >= m_maxLine) {
-            flush(out);
+            m_cut = false;
         }
     }
 }
 
 void LineSplitter::flush(std::string &out) noexcept {
     if (m_line.empty()) return;
-    m_line.push_back('\n');
+
+    // The held line goes out as a piece in its frame, ended with a newline of
+    // the sink's own: the reader can tell this end from the node's
+    out += PieceTag;
     out += m_line;
+    out.push_back('\n');
     m_line.clear();
-    m_lineStart = true;
+
+    // What the node writes next goes on the same line, as its next piece: it
+    // is framed too, so no '>' at its start is a line start
+    m_cut = true;
+    m_lineStart = false;
 }
 
 namespace sink {

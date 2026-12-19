@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Web Scraper source endpoint (``scraper_beautifulsoup_source://``).
+Web Scraper source endpoint (``rocketride.scraper_beautifulsoup_source://``).
 
 A finite, self-driving source: it needs no input, so it works as the entry
 point of a scheduled deployment (a scheduled fire only starts the task).

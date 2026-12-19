@@ -3,7 +3,7 @@
 import asyncio
 from fnmatch import fnmatch
 import json
-import logging
+import uuid
 from typing import Optional
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 from ...store import (
@@ -61,8 +61,6 @@ except ImportError:  # pragma: no cover - boto3 not installed; S3 is unusable an
 # this file, so the two can never disagree about what counts as transient.
 TRANSIENT_ERRORS: tuple = (ConnectionError, TimeoutError) + _BOTO_TRANSIENT
 
-_log = logging.getLogger(__name__)
-
 
 class _Attempts:
     """What one call of a conditional put knows across its retries: whether an earlier attempt may have landed."""
@@ -103,7 +101,9 @@ class S3Store(IStore):
         path_part = url[len('s3://') :]
         parts = path_part.split('/', 1)
         self._bucket = parts[0]
-        self._prefix = parts[1] if len(parts) > 1 else ''
+        # A trailing '/' names the same prefix (``s3://bucket/tenant/`` is ``s3://bucket/tenant``); kept, every key
+        # would normalise to one that no longer starts with ``<prefix>/`` and be refused as a path traversal
+        self._prefix = parts[1].rstrip('/') if len(parts) > 1 else ''
 
         # Parse credentials
         self._access_key_id = None
@@ -131,37 +131,71 @@ class S3Store(IStore):
 
     async def probe(self) -> None:
         """
-        Ask S3 whether the bucket exists and this server may reach it: one listing of the store's own prefix.
+        Check that the bucket exists and this server may use it: write, read back and delete one object.
 
-        The request is ``ListObjectsV2`` on the store's prefix with ``MaxKeys=1``, the call the store's own
-        listings make, so an identity whose listing is limited to that prefix (an ``s3:prefix`` condition), which
-        ``HeadBucket`` would refuse, is asked only what the store will ask. It goes on a client of its own with
-        5 s to connect, 5 s to read and one attempt, on a thread of its own, and the whole probe is held to
-        ``PROBE_TIMEOUT_SECONDS`` (``call_within``: a call still blocked then does not hold the start).
+        The requests are the store's own run-time ones, under the store's own prefix: ``PutObject`` of a small
+        object named ``.store-probe-<random>``, ``GetObject`` of it (its bytes must come back unchanged), and
+        ``DeleteObject``. An identity with exactly the object permissions the store uses on its prefix passes; one
+        that may read or list but not write is refused here, not at the first write. Nothing at bucket or account
+        level (``HeadBucket``, ``ListAllMyBuckets``, ``CreateBucket``) is asked. The requests go on a client of
+        their own with 5 s to connect, 5 s to read and one attempt each, on a thread of their own, and the whole
+        probe is held to ``PROBE_TIMEOUT_SECONDS`` (``call_within``: a call still blocked then does not hold the
+        start). An object whose read or delete failed is deleted once more, as far as the identity may.
 
         The answer is classed by S3's error code:
-        - ``NoSuchBucket`` (or a 404): the bucket is missing; refused.
-        - ``AccessDenied``: the bucket answered, so it exists; this identity may not list it, which an identity
-          with object permissions only cannot. Not refused: one warning names the store.
-        - anything else (a key S3 does not know, a signature it refuses, an expired token, no credentials, a
-          transport failure, no answer in time): unreachable, refused with S3's own reason.
+        - ``NoSuchBucket`` (or a 404) on the write: the bucket is missing; refused as missing.
+        - anything else (``AccessDenied``, a key S3 does not know, a signature it refuses, an expired token, no
+          credentials, a transport failure, other bytes read back, no answer in time): refused, the reason naming
+          the request that failed (``could not write a test object (<key>): AccessDenied: ...``).
 
         Raises:
-            StoreUnavailable: The bucket does not exist, or could not be reached.
+            StoreUnavailable: The bucket does not exist, or could not be written, read or deleted.
         """
         what = f'The store bucket {store_display_name(self._bucket)}'
+        key = self._get_key(f'.store-probe-{uuid.uuid4().hex}')
+        body = b'rocketride store probe'
+        # The request in progress, so a failure names it
+        step = {'name': f'write a test object ({key})', 'first': True}
 
-        def listing() -> None:
+        def round_trip() -> None:
+            """Write the test object, read it back and delete it, on a client of the probe's own.
+
+            Runs on a worker thread (``call_within``). ``step`` names the request
+            in progress, for the refusal. A failure after the write deletes the
+            object once more before raising.
+
+            Raises:
+                Exception: What the failed request raised (the SDK's error, or the connection's).
+                StorageError: The object read back held other bytes than were written.
+            """
             from botocore.config import Config
 
+            # The probe's own client: short timeouts and one attempt, so a wrong store is refused promptly
             config = Config(connect_timeout=5, read_timeout=5, retries={'mode': 'standard', 'total_max_attempts': 1})
-            arguments = {'Bucket': self._bucket, 'MaxKeys': 1}
-            if self._prefix:
-                arguments['Prefix'] = self._prefix
-            self._new_client(config).list_objects_v2(**arguments)
+            client = self._new_client(config)
+
+            # Write: the request a missing bucket or a read-only identity fails
+            client.put_object(Bucket=self._bucket, Key=key, Body=body)
+            step.update(name='read the test object back', first=False)
+            try:
+                # Read it back: the bytes must be the ones written, or the store does not keep what it is given
+                read = client.get_object(Bucket=self._bucket, Key=key)['Body'].read()
+                if bytes(read) != body:
+                    raise StorageError(f'it held {len(read)} bytes, not the {len(body)} written')
+
+                # Delete: the store deletes files at run time, and the probe leaves nothing behind
+                step['name'] = 'delete the test object'
+                client.delete_object(Bucket=self._bucket, Key=key)
+            except Exception:
+                # The object may still be there: one more delete, whose own failure the first failure outranks
+                try:
+                    client.delete_object(Bucket=self._bucket, Key=key)
+                except Exception:  # noqa: BLE001 - the probe's refusal names the first failure
+                    pass
+                raise
 
         try:
-            await call_within(listing, PROBE_TIMEOUT_SECONDS)
+            await call_within(round_trip, PROBE_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             raise StoreUnavailable(
                 what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
@@ -170,21 +204,19 @@ class S3Store(IStore):
             response = getattr(e, 'response', None)
             error = response.get('Error', {}) if isinstance(response, dict) else {}
             code = str(error.get('Code') or '')
-            if code in ('404', 'NoSuchBucket', 'NotFound'):
+
+            # Only the first request tells a missing bucket: a 404 later is the object, not the bucket
+            if step['first'] and code in ('404', 'NoSuchBucket', 'NotFound'):
                 raise StoreUnavailable(what, missing=True) from None
-            if code == 'AccessDenied':
-                # The bucket answered: it exists. Only listing is refused to this identity, so the server starts.
-                _log.warning(
-                    '%s answered, but this server may not list it (AccessDenied); the server starts, and reads and '
-                    'writes the store with the permissions it has',
-                    what,
-                )
-                return
+
+            # The reason is S3's code and message, or the error's own type and text
             if code:
                 message = str(error.get('Message') or '').strip()
-                reason = f'{code}: {message}' if message else code
+                detail = f'{code}: {message}' if message else code
             else:
-                reason = f'{type(e).__name__}: {e}'
+                detail = f'{type(e).__name__}: {e}'
+            reason = f'could not {step["name"]}: {detail}'
+
             # The SDK can quote the bucket value whole (a ParamValidationError for a name it refuses); a URL that
             # carries credentials before the bucket name would put them in the sentence, so the bucket is written
             # there as the sentence names it

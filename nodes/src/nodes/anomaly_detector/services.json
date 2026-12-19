@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "anomaly_detector://",
+	"protocol": "rocketride.anomaly_detector://",
 	//
 	// Required:
 	//		Class type of the node - what it does
