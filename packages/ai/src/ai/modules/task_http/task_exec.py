@@ -109,7 +109,7 @@ async def task_Execute(
             if refusal:
                 raise ValueError(refusal)
 
-        # Start the run as the caller; the address comes back in the token slot
+        # Start the run as the caller; the control id comes back in 'token' and the run's address in 'address'
         result = await client.use(
             token=token,
             pipeline=pipeline,
@@ -117,8 +117,11 @@ async def task_Execute(
             args=args,
         )
 
-        # Return the address
-        return response({'token': result.get('token', '')})
+        # Return the control id and stable run address
+        data: Dict[str, Any] = {'token': result.get('token', '')}
+        if 'address' in result:
+            data['address'] = result['address']
+        return response(data)
 
     except Exception as e:
         return exception(e)
