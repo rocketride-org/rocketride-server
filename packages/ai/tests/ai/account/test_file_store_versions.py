@@ -436,6 +436,83 @@ async def test_the_case_spellings_of_one_path_take_one_lock_file():
 
 
 @pytest.mark.asyncio
+async def test_lock_directory_stays_bounded_across_many_unique_file_deletes():
+    """R01-C07-02-b4: lock striping bounds .rr-locks/ to at most _LOCK_STRIPES files regardless of delete churn."""
+    import re
+    from pathlib import Path
+
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        for i in range(300):
+            path = f'artifacts/v{i:06d}.json'
+            await istore.write_file(path, '{}')
+            await istore.delete_file(path)
+        locks_dir = Path(root) / filesystem._LOCK_DIR
+        lock_files = list(locks_dir.iterdir())
+        assert 64 <= len(lock_files) <= filesystem._LOCK_STRIPES
+        assert all(re.fullmatch(r'stripe-\d{3}\.lock', f.name) for f in lock_files)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_striped_locked_operations_do_not_deadlock():
+    """200 concurrent ops across > _LOCK_STRIPES distinct paths + same-stripe CAS never starve or deadlock."""
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        paths = [f'batch/f{i:04d}.json' for i in range(200)]
+        await asyncio.wait_for(
+            asyncio.gather(*(istore.write_file_atomic(p, f'{{"i":{i}}}') for i, p in enumerate(paths))),
+            timeout=15.0,
+        )
+        contents = await asyncio.wait_for(
+            asyncio.gather(*(istore.read_file(p) for p in paths)),
+            timeout=15.0,
+        )
+        assert len(contents) == 200
+        await asyncio.wait_for(
+            asyncio.gather(*(istore.delete_file(p) for p in paths)),
+            timeout=15.0,
+        )
+
+        # Find two distinct paths that intentionally share one stripe and verify CAS + reads on both
+        seen_stripe: dict = {}
+        pair = None
+        for i in range(500):
+            cand = f'collide/p{i}.json'
+            lp = istore._lock_path(istore._get_full_path(cand))
+            if lp in seen_stripe:
+                pair = (seen_stripe[lp], cand)
+                break
+            seen_stripe[lp] = cand
+        assert pair is not None
+        p1, p2 = pair
+        v1 = await istore.write_file_atomic(p1, '{"n":1}')
+        v2 = await istore.write_file_atomic(p2, '{"n":2}')
+        assert await asyncio.wait_for(
+            asyncio.gather(
+                istore.write_file_atomic(p1, '{"n":11}', expected_version=v1),
+                istore.write_file_atomic(p2, '{"n":22}', expected_version=v2),
+            ),
+            timeout=10.0,
+        )
+        assert await istore.read_file(p1) == '{"n":11}'
+        assert await istore.read_file(p2) == '{"n":22}'
+
+        # Fresh (not-yet-created) store root works on first write_file_atomic / append_file
+        fresh_root = os.path.join(root, 'nested', 'not-created-yet')
+        fresh_store = FilesystemStore(f'filesystem://{fresh_root}')
+        await fresh_store.write_file_atomic('sub/a.json', '{"ok":1}')
+        await fresh_store.append_file('sub/log.jsonl', '{"ev":1}\n')
+        assert await fresh_store.read_file('sub/a.json') == '{"ok":1}'
+        assert await fresh_store.read_file('sub/log.jsonl') == '{"ev":1}\n'
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
 async def test_a_versioned_read_names_the_callers_path_when_absent_and_is_bounded_like_read(fs, monkeypatch):
     from ai.account import file_store
 

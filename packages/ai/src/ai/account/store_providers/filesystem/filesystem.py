@@ -60,6 +60,12 @@ _STALE_TEMPORARY_SECONDS = 60 * 60
 #: or deleted through the file API.
 _LOCK_DIR = '.rr-locks'
 
+# Bounded lock-stripe count under ``_LOCK_DIR``: mapping every store path onto a
+# fixed pool of lock files prevents unbounded inode/directory growth across file
+# deletions while preserving cross-process mutual exclusion without ever
+# unlinking an active lock file under a waiter.
+_LOCK_STRIPES = 128
+
 
 def _read_umask() -> int:
     """The process's umask, read once at import (os.umask can only be read by setting it)."""
@@ -788,6 +794,24 @@ def _os_path(path: Path) -> Path:
     return Path('\\\\?\\' + text)
 
 
+def _run_with_lock(lock_path: Path, shared: bool, fn):
+    """Acquire ``lock_path``, run ``fn()``, and release/close in one blocking unit.
+
+    Keeping acquire, I/O, and release on the same worker thread prevents
+    ThreadPoolExecutor starvation deadlocks when concurrent tasks share a
+    lock stripe.
+    """
+    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        _lock_blocking(lock_fd, shared=shared)
+        try:
+            return fn()
+        finally:
+            _unlock_blocking(lock_fd)
+    finally:
+        os.close(lock_fd)
+
+
 class FilesystemStore(IStore):
     """
     Filesystem storage implementation.
@@ -995,20 +1019,15 @@ class FilesystemStore(IStore):
         """Append UTF-8 text to a file under its exclusive lock without rewriting existing bytes."""
         try:
             full_path = self._get_full_path(filename)
-            full_path.parent.mkdir(parents=True, exist_ok=True)
             lock_path = self._lock_path(full_path)
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-            try:
-                await self._acquire_lock(lock_fd, shared=False)
+            payload = data.encode('utf-8')
 
-                def _append() -> None:
-                    with open(full_path, 'ab') as f:
-                        f.write(data.encode('utf-8'))
+            def _append() -> None:
+                full_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(full_path, 'ab') as f:
+                    f.write(payload)
 
-                await run_to_end(asyncio.to_thread(_append))
-            finally:
-                await self._release_lock(lock_fd)
-                os.close(lock_fd)
+            await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _append))
         except StorageError:
             raise
         except Exception as e:
@@ -1022,31 +1041,18 @@ class FilesystemStore(IStore):
         """
         try:
             full_path = self._get_full_path(filename)
-
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
-
-            # Create lock file for this resource
             lock_path = self._lock_path(full_path)
 
-            # Ensure parent directory exists
-            full_path.parent.mkdir(parents=True, exist_ok=True)
+            def _read() -> str:
+                try:
+                    with open(full_path, 'r', encoding='utf-8', opener=_READ_OPENER) as f:
+                        return f.read()
+                except FileNotFoundError:
+                    raise StorageNotFoundError(f'File not found: {filename}') from None
 
-            # Open/create lock file
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-
-            try:
-                # Acquire shared lock (allows multiple concurrent reads)
-                await self._acquire_lock(lock_fd, shared=True)
-
-                # Read file while holding shared lock (on Windows sharing delete, so a replace is not held off)
-                async with _open_shared(full_path, 'r', encoding='utf-8') as f:
-                    return await f.read()
-
-            finally:
-                # Release lock
-                await self._release_lock(lock_fd)
-                os.close(lock_fd)
+            return await asyncio.to_thread(_run_with_lock, lock_path, True, _read)
 
         except StorageError:
             raise
@@ -1061,36 +1067,20 @@ class FilesystemStore(IStore):
         """
         try:
             full_path = self._get_full_path(filename)
-
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
-
-            # Create lock file for this resource
             lock_path = self._lock_path(full_path)
 
-            # Ensure parent directory exists
-            full_path.parent.mkdir(parents=True, exist_ok=True)
+            def _read_meta() -> tuple:
+                try:
+                    with open(full_path, 'r', encoding='utf-8', opener=_READ_OPENER) as f:
+                        content = f.read()
+                        mtime = os.fstat(f.fileno()).st_mtime
+                    return (content, str(mtime))
+                except FileNotFoundError:
+                    raise StorageNotFoundError(f'File not found: {filename}') from None
 
-            # Open/create lock file
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-
-            try:
-                # Acquire shared lock (allows multiple concurrent reads)
-                await self._acquire_lock(lock_fd, shared=True)
-
-                # Read file while holding shared lock; the version is the modification time of the file
-                # just read (its open descriptor), not of whatever the name points at by now: a writer
-                # that replaces the file without this lock cannot pair the old content with its version. On
-                # Windows the read shares delete, so a replace is not held off (_open_shared)
-                async with _open_shared(full_path, 'r', encoding='utf-8') as f:
-                    content = await f.read()
-                    mtime = os.fstat(f.fileno()).st_mtime
-                return (content, str(mtime))
-
-            finally:
-                # Release lock
-                await self._release_lock(lock_fd)
-                os.close(lock_fd)
+            return await asyncio.to_thread(_run_with_lock, lock_path, True, _read_meta)
 
         except StorageError:
             raise
@@ -1125,29 +1115,16 @@ class FilesystemStore(IStore):
         """
         try:
             full_path = self._get_full_path(filename)
-
-            # Create parent directories
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # Create lock file for this resource
             lock_path = self._lock_path(full_path)
+            payload = data.encode('utf-8')
 
-            # Open/create lock file
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-
-            try:
-                # Acquire exclusive lock (blocks until available)
-                # This makes the entire read-check-write sequence atomic
-                # Exclusive lock blocks both readers and other writers
-                await self._acquire_lock(lock_fd, shared=False)
-
-                # Now we have exclusive access - check version
+            def _write() -> str:
+                full_path.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     before = full_path.stat()
                 except FileNotFoundError:
                     before = None
                 if before is not None and expected_version is not None:
-                    # Verify modification time matches expected version
                     current_mtime = str(before.st_mtime)
                     if current_mtime != expected_version:
                         raise VersionMismatchError(
@@ -1155,26 +1132,16 @@ class FilesystemStore(IStore):
                             expected_version=expected_version,
                             actual_version=current_mtime,
                         )
-
-                # Replace the file whole while holding the lock (in place past a reader that holds it, as this
-                # write always could), its version moved past the replaced one, and return that version: one
-                # blocking unit that runs to its end, so a cancel never releases the lock under a write still running
-                return await run_to_end(
-                    asyncio.to_thread(
-                        _replace_at_new_version,
-                        full_path,
-                        data.encode('utf-8'),
-                        filename,
-                        before.st_mtime_ns if before is not None else None,
-                        in_place=True,
-                        keep_mode=True,
-                    )
+                return _replace_at_new_version(
+                    full_path,
+                    payload,
+                    filename,
+                    before.st_mtime_ns if before is not None else None,
+                    in_place=True,
+                    keep_mode=True,
                 )
 
-            finally:
-                # Release lock and close file descriptor
-                await self._release_lock(lock_fd)
-                os.close(lock_fd)
+            return await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _write))
 
         except StorageError:
             raise
@@ -1189,44 +1156,29 @@ class FilesystemStore(IStore):
         """
         try:
             full_path = self._get_full_path(filename)
-
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
-
-            # Create lock file for this resource
             lock_path = self._lock_path(full_path)
 
-            # Open/create lock file
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-
-            try:
-                # Acquire exclusive lock
-                # Blocks until no readers or writers
-                await self._acquire_lock(lock_fd, shared=False)
-
-                # Check file still exists (might have been deleted while waiting for lock)
-                if not full_path.exists():
-                    raise StorageNotFoundError(f'File not found: {filename}')
-
-                # If expected_version provided, verify modification time matches
+            def _delete() -> None:
+                try:
+                    st = full_path.stat()
+                except FileNotFoundError:
+                    raise StorageNotFoundError(f'File not found: {filename}') from None
                 if expected_version is not None:
-                    current_mtime = str(full_path.stat().st_mtime)
+                    current_mtime = str(st.st_mtime)
                     if current_mtime != expected_version:
                         raise VersionMismatchError(
                             filename=filename,
                             expected_version=expected_version,
                             actual_version=current_mtime,
                         )
+                try:
+                    full_path.unlink()
+                except FileNotFoundError:
+                    raise StorageNotFoundError(f'File not found: {filename}') from None
 
-                # Delete file while holding lock
-                full_path.unlink()
-
-            finally:
-                # Release lock and close file descriptor. The lock file itself stays: another caller may be
-                # waiting on it, and one removed under a waiter lets a newcomer lock a new file while the
-                # waiter locks the old one, two callers inside one critical section (_lock_path)
-                await self._release_lock(lock_fd)
-                os.close(lock_fd)
+            await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _delete))
 
         except StorageError:
             raise
@@ -1855,8 +1807,8 @@ class FilesystemStore(IStore):
         ``write_object_if_version``, ``delete_file``) takes the same file, on every process sharing the volume.
         It lives under ``_LOCK_DIR`` at the store root, outside every user tree, so a client never sees, moves,
         reads or deletes it. A lock file is never removed: one removed while another caller waits on it would let
-        a newcomer lock a new file while the waiter locks the old one, both inside one critical section. Each is
-        an empty file, one per path a locked operation ever named.
+        a newcomer lock a new file while the waiter locks the old one, both inside one critical section. Paths hash
+        into ``_LOCK_STRIPES`` fixed empty stripe files so ``_LOCK_DIR`` stays O(1)-bounded across delete churn.
 
         Args:
             full_path: The file's canonical path (``_get_full_path``).
@@ -1871,8 +1823,9 @@ class FilesystemStore(IStore):
         # wait for each other, and nothing is lost
         relative = fold_path(full_path.relative_to(self._root_path).as_posix())
         folder = self._root_path / _LOCK_DIR
-        folder.mkdir(exist_ok=True)
-        return folder / f'{hashlib.sha256(relative.encode("utf-8")).hexdigest()}.lock'
+        folder.mkdir(parents=True, exist_ok=True)
+        stripe = int.from_bytes(hashlib.sha256(relative.encode('utf-8')).digest()[:2], 'big') % _LOCK_STRIPES
+        return folder / f'stripe-{stripe:03d}.lock'
 
     def _is_lock_entry(self, item: Path) -> bool:
         """Whether a listed item is the store's lock folder or inside it (only a listing of the root can meet one)."""
