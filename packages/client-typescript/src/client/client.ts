@@ -3336,14 +3336,53 @@ export class RocketRideClient extends DAPClient {
 	 * @deprecated Use {@link addMonitor} / {@link removeMonitor} instead.
 	 */
 	async setEvents(token: string, eventTypes: string[], pipeId?: number): Promise<void> {
-		// Build event subscription args
-		const args: Record<string, unknown> = { types: eventTypes };
-		if (pipeId !== undefined) args.pipeId = pipeId;
+		if (pipeId !== undefined) {
+			try {
+				await this.call('rrext_monitor', { types: eventTypes, pipeId }, { token });
+			} catch (err) {
+				throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
+			}
+			return;
+		}
 
+		const key: MonitorKey = { token };
+		const keyStr = this._monitorKeyToString(key);
+		const types = Array.from(new Set(eventTypes));
+
+		// Replace this key's monitor state synchronously before awaiting so
+		// concurrent addMonitor / removeMonitor / clearAllMonitors see it.
+		this._dropMonitorAdds(keyStr);
+		let id: number | undefined;
+		if (types.length > 0) {
+			id = ++this._monitorAddId;
+			this._monitorKeys.set(keyStr, new Map(types.map((t) => [t, 1])));
+			this._monitorAdds.set(keyStr, new Map(types.map((t) => [t, [id!]])));
+		} else {
+			this._monitorKeys.delete(keyStr);
+		}
+
+		const session = this._monitorSession;
+		const inFlight = (this._monitorInFlight.get(keyStr) ?? 0) + 1;
+		this._monitorInFlight.set(keyStr, inFlight);
+		if (inFlight > 1) this._monitorOverlapped.add(keyStr);
 		try {
-			await this.call('rrext_monitor', args, { token });
+			await this.call('rrext_monitor', { types }, { token });
+			if (id !== undefined) this._markMonitorAddLanded(keyStr, id);
+			if (session === this._monitorSession) {
+				if (types.length > 0) this._monitorAcked.set(keyStr, types);
+				else this._monitorAcked.delete(keyStr);
+				this._cancelMonitorRetry(keyStr);
+			}
 		} catch (err) {
+			if (id !== undefined) this._takeBackMonitorAdd(keyStr, types, id);
 			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
+		} finally {
+			if (session === this._monitorSession) {
+				const left = (this._monitorInFlight.get(keyStr) ?? 0) - 1;
+				if (left > 0) this._monitorInFlight.set(keyStr, left);
+				else this._monitorInFlight.delete(keyStr);
+			}
+			this._monitorDrained(keyStr, key, session);
 		}
 	}
 

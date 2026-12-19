@@ -52,6 +52,7 @@ Usage:
 import asyncio
 import json
 import sys
+import warnings
 from typing import Callable, Dict, Any, Optional, List
 from ..core import DAPClient
 from ..types import EventCallback, ConnectCallback, ConnectErrorCallback, DisconnectCallback
@@ -596,12 +597,53 @@ class EventMixin(DAPClient):
                 'apaevt_status_error'
             ])
         """
-        # Build event subscription args
-        args: Dict[str, Any] = {'types': event_types}
         if pipe_id is not None:
-            args['pipeId'] = pipe_id
+            await self.call('rrext_monitor', token=token, types=event_types, pipeId=pipe_id)
+            return
 
-        await self.call('rrext_monitor', token=token, **args)
+        warnings.warn(
+            'set_events() is deprecated; use add_monitor() / remove_monitor() instead',
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        key: Dict[str, Any] = {'token': token}
+        key_str = self._monitor_key_to_string(key)
+        types = list(dict.fromkeys(event_types))
+
+        # Replace this key's monitor state synchronously before awaiting so
+        # concurrent add_monitor / remove_monitor / clear_all_monitors see it.
+        self._drop_monitor_adds(key_str)
+        call: Optional[int] = None
+        if types:
+            self._monitor_add_id += 1
+            call = self._monitor_add_id
+            self._monitor_keys[key_str] = {t: 1 for t in types}
+            self._monitor_adds[key_str] = {t: [call] for t in types}
+        else:
+            self._monitor_keys.pop(key_str, None)
+
+        session = self._monitor_session
+        self._monitor_in_flight[key_str] = self._monitor_in_flight.get(key_str, 0) + 1
+        if self._monitor_in_flight[key_str] > 1:
+            self._monitor_overlapped.add(key_str)
+        try:
+            await self.call('rrext_monitor', token=token, types=types)
+        except Exception:
+            if call is not None:
+                self._take_back_monitor_add(key_str, types, call)
+            raise
+        else:
+            if call is not None:
+                self._mark_monitor_add_landed(key_str, call)
+            if session == self._monitor_session:
+                if types:
+                    self._monitor_acked[key_str] = list(types)
+                else:
+                    self._monitor_acked.pop(key_str, None)
+                self._cancel_monitor_retry(key_str)
+        finally:
+            self._monitor_answered(key_str, session)
+            self._monitor_drained(key_str, key, session)
 
     # =========================================================================
     # MONITOR SUBSCRIPTION MANAGEMENT

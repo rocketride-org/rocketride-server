@@ -1564,3 +1564,99 @@ async def test_a_monitor_call_during_a_login_not_yet_accepted_sends_nothing_and_
     shell._authenticated = True
     await shell.on_connected('accepted')
     assert shell.calls == [{'token': 'tk-a', 'types': ['output']}, {'token': 'tk-b', 'types': ['x']}]
+
+
+@pytest.mark.asyncio
+async def test_set_events_emits_deprecation_warning_and_syncs_refcounts():
+    """set_events() warns DeprecationWarning and updates _monitor_keys so add_monitor() never resurrects cleared types."""
+    shell = _ClientShell()
+    tok = '=control/0123456789abcdef0123456789abcdef'
+    await shell.add_monitor({'token': tok}, ['summary', 'task'])
+    assert shell._monitor_keys == {f't:{tok}': {'summary': 1, 'task': 1}}
+
+    with pytest.warns(DeprecationWarning, match='add_monitor'):
+        await shell.set_events(tok, [])
+    assert f't:{tok}' not in shell._monitor_keys
+
+    await shell.add_monitor({'token': tok}, ['detail'])
+    assert shell._monitor_keys == {f't:{tok}': {'detail': 1}}
+    assert shell.calls[-1] == {'token': tok, 'types': ['detail']}
+
+    with pytest.warns(DeprecationWarning, match='add_monitor'):
+        await shell.set_events(tok, ['summary', 'summary'])
+    assert shell._monitor_keys == {f't:{tok}': {'summary': 1}}
+
+    await shell.remove_monitor({'token': tok}, ['summary'])
+    assert f't:{tok}' not in shell._monitor_keys
+    assert shell.calls[-1] == {'token': tok, 'types': []}
+
+
+@pytest.mark.asyncio
+async def test_set_events_concurrent_with_add_monitor_clear_and_cancel():
+    """Pre-await mutation keeps concurrent add_monitor/clear_all_monitors intact and cancellation does not leak in-flight count."""
+    tok = '=control/0123456789abcdef0123456789abcdef'
+    key_str = f't:{tok}'
+    shell = _ClientShell()
+    gates: list[asyncio.Future] = []
+
+    async def gated_call(command, **kwargs):
+        shell.calls.append(kwargs)
+        fut = asyncio.get_running_loop().create_future()
+        gates.append(fut)
+        await fut
+
+    shell.call = gated_call
+
+    # 1. set_events([]) overlaps add_monitor(['detail']): add_monitor must win, not get wiped
+    with pytest.warns(DeprecationWarning):
+        t1 = asyncio.create_task(shell.set_events(tok, []))
+        await asyncio.sleep(0)
+        t2 = asyncio.create_task(shell.add_monitor({'token': tok}, ['detail']))
+        await asyncio.sleep(0)
+        assert shell._monitor_keys == {key_str: {'detail': 1}}
+        gates[0].set_result(None)
+        gates[1].set_result(None)
+        await asyncio.gather(t1, t2)
+    # Drain any overlap resync
+    while len(gates) > 2:
+        fut = gates.pop()
+        if not fut.done():
+            fut.set_result(None)
+        await asyncio.sleep(0)
+    assert shell._monitor_keys == {key_str: {'detail': 1}}
+    assert shell.calls[-1] == {'token': tok, 'types': ['detail']}
+
+    # 2. clear_all_monitors() while set_events(['summary']) is in flight must not resurrect ['summary']
+    gates.clear()
+    shell.calls.clear()
+    with pytest.warns(DeprecationWarning):
+        t3 = asyncio.create_task(shell.set_events(tok, ['summary']))
+        await asyncio.sleep(0)
+        t4 = asyncio.create_task(shell.clear_all_monitors())
+        await asyncio.sleep(0)
+        assert key_str not in shell._monitor_keys
+        for fut in list(gates):
+            if not fut.done():
+                fut.set_result(None)
+        await asyncio.gather(t3, t4)
+    while gates:
+        fut = gates.pop(0)
+        if not fut.done():
+            fut.set_result(None)
+        await asyncio.sleep(0)
+    assert key_str not in shell._monitor_keys
+
+    # 3. Cancelled set_events does not leak _monitor_in_flight: _monitor_drained triggers a resync and drains to 0
+    gates.clear()
+    with pytest.warns(DeprecationWarning):
+        t5 = asyncio.create_task(shell.set_events(tok, ['detail']))
+        await asyncio.sleep(0)
+        t5.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t5
+    # Resync scheduled because _monitor_in_flight reached 0 on cancel; finish it and confirm count is 0
+    await asyncio.sleep(0)
+    assert len(gates) == 2  # original cancelled call + reconciliation resync
+    gates[-1].set_result(None)
+    await asyncio.sleep(0)
+    assert shell._monitor_in_flight.get(key_str, 0) == 0

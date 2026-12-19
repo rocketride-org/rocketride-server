@@ -231,4 +231,76 @@ describe('monitor key scope', () => {
 		await internals._publishConnected(operation).catch(() => undefined);
 		expect(claimed).toBe(false);
 	});
+
+	it('setEvents keeps monitor refcounts in sync so addMonitor does not resurrect cleared types', async () => {
+		const { client, calls } = makeClientShell();
+		const tok = '=control/0123456789abcdef0123456789abcdef';
+		const internals = client as unknown as { _monitorKeys: Map<string, Map<string, number>> };
+
+		await client.addMonitor({ token: tok }, ['summary', 'task']);
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.keys() ?? [])).toEqual(['summary', 'task']);
+
+		await client.setEvents(tok, []);
+		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
+
+		await client.addMonitor({ token: tok }, ['detail']);
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.keys() ?? [])).toEqual(['detail']);
+		expect(calls[calls.length - 1]).toEqual({ args: { types: ['detail'] }, opts: { token: tok } });
+
+		await client.setEvents(tok, ['summary', 'summary']);
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.entries() ?? [])).toEqual([['summary', 1]]);
+
+		await client.removeMonitor({ token: tok }, ['summary']);
+		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
+		expect(calls[calls.length - 1]).toEqual({ args: { types: [] }, opts: { token: tok } });
+	});
+
+	it('setEvents in flight does not clobber concurrent addMonitor or clearAllMonitors', async () => {
+		const { client, calls } = makeClientShell();
+		const tok = '=control/0123456789abcdef0123456789abcdef';
+		const internals = client as unknown as {
+			_monitorKeys: Map<string, Map<string, number>>;
+			call: (cmd: string, args?: unknown, opts?: unknown) => Promise<void>;
+			_callMonitor: (args: unknown, token?: string) => Promise<void>;
+		};
+		const resolvers: Array<() => void> = [];
+		const defer = (args: unknown, opts: unknown) =>
+			new Promise<void>((resolve) => {
+				calls.push({ args, opts });
+				resolvers.push(resolve);
+			});
+		internals.call = (_cmd, args, opts) => defer(args, opts);
+		internals._callMonitor = (args, token) => defer(args, token === undefined ? undefined : { token });
+
+		// 1. setEvents([]) overlaps addMonitor(['detail']): addMonitor wins
+		const p1 = client.setEvents(tok, []);
+		const p2 = client.addMonitor({ token: tok }, ['detail']);
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.keys() ?? [])).toEqual(['detail']);
+		while (resolvers.length > 0) {
+			resolvers.shift()!();
+			await Promise.resolve();
+		}
+		await Promise.all([p1, p2]);
+		while (resolvers.length > 0) {
+			resolvers.shift()!();
+			await Promise.resolve();
+		}
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.keys() ?? [])).toEqual(['detail']);
+		expect(calls[calls.length - 1]).toEqual({ args: { types: ['detail'] }, opts: { token: tok } });
+
+		// 2. clearAllMonitors() while setEvents(['summary']) is in flight keeps key cleared
+		const p3 = client.setEvents(tok, ['summary']);
+		const p4 = client.clearAllMonitors();
+		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
+		while (resolvers.length > 0) {
+			resolvers.shift()!();
+			await Promise.resolve();
+		}
+		await Promise.all([p3, p4]);
+		while (resolvers.length > 0) {
+			resolvers.shift()!();
+			await Promise.resolve();
+		}
+		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
+	});
 });
