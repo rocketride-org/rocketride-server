@@ -45,7 +45,7 @@ from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, require_session, session_standing, standing_holds
+from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
 from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
@@ -447,6 +447,18 @@ class DataCommands(DAPConn):
                 self._release_unanswered_open(control, frame, body)
                 raise ConnectionError(
                     f'The connection closed before the open was answered: pipe {body["pipeId"]} was released'
+                )
+
+            # Step 6a: an open answered after its control began stopping or was
+            # unregistered (e.g. terminated while the open waited for a free slot
+            # on a shared engine): no later frame can address this control, so
+            # release the pipe and its engine slot at once and report TASK_STOPPED.
+            if kept and (control.stopping or self._server._task_control.get(control.key) is not control):
+                self._release_unanswered_open(control, frame, body)
+                raise TaskError(
+                    TaskError.STOPPED,
+                    f'Task "{control.id}" stopped before the open was answered: pipe {body["pipeId"]} was released',
+                    address=control.address,
                 )
 
             # The envelope is keyed off the INBOUND request so the inbound

@@ -1768,6 +1768,41 @@ async def test_an_open_granted_after_its_connection_closed_is_released_at_once(
 
 
 @pytest.mark.asyncio
+async def test_an_open_granted_after_its_control_was_terminated_is_released_at_once(
+    catalog, engines, engine_log, monkeypatch
+):
+    """An open whose control is terminated while waiting fails TASK_STOPPED and frees its slot."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _session_data_conn(ts, control)
+    conn._transport.is_connected = MagicMock(return_value=True)
+    failed = control.stats.failedCount
+    session_end: List[str] = []
+    monkeypatch.setattr(TaskEngine, 'end_binding', lambda self, correlation_id: session_end.append(correlation_id))
+
+    answer = TaskEngine._send_data
+
+    async def granted_after_terminate(self, request):
+        if request['arguments'].get('subcommand') == 'open':
+            ts._unregister_control(control, keep_hold=True)
+        return await answer(self, request)
+
+    monkeypatch.setattr(TaskEngine, '_send_data', granted_after_terminate)
+
+    with pytest.raises(TaskError) as excinfo:
+        await _opened(ts, conn)
+    await _engine_releases()
+
+    assert excinfo.value.code == TaskError.STOPPED
+    opened = engine_log[0]
+    assert control.open_pipes == {}
+    assert control.stats.failedCount == failed + 1
+    assert session_end == [opened['correlationId']]
+    record = SimpleNamespace(engine=opened['engine'], trace_id='1.1.7', correlation_id=opened['correlationId'])
+    _assert_released(engine_log[1:], record, 1)
+
+
+@pytest.mark.asyncio
 async def test_an_open_answered_while_the_session_ends_is_closed_once_the_next_person_is_in(
     catalog, engines, engine_log, session_end, monkeypatch
 ):
