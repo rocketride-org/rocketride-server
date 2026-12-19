@@ -1319,7 +1319,7 @@ class TaskMetrics:
         # When the gate last opened (time.time()), None while it is closed: an
         # interval that the gate opened in is billed only from that moment
         self._billing_opened_at: Optional[float] = None
-        # Whether a post-readiness sample has been billed since the gate last opened
+        # Whether a post-readiness CPU reading has been billed since the gate last opened
         self._billed_since_ready: bool = False
 
         # Subprocess-reported metrics (absolute snapshots from >MET* protocol)
@@ -1546,7 +1546,7 @@ class TaskMetrics:
         self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
         return busy
 
-    def _accumulate_sample(self, interval: float, busy: Optional[bool] = None) -> None:
+    def _accumulate_sample(self, interval: float, busy: Optional[bool] = None, *, cpu_ready: bool = True) -> None:
         """
         Accumulate current sample into totals.
 
@@ -1593,7 +1593,8 @@ class TaskMetrics:
         # Billing accumulators and token updates — only after serviceUp
         if self._billing_gated:
             return
-        self._billed_since_ready = True
+        if cpu_ready:
+            self._billed_since_ready = True
 
         # Update billing accumulators (internal): every sample's CPU in the
         # totals, a busy one's in the window's billable CPU
@@ -2931,11 +2932,13 @@ class TaskMetrics:
                     billed = read and (self._sampler is None or not self._ended_before_ready(reading))
                     if billed:
                         ready = self._ready_seconds(last_sample_time, current_time)
+                        cpu_ready_reached = True
                         if self._sampler is None and tree is not None:
                             cpu_start = prev_cpu_at if prev_cpu_at is not None else last_sample_time
                             cpu_ready = self._ready_seconds(cpu_start, tree.at)
                             self._scale_psutil_cpu(cpu_ready, tree.at - cpu_start)
-                        self._accumulate_sample(ready, busy)
+                            cpu_ready_reached = cpu_ready > 0.0
+                        self._accumulate_sample(ready, busy, cpu_ready=cpu_ready_reached)
                         busy = None
                     elif reading is not None:
                         # Shown and kept in the peaks only: whether a request was in
@@ -3791,7 +3794,7 @@ class TaskMetrics:
             cpu_start = prev_cpu_at if prev_cpu_at is not None else last
             cpu_ready = self._ready_seconds(cpu_start, tree.at)
             self._scale_psutil_cpu(cpu_ready, tree.at - cpu_start)
-            self._accumulate_sample(interval, busy)
+            self._accumulate_sample(interval, busy, cpu_ready=cpu_ready > 0.0)
         except Exception as e:
             # The final report still runs on what was sampled before
             debug(f'[TaskMetrics] The final sample failed: {e}')

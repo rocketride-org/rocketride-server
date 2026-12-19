@@ -6329,6 +6329,61 @@ async def test_psutil_readiness_opening_while_worker_queued_bills_post_ready_cpu
     assert tm2._cpu_seconds == pytest.approx(1.0)
 
 
+async def test_pre_ready_psutil_reading_does_not_disable_scaling_for_crossing_sample(fake_psutil, monkeypatch):
+    """A pre-ready tree.at applied after readiness zeroes its CPU without disabling scaling on the crossing sample."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+
+    tm, _ = _make_metrics(fake_psutil, sample_interval=_TICK)
+    tm._own_source = True
+    reads = 0
+
+    async def fake_to_thread(fn):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            # Baseline at t=1000.0 while pre-ready
+            return task_metrics.ProcessTreeReading(10.0, 64.0, 0.0, 1000.0, [])
+        if reads == 2:
+            # Reading captured at t=1001.0, then readiness opens at t=1001.5 before result is applied
+            clock[0] = 1001.5
+            tm.set_service_up(True)
+            return task_metrics.ProcessTreeReading(80.0, 64.0, 1.0, 1001.0, [])
+        if reads == 3:
+            # Next reading spans [1001.0, 1002.0] across readiness at 1001.5 -> 0.5s of 1.0s CPU is post-ready
+            clock[0] = 1002.0
+            return task_metrics.ProcessTreeReading(50.0, 64.0, 2.0, 1002.0, [])
+        # Fully post-ready reading [1002.0, 1003.0] -> full 1.0s CPU billed
+        clock[0] = 1003.0
+        return task_metrics.ProcessTreeReading(50.0, 64.0, 3.0, 1003.0, [])
+
+    monkeypatch.setattr(asyncio, 'to_thread', fake_to_thread)
+
+    class _FourTicks(asyncio.Event):
+        waits = 0
+
+        async def wait(self):
+            self.waits += 1
+            if self.waits == 1:
+                clock[0] = 1000.0
+            elif self.waits == 2:
+                clock[0] = 1001.0
+            elif self.waits == 3:
+                clock[0] = 1002.0
+            elif self.waits == 4:
+                clock[0] = 1003.0
+            else:
+                self.set()
+            return await super().wait()
+
+    tm._stop_monitoring = _FourTicks()
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    assert tm._cpu_seconds == pytest.approx(1.5)
+    assert tm._busy_cpu_ms == pytest.approx(1500.0)
+
+
 @pytest.mark.parametrize(
     'window_end, cpu_seconds',
     [
