@@ -141,6 +141,7 @@ import inspect
 import json
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -164,7 +165,7 @@ from ai.account import account
 from ai.account.models import home_team, resolve_run_permissions, team_order
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.utils.outbound import ca_problem
-from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry
+from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry, url_field_paths
 from ai.credentials.credential_types import (
     CredentialType,
     credential_types,
@@ -896,6 +897,56 @@ def _scoped(kind: str) -> bool:
     return ctype is not None and ctype.scoped
 
 
+#: Allowed schemes for ``format: "url"`` fields whose protocol is not HTTP(S), keyed by ``(type, path)``.
+_HTTP_SCHEMES: Tuple[str, ...] = ('http', 'https')
+_URL_FIELD_SCHEMES: Dict[Tuple[str, str], Tuple[str, ...]] = {
+    ('atlas', 'host'): ('mongodb', 'mongodb+srv'),
+    ('falkordb', 'url'): ('redis', 'rediss', 'falkor', 'falkors'),
+    ('neo4j', 'uri'): ('neo4j', 'neo4j+s', 'neo4j+ssc', 'bolt', 'bolt+s', 'bolt+ssc'),
+    ('tenki', 'gateway_url'): ('ws', 'wss'),
+}
+#: ``format: "url"`` fields that accept comma-separated cluster endpoints.
+_MULTI_URL_FIELDS: FrozenSet[Tuple[str, str]] = frozenset({('arangodb', 'endpoint')})
+
+
+def _url_problem(
+    value: Any,
+    field: str,
+    *,
+    schemes: Tuple[str, ...] = _HTTP_SCHEMES,
+    multi: bool = False,
+) -> Optional[str]:
+    """
+    What is wrong with a ``format: "url"`` connection field, or None when valid.
+
+    Refuses non-URLs, unsupported schemes, missing hosts, invalid ports, whitespace/control
+    characters, and template placeholders such as ``${VAR}``. Names the field, never the value.
+    """
+    scheme_list = ' or '.join(f'{s}://' for s in schemes)
+    hint = f'{field} must be a valid URL starting with {scheme_list}'
+    if not isinstance(value, str):
+        return hint
+    parts = [part.strip() for part in value.split(',')] if multi else [value]
+    if not parts or any(not part for part in parts):
+        return hint
+    for part in parts:
+        if any(ch.isspace() or ord(ch) < 32 for ch in part):
+            return hint
+        try:
+            parsed = urlsplit(part)
+            port = parsed.port
+        except ValueError:
+            return hint
+        if parsed.scheme.lower() not in schemes:
+            return hint
+        host = parsed.hostname
+        if not host or any(ch in '${}' for ch in host):
+            return hint
+        if port is not None and not (1 <= port <= 65535):
+            return hint
+    return None
+
+
 def _check_declared(
     kind: str,
     fields: Optional[Mapping[str, Any]],
@@ -980,6 +1031,23 @@ def _check_declared(
             problem = ca_problem(value, path)
             if problem is not None:
                 raise _refuse('fields', problem)
+    # Each field the type marks ``format: "url"``: valid URL with an allowed
+    # scheme and host, refused here so placeholders or typos fail at save
+    plain_urls, secret_urls = url_field_paths(resolved)
+    for argument, given, paths in (('fields', fields, plain_urls), ('secretFields', secrets, secret_urls)):
+        if not given:
+            continue
+        for path in paths:
+            value = given.get(path)
+            if value not in (None, ''):
+                problem = _url_problem(
+                    value,
+                    path,
+                    schemes=_URL_FIELD_SCHEMES.get((kind, path), _HTTP_SCHEMES),
+                    multi=(kind, path) in _MULTI_URL_FIELDS,
+                )
+                if problem is not None:
+                    raise _refuse(argument, problem)
     # A postgres login's options (libpq's PGOPTIONS): the lane's own check, at
     # save, so the form says so, not the first login
     options = (fields or {}).get('options')
