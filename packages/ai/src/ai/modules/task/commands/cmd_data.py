@@ -335,7 +335,10 @@ class DataCommands(DAPConn):
                 dispatch = getattr(self, 'deploy_dispatch', False) is True
                 self._server.admit_binding(control, frame.engine, frame.correlation_id, info, dispatch=dispatch)
             else:
-                frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
+                require_trace = getattr(self, '_protocol', 1) >= 2
+                frame = self._attached_binding(
+                    control, pipe_id, arguments.get('traceId'), caller, require_trace=require_trace
+                )
 
             # Step 3: forward with the caller stamped, as activity of this
             # control; a close retires its record whatever the engine answered.
@@ -573,7 +576,12 @@ class DataCommands(DAPConn):
 
     @staticmethod
     def _attached_binding(
-        control: 'TaskControl', pipe_id: Any, trace_id: Any, caller: Tuple[str, str, str]
+        control: 'TaskControl',
+        pipe_id: Any,
+        trace_id: Any,
+        caller: Tuple[str, str, str],
+        *,
+        require_trace: bool = False,
     ) -> '_Frame':
         """
         The binding a write/close/cancel/tool frame names, from the control's open-pipe record.
@@ -629,8 +637,15 @@ class DataCommands(DAPConn):
         if not records:
             raise PermissionError(f'Pipe {pipe_id} is not open on your control for {control.address!r}')
 
-        # Step 2: a frame naming no tree resolves by slot alone, and only to the slot's one pipe
+        # Step 2: a frame naming no tree resolves by slot alone on protocol 1
+        # (1.x SDKs), and only to the slot's one pipe; protocol 2 requires traceId
+        # whenever the open answered with one so a stale handle cannot reach a reused slot
         if trace_id is None:
+            if require_trace and any(record.trace_id for record in records):
+                raise PermissionError(
+                    f'Pipe {pipe_id} on your control for {control.address!r} requires the traceId '
+                    'the open answered with'
+                )
             if len(records) > 1:
                 raise PermissionError(
                     f'Pipe {pipe_id} names a pipe on each of {len(records)} engines of your control for '

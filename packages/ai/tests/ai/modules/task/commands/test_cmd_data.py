@@ -898,6 +898,15 @@ async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_its_tree(cata
     await _frame(conn, subcommand='write', pipeId=1, data=b'x')
     assert len(sent) == opens + 2
 
+    # On protocol 2, a frame omitting traceId (or sending None) is refused when the open returned one
+    conn._protocol = 2
+    for subcommand in ('write', 'tool', 'cancel', 'close'):
+        with pytest.raises(PermissionError, match='requires the traceId'):
+            await _frame(conn, subcommand=subcommand, pipeId=1, data=b'x', tool='execute')
+    assert len(sent) == opens + 2
+    await _frame(conn, subcommand='write', pipeId=1, traceId='1.1.8', data=b'x')
+    assert len(sent) == opens + 3
+
 
 @pytest.mark.asyncio
 async def test_frames_of_an_open_pipe_stay_on_the_engine_it_opened_on(catalog, engines, engine_log):

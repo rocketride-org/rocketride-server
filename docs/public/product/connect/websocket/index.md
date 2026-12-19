@@ -110,8 +110,9 @@ control the address resolves to by then. It also carries the `traceId` the
 open answered with, beside the `pipeId`: a slot is reused once its pipe ends
 (an idle reap included) but a request tree never is, so a frame of a pipe that
 has ended is refused (`permission_denied`, the pipe's slot now serving another
-request) instead of reaching the request that took the slot. A frame that names
-no `traceId` is checked by its slot alone.
+request) instead of reaching the request that took the slot. On protocol 1 (1.x
+SDKs), a frame that names no `traceId` is checked by its slot alone; protocol-2
+connections require `traceId` whenever the open returned one.
 
 The open may also carry `pipelineTraceLevel` (`none`, `metadata`, `summary` or
 `full`): the level the engine binds this pipe at for its whole transaction, open
