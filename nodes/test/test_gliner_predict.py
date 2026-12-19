@@ -164,8 +164,8 @@ def build_text(marker_positions, marker='ACME', total_length=4000):
 def _expected_after_overlap_filter(marker_positions, text_length, marker='ACME'):
     """Recompute predict()'s contract independently of its implementation.
 
-    A chunk starting at ``offset`` drops anything before ``offset + OVERLAP``
-    unless it is the first chunk, because the previous chunk already covered it.
+    A chunk starting at ``offset`` drops anything that ends by ``offset + OVERLAP``
+    unless it is the first chunk, because the previous chunk already covered it whole.
     """
     kept = set()
     for chunk_idx, offset in enumerate(range(0, text_length, STRIDE)):
@@ -173,7 +173,7 @@ def _expected_after_overlap_filter(marker_positions, text_length, marker='ACME')
         for position in marker_positions:
             if position < offset or position + len(marker) > chunk_end:
                 continue
-            if chunk_idx > 0 and position < offset + OVERLAP:
+            if chunk_idx > 0 and position + len(marker) <= offset + OVERLAP:
                 continue
             kept.add((position, position + len(marker)))
     return sorted(kept)
@@ -208,6 +208,17 @@ def test_entity_in_an_overlap_region_is_not_duplicated():
     model = _MarkerModel()
 
     results = make_recognizer(model).predict(text, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+
+
+def test_entity_crossing_the_previous_chunk_end_is_kept():
+    """A marker cut by chunk 0's end is found whole by chunk 1, which must keep it (#4308)."""
+    # Chunk 0 ends at CHUNK_SIZE; this marker spans it, so only chunk 1 sees it whole.
+    position = CHUNK_SIZE - 2
+    text = build_text([position])
+
+    results = make_recognizer(_MarkerModel()).predict(text, ['organization'])
 
     assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
 
