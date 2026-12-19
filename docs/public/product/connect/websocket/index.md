@@ -51,6 +51,10 @@ this page are protocol 2's (camelCase: `pipeId`, `traceId`).
   and recorded SSE events, and renames an inbound `pipe_id` to `pipeId`.
   Nothing else changes for it. Protocol 1 is temporary and will be switched
   off; a client of your own sends `protocol: 2`.
+- **Removed in 4.0:** `PUT /task` and the DAP `launch` command are removed
+  (`Unsupported command: launch`) — start runs with `POST /task` or DAP
+  `execute` (the SDKs' `use()`). The `publicToken` field is also removed from
+  task-list and status payloads.
 
 ### Pre-auth probe (`rrext_public_probe`)
 

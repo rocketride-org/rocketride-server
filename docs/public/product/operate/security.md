@@ -358,8 +358,12 @@ reaches the engine.
 
 A Webhook, Chat, or Dropper source node generates no credential of its own.
 When the pipeline starts, the node's Endpoint Info shows its address,
-`developerId.pipelineId.source`, and its URL, `<server>/webhook/<address>`.
-Every request carries an account API key (`rr_...`) in the
+`developerId.pipelineId.source`, and its URL, `<server>/webhook/<address>`. The
+server's HTTP data doors are `<server>/webhook/<address>` and
+`<server>/task/data/<address>`. A key scoped to one exact endpoint (not a `.*`
+pattern) may also post to the bare `/webhook`. The 3.x paths
+`/webhook/{project_id}/{source}` and `/task/data/{project_id}/{source}` are
+gone. Every request carries an account API key (`rr_...`) in the
 `Authorization: Bearer <key>` header, and the server checks on every call that
 the key's account may send to that address. Whose key is on the request is who
 pays. A URL never carries a credential: `?auth=` is not accepted. The URL may
@@ -370,7 +374,9 @@ key's frozen team refuses every other team root.
 - **Endpoint-scoped key** - minted from the Endpoint Info panel: permission
   `task.data` on that one address, frozen to your home team. Hand this one to
   external systems that can set a request header (n8n, scripts, partners); it
-  reaches nothing else. A native provider webhook that cannot add a header,
+  reaches nothing else. An `endpoints`-scoped key never resolves `@spec` — its
+  name calls start at `@me`, so use a full account key or the IDE to test
+  against a Play'd run. A native provider webhook that cannot add a header,
   such as GitHub's or Stripe's (they sign the request with their own secret),
   needs an HTTPS relay that verifies the provider's signature, then adds the
   key and forwards the request: the server does not check provider signatures.
