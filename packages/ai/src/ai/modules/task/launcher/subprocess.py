@@ -35,6 +35,7 @@ import asyncio
 import hashlib
 import os
 import shutil
+import stat
 import sys
 import tempfile
 from typing import TYPE_CHECKING, Any, Dict, Optional
@@ -89,7 +90,7 @@ async def write_task_file(task_id: str, data: bytes) -> str:
     Raises:
         OSError: If the file cannot be created or written; a half-written file is removed.
     """
-    fd, taskpath = tempfile.mkstemp(suffix='.json', prefix=f'task-{task_id}-')
+    fd, taskpath = tempfile.mkstemp(suffix='.json', prefix=f'task-p{os.getpid()}-{task_id}-')
     try:
         with os.fdopen(fd, 'wb') as f:
             await asyncio.to_thread(f.write, data)
@@ -292,6 +293,48 @@ def _sweep_envs() -> None:
         shutil.rmtree(os.path.join(root, name), ignore_errors=True)
 
 
+def _sweep_task_files() -> None:
+    """
+    Remove task files in ``tempfile.gettempdir()`` no live server owns, and this server's own from an earlier use of its id.
+
+    Mirrors ``_sweep_envs``: ``write_task_file`` prefixes each file with the creating server's pid
+    (``task-p<pid>-<taskId>-<rand>.json``). A file whose server pid is gone was left by a killed server;
+    one carrying this server's own pid was left by an earlier process the system gave the same id.
+    """
+    import psutil
+
+    root = tempfile.gettempdir()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    own = os.getpid()
+    uid = os.getuid() if hasattr(os, 'getuid') else None
+    prefix = 'task-p'
+    for name in names:
+        if not (name.startswith(prefix) and name.endswith('.json')):
+            continue
+        pid_str, sep, _ = name[len(prefix) :].partition('-')
+        if not sep or not (pid_str.isascii() and pid_str.isdigit()):
+            continue
+        try:
+            pid = int(pid_str)
+            if pid != own and psutil.pid_exists(pid):
+                continue
+        except (ValueError, OverflowError, OSError):
+            continue
+        path = os.path.join(root, name)
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if uid is not None and st.st_uid != uid:
+                continue
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def _release(server: 'TaskServer', taskpath: Optional[str], port: Optional[int]) -> None:
     """
     Remove a task file and give a port back, ignoring what is already gone.
@@ -341,6 +384,7 @@ class SubprocessLauncher(Launcher):
         start that follows makes its own folder only after it.
         """
         _sweep_envs()
+        _sweep_task_files()
 
     @property
     def task_data_path(self) -> str:

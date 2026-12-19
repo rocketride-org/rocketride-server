@@ -263,6 +263,7 @@ async def test_the_server_start_removes_the_launch_folders_no_live_server_owns(m
     # The folder under the engine executable's, as the runtime itself names it
     monkeypatch.undo()
     monkeypatch.setattr(spawn.sys, 'executable', str(engine))
+    monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path / 'tmp'))
     monkeypatch.setattr(psutil, 'pid_exists', lambda pid: pid == int(alive))
     assert spawn.envs_root() == str(envs / own)
 
@@ -276,6 +277,31 @@ async def test_the_server_start_removes_the_launch_folders_no_live_server_owns(m
     shutil.rmtree(envs)
     # A server that never launched has no such folder, and its start is no error
     await SubprocessLauncher(_server()).prepare()
+
+
+async def test_the_server_start_removes_task_files_no_live_server_owns(monkeypatch, tmp_path):
+    """Startup sweeps task files of dead servers and earlier uses of this pid, sparing live servers and unrelated files."""
+    import psutil
+
+    tmp = tmp_path / 'tmp'
+    tmp.mkdir()
+    own, alive, gone = str(os.getpid()), '424242', '434343'
+    f_own = tmp / f'task-p{own}-t1-aaaa.json'
+    f_alive = tmp / f'task-p{alive}-t2-bbbb.json'
+    f_gone = tmp / f'task-p{gone}-t3-cccc.json'
+    f_other = tmp / 'other.json'
+    for f in (f_own, f_alive, f_gone, f_other):
+        f.write_text('{}')
+    monkeypatch.setattr(spawn, '_all_envs_root', lambda: str(tmp_path / 'envs'))
+    monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp))
+    monkeypatch.setattr(psutil, 'pid_exists', lambda pid: pid == int(alive))
+
+    await SubprocessLauncher(_server()).prepare()
+
+    assert not f_own.exists()
+    assert not f_gone.exists()
+    assert f_alive.exists()
+    assert f_other.exists()
 
 
 # ---------------------------------------------------------------------------
