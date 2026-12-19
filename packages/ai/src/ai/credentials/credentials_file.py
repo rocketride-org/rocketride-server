@@ -1190,6 +1190,33 @@ def _write_atomic(path: str, data: bytes) -> None:
     _fsync_directory(directory, path)
 
 
+def _temp_names(directory: str, *paths: str) -> List[str]:
+    """Return leftover atomic-write temp filenames in ``directory`` matching ``paths``."""
+    prefixes = tuple(f'.{os.path.basename(p)}.' for p in paths)
+    try:
+        entries = os.listdir(directory)
+    except OSError:
+        return []
+    return [name for name in entries if name.endswith('.tmp') and name.startswith(prefixes)]
+
+
+def _sweep_temps(*paths: str) -> None:
+    """Remove crash-left ``.<base>.*.tmp`` regular files beside ``paths``; caller must hold the write lock."""
+    directory = os.path.dirname(paths[0])
+    removed = False
+    for name in _temp_names(directory, *paths):
+        candidate = os.path.join(directory, name)
+        try:
+            if stat.S_ISREG(os.lstat(candidate).st_mode):
+                os.unlink(candidate)
+                removed = True
+        except OSError:
+            pass
+    if removed:
+        with contextlib.suppress(CredentialsFileError):
+            _fsync_directory(directory, paths[0])
+
+
 @contextlib.contextmanager
 def _exclusive(lock_path: str, path: str) -> Iterator[None]:
     """
@@ -1322,6 +1349,12 @@ class FileKeyringBackend:
         self._stamp: Optional[_Stamp] = None
         self._key: Optional[bytes] = None
         self._key_stamp: Optional[_Stamp] = None
+
+        # Sweep crash-left temp files if any exist; skip locking when the folder is absent or clean
+        if _temp_names(os.path.dirname(self._path), self._path, self._key_path):
+            with contextlib.suppress(CredentialsFileError, OSError):
+                with _exclusive(self._lock_path, self._path):
+                    _sweep_temps(self._path, self._key_path)
 
     @property
     def path(self) -> str:
@@ -2403,4 +2436,5 @@ class FileKeyringBackend:
                 finally:
                     # The next read takes the file from disk, whatever it now holds
                     self._stamp = None
+                _sweep_temps(self._path, self._key_path)
             return result
