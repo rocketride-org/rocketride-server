@@ -611,6 +611,33 @@ async def test_threads_off_policy_on_a_spec_call_key_an_engine_of_their_own(cata
     assert len({custom.task, stock.task, argued.task}) == 3
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad_threads', [0, -1, CONST_DEFAULT_MAX_THREADS + 1, 100, True, False, 4.5, '4'])
+async def test_threads_out_of_range_refused_before_launch(catalog, engines, bad_threads):
+    """Invalid @spec thread counts are refused with TASK_INVALID_ARGUMENT (field='threads') and start no engine."""
+    ts = _server()
+    with pytest.raises(TaskError) as excinfo:
+        await _start(ts, _pipeline(), user='user-a', threads=bad_threads)
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'threads'
+    assert not engines
+
+
+@pytest.mark.asyncio
+async def test_threads_out_of_range_refused_on_restart(catalog, engines):
+    """A restart asking for an out-of-range thread count is refused and leaves the running control untouched."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', threads=4)
+    engine = control.task
+    request = {'command': 'restart', 'arguments': {'token': control.control_id, 'pipeline': _pipeline(), 'threads': 65}}
+    conn = MagicMock(_account_info=_account('user-a'))
+    with pytest.raises(TaskError) as excinfo:
+        await ts.restart_task(request, conn)
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'threads'
+    assert control.task is engine and engine._threads == 4
+
+
 # =============================================================================
 # SHARED ENGINES ON THE PUBLISHED RUNGS (C.25)
 # =============================================================================

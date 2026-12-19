@@ -168,6 +168,7 @@ from .task_control import (
     control_key,
     is_control_id,
     mint_control_id,
+    parse_threads,
     parse_ttl,
 )
 from .engine_key import (
@@ -5948,6 +5949,9 @@ class TaskServer(DAPBase):
         if ttl is not None:
             ttl = parse_ttl(ttl)
 
+        if run_kind == 'dev' and args.get('threads') is not None:
+            parse_threads(args['threads'])
+
         # The token argument overrides the pipeline-id segment of the address
         # (the spec's project_id). It is an identity choice inside the
         # caller's own namespace, never a credential: it is validated with the
@@ -7007,7 +7011,7 @@ class TaskServer(DAPBase):
         if control.rung == 'spec':
             requested_threads = launch_args.get('threads')
             if requested_threads is not None:
-                threads = requested_threads
+                threads = parse_threads(requested_threads)
             engine_args = list(launch_args.get('args') or [])
             if threads != CONST_DEFAULT_MAX_THREADS or engine_args or control.app_id:
                 properties = properties_digest(threads, engine_args, control.app_id)
