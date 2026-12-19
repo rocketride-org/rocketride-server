@@ -6298,3 +6298,44 @@ def test_unclaimed_open_trace_adopted_with_full_figures_when_claim_lands_while_i
     assert 43 in tm.traces
     assert 43 not in tm._unclaimed_buckets
     assert tm.traces[43].timers['gpu_compute'] == 20.0
+
+
+def test_periodic_report_prunes_expired_closed_trees_and_advisory_shown(fake_psutil):
+    """Periodic _prepare_report() evicts expired _closed_trees/_closed_order/_final_usage/_advisory_shown on idle engines."""
+    owners = {}
+    tm = task_metrics.TaskMetrics(
+        pid=1,
+        task_status=make_status(),
+        debit_remainder=False,
+        attribute=lambda tid: owners.get(tid),
+    )
+    tm.set_service_up(True)
+
+    for tid in range(1, 21):
+        owners[tid] = task_metrics.TraceUsage(
+            control_key='ctrl-1',
+            billing=SimpleNamespace(org_id='org1', user_id='u1', team_id='t1'),
+        )
+        tm.merge_subprocess_metrics(
+            {'traces': {str(tid): {'timers': {'cpu_thread': 1.0}, 'counters': {'requests': 1}, 'closed': True}}}
+        )
+        tm.end_tree(tid)
+
+    # Also seed an expired and a fresh advisory_shown entry
+    now = task_metrics.time.time()
+    tm._advisory_shown[999] = (now - task_metrics.CONST_CLOSED_TREE_SECONDS - 10.0, {'llm.input:openai:gpt-4o': 5})
+    tm._advisory_shown[1000] = (now, {'llm.input:openai:gpt-4o': 7})
+    assert len(tm._closed_trees) == 20
+    assert len(tm._final_usage) == 20
+
+    # Advance first 19 closed-tree timestamps past CONST_CLOSED_TREE_SECONDS, keep tid 20 fresh
+    tm._closed_order = type(tm._closed_order)(
+        (ts - task_metrics.CONST_CLOSED_TREE_SECONDS - 10.0, tid) if tid < 20 else (ts, tid)
+        for ts, tid in tm._closed_order
+    )
+    tm._prepare_report()
+
+    assert tm._closed_trees == {20}
+    assert len(tm._closed_order) == 1
+    assert set(tm._final_usage) == {20}
+    assert set(tm._advisory_shown) == {1000}

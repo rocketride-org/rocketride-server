@@ -1164,8 +1164,8 @@ class TaskMetrics:
         # The LLM counts a tree whose pricing failed already showed on its
         # control, with when (R520): its late copy is claimed as a new tree, and
         # shows only what it adds (_finalize_advisory). Forgotten after the
-        # closed-tree window, as _final_usage is
-        self._advisory_shown: Dict[int, Tuple[float, Dict[str, int]]] = {}
+        # closed-tree window, as _final_usage is (OrderedDict so expired entries pop in O(1))
+        self._advisory_shown: 'OrderedDict[int, Tuple[float, Dict[str, int]]]' = OrderedDict()
         # What the sink has already posted per resource, so the engine owner's
         # cumulative debit never charges a caller's request a second time
         self._attributed: Dict[str, float] = {}
@@ -2682,6 +2682,11 @@ class TaskMetrics:
             self._prune_controls()
         except Exception as e:
             error(f'[TaskMetrics] Error splitting the engine CPU: {e}')
+        finally:
+            # Always prune expired closed-tree records and advisory baselines,
+            # even if billing-rate lookup failed during _bill_cpu().
+            self._prune_closed()
+            self._prune_advisory_shown()
 
         # ── The task's tokens, as this report billed them ───────────────
         # The split moved the billed CPU: the status, the debit's context and
@@ -3226,10 +3231,7 @@ class TaskMetrics:
         """
         now = time.time()
         # A late copy can arrive only within the closed-tree window: older baselines are forgotten
-        for forgotten in [
-            key for key, (at, _counts) in self._advisory_shown.items() if now - at >= CONST_CLOSED_TREE_SECONDS
-        ]:
-            del self._advisory_shown[forgotten]
+        self._prune_advisory_shown(now)
         counts = self._advisory_counts(usage.counters)
         _at, shown = self._advisory_shown.pop(trace_id, (now, {}))
         self._add_advisory(control, {name: count - shown.get(name, 0) for name, count in counts.items()})
@@ -3470,15 +3472,33 @@ class TaskMetrics:
             self._ending[trace_id] = max(self._ending[trace_id], time.time())
         return True
 
+    def _prune_closed(self, now: Optional[float] = None) -> None:
+        """Forget closed-tree records older than ``CONST_CLOSED_TREE_SECONDS``."""
+        if not self._closed_order:
+            return
+        now = time.time() if now is None else now
+        while self._closed_order and now - self._closed_order[0][0] >= CONST_CLOSED_TREE_SECONDS:
+            forgotten = self._closed_order.popleft()[1]
+            self._closed_trees.discard(forgotten)
+            self._final_usage.pop(forgotten, None)
+
+    def _prune_advisory_shown(self, now: Optional[float] = None) -> None:
+        """Forget advisory-shown baselines older than ``CONST_CLOSED_TREE_SECONDS`` in O(1) amortized."""
+        if not self._advisory_shown:
+            return
+        now = time.time() if now is None else now
+        while self._advisory_shown:
+            at = next(iter(self._advisory_shown.values()))[0]
+            if now - at < CONST_CLOSED_TREE_SECONDS:
+                break
+            self._advisory_shown.popitem(last=False)
+
     def _remember_closed(self, trace_id: int) -> None:
         """Remember a tree that is done (final, or given up) while a late copy could still arrive; forget older ones."""
         now = time.time()
         self._closed_trees.add(trace_id)
         self._closed_order.append((now, trace_id))
-        while now - self._closed_order[0][0] >= CONST_CLOSED_TREE_SECONDS:
-            forgotten = self._closed_order.popleft()[1]
-            self._closed_trees.discard(forgotten)
-            self._final_usage.pop(forgotten, None)
+        self._prune_closed(now)
 
     def _adopt_orphans(self) -> None:
         """Attribute closed orphans and open unclaimed buckets whose claims have landed; drop expired closed orphans."""
