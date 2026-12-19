@@ -102,6 +102,8 @@ export interface IChatViewProps {
 	emptySlot?: ReactNode;
 	/** Optional node rendered before the input field (reserved for future attachments). */
 	leadingInputSlot?: ReactNode;
+	/** A row of the host's controls above the input row (see ChatInputFieldProps.controlsRow). */
+	controlsRow?: { start?: ReactNode; end?: ReactNode };
 	/** Turn controls from `useChatMessages().turn`: Stop (and Esc) while a turn runs, and Edit and Remove on queued messages. Without it the view is v0's. */
 	turn?: ChatTurnView;
 	/** Handles a press on a row's card. Without it the card's links and buttons show disabled. */

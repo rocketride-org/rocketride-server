@@ -25,7 +25,7 @@ from rocketlib.config import ConfigError
 
 import nodes.graph_arango.IValidator as arango_validator
 
-_LOGICAL_TYPE = 'db_arango'
+_LOGICAL_TYPE = 'rocketride.db_arango'
 
 
 def _forbid(*_args, **_kwargs):

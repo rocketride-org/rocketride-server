@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_xai://",
+	"protocol": "rocketride.llm_xai://",
 	//
 	// Required:
 	//		Class type of the node - what it does

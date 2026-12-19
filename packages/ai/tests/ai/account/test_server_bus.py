@@ -44,7 +44,7 @@ from ai.account.server_bus import (
     encode_message,
     install_server_bus,
 )
-from ai.egress.doors.targets import provisioner_key
+from ai.doors.targets import provisioner_key
 from ai.constants import (
     CONST_SERVER_BUS_MAX_FIELD_LENGTH,
     CONST_SERVER_BUS_MAX_MESSAGE_BYTES,

@@ -25,9 +25,11 @@
 What a protocol trace may print of a DAP frame.
 
 Protocol tracing (the DebugProtocol level) prints whole frames. The body of a ``credential.get`` response holds a
-connection's fields, secret ones included, so it never belongs in a trace. :func:`loggable` returns a copy of a
-frame with that body withheld; the frame itself is never changed. A ``credential.get`` response as text (not yet
-parsed, or a Python repr of one) is withheld whole.
+connection's fields, secret ones included, so it never belongs in a trace; nor does a field that carries a
+credential anywhere in a frame: a login's ``auth``, the ``userToken`` it answers with, a task's ``token``, an API
+key, a password or a secret. :func:`loggable` returns a copy of a frame with all of those withheld; the frame
+itself is never changed. A ``credential.get`` response as text (not yet parsed, or a Python repr of one) is
+withheld whole.
 """
 
 import re
@@ -35,6 +37,51 @@ from typing import Any
 
 #: What a withheld value reads as in a trace
 WITHHELD = '<withheld>'
+
+#: The field names whose value is a credential, lower case and without separators (``api_key`` is ``apikey``). The
+#: TypeScript SDK's trace withholds the same set (``SENSITIVE_PROTOCOL_KEYS`` in its TransportBase), and any name
+#: that is ``token`` or ends in it
+_CREDENTIAL_FIELDS = frozenset(
+    {
+        'apikey',
+        'rocketrideapikey',
+        'auth',
+        'authorization',
+        'accesstoken',
+        'refreshtoken',
+        'usertoken',
+        'credential',
+        'credentials',
+        'password',
+        'secret',
+        'secretfields',
+        'clientsecret',
+        'verifier',
+    }
+)
+
+#: What a field name is compared by: its letters and digits only
+_NOT_ALPHANUMERIC = re.compile(r'[^a-z0-9]')
+
+
+def _is_credential_field(name: Any) -> bool:
+    """
+    Whether a frame field of this name carries a credential, as the TypeScript SDK's trace decides it.
+
+    Args:
+        name: The field's name; a name that is not text carries none.
+
+    Returns:
+        True for a name in :data:`_CREDENTIAL_FIELDS`, or one that is ``token`` or ends in it, case and separators
+        aside.
+    """
+    # Only text names a field of a parsed frame
+    if not isinstance(name, str):
+        return False
+    # Compared without case or separators, so apiKey, api_key and API-KEY are one name
+    normal = _NOT_ALPHANUMERIC.sub('', name.lower())
+    return normal in _CREDENTIAL_FIELDS or normal.endswith('token')
+
 
 #: The command whose response body is a connection's fields
 _CREDENTIAL_COMMAND = 'credential.get'
@@ -46,9 +93,11 @@ _RESPONSE_TEXT = re.compile(r"""["']type["']\s*:\s*["']response["']""")
 
 def loggable(message: Any) -> Any:
     """
-    What a protocol trace prints of ``message``: a copy with every ``credential.get`` response's body withheld.
+    What a protocol trace prints of ``message``: a copy with every credential in it withheld.
 
-    A response nested in another frame (an event that carries one, text that quotes one) is withheld too.
+    That is every ``credential.get`` response's body, and the value of every field whose name says it carries a
+    credential (``auth``, ``userToken``, ``token``, ``apiKey`` ...), at any depth. A response nested in another
+    frame (an event that carries one, text that quotes one) is withheld too.
 
     Args:
         message: A DAP frame as a dict, or its text.
@@ -69,7 +118,16 @@ MAX_DEPTH = 64
 
 
 def _withheld(value: Any, depth: int) -> Any:
-    """A copy of ``value`` with the body of every ``credential.get`` response in it withheld, to :data:`MAX_DEPTH`."""
+    """
+    A copy of ``value`` with every credential in it withheld, to :data:`MAX_DEPTH`.
+
+    Args:
+        value: A frame, or a part of one.
+        depth: How deep in the frame ``value`` sits; text below the top is checked as a quoted frame.
+
+    Returns:
+        The copy: a ``credential.get`` response's body and every credential field's value read :data:`WITHHELD`.
+    """
     if isinstance(value, str):
         return loggable(value) if depth else value
     if not isinstance(value, (dict, list, tuple)):
@@ -79,7 +137,10 @@ def _withheld(value: Any, depth: int) -> Any:
     if isinstance(value, dict):
         if value.get('command') == _CREDENTIAL_COMMAND and value.get('type') == 'response' and 'body' in value:
             value = {**value, 'body': WITHHELD}
-        return {key: _withheld(item, depth + 1) for key, item in value.items()}
+        # A credential field's value is withheld whole, whatever it holds; every other field is walked
+        return {
+            key: WITHHELD if _is_credential_field(key) else _withheld(item, depth + 1) for key, item in value.items()
+        }
     return [_withheld(item, depth + 1) for item in value]
 
 

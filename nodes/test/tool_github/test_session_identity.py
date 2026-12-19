@@ -158,7 +158,7 @@ def test_a_failed_start_does_not_leave_the_session_open():
         opened: list = []
         glb = IGlobal()
         glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
-        glb.glb = SimpleNamespace(logicalType='tool_github', connConfig={})
+        glb.glb = SimpleNamespace(logicalType='rocketride.tool_github', connConfig={})
 
         def refuse(*args, **kwargs):
             raise RuntimeError('the server refused the credential')

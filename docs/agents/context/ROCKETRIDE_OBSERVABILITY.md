@@ -380,6 +380,7 @@ request sends `begin`.
     cpu_percent: number, cpu_memory_mb: number, gpu_memory_mb: number,
     peak_cpu_percent: number, peak_cpu_memory_mb: number, peak_gpu_memory_mb: number,
     avg_cpu_percent:  number, avg_cpu_memory_mb:  number, avg_gpu_memory_mb:  number   // the avg_* fields read 0
+    // the *gpu_memory_mb fields are deprecated: the GPU is not sampled, they read 0
   },
 
   // Cumulative billing tokens (100 tokens = $1)
@@ -742,7 +743,7 @@ await client.deleteLog({ projectId, name });
 Use these to persist a digest your service produced; reading the server's own
 recording is §8.1.
 
-**Retention caveat:** the run log is a window (ring + age retention), not an
+**Retention caveat:** the run log is a window (size + age retention), not an
 archive: the chapters response carries the horizon, `read` flags
 `truncatedAtSeq` when a range falls below it, and `delete` can advance it.
 For long-term history, copy what you need into your own store — the DVR is

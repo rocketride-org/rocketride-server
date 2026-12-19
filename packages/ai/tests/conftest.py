@@ -78,7 +78,9 @@ def pytest_configure(config):
 
 
 # The long-running test files, relative to this folder: every case in one is marked ``full``. ``ai:test`` leaves
-# them out and ``ai:test-full`` runs them first (packages/ai/scripts/tasks.js). Each took the hosted Linux
+# them out and ``ai:test-full`` runs them first (packages/ai/scripts/tasks.js). No CI job in this
+# repository runs them, for now (docs/development/ci-gates.md, "The long tests"): they are run by hand, so run
+# ``./builder ai:test-full`` yourself when you change what one of them covers. Each took the hosted Linux
 # runner's main pass from 0.8 to 5.6 minutes (measured 2026-12-13), at 2 seconds a case or more
 FULL_TEST_FILES = (
     'ai/common/utils/test_outbound.py',
@@ -130,18 +132,18 @@ def _reset_store_singleton():
 def _reset_keyring_backend():
     """Clear the process's keyring registry around every test.
 
-    ``ai.egress.keyring`` holds one registered backend for the whole process,
-    and ``TaskServer.start_egress`` keeps a registered one rather than its
+    ``ai.credentials.keyring`` holds one registered backend for the whole process,
+    and ``TaskServer.read_outbound_setting`` keeps a registered one rather than its
     own (an extension's keyring wins). So a test that left a backend
     registered handed it to every later test in the same process: under
-    xdist, ``test_egress_wiring``'s check that the server registers its own
-    file keyring then saw the leaked one (a real ``FileKeyringBackend`` on
-    ``dirname(sys.executable)``) whenever the worker had not run a test that
+    xdist, ``test_doors_wiring``'s check that the server registers its own
+    file keyring then saw the leaked one (a real ``FileKeyringBackend`` in
+    ``~/.rocketlib``) whenever the worker had not run a test that
     clears it in between. Cleared, not saved and restored: restoring would
     hand a leaked backend back. A test registers what it needs itself.
     """
     try:
-        from ai.egress.keyring import set_keyring_backend
+        from ai.credentials.keyring import set_keyring_backend
     except ImportError as exc:
         # As for the Store: outside the engine environment nothing could have
         # registered a keyring; any other import failure is a real breakage
@@ -156,24 +158,20 @@ def _reset_keyring_backend():
 
 
 @pytest.fixture(autouse=True)
-def _reset_egress_gateway():
-    """Start every test with no egress gateway installed.
+def _reset_node_channel():
+    """Start and end every test with no node channel installed.
 
-    ``setNodeGateway`` is the engine's one call: the first in a process is
-    the only one, and every later call is refused. Each test is a fresh
-    start, so its own first call (a data server starting, a fixture
-    installing a gateway) is the one taken. Through the tests' way in,
-    which the node engine closes at its start (``ai.node``).
+    A node's doors (``self.state``, ``self.files``, ``self.database``, ``self.vector`` and ``self.graph``) send
+    over the one channel the engine's data server installs (``rocketlib.setNodeChannel``). A test that stands in
+    a channel of its own installs it the same way; none is left for the next test.
     """
     try:
-        from rocketlib.gateway import _test_gateway
-    except ImportError as exc:
-        # As for the Store: outside the engine environment there is no gateway
-        if (exc.name or '').split('.')[0] != 'rocketlib':
-            raise
+        from rocketlib import setNodeChannel
+    except ImportError:
+        # Outside the engine environment there is no rocketlib to reset
         yield
         return
 
-    _test_gateway(None, unset=True)
+    setNodeChannel(None)
     yield
-    _test_gateway(None, unset=True)
+    setNodeChannel(None)

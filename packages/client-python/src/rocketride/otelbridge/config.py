@@ -53,8 +53,9 @@ signal-specific counterpart and no SDK-side CLI equivalent.
 
 The variables above ARE read back — read-only, never forwarded — by
 :func:`validate_transport_security`, which refuses to start the bridge when
-credential-bearing OTLP headers would be shipped in cleartext to a
-non-loopback ``http://`` (or insecure gRPC) collector. ``--insecure`` /
+credential-bearing OTLP headers, or credentials in the endpoint URL itself
+(userinfo, a credential-named query parameter), would be shipped in
+cleartext to a non-loopback ``http://`` (or insecure gRPC) collector. ``--insecure`` /
 ``ROCKETRIDE_OTEL_ALLOW_INSECURE=1`` is the explicit opt-out.
 
 This module intentionally imports nothing from ``opentelemetry`` so it is
@@ -64,15 +65,17 @@ Components:
     OtelConfig: Bridge configuration dataclass with from_args_env resolution
     parse_headers: Parser for comma-separated ``key=value`` header strings
     redact_endpoint: Strip credentials/query values from an endpoint for display
+    endpoint_credential_locations: Where an endpoint URL carries a credential
     validate_transport_security: Cleartext-credential guard for OTLP exports
     InsecureTransportError: Raised by the guard
 """
 
 import ipaddress
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 # Built-in defaults (OTLP over HTTP/protobuf; endpoint defaults are the
 # OTLP exporters' own, so signal-specific OTEL_EXPORTER_OTLP_*_ENDPOINT
@@ -110,8 +113,9 @@ _SIGNALS: Tuple[Tuple[str, str, str], ...] = (
 
 # Substrings that mark a header name as credential-bearing. Matched
 # case-insensitively against the header NAME only; values are never inspected,
-# logged or echoed. Non-secret routing headers (e.g. 'Langsmith-Project')
-# deliberately do not match.
+# logged or echoed. Non-secret routing headers (e.g. 'Langsmith-Project') and
+# tenant ids (Grafana Mimir/Tempo's 'X-Scope-OrgID') deliberately do not match.
+# 'honeycomb-team' is Honeycomb's API key header, whose name says nothing of one.
 CREDENTIAL_HEADER_HINTS = (
     'auth',
     'api-key',
@@ -124,7 +128,23 @@ CREDENTIAL_HEADER_HINTS = (
     'cookie',
     'credential',
     'signature',
+    'honeycomb-team',
 )
+
+# Words that mark a name as credential-bearing only as a WHOLE word part (the
+# name split on '-', '_', '.' and camelCase): 'key' for 'signoz-ingestion-key',
+# 'X-License-Key', 'X-Insert-Key' and Google's '?key=', 'sig' for an Azure SAS
+# URL's '?sig='. As substrings they would also match 'x-signal' or 'monkey'.
+CREDENTIAL_NAME_PARTS = (
+    'key',
+    'sig',
+)
+
+# A name's word boundaries: any run of characters that is not a letter or a digit.
+_NAME_SEPARATORS = re.compile(r'[^a-z0-9]+')
+
+# A camelCase boundary (a lowercase letter or digit before a capital), made a separator before lowercasing.
+_CAMEL_BOUNDARY = re.compile(r'(?<=[a-z0-9])(?=[A-Z])')
 
 # Values accepted as "true" for the boolean env vars read here.
 _TRUTHY = ('1', 'true', 'yes', 'on')
@@ -189,8 +209,9 @@ class OtelConfig:
             (from ``--headers``). When empty, the exporters receive no
             explicit headers and the OTel SDK resolves the standard
             ``OTEL_EXPORTER_OTLP_*HEADERS`` environment variables itself.
-        allow_insecure: When True, credential-bearing OTLP headers may be
-            exported over cleartext transport to a non-loopback collector
+        allow_insecure: When True, OTLP credentials (credential-bearing
+            headers or endpoint-URL credentials) may be exported over
+            cleartext transport to a non-loopback collector
             (from ``--insecure`` or ``ROCKETRIDE_OTEL_ALLOW_INSECURE``).
             Default False: :func:`validate_transport_security` refuses.
     """
@@ -281,6 +302,68 @@ def _split(endpoint: str) -> Any:
     return urlsplit(raw)
 
 
+def _is_credential_name(name: str) -> bool:
+    """
+    Return True when a header or query-parameter NAME marks a credential.
+
+    The single classifier behind both the header and the endpoint-URL checks,
+    so a name counts as a credential the same way wherever it appears.
+
+    Args:
+        name: Header or query-parameter name; its value is never inspected.
+
+    Returns:
+        bool: True when the name contains one of ``CREDENTIAL_HEADER_HINTS``,
+        or one of its word parts is one of ``CREDENTIAL_NAME_PARTS``.
+    """
+    # A hint anywhere in the name ('Proxy-Authorization', 'lightstep-access-token')
+    lowered = name.lower()
+    if any(hint in lowered for hint in CREDENTIAL_HEADER_HINTS):
+        return True
+    # A short word only as a whole part, so 'x-request-sig' counts and 'x-signal' does not
+    parts = _NAME_SEPARATORS.split(_CAMEL_BOUNDARY.sub('-', name).lower())
+    return any(part in CREDENTIAL_NAME_PARTS for part in parts)
+
+
+def endpoint_credential_locations(endpoint: Optional[str]) -> List[str]:
+    """
+    Return where an endpoint URL itself carries a credential, never the credential.
+
+    The URL's userinfo is a credential whenever present: a password, or a bare
+    username, which in a collector URL can only be a token (there is no other
+    reason to put one there). A query parameter is a credential when its name
+    passes the same classifier as header names. The fragment is not counted
+    because clients never send it. Every location reported here lies inside
+    what :func:`redact_endpoint` removes for display, so the guard never
+    names a credential the redactor would print.
+
+    Args:
+        endpoint: Raw endpoint, possibly None or scheme-less (gRPC form).
+
+    Returns:
+        List[str]: Location labels such as ``'userinfo'`` or
+        ``'query parameter api_key'``, in URL order, possibly empty.
+    """
+    # No endpoint configured carries nothing to report
+    if not endpoint:
+        return []
+
+    # Split once, scheme-less gRPC forms included, so userinfo and query are read from the same parse
+    # that redact_endpoint strips, and collect the labels in URL order
+    parts = _split(endpoint)
+    locations: List[str] = []
+
+    # Userinfo is sent as basic auth (or a bare token), so any of it counts.
+    if parts.username or parts.password:
+        locations.append('userinfo')
+
+    # Query parameters are named by key only; values stay unread.
+    for name, _value in parse_qsl(parts.query, keep_blank_values=True):
+        if _is_credential_name(name):
+            locations.append(f'query parameter {name}')
+    return locations
+
+
 def redact_endpoint(endpoint: Optional[str]) -> str:
     """
     Return an OTLP endpoint safe to print, with every credential carrier gone.
@@ -288,7 +371,8 @@ def redact_endpoint(endpoint: Optional[str]) -> str:
     Userinfo (``https://user:pass@host``), the query string (signed URLs put
     their signature there) and the fragment are removed; scheme, host, port
     and path are kept because the ingest path is the part operators actually
-    verify (``/api/public/otel`` for Langfuse, ``/otel`` for LangSmith).
+    verify (``/api/public/otel`` for Langfuse, ``/otel`` for LangSmith). This
+    removes a superset of what :func:`endpoint_credential_locations` reports.
 
     Args:
         endpoint: Raw endpoint, possibly None.
@@ -392,7 +476,34 @@ def credential_header_names(config: Any, environ: Mapping[str, str]) -> List[str
     names = set(getattr(config, 'headers', None) or {})
     for var in (ENV_OTLP_HEADERS, ENV_OTLP_TRACES_HEADERS, ENV_OTLP_METRICS_HEADERS):
         names.update(parse_headers(environ.get(var)))
-    return sorted(name for name in names if any(hint in name.lower() for hint in CREDENTIAL_HEADER_HINTS))
+    return sorted(name for name in names if _is_credential_name(name))
+
+
+def _signal_credential_header_names(config: Any, environ: Mapping[str, str], signal: str) -> List[str]:
+    """
+    Return the sorted names of the credential-bearing headers one signal's exporter sends.
+
+    Resolved in the OTLP exporter's own order, where the first source that
+    gives headers is the only one used: explicit ``--headers``, then the
+    signal's own environment variable, then the generic one. A header set
+    only for the other signal is never sent by this one, so it is not
+    counted here. Only NAMES are returned: values never leave this module.
+
+    Args:
+        config: Object with a ``headers`` mapping attribute.
+        environ: Environment mapping to read.
+        signal: ``'traces'`` or ``'metrics'``.
+
+    Returns:
+        List[str]: Sorted credential-looking header names, possibly empty.
+    """
+    signal_env = ENV_OTLP_TRACES_HEADERS if signal == 'traces' else ENV_OTLP_METRICS_HEADERS
+    headers = (
+        getattr(config, 'headers', None)
+        or parse_headers(environ.get(signal_env))
+        or parse_headers(environ.get(ENV_OTLP_HEADERS))
+    )
+    return sorted(name for name in headers if _is_credential_name(name))
 
 
 class InsecureTransportError(RuntimeError):
@@ -401,14 +512,17 @@ class InsecureTransportError(RuntimeError):
 
 def validate_transport_security(config: Any, env: Optional[Mapping[str, str]] = None) -> None:
     """
-    Refuse to export credential-bearing OTLP headers in cleartext.
+    Refuse to export OTLP credentials in cleartext.
 
     OTLP exporters send configured headers verbatim to whatever endpoint they
     are given, with no TLS requirement of their own (CWE-319): a collector
     URL that is plaintext ``http://`` — or a gRPC endpoint with
     ``OTEL_EXPORTER_OTLP_INSECURE`` set — puts an ``Authorization`` or
-    ``x-api-key`` value on the wire in the clear. Loopback endpoints are
-    exempt (the local-collector development case), and ``--insecure`` /
+    ``x-api-key`` value on the wire in the clear. The endpoint URL itself
+    can carry a credential too (userinfo, or a credential-named query
+    parameter such as ``?api_key=``), which travels the same way, so it
+    counts exactly like a credential header. Loopback endpoints are exempt
+    (the local-collector development case), and ``--insecure`` /
     ``ROCKETRIDE_OTEL_ALLOW_INSECURE=1`` is the explicit opt-out for
     trusted-network deployments.
 
@@ -420,34 +534,52 @@ def validate_transport_security(config: Any, env: Optional[Mapping[str, str]] = 
         env: Environment mapping override; defaults to ``os.environ``.
 
     Raises:
-        InsecureTransportError: A credential header would be exported to a
-            non-loopback cleartext endpoint without an explicit opt-in.
+        InsecureTransportError: A credential header, or a credential in the
+            endpoint URL, would be exported to a non-loopback cleartext
+            endpoint without an explicit opt-in. The message names where each
+            credential was found, never its value.
     """
     environ: Mapping[str, str] = os.environ if env is None else env
     if getattr(config, 'allow_insecure', False):
         return
 
-    credentials = credential_header_names(config, environ)
-    if not credentials:
-        return
-
     offenders: List[str] = []
+    # The credential headers of the signals refused below, for the message
+    offending_headers: set = set()
     for signal, _endpoint_env, _insecure_env in _SIGNALS:
         if signal == 'metrics' and getattr(config, 'no_metrics', False):
             continue
         endpoint = effective_endpoint(config, environ, signal)
-        if _is_loopback(endpoint):
+
+        # Each signal is judged by the headers its own exporter sends: a
+        # header set for the other signal alone never reaches this endpoint.
+        header_credentials = _signal_credential_header_names(config, environ, signal)
+
+        # URL credentials belong to this signal's endpoint only, since the
+        # two signals' endpoints can differ.
+        url_credentials = endpoint_credential_locations(endpoint)
+        if not header_credentials and not url_credentials:
             continue
-        if _is_cleartext(config, environ, signal, endpoint):
-            offenders.append(f'{signal} -> {redact_endpoint(endpoint)}')
+
+        # Loopback and encrypted transports keep the credential off the
+        # open network; only a remote cleartext endpoint is an offender.
+        if _is_loopback(endpoint) or not _is_cleartext(config, environ, signal, endpoint):
+            continue
+        offender = f'{signal} -> {redact_endpoint(endpoint)}'
+        if url_credentials:
+            offender += f' (credential in endpoint {", ".join(url_credentials)})'
+        offenders.append(offender)
+        offending_headers.update(header_credentials)
 
     if not offenders:
         return
 
+    # Name the headers involved (names only) after the per-endpoint detail.
+    header_detail = f' (credential headers: {", ".join(sorted(offending_headers))})' if offending_headers else ''
     raise InsecureTransportError(
         'refusing to export OTLP credentials in cleartext: '
         + '; '.join(offenders)
-        + f' (credential headers: {", ".join(credentials)}). '
-        'Use an https:// collector endpoint, or pass --insecure '
+        + header_detail
+        + '. Use an https:// collector endpoint, or pass --insecure '
         f'(or set {ENV_ALLOW_INSECURE}=1) if the network is trusted.'
     )

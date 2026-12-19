@@ -172,7 +172,7 @@ def test_shipped_pipelines_are_found_and_some_use_a_credential():
     # Guard against a vacuous pass: a moved directory or a node whose block
     # was dropped would leave nothing to check
     assert _bundled()
-    assert any(component.get('provider') == 'qdrant' for _, component in _credentialed())
+    assert any(component.get('provider') == 'rocketride.qdrant' for _, component in _credentialed())
 
 
 def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
@@ -342,7 +342,7 @@ def test_the_scan_sees_a_value_split_at_a_dot_inside_a_branch_name():
             {
                 # old shape on purpose: the split form the scan must refuse
                 'id': 'rerank_1',
-                'provider': 'rerank_cohere',
+                'provider': 'rocketride.rerank_cohere',
                 'config': {
                     'profile': 'rerank-english-v3.0',
                     'top_n': 5,
@@ -407,5 +407,5 @@ def test_no_app_pipe_holds_a_placeholder(relpath):
 def test_no_shipped_pipe_has_a_placeholder_anywhere_in_a_qdrant_config(relpath):
     """The text itself: a Qdrant node's config holds no ``${...}`` at all; its collection is written in, its server is a connection."""
     for component in _components(relpath):
-        if component.get('provider') == 'qdrant':
+        if component.get('provider') == 'rocketride.qdrant':
             assert '${' not in json.dumps(component.get('config') or {})
