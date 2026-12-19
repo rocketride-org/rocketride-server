@@ -74,6 +74,94 @@ _MAX_PAGES = 20
 _STARTED_ACK = 'workflow was started'
 
 _LOCAL_HOSTS = {'localhost', '127.0.0.1', '0.0.0.0', '::1'}
+_READ_CHUNK_SIZE = 8192
+
+
+def _requests_error(names: Tuple[str, ...], message: str) -> Exception:
+    exc_mod = getattr(requests, 'exceptions', None)
+    for name in names:
+        cls = getattr(exc_mod, name, None)
+        if isinstance(cls, type) and issubclass(cls, BaseException):
+            return cls(message)
+    return requests.RequestException(message)
+
+
+def _translate_urllib3_error(exc: Exception) -> Exception:
+    name = type(exc).__name__
+    if name == 'ReadTimeoutError':
+        return _requests_error(('ReadTimeout', 'Timeout'), 'Read timed out.')
+    if name == 'SSLError':
+        return _requests_error(('SSLError', 'ConnectionError'), name)
+    if name == 'DecodeError':
+        return _requests_error(('ContentDecodingError', 'ConnectionError'), name)
+    return _requests_error(('ConnectionError',), name)
+
+
+def _read_response_with_deadline(resp: Any, deadline: float) -> None:
+    """Read a streamed response body under one wall-clock deadline and close it cleanly.
+
+    ``requests`` applies ``timeout=`` per socket read rather than to the whole
+    response, so a server dripping bytes faster than the timeout would keep the
+    call open indefinitely. Shrinking the underlying socket timeout to the
+    remaining budget before each wire-level ``read1`` bounds the total wait across
+    Content-Length, chunked, and compressed responses alike.
+    """
+    resp_cls = getattr(requests, 'Response', None)
+    if not (isinstance(resp_cls, type) and isinstance(resp, resp_cls)):
+        return
+    if getattr(resp, '_content_consumed', False):
+        return
+    raw = getattr(resp, 'raw', None)
+    if raw is None or not (hasattr(raw, 'read1') and hasattr(raw, '_init_decoder') and hasattr(raw, '_decode')):
+        return
+
+    try:
+        from urllib3.exceptions import HTTPError as Urllib3HTTPError
+    except ImportError:
+        Urllib3HTTPError = ()  # type: ignore[assignment]
+
+    buf = bytearray()
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _requests_error(('ReadTimeout', 'Timeout'), 'Read timed out.')
+            try:
+                sock = getattr(getattr(raw, '_connection', None), 'sock', None)
+                if sock is None:
+                    # Connection: close / HTTP/1.0 detaches raw._connection.sock; live socket stays on _fp.
+                    sock = getattr(getattr(getattr(getattr(raw, '_fp', None), 'fp', None), 'raw', None), '_sock', None)
+                if sock is not None:
+                    sock.settimeout(remaining)
+                chunk = raw.read1(_READ_CHUNK_SIZE, decode_content=False)
+            except TimeoutError:
+                raise _requests_error(('ReadTimeout', 'Timeout'), 'Read timed out.') from None
+            except requests.RequestException:
+                raise
+            except (OSError, Urllib3HTTPError) as exc:
+                raise _translate_urllib3_error(exc) from None
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if buf:
+            try:
+                raw._init_decoder()
+                body = raw._decode(bytes(buf), decode_content=True, flush_decoder=True)
+            except Urllib3HTTPError as exc:
+                raise _translate_urllib3_error(exc) from None
+        else:
+            body = b''
+        resp._content = body
+        resp._content_consumed = True
+    except BaseException:
+        # Discard a partially-read connection rather than returning it to the pool.
+        conn = getattr(raw, '_connection', None)
+        if conn is not None:
+            conn.close()
+        resp.close()
+        raise
+    else:
+        resp.close()
 
 
 class SystemTrustAdapter(HTTPAdapter):
@@ -160,10 +248,19 @@ def call(
     # like activate/deactivate). Honors Retry-After on 429/503.
     attempt = 0
     while True:
+        deadline = time.monotonic() + timeout
         try:
             resp = http.request(
-                method_u, url, headers=headers, params=clean_params, json=body, timeout=timeout, verify=verify_tls
+                method_u,
+                url,
+                headers=headers,
+                params=clean_params,
+                json=body,
+                timeout=timeout,
+                verify=verify_tls,
+                stream=True,
             )
+            _read_response_with_deadline(resp, deadline)
         except requests.RequestException as exc:
             if method_u == 'GET' and attempt < _MAX_GET_RETRIES:
                 attempt += 1
@@ -228,6 +325,7 @@ def trigger_webhook(
         'headers': headers,
         'auth': basic_auth,
         'timeout': timeout,
+        'stream': True,
         # The node's own Verify TLS setting, as call and preflight pass it (their named exceptions in the node
         # lint); a key of this dict, so that rule does not see it here
         'verify': verify_tls,
@@ -241,8 +339,10 @@ def trigger_webhook(
     elif payload:
         kwargs['params'] = payload
 
+    deadline = time.monotonic() + timeout
     try:
         resp = http.request(method.upper(), url, **kwargs)
+        _read_response_with_deadline(resp, deadline)
     except requests.RequestException as exc:
         # The type only: requests' InvalidSchema and InvalidURL quote the whole URL, a login in it included
         raise ValueError(f'n8n webhook request failed: {type(exc).__name__}') from None
@@ -459,8 +559,10 @@ def preflight(
     Converts the opaque connection error users hit when RocketRide runs in Docker
     (where ``localhost`` is the container, not the host) into a concrete fix.
     """
+    deadline = time.monotonic() + timeout
     try:
-        http.get(f'{base_url}/healthz', timeout=timeout, verify=verify_tls)
+        resp = http.get(f'{base_url}/healthz', timeout=timeout, verify=verify_tls, stream=True)
+        _read_response_with_deadline(resp, deadline)
         return
     except requests.RequestException as exc:
         # Chained to nothing, as the request errors are: requests' text can quote the whole URL, a login in it
