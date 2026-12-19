@@ -141,6 +141,32 @@ TEST_CASE("Glob match tests") {
         REQUIRE(glob.matches("john"));
     }
 
+    SECTION("OS qualifier parsing") {
+        Text matchStr = "<Linux*>/home/*";
+        auto result = globber::parseAndRemoveOsQualifier(matchStr);
+        REQUIRE(result);
+        REQUIRE(result.value() == plat::Type::Linux);
+        REQUIRE(matchStr == "/home/*");
+    }
+
+    SECTION("Unclosed OS qualifier is not parsed") {
+        auto checkUnclosedQualifier = [](Text pattern) {
+            const auto original = pattern;
+            auto result = globber::parseAndRemoveOsQualifier(pattern);
+            REQUIRE(!result);
+            REQUIRE(pattern == original);
+
+            globber::Glob matcher;
+            REQUIRE(!globber::createPathMatcher(pattern, 0, matcher));
+            REQUIRE(matcher.pattern() == original);
+        };
+
+        checkUnclosedQualifier("<*");
+        checkUnclosedQualifier("<Linux");
+        checkUnclosedQualifier("<Mac");
+        checkUnclosedQualifier("<");
+    }
+
 #if ROCKETRIDE_PLAT_WIN
     SECTION("Windows") {
         SECTION("Os prefix parsing") {

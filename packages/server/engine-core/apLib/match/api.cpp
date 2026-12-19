@@ -33,16 +33,11 @@ namespace ap::globber {
 // extract this and match it against an os name, while also
 // pruning the callers string
 Opt<plat::Type> parseAndRemoveOsQualifier(Text &pattern) noexcept {
-    // Extract the first instance of a <>
-    auto comps = string::split(pattern, ">", false, 1);
-
-    // No comps, no os prefix
-    if (comps.empty()) return {};
-
-    // Got some comps, first component has the os if it leads with
-    // a <, if so grab the os prefix at position 1
-    if (!comps[0].startsWith("<")) return {};
-    auto osPrefix = comps[0].substr(1);
+    // An OS qualifier only exists when a leading < is closed
+    if (!pattern.startsWith("<")) return {};
+    auto qualifierEnd = pattern.find('>');
+    if (qualifierEnd == Text::npos) return {};
+    auto osPrefix = pattern.substr(1, qualifierEnd - 1);
 
     // Now wildcards are used here to use glob to match it
     auto osMatch = Glob(osPrefix, 0);
@@ -62,7 +57,7 @@ Opt<plat::Type> parseAndRemoveOsQualifier(Text &pattern) noexcept {
 
     // If we found one, remove the leading portion from the callers
     // string
-    if (osType) pattern = pattern.substr(osMatch.pattern().size() + 2);
+    if (osType) pattern = pattern.substr(qualifierEnd + 1);
 
     return osType;
 }
