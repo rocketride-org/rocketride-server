@@ -607,6 +607,30 @@ def test_all_does_not_include_ops():
     assert not EVENT_TYPE.ALL & EVENT_TYPE.OPS
 
 
+@pytest.mark.asyncio
+async def test_model_is_masked_at_delivery_for_a_non_operator():
+    """MODEL is the model server's, every tenant's: a retained subscription delivers it to sys.admin only."""
+    conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
+    conn._monitors = {'*': EVENT_TYPE.MODEL | EVENT_TYPE.SUMMARY}
+    conn._account_info = AccountInfo(userId='u', sysPermissions=[])
+    conn.send_event = AsyncMock()
+
+    await conn.send_server_event(EVENT_TYPE.MODEL, {'event': 'apaevt_model', 'body': {'action': 'stats'}})
+    conn.send_event.assert_not_awaited()
+
+    conn._account_info = AccountInfo(userId='u', sysPermissions=['sys.admin'])
+    await conn.send_server_event(EVENT_TYPE.MODEL, {'event': 'apaevt_model', 'body': {'action': 'stats'}})
+    conn.send_event.assert_awaited_once_with('apaevt_model', body={'action': 'stats'})
+
+
+def test_all_does_not_include_model():
+    """An existing ALL subscriber is sent no model server event: an operator names MODEL."""
+    assert not EVENT_TYPE.ALL & EVENT_TYPE.MODEL
+    assert EVENT_TYPE.MODEL.value == 1 << 11
+    assert EVENT_TYPE['MODEL'] is EVENT_TYPE.MODEL
+
+
 # =============================================================================
 # THE DATA PATH CLAIMS AND RELEASES TREES
 # =============================================================================

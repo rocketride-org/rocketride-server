@@ -66,14 +66,15 @@ bitmask, e.g. `36` = `SUMMARY | TASK`):
 | `DASHBOARD` | 128  | Server-level events (connections, monitor changes)                   |
 | `BILLING`   | 256  | Billing ledger events (credits/debits), org-scoped                   |
 | `DEPLOY`    | 512  | Deployment-change invalidations (`apaevt_deploy`: pointer, state, schedule, and run mutations), org-scoped — re-fetch on receipt, the body carries identity only |
-| `ALL`       | 1023 | Everything above (`OPS` excluded)                                    |
+| `ALL`       | 1023 | Everything above (`OPS` and `MODEL` excluded)                        |
 | `OPS`       | 1024 | Engine-level output of a shared engine as `apaevt_ops` (below); `sys.admin` only, on `*` only |
+| `MODEL`     | 2048 | Model server events as `apaevt_model`, on a deployment whose server relays them from its model server; `sys.admin` only, on `*` only |
 
-`OPS` and `DASHBOARD` are platform-wide: subscribing either on the `*`
-wildcard requires `sys.admin` and is otherwise refused with a permission
-error, and `OPS` on any other scope is refused for everyone. `ALL` includes
-`DASHBOARD`, so a non-admin subscribing `*` with `ALL` is refused too: name
-the types you want, as in the example above.
+`OPS`, `DASHBOARD` and `MODEL` are platform-wide: subscribing any of them on
+the `*` wildcard requires `sys.admin` and is otherwise refused with a
+permission error, and `OPS` or `MODEL` on any other scope is refused for
+everyone. `ALL` includes `DASHBOARD`, so a non-admin subscribing `*` with
+`ALL` is refused too: name the types you want, as in the example above.
 
 ### Subscription scope
 

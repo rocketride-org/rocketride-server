@@ -569,15 +569,69 @@ async def test_scoped_wildcard_subscription_still_receives_task_events_in_scope(
 
 @pytest.mark.asyncio
 async def test_a_plain_full_credential_cannot_subscribe_the_dashboard_on_the_wildcard():
-    """DASHBOARD (and OPS) on '*' are platform-wide: without sys.admin the subscription is refused (B31)."""
+    """DASHBOARD (and OPS, MODEL) on '*' are platform-wide: without sys.admin the subscription is refused (B31)."""
     conn = await _monitor_conn(_make_account_info(auth=FULL_KEY, user_id='owner-1'))
-    for types in (['DASHBOARD'], ['OPS'], ['DASHBOARD', 'SUMMARY']):
+    for types in (['DASHBOARD'], ['OPS'], ['MODEL'], ['DASHBOARD', 'SUMMARY'], ['MODEL', 'SUMMARY']):
         with pytest.raises(PermissionError):
             await conn.set_monitor(token='*', type=EVENT_TYPE(_bits(types)))
     assert conn._monitors == {}
-    # A control-scoped subscription never carries OPS either
+    # A control-scoped subscription never carries OPS or MODEL either
+    for wildcard_only in (EVENT_TYPE.OPS, EVENT_TYPE.MODEL):
+        with pytest.raises(PermissionError):
+            await conn.set_monitor(token=ADDRESS, type=wildcard_only | EVENT_TYPE.SUMMARY)
+
+
+@pytest.mark.asyncio
+async def test_an_operator_on_a_control_scope_cannot_subscribe_model():
+    """MODEL is no run's: even sys.admin subscribes it on the wildcard only."""
+    conn = await _monitor_conn(_operator_identity())
     with pytest.raises(PermissionError):
-        await conn.set_monitor(token=ADDRESS, type=EVENT_TYPE.OPS | EVENT_TYPE.SUMMARY)
+        await conn.set_monitor(token=ADDRESS, type=EVENT_TYPE.MODEL)
+    assert conn._monitors == {}
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_listener_is_told_of_a_newly_subscribed_type_once():
+    """What serves MODEL from outside the task server is told as an operator subscribes it, and not again."""
+    from ai.modules.task.commands import cmd_monitor
+
+    told = []
+
+    async def listener(conn):
+        told.append(conn)
+
+    cmd_monitor.register_subscription_listener(EVENT_TYPE.MODEL, listener)
+    try:
+        # Another type tells it nothing
+        conn = await _wildcard_conn(_operator_identity(), types=('SUMMARY',))
+        assert told == []
+
+        # MODEL, newly subscribed: told once, with the connection
+        await _dispatch(conn, 'rrext_monitor', {'token': '*', 'types': ['SUMMARY', 'MODEL']})
+        assert told == [conn]
+
+        # Already subscribed: nothing new, nothing told
+        await _dispatch(conn, 'rrext_monitor', {'token': '*', 'types': ['SUMMARY', 'MODEL', 'TASK']})
+        assert told == [conn]
+    finally:
+        cmd_monitor.unregister_subscription_listener(listener)
+    assert all(entry[1] is not listener for entry in cmd_monitor._SUBSCRIPTION_LISTENERS)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_subscription_listener_leaves_the_subscription_standing():
+    """A listener's failure is its own: the subscription it was told of stands."""
+    from ai.modules.task.commands import cmd_monitor
+
+    async def listener(conn):
+        raise RuntimeError('the relay is down')
+
+    cmd_monitor.register_subscription_listener(EVENT_TYPE.MODEL, listener)
+    try:
+        conn = await _wildcard_conn(_operator_identity(), types=('MODEL',))
+    finally:
+        cmd_monitor.unregister_subscription_listener(listener)
+    assert conn._monitors['*'] & EVENT_TYPE.MODEL
 
 
 def _bits(names):

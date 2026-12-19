@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 405095547208815e294b06b7b33eb34461422703
+// Source commit: 885ce71974313203c16cbc4fd65a144e292cdeb3
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1617,7 +1617,7 @@ export interface PromoValidation {
     durationInMonths?: number | null;
     /** Credits granted on redemption ({resource: amount}) — grant codes only. */
     creditsGranted?: Record<string, number> | null;
-    /** Target app for a grant code (e.g. "rocketride.pipeBuilder"). */
+    /** Target app for a grant code (e.g. "rocketride.platform"). */
     appId?: string | null;
     /** List price in cents of the plan passed as priceId (if any). */
     amountCents?: number;
@@ -3203,6 +3203,17 @@ export interface ConnectResult {
     /** Credit wallet balance snapshot — resource→balance pairs. */
     credits?: Record<string, unknown>;
     /**
+     * The org's platform plan: `appId` is the app that sells the plans, `status`
+     * the subscription's status or `''` when the org has no plan, `plan` the
+     * plan's name or null. Absent from a server that sells no plans (open
+     * source): nothing is gated on a plan there.
+     */
+    platformPlan?: {
+        appId: string;
+        status: string;
+        plan: string | null;
+    };
+    /**
      * True when the user is authenticated but not yet granted full app access.
      * The shell should show a waitlist page instead of the main workspace.
      */
@@ -3824,7 +3835,8 @@ export type DashboardEvent = DashboardConnectionAdded | DashboardConnectionRemov
  * Event Categories:
  * ----------------
  * NONE: Unsubscribe from all events (cleanup and disconnection)
- * ALL: Every category except OPS (comprehensive monitoring; OPS is added explicitly)
+ * ALL: Every category except OPS and MODEL (comprehensive monitoring; those two are added explicitly)
+ * MODEL: Model server events (models, GPUs, connections, statistics) - sys.admin only
  * DEBUGGER: Debug-specific events for debugging protocol communication
  * DETAIL: Real-time processing events requiring immediate client attention
  * SUMMARY: Periodic status summaries suitable for dashboard monitoring
@@ -3841,6 +3853,8 @@ export type DashboardEvent = DashboardConnectionAdded | DashboardConnectionRemov
  *      complete visibility into task execution and debugging activities.
  *      It does not include OPS (1 << 10), the operator-only stream of a shared
  *      engine's engine-level output: an operator subscribes ALL | OPS.
+ *      Nor does it include MODEL (1 << 11), the operator-only stream of the
+ *      model server's events, which an operator names the same way.
  *
  * DEBUGGER: Debug protocol events including breakpoint hits, variable
  *           changes, stack traces, and debugging session management.
@@ -3903,6 +3917,7 @@ export declare const EVENT_TYPE: {
 	readonly BILLING: 256;
 	readonly DEPLOY: 512;
 	readonly OPS: 1024;
+	readonly MODEL: 2048;
 	readonly ALL: 1023;
 };
 export type EVENT_TYPE = number;
@@ -5439,7 +5454,7 @@ declare class BillingApi {
      * Stripe product internally and calls `stripe.Price.list()` so pricing
      * changes in the Stripe dashboard are reflected immediately.
      *
-     * @param appId - App identifier (e.g. "rocketride.pipeBuilder").
+     * @param appId - App identifier ("rocketride.platform" for RocketRide's own plans).
      * @returns Array of AppPrice rows from the local database.
      */
     getProductPrices(appId: string): Promise<AppPrice[]>;
@@ -5543,7 +5558,7 @@ declare class BillingApi {
      * before the response is returned.
      *
      * @param orgId      - Organisation UUID that owns the subscription.
-     * @param appId      - App whose plan is changing (e.g. "rocketride.pipeBuilder").
+     * @param appId      - App whose plan is changing ("rocketride.platform" for RocketRide's own plans).
      * @param newPriceId - Stripe price_* identifier for the target plan.
      * @returns Object with status, new plan details, and subscription ID.
      */
@@ -5747,6 +5762,21 @@ declare class BillingApi {
      * @returns Object with the Stripe checkout URL.
      */
     createCreditCheckout(orgId: string, packId: string, returnUrl: string): Promise<{
+        url: string;
+    }>;
+    /**
+     * Starts a hosted Stripe Checkout session for a token top-up pack, named by
+     * its Stripe price id. Unlike {@link purchaseTopup} it needs no card on file
+     * and no subscription: the buyer pays in Checkout and is sent back to
+     * `returnUrl`; the tokens are credited when Stripe confirms the payment.
+     * Org admins only.
+     *
+     * @param orgId     - Organisation UUID that the tokens belong to.
+     * @param priceId   - Stripe price_* identifier of the top-up pack.
+     * @param returnUrl - Where Stripe sends the buyer after payment.
+     * @returns Object with the Stripe checkout URL.
+     */
+    createTopupCheckout(orgId: string, priceId: string, returnUrl: string): Promise<{
         url: string;
     }>;
 }

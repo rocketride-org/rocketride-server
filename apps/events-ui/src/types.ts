@@ -106,6 +106,7 @@ export const EVENT_TYPE_NAMES = [
 	'BILLING',
 	'DEPLOY',
 	'OPS',
+	'MODEL',
 ] as const;
 
 /** One subscription category name. */

@@ -271,6 +271,88 @@ async def test_a_stopped_engine_is_started_again_before_the_profile():
 
 
 # ---------------------------------------------------------------------------
+# A registered profile target: a process the server fronts, sys.admin only
+# ---------------------------------------------------------------------------
+
+#: The name a deployment registers for the process it fronts.
+PROCESS = 'modelserver'
+
+
+@pytest.fixture
+def process_proxy():
+    """A registered profile target whose proxy records what it was sent; unregistered after the test."""
+    proxy = AsyncMock(return_value={'status': 'started', 'owner': 'model:1'})
+    cmd_cprofile.register_profile_target(PROCESS, proxy)
+    yield proxy
+    cmd_cprofile.unregister_profile_target(PROCESS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sys_permissions', [['sys.admin'], ['internal']])
+@pytest.mark.parametrize(
+    'handler',
+    [
+        CProfileCommands.on_rrext_cprofile_start,
+        CProfileCommands.on_rrext_cprofile_stop,
+        CProfileCommands.on_rrext_cprofile_status,
+        CProfileCommands.on_rrext_cprofile_report,
+        CProfileCommands.on_rrext_cprofile_report_tree,
+        CProfileCommands.on_rrext_cprofile_threads,
+    ],
+)
+async def test_an_operator_profiles_a_registered_process(process_proxy, handler, sys_permissions):
+    """Every cprofile handler carries a request naming the process to its proxy, and answers with its body."""
+    account = _account_info()
+    account.sysPermissions = sys_permissions
+    server = MagicMock()
+    conn = _make_conn(account_info=account, server=server)
+    request = {'arguments': {'target': PROCESS, 'session': 's'}}
+
+    response = await handler(conn, request)
+
+    process_proxy.assert_awaited_once_with(conn, request)
+    assert response['body'] == {'status': 'started', 'owner': 'model:1'}
+    # A registered name is no control: nothing is looked up, no engine is touched
+    server.control_by_id.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_plain_user_cannot_profile_a_registered_process(process_proxy):
+    """The process serves every tenant: anyone but sys.admin is refused before the proxy is called."""
+    conn = _make_conn(account_info=_account_info())
+
+    with pytest.raises(PermissionError, match='requires sys.admin') as refused:
+        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': PROCESS}})
+
+    assert refused.value.required == 'sys.admin'
+    process_proxy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_unregistered_name_is_looked_up_as_a_control(process_proxy):
+    """Only the registered name reaches the proxy: any other target is a control id, as before."""
+    cmd_cprofile.unregister_profile_target(PROCESS)
+    server = MagicMock()
+    server.control_by_id = MagicMock(side_effect=PermissionError('no such control'))
+    account = _account_info()
+    account.sysPermissions = ['sys.admin']
+    conn = _make_conn(account_info=account, server=server)
+
+    with pytest.raises(PermissionError, match='no such control'):
+        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': PROCESS}})
+
+    process_proxy.assert_not_awaited()
+
+
+@pytest.mark.parametrize('name', ['', None, TARGET, '=control/anything'])
+def test_a_profile_target_is_never_registered_under_a_control_id(name):
+    """A registered name could otherwise shadow a control, and route its profile elsewhere."""
+    with pytest.raises(ValueError):
+        cmd_cprofile.register_profile_target(name, AsyncMock())
+    assert name not in cmd_cprofile._PROFILE_TARGETS
+
+
+# ---------------------------------------------------------------------------
 # Direct mode is untouched
 # ---------------------------------------------------------------------------
 

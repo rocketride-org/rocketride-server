@@ -180,16 +180,23 @@ Valid values:
 | `DASHBOARD` | 128 | Server-level events (connections, monitor changes)                                |
 | `BILLING`   | 256 | Billing ledger events (credits/debits), org-scoped                                |
 | `DEPLOY`    | 512 | Deployment-change invalidations (pointer, state, schedule, run mutations), org-scoped |
-| `ALL`       | 1023 | Everything above (`OPS` excluded)                                                |
+| `ALL`       | 1023 | Everything above (`OPS` and `MODEL` excluded)                                    |
 | `OPS`       | 1024 | Engine-level output of a SHARED engine as `apaevt_ops` (§5.3b); `sys.admin` only, wildcard only |
+| `MODEL`     | 2048 | Model server events as `apaevt_model`, where the server relays them from its model server; `sys.admin` only, wildcard only |
 
 You may also send the bitmask as an integer (`"types": 36` = SUMMARY|TASK).
 
-`OPS` and `DASHBOARD` are platform-wide: subscribing either on the `*`
-wildcard requires `sys.admin` (or the server's internal identity) and is
-otherwise refused with a `PermissionError`, and `OPS` on anything but `*` is
-refused for everyone. Because `ALL` includes `DASHBOARD`, a non-admin
-subscribing `*` with `ALL` is refused too: name the types you want (§4.3).
+`OPS`, `DASHBOARD` and `MODEL` are platform-wide: subscribing any of them on
+the `*` wildcard requires `sys.admin` (or the server's internal identity) and
+is otherwise refused with a `PermissionError`, and `OPS` or `MODEL` on
+anything but `*` is refused for everyone. Because `ALL` includes `DASHBOARD`,
+a non-admin subscribing `*` with `ALL` is refused too: name the types you
+want (§4.3).
+
+`MODEL` is served by a deployment, not by the server itself: the server only
+gates the subscription and tells whatever registered for it
+(`register_subscription_listener` in `cmd_monitor.py`). A server with no such
+relay accepts an operator's `MODEL` subscription and sends nothing on it.
 
 ### 4.2 Subscription scopes
 
