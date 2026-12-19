@@ -205,7 +205,7 @@ const ProfilerSidebar: React.FC<IProfilerSidebarProps> = ({ channel = localSideb
 						aria-label="Profiling target"
 						value={state.target}
 						onChange={(e) => channel.sendAction({ op: 'setTarget', target: e.target.value })}
-						disabled={active}
+						disabled={active && !state.ownedByOther}
 					>
 						<option value="">Server Process</option>
 						{state.targets.map((t) => (
@@ -234,7 +234,16 @@ const ProfilerSidebar: React.FC<IProfilerSidebarProps> = ({ channel = localSideb
 						Start Profiling
 					</button>
 				) : (
-					<button style={{ ...styles.button, ...styles.stopButton }} onClick={() => channel.sendAction({ op: 'stop' })}>
+					<button
+						style={{
+							...styles.button,
+							...styles.stopButton,
+							...(state.ownedByOther ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
+						}}
+						onClick={() => channel.sendAction({ op: 'stop' })}
+						disabled={state.ownedByOther === true}
+						title={state.ownedByOther ? 'Session is owned by another connection' : undefined}
+					>
 						Stop Profiling
 					</button>
 				)}

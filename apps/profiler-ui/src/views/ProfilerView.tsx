@@ -656,6 +656,7 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 		const state: ProfilerControlsState = {
 			connected: isConnected,
 			active: isActive,
+			ownedByOther: isActive && status?.owned === false,
 			statusLine,
 			hasReport: status?.has_report === true,
 			error: error || statusError,

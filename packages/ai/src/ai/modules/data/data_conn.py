@@ -3374,9 +3374,10 @@ class DataConn(DAPConn):
         Returns:
             Dict[str, Any]: DAP response with status, session, owner, start_time
         """
-        args = request.get('arguments', {})
+        args = request.get('arguments') or {}
         session = args.get('session', None)
-        result = profiler.start(f'data:{id(self)}', session)
+        owner = args.get('_owner') or f'data:{id(self)}'
+        result = profiler.start(owner, session)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_stop(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -3391,7 +3392,9 @@ class DataConn(DAPConn):
         Returns:
             Dict[str, Any]: DAP response with status, session, runtime
         """
-        result = profiler.stop(f'data:{id(self)}')
+        args = request.get('arguments') or {}
+        owner = args.get('_owner') or f'data:{id(self)}'
+        result = profiler.stop(owner)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_status(self, request: Dict[str, Any]) -> Dict[str, Any]:

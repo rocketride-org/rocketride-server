@@ -309,3 +309,75 @@ async def test_direct_report_tree_forwards_the_thread(monkeypatch, arguments, ex
     await CProfileCommands.on_rrext_cprofile_report_tree(conn, {'arguments': arguments})
 
     assert report_tree.call_args.kwargs['thread'] == expected
+
+
+# ---------------------------------------------------------------------------
+# Proxied session ownership (R14-C10-09-b3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_proxy_injects_connection_owner_and_overwrites_client_spoof():
+    """Proxy forwards the real client connection id as _owner, never trusting a caller-supplied value."""
+    control = _running_control()
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=42)
+    req = {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET, 'session': 's', '_owner': 'task:1'}}
+
+    await CProfileCommands.on_rrext_cprofile_start(conn, req)
+
+    forwarded = control.task._send_data.await_args.args[0]
+    assert forwarded['arguments']['_owner'] == 'task:42'
+    # Original caller dict is untouched
+    assert req['arguments']['_owner'] == 'task:1'
+
+
+@pytest.mark.asyncio
+async def test_proxy_status_reports_owned_flag_per_connection():
+    """Status adds owned=True only for the connection whose owner id matches."""
+    control = _running_control()
+    control.task._send_data = AsyncMock(
+        return_value={'body': {'active': True, 'owner': 'task:11', 'session': 'held-by-A', 'runtime': 1.2}}
+    )
+    server = _server_for(control)
+
+    conn_a = _make_conn(account_info=_account_info(), server=server, connection_id=11)
+    conn_b = _make_conn(account_info=_account_info(), server=server, connection_id=12)
+
+    status_a = (await CProfileCommands.on_rrext_cprofile_status(conn_a, {'arguments': {'target': TARGET}}))['body']
+    status_b = (await CProfileCommands.on_rrext_cprofile_status(conn_b, {'arguments': {'target': TARGET}}))['body']
+
+    assert status_a['owned'] is True
+    assert status_b['owned'] is False
+
+
+@pytest.mark.asyncio
+async def test_data_conn_enforces_forwarded_owner_on_start_and_stop(monkeypatch):
+    """Engine subprocess DataConn attributes sessions to _owner so a second client cannot stop them."""
+    from ai.common.cprofile_manager import CProfileManager
+    from ai.modules.data import data_conn as data_conn_mod
+
+    local_profiler = CProfileManager()
+    monkeypatch.setattr(data_conn_mod, 'profiler', local_profiler)
+
+    dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
+    dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
+
+    start_a = (
+        await data_conn_mod.DataConn.on_rrext_cprofile_start(
+            dc, {'arguments': {'session': 'held-by-A', '_owner': 'task:11'}}
+        )
+    )['body']
+    assert start_a['status'] == 'started'
+    assert start_a['owner'] == 'task:11'
+
+    stop_b = (
+        await data_conn_mod.DataConn.on_rrext_cprofile_stop(dc, {'arguments': {'_owner': 'task:12'}})
+    )['body']
+    assert stop_b['status'] == 'error'
+    assert 'task:11' in stop_b['message'] and 'task:12' in stop_b['message']
+
+    stop_a = (
+        await data_conn_mod.DataConn.on_rrext_cprofile_stop(dc, {'arguments': {'_owner': 'task:11'}})
+    )['body']
+    assert stop_a['status'] == 'completed'

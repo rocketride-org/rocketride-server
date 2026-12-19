@@ -192,9 +192,14 @@ class CProfileCommands(DAPConn):
             # Wait for the task to reach running state (engine_start_failed if it never does)
             await wait_running(task)
 
-            # Forward the command — _send_data builds a fresh DAP envelope
-            # with its own seq for the eaas→subprocess hop
-            subprocess_response = await task._send_data(request)
+            # Forward the command with the real client connection's owner id
+            # (unconditionally overwriting any client-supplied value) so the
+            # engine subprocess attributes and guards sessions per client,
+            # not per eaas↔subprocess data link.
+            proxied_args = dict(request.get('arguments') or {})
+            proxied_args['_owner'] = self._owner_id()
+            proxied_request = {**request, 'arguments': proxied_args}
+            subprocess_response = await task._send_data(proxied_request)
         finally:
             control.end_request()
 
@@ -290,11 +295,19 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode
         if target:
-            return await self._proxy_to_task(request, target)
+            response = await self._proxy_to_task(request, target)
+            body = response.get('body')
+            if isinstance(body, dict):
+                response = {
+                    **response,
+                    'body': {**body, 'owned': bool(body.get('active') and body.get('owner') == self._owner_id())},
+                }
+            return response
 
         # Direct mode
         result = profiler.status()
-        return self.build_response(request, body=result)
+        body = {**result, 'owned': bool(result.get('active') and result.get('owner') == self._owner_id())}
+        return self.build_response(request, body=body)
 
     async def on_rrext_cprofile_report(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

@@ -27,6 +27,8 @@ export interface CProfileStatus {
 	session: string | null;
 	runtime: number | null;
 	has_report?: boolean;
+	/** Whether the active session is owned by this connection (absent on older servers). */
+	owned?: boolean;
 }
 
 /**
