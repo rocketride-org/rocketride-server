@@ -1529,7 +1529,8 @@ async def test_a_create_timed_out_removes_the_container_the_daemon_made(when, no
     if when == 'never':
         # About 11 looks 0.01 s apart in 0.1 s, with no pause thousands; each given what is left of the window
         assert len(removals) <= 20
-        assert all(removal.timeout <= 0.1 for removal in removals)
+        # The first look is given deadline - now, which float arithmetic on a monotonic clock can leave a hair over the window
+        assert all(removal.timeout <= 0.1 + 1e-6 for removal in removals)
     server.release_port.assert_called_once_with(20009)
 
 
@@ -1574,7 +1575,8 @@ async def test_the_late_look_logs_its_failed_tries_once(monkeypatch):
         raise DockerError('docker rm failed (exit 1): daemon gone')
 
     assert not await dk.remove_made_late('[docker] container rr-x', failing)
-    assert len(given) > 1 and all(timeout <= 0.1 for timeout in given)
+    # The first look is given deadline - now, which float arithmetic on a monotonic clock can leave a hair over the window
+    assert len(given) > 1 and all(timeout <= 0.1 + 1e-6 for timeout in given)
     assert logged == [
         f'[docker] container rr-x: {len(given)} looks for it after its create timed out failed, the last: '
         'docker rm failed (exit 1): daemon gone'

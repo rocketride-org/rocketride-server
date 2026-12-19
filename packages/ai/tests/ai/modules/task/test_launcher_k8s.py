@@ -2440,7 +2440,8 @@ async def test_a_create_timed_out_deletes_the_job_the_api_server_made(when, monk
     if when == 'never':
         # About 11 looks 0.01 s apart in 0.1 s, with no pause thousands; each given what is left of the window
         assert len(deletes) <= 20
-        assert all(delete.timeout <= 0.1 for delete in deletes)
+        # The first look is given deadline - now, which float arithmetic on a monotonic clock can leave a hair over the window
+        assert all(delete.timeout <= 0.1 + 1e-6 for delete in deletes)
 
 
 def _kubectl_missing(args, stdin):
