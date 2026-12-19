@@ -1594,6 +1594,25 @@ class TestStoreFactory:
 
         assert 'Unsupported storage backend' in str(exc_info.value)
 
+    @pytest.mark.parametrize(
+        'url',
+        [
+            'filesystem://',
+            'filesystem://relative/path',
+            'filesystem://./store',
+            'filesystem://u:CANARYSECRET@/abs/path',
+            'filesystem://${UNSET_RR_TEST_VAR}/store',
+            'filesystem://%UNSET_RR_TEST_VAR%/store',
+        ],
+    )
+    def test_filesystem_url_refuses_empty_relative_and_userinfo_roots(self, url, monkeypatch):
+        """An empty, relative, unexpanded, or userinfo-prefixed filesystem root is refused without leaking credentials."""
+        monkeypatch.delenv('UNSET_RR_TEST_VAR', raising=False)
+        with pytest.raises(ValueError, match='absolute path') as exc_info:
+            Store.create(url=url)
+
+        assert 'CANARYSECRET' not in str(exc_info.value)
+
 
 # ============================================================================
 # S3 Tests (Mocked)

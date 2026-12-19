@@ -821,19 +821,23 @@ class FilesystemStore(IStore):
             secret_key: Passed to the base store.
 
         Raises:
-            ValueError: If the URL is not a filesystem URL.
+            ValueError: If the URL is not a filesystem URL or does not name an absolute path.
         """
         super().__init__(url, secret_key)
 
-        if url.startswith('filesystem://'):
-            self._root_path = Path(url[len('filesystem://') :])
-        else:
+        if not url.startswith('filesystem://'):
             raise ValueError(f'Invalid filesystem URL: {url}')
+
+        raw = url[len('filesystem://') :]
+        if not raw or not Path(raw).is_absolute():
+            raise ValueError(
+                f'Filesystem store URL requires an absolute path: filesystem://{store_display_name(raw)}'
+            )
 
         # The canonical (Windows: \\?\-prefixed) root — every path in this
         # class derives from it by joining, so the whole store operates in
         # one spelling with no per-call-site handling.
-        self._root_path = _os_path(self._root_path.resolve())
+        self._root_path = _os_path(Path(raw).resolve())
 
         # The start-up sweep of stale temporaries, off the caller's thread
         self._sweeper = threading.Thread(
