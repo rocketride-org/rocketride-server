@@ -613,6 +613,35 @@ def test_filesystem_probe_that_gets_no_answer_in_time_is_unreachable_and_does_no
     assert seconds < 2, seconds
 
 
+@pytest.mark.full
+def test_filesystem_constructor_does_not_resolve_and_probe_bounds_a_hung_resolve(tmp_path, monkeypatch):
+    """FilesystemStore.__init__ does no filesystem I/O; a hung Path.resolve() is bounded by probe()'s timeout."""
+    monkeypatch.setattr(filesystem_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
+    release = threading.Event()
+    target = tmp_path / 'hung' / 'store'
+    real_resolve = Path.resolve
+
+    def slow_resolve(self, *args, **kwargs):
+        if self == target:
+            release.wait(5)
+            raise OSError('hung mount')
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', slow_resolve)
+    try:
+        started = time.monotonic()
+        store = FilesystemStore(f'filesystem://{target.as_posix()}')
+        assert time.monotonic() - started < 2
+
+        refusal, seconds = _refusal_with_a_call_still_blocked(store, release)
+        assert refusal.missing is False
+        assert refusal.what == f'The store folder {target}'
+        assert refusal.reason == "no answer within 0.2 s, the start-up check's limit"
+        assert seconds < 2, seconds
+    finally:
+        release.set()
+
+
 def test_filesystem_probe_makes_a_missing_root_as_the_first_write_would_and_leaves_it_empty(tmp_path):
     root = tmp_path / 'a' / 'store'
     assert _probe(FilesystemStore(f'filesystem://{root.as_posix()}')) is None
