@@ -556,6 +556,7 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
             problems.append(f'"{key}" must have at least {descriptor["minItems"]} items')
         if 'maxItems' in descriptor and len(value) > descriptor['maxItems']:
             problems.append(f'"{key}" must have at most {descriptor["maxItems"]} items')
+            return
         # Each element against the item schema: a scalar or array item
         # directly (an array item recurses into its own item), an item that
         # is a group of resolved fields as an object of them

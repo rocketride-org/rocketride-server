@@ -1052,3 +1052,57 @@ class TestPattern:
         problems = str(refused.value)
         assert problems.count('at most 24 characters') == 1, problems
         assert 'must have the form' not in problems, problems
+
+
+def test_array_over_max_items_short_circuits_without_validating_elements():
+    """Regression for R09-C07-04-b1: exceeding maxItems fails in O(1) without scanning all elements."""
+    import time
+
+    object_array_schema = {
+        'properties': [
+            {
+                'name': 'fields',
+                'path': 'fields',
+                'type': 'array',
+                'maxItems': 32,
+                'item': {
+                    'type': 'object',
+                    'properties': [
+                        {'name': 'column', 'type': 'string', 'minLength': 2, 'required': True},
+                        {'name': 'type', 'type': 'string', 'enum': ['text', 'number']},
+                    ],
+                },
+            }
+        ]
+    }
+    scalar_array_schema = {
+        'properties': [
+            {
+                'name': 'frames',
+                'path': 'frames',
+                'type': 'array',
+                'maxItems': 10,
+                'item': {'type': 'integer', 'minimum': 0},
+            }
+        ]
+    }
+
+    bad_objects = [{'column': 'a', 'type': 'bad', 'extra': 1}] * 100_000
+    bad_scalars = ['not-an-int'] * 100_000
+
+    start = time.perf_counter()
+    with pytest.raises(ConfigError) as obj_refused:
+        resolveConfig(object_array_schema, {'fields': bad_objects})
+    with pytest.raises(ConfigError) as scalar_refused:
+        resolveConfig(scalar_array_schema, {'frames': bad_scalars})
+    elapsed = time.perf_counter() - start
+
+    assert str(obj_refused.value) == '"fields" must have at most 32 items'
+    assert str(scalar_refused.value) == '"frames" must have at most 10 items'
+    assert elapsed < 0.5
+
+    # At maxItems, element validation still runs as before
+    with pytest.raises(ConfigError, match=r'"fields\[0\]\.column"'):
+        resolveConfig(object_array_schema, {'fields': [{'column': 'a', 'type': 'text'}] * 32})
+    with pytest.raises(ConfigError, match=r'"frames\[0\]"'):
+        resolveConfig(scalar_array_schema, {'frames': ['bad'] * 10})
