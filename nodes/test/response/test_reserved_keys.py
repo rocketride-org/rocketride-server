@@ -44,7 +44,7 @@ class _Obj:
         self.hasPath = False
 
 
-def _global(config, logical_type='response_text', cls=IGlobalBase):
+def _global(config, logical_type='rocketride.response_text', cls=IGlobalBase):
     """Build the control (the framework IGlobal: the node has none of its own) or the IValidator for ``config``.
 
     Args:
@@ -98,7 +98,7 @@ def test_a_reserved_key_in_the_lanes_mapping_is_refused_too():
         ]
     }
     with pytest.raises(ValueError, match="Result key 'result_types', 'status' is reserved"):
-        _instance(_global(config, 'response'))
+        _instance(_global(config, 'rocketride.response'))
 
 
 @pytest.mark.parametrize('key', ['metadata', 'status'])
@@ -111,7 +111,7 @@ def test_saving_a_reserved_key_is_refused(key):
 def test_saving_a_reserved_key_in_the_lanes_mapping_is_refused():
     config = {'lanes': [{'laneId': 'text', 'laneName': 'metadata'}]}
     with pytest.raises(ConfigError, match="'metadata' is reserved"):
-        _global(config, 'response', cls=IValidator).validateConfig()
+        _global(config, 'rocketride.response', cls=IValidator).validateConfig()
 
 
 def test_a_lane_listed_twice_is_judged_by_its_last_entry_as_the_node_reads_it():
@@ -122,14 +122,14 @@ def test_a_lane_listed_twice_is_judged_by_its_last_entry_as_the_node_reads_it():
     uses, read through the engine's own services loader here.
     """
     remapped = {'lanes': [{'laneId': 'text', 'laneName': 'metadata'}, {'laneId': 'text', 'laneName': 'my_text'}]}
-    _global(remapped, 'response', cls=IValidator).validateConfig()
-    _instance(_global(remapped, 'response'))
+    _global(remapped, 'rocketride.response', cls=IValidator).validateConfig()
+    _instance(_global(remapped, 'rocketride.response'))
 
     reversed_ = {'lanes': [{'laneId': 'text', 'laneName': 'my_text'}, {'laneId': 'text', 'laneName': 'metadata'}]}
     with pytest.raises(ConfigError, match="'metadata' is reserved"):
-        _global(reversed_, 'response', cls=IValidator).validateConfig()
+        _global(reversed_, 'rocketride.response', cls=IValidator).validateConfig()
     with pytest.raises(ValueError, match="'metadata' is reserved"):
-        _instance(_global(reversed_, 'response'))
+        _instance(_global(reversed_, 'rocketride.response'))
 
 
 def test_valid_keys_validate_silently():
@@ -161,7 +161,7 @@ def test_a_custom_key_still_collects_every_lane():
 
 def test_unmapped_lanes_use_their_lane_type():
     """With no key configured, each lane keeps its own name, as before."""
-    glb = _global({'lanes': [{'laneId': 'table', 'laneName': 'grid'}]}, 'response')
+    glb = _global({'lanes': [{'laneId': 'table', 'laneName': 'grid'}]}, 'rocketride.response')
     inst = _instance(glb)
 
     inst.writeTable('| a |')

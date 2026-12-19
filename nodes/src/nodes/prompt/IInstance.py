@@ -21,6 +21,8 @@
 # SOFTWARE.
 # =============================================================================
 
+import copy
+
 from rocketlib import IInstanceBase
 from .IGlobal import IGlobal
 from ai.common.schema import Question
@@ -51,12 +53,68 @@ class IInstance(IInstanceBase):
 
     def writeQuestions(self, question: Question):
         """
-        Collect questions for merging; the raw question is not passed downstream.
+        Collect a question for merging; the raw question is not passed downstream.
+
+        Carried forward, whoever put it on the question: its questions, its
+        conversation (history, or turn-mode messages and tools), its context,
+        documents, instructions, examples and goals, and its role, expectJson,
+        filter and type. A prompt fed by another prompt (a chain, or a join of
+        two branches) therefore refines what came before it. Items keep their
+        arrival order and the instructions come before this node's own, which
+        flush adds last.
+
+        An item already held from an earlier input (equal as the Question type
+        stores it) is held once, since two branches of a diamond carry the same
+        input. Within one question nothing is dropped: what it holds twice is
+        carried twice. A turn has one conversation, so the history, or the
+        messages and tools, come from the first question that has them; a
+        question has one role, expectJson, filter and type, so each is the
+        first value received (see _keep_first_values).
+
+        Args:
+            question: The incoming question.
+
+        Raises:
+            The engine's PreventDefault error, always (preventDefault), so the
+            engine does not forward the raw question.
         """
+        # The questions it asks, in arrival order
         for q in question.questions:
             self.question.addQuestion(q.text)
+
+        # What was held before this question arrived: an item of this question
+        # equal to one of those is held once; the question's own items all pass
+        held_context = list(self.question.context)
+        held_documents = list(self.question.documents)
+        held_instructions = list(self.question.instructions)
+        held_examples = list(self.question.examples)
+        held_goals = list(self.question.goals)
+
+        # Its context, documents and instructions, in its order
+        for context in question.context or []:
+            if context not in held_context:
+                self.question.addContext(context)
+        for document in question.documents or []:
+            if document not in held_documents:
+                self.question.addDocuments(document)
+        for instruction in question.instructions or []:
+            if instruction not in held_instructions:
+                self.question.addInstruction(instruction.subtitle, instruction.instructions)
+
+        # Its examples and goals, in its order, under the same rule; each is
+        # added through the type, so the merged question holds its own copy
+        for example in question.examples or []:
+            if example not in held_examples:
+                self.question.addExample(example.given, example.result)
+        for goal in question.goals or []:
+            if goal not in held_goals:
+                self.question.addGoal(goal)
+
+        # Its role, expectJson, filter and type, where none was received before
+        self._keep_first_values(question)
+
         # Chat clients send the conversation so far as the question's history, and
-        # the raw question no longer goes downstream, so the merged one keeps it.
+        # the raw question does not go downstream, so the merged one keeps it.
         # A turn has one conversation, so only the first history is kept.
         if not self.question.history:
             for item in question.history or []:
@@ -67,6 +125,41 @@ class IInstance(IInstanceBase):
             self.question.messages = list(question.messages)
             self.question.tools = list(question.tools)
         return self.preventDefault()
+
+    #: The fields a question holds one value of, carried from a received question.
+    _SINGLE_VALUED = ('role', 'expectJson', 'filter', 'type')
+
+    def _keep_first_values(self, question: Question):
+        """
+        Take the received question's role, expectJson, filter and type where none is held yet.
+
+        A question holds one value of each, so where two questions meet the
+        first value received wins, as the history and turn messages do. A field
+        equal to the Question type's default (or None) is no value: a question
+        that left it unset does not hold the field against a later one that
+        sets it, and the merged question keeps the default when no input set it.
+
+        Args:
+            question: The incoming question.
+        """
+        # The type's own defaults, from a question nobody has touched
+        defaults = Question()
+        for field in self._SINGLE_VALUED:
+            default = getattr(defaults, field)
+
+            # A field the incoming question left at the default carries nothing
+            value = getattr(question, field)
+            if value is None or value == default:
+                continue
+
+            # A value already held arrived first, and wins
+            held = getattr(self.question, field)
+            if held is not None and held != default:
+                continue
+
+            # A copy, so a node downstream that edits it (a store adds the
+            # found object ids to the filter) never changes the question sent
+            setattr(self.question, field, copy.deepcopy(value))
 
     def writeDocuments(self, documents):
         """
@@ -93,9 +186,34 @@ class IInstance(IInstanceBase):
         self.question.addContext(table)
         return self.preventDefault()
 
+    def _add_instruction_once(self, title: str, text: str):
+        """
+        Add an instruction unless an equal one is already held.
+
+        The instruction is built by the Question type itself, so "equal" means
+        equal as that type stores it: same title and same text.
+
+        Args:
+            title: The instruction's title.
+            text: The instruction's text.
+        """
+        # Build it the way the type does, then drop it if an earlier one equals it
+        self.question.addInstruction(title, text)
+        added = self.question.instructions[-1]
+        if added in self.question.instructions[:-1]:
+            self.question.instructions.pop()
+
     def _received_input(self):
-        """Whether anything at all was written to this node during the turn."""
-        return any(getattr(self.question, lane, None) for lane in ('context', 'questions', 'documents', 'messages'))
+        """
+        Whether anything at all was written to this node during the turn.
+
+        Instructions count: before flush adds this node's own, the only ones
+        held are those the received questions carried, and they are input.
+        """
+        return any(
+            getattr(self.question, lane, None)
+            for lane in ('context', 'questions', 'documents', 'messages', 'instructions')
+        )
 
     def _shape(self) -> str:
         """
@@ -135,10 +253,12 @@ class IInstance(IInstanceBase):
             # caller's parameter or environment may set them per call)
             instructions = list(self.settings.instructions)
 
-            # Add each instruction to the question
+            # Add each instruction after those the received questions carried,
+            # so this node refines what came before it; one already held is not
+            # repeated
             for i, instruction in enumerate(instructions):
                 instruction_name = f'User Instruction {i + 1}' if len(instructions) > 1 else 'User Instruction'
-                self.question.addInstruction(instruction_name, instruction)
+                self._add_instruction_once(instruction_name, instruction)
 
             # The question's shape, never its words: the prompt is the caller's
             # question, conversation, documents and text, never the engine log's

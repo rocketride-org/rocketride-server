@@ -168,7 +168,7 @@ class IInstance(IInstanceBase):
         if (
             first
             and self.instance.currentObject.hasComponentId
-            and self.IGlobal.config.node.provider == 'response_hash'
+            and self.IGlobal.config.node.provider == 'rocketride.response_hash'
         ):
             key = self._getkey('hash')
             if key not in self.instance.currentObject.response:

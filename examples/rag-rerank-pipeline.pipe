@@ -2,34 +2,34 @@
 	"components": [
 		{
 			"id": "webhook_1",
-			"provider": "webhook",
-			"config": { "hideForm": true, "mode": "Source", "type": "webhook" },
+			"provider": "rocketride.webhook",
+			"config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" },
 			"ui": { "position": { "x": 20, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "parse_1",
-			"provider": "parse",
+			"provider": "rocketride.parse",
 			"config": {},
 			"input": [{ "lane": "tags", "from": "webhook_1" }],
 			"ui": { "position": { "x": 240, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "preprocessor_langchain_1",
-			"provider": "preprocessor_langchain",
+			"provider": "rocketride.preprocessor_langchain",
 			"config": { "mode": "strlen", "splitter": "RecursiveCharacterTextSplitter", "strlen": 512 },
 			"input": [{ "lane": "text", "from": "parse_1" }],
 			"ui": { "position": { "x": 460, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "embedding_transformer_1",
-			"provider": "embedding_transformer",
+			"provider": "rocketride.embedding_transformer",
 			"config": { "profile": "miniLM" },
 			"input": [{ "lane": "documents", "from": "preprocessor_langchain_1" }],
 			"ui": { "position": { "x": 680, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "chroma_1",
-			"provider": "chroma",
+			"provider": "rocketride.chroma",
 			"config": {
 				"collection": "documents"
 			},
@@ -38,20 +38,20 @@
 		},
 		{
 			"id": "chat_1",
-			"provider": "chat",
-			"config": { "hideForm": true, "mode": "Source", "type": "chat" },
+			"provider": "rocketride.chat",
+			"config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" },
 			"ui": { "position": { "x": 20, "y": 500 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "embedding_transformer_2",
-			"provider": "embedding_transformer",
+			"provider": "rocketride.embedding_transformer",
 			"config": { "profile": "miniLM" },
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 240, "y": 500 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "chroma_2",
-			"provider": "chroma",
+			"provider": "rocketride.chroma",
 			"config": {
 				"collection": "documents",
 				"top_k": 50
@@ -61,14 +61,14 @@
 		},
 		{
 			"id": "rerank_cohere_1",
-			"provider": "rerank_cohere",
+			"provider": "rocketride.rerank_cohere",
 			"config": { "min_score": 0.0, "profile": "rerank-english-v3.0", "top_n": 5 },
 			"input": [{ "lane": "questions", "from": "chroma_2" }],
 			"ui": { "position": { "x": 680, "y": 500 }, "measured": { "width": 150, "height": 135 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "prompt_1",
-			"provider": "prompt",
+			"provider": "rocketride.prompt",
 			"config": {
 				"instructions": ["Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."]
 			},
@@ -80,7 +80,7 @@
 		},
 		{
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"config": {
 				"model": "gpt-4o"
 			},
@@ -89,7 +89,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": { "laneName": "answers" },
 			"input": [{ "lane": "answers", "from": "llm_openai_1" }],
 			"ui": { "position": { "x": 1340, "y": 500 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }

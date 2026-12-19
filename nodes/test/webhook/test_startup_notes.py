@@ -112,8 +112,8 @@ def _request_source_services():
 @pytest.mark.parametrize(
     ('logical_type', 'app_id', 'label'),
     [
-        ('chat', 'rocketride.playground', 'Open in Playground'),
-        ('dropper', 'rocketride.playground', 'Open in Playground'),
+        ('rocketride.chat', 'rocketride.playground', 'Open in Playground'),
+        ('rocketride.dropper', 'rocketride.playground', 'Open in Playground'),
     ],
 )
 def test_door_less_request_sources_publish_the_open_tool_note(source_module, logical_type, app_id, label):
@@ -135,7 +135,7 @@ def test_door_less_request_sources_publish_the_open_tool_note(source_module, log
 
 def test_the_webhook_keeps_its_data_door_beside_its_button(source_module):
     """A webhook is a request source: its data door first, then the Playground's note (P4)."""
-    notes = _notes_of(source_module, 'webhook')
+    notes = _notes_of(source_module, 'rocketride.webhook')
     assert len(notes) == 2
     door, button = notes
     # The door is unchanged: no button rides on it, so the Endpoint Info
@@ -157,12 +157,12 @@ def test_the_webhook_keeps_its_data_door_beside_its_button(source_module):
 
 def test_a_source_entered_by_tool_calls_has_no_button_yet(source_module):
     """The Tools endpoint takes tool calls, which the Playground does not make yet (plan P1b): no note at all."""
-    assert _usr_calls(source_module, 'tools') == []
+    assert _usr_calls(source_module, 'rocketride.tools') == []
 
 
 def test_a_source_that_is_not_a_request_source_has_no_button(source_module):
     """The legacy toolchain door is not a request source: its door only."""
-    notes = _notes_of(source_module, 'adtoolchain')
+    notes = _notes_of(source_module, 'rocketride.adtoolchain')
     assert len(notes) == 1
     assert 'open-tool' not in notes[0]
     assert notes[0]['url-text'] == 'RocketRide DataToolchain interface URL'
@@ -171,10 +171,10 @@ def test_a_source_that_is_not_a_request_source_has_no_button(source_module):
 @pytest.mark.parametrize(
     ('logical_type', 'status'),
     [
-        ('chat', 'Chat ready - system is ready to accept questions'),
-        ('dropper', 'Dropper ready - system is ready to process files'),
-        ('tools', 'Tools ready - system is ready to accept tool calls'),
-        ('webhook', 'Webhook ready - system is ready to accept requests'),
+        ('rocketride.chat', 'Chat ready - system is ready to accept questions'),
+        ('rocketride.dropper', 'Dropper ready - system is ready to process files'),
+        ('rocketride.tools', 'Tools ready - system is ready to accept tool calls'),
+        ('rocketride.webhook', 'Webhook ready - system is ready to accept requests'),
     ],
 )
 def test_each_source_reports_it_is_ready(source_module, logical_type, status):

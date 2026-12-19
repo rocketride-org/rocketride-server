@@ -1,7 +1,7 @@
 {
 	"title": "Exa Search",
 	"version": "1.0.0",
-	"protocol": "tool_exa_search://",
+	"protocol": "rocketride.tool_exa_search://",
 	"classType": ["tool"],
 	"capabilities": ["invoke", "experimental"],
 	"register": "filter",

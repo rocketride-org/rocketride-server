@@ -47,6 +47,16 @@ def _node_schemas():
     return sorted(p.parent.name for p in NODES.glob('*/services.json'))
 
 
+def _node_names():
+    """The name each package's services.json gives its node (its ``protocol`` without ``://``)."""
+    found = []
+    for package in _node_schemas():
+        service = _parse_service_json(str(NODES / package / 'services.json'))
+        if service and isinstance(service.get('protocol'), str):
+            found.append(service['protocol'].split(':', 1)[0])
+    return found
+
+
 def _patterned_leaves(definition):
     """Every leaf carrying a ``pattern``, as ``(key, pattern, default)``.
 
@@ -127,10 +137,10 @@ def test_the_engine_reader_carries_a_leafs_pattern_description():
     import rocketlib
 
     carried, asked = {}, 0
-    for logical_type in _node_schemas():
+    for logical_type in _node_names():
         # The engine registers a service by its logical type and knows only the ones it loaded, so a
-        # folder it does not register answers None and is not this case's business (`anonymize` is
-        # one). What matters is that every schema the engine DOES hand out keeps the member, and the
+        # node it does not register answers None and is not this case's business (a debug-only node
+        # in a release build is one). What matters is that every schema the engine DOES hand out keeps the member, and the
         # count below refuses to let that become a loop over nothing.
         definition = rocketlib.getServiceSchema(logical_type)
         if definition is None:

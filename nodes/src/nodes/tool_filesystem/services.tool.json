@@ -1,7 +1,7 @@
 {
 	"title": "File System",
 	"version": "1.0.0",
-	"protocol": "tool_filesystem://",
+	"protocol": "rocketride.tool_filesystem://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
