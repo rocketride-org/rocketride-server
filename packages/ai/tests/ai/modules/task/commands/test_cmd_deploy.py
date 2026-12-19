@@ -1348,6 +1348,16 @@ class TestPersonalDeploy:
         account_stub.deployments_mark_run.assert_awaited_once_with('org-1', '=user/user-1', 'acme.proj-1', 's1')
 
     @pytest.mark.asyncio
+    async def test_a_run_now_says_the_version_it_is_on(self, account_stub, monkeypatch):
+        # What a delete of that version finds the run by (TaskServer.refuse_deleted)
+        dispatch = AsyncMock(return_value='=control/c0ffee00c0ffee00c0ffee00c0ffee00')
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatch)
+        conn = _make_conn(_account_info())
+        await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'webhook_1', 'teamId': '=team/team-1'})
+        version = account_stub.deployments_get.return_value['version']
+        assert dispatch.await_args.kwargs['deployment'].fired_version == version
+
+    @pytest.mark.asyncio
     async def test_me_run_refuses_without_a_billing_stamp(self, account_stub, monkeypatch):
         # A personal record with no stamp (stamped team deleted, pre-stamp
         # row) cannot bill or resolve team secrets: refuse rather than
@@ -1941,6 +1951,31 @@ class TestDelete:
         with pytest.raises(ValueError, match='published to @Production; unpublish it first'):
             await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
         account_stub.audit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_delete_refuses_new_requests_on_the_version_before_it_answers(self, account_stub):
+        account_stub.deployments_delete_version = AsyncMock(return_value={'version': 2, 'deleted': True})
+        conn = _make_conn(_account_info())
+        await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
+        conn._server.mark_version_deleted.assert_called_once_with('org-1', 'acme.proj-1', 2)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('gone', [True, False])
+    async def test_delete_that_fails_refuses_the_version_only_when_the_registry_let_it_go(
+        self, account_stub, gone, monkeypatch
+    ):
+        # The entry goes first, the files after: a store failure between the two leaves a version that is gone.
+        # A number the registry never gave out fails the same way, and must not be refused once it is given
+        account_stub.deployments_delete_version = AsyncMock(
+            side_effect=StorageError('its storage could not be deleted')
+        )
+        rows = [{'action': 'delete', 'version': 2}] if gone else []
+        account_stub.deployments_history = AsyncMock(return_value={'rows': rows})
+        monkeypatch.setattr('ai.account.account', account_stub)
+        conn = _make_conn(_account_info())
+        with pytest.raises(StorageError, match='its storage could not be deleted'):
+            await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
+        assert conn._server.mark_version_deleted.call_count == gone
 
     @pytest.mark.asyncio
     async def test_delete_needs_the_deploy_permission(self, account_stub):

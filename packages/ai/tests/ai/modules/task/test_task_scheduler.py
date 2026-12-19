@@ -384,6 +384,12 @@ class TestStartRun:
         assert not scheduler._entries
 
     @pytest.mark.asyncio
+    async def test_a_scheduled_run_says_the_version_it_is_on(self, scheduler, account_stub, dispatch):
+        # What a delete of that version finds the run by (TaskServer.refuse_deleted)
+        await scheduler._start_run(_entry(scheduler))
+        assert dispatch.await_args.kwargs['deployment'].fired_version == _dep()['version']
+
+    @pytest.mark.asyncio
     async def test_a_store_schedule_fires_on_the_public_rung_owned_by_the_org(self, scheduler, account_stub, dispatch):
         # Plan 8.3: an unattended @public run is the org's: no user, no team,
         # whatever stamp the row carries; it sits on the public rung

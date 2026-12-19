@@ -430,11 +430,16 @@ class DeploymentRef:
             ``=team/<tid>``, ``=org/<oid>`` or ``@public``. The field keeps
             the name the wire gives it (``teamId``).
         project_id: The deployed pipeline's short id.
+        fired_version: The version ``deploy.run`` or a schedule started the
+            run on; None on a caller's run, whose control says its own
+            (``version``). Not part of the identity: two references to one
+            deployment are equal whatever was fired.
     """
 
     org_id: str
     team_id: str
     project_id: str
+    fired_version: Optional[int] = field(default=None, compare=False)
 
     @property
     def team(self) -> str:
@@ -874,7 +879,9 @@ class TaskControl:
             dispatch started it: a deployment revoked after this moment makes
             the control unavailable (plan 7.2, the kill switch).
         deployment: The deployment this control resolved through, if any.
-        version: The artifact version a published rung started from (None on @spec).
+        version: The artifact version a published rung started from (None on
+            @spec, and on a run ``deploy.run`` or a schedule fired:
+            ``registry_version`` has it).
         pinned: True when ``version`` was named by the call (``:<version>``)
             and is not the rung's published version (plan 3.2): the index
             key, the monitor key and the run-log stream carry it.
@@ -950,6 +957,11 @@ class TaskControl:
             that began there ends there, even once a request moved the hold
             to a successor. A successor's ``begin`` reaching a control whose
             run there was never told ended tells that ``end`` first.
+        run_version: The version that run was told with, by its ``begin`` or a
+            ``restart``: what its ``end`` names (``ended_body``), since a move
+            puts the new version on the control first.
+        unlogged_moves: The version moves still to be written to the run log,
+            which was not open when they were made (``run_log.record_moves``).
     """
 
     # Display id: the address
@@ -1135,6 +1147,12 @@ class TaskControl:
 
     # The engine whose run the control's listeners last heard begin
     run_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
+
+    # The version of the run the control's listeners last heard begin or restart
+    run_version: Optional[int] = field(default=None, repr=False, compare=False)
+
+    # The version moves its run log was not open to take (``run_log.record_moves`` writes them when it next opens)
+    unlogged_moves: List[Dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
 
     @property
     def owner_type(self) -> str:
@@ -1547,6 +1565,37 @@ class TaskControl:
                 identity['pinned'] = True
         return identity
 
+    def ended_body(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        An ``end`` body naming the version whose run ended, not the one the run has moved to since.
+
+        A move puts the new version on the run before its listeners hear that
+        the old one ended, and an engine's own end can arrive later still.
+
+        Args:
+            body: The ``apaevt_task`` ``end`` body.
+
+        Returns:
+            The body; a copy when its version was another one.
+        """
+        if self.run_version is None or body.get('version', self.run_version) == self.run_version:
+            return body
+        return {**body, 'version': self.run_version}
+
+    @property
+    def registry_version(self) -> Optional[int]:
+        """The registry version this run is on, one ``deploy.run`` or a schedule fired included; None on ``@spec``."""
+        if self.version is None and self.deployment is not None:
+            return self.deployment.fired_version
+        return self.version
+
+    @property
+    def place(self) -> str:
+        """Where this run answers, for a sentence a caller reads: ``@team team-1, version 3``, ``@spec``."""
+        team = f' {self.teamId}' if self.rung == 'team' and self.teamId else ''
+        version = f', version {self.version}' if self.rung != 'spec' and self.version is not None else ''
+        return f'@{self.rung}{team}{version}'
+
     def publication(self) -> Tuple[str, Optional[int]]:
         """
         The publication this control serves through, for the usage row (plan 8.2).
@@ -1634,7 +1683,7 @@ class TaskControl:
         if not isinstance(params, Mapping):
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                'params must be a mapping of public name to value',
+                f'params rejected on {self.address!r} ({self.place}): params must be a mapping of public name to value',
                 address=self.address,
                 errors=[{'name': '', 'reason': 'params is not a mapping'}],
             )
@@ -1648,7 +1697,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )
@@ -1690,7 +1739,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )

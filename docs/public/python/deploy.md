@@ -123,6 +123,12 @@ number is never reused, so a later deploy can never be mistaken for the deleted
 one. The CLI form is `rocketride deploy delete <project> <version>`, confirmed on
 a terminal and `--yes` in scripts.
 
+A run still on the version takes no new request once the delete returns, by name
+or by run id: it is refused with `TASK_NOT_REGISTERED`. Requests already open
+finish. Call the pipe by name without a version, and the run moves to the
+published one. A run that drives itself (a listener, a scan) is never moved:
+stop it first.
+
 ## Permissions
 
 Mutations require `task.control` on the TARGET team. Reads follow the visibility model: an org admin sees every team and every personal space; a user sees their own personal space and the teams they are a member of.

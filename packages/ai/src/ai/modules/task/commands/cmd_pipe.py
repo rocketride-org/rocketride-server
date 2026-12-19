@@ -733,7 +733,9 @@ class DeployPipeCommands(_DeployBase):
                 self._server,
                 pipeline,
                 attribution=attribution,
-                deployment=DeploymentRef(org_id=org_id, team_id=team_id, project_id=project_id),
+                deployment=DeploymentRef(
+                    org_id=org_id, team_id=team_id, project_id=project_id, fired_version=dep['version']
+                ),
                 trigger='manual',
                 ttl=None,
                 trace_level=sched.get('traceLevel') or 'full',
