@@ -1571,7 +1571,7 @@ try {
 
 ## Requirements
 
-Node.js 18+ recommended (the package declares no hard `engines` floor; `await using` / `Symbol.asyncDispose` require Node 20+ and TypeScript 5.2+), a WebSocket connection to a RocketRide DAP server, and a valid API key.
+Node.js 20+ (`engines.node: ">=20.0.0"`; `await using` / `Symbol.asyncDispose` require TypeScript 5.2+), a WebSocket connection to a RocketRide DAP server, and a valid API key.
 
 ## License
 
