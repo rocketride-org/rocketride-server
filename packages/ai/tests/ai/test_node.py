@@ -1007,6 +1007,33 @@ def test_a_nodes_folder_the_run_cannot_write_to_refuses_the_run_by_the_nodes_nam
     assert [command for command, _ in rail.asked] == ['node.manifests']
 
 
+@pytest.mark.parametrize('corrupt', ['dir', 'non_utf8'])
+def test_corrupt_digest_marker_refuses_run_and_cleans_up_earlier_installs(monkeypatch, tmp_path, corrupt):
+    from ai.common import node_packages
+
+    rail = _rail(
+        monkeypatch,
+        tmp_path,
+        {'acme.first': 'acme__first', 'acme.second': 'acme__second'},
+        ['acme.first', 'acme.second'],
+    )
+    second_dir = rail.nodes_dir / 'acme__second'
+    second_dir.mkdir(parents=True)
+    marker = second_dir / node_packages.DIGEST_FILE
+    if corrupt == 'dir':
+        marker.mkdir()
+    else:
+        marker.write_bytes(b'\xff\xfe')
+
+    monkeypatch.setattr(node, '_channel_signal', lambda *args: None)
+    listening = SimpleNamespace(server=SimpleNamespace(started=True))
+
+    with pytest.raises(node.TaskNodesError, match=r'^Refusing to run: node acme\.second could not be installed'):
+        node._open_channel_and_install(listening)
+
+    assert not (rail.nodes_dir / 'acme__first').exists()
+
+
 def test_a_fetch_that_is_still_going_keeps_its_lock_from_looking_abandoned(monkeypatch, tmp_path):
     from ai.modules.data import channel
 

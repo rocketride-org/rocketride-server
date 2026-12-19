@@ -696,13 +696,19 @@ def _install_nodes() -> Optional[List[str]]:
                 f'Refusing to run: node {node["provider"]} and another node of this run share the folder '
                 f'{node["module"]} and are served at two versions of it'
             )
+    def _digest(folder: str, provider: str) -> Optional[str]:
+        try:
+            return node_packages.digest_of(folder)
+        except (OSError, UnicodeDecodeError) as e:
+            raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
+
     for node in served:
         provider, module, sha256 = str(node['provider']), str(node['module']), str(node['sha256'])
         # The node sources first: a node defined there is the one that runs
         if sources and _has_definition(sources, module) and not _is_compiled_source(sources, module):
             continue
         folder = os.path.join(nodes_dir, module)
-        if node_packages.digest_of(folder) == sha256:
+        if _digest(folder, provider) == sha256:
             continue
         lock = os.path.join(nodes_dir, f'.rrnode-lock-{module}')
         try:
@@ -713,9 +719,10 @@ def _install_nodes() -> Optional[List[str]]:
             raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
         try:
             # Another run may have installed it while this one waited
-            if node_packages.digest_of(folder) == sha256:
+            current = _digest(folder, provider)
+            if current == sha256:
                 continue
-            if _env_dir and _env_holds_nodes and node_packages.digest_of(folder) is None:
+            if _env_dir and _env_holds_nodes and current is None:
                 # The run's own folder holds only the node's requirement files so far
                 # (_prepare_environment); the package brings the same files with the rest of the node
                 shutil.rmtree(folder, ignore_errors=True)
@@ -727,10 +734,10 @@ def _install_nodes() -> Optional[List[str]]:
                 raise TaskNodesError(f'Refusing to run: node {provider} could not be fetched ({e})') from e
             try:
                 node_packages.unpack(module, package.getvalue(), sha256, nodes_dir)
-            except (node_packages.NodePackageInvalid, OSError) as e:
+            except (node_packages.NodePackageInvalid, OSError, UnicodeDecodeError) as e:
                 raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
             # Only a folder this run wrote: unpack keeps a folder with no digest mark (the engine's own copy)
-            if node_packages.digest_of(folder) == sha256:
+            if _digest(folder, provider) == sha256:
                 _installed_now.append(folder)
             debug(f'installed node {provider} v{node.get("version")} into {folder}')
         finally:
