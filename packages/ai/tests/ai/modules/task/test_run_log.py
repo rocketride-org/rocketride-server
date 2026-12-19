@@ -296,6 +296,24 @@ class TestAppendAndMarkers:
         assert events.count('output') == 1
 
     @pytest.mark.asyncio
+    async def test_append_never_samples_away_state_transition(self, istore, spool_root):
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+        now = time.time()
+        writer.append(stamp(status_event(state=1, serviceUp=False, status=''), event_time=now))
+        # State change inside the 5s window must land immediately.
+        writer.append(stamp(status_event(state=3, serviceUp=True, status='Ready'), event_time=now + 0.5))
+        # Same state inside the 5s window is still sampled away.
+        writer.append(stamp(status_event(state=3, serviceUp=True, status='Still ready'), event_time=now + 1.0))
+        await writer.end_run('ok')
+
+        statuses = [
+            ln['body'] for ln in await read_stream_lines(istore, spool_root) if ln['event'] == 'apaevt_status_update'
+        ]
+        assert [(s['state'], s['serviceUp']) for s in statuses] == [(1, False), (3, True)]
+
+    @pytest.mark.asyncio
     async def test_seq_strictly_monotonic_within_run(self, istore, spool_root):
         stamp, raise_floor, _ = make_stamp()
         writer = await open_writer(istore, spool_root, stamp, raise_floor)

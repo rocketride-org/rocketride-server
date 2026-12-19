@@ -1488,11 +1488,16 @@ class RunLogWriter:
 
         # Status snapshots are sampled: at most one per interval keeps coarse
         # post-hoc metrics without bloating the log. The task's FINAL zeroed
-        # snapshot (body.final) always lands — it is the stream's last word
-        # on utilization and must never be sampled away.
+        # snapshot (body.final) and state/readiness transitions always land so
+        # replay reflects lifecycle state immediately.
         if event_type == 'apaevt_status_update':
-            now = (message.get('body') or {}).get('eventTime') or time.time()
-            if not message.get('body', {}).get('final'):
+            body = message.get('body') if isinstance(message.get('body'), dict) else {}
+            now = body.get('eventTime') or time.time()
+            prev = self._kf_prev_status
+            state_changed = isinstance(prev, dict) and (
+                body.get('state') != prev.get('state') or body.get('serviceUp') != prev.get('serviceUp')
+            )
+            if not body.get('final') and not state_changed:
                 if now - self._last_status_logged < CONST_LOG_STATUS_SAMPLE_SECONDS:
                     return
             self._last_status_logged = now

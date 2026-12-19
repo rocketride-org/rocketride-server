@@ -284,4 +284,46 @@ describe('LogEventStream disk first', () => {
 		expect(seqsOf(items)).toEqual([8, 10, 11]);
 		session.closeEventStream();
 	});
+
+	it('getStatus folds status deltas (counts, message, error, warning, object) between snapshots', async () => {
+		const client = new HarnessClient();
+		client.timeline = {
+			chapters: [{ beginTime: BASE, beginSeq: 1, endTime: BASE + 15, outcome: 'ok' } as LogChaptersResult['chapters'][number]],
+			segments: [{ id: 0, startTime: BASE, endTime: BASE + 15, seq: 1, endSeq: 8, state: 'uploaded', bytes: 600 }],
+			horizonSeq: 1,
+			completed: true,
+		};
+		const lines = [
+			JSON.stringify({ type: 'keyframe', ver: 2, status: {}, openFrames: [], closedRecent: [], console: { lines: [] } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_message', body: { eventTime: BASE + 0.5, logSeq: 1, message: 'Too early' } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_update', body: { eventTime: BASE + 1, logSeq: 2, state: 3, status: 'Starting', completedCount: 0, failedCount: 0, errors: [], warnings: [] } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_message', body: { eventTime: BASE + 2, logSeq: 3, message: 'Webhook ready' } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_counts', body: { eventTime: BASE + 3, logSeq: 4, completedCount: 4, failedCount: 1, totalCount: 5 } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_error', body: { eventTime: BASE + 4, logSeq: 5, message: 'bad json' } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_warning', body: { eventTime: BASE + 5, logSeq: 6, message: 'slow' } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_object', body: { eventTime: BASE + 6, logSeq: 7, object: 'q3.txt', size: 42 } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_update', body: { eventTime: BASE + 10, logSeq: 8, state: 3, status: 'Webhook ready', completedCount: 5, failedCount: 1, errors: ['bad json'], warnings: ['slow'] } }),
+		];
+		client.segments.set(0, lines.join('\n') + '\n');
+		const { session } = open(client);
+
+		// Delta before the first status_update snapshot still yields null
+		await session.seek(BASE + 0.5);
+		expect(await session.getStatus()).toBeNull();
+
+		await session.seek(BASE + 3);
+		expect(await session.getStatus()).toMatchObject({ status: 'Webhook ready', completedCount: 4, failedCount: 1, totalCount: 5 });
+
+		await session.seek(BASE + 6);
+		expect(await session.getStatus()).toMatchObject({ errors: ['bad json'], warnings: ['slow'], currentObject: 'q3.txt', currentSize: 42 });
+
+		// Subsequent full snapshot replaces folded state without duplicating errors/warnings
+		await session.seek(BASE + 10);
+		expect(await session.getStatus()).toMatchObject({ completedCount: 5, errors: ['bad json'], warnings: ['slow'] });
+
+		// Seeking back proves the cached initial snapshot was not mutated
+		await session.seek(BASE + 1);
+		expect(await session.getStatus()).toMatchObject({ status: 'Starting', completedCount: 0, errors: [] });
+		session.closeEventStream();
+	});
 });

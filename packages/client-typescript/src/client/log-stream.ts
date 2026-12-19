@@ -150,6 +150,54 @@ const LIVE_BUCKET_ID = Number.MAX_SAFE_INTEGER;
  */
 const MAX_RESIDENT_SEGMENTS = 6;
 
+const STATUS_COUNT_FIELDS = [
+	'totalSize',
+	'totalCount',
+	'completedSize',
+	'completedCount',
+	'failedSize',
+	'failedCount',
+	'wordsSize',
+	'wordsCount',
+] as const;
+
+const STATUS_HISTORY_LIMIT = 1000;
+
+function foldStatusEvent(status: Record<string, unknown> | null, ev: LogEvent): Record<string, unknown> | null {
+	const body = ev.body as Record<string, unknown> | undefined;
+	if (!body || typeof body !== 'object' || Array.isArray(body)) return status;
+	if (ev.event === 'apaevt_status_update') return Object.keys(body).length > 0 ? { ...body } : status;
+	if (!status) return null;
+	if (ev.event === 'apaevt_status_counts') {
+		for (const field of STATUS_COUNT_FIELDS) {
+			if (field in body) status[field] = body[field];
+		}
+	} else if (ev.event === 'apaevt_status_message') {
+		if ('message' in body) status.status = String(body.message ?? '');
+	} else if (ev.event === 'apaevt_status_download') {
+		const info = body.info as Record<string, unknown> | undefined;
+		status.status = `Downloading "${String(info?.name ?? 'unknown')}"`;
+	} else if (ev.event === 'apaevt_status_object') {
+		if ('object' in body) status.currentObject = body.object;
+		if ('size' in body) status.currentSize = body.size;
+	} else if (ev.event === 'apaevt_status_error') {
+		if ('message' in body) {
+			const errors = Array.isArray(status.errors) ? [...status.errors] : [];
+			errors.push(String(body.message ?? ''));
+			status.errors = errors.length > STATUS_HISTORY_LIMIT ? errors.slice(-STATUS_HISTORY_LIMIT) : errors;
+		}
+	} else if (ev.event === 'apaevt_status_warning') {
+		if ('message' in body) {
+			const warnings = Array.isArray(status.warnings) ? [...status.warnings] : [];
+			warnings.push(String(body.message ?? ''));
+			status.warnings = warnings.length > STATUS_HISTORY_LIMIT ? warnings.slice(-STATUS_HISTORY_LIMIT) : warnings;
+		}
+	} else if (ev.event === 'apaevt_status_state') {
+		if ('service' in body) status.serviceUp = Boolean(body.service);
+	}
+	return status;
+}
+
 // =============================================================================
 // SESSION
 // =============================================================================
@@ -708,9 +756,9 @@ export class LogEventStream {
 		const seg = await this.ensureCoveringSegment(pos);
 		let status: Record<string, unknown> | null = null;
 		const kfStatus = seg?.keyframe?.status;
-		if (kfStatus && Object.keys(kfStatus).length > 0) status = kfStatus;
+		if (kfStatus && Object.keys(kfStatus).length > 0) status = { ...kfStatus };
 		for (const ev of this.eventsThrough(seg, pos)) {
-			if (ev.event === 'apaevt_status_update' && ev.body) status = ev.body as Record<string, unknown>;
+			status = foldStatusEvent(status, ev);
 		}
 		return status;
 	}

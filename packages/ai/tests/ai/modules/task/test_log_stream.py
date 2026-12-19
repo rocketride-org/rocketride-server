@@ -401,6 +401,112 @@ class TestSeededReads:
         session.close_event_stream()
 
     @pytest.mark.asyncio
+    async def test_get_status_folds_status_deltas_between_snapshots(self, istore, spool_root):
+        """Between 5s status_update samples, get_status() folds counts/message/error/warning/object deltas."""
+        base_stamp, raise_floor, _ = make_stamp()
+        clock = [time.time() - 30.0]
+
+        def stamp(message):
+            clock[0] += 1.0
+            return base_stamp(message, event_time=clock[0])
+
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        t_pre = clock[0] + 1.0
+        writer.append(stamp({'type': 'event', 'event': 'apaevt_status_message', 'body': {'message': 'Too early'}}))
+        t_init = clock[0] + 1.0
+        writer.append(
+            stamp(
+                status_event(
+                    state=3,
+                    serviceUp=True,
+                    status='Starting',
+                    completedCount=0,
+                    failedCount=0,
+                    errors=[],
+                    warnings=[],
+                )
+            )
+        )
+        t_msg = clock[0] + 1.0
+        writer.append(stamp({'type': 'event', 'event': 'apaevt_status_message', 'body': {'message': 'Webhook ready'}}))
+        t_counts = clock[0] + 1.0
+        writer.append(
+            stamp(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_status_counts',
+                    'body': {'completedCount': 4, 'failedCount': 1, 'totalCount': 5},
+                }
+            )
+        )
+        writer.append(stamp({'type': 'event', 'event': 'apaevt_status_error', 'body': {'message': 'bad json'}}))
+        writer.append(stamp({'type': 'event', 'event': 'apaevt_status_warning', 'body': {'message': 'slow node'}}))
+        writer.append(
+            stamp({'type': 'event', 'event': 'apaevt_status_object', 'body': {'object': 'q3.txt', 'size': 42}})
+        )
+        t_after_deltas = clock[0]
+        clock[0] += 10.0
+        t_next_snap = clock[0] + 1.0
+        writer.append(
+            stamp(
+                status_event(
+                    state=3,
+                    serviceUp=True,
+                    status='Webhook ready',
+                    completedCount=5,
+                    failedCount=1,
+                    errors=['bad json'],
+                    warnings=['slow node'],
+                )
+            )
+        )
+        await writer.end_run('ok')
+
+        reader = run_log.RunLogReader(
+            make_file_store(istore),
+            OWNER,
+            PROJECT,
+            SOURCE,
+            KIND,
+            spool_root=spool_root,
+        )
+        session = open_session(reader)
+
+        # Delta before the first status_update snapshot still yields None
+        await session.seek(t_pre)
+        assert await session.get_status() is None
+
+        await session.seek(t_msg)
+        s_msg = await session.get_status()
+        assert s_msg is not None and s_msg['status'] == 'Webhook ready' and s_msg['completedCount'] == 0
+
+        await session.seek(t_counts)
+        s_counts = await session.get_status()
+        assert s_counts is not None and s_counts['completedCount'] == 4 and s_counts['failedCount'] == 1
+
+        await session.seek(t_after_deltas)
+        s_end = await session.get_status()
+        assert s_end is not None
+        assert s_end['errors'] == ['bad json']
+        assert s_end['warnings'] == ['slow node']
+        assert s_end['currentObject'] == 'q3.txt'
+        assert s_end['currentSize'] == 42
+
+        # Subsequent full snapshot replaces folded state without duplicating errors/warnings
+        await session.seek(t_next_snap)
+        s_next = await session.get_status()
+        assert s_next is not None
+        assert s_next['completedCount'] == 5
+        assert s_next['errors'] == ['bad json']
+        assert s_next['warnings'] == ['slow node']
+
+        # Earlier seek still sees the unmutated initial snapshot
+        await session.seek(t_init)
+        s_init = await session.get_status()
+        assert s_init is not None and s_init['status'] == 'Starting' and s_init['errors'] == []
+        session.close_event_stream()
+
+    @pytest.mark.asyncio
     async def test_get_console_exact_at_position(self, istore, spool_root, monkeypatch):
         reader = await seed_rich(istore, spool_root, monkeypatch)
         golden = await read_golden(reader, from_seq=0)
