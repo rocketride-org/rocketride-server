@@ -4127,7 +4127,7 @@ class TaskServer(DAPBase):
 
     def _release_control_globals(
         self, engine: Optional[TaskEngine], control: TaskControl, global_key: Optional[str] = None
-    ) -> None:
+    ) -> Optional[asyncio.Task]:
         """
         Release ``control``'s IGlobals on ``engine``: every caller's slot of it.
 
@@ -4163,7 +4163,7 @@ class TaskServer(DAPBase):
         # ends every IGlobal as it stops; a control that let go of it stops
         # masking its text at its end, TaskEngine._end_output)
         if engine is None or engine.state is not EngineState.RUNNING:
-            return
+            return None
 
         # Step 2: tell the engine, in the background, keeping the task until
         # it is done so it is never collected mid-send. The IGlobals' teardown
@@ -4174,6 +4174,7 @@ class TaskServer(DAPBase):
         task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
+        return task
 
     def global_key_changed(self, control: TaskControl, old_key: str) -> None:
         """
@@ -4352,7 +4353,7 @@ class TaskServer(DAPBase):
         # doors tell the account so when the binding's handles open (R7 C21)
         engine.admit_binding(correlation_id, control.key, caller, dispatch=caller is not None and dispatch)
 
-    def _in_background(self, work: Awaitable[None], what: str) -> None:
+    def _in_background(self, work: Awaitable[None], what: str) -> asyncio.Task:
         """
         Run hold bookkeeping that a caller cannot await (a done callback, a synchronous path) in the background.
 
@@ -4377,6 +4378,7 @@ class TaskServer(DAPBase):
         task = asyncio.ensure_future(run())
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
+        return task
 
     def settle_drains_soon(self, control: TaskControl) -> None:
         """
@@ -5038,8 +5040,16 @@ class TaskServer(DAPBase):
             )
         return released
 
+    #: Maximum seconds ``wait_connection_releases`` waits for engines to finish releasing IGlobals before replying
+    _RELEASE_WAIT_TIMEOUT = 10.0
+
     def connection_changed(
-        self, row_id: str, *, revoked: bool, may_see: Callable[[TaskControl], bool]
+        self,
+        row_id: str,
+        *,
+        revoked: bool,
+        may_see: Callable[[TaskControl], bool],
+        _pending: Optional[List[asyncio.Task]] = None,
     ) -> Dict[str, Any]:
         """
         Make a connection's write reach every live control whose resolved credentials name its row.
@@ -5117,9 +5127,11 @@ class TaskServer(DAPBase):
             # revocation's release that cannot be sent stops the control instead
             if running:
                 if stops:
-                    self._in_background(self._release_or_stop(engine, control), f'release of {control.key}')
+                    task = self._in_background(self._release_or_stop(engine, control), f'release of {control.key}')
                 else:
-                    self._release_control_globals(engine, control)
+                    task = self._release_control_globals(engine, control)
+                if _pending is not None and task is not None:
+                    _pending.append(task)
                 released += 1
 
             # Step 3: work under way keeps the old global until it ends; a revocation ends it. Each control is
@@ -5158,6 +5170,25 @@ class TaskServer(DAPBase):
                 + (f', {engines_signalled} stopping engine(s) signalled again' if engines_signalled else '')
             )
         return {'released': released, 'stillHeld': still_held, 'ended': ended, 'controls': named}
+
+    async def wait_connection_releases(
+        self, row_id: str, pending: List[asyncio.Task], timeout: float = _RELEASE_WAIT_TIMEOUT
+    ) -> None:
+        """
+        Wait for every ``release_globals`` task scheduled by :meth:`connection_changed` to finish on its engine.
+
+        Bounded by ``timeout`` so an unresponsive engine never hangs a credential write reply.
+        """
+        if not pending:
+            return
+        done, still_pending = await asyncio.wait(pending, timeout=timeout)
+        for task in done:
+            if not task.cancelled():
+                task.exception()
+        if still_pending:
+            self.debug_message(
+                f'Connection row {row_id}: {len(still_pending)} release(s) still running after {timeout:.1f}s'
+            )
 
     def _stopping_engines(self) -> List[TaskEngine]:
         """The engines whose stop began and has not ended (``_engines_stopping``); those that ended are dropped."""

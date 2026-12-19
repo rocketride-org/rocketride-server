@@ -1973,7 +1973,7 @@ class CredentialsCommands(DAPConn):
         except ValueError as error:
             raise _keyring_refusal(error) from None
         # Every write of a row reaches the live controls on it, as an update's does, before anything that can fail
-        live = self._reach_live_controls(row.id, revoked=False)
+        live = await self._await_live_controls(row.id, revoked=False)
         # The scopes given are the caller's own words, now on a connection they may change
         await _audit(caller, 'allow', {'credentialId': row.id, 'type': row.provider, 'scopes': list(scopes)})
         body = _listed(updated, reach)
@@ -2276,7 +2276,9 @@ class CredentialsCommands(DAPConn):
             raise PermissionError(NOT_YOURS)
         return self.build_response(request, body=body)
 
-    def _reach_live_controls(self, row_id: str, *, revoked: bool) -> Optional[Dict[str, Any]]:
+    def _reach_live_controls(
+        self, row_id: str, *, revoked: bool, _pending: Optional[List[Any]] = None
+    ) -> Optional[Dict[str, Any]]:
         """
         After a connection's write has committed, make it reach the live controls that run on it.
 
@@ -2289,6 +2291,7 @@ class CredentialsCommands(DAPConn):
         Args:
             row_id: The row written.
             revoked: The write disabled or deleted the row.
+            _pending: Optional list filled with the scheduled release tasks when the server supports awaiting them.
 
         Returns:
             ``released``, ``stillHeld``, ``ended`` and the ``controls`` the caller may see, or None when no task
@@ -2310,6 +2313,8 @@ class CredentialsCommands(DAPConn):
                 return False
 
         try:
+            if _pending is not None and callable(getattr(server, 'wait_connection_releases', None)):
+                return server.connection_changed(row_id, revoked=revoked, may_see=may_see, _pending=_pending)
             return server.connection_changed(row_id, revoked=revoked, may_see=may_see)
         except Exception as error:  # noqa: BLE001 - the write stands; its reach is reported in the log
             # The exception's type only: its text could carry what the row holds
@@ -2325,6 +2330,20 @@ class CredentialsCommands(DAPConn):
                     warning(
                         f'The connection change could not be sent to the other server processes ({type(error).__name__})'
                     )
+
+    async def _await_live_controls(self, row_id: str, *, revoked: bool) -> Optional[Dict[str, Any]]:
+        """Reach live controls and wait for scheduled ``release_globals`` frames to finish before replying."""
+        pending: List[Any] = []
+        live = self._reach_live_controls(row_id, revoked=revoked, _pending=pending)
+        if pending:
+            server = getattr(self, '_server', None)
+            wait_fn = getattr(server, 'wait_connection_releases', None)
+            if callable(wait_fn):
+                try:
+                    await wait_fn(row_id, pending)
+                except Exception as error:  # noqa: BLE001 - the write stands; its reach is reported in the log
+                    warning(f'Waiting for live control releases failed ({type(error).__name__})')
+        return live
 
     async def _credentials_update(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -2673,7 +2692,7 @@ class CredentialsCommands(DAPConn):
 
         # The live controls on it pick the change up before anything that can fail (the audit write included): by
         # count, and by id only where the caller may see them
-        live = self._reach_live_controls(row.id, revoked=updated.status != 'active')
+        live = await self._await_live_controls(row.id, revoked=updated.status != 'active')
         await _audit(caller, 'update', receipt)
 
         body = _listed(updated, reach)
@@ -2725,7 +2744,7 @@ class CredentialsCommands(DAPConn):
 
         # Step 4: no live control keeps using it, before anything that can fail: their IGlobals are ended, and
         # work still holding it is stopped
-        live = self._reach_live_controls(row.id, revoked=True)
+        live = await self._await_live_controls(row.id, revoked=True)
 
         # Step 5: the receipt as soon as the row is gone
         await _audit(caller, 'delete', {'credentialId': row.id, 'type': row.provider, 'scope': row.scope_kind})
