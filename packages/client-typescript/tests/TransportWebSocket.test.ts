@@ -875,8 +875,12 @@ test('the node socket accepts an answer as large as the server may send', async 
 	const connected = outcome(transport.connect(CONNECT_TIMEOUT_MS));
 	await harness.waitForAttempts('receive-limit');
 
-	// The ws library's own default is 100 MiB; the server sends up to its CONST_WEB_WS_MAX_SIZE, 250 MiB
-	expect(harness.attemptSocket('receive-limit').options).toEqual({ maxPayload: 250 * 1024 * 1024 });
+	// The ws library's own default is 100 MiB; the server sends up to its CONST_WEB_WS_MAX_SIZE, 250 MiB.
+	// perMessageDeflate is disabled to match Python (compression=None) and avoid double-compressing binary payloads.
+	expect(harness.attemptSocket('receive-limit').options).toEqual({
+		maxPayload: 250 * 1024 * 1024,
+		perMessageDeflate: false,
+	});
 
 	await transport.disconnect();
 	await connected;
