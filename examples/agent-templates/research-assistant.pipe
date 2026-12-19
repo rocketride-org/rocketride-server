@@ -2,16 +2,16 @@
 	"components": [
 		{
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"id": "lead_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": {
 				"instructions": [
 					"You are a research lead. Break the question into sub-questions and call researcher_1.run_agent for each one, with the page URL to read when the question names one.",
@@ -28,7 +28,7 @@
 		},
 		{
 			"id": "researcher_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": {
 				"instructions": [
 					"You are a researcher. Use the HTTP request tool to read the page you are given, then report only what the page says, with the URL."
@@ -45,7 +45,7 @@
 		},
 		{
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"config": {
 				"model": "claude-haiku-4-5"
 			},
@@ -62,7 +62,7 @@
 		},
 		{
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"config": {},
 			"control": [
 				{
@@ -77,9 +77,9 @@
 		},
 		{
 			"id": "tool_http_request_1",
-			"provider": "tool_http_request",
+			"provider": "rocketride.tool_http_request",
 			"config": {
-				"type": "tool_http_request",
+				"type": "rocketride.tool_http_request",
 				"allowPOST": false,
 				"allowPUT": false,
 				"allowPATCH": false,
@@ -94,7 +94,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": {
 				"laneName": "answers"
 			},

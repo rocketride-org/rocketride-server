@@ -25,7 +25,7 @@ import pytest
 from rocketlib.config import ConfigError
 
 _NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_bedrock')
-_LOGICAL_TYPE = 'llm_bedrock'
+_LOGICAL_TYPE = 'rocketride.llm_bedrock'
 
 
 def _refuse(what: str):
@@ -114,14 +114,22 @@ def test_validate_makes_no_call_to_aws(offline, monkeypatch):
     assert warned == []
 
 
-@pytest.mark.parametrize('blank', [{'accessKey': '   '}, {'secretKey': '   '}, {'accessKey': ' ', 'secretKey': ' '}])
-def test_a_blank_key_is_named_in_our_words_and_builds_no_client_or_session(offline, monkeypatch, blank):
-    # The schema refuses empty keys; keys of spaces pass it. Whatever the keys hold,
-    # save time builds nothing that could sign with them or with the server's identity,
-    # and a blank key is named without any environment variable
+@pytest.mark.parametrize(
+    'blank, named',
+    [
+        ({'accessKey': '   '}, '"accessKey" is required'),
+        ({'secretKey': '   '}, '"secretKey" is required'),
+        ({'accessKey': ' ', 'secretKey': ' '}, '"accessKey" is required; "secretKey" is required'),
+    ],
+)
+def test_a_blank_key_is_refused_by_the_schema_and_builds_no_client_or_session(offline, monkeypatch, blank, named):
+    # The schema's required check counts a key of spaces as missing, as it counts an empty one.
+    # Whatever the keys hold, save time builds nothing that could sign with them or with the
+    # server's identity, and a blank key is named by its setting, never by an environment variable
     validator, warned = _validator(monkeypatch, _config(**blank))
-    validator.validateConfig(syntaxOnly=False)
-    assert warned == ["Amazon Bedrock: no AWS key: set the node's Access key and Secret key."]
+    with pytest.raises(ConfigError, match=named):
+        validator.validateConfig(syntaxOnly=False)
+    assert warned == []
 
 
 def test_a_config_that_does_not_fit_the_schema_still_raises(offline, monkeypatch):

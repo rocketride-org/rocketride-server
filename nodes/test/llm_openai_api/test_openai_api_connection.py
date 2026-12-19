@@ -25,7 +25,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_openai_api import IGlobal as node_global  # noqa: E402
 from llm_openai_api import openai_client as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_openai_api'
+_LOGICAL_TYPE = 'rocketride.llm_openai_api'
 _TYPE = 'openai_compatible'
 _CONFIG = {'model': 'any-model', 'modelTotalTokens': 200000, 'modelOutputTokens': 4096}
 
@@ -57,7 +57,7 @@ def _node(monkeypatch, server, logical_type=_LOGICAL_TYPE, config=_CONFIG):
 
 def test_the_nebius_preset_fetches_its_nebius_key_for_the_nebius_api(monkeypatch):
     server = StandInServer({'nebius': {'apikey': _KEY}})
-    node = _node(monkeypatch, server, 'llm_nebius', {'model': 'meta-llama/Llama-3.3-70B-Instruct'})
+    node = _node(monkeypatch, server, 'rocketride.llm_nebius', {'model': 'meta-llama/Llama-3.3-70B-Instruct'})
 
     node.beginGlobal()
     (llm,) = _ChatOpenAI.built
@@ -130,6 +130,23 @@ def test_both_clients_trust_the_connections_ca_beside_the_usual_roots_and_are_bu
     assert [sorted(kwargs) for kwargs in without] == [['cookies', 'trust_env']] * 2
 
 
+def test_the_node_starts_with_no_model_and_each_call_names_its_own(monkeypatch):
+    """A pipeline many callers share sets no model: the node starts on its connection alone, and one client serves every model a call names."""
+    server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}})
+    node = _node(monkeypatch, server, config={})
+
+    node.beginGlobal()
+    try:
+        (llm,) = _ChatOpenAI.built
+        calls = [node._chat.resolve_call({'model': name}) for name in ('model-a', 'org/model-b')]
+        assert [call.model for call in calls] == ['model-a', 'org/model-b']
+        assert _ChatOpenAI.built == [llm], 'every model a call names runs on the one client the start built'
+        with pytest.raises(ValueError, match='No model'):
+            node._chat.resolve_call({})
+    finally:
+        node.endGlobal()
+
+
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
     server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}})
     server.refuse(_TYPE, 'not_chosen', 'No connection is chosen for this node')
@@ -189,6 +206,6 @@ def test_a_failed_async_client_closes_the_client_built_before_it(monkeypatch):
 
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in (NODES_SRC / _LOGICAL_TYPE).glob('*.py'):
+    for path in (NODES_SRC / 'llm_openai_api').glob('*.py'):
         source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name
+        assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name

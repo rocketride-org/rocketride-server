@@ -73,7 +73,7 @@ def _choose_llm() -> Tuple[Dict[str, Any], Optional[Tuple[str, str]]]:
     if openai_key:
         component = {
             'id': 'llm_openai_1',
-            'provider': 'llm_openai',
+            'provider': 'rocketride.llm_openai',
             'config': {'model': 'gpt-5.2'},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         }
@@ -81,7 +81,7 @@ def _choose_llm() -> Tuple[Dict[str, Any], Optional[Tuple[str, str]]]:
     elif anthropic_key:
         component = {
             'id': 'llm_anthropic_1',
-            'provider': 'llm_anthropic',
+            'provider': 'rocketride.llm_anthropic',
             'config': {'model': 'claude-sonnet-4-6'},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         }
@@ -89,7 +89,7 @@ def _choose_llm() -> Tuple[Dict[str, Any], Optional[Tuple[str, str]]]:
     elif gemini_key:
         component = {
             'id': 'llm_gemini_1',
-            'provider': 'llm_gemini',
+            'provider': 'rocketride.llm_gemini',
             'config': {'model': 'models/gemini-3.1-pro-preview'},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         }
@@ -97,7 +97,7 @@ def _choose_llm() -> Tuple[Dict[str, Any], Optional[Tuple[str, str]]]:
     elif ollama_host:
         component = {
             'id': 'llm_ollama_1',
-            'provider': 'llm_ollama',
+            'provider': 'rocketride.llm_ollama',
             'config': {'model': 'llama3.3:latest', 'serverbase': ollama_host},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         }
@@ -125,17 +125,17 @@ def get_chat_pipeline() -> Dict[str, Any]:
         'components': [
             {
                 'id': 'chat_1',
-                'provider': 'chat',
+                'provider': 'rocketride.chat',
                 'config': {
                     'hideForm': True,
                     'mode': 'Source',
-                    'type': 'chat',
+                    'type': 'rocketride.chat',
                 },
             },
             llm_component,
             {
                 'id': 'response_1',
-                'provider': 'response',
+                'provider': 'rocketride.response',
                 'config': {'lanes': []},
                 'input': [{'lane': 'answers', 'from': llm_component['id']}],
             },

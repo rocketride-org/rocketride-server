@@ -50,6 +50,7 @@ import {
 	allowsWrite, choiceAfterListing, commitThenFinish, connectionForSave, createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
 	newConnectionId, readConfigField, runOneSave, sessionRecordId, upsertSavedConnection, withoutLogin,
 } from '../connect';
+import { directNodeId } from '../connect/directPipe';
 import { useSqlEnv } from '../sqlEnv';
 import type { CreatedForRetry, LoginDraft, SqlEndpoint, SavedSqlConnection } from '../connect';
 import { DatabaseIcon } from '../icons';
@@ -78,9 +79,9 @@ function databaseProviders(services: Record<string, unknown>): string[] {
 
 /** Fallback titles when the services summary has not arrived yet. */
 const PROVIDER_TITLES: Record<string, string> = {
-	db_mysql: 'MySQL',
-	db_postgres: 'PostgreSQL',
-	db_clickhouse: 'ClickHouse',
+	'rocketride.db_mysql': 'MySQL',
+	'rocketride.db_postgres': 'PostgreSQL',
+	'rocketride.db_clickhouse': 'ClickHouse',
 };
 
 /** The connection choice that creates a new connection instead of picking one. */
@@ -475,7 +476,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 				const payload = {
 					version: PIPELINE_SCHEMA_VERSION,
 					component: {
-						id: `${provider}_1`,
+						id: directNodeId(provider),
 						provider,
 						config: formData,
 						ui: { position: { x: 0, y: 0 }, measured: { width: 0, height: 0 }, nodeType: 'service' },

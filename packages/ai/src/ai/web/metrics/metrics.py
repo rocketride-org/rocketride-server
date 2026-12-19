@@ -142,6 +142,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ai.constants import CONST_COUNTER_MAX, CONST_TIMER_MAX
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT as _LINE_LIMIT
 from ai.llm_usage import llm_model_name_within as _llm_model_name_within
 
@@ -150,15 +151,9 @@ from ai.llm_usage import llm_model_name_within as _llm_model_name_within
 # CONSTANTS
 # ============================================================================
 
-#: The most a timer (ms) may book at once or hold in all: about 31 years. A
-#: larger figure is held at this bound, so no sum ever reaches infinity
-CONST_TIMER_MAX = 1e12
-
-#: The most a counter may book at once or hold in all, and the largest whole
-#: number an event may hold: the largest integer a JSON reader keeps exactly.
-#: The engine writes each snapshot as JSON with 64-bit integers, so a larger
-#: one would stop every snapshot after it
-CONST_COUNTER_MAX = 2**53
+#: The most a timer (ms) and a counter may book at once or hold in all
+#: (``CONST_TIMER_MAX``, ``CONST_COUNTER_MAX``) are ``ai.constants``'s, read
+#: above: the task server takes no snapshot figure above the same two bounds
 
 #: The longest timer, counter or event key, in characters
 CONST_NAME_MAX = 256

@@ -31,14 +31,34 @@ docker compose up -d
 
 ## Services
 
-| Service  | Default Port | Description                       |
-| -------- | ------------ | --------------------------------- |
-| engine   | 5565         | RocketRide processing engine      |
-| postgres | 5432         | PostgreSQL 16 with pgvector       |
-| milvus   | 19530        | Milvus vector database            |
-| minio    | 9000 / 9001  | MinIO object storage (for Milvus) |
-| etcd     | 2379         | etcd key-value store (for Milvus) |
-| chroma   | 8000         | ChromaDB vector database          |
+| Service  | Default Port | Bind variable   | Description                       |
+| -------- | ------------ | --------------- | --------------------------------- |
+| engine   | 5565         | `ENGINE_BIND`   | RocketRide processing engine      |
+| postgres | 5432         | `POSTGRES_BIND` | PostgreSQL 16 with pgvector       |
+| milvus   | 19530 / 9091 | `MILVUS_BIND`   | Milvus vector database            |
+| minio    | 9000 / 9001  | `MINIO_BIND`    | MinIO object storage (for Milvus) |
+| etcd     | 2379         | `ETCD_BIND`     | etcd key-value store (for Milvus) |
+| chroma   | 8000         | `CHROMA_BIND`   | ChromaDB vector database          |
+
+Every port is published on `127.0.0.1` only, so nothing in the stack is
+reachable from other machines by default. The databases run with the
+placeholder passwords from `.env.example` (`changeme`, `minioadmin`), and
+Chroma and etcd have no authentication at all.
+
+To expose one service deliberately, set its bind variable in `.env` to the
+host address to publish on: `0.0.0.0` for every interface, or one
+interface's address. For example, to reach Postgres from another machine on
+the LAN:
+
+```bash
+# .env
+POSTGRES_PASSWORD=<a strong password>
+POSTGRES_BIND=0.0.0.0
+```
+
+Change the service's password first, and never expose Chroma or etcd beyond a
+network you trust. The engine's `ENGINE_BIND` belongs behind TLS (see the
+self-hosting security docs).
 
 ## Common Commands
 
@@ -99,6 +119,8 @@ for the full list. Copy it to `.env` and customise as needed.
 **Security note**: Default passwords in `.env.example` are placeholder values.
 Change all passwords before any non-local deployment. Set `RR_APIKEY` to a random
 value (`openssl rand -hex 32`); clients send the same value as `ROCKETRIDE_APIKEY`.
+Each service's ports are published on its `*_BIND` address, `127.0.0.1` by
+default (see [Services](#services)).
 
 ## Volumes
 
@@ -112,13 +134,23 @@ Named volumes persist data between restarts:
 | milvusdata | milvus   | Vector index data    |
 | chromadata | chroma   | ChromaDB persistence |
 
+The engine has no named volume in this stack. The account file store
+(`/home/rocketride/.rocketlib/store`) and the saved connections
+(`/home/rocketride/.rocketlib/credentials.json` and `credentials.key`) are in
+the container's home folder, and go with it whenever it is replaced: `docker compose down`, or
+an `up` that recreates it after a rebuild. The task data (`/opt/data`) is an
+anonymous volume: an `up` that recreates the container keeps it, but after a
+`down` the next container starts with a new, empty one. That is fine for
+development; to keep them, see Persistence in
+`docs/public/product/operate/self-hosting/docker.md`.
+
 ## Images
 
 | File | Built locally as | Published as | Purpose |
 | ---- | ---------------- | ------------ | ------- |
 | `Dockerfile.engine-base` | `rocketride/engine-base:<version>` (`container:build`), `rocketride/engine-base:local` (compose) | `ghcr.io/rocketride-org/rocketride-engine-base:<version>` | The engine from `dist/server`, its Python baseline installed, the libc++ load check. No entrypoint. |
 | `Dockerfile.engine` | the compose `engine` service | `ghcr.io/rocketride-org/rocketride-engine:<version>` and `latest` | The server: engine-base plus `static/`, runs `ai/eaas.py`. |
-| `Dockerfile.node` | `rocketride/node:<version>` (`container:build`) | `ghcr.io/rocketride-org/rocketride-node:<version>`, never `latest` | One pipeline task: engine-base plus a warmed uv wheel cache; tini, no command. |
+| `Dockerfile.node` | `rocketride/node:<version>` (`container:build`) | `ghcr.io/rocketride-org/rocketride-node:<version>`, never `latest` | One pipeline task: engine-base plus a warmed uv wheel cache and tiktoken's encodings; tini, no command. |
 
 The engine and node images are built FROM the engine-base of the same version
 (`--build-arg ENGINE_BASE=...`). On Linux, `./builder container:build`
@@ -130,12 +162,18 @@ warmed for each node the server seeds, from that node's requirement files in
 `dist/server/seed/nodes`, which the build reads through a build context of its
 own (`--build-context seed-nodes=dist/server/seed/nodes`) and leaves out of the
 image. Each node is resolved alone with the engine's own requirement files, as
-a run that uses that node resolves it. `./builder container:test` builds them
-and checks the node image as a run gets it: with capabilities dropped the
+a run that uses that node resolves it. The image also holds every encoding
+tiktoken knows, fetched by tiktoken at build time into `TIKTOKEN_CACHE_DIR`
+(`/opt/tiktoken-cache`): the chunker's token mode loads one, and so do the
+OpenAI embeddings node and the chat nodes that count a prompt's tokens with
+LangChain's OpenAI client, and a task's network may not reach the host
+tiktoken downloads them from, `openaipublic.blob.core.windows.net`: the build
+needs to reach it. `./builder container:test` builds them and checks the node image as a run gets it: with capabilities dropped the
 engine is non-dumpable, every requirement file the cache was warmed from
 installs from it with no network (a node's file with that node's folder mounted
-where a run puts it), and a uid other than 1000 in the image's group can write
-what a run writes and install (`docker/test-node-image.sh`).
+where a run puts it), tiktoken's encodings load with no network, and a uid
+other than 1000 in the image's group can write what a run writes and install
+(`docker/test-node-image.sh`).
 That last one matters because a task runs as the engine's own uid and gid with
 `--group-add 1000`, so the image keeps everything a run writes — site-packages,
 `cache/`, the uv cache, `/opt/data`, `HOME` — writable by its group. Files whose

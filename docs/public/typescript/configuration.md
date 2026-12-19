@@ -45,9 +45,9 @@ connection until you call `attach()`, `login()`, or
 | `onDisconnected` | `(reason?: string, hasError?: boolean) => Promise<void>` | Called at most once per generation, and only if that generation previously published `onConnected`. A failed or cancelled pre-authentication attempt does not call it. Do not call `disconnect()` here if you want persistent reconnection. |
 | `onConnectError` | `(error: ConnectionException) => void \| Promise<void>` | Called for automatic reconnect failures; the next retry waits for this callback. Foreground `login()`/`connect()` failures reject their promises directly. Authentication failure stops automatic retries. |
 | `onEvent` | `(event: DAPMessage) => Promise<void>` | Called for each server event (upload progress, task status, …). Event type is `event.event`, payload in `event.body`. Subscribe per-task with [`addMonitor`](/clients/typescript/pipelines#events). |
-| `onTrace` | `(type: TraceType, message: DAPMessage) => void` | Called around high-level SDK requests with a credential-redacted message copy — for logging or telemetry. |
-| `onProtocolMessage` | `(message: string) => void` | Credential-redacted DAP messages, for protocol debugging. |
-| `onDebugMessage` | `(message: string) => void` | Debug output. |
+| `onTrace` | `(type: TraceType, message: DAPMessage) => void` | Called around high-level SDK requests with a credential-redacted message copy — for logging or telemetry. Not awaited: an async one that rejects is reported on `onDebugMessage`. |
+| `onProtocolMessage` | `(message: string) => void` | Credential-redacted DAP messages, for protocol debugging. Not awaited: an async one that rejects is reported on `onDebugMessage`. |
+| `onDebugMessage` | `(message: string) => void` | Debug output. Not awaited: an async one that rejects is ignored. |
 
 ```typescript
 const client = new RocketRideClient({

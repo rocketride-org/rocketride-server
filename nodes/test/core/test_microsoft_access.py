@@ -133,11 +133,11 @@ def test_a_mapping_the_resolver_did_not_fill_with_no_tier_is_read_only(config):
 
 #: Each service, its spec, and the schema's default tier: what an absent or None access setting starts with
 SERVICES = [
-    ('tool_excel', EXCEL, 'write'),
-    ('tool_onedrive', ONEDRIVE, 'write'),
-    ('tool_word', WORD, 'write'),
-    ('tool_outlook_calendar', OUTLOOK_CALENDAR, 'write'),
-    ('tool_outlook_mail', OUTLOOK_MAIL, 'modify'),
+    ('rocketride.tool_excel', EXCEL, 'write'),
+    ('rocketride.tool_onedrive', ONEDRIVE, 'write'),
+    ('rocketride.tool_word', WORD, 'write'),
+    ('rocketride.tool_outlook_calendar', OUTLOOK_CALENDAR, 'write'),
+    ('rocketride.tool_outlook_mail', OUTLOOK_MAIL, 'modify'),
 ]
 
 
@@ -167,14 +167,14 @@ def test_a_boolean_tier_never_starts(stored):
     from rocketlib.config import ConfigError
 
     with pytest.raises((ConfigError, MicrosoftAccessError)):
-        resolve_control_access(_view('tool_onedrive', {'access': stored}), ONEDRIVE)
+        resolve_control_access(_view('rocketride.tool_onedrive', {'access': stored}), ONEDRIVE)
 
 
 #: Each gate, where it lives, and its schema default (off)
 GATES = [
-    ('tool_onedrive', ONEDRIVE, 'allowPublicSharing'),
-    ('tool_onedrive', ONEDRIVE, 'allowHardDelete'),
-    ('tool_outlook_mail', OUTLOOK_MAIL, 'allowHardDelete'),
+    ('rocketride.tool_onedrive', ONEDRIVE, 'allowPublicSharing'),
+    ('rocketride.tool_onedrive', ONEDRIVE, 'allowHardDelete'),
+    ('rocketride.tool_outlook_mail', OUTLOOK_MAIL, 'allowHardDelete'),
 ]
 
 

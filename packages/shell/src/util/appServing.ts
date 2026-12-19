@@ -30,14 +30,28 @@
  * checkout instead, and loads the app once the account push says it is
  * served. `free` and `paywall` apps are always served (a paywall app checks
  * its paid features itself), whatever a subscription row says.
+ *
+ * One of RocketRide's own dev tools (category `devTool`, published by
+ * RocketRide) is the one exception: whatever its mode, the server serves it
+ * on the cloud only to an org that holds a RocketRide platform plan, and says
+ * `unsubscribed` to any other. It is withheld like a subscription app, but
+ * what is sold is the platform plan, not the tool, so its checkout is the
+ * platform app's (checkoutAppOf). Another publisher's app tagged `devTool`
+ * is not one of them: it follows its own mode.
  */
+
+import { isPlatformAppId, PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../modules/billing/platform';
 
 /** The fields of a manifest entry this module reads. */
 export interface ServedEntry {
+	/** The app's id; its first part is its publisher's developer id. */
+	id?: string;
 	/** The app's monetization model: 'free' | 'paywall' | 'subscription'. */
 	mode?: string;
 	/** This account's relationship to the app, as the server stated it. */
 	appStatus?: string;
+	/** The app's manifest categories; 'devTool' marks a dev tool. */
+	categories?: readonly string[];
 }
 
 /**
@@ -47,13 +61,42 @@ export interface ServedEntry {
 export const NOT_SERVED_STATUSES: readonly string[] = ['unsubscribed', 'past_due', 'canceled', 'incomplete'];
 
 /**
+ * Whether an entry is one of RocketRide's own dev tools: RocketRide published
+ * it and its categories hold 'devTool', in any case (the category rule of
+ * apps/shared's isDevToolEntry, tools/core/devToolCatalog, which the shell
+ * cannot import). Only these need the platform plan.
+ *
+ * @param entry - The app's manifest entry.
+ * @returns True when the entry is a RocketRide dev tool.
+ */
+function isDevTool(entry: ServedEntry): boolean {
+	return isPlatformAppId(entry.id) && (entry.categories ?? []).some((c) => String(c).toLowerCase() === 'devtool');
+}
+
+/**
  * Whether an app's bundle is withheld from this account until it subscribes.
  *
+ * A subscription app is withheld until the org subscribes to it; one of
+ * RocketRide's dev tools, whatever its mode, until the org holds a platform
+ * plan (the server then states it `free`).
+ *
  * @param entry - The app's manifest entry, or undefined for an unknown app.
- * @returns True for a subscription app whose status is one the server does not serve.
+ * @returns True for a subscription app or a RocketRide dev tool whose status is one the server does not serve.
  */
 export function awaitsSubscription(entry: ServedEntry | undefined): boolean {
-	return !!entry && entry.mode === 'subscription' && NOT_SERVED_STATUSES.includes(entry.appStatus ?? '');
+	return !!entry && (entry.mode === 'subscription' || isDevTool(entry)) && NOT_SERVED_STATUSES.includes(entry.appStatus ?? '');
+}
+
+/**
+ * The app whose checkout serves a withheld entry. A RocketRide dev tool is sold by the
+ * platform plan, not by itself (it has no prices of its own), so its
+ * checkout is the platform app's; any other app's is its own.
+ *
+ * @param entry - The withheld app's manifest entry.
+ * @returns The platform app (id and name) for a RocketRide dev tool, else the entry itself.
+ */
+export function checkoutAppOf<T extends ServedEntry & { id: string; name: string }>(entry: T): T | { id: string; name: string } {
+	return isDevTool(entry) ? { id: PLATFORM_APP_ID, name: PLATFORM_APP_NAME } : entry;
 }
 
 /**

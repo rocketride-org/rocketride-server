@@ -1531,12 +1531,12 @@ class TestValidationOperations:
                 'components': [
                     {
                         'id': 'webhook_1',
-                        'provider': 'webhook',
-                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                        'provider': 'rocketride.webhook',
+                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
                     },
                     {
                         'id': 'response_1',
-                        'provider': 'response',
+                        'provider': 'rocketride.response',
                         'config': {'lanes': []},
                         'input': [{'lane': 'text', 'from': 'webhook_1'}],
                     },
@@ -1568,12 +1568,12 @@ class TestValidationOperations:
                 'components': [
                     {
                         'id': 'webhook_1',
-                        'provider': 'webhook',
-                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                        'provider': 'rocketride.webhook',
+                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
                     },
                     {
                         'id': 'response_1',
-                        'provider': 'response',
+                        'provider': 'rocketride.response',
                         'config': {'lanes': []},
                         'input': [{'lane': 'text', 'from': 'does_not_exist'}],
                     },
@@ -2549,6 +2549,21 @@ async def test_send_files_honors_max_concurrent(tmp_path, kwargs, expected) -> N
 
     assert len(peak) == 8
     assert max(peak) == expected
+
+
+@pytest.mark.asyncio
+async def test_send_files_keeps_the_task_token_out_of_debug_messages(tmp_path) -> None:
+    """The task token is a credential: no debug line send_files writes carries it."""
+    client = RocketRideClient(uri='http://127.0.0.1:1', auth='test-key')
+    lines: list = []
+    client.debug_message = lines.append
+    client.pipe = AsyncMock(side_effect=lambda *args: AsyncMock())
+    (tmp_path / 'file.txt').write_text('x')
+
+    await client.send_files([str(tmp_path / 'file.txt')], 'secret-task-token')
+
+    assert lines, 'send_files wrote no debug line'
+    assert not [line for line in lines if 'secret-task-token' in line]
 
 
 @pytest.mark.asyncio
