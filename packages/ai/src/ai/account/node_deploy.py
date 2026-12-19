@@ -42,7 +42,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import json5
 from rocketlib import warning
 
-from ai.common.node_packages import NodePackageInvalid, content_digest, is_requirement_file, node_files
+from ai.common.node_packages import NodePackageInvalid, is_requirement_file, zip_content_digest
 from ai.constants import CONST_NODES_CONTRACT
 
 from .app_deploy import _ZIP_MAX_ZIPPED, _zip_guard
@@ -55,6 +55,11 @@ PACKAGE_FILE = 'package.rrnode'
 # tree in the server's memory, many times the source's size, so a larger file is refused unread; a node's
 # hand-written sources are far below it
 MAX_PYTHON_SOURCE_BYTES = 1024 * 1024
+
+# The largest SVG icon an uploaded node may ship (matches pipe_bundle.MAX_PIPE_ICON_BYTES):
+# ElementTree builds a Python object per XML element, so an uncapped multi-megabyte SVG can
+# hold the GIL and spike server memory before _check_icon rejects it.
+MAX_ICON_BYTES = 256 * 1024
 
 # The node's IInstance, as a module or as a package: the engine imports nodes.<module>.IInstance for every instance
 _INSTANCE_MODULES = ('IInstance.py', 'IInstance/__init__.py')
@@ -221,7 +226,7 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
         if icon:
             if icon not in files:
                 raise NodePackageInvalid(f'{name}: icon {icon!r} is not in the package')
-            icons[icon] = _text(archive, files[icon], icon)
+            icons[icon] = _read_icon_text(archive, files[icon], f'{name}: icon {icon!r}')
             _check_icon(f'{name}: icon {icon!r}', icons[icon])
 
     for name, entry in files.items():
@@ -241,7 +246,7 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
         'nodeId': node_id,
         'module': module,
         # The digest of the node's files, the one an unpacked copy records
-        'sha256': content_digest(node_files(archive, module)),
+        'sha256': zip_content_digest(archive, module),
         'services': services,
         'icons': icons,
     }
@@ -366,6 +371,21 @@ def _is_services(name: str) -> bool:
     return '/' not in name and re.fullmatch(r'services.*\.json', name) is not None
 
 
+def _read_icon_text(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, what: str) -> str:
+    """Read an icon entry as UTF-8 text, refusing any file over ``MAX_ICON_BYTES`` before parsing."""
+    too_large = f'{what} is over the {MAX_ICON_BYTES // 1024} KiB limit'
+    if entry.file_size > MAX_ICON_BYTES:
+        raise NodePackageInvalid(too_large)
+    with archive.open(entry) as stream:
+        raw = stream.read(MAX_ICON_BYTES + 1)
+    if len(raw) > MAX_ICON_BYTES:
+        raise NodePackageInvalid(too_large)
+    try:
+        return raw.decode('utf-8')
+    except UnicodeDecodeError:
+        raise NodePackageInvalid(f'{what} is not valid UTF-8') from None
+
+
 def _check_icon(what: str, svg: str) -> None:
     """An icon is a plain drawing: listed elements, links inside itself, no handler, no script or outside URL."""
     body = re.sub(r'^\s*<\?xml[^>]*\?>', '', svg)
@@ -433,6 +453,19 @@ async def write_package(org_id: str, user_id: str, entry: Dict[str, Any], data: 
     await fs.write(package_path(org_id, entry), data)
 
 
+def _read_requirement_files(data: bytes, module: str) -> Dict[str, bytes]:
+    """Read only ``requirement*.txt`` / ``overrides.txt`` entries under ``<module>/`` from a zip."""
+    prefix = f'{module}/'
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return {
+            info.filename[len(prefix) :]: archive.read(info)
+            for info in archive.infolist()
+            if info.filename.startswith(prefix)
+            and not info.is_dir()
+            and is_requirement_file(info.filename[len(prefix) :])
+        }
+
+
 async def write_requirement_files(entry: Dict[str, Any], module: str, data: bytes) -> None:
     """
     Store an uploaded node version's requirement and override files apart from its package.
@@ -451,13 +484,11 @@ async def write_requirement_files(entry: Dict[str, Any], module: str, data: byte
     """
     from ai.account.store import Store
 
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        files = node_files(archive, module)
+    files = await asyncio.to_thread(_read_requirement_files, data, module)
     dest_root = f'{artifact_content_dir(str(entry.get("artifactPath") or ""))}/dist'
     store = Store.instance()._store
     for rel in sorted(files):
-        if is_requirement_file(rel):
-            await store.write_bytes(f'{dest_root}/{rel}', files[rel])
+        await store.write_bytes(f'{dest_root}/{rel}', files[rel])
 
 
 async def read_package(node: Dict[str, Any]) -> bytes:

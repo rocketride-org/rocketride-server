@@ -812,7 +812,9 @@ class DeployCommands(_DeployBase):
         if data is not None:
             if not isinstance(data, (bytes, bytearray)):
                 raise ValueError('data must be the pipeline bundle zip (binary frame), not text')
-            bundle = read_pipe_bundle(bytes(data))
+            pre_bundle_standing = session_standing(getattr(self, '_account_info', None))
+            bundle = await asyncio.to_thread(read_pipe_bundle, bytes(data))
+            require_standing(self, pre_bundle_standing, _DEPLOY_SESSION_CHANGED)
         pipeline = args.get('pipeline')
         if bundle is not None:
             # The packers fill a missing display name (pipe, then stem) with
