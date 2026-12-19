@@ -2001,8 +2001,8 @@ class TaskControl:
 
     @property
     def live(self) -> bool:
-        """True while the control can serve: its engine runs, or it is dormant."""
-        return self.task is not None and (self.task.is_live or self.dormant)
+        """True while the control can serve: not stopping, and its engine runs or it is dormant."""
+        return not self.stopping and self.task is not None and (self.task.is_live or self.dormant)
 
     @property
     def engine_state(self) -> str:

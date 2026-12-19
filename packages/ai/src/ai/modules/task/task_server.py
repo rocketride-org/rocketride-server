@@ -4531,24 +4531,30 @@ class TaskServer(DAPBase):
         if not control:
             raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
 
-        # Its run ends here for its task-channel listeners unless an end already
-        # reached them (R58): its engine goes on serving other holders, stops
-        # only below, once the control has left the registry and its end
-        # reaches nobody, or is still tearing down. Whether one did is the
-        # control's own record (_announce_ended), not the engine's state. The
-        # control is told while it is still registered, and a removal that
-        # finished meanwhile leaves this one nothing to remove
-        if control.task is not None:
-            await self._announce_ended(control, reason)
-            if self._task_control.get(key) is not control:
-                raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
+        # Mark stopping before the first await so concurrent use()/resolve_target()
+        # never hands back a control whose removal is already under way (R04-C04-05-b1).
+        control.stopping += 1
+        try:
+            # Its run ends here for its task-channel listeners unless an end already
+            # reached them (R58): its engine goes on serving other holders, stops
+            # only below, once the control has left the registry and its end
+            # reaches nobody, or is still tearing down. Whether one did is the
+            # control's own record (_announce_ended), not the engine's state. The
+            # control is told while it is still registered, and a removal that
+            # finished meanwhile leaves this one nothing to remove
+            if control.task is not None:
+                await self._announce_ended(control, reason)
+                if self._task_control.get(key) is not control:
+                    raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
 
-        # Subscriptions go first: a subscription a client installs for a
-        # replacement run during the await below must survive. Then every
-        # hold (its engine's, and any engine it still finishes requests on),
-        # through the one rule that stops an engine when it was the last
-        self._forget_control(control, keep_hold=True)
-        await self.release_holds(control, reason)
+            # Subscriptions go first: a subscription a client installs for a
+            # replacement run during the await below must survive. Then every
+            # hold (its engine's, and any engine it still finishes requests on),
+            # through the one rule that stops an engine when it was the last
+            self._forget_control(control, keep_hold=True)
+            await self.release_holds(control, reason)
+        finally:
+            control.stopping -= 1
 
         # Notify dashboard subscribers
         await self.broadcast_server_event(
@@ -6146,6 +6152,20 @@ class TaskServer(DAPBase):
                 and key_shape(existing.spec_engine_key) == key_shape(key)
             )
 
+        def _is_dying(candidate: TaskControl) -> bool:
+            eng = candidate.task
+            if getattr(candidate, 'stopping', 0) or self._task_control.get(candidate.key) is not candidate:
+                return True
+            if eng is None or candidate.dormant:
+                return False
+            return eng.state is EngineState.STOPPING or (
+                eng.state is EngineState.STOPPED and getattr(eng, '_stop_reason', None) is not None
+            )
+
+        def _is_startup_failed(candidate: TaskControl) -> bool:
+            eng = candidate.task
+            return eng is not None and eng.state is EngineState.FAILED and not getattr(candidate, 'stopping', 0)
+
         def _note_attached(existing: TaskControl) -> None:
             """
             Say what a ``useExisting`` attach did not apply: another spec.
@@ -6170,10 +6190,12 @@ class TaskServer(DAPBase):
         # key: the pin path attaches before it starts
         for existing_control in self._task_control.lookup(control.index_key):
             engine = existing_control.task
-            if engine.state is EngineState.STOPPING and not existing_control.dormant:
+            if getattr(existing_control, 'stopping', 0) or (
+                engine.state is EngineState.STOPPING and not existing_control.dormant
+            ):
                 # A listener its stop left running still takes the input: no second one starts beside it
                 self._require_not_left_running(engine, control.address)
-                # Its engine is in teardown: it takes no new hold, and a reused
+                # Its engine or control is in teardown: it takes no new hold, and a reused
                 # control would hand out an id the teardown is about to retire.
                 # It stays registered meanwhile: the terminal events and the
                 # run-log close are delivered through it, and the stop that
@@ -6191,26 +6213,45 @@ class TaskServer(DAPBase):
                 raise ValueError(f'Pipeline is already running (task {existing_control.id}); stop it and run again.')
             if not use_existing and not _same_spec(existing_control):
                 continue
-            # The same identity, or useExisting on the caller's live control
-            # of this project_id: a dormant control's engine starts again
-            # under its key, and the caller gets the control it already has;
-            # a useExisting attach keeps the control's spec and says so
-            if use_existing:
-                _note_attached(existing_control)
             # An attach is activity on the control: its idle ttl runs from
             # this call, before a dormant engine's start below can take long
             existing_control.touch()
             # Reusing asks the account nothing about databases: the engine
             # holds none, and each handle a binding opens is authorized at
             # its open, with the binding's own caller (R7 §7.5)
-            await self.ensure_engine(existing_control)
-            # A wait on a start: a source that runs by itself and already
-            # finished cleanly started (TaskEngine.wait_for_running). The
-            # start has settled: the idle clock runs from here, not from
-            # before a start that may have outlasted the ttl
-            if wait_for_running:
-                await existing_control.task.wait_for_running(start=True)
-                existing_control.touch()
+            try:
+                await self.ensure_engine(existing_control)
+                # A wait on a start: a source that runs by itself and already
+                # finished cleanly started (TaskEngine.wait_for_running). The
+                # start has settled: the idle clock runs from here, not from
+                # before a start that may have outlasted the ttl
+                if wait_for_running:
+                    await existing_control.task.wait_for_running(start=True)
+                    existing_control.touch()
+            except TaskError as exc:
+                if (
+                    exc.code in (TaskError.ENGINE_UNAVAILABLE, TaskError.STOPPED)
+                    and not _is_startup_failed(existing_control)
+                    and _is_dying(existing_control)
+                ):
+                    self._require_not_left_running(existing_control.task, control.address)
+                    continue
+                raise
+            # Re-check after awaits: a terminate/removal that began while we
+            # awaited ensure_engine or wait_for_running must not hand back a
+            # dying control (R04-C04-05-b1).
+            if _is_dying(existing_control):
+                self._require_not_left_running(existing_control.task, control.address)
+                if (
+                    not getattr(existing_control, 'stopping', 0)
+                    and self._task_control.get(existing_control.key) is existing_control
+                    and existing_control.task.state is EngineState.STOPPED
+                ):
+                    self._unregister_control(existing_control, keep_hold=True)
+                    self._release_holds_soon(existing_control, 'restart')
+                continue
+            if use_existing:
+                _note_attached(existing_control)
             return _return_results(existing_control, reused=True)
 
         # The moment the deployment's state is known good: the dispatch's read,
@@ -6268,20 +6309,44 @@ class TaskServer(DAPBase):
         # failed one does, below: the engine's start ends its run, the gate
         # takes it out of the pool, and the control this call registered goes
         try:
-            await self._acquire_engine(key, _build, _register, address=control.address)
+            while True:
+                reused = None
+                built = False
+                await self._acquire_engine(key, _build, _register, address=control.address)
 
-            # The gate answered with a twin: the caller's control already runs.
-            # A twin may run another spec than the one this caller submitted
-            # (useExisting, said in ``ignored``)
-            if reused is not None:
-                if use_existing:
-                    _note_attached(reused)
+                # The gate answered with a twin: the caller's control already runs.
+                # A twin may run another spec than the one this caller submitted
+                # (useExisting, said in ``ignored``)
+                if reused is None:
+                    break
                 # An attach is activity on the twin, as on a control found before the gate; once a start
                 # it waited on has settled, its idle clock runs from then
                 reused.touch()
-                if wait_for_running:
-                    await reused.task.wait_for_running(start=True)
-                    reused.touch()
+                try:
+                    if wait_for_running:
+                        await reused.task.wait_for_running(start=True)
+                        reused.touch()
+                except TaskError as exc:
+                    if (
+                        exc.code in (TaskError.ENGINE_UNAVAILABLE, TaskError.STOPPED)
+                        and not _is_startup_failed(reused)
+                        and _is_dying(reused)
+                    ):
+                        self._require_not_left_running(reused.task, control.address)
+                        continue
+                    raise
+                if _is_dying(reused):
+                    self._require_not_left_running(reused.task, control.address)
+                    if (
+                        not getattr(reused, 'stopping', 0)
+                        and self._task_control.get(reused.key) is reused
+                        and reused.task.state is EngineState.STOPPED
+                    ):
+                        self._unregister_control(reused, keep_hold=True)
+                        self._release_holds_soon(reused, 'restart')
+                    continue
+                if use_existing:
+                    _note_attached(reused)
                 return _return_results(reused, reused=True)
 
             # A new control attached to an engine another holder already runs:
@@ -7371,7 +7436,7 @@ class TaskServer(DAPBase):
             nonlocal took_hold
             # A control removed while this request waited (a restart's
             # barrier, the start gate) takes no hold: nothing could release it
-            if self._task_control.get(control.key) is not control:
+            if self._task_control.get(control.key) is not control or getattr(control, 'stopping', 0):
                 raise TaskError(
                     TaskError.ENGINE_UNAVAILABLE,
                     f'Task "{control.id}" was removed while its engine was being started again',

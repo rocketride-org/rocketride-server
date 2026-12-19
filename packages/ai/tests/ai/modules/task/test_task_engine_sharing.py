@@ -3929,3 +3929,61 @@ async def test_a_source_promoted_to_a_listener_after_the_calls_own_read_is_refus
         await _resolve(ts, 'acme.docBrain', data_only, 'task.data')
 
     assert list(ts._task_control) == [] and ts._engines == {}
+
+
+@pytest.mark.asyncio
+async def test_use_skips_control_being_terminated_or_removed(catalog, engines, monkeypatch):
+    """A use() racing terminate() or remove_task() never hands back the dying control (R04-C04-05-b1)."""
+    ts = _server()
+    first = await _start(ts, _pipeline(), user='user-a')
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    orig_announce = ts._announce_ended
+
+    async def slow_announce(control, reason):
+        entered.set()
+        await release.wait()
+        return await orig_announce(control, reason)
+
+    monkeypatch.setattr(ts, '_announce_ended', slow_announce)
+    removing = asyncio.create_task(ts.remove_task(first.key, reason='user'))
+    await entered.wait()
+
+    # While first is paused inside remove_task's _announce_ended, a new use() must not reuse it
+    second = await _start(ts, _pipeline(), user='user-a')
+    assert second is not first and second.control_id != first.control_id
+
+    release.set()
+    await removing
+    assert first.key not in ts._task_control and ts._task_control[second.key] is second
+    assert second.task.holds == {second.key}
+
+
+@pytest.mark.asyncio
+async def test_use_skips_control_terminated_during_wait_for_running_without_leaking_ignored(
+    catalog, engines, monkeypatch
+):
+    """A control terminated while use(wait_for_running=True, useExisting=True) awaits is skipped cleanly."""
+    ts = _server()
+    first = await _start(ts, _pipeline(), user='user-a')
+    orig_wait = first.task.wait_for_running
+
+    async def terminate_mid_wait(*, start=False):
+        if first.key in ts._task_control:
+            await ts.stop_task(first.key)
+        return await orig_wait(start=start)
+
+    monkeypatch.setattr(first.task, 'wait_for_running', terminate_mid_wait)
+    req = {'command': 'execute', 'arguments': {'pipeline': _pipeline(instructions=['updated']), 'useExisting': True}}
+    result = await ts.start_task(
+        req,
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+        wait_for_running=True,
+    )
+    assert result['reused'] is False and result['token'] != first.control_id
+    assert result['ignored'] == []
