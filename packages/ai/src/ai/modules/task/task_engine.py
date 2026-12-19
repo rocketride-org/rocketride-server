@@ -1453,6 +1453,19 @@ CONST_ENGINE_ENV_REFUSALS = (
     ),
 )
 
+# Variables set in the engine's own environment that a node no longer reads and
+# must warn about at start/validate (R483). Checked on the server process's
+# environment because the subprocess allowlist (R427) strips them before task
+# launch. Each row: node module, variable, why.
+CONST_ENGINE_ENV_WARNINGS = (
+    (
+        'nodes.db_firestore',
+        'FIRESTORE_EMULATOR_HOST',
+        "FIRESTORE_EMULATOR_HOST is set in this engine's environment: it does not reroute Firestore, "
+        'which reaches Firestore with the connection chosen for it (Settings > Agent Connections)',
+    ),
+)
+
 #: The HydraDB node's public API: DEFAULT_BASE_URL in nodes/src/nodes/graph_hydradb/hydradb_client.py. The engine
 #: does not import the node; a test pins this equal to the node's own. HYDRA_DB_BASE_URL is refused only when it
 #: names another endpoint: the node cannot see which endpoint its connection names, so while the variable names a
@@ -1622,6 +1635,48 @@ def engine_env_violation(
                 continue
             return f'Node "{label}" ({provider}): {sentence}'
     return None
+
+
+def engine_env_warnings(
+    pipeline: Dict[str, Any],
+    get_service: Optional[Callable[[str], Any]] = None,
+    environ: Optional[Mapping[str, str]] = None,
+) -> List[Dict[str, str]]:
+    """
+    Warnings for retired environment variables set on the engine process that nodes in ``pipeline`` ignore (R483).
+
+    Args:
+        pipeline: The pipeline spec.
+        get_service: Service definition lookup (default: ``_service_of``).
+        environ: The engine process's environment (default: ``os.environ``).
+
+    Returns:
+        List of ``{'id': component_id, 'message': ...}`` entries, never containing variable values.
+    """
+    env = os.environ if environ is None else environ
+    active = [row for row in CONST_ENGINE_ENV_WARNINGS if str(env.get(row[1]) or '').strip()]
+    if not active:
+        return []
+    components = pipeline.get('components')
+    if not isinstance(components, list):
+        return []
+    service_fn = _service_of if get_service is None else get_service
+    warnings_out: List[Dict[str, str]] = []
+    for component in components:
+        if not isinstance(component, dict):
+            continue
+        provider = str(component.get('provider') or '')
+        label = component.get('name') or component.get('id') or provider
+        service = service_fn(provider) if provider else None
+        path = str((service or {}).get('path') or '').lower()
+
+        for node_path, _variable, sentence in active:
+            if path != node_path:
+                continue
+            warnings_out.append(
+                {'id': str(component.get('id') or provider), 'message': f'Node "{label}" ({provider}): {sentence}'}
+            )
+    return warnings_out
 
 
 def _development_layout() -> bool:
@@ -6492,6 +6547,11 @@ class TaskEngine(DAPBase):
 
             # Mark the start time
             self._status.startTime = time.time()
+
+            for env_warn in engine_env_warnings(checked):
+                self._status.warnings.append(cap_status_message(env_warn['message']))
+                if len(self._status.warnings) > CONST_STATUS_HISTORY_LIMIT:
+                    self._status.warnings = self._status.warnings[-CONST_STATUS_HISTORY_LIMIT:]
 
             # The engine fills no config itself: each control's config reaches
             # it on a binding's open (_caller.config, from caller_config), and,

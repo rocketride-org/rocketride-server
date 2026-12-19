@@ -187,6 +187,7 @@ from .task_engine import (
     component_facts,
     provider_source_kind,
     hosted_pipeline_args_refusal,
+    engine_env_warnings,
     hosted_refusal,
     pipeline_args_macro_refusal,
 )
@@ -6588,6 +6589,8 @@ class TaskServer(DAPBase):
         refusal = hosted_refusal(control.pipeline)
         if refusal:
             raise ValueError(refusal)
+        for env_warn in engine_env_warnings(control.pipeline):
+            warning(env_warn['message'])
 
         # Step 6a: the pipeline's own arguments by the policy its launch applies (TaskEngine.start_task asks
         # again): on a hosted engine the whole of it (hosted_pipeline_args_refusal), on every other the
@@ -7331,6 +7334,8 @@ class TaskServer(DAPBase):
         refusal = hosted_refusal(control.pipeline)
         if refusal:
             raise ValueError(refusal)
+        for env_warn in engine_env_warnings(control.pipeline):
+            warning(env_warn['message'])
 
         # Step 2: the engine to start or join: the one a restart moved the
         # spec to, else the stopped engine's own key and shape (key, sharing,
