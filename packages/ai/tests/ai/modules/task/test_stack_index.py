@@ -196,10 +196,46 @@ def test_the_binding_is_looked_up_never_imported(monkeypatch):
         return {'components': [{'index': 0, 'id': 'b'}], 'hash': 'h'}
 
     monkeypatch.setitem(sys.modules, engine_key.CONST_ENGINE_MODULE, SimpleNamespace(pipelineStack=binding))
-    spec = {'schema': 2, 'components': [{'id': 'b'}, {'id': 'a'}]}
+    spec = {
+        'schema': 2,
+        'avoidMocks': True,
+        'components': [
+            {
+                'id': 'b',
+                'provider': 'rocketride.webhook',
+                'config': {'huge': [1, 2, 3]},
+                'ui': {'x': 10},
+            },
+            {
+                'id': 'a',
+                'provider': 'rocketride.prompt',
+                'input': [{'from': 'b', 'lane': 'text'}],
+                'control': [{'from': 'b', 'classType': 'tool'}],
+                'config': {'instructions': ['hi']},
+            },
+            'non-dict-entry',
+        ],
+    }
     names = index_map_of(spec, 'b')
-    assert seen == [(spec, 'b')]
-    assert (names.ids, names.stacked, names.engine_indexes, names.shape_hash) == (['b', 'a'], 1, True, 'h')
+    assert seen == [
+        (
+            {
+                'components': [
+                    {'id': 'b', 'provider': 'rocketride.webhook'},
+                    {
+                        'id': 'a',
+                        'provider': 'rocketride.prompt',
+                        'input': [{'from': 'b', 'lane': 'text'}],
+                        'control': [{'from': 'b', 'classType': 'tool'}],
+                    },
+                    'non-dict-entry',
+                ],
+                'avoidMocks': True,
+            },
+            'b',
+        )
+    ]
+    assert (names.ids, names.stacked, names.engine_indexes, names.shape_hash) == (['b', '', 'a'], 1, True, 'h')
 
 
 def test_a_stack_row_without_a_component_keeps_its_slot(monkeypatch):

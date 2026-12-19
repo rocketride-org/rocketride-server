@@ -1106,3 +1106,66 @@ def test_array_over_max_items_short_circuits_without_validating_elements():
         resolveConfig(object_array_schema, {'fields': [{'column': 'a', 'type': 'text'}] * 32})
     with pytest.raises(ConfigError, match=r'"frames\[0\]"'):
         resolveConfig(scalar_array_schema, {'frames': ['bad'] * 10})
+
+
+def test_array_without_max_items_enforces_default_cap_and_overlay_cap():
+    """Regression for R09-C07-04-b2: unbounded array leaves enforce _MAX_ARRAY_ITEMS in resolveConfig and overlay."""
+    from rocketlib.config import _MAX_ARRAY_ITEMS
+
+    unbounded_schema = {
+        'properties': [
+            {
+                'name': 'skills',
+                'path': 'skills',
+                'type': 'array',
+                'item': {
+                    'type': 'object',
+                    'properties': [{'name': 'skillName', 'type': 'string', 'required': True}],
+                },
+            }
+        ],
+        'params': [{'field': 'skills'}],
+    }
+
+    # At default cap resolves cleanly
+    at_cap = [{'skillName': 's'}] * _MAX_ARRAY_ITEMS
+    view = resolveConfig(unbounded_schema, {'skills': at_cap})
+    assert len(view['skills']) == _MAX_ARRAY_ITEMS
+
+    # Over default cap is refused in O(1)
+    over_cap = [{'skillName': 's'}] * (_MAX_ARRAY_ITEMS + 1)
+    with pytest.raises(ConfigError, match=f'"skills" must have at most {_MAX_ARRAY_ITEMS} items'):
+        resolveConfig(unbounded_schema, {'skills': over_cap})
+
+    # Runtime overlay refuses oversized arrays before deep-copying
+    with pytest.raises(ConfigError, match=f'"skills" must have at most {_MAX_ARRAY_ITEMS} items'):
+        view.overlay({'skills': [{'skillName': 's'}] * 100_000})
+
+
+def test_schema_index_tracks_has_reserved_accurately():
+    """Regression for R09-C07-04-b2: _Schema.has_reserved distinguishes nodes with and without reserved rules."""
+    from rocketlib.config import _index_schema
+
+    plain = {'properties': [{'name': 'name', 'path': 'name', 'type': 'string'}]}
+    assert _index_schema(plain).has_reserved is False
+
+    nested_reserved = {
+        'properties': [
+            {
+                'name': 'lanes',
+                'path': 'lanes',
+                'type': 'array',
+                'item': {
+                    'type': 'object',
+                    'properties': [
+                        {
+                            'name': 'laneName',
+                            'type': 'string',
+                            'reserved': {'values': ['metadata'], 'message': '{keys} reserved ({reserved})'},
+                        }
+                    ],
+                },
+            }
+        ]
+    }
+    assert _index_schema(nested_reserved).has_reserved is True

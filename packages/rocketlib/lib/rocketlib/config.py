@@ -109,6 +109,13 @@ OVERLAY_CACHE_SIZE = 64
 #: it. A leaf that wants a different bound says so with maxLength.
 _PATTERN_SEARCH_LIMIT = 1024
 
+#: The most items an array leaf accepts when the schema names no maxItems of its
+#: own. Mirrors ``_PATTERN_SEARCH_LIMIT``: every shipped array leaf's declared
+#: maxItems is at most 1000, and an unbounded array of 100k objects would stall
+#: validation and deep-copying. A leaf that wants a different bound says so with
+#: maxItems.
+_MAX_ARRAY_ITEMS = 1024
+
 
 # ==== Errors =================================================================
 
@@ -203,6 +210,7 @@ class _Schema:
     # checked as a single segment: "gpt-5.2" is a declared branch name while
     # "cloud.apikey" is two segments written flat
     children: Dict[str, set] = field(default_factory=dict)
+    has_reserved: bool = False
 
     def branch_of(self, path: str) -> Optional[Tuple[_Selector, str]]:
         """
@@ -335,6 +343,7 @@ def _index_schema(schema: Dict[str, Any]) -> _Schema:
             indexed.children.setdefault('.'.join(parts[: depth - 1]), set()).add(parts[depth - 1])
             if depth < len(parts):
                 indexed.prefixes.add('.'.join(parts[:depth]))
+    indexed.has_reserved = any(_descriptor_has_reserved(leaf.descriptor) for leaf in indexed.leaves.values())
     if isinstance(schema, _CachedSchema):
         schema._indexed = indexed
     return indexed
@@ -554,8 +563,9 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
     elif kind == 'array':
         if 'minItems' in descriptor and len(value) < descriptor['minItems']:
             problems.append(f'"{key}" must have at least {descriptor["minItems"]} items')
-        if 'maxItems' in descriptor and len(value) > descriptor['maxItems']:
-            problems.append(f'"{key}" must have at most {descriptor["maxItems"]} items')
+        limit = descriptor.get('maxItems', _MAX_ARRAY_ITEMS)
+        if len(value) > limit:
+            problems.append(f'"{key}" must have at most {limit} items')
             return
         # Each element against the item schema: a scalar or array item
         # directly (an array item recurses into its own item), an item that
@@ -565,8 +575,9 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
             return
         fields = _group_fields(item)
         if fields is not None:
+            shape = _object_shape(fields)
             for index, element in enumerate(value):
-                _validate_object(f'{key}[{index}]', element, fields, problems)
+                _validate_object(f'{key}[{index}]', element, fields, problems, _shape=shape)
         elif item.get('type') not in (None, 'object'):
             for index, element in enumerate(value):
                 _validate_value(f'{key}[{index}]', element, item, problems)
@@ -605,6 +616,21 @@ def reserved_problems(view: 'ConfigView') -> List[str]:
         keys = ', '.join(repr(value) for value in sorted(set(used)))
         sentences.append(message.replace('{keys}', keys).replace('{reserved}', ', '.join(listed)))
     return sentences
+
+
+def _descriptor_has_reserved(descriptor: Any) -> bool:
+    """Whether ``descriptor`` or any nested item/group descriptor declares a usable ``reserved`` rule."""
+    if not isinstance(descriptor, dict):
+        return False
+    if _reserved_rule(descriptor) is not None:
+        return True
+    item = descriptor.get('item') or descriptor.get('items')
+    if isinstance(item, dict) and _descriptor_has_reserved(item):
+        return True
+    fields = _group_fields(descriptor)
+    if fields is not None and any(_descriptor_has_reserved(child) for child in fields):
+        return True
+    return False
 
 
 def _reserved_rule(descriptor: Any) -> Optional[Tuple[str, Tuple[str, ...]]]:
@@ -719,7 +745,27 @@ def _selector_branches(descriptor: Dict[str, Any]) -> Optional[Dict[str, List[Di
     }
 
 
-def _validate_object(key: str, value: Any, fields: List[Dict[str, Any]], problems: List[str]) -> None:
+def _object_shape(
+    fields: List[Dict[str, Any]],
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Tuple[str, List[Dict[str, Any]]]]]:
+    """Precompute declared field map and selector branch map for an object-item schema."""
+    declared = {str(child['name']): child for child in fields if child.get('name')}
+    blocks = {
+        branch: (name, branch_fields)
+        for name, child in declared.items()
+        for branch, branch_fields in (_selector_branches(child) or {}).items()
+    }
+    return declared, blocks
+
+
+def _validate_object(
+    key: str,
+    value: Any,
+    fields: List[Dict[str, Any]],
+    problems: List[str],
+    *,
+    _shape: Optional[Tuple[Dict[str, Dict[str, Any]], Dict[str, Tuple[str, List[Dict[str, Any]]]]]] = None,
+) -> None:
     """
     Check one array element whose item is a group of fields, appending any problem to ``problems``.
 
@@ -734,12 +780,7 @@ def _validate_object(key: str, value: Any, fields: List[Dict[str, Any]], problem
     if not isinstance(value, dict):
         problems.append(f'"{key}" expects object, got {type(value).__name__}')
         return
-    declared = {str(child['name']): child for child in fields if child.get('name')}
-    blocks = {
-        branch: (name, branch_fields)
-        for name, child in declared.items()
-        for branch, branch_fields in (_selector_branches(child) or {}).items()
-    }
+    declared, blocks = _object_shape(fields) if _shape is None else _shape
     for name in value:
         if name not in declared and name not in blocks:
             problems.append(f'"{key}" has no field "{name}"; declared: {sorted(declared)}')
@@ -1081,9 +1122,6 @@ class ConfigView(Mapping):
         values_by_path: Dict[str, Any] = {}
         target_of: Dict[str, str] = {}
         for target, value in params.items():
-            # A frozen caller's value arrives as read-only views; the view
-            # keeps a plain private copy
-            value = _thawed(value)
             path = self.leaf_path(str(target))
             if path is None:
                 problems[str(target)] = 'is not a config key of this node'
@@ -1094,6 +1132,15 @@ class ConfigView(Mapping):
             if value is None:
                 continue
             descriptor = index.leaves[path].descriptor if index is not None else self._descriptors[self._short(path)]
+            # Refuse oversized arrays before _thawed() deep-copies their elements
+            if descriptor.get('type') == 'array' and isinstance(value, (list, tuple)):
+                limit = descriptor.get('maxItems', _MAX_ARRAY_ITEMS)
+                if len(value) > limit:
+                    problems[str(target)] = f'"{path}" must have at most {limit} items'
+                    continue
+            # A frozen caller's value arrives as read-only views; the view
+            # keeps a plain private copy
+            value = _thawed(value)
             found: List[str] = []
             _validate_value(path, value, descriptor, found)
             if found:
@@ -1282,7 +1329,12 @@ def _flatten_conn_config(
 
 
 def resolveConfig(
-    schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None, *, provider: str = ''
+    schema: Dict[str, Any],
+    connConfig: Any,
+    node: Optional[NodeInfo] = None,
+    *,
+    provider: str = '',
+    _copy_stored: bool = True,
 ) -> ConfigView:
     """
     Resolve a node's stored configuration against its engine-resolved schema.
@@ -1431,7 +1483,7 @@ def resolveConfig(
         capabilities,
         node=node,
         schema=schema,
-        stored=copy.deepcopy(connConfig) if isinstance(connConfig, dict) else {},
+        stored=(copy.deepcopy(connConfig) if _copy_stored else connConfig) if isinstance(connConfig, dict) else {},
         shared=_Overlays(indexed),
         # The EFFECTIVE provider, so a re-resolve of the stored tree reads
         # the root "type" exactly as this resolve read it

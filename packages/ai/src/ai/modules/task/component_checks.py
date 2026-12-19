@@ -37,6 +37,7 @@ runs.
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from rocketlib import ConfigError, reserved_problems, resolveConfig
+from rocketlib.config import _index_schema
 
 from ai.common.node_config import node_schema
 from ai.common.parameters import validate_parameters
@@ -107,7 +108,7 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
             problems.append({'id': component_id or provider, 'message': f'{provider}: config must be an object'})
             continue
         try:
-            resolveConfig(schema, config, provider=provider)
+            resolveConfig(schema, config, provider=provider, _copy_stored=False)
         except ConfigError as error:
             problems.append({'id': component_id or provider, 'message': f'{provider}: {error}'})
     return problems
@@ -249,12 +250,14 @@ def node_rule_problems(components: Any, reached: Optional[Set[str]]) -> List[Dic
         provider = component.get('provider')
         schema = node_schema(provider) if isinstance(provider, str) and provider else None
         config = component.get('config')
-        if schema is None or not isinstance(config if config is not None else {}, dict):
+        if not isinstance(schema, dict) or not isinstance(config if config is not None else {}, dict):
+            continue
+        if not _index_schema(schema).has_reserved:
             continue
         try:
             # The provider, as the structural check passes it: a config still carrying the engine-written root
             # ``type`` (the component's own provider) resolves instead of being skipped as unresolvable
-            view = resolveConfig(schema, config or {}, provider=provider)
+            view = resolveConfig(schema, config or {}, provider=provider, _copy_stored=False)
         except ConfigError:
             continue
         for sentence in reserved_problems(view):
