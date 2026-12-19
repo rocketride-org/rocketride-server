@@ -3402,10 +3402,26 @@ class TaskEngine(DAPBase):
         if forms:
             try:
                 response['body'] = await asyncio.to_thread(credential_scrub.mask_answer, response['body'], forms)
-            except credential_scrub.MaskingFailed:
-                raise TaskError(
-                    credential_scrub.MASKING_FAILED, 'The answer could not be masked and was not sent'
-                ) from None
+            except credential_scrub.MaskingFailed as err:
+                msg = (
+                    'The answer could not be masked and was not sent (masking_failed): '
+                    'a node holding a connection returned output that could not be safely scrubbed'
+                )
+                try:
+                    warning(f'Engine "{self.engine_key}" refused an answer ({credential_scrub.MASKING_FAILED}: {err})')
+                    if not self.shared:
+                        err_event = self.build_event('apaevt_status_error', id=self.id, body={'message': msg})
+                        self._update_status(err_event)
+                        self._status_updated = True
+                        await self._forward_task_event(EVENT_TYPE.DETAIL, err_event)
+                    else:
+                        await self._emit_ops(
+                            credential_scrub.MASKING_FAILED,
+                            {'level': 'warning', 'controlId': frame_control, 'message': msg},
+                        )
+                except Exception:
+                    pass
+                raise TaskError(credential_scrub.MASKING_FAILED, msg) from None
 
         # An open answers with the binding's bare trace counter; the caller
         # gets the wire traceId (plan 7.4) - the same string its events carry
@@ -4887,7 +4903,10 @@ class TaskEngine(DAPBase):
             return client, stored
         except Exception as e:
             # Nothing that could not be masked goes out or is stored as it was
-            self.debug_message(f'An event of {key} could not be masked: {type(e).__name__}')
+            warning(
+                f'Engine "{self.engine_key}" withheld an event of {key} '
+                f'({credential_scrub.MASKING_FAILED}: {type(e).__name__})'
+            )
             withheld = {**event, 'body': credential_scrub.WITHHELD}
             return withheld, withheld
 

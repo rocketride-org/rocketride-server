@@ -6210,3 +6210,125 @@ async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeyp
         t.state = EngineState.RUNNING
 
     assert len(set(folders)) == 2
+
+
+@pytest.mark.asyncio
+async def test_masking_failed_records_status_error_run_log_and_warning(monkeypatch):
+    """R14-C11-03-b3: refusing an answer with masking_failed surfaces in status, run log, and server log."""
+    from unittest.mock import AsyncMock
+
+    import ai.modules.task.task_engine as te_mod
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import TaskError
+
+    control_key = 'dev.user-1.acme.proj-mask.webhook_1'
+    secret = 'fake-mask-test-' + '0' * 12
+    credential_scrub.register_values(control_key, [secret])
+    try:
+        t = _task(status=_make_status_for_update())
+        t._is_terminating = False
+        t._channel_signalled = False
+        t._data_lock = asyncio.Lock()
+        t._provider = 'rocketride.webhook'
+        t._holds = {control_key: True}
+        t.shared = False
+        t._launch = object()
+        t._data_token = 'tok'
+
+        deep_json = '[' * 10000 + f'"{secret}"' + ']' * 10000
+        data_client = MagicMock()
+        data_client.dap_request = AsyncMock(return_value={'success': True, 'body': {'text': deep_json}})
+        data_client.did_fail = MagicMock(return_value=False)
+        t._data_client = data_client
+
+        forwarded = []
+        warnings_logged = []
+
+        async def _fake_forward(event_type, message, **kwargs):
+            forwarded.append((event_type, message))
+
+        t._forward_task_event = _fake_forward
+        monkeypatch.setattr(te_mod, 'warning', lambda msg: warnings_logged.append(msg))
+
+        with pytest.raises(TaskError) as exc_info:
+            await TaskEngine._send_data(
+                t,
+                {
+                    'command': 'rrext_process',
+                    'arguments': {'subcommand': 'process', '_caller': {'controlId': control_key}},
+                },
+            )
+
+        assert exc_info.value.code == credential_scrub.MASKING_FAILED
+        assert 'masking_failed' in str(exc_info.value)
+        assert secret not in str(exc_info.value)
+
+        # Status records the refusal error
+        assert len(t._status.errors) == 1
+        assert 'masking_failed' in t._status.errors[0]
+        assert secret not in t._status.errors[0]
+
+        # Run log / watcher event is forwarded
+        assert len(forwarded) == 1
+        assert forwarded[0][1]['event'] == 'apaevt_status_error'
+        assert 'could not be masked' in forwarded[0][1]['body']['message']
+
+        # Server log records a warning without the secret
+        assert len(warnings_logged) == 1
+        assert 'masking_failed' in warnings_logged[0]
+        assert secret not in warnings_logged[0]
+    finally:
+        credential_scrub.release_control(control_key)
+
+
+@pytest.mark.asyncio
+async def test_masking_failed_on_shared_engine_emits_ops_without_touching_shared_status(monkeypatch):
+    """R14-C11-03-b3: on a shared engine, masking_failed logs warning + ops and does not pollute shared status."""
+    from unittest.mock import AsyncMock
+
+    import ai.modules.task.task_engine as te_mod
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import TaskError
+
+    control_key = 'deploy.team-1.acme.proj-shared.webhook_1'
+    secret = 'fake-shared-test-' + '0' * 12
+    credential_scrub.register_values(control_key, [secret])
+    try:
+        t = _task(status=_make_status_for_update())
+        t._is_terminating = False
+        t._channel_signalled = False
+        t._data_lock = asyncio.Lock()
+        t._provider = 'rocketride.webhook'
+        t._holds = {control_key: True}
+        t.shared = True
+        t._launch = object()
+        t._data_token = 'tok'
+
+        deep_json = '[' * 10000 + f'"{secret}"' + ']' * 10000
+        data_client = MagicMock()
+        data_client.dap_request = AsyncMock(return_value={'success': True, 'body': {'text': deep_json}})
+        data_client.did_fail = MagicMock(return_value=False)
+        t._data_client = data_client
+
+        ops_emitted = []
+        warnings_logged = []
+        t._emit_ops = AsyncMock(side_effect=lambda name, body: ops_emitted.append((name, body)))
+        monkeypatch.setattr(te_mod, 'warning', lambda msg: warnings_logged.append(msg))
+
+        with pytest.raises(TaskError) as exc_info:
+            await TaskEngine._send_data(
+                t,
+                {
+                    'command': 'rrext_process',
+                    'arguments': {'subcommand': 'process', '_caller': {'controlId': control_key}},
+                },
+            )
+
+        assert exc_info.value.code == credential_scrub.MASKING_FAILED
+        assert t._status.errors == []
+        assert len(ops_emitted) == 1
+        assert ops_emitted[0][0] == credential_scrub.MASKING_FAILED
+        assert ops_emitted[0][1]['controlId'] == control_key
+        assert len(warnings_logged) == 1 and secret not in warnings_logged[0]
+    finally:
+        credential_scrub.release_control(control_key)
