@@ -270,3 +270,73 @@ def test_every_keyring_row_reader_refuses_or_skips_the_internal_type():
             found[path.relative_to(src).as_posix()] = 'is_internal_type' in text or path.name == 'run_log_seal.py'
     assert found, 'no keyring reader found: the walk is broken'
     assert all(found.values()), {name: ok for name, ok in found.items() if not ok}
+
+
+def _nest_dict(depth: int, leaf):
+    node = leaf
+    for _ in range(depth):
+        node = {'a': node}
+    return node
+
+
+def _nest_list(depth: int, leaf):
+    node = leaf
+    for _ in range(depth):
+        node = [node]
+    return node
+
+
+def _unwrap_dict(node, depth: int):
+    for _ in range(depth):
+        node = node['a']
+    return node
+
+
+def _unwrap_list(node, depth: int):
+    for _ in range(depth):
+        node = node[0]
+    return node
+
+
+def test_deep_nesting_does_not_hit_recursion_limit_in_seal_walkers():
+    """R14-C11-03-b2: values nested >1000 deep walk iteratively without RecursionError."""
+    depth = 1200
+    secret = 'fake-seal-test-' + '0' * 12
+    key = bytes(range(32))
+    aad = seal.associated_data('org-deep', 'user-1/proj.webhook.dev')
+    token = seal.seal_token(1, key, aad, secret)
+
+    # backstop: unchanged deep dict/list returns the exact same object (copy-on-write)
+    clean_dict = _nest_dict(depth, 'plain')
+    assert seal.backstop(clean_dict) is clean_dict
+    clean_list = _nest_list(depth, 'plain')
+    assert seal.backstop(clean_list) is clean_list
+
+    # backstop: deep token is masked, sibling subtree retains identity
+    sibling = {'keep': 'same'}
+    dirty = {'sibling': sibling, 'deep': _nest_dict(depth, f'leaked {token}')}
+    scrubbed = seal.backstop(dirty)
+    assert scrubbed is not dirty
+    assert scrubbed['sibling'] is sibling
+    assert _unwrap_dict(scrubbed['deep'], depth) == 'leaked ***'
+
+    dirty_list = _nest_list(depth, f'in-list {token}')
+    scrubbed_list = seal.backstop(dirty_list)
+    assert scrubbed_list is not dirty_list
+    assert _unwrap_list(scrubbed_list, depth) == 'in-list ***'
+
+    # seal_copies + client_record + escape_record on >1000-deep structures
+    deep_secret = _nest_dict(depth, f'v={secret}')
+    client_copy, stored_copy = seal.seal_copies(
+        deep_secret, [secret], lambda text: seal.seal_token(1, key, aad, text)
+    )
+    assert _unwrap_dict(client_copy, depth) == 'v=***'
+    stored_leaf = _unwrap_dict(stored_copy, depth)
+    assert secret not in stored_leaf and seal.TOKEN_START in stored_leaf
+
+    sealed_record = {seal.SEAL_STAMP: seal.SEAL_VERSION, 'body': stored_copy}
+    served = seal.client_record(sealed_record)
+    assert _unwrap_dict(served['body'], depth) == 'v=***'
+
+    escaped = seal.escape_record({'body': _nest_list(depth, f'raw{seal.TOKEN_START}')})
+    assert _unwrap_list(escaped['body'], depth) == f'raw{seal.ESCAPE}{seal.TOKEN_START}'

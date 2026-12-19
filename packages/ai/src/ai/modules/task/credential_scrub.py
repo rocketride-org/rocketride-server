@@ -1054,15 +1054,47 @@ def _engine_cut_members(trace: Any) -> List[str]:
     return cut
 
 
-def _walk(value: Any, forms: Sequence[str]) -> Any:
+def _walk(value: Any, forms: Sequence[str], leaf: Optional[Callable[[str], str]] = None) -> Any:
     """``value`` with every text inside it masked: mappings' keys and values, and lists, walked."""
+    mask_val = leaf or (lambda text: _mask_with(text, forms) if text else text)
     if isinstance(value, str):
-        return _mask_with(value, forms) if value else value
-    if isinstance(value, Mapping):
-        return {_walk(name, forms): _walk(item, forms) for name, item in value.items()}
-    if isinstance(value, list):
-        return [_walk(item, forms) for item in value]
-    return value
+        return mask_val(value)
+    if not isinstance(value, (Mapping, list)):
+        return value
+    root: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    stack: List[Tuple[Any, Any]] = [(value, root)]
+    while stack:
+        src, dst = stack.pop()
+        if isinstance(src, Mapping):
+            for name, item in src.items():
+                key = _mask_with(name, forms) if isinstance(name, str) and name else name
+                if isinstance(item, str):
+                    dst[key] = mask_val(item)
+                elif isinstance(item, Mapping):
+                    child: Dict[Any, Any] = {}
+                    dst[key] = child
+                    stack.append((item, child))
+                elif isinstance(item, list):
+                    child_list: List[Any] = [None] * len(item)
+                    dst[key] = child_list
+                    stack.append((item, child_list))
+                else:
+                    dst[key] = item
+        else:
+            for idx, item in enumerate(src):
+                if isinstance(item, str):
+                    dst[idx] = mask_val(item)
+                elif isinstance(item, Mapping):
+                    child = {}
+                    dst[idx] = child
+                    stack.append((item, child))
+                elif isinstance(item, list):
+                    child_list = [None] * len(item)
+                    dst[idx] = child_list
+                    stack.append((item, child_list))
+                else:
+                    dst[idx] = item
+    return root
 
 
 def mask(text: Any, control_keys: Iterable[str]) -> Any:
@@ -1214,27 +1246,20 @@ def mask_answer(body: Any, forms: Sequence[str]) -> Any:
     if not forms:
         return body
 
-    def walk(value: Any) -> Any:
-        if isinstance(value, str):
-            if not value:
-                return value
-            # JSON text may open after whitespace, as json.loads reads it
-            if value.lstrip()[:1] in '{[':
-                try:
-                    json.loads(value)
-                except ValueError:
-                    return _mask_with(value, forms)
-                return _mask_json_text(value, forms)
-            return _mask_with(value, forms)
-        if isinstance(value, Mapping):
-            # A key is masked as text: a held value used as a key reaches nobody either
-            return {_walk(name, forms): walk(item) for name, item in value.items()}
-        if isinstance(value, list):
-            return [walk(item) for item in value]
-        return value
+    def mask_leaf(text: str) -> str:
+        if not text:
+            return text
+        # JSON text may open after whitespace, as json.loads reads it
+        if text.lstrip()[:1] in '{[':
+            try:
+                json.loads(text)
+            except ValueError:
+                return _mask_with(text, forms)
+            return _mask_json_text(text, forms)
+        return _mask_with(text, forms)
 
     try:
-        return walk(body)
+        return _walk(body, forms, leaf=mask_leaf)
     except Exception as e:
         raise MaskingFailed(type(e).__name__) from None
 

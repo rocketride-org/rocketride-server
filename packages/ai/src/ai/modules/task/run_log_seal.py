@@ -133,11 +133,41 @@ def client_text(text: str) -> str:
 def _walk(value: Any, change: Callable[[str], str]) -> Any:
     if isinstance(value, str):
         return change(value)
-    if isinstance(value, Mapping):
-        return {name: _walk(item, change) for name, item in value.items()}
-    if isinstance(value, list):
-        return [_walk(item, change) for item in value]
-    return value
+    if not isinstance(value, (Mapping, list)):
+        return value
+    root: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    stack: List[Tuple[Any, Any]] = [(value, root)]
+    while stack:
+        src, dst = stack.pop()
+        if isinstance(src, Mapping):
+            for name, item in src.items():
+                if isinstance(item, str):
+                    dst[name] = change(item)
+                elif isinstance(item, Mapping):
+                    child: Dict[Any, Any] = {}
+                    dst[name] = child
+                    stack.append((item, child))
+                elif isinstance(item, list):
+                    child_list: List[Any] = [None] * len(item)
+                    dst[name] = child_list
+                    stack.append((item, child_list))
+                else:
+                    dst[name] = item
+        else:
+            for idx, item in enumerate(src):
+                if isinstance(item, str):
+                    dst[idx] = change(item)
+                elif isinstance(item, Mapping):
+                    child = {}
+                    dst[idx] = child
+                    stack.append((item, child))
+                elif isinstance(item, list):
+                    child_list = [None] * len(item)
+                    dst[idx] = child_list
+                    stack.append((item, child_list))
+                else:
+                    dst[idx] = item
+    return root
 
 
 def is_sealed_record(record: Any) -> bool:
@@ -217,18 +247,46 @@ def backstop(value: Any) -> Any:
     """
     if isinstance(value, str):
         return TOKEN.sub(MASK, value) if TOKEN_START in value else value
-    if isinstance(value, Mapping):
-        changed = None
-        for name, item in value.items():
-            new = backstop(item)
-            if new is not item:
-                changed = dict(value) if changed is None else changed
-                changed[name] = new
-        return value if changed is None else changed
-    if isinstance(value, list):
-        items = [backstop(item) for item in value]
-        return value if all(new is old for new, old in zip(items, value)) else items
-    return value
+    if not isinstance(value, (Mapping, list)):
+        return value
+
+    def _entries(container: Any):
+        return iter(container.items()) if isinstance(container, Mapping) else enumerate(container)
+
+    # Iterative post-order walk preserving copy-on-write identity:
+    # frame = [orig, entries_iter, copy_or_none, pending_key, pending_child]
+    stack: List[List[Any]] = [[value, _entries(value), None, None, None]]
+    while True:
+        frame = stack[-1]
+        orig, it, copy_obj, _, _ = frame
+        try:
+            key, item = next(it)
+        except StopIteration:
+            result = orig if copy_obj is None else copy_obj
+            stack.pop()
+            if not stack:
+                return result
+            parent = stack[-1]
+            p_orig, _, p_copy, p_key, p_child = parent
+            if result is not p_child:
+                if p_copy is None:
+                    p_copy = dict(p_orig) if isinstance(p_orig, Mapping) else list(p_orig)
+                    parent[2] = p_copy
+                p_copy[p_key] = result
+            continue
+
+        if isinstance(item, str):
+            if TOKEN_START in item:
+                new_item = TOKEN.sub(MASK, item)
+                if new_item is not item:
+                    if copy_obj is None:
+                        copy_obj = dict(orig) if isinstance(orig, Mapping) else list(orig)
+                        frame[2] = copy_obj
+                    copy_obj[key] = new_item
+        elif isinstance(item, (Mapping, list)):
+            frame[3] = key
+            frame[4] = item
+            stack.append([item, _entries(item), None, None, None])
 
 
 # ==== Sealing and opening =====================================================
@@ -313,24 +371,58 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
     Returns:
         The two copies; the same object for a copy where nothing changed.
     """
-    if isinstance(value, str):
-        spans = held_spans(value, forms) if forms and value else []
+    def _seal_str(text: str) -> Tuple[str, str]:
+        spans = held_spans(text, forms) if forms and text else []
         if not spans:
-            return value, escape(value)
-        return replace_spans(value, spans, lambda _held: MASK), replace_spans(value, spans, seal, escape)
-    if isinstance(value, Mapping):
-        client: Dict[Any, Any] = {}
-        stored: Dict[Any, Any] = {}
-        for name, item in value.items():
-            # A key holding a held value is masked in both copies: readers never unseal a key
-            spans = held_spans(name, forms) if forms and isinstance(name, str) and name else []
-            key = replace_spans(name, spans, lambda _held: MASK) if spans else name
-            client[key], stored[key] = seal_copies(item, forms, seal)
-        return client, stored
-    if isinstance(value, list):
-        pairs = [seal_copies(item, forms, seal) for item in value]
-        return [pair[0] for pair in pairs], [pair[1] for pair in pairs]
-    return value, value
+            return text, escape(text)
+        return replace_spans(text, spans, lambda _held: MASK), replace_spans(text, spans, seal, escape)
+
+    if isinstance(value, str):
+        return _seal_str(value)
+    if not isinstance(value, (Mapping, list)):
+        return value, value
+
+    root_c: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    root_s: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    stack: List[Tuple[Any, Any, Any]] = [(value, root_c, root_s)]
+    while stack:
+        src, dst_c, dst_s = stack.pop()
+        if isinstance(src, Mapping):
+            for name, item in src.items():
+                # A key holding a held value is masked in both copies: readers never unseal a key
+                spans = held_spans(name, forms) if forms and isinstance(name, str) and name else []
+                key = replace_spans(name, spans, lambda _held: MASK) if spans else name
+                if isinstance(item, str):
+                    dst_c[key], dst_s[key] = _seal_str(item)
+                elif isinstance(item, Mapping):
+                    child_c: Dict[Any, Any] = {}
+                    child_s: Dict[Any, Any] = {}
+                    dst_c[key], dst_s[key] = child_c, child_s
+                    stack.append((item, child_c, child_s))
+                elif isinstance(item, list):
+                    list_c: List[Any] = [None] * len(item)
+                    list_s: List[Any] = [None] * len(item)
+                    dst_c[key], dst_s[key] = list_c, list_s
+                    stack.append((item, list_c, list_s))
+                else:
+                    dst_c[key] = dst_s[key] = item
+        else:
+            for idx, item in enumerate(src):
+                if isinstance(item, str):
+                    dst_c[idx], dst_s[idx] = _seal_str(item)
+                elif isinstance(item, Mapping):
+                    child_c = {}
+                    child_s = {}
+                    dst_c[idx], dst_s[idx] = child_c, child_s
+                    stack.append((item, child_c, child_s))
+                elif isinstance(item, list):
+                    list_c = [None] * len(item)
+                    list_s = [None] * len(item)
+                    dst_c[idx], dst_s[idx] = list_c, list_s
+                    stack.append((item, list_c, list_s))
+                else:
+                    dst_c[idx] = dst_s[idx] = item
+    return root_c, root_s
 
 
 def escape_record(record: Any) -> Any:
