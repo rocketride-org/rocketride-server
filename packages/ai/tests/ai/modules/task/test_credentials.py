@@ -3407,6 +3407,34 @@ async def test_no_keyring_on_the_server_is_said_to_anyone(catalog, engines, stor
     assert [entry['reason'] for entry in _wire(refused.value)['missing']] == [REASON_NO_KEYRING]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('where', ['ladder', 'connection_id'])
+async def test_a_damaged_keyring_refuses_with_auth_required_and_no_host_path(catalog, engines, stores, keyring, where):
+    """A keyring fault becomes TASK_AUTH_REQUIRED and never exposes the server's keyring path."""
+    from ai.credentials.credentials_file import CredentialsFileError
+    from ai.modules.task.task_credentials import REASON_KEYRING_UNAVAILABLE
+
+    path = '/srv/secret-host-path/credentials.key'
+    if where == 'ladder':
+        keyring.choice = lambda **kw: (_ for _ in ()).throw(
+            CredentialsFileError(f'The keyring key file {path} is missing')
+        )
+    else:
+        row = AccountRef('row-t', 'team', 'qdrant', 'team-store', '', {}, ALLOWED)
+        keyring.rows[row.row_id] = row
+        keyring.choose('team', 'team-1', 'store_1', row.row_id, key='acme.docBrain')
+        keyring.connection_id = lambda row_id: (_ for _ in ()).throw(
+            CredentialsFileError(f'The keyring key file {path} is missing')
+        )
+
+    with pytest.raises(TaskError) as refused:
+        await _team_run(_proxied(), trigger='manual')
+
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    assert path not in str(refused.value)
+    assert [entry['reason'] for entry in _wire(refused.value)['missing']] == [REASON_KEYRING_UNAVAILABLE]
+
+
 #: The team's connection, for another url than the collection the node names.
 TEAM_ELSEWHERE = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {'url': 'https://t.example.com'}, ALLOWED)
 

@@ -160,6 +160,7 @@ REASON_NOT_CHOSEN = 'no connection chosen'
 REASON_CHOICE_UNUSABLE = 'chosen connection no longer usable'
 REASON_NONE = 'no credential of this type'
 REASON_NO_KEYRING = 'no keyring on this server'
+REASON_KEYRING_UNAVAILABLE = 'server keyring is unavailable'
 REASON_NEEDS_ACCESS = 'needs additional access'
 REASON_LISTS_NOTHING = 'chosen connection lists no target for a per-call scope'
 #: The one reason a refusal gives for a node whose ladder is not the person told's (another person's run, or a
@@ -2586,6 +2587,8 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
             seen = await levels_seen(told) if own else frozenset()
         return own and (account.scope, owners.get(account.scope) or '') in seen
 
+    from ai.credentials.credentials_file import CredentialsError
+
     for node_id, decl, scopes, value, stored in resolved_nodes:
         # Step 6: the row the ladder gives the person for it, kept with its
         # scopes and value as one record; a node with none joins the
@@ -2598,6 +2601,9 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
         except CredentialMissing as exc:
             own_word = own or exc.entry.get('reason') == REASON_NO_KEYRING
             missing.append(exc.asking(scopes) if own_word else unavailable(node_id, decl, scopes))
+            continue
+        except CredentialsError:
+            missing.append(CredentialMissing(node_id, decl.type, REASON_KEYRING_UNAVAILABLE).asking(scopes))
             continue
 
         # The connection is the one the node's config names (``matches``): a
@@ -2663,10 +2669,26 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
     # once no node is missing, so a keyring that cannot say (a file keyring whose key cannot
     # be read) never hides the refusal above; it fails the run on its own
     for node_id, resolved in list(credentials.items()):
-        connection = await connection_id_of(resolved.account.row_id)
+        try:
+            connection = await connection_id_of(resolved.account.row_id)
+        except CredentialsError:
+            missing.append(
+                CredentialMissing(node_id, resolved.value['type'], REASON_KEYRING_UNAVAILABLE).asking(resolved.scopes)
+            )
+            continue
         if connection is not None:
             value = with_connection(resolved.value, connection, resolved.account)
             credentials[node_id] = NodeCredential(resolved.account, resolved.scopes, value)
+    if missing:
+        for entry in missing:
+            entry['text'] = missing_text(entry)
+        nodes = ', '.join(entry['text'] for entry in missing)
+        raise TaskError(
+            TaskError.AUTH_REQUIRED,
+            f'The pipeline needs a credential for {nodes}',
+            missing=missing,
+            pipelineKey=key,
+        )
 
     # Step 8: every node's record at once, as a new dict. Each node's scopes
     # lie within what its connection allows (Step 6, ``needs_beyond``), the
