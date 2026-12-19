@@ -30,11 +30,12 @@ import rocketlib
 from rocketlib.config import resolveConfig
 
 from ai.common.llm_base import LLMBase
-from ai.common.schema import Question
+from ai.common.schema import Doc, Question
 from nodes.core import gemini_http
 from rocketlib.testing.credentials import StandInServer
 
 pytest.importorskip('google.genai')
+errors = pytest.importorskip('google.genai.errors')
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llm_vision_gemini'
 LOGICAL_TYPE = 'rocketride.image_vision_gemini'
@@ -152,3 +153,81 @@ def test_a_failed_call_is_answered_with_the_nodes_sentence_and_nothing_of_the_pr
     # The provider's words are in the run log alone, sanitized: its sentence is there, the key is not
     (logged,) = [line for line in warned if 'the call failed' in line]
     assert words in logged and MASKED not in logged, logged
+
+
+#: The part of a key and the token in a URL's query a provider error names; no warning may show them.
+ECHOED = 'abc***xyz'
+TOKEN = 'tok3nVALUE9'
+
+#: A 403 as google-genai raises it, its message naming a masked key and a URL with a token in its query.
+REFUSAL = {
+    'error': {
+        'code': 403,
+        'message': (
+            f'Project proj_Ab12Cd may not use this model with key AIza{ECHOED}. See '
+            f'https://generativelanguage.googleapis.com/v1beta/models?token={TOKEN} for details.'
+        ),
+        'status': 'PERMISSION_DENIED',
+    }
+}
+
+
+def _shown(text):
+    """The parts of the provider's key, URL or token that ``text`` still carries."""
+    return [part for part in (ECHOED, TOKEN, 'generativelanguage.googleapis.com') if part in text]
+
+
+def _failing_node(monkeypatch, warned, **instance):
+    """A node whose question fails with the SDK's 403, its warnings collected in ``warned``; and its module."""
+    monkeypatch.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda *_: None))
+    package = f'_vision_gemini_errors_{uuid.uuid4().hex[:8]}'
+    spec = importlib.util.spec_from_file_location(
+        package, NODE_DIR / '__init__.py', submodule_search_locations=[str(NODE_DIR)]
+    )
+    monkeypatch.setitem(sys.modules, package, importlib.util.module_from_spec(spec))
+    spec.loader.exec_module(sys.modules[package])
+    module = importlib.import_module(f'{package}.IInstance')
+    monkeypatch.setattr(module, 'warning', lambda message, *a, **kw: warned.append(str(message)))
+
+    def fail(question):
+        """The node's question failing with the SDK's error."""
+        raise errors.ClientError(403, REFUSAL)
+
+    node_class = type(
+        'Node',
+        (module.IInstance,),
+        {'settings': SimpleNamespace(prompt='What is in this image?'), 'preventDefault': lambda self: None},
+    )
+    node = node_class.__new__(node_class)
+    node.instance = SimpleNamespace(**instance)
+    node._question = fail
+    return module, node
+
+
+def test_a_warning_shows_the_error_sanitized(monkeypatch):
+    """A failed document's warning carries the error's words, with no masked key, URL or token in them."""
+    warned: list[str] = []
+    written = []
+    _, node = _failing_node(monkeypatch, warned, writeDocuments=written.append)
+
+    node.writeDocuments([Doc(type='Image', page_content='AAAA')])
+
+    assert written == [], 'a failed document wrote an answer'
+    assert len(warned) == 1 and 'may not use this model' in warned[0], warned
+    assert _shown(warned[0]) == [], warned[0]
+
+
+def test_an_image_lane_warning_shows_the_error_sanitized(monkeypatch):
+    """A failed frame on the image lane warns with the error's words, with no masked key, URL or token in them."""
+    warned: list[str] = []
+    written = []
+    module, node = _failing_node(monkeypatch, warned, writeText=written.append)
+
+    # One whole frame: its begin, its bytes, its end, where the node asks its question
+    node.writeImage(module.AVI_ACTION.BEGIN, 'image/png', b'')
+    node.writeImage(module.AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
+    node.writeImage(module.AVI_ACTION.END, 'image/png', b'')
+
+    assert written == [], 'a failed frame wrote an answer'
+    assert len(warned) == 1 and 'may not use this model' in warned[0], warned
+    assert _shown(warned[0]) == [], warned[0]
