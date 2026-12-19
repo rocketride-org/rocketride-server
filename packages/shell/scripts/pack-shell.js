@@ -299,6 +299,33 @@ function demoteTypeOnlyValueExports(dtsText, runtimeValues) {
 }
 
 /**
+ * Builds the published `shell.d.ts` from a frozen contract snapshot and the
+ * runtime value exports of `src/index.ts`: demotes non-runtime inlined value
+ * declarations to `export type` and appends `SHELL_API_VERSION` (which lives
+ * outside `api.ts` so freezes never self-invalidate, yet ships at runtime in
+ * `dist/index.js`).
+ *
+ * @param {string} frozenText - Frozen contract snapshot (`vN.d.ts`).
+ * @param {Set<string>} runtimeValues - Runtime value export names of `src/index.ts`.
+ * @returns {string} The published `shell.d.ts` text.
+ */
+function buildShellDts(frozenText, runtimeValues) {
+	let out = demoteTypeOnlyValueExports(frozenText, runtimeValues);
+	if (runtimeValues.has('SHELL_API_VERSION')) {
+		const sf = ts.createSourceFile('shell.d.ts', out, ts.ScriptTarget.Latest, false);
+		const alreadyDeclared = sf.statements.some(
+			(st) =>
+				ts.isVariableStatement(st) &&
+				st.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === 'SHELL_API_VERSION')
+		);
+		if (!alreadyDeclared) {
+			out = `${out.trimEnd()}\nexport declare const SHELL_API_VERSION: number;\n`;
+		}
+	}
+	return out;
+}
+
+/**
  * Finds the newest frozen shell-api snapshot (vN.d.ts with the highest N).
  *
  * @returns {{ file: string, version: number }} Snapshot path + version.
@@ -406,7 +433,7 @@ async function packShell(options = {}) {
 	const frozen = newestFrozenContract();
 	const runtimeValues = collectValueExports(path.join(SRC_DIR, 'index.ts'));
 	const frozenText = fs.readFileSync(frozen.file, 'utf8');
-	fs.writeFileSync(path.join(STAGE_DIR, 'shell.d.ts'), demoteTypeOnlyValueExports(frozenText, runtimeValues));
+	fs.writeFileSync(path.join(STAGE_DIR, 'shell.d.ts'), buildShellDts(frozenText, runtimeValues));
 	fs.copyFileSync(path.join(SRC_DIR, 'themes', 'rocketride-default.css'), path.join(STAGE_DIR, 'tokens.css'));
 
 	// step: vendor the in-repo SDK at node_modules/rocketride — its publish
@@ -523,7 +550,7 @@ async function packShell(options = {}) {
 	log('pack-shell: workspace relinked');
 }
 
-module.exports = { packShell, loadTypeScript, collectValueExports, demoteTypeOnlyValueExports };
+module.exports = { packShell, loadTypeScript, collectValueExports, demoteTypeOnlyValueExports, buildShellDts };
 
 // Direct invocation (node pack-shell.js) still works for ad-hoc runs.
 if (require.main === module) {

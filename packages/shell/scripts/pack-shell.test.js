@@ -11,7 +11,7 @@ const path = require('node:path');
 
 const APP_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(APP_ROOT, '..', '..');
-const { loadTypeScript, collectValueExports, demoteTypeOnlyValueExports } = require('./pack-shell');
+const { loadTypeScript, collectValueExports, demoteTypeOnlyValueExports, buildShellDts } = require('./pack-shell');
 const ts = loadTypeScript();
 
 function typeCheck(files) {
@@ -159,4 +159,29 @@ test('collectValueExports: excludes import type, export type, and type-only re-e
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test('buildShellDts: declares SHELL_API_VERSION to match dist/index.js', () => {
+	const runtimeValues = collectValueExports(path.join(APP_ROOT, 'src', 'index.ts'));
+	assert.ok(runtimeValues.has('SHELL_API_VERSION'));
+
+	const versionsDir = path.join(APP_ROOT, 'contract', 'versions');
+	const newest = fs
+		.readdirSync(versionsDir)
+		.map((n) => /^v(\d+)\.d\.ts$/.exec(n))
+		.filter(Boolean)
+		.map((m) => Number(m[1]))
+		.sort((a, b) => b - a)[0];
+	const frozen = fs.readFileSync(path.join(versionsDir, `v${newest}.d.ts`), 'utf8');
+	const app = "import { SHELL_API_VERSION } from 'shell';\nexport const v: number = SHELL_API_VERSION;\n";
+
+	// Raw frozen contract omits SHELL_API_VERSION (TS2305).
+	const rawDiags = typeCheck({ 'shell.d.ts': frozen, 'app.ts': app });
+	assert.ok(rawDiags.some((d) => d.code === 2305), `expected TS2305 on raw v${newest}.d.ts`);
+
+	// Published shell.d.ts built by pack-shell declares SHELL_API_VERSION cleanly.
+	const shellDts = buildShellDts(frozen, runtimeValues);
+	assert.deepEqual(typeCheck({ 'shell.d.ts': shellDts, 'app.ts': app }), []);
+	// Idempotent if called again on output that already declares SHELL_API_VERSION.
+	assert.equal(buildShellDts(shellDts, runtimeValues), shellDts);
 });
