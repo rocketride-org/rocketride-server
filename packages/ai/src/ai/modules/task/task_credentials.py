@@ -100,6 +100,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple, Union
 
@@ -154,6 +155,12 @@ APP_KEY_PREFIX = 'app:'
 #: never be kept, so a run whose key is longer is refused (``rrext_credentials``
 #: holds a key it is given to the same length).
 MAX_PIPELINE_KEY = 255
+
+#: The longest component id a keyring keeps a connection choice under: the SaaS
+#: store's column (the file keyring keeps 256). A choice under a longer id is
+#: refused by ``rrext_credentials`` ``choose``, so validate, start and publish
+#: refuse a credentialed node with a longer id too.
+MAX_NODE_ID = 128
 
 #: Why a node cannot run, as a refusal's ``missing`` entry says it.
 REASON_NOT_CHOSEN = 'no connection chosen'
@@ -1657,6 +1664,116 @@ def overlong_key(key: str) -> Optional[str]:
     )
 
 
+def overlong_node_id(node_id: str) -> Optional[str]:
+    """
+    Why no choice can be kept under a node id: longer than a keyring keeps (:data:`MAX_NODE_ID`).
+
+    One text for validate, publish and a run's refusal, all made before any keyring is read.
+
+    Args:
+        node_id: A component id.
+
+    Returns:
+        The refusal's text, or None for an id a keyring keeps.
+    """
+    if len(node_id) <= MAX_NODE_ID:
+        return None
+    return (
+        f'Node "{node_id}" has an id of {len(node_id)} characters, longer than the {MAX_NODE_ID} '
+        'a keyring keeps for connection choices: use a shorter component id'
+    )
+
+
+def overlong_node_errors(components: Any) -> List[Dict[str, Any]]:
+    """
+    One ``{id, message}`` entry per credentialed component whose id exceeds :data:`MAX_NODE_ID`.
+
+    Args:
+        components: The pipeline's ``components`` list.
+
+    Returns:
+        The entries, in pipeline order.
+    """
+    problems: List[Dict[str, Any]] = []
+    for component in components if isinstance(components, list) else []:
+        if not isinstance(component, Mapping):
+            continue
+        node_id, provider = component.get('id'), component.get('provider')
+        if not isinstance(node_id, str) or not node_id or not isinstance(provider, str) or not provider:
+            continue
+        overlong = overlong_node_id(node_id)
+        if not overlong:
+            continue
+        try:
+            decl = node_credential(provider, component.get('config'))
+        except ValueError:
+            continue
+        if decl is not None:
+            problems.append({'id': node_id, 'message': overlong})
+    return problems
+
+
+def _endpoint_identity(url: str) -> Tuple[Any, ...]:
+    """Normalized URL endpoint tuple (case-insensitive scheme/host, default port stripped, no trailing slash)."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return (url,)
+    scheme = parts.scheme.lower()
+    if port == {'https': 443, 'http': 80}.get(scheme):
+        port = None
+    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
+
+
+def connection_owned_problems(provider: str, stored: Mapping[str, Any], node_id: str) -> List[str]:
+    """Refusals for top-level node fields marked ``connectionOwned`` overridden while running in connection mode."""
+    schema = node_config.node_schema(provider)
+    props = schema.get('properties') if isinstance(schema, Mapping) else None
+    if not isinstance(props, list):
+        return []
+    problems: List[str] = []
+    for prop in props:
+        if not isinstance(prop, Mapping):
+            continue
+        message = prop.get('connectionOwned')
+        path = prop.get('path') or prop.get('name')
+        if not isinstance(message, str) or not message or not isinstance(path, str) or not path:
+            continue
+        raw = _config_value(stored, path)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        value, default = raw.strip(), str(prop.get('default') or '').strip()
+        if default:
+            is_url = default.lower().startswith(('http://', 'https://'))
+            if (_endpoint_identity(value) == _endpoint_identity(default)) if is_url else (value == default):
+                continue
+        problems.append(f'Node "{node_id}": {message}')
+    return problems
+
+
+def connection_owned_errors(components: Any) -> List[Dict[str, Any]]:
+    """One ``{id, message}`` entry per credentialed component overriding a ``connectionOwned`` field."""
+    problems: List[Dict[str, Any]] = []
+    for comp in components if isinstance(components, list) else []:
+        if not isinstance(comp, Mapping):
+            continue
+        node_id, provider, stored = comp.get('id'), comp.get('provider'), comp.get('config')
+        if not isinstance(node_id, str) or not node_id or not isinstance(provider, str) or not provider:
+            continue
+        if stored is not None and not isinstance(stored, Mapping):
+            continue
+        try:
+            decl = node_credential(provider, stored)
+        except ValueError:
+            continue
+        if decl is not None:
+            problems.extend(
+                {'id': node_id, 'message': msg} for msg in connection_owned_problems(provider, stored or {}, node_id)
+            )
+    return problems
+
+
 def is_dev_key(key: Any) -> bool:
     """
     Whether a pipeline key is a dev pipeline's: one person's unpublished work.
@@ -1872,7 +1989,13 @@ def pipeline_requirements(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
             continue
         node_id = component.get('id')
         provider = component.get('provider')
-        if not isinstance(node_id, str) or not node_id or not isinstance(provider, str) or node_id in found:
+        if (
+            not isinstance(node_id, str)
+            or not node_id
+            or not isinstance(provider, str)
+            or node_id in found
+            or overlong_node_id(node_id)
+        ):
             continue
         stored = component.get('config')
         try:
@@ -2115,8 +2238,17 @@ async def check_credentials(
 
         # Step 3: an id a run's address refuses (one dot-free segment) is
         # validate's own error (component_checks.component_problems), in the start's
-        # words; its connection is never looked up
+        # words; its connection is never looked up. An id longer than a keyring
+        # keeps cannot have a choice saved under it either
         if not SEGMENT_PATTERN.fullmatch(node_id):
+            continue
+        overlong_node = overlong_node_id(node_id)
+        if overlong_node:
+            errors.append({'id': node_id, 'message': overlong_node})
+            continue
+        owned_problems = connection_owned_problems(provider, stored or {}, node_id)
+        if owned_problems:
+            errors.extend({'id': node_id, 'message': msg} for msg in owned_problems)
             continue
 
         readable.append((node_id, decl, scopes, stored or {}, entry))
@@ -2535,6 +2667,12 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
             raise ValueError(declared_wrongly(provider, exc)) from None
         if decl is None:
             continue
+        overlong_node = overlong_node_id(node_id)
+        if overlong_node:
+            raise TaskError(TaskError.INVALID_ARGUMENT, overlong_node, field='nodeId')
+        owned_problems = connection_owned_problems(provider, stored, node_id)
+        if owned_problems:
+            raise TaskError(TaskError.INVALID_ARGUMENT, owned_problems[0], field=node_id)
 
         # Step 3: its scopes, from its config as the .pipe stores it (rule 6),
         # read before any keyring is

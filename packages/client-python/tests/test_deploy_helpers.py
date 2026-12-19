@@ -235,3 +235,46 @@ def test_app_deploy_stops_early_on_a_blank_key(apikey, capsys):
         assert asyncio.run(app.run_app(args)) == 1
     connect.assert_not_called()
     assert NO_DEPLOY_APIKEY_MESSAGE in capsys.readouterr().err
+
+
+def test_app_deploy_reports_registry_version_in_text_and_json(capsys):
+    import json
+
+    from rocketride.cli.commands import app
+
+    fake_client = SimpleNamespace(
+        deploy=SimpleNamespace(
+            add_app=mock.AsyncMock(
+                return_value={
+                    'artifact': {
+                        'registryVersion': 3,
+                        'appVersion': '1.2.0',
+                        'buildStatus': 'queued',
+                    }
+                }
+            )
+        )
+    )
+    base = dict(
+        app_subcommand='deploy',
+        uri='https://deploy.test',
+        apikey='k',
+        folder='app',
+        workspace='.',
+        comment=None,
+        verbose=False,
+    )
+    with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=fake_client)):
+        assert asyncio.run(app.run_app(SimpleNamespace(**base, json=None))) == 0
+        text = capsys.readouterr().out
+        assert 'Deployed app version v3 (app 1.2.0); server build queued' in text
+        assert 'v?' not in text
+
+        assert asyncio.run(app.run_app(SimpleNamespace(**base, json='-'))) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload == {
+            'registryVersion': 3,
+            'version': 3,
+            'appVersion': '1.2.0',
+            'buildStatus': 'queued',
+        }

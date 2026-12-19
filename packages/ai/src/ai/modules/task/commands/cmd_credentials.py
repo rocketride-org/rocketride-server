@@ -190,6 +190,7 @@ from ai.common.scopes import is_scope_pattern, scope_pattern_problem, target_ref
 
 from ..address import in_endpoint_scope, validate_segment
 from ..task_credentials import (
+    MAX_NODE_ID,
     MAX_PIPELINE_KEY,
     SHORT_NAME,
     is_dev_key,
@@ -240,7 +241,7 @@ _MAX_ID = 256
 #: columns hold 255 and 128; the file keyring's, 512 and 256). The key's
 #: limit is the run's own, so a key the run refuses is one no one can choose for
 _MAX_AGENT_KEY = MAX_PIPELINE_KEY
-_MAX_NODE_ID = 128
+_MAX_NODE_ID = MAX_NODE_ID
 
 #: The request's argument for each field a keyring names in a refusal (the
 #: file keyring's ``CredentialsInvalid.field``)

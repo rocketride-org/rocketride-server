@@ -52,8 +52,24 @@ export interface KeyframeOpenFrame {
 	id: number | string;
 	component?: string;
 	doc?: string;
+	/** Begin-event continuum seq — the trace's permanent identity. */
+	beginSeq?: number;
+	beginTime?: number;
+	calls?: number;
 	enterTime?: number;
 	enterSeq?: number;
+	/** Segment ids that contain this trace's events (sparse expand list). */
+	touched?: number[];
+}
+
+/** One open-trace entry inside a keyframe (in-flight trace identity + counts). */
+export interface KeyframeOpenTrace {
+	id: number | string;
+	doc?: string;
+	/** Begin-event continuum seq — the trace's permanent identity. */
+	beginSeq?: number;
+	beginTime?: number;
+	calls?: number;
 	/** Segment ids that contain this trace's events (sparse expand list). */
 	touched?: number[];
 }
@@ -82,6 +98,7 @@ export interface SegmentKeyframe {
 	/** Full status snapshot at the boundary — the status delta base. */
 	status: Record<string, unknown>;
 	byPipe: Record<string, string[]>;
+	openTraces?: KeyframeOpenTrace[];
 	openFrames: KeyframeOpenFrame[];
 	closedRecent: KeyframeClosedTrace[];
 	console: { lines: string[]; truncated: boolean };

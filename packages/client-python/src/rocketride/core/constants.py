@@ -83,6 +83,11 @@ CONST_WS_PING_INTERVAL = 15
 # the connection is considered dead and will be closed
 CONST_WS_PING_TIMEOUT = 300
 
+# WebSocket close handshake timeout in seconds (matches the TS SDK's 500 ms
+# close fallback so disconnect()/detach() against a hung peer returns promptly
+# after deauth rather than blocking up to CONST_SOCKET_TIMEOUT).
+CONST_WS_CLOSE_TIMEOUT = 0.5
+
 # The largest WebSocket message the server takes and may send, in bytes: its
 # CONST_WEB_WS_MAX_SIZE (250 MiB). The server closes the connection (code 1009) on
 # a larger one. One value with the server and the TypeScript SDK

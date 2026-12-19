@@ -31,7 +31,7 @@
  */
 
 import { DataPipe, RocketRideClient } from '../src/client/client';
-import { CONNECTIONS_LANDING_SECTION, CommandException, DAPException, PipeException, agentConnectionsSection } from '../src/client/exceptions';
+import { CONNECTIONS_LANDING_SECTION, CommandException, ConnectionException, DAPException, PipeException, agentConnectionsSection } from '../src/client/exceptions';
 import { Question } from '../src/client/schema/Question';
 
 /** A client stub: enough surface for DataPipe.open(), no transport. */
@@ -318,5 +318,23 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect(caught).not.toBeInstanceOf(CommandException);
 		expect((caught as Error).message).toContain('getTaskToken');
 		expect(sent).toBe(0);
+	});
+
+	it('ping(), validate(), restart(), and setEvents() preserve ConnectionException on transport loss', async () => {
+		const client = new RocketRideClient({ env: {} });
+		const drop = new ConnectionException({ message: 'Connection closed unexpectedly' });
+		(client as unknown as Record<string, unknown>).request = async () => {
+			throw drop;
+		};
+
+		for (const call of [
+			() => client.ping(),
+			() => client.validate({ pipeline: { schema: 2, components: [] } }),
+			() => client.restart({ token: 'tk', projectId: 'p', source: 's', pipeline: {} }),
+			() => client.setEvents('tk', ['apaevt_status_update']),
+		]) {
+			const caught = await call().catch((e: unknown) => e);
+			expect(caught).toBe(drop);
+		}
 	});
 });

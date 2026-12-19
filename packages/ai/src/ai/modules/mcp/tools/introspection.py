@@ -113,13 +113,11 @@ async def _describe_component(client, tasks, args: Dict[str, Any]) -> dict:
 
 async def _validate_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
     pipeline = load_pipeline(args)  # raises ValueError -> normalized by the dispatch layer
-    # The engine requires the {'pipeline': {...}} envelope and treats a missing
-    # version as legacy v0; add both the same way /pipe/validate does, but never
-    # double-wrap an already-enveloped config.
-    if isinstance(pipeline.get('pipeline'), dict):
-        payload = pipeline
-    else:
-        payload = {'pipeline': {**pipeline, 'version': pipeline.get('version', 1)}}
+    # load_pipeline already unwrapped at most one {'pipeline': {...}} envelope;
+    # wrap once for the engine (defaulting version to 1) so rrext_validate's
+    # single unwrap hands the engine the exact same shape load_pipeline produced
+    # and a doubly wrapped caller input is rejected instead of peeled twice.
+    payload = {'pipeline': {**pipeline, 'version': pipeline.get('version', 1)}}
     validated, err = await engine_call(client.validate(payload), 'validate_pipeline')
     if err:
         return err

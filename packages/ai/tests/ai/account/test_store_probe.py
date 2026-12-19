@@ -613,6 +613,97 @@ def test_filesystem_probe_that_gets_no_answer_in_time_is_unreachable_and_does_no
     assert seconds < 2, seconds
 
 
+@pytest.mark.full
+def test_filesystem_constructor_does_not_resolve_and_probe_bounds_a_hung_resolve(tmp_path, monkeypatch):
+    """FilesystemStore.__init__ does no filesystem I/O; a hung Path.resolve() is bounded by probe()'s timeout."""
+    monkeypatch.setattr(filesystem_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
+    release = threading.Event()
+    target = tmp_path / 'hung' / 'store'
+    real_resolve = Path.resolve
+
+    def slow_resolve(self, *args, **kwargs):
+        if self == target:
+            release.wait(5)
+            raise OSError('hung mount')
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', slow_resolve)
+    try:
+        started = time.monotonic()
+        store = FilesystemStore(f'filesystem://{target.as_posix()}')
+        assert time.monotonic() - started < 2
+
+        refusal, seconds = _refusal_with_a_call_still_blocked(store, release)
+        assert refusal.missing is False
+        assert refusal.what == f'The store folder {target}'
+        assert refusal.reason == "no answer within 0.2 s, the start-up check's limit"
+        assert seconds < 2, seconds
+    finally:
+        release.set()
+
+
+def test_filesystem_probe_and_sweeper_convert_symlink_loop_runtime_error(tmp_path, monkeypatch):
+    """A symlink-loop RuntimeError from Path.resolve() becomes StoreUnavailable and never crashes the sweeper."""
+    target = tmp_path / 'loop' / 'store'
+    real_resolve = Path.resolve
+    thread_errors = []
+
+    def loop_resolve(self, *args, **kwargs):
+        if self == target:
+            raise RuntimeError(f'Symlink loop from {self}')
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', loop_resolve)
+    monkeypatch.setattr(threading, 'excepthook', lambda args: thread_errors.append(args.exc_value))
+
+    store = FilesystemStore(f'filesystem://{target.as_posix()}')
+    store._sweeper.join(timeout=2)
+    assert not store._sweeper.is_alive()
+    assert thread_errors == []
+
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(store)
+    assert exc.value.missing is False
+    assert 'RuntimeError: Symlink loop from' in exc.value.reason
+
+
+def test_filesystem_constructor_rejects_nul_bytes(tmp_path):
+    """A filesystem URL containing a NUL byte is rejected at construction with ValueError."""
+    bad_root = f'{tmp_path.as_posix()}/bad\x00store'
+    with pytest.raises(ValueError, match='NUL'):
+        FilesystemStore(f'filesystem://{bad_root}')
+
+
+def test_filesystem_sweeper_and_probe_share_one_canonical_root(tmp_path, monkeypatch):
+    """Redirecting a symlink after first resolution cannot split sweeper and operational roots."""
+    if sys.platform == 'win32':
+        pytest.skip('symlinks require elevated privileges on Windows')
+    first = tmp_path / 'first'
+    second = tmp_path / 'second'
+    first.mkdir()
+    second.mkdir()
+    link = tmp_path / 'active'
+    link.symlink_to(first)
+
+    swept = []
+    swept_done = threading.Event()
+
+    def record_sweep(root):
+        swept.append(root)
+        swept_done.set()
+        return 0
+
+    monkeypatch.setattr(filesystem_module, '_sweep_stale_temporaries', record_sweep)
+    store = FilesystemStore(f'filesystem://{link.as_posix()}')
+    assert swept_done.wait(timeout=2)
+    link.unlink()
+    link.symlink_to(second)
+
+    assert _probe(store) is None
+    assert swept == [first.resolve()]
+    assert store._root_path == first.resolve()
+
+
 def test_filesystem_probe_makes_a_missing_root_as_the_first_write_would_and_leaves_it_empty(tmp_path):
     root = tmp_path / 'a' / 'store'
     assert _probe(FilesystemStore(f'filesystem://{root.as_posix()}')) is None

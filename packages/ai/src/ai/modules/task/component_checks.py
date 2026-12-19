@@ -558,6 +558,12 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     # refuses: every start runs that pass, and refuses what it refuses
     refused = component_problems(pipeline.get('components'), structural=True)
     if not refused:
+        from .task_credentials import connection_owned_errors, overlong_node_errors
+
+        refused = overlong_node_errors(pipeline.get('components')) or connection_owned_errors(
+            pipeline.get('components')
+        )
+    if not refused:
         refused = engine_problems(pipeline)
     # A pipe nothing can enter is no publication
     if not refused:

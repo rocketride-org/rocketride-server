@@ -52,6 +52,7 @@ with different event subscription levels. It acts as an event distribution
 hub that respects access permissions and client preferences.
 """
 
+import math
 import time
 import asyncio
 from typing import TYPE_CHECKING, Dict, Any, List, Optional
@@ -1031,20 +1032,32 @@ class MonitorCommands(DAPConn):
             else:
                 team_id, run_kind = deploy_scope_of(team_id, str(self._account_info.userId or ''))
 
+        def parse_bitmask(value: Any, field: str) -> int:
+            if isinstance(value, bool):
+                raise ValueError(f'{field} must not be a boolean')
+            if isinstance(value, int):
+                return value
+            if isinstance(value, float):
+                if math.isfinite(value) and value.is_integer():
+                    return int(value)
+                raise ValueError(f'{field} must be a whole-number bitmask, got {value!r}')
+            if isinstance(value, str) and value.isascii() and value.isdigit():
+                return int(value)
+            raise ValueError(f'Invalid {field} value: {value!r}')
+
         # Determine the desired event subscription level
         types = args.get('types', None)
 
         # Handle string array, integer bitmask, and legacy listenType formats
-        if isinstance(types, list):
-            bitmask_value = strings_to_bitmask(types)
-        elif isinstance(types, int):
-            bitmask_value = types
-        elif isinstance(types, str) and types.isdigit():
-            bitmask_value = int(types)
+        if types is not None:
+            if isinstance(types, list):
+                bitmask_value = strings_to_bitmask(types)
+            else:
+                bitmask_value = parse_bitmask(types, 'types')
+        elif args.get('listenType', None) is not None:
+            bitmask_value = parse_bitmask(args['listenType'], 'listenType')
         else:
-            # Fallback to legacy listenType or no events
-            listen_type = args.get('listenType', 0)
-            bitmask_value = int(listen_type) if isinstance(listen_type, (int, float)) else 0
+            bitmask_value = 0
 
         # Create EVENT_TYPE enum from the bitmask
         event_type = EVENT_TYPE(bitmask_value)

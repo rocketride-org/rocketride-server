@@ -3441,3 +3441,96 @@ async def test_a_publication_whose_scheduled_run_is_refused_for_credentials_stil
     # A caller of the same publication, with a connection of their own: it runs
     control = await sharing._resolve(_proxied(), sharing.ADDRESS, _caller('user-a'), 'task.data')
     assert control is not None and control.live
+
+
+@pytest.mark.asyncio
+async def test_a_credentialed_node_id_longer_than_max_node_id_is_refused_up_front(stores, keyring):
+    from ai.modules.task.task_credentials import (
+        MAX_NODE_ID,
+        overlong_node_errors,
+        overlong_node_id,
+        pipeline_requirements,
+        resolve_credentials,
+    )
+
+    ok_id = 's' * MAX_NODE_ID
+    long_id = 's' * (MAX_NODE_ID + 1)
+    assert overlong_node_id(ok_id) is None
+    assert str(MAX_NODE_ID) in (overlong_node_id(long_id) or '')
+
+    check = await _bindings([_node(long_id)])
+    assert [(e['id'], e['status'], e.get('reason')) for e in check.bindings] == [(long_id, 'unchecked', 'node_error')]
+    assert check.errors == [{'id': long_id, 'message': overlong_node_id(long_id)}]
+    assert keyring.calls == []
+
+    assert pipeline_requirements({'components': [_node(ok_id), _node(long_id)]}) == [
+        row for row in pipeline_requirements({'components': [_node(ok_id)]})
+    ]
+    assert overlong_node_errors([_node(ok_id), _node(long_id)]) == [
+        {'id': long_id, 'message': overlong_node_id(long_id)}
+    ]
+
+    control = _control(_node(long_id))
+    control.config = [c.get('config', {}) for c in control.pipeline['components']]
+    with pytest.raises(TaskError) as refused:
+        await resolve_credentials(control)
+    assert refused.value.code == TaskError.INVALID_ARGUMENT
+    assert str(MAX_NODE_ID) in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_connection_owned_field_refused_in_connection_mode_and_allowed_for_default_or_inline_key(keyring):
+    from ai.modules.task.component_checks import publish_problem
+    from ai.modules.task.task_credentials import connection_owned_problems, resolve_credentials
+
+    base = {
+        'id': 'tool_guild_1',
+        'provider': 'rocketride.tool_guild',
+        'config': {'owner': 'x', 'workspace': 'y', 'baseUrl': 'http://127.0.0.1:8'},
+    }
+    assert connection_owned_problems('rocketride.tool_guild', base['config'], 'tool_guild_1')
+    assert (
+        connection_owned_problems(
+            'rocketride.tool_guild', {**base['config'], 'baseUrl': 'HTTPS://App.Guild.AI:443/'}, 'tool_guild_1'
+        )
+        == []
+    )
+
+    # Validate refuses before keyring lookup and names the node id
+    check = await _bindings([base])
+    assert [(e['id'], e['status'], e.get('reason')) for e in check.bindings] == [
+        ('tool_guild_1', 'unchecked', 'node_error')
+    ]
+    assert len(check.errors) == 1 and check.errors[0]['id'] == 'tool_guild_1'
+    assert 'Node "tool_guild_1":' in check.errors[0]['message']
+    assert keyring.calls == []
+
+    # Publish refuses custom baseUrl in connection mode, accepts default or inline key
+    pipe = {
+        'schema': 2,
+        'source': 'webhook_1',
+        'components': [
+            {
+                'id': 'webhook_1',
+                'provider': 'rocketride.webhook',
+                'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+            },
+            base,
+        ],
+    }
+    pub = publish_problem(pipe) or ''
+    assert 'Node "tool_guild_1":' in pub and "its endpoint is the connection's" in pub
+    default_url = {**base, 'config': {**base['config'], 'baseUrl': 'HTTPS://App.Guild.AI:443/'}}
+    assert publish_problem({**pipe, 'components': [pipe['components'][0], default_url]}) is None
+    inline = {**base, 'config': {**base['config'], 'apiKeyId': 'k', 'apiKeySecret': 's'}}
+    assert publish_problem({**pipe, 'components': [pipe['components'][0], inline]}) is None
+
+    # Start refuses before keyring lookup with TASK_INVALID_ARGUMENT naming the node id
+    control = TaskControl(
+        developer_id='acme', project_id='docBrain', orgId='org-1', userId='user-a', env_team='team-1', pipeline=pipe
+    )
+    control.config = [c['config'] for c in control.index_map.order(pipe['components'])]
+    with pytest.raises(TaskError) as refused:
+        await resolve_credentials(control)
+    assert refused.value.code == TaskError.INVALID_ARGUMENT
+    assert 'Node "tool_guild_1":' in str(refused.value) and "its endpoint is the connection's" in str(refused.value)

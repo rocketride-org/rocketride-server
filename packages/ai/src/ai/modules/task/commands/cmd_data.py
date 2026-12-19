@@ -45,7 +45,7 @@ from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, require_session, session_standing, standing_holds
+from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
 from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
@@ -293,6 +293,10 @@ class DataCommands(DAPConn):
             if subcommand == 'process' and pipe_id is not None:
                 raise ValueError('A process request names no pipeId: it opens, writes and closes its own')
 
+            # An open starts a binding of its own: it never names an existing pipe
+            if subcommand == 'open' and pipe_id is not None:
+                raise ValueError('An open request names no pipeId: it opens a new pipe')
+
             # A stream frame belongs to an open pipe, never to a binding of its own
             if subcommand == 'write_stream' and pipe_id is None:
                 raise ValueError('A write_stream frame names the pipeId of an open pipe')
@@ -335,7 +339,10 @@ class DataCommands(DAPConn):
                 dispatch = getattr(self, 'deploy_dispatch', False) is True
                 self._server.admit_binding(control, frame.engine, frame.correlation_id, info, dispatch=dispatch)
             else:
-                frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
+                require_trace = getattr(self, '_protocol', 1) >= 2
+                frame = self._attached_binding(
+                    control, pipe_id, arguments.get('traceId'), caller, require_trace=require_trace
+                )
 
             # Step 3: forward with the caller stamped, as activity of this
             # control; a close retires its record whatever the engine answered.
@@ -440,6 +447,18 @@ class DataCommands(DAPConn):
                 self._release_unanswered_open(control, frame, body)
                 raise ConnectionError(
                     f'The connection closed before the open was answered: pipe {body["pipeId"]} was released'
+                )
+
+            # Step 6a: an open answered after its control began stopping or was
+            # unregistered (e.g. terminated while the open waited for a free slot
+            # on a shared engine): no later frame can address this control, so
+            # release the pipe and its engine slot at once and report TASK_STOPPED.
+            if kept and (control.stopping or self._server._task_control.get(control.key) is not control):
+                self._release_unanswered_open(control, frame, body)
+                raise TaskError(
+                    TaskError.STOPPED,
+                    f'Task "{control.id}" stopped before the open was answered: pipe {body["pipeId"]} was released',
+                    address=control.address,
                 )
 
             # The envelope is keyed off the INBOUND request so the inbound
@@ -573,7 +592,12 @@ class DataCommands(DAPConn):
 
     @staticmethod
     def _attached_binding(
-        control: 'TaskControl', pipe_id: Any, trace_id: Any, caller: Tuple[str, str, str]
+        control: 'TaskControl',
+        pipe_id: Any,
+        trace_id: Any,
+        caller: Tuple[str, str, str],
+        *,
+        require_trace: bool = False,
     ) -> '_Frame':
         """
         The binding a write/close/cancel/tool frame names, from the control's open-pipe record.
@@ -629,8 +653,15 @@ class DataCommands(DAPConn):
         if not records:
             raise PermissionError(f'Pipe {pipe_id} is not open on your control for {control.address!r}')
 
-        # Step 2: a frame naming no tree resolves by slot alone, and only to the slot's one pipe
+        # Step 2: a frame naming no tree resolves by slot alone on protocol 1
+        # (1.x SDKs), and only to the slot's one pipe; protocol 2 requires traceId
+        # whenever the open answered with one so a stale handle cannot reach a reused slot
         if trace_id is None:
+            if require_trace and any(record.trace_id for record in records):
+                raise PermissionError(
+                    f'Pipe {pipe_id} on your control for {control.address!r} requires the traceId '
+                    'the open answered with'
+                )
             if len(records) > 1:
                 raise PermissionError(
                     f'Pipe {pipe_id} names a pipe on each of {len(records)} engines of your control for '

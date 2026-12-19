@@ -23,6 +23,7 @@
  */
 
 import { DAPMessage, RocketRideClientConfig } from '../types/index.js';
+import { ConnectionException } from '../exceptions/index.js';
 import { TransportBase } from './TransportBase.js';
 
 /**
@@ -129,7 +130,7 @@ export class DAPBase {
 				if (!this._isCurrentTransport(transport, epoch)) return;
 				this._transport = undefined;
 				this._transportEpoch = ++this._nextTransportEpoch;
-				this._onTransportEpochInvalidated(epoch, new Error(reason || 'Connection lost'));
+				this._onTransportEpochInvalidated(epoch, new ConnectionException({ message: reason || 'Connection lost' }));
 				await this.onDisconnected(reason, hasError);
 			},
 		});

@@ -1485,11 +1485,24 @@ class TestPublicDeploy:
     @pytest.mark.asyncio
     async def test_add_with_deploy_to_public_takes_the_store_gate(self, account_stub):
         # The one-step add+deploy is a door to the store too: on a review-ladder
-        # server the version it just added is a draft, so the store refuses it
-        account_stub.deployments_versions.return_value = [{'version': 3, 'state': 'private'}]
+        # server the version it would add is a draft, so the store refuses it
+        # BEFORE storing any version
         conn = _make_conn(_account_info())
         with pytest.raises(ValueError, match='not approved for the store yet'):
             await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'deployTo': '@public'})
+        account_stub.deployments_publish.assert_not_awaited()
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_add_with_deploy_to_public_refuses_roots_before_storing(self, account_stub):
+        # Plan 2.5 / R11-C02-07-b1: a pipeline declaring roots cannot go to
+        # @public, so one-step add+deploy refuses it BEFORE storing a version
+        account_stub.review_ladder = False
+        conn = _make_conn(_account_info())
+        pipe_with_roots = {**PIPE, 'roots': ['@org']}
+        with pytest.raises(ValueError, match='declares roots'):
+            await conn._deploy_add_pipe({}, {'pipeline': pipe_with_roots, 'deployTo': '@public'})
+        account_stub.deployments_publish.assert_not_awaited()
         account_stub.deployments_deploy.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1998,6 +2011,24 @@ class TestPreview:
         resp = await conn._deploy_preview({}, {'schedule': 'manual'})
         assert resp['body'] == {'valid': True, 'next': []}
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_count', [True, False, 0, -1, '3'])
+    async def test_preview_rejects_non_positive_int_and_bool_count(self, account_stub, bad_count):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='count must be a positive integer'):
+            await conn._deploy_preview({}, {'schedule': '*/5 * * * *', 'count': bad_count})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_ttl', [True, False, 0, -5, '60', 1.5])
+    async def test_schedule_set_rejects_bool_and_non_positive_int_ttl(self, account_stub, bad_ttl):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='ttl must be a positive integer'):
+            await conn._deploy_schedule_set(
+                {},
+                {'projectId': 'proj-1', 'sourceId': 'fs_1', 'teamId': '@me', 'schedule': '0 9 * * *', 'ttl': bad_ttl},
+            )
+        account_stub.deployments_schedule_set.assert_not_awaited()
+
 
 # ============================================================================
 # interfaces — the publication that answers an address, by classType (plan 3.6)
@@ -2456,6 +2487,7 @@ class TestSessionReplacedMidHandler:
         from ai.modules.task.types import SessionChanged
 
         monkeypatch.setattr(cmd_deploy, 'write_pipe_content', AsyncMock(return_value=[]))
+        account_stub.review_ladder = False
         conn = _session_conn()
 
         async def replaced_then_refused(*args, **kwargs):

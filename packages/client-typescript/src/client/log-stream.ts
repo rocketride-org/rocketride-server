@@ -1708,15 +1708,31 @@ export class LogEventStream {
 		const open = new Map<number | string, LogTraceSummary>();
 		const closed: LogTraceSummary[] = [];
 
+		for (const trace of seg?.keyframe?.openTraces ?? []) {
+			if (!open.has(trace.id)) {
+				open.set(trace.id, {
+					id: trace.id,
+					...(typeof trace.beginSeq === 'number' ? { beginSeq: trace.beginSeq } : {}),
+					doc: trace.doc,
+					beginTime: trace.beginTime,
+					...(typeof trace.calls === 'number' ? { calls: trace.calls } : {}),
+					open: true,
+					touched: trace.touched ? [...trace.touched] : undefined,
+				});
+			}
+		}
 		for (const frame of seg?.keyframe?.openFrames ?? []) {
 			if (!open.has(frame.id)) {
+				const beginSeq = typeof frame.beginSeq === 'number' ? frame.beginSeq : frame.enterSeq;
+				const beginTime = typeof frame.beginTime === 'number' ? frame.beginTime : frame.enterTime;
 				open.set(frame.id, {
 					id: frame.id,
-					...(typeof frame.enterSeq === 'number' ? { beginSeq: frame.enterSeq } : {}),
+					...(typeof beginSeq === 'number' ? { beginSeq } : {}),
 					doc: frame.doc,
-					beginTime: frame.enterTime,
+					beginTime,
+					...(typeof frame.calls === 'number' ? { calls: frame.calls } : {}),
 					open: true,
-					touched: frame.touched,
+					touched: frame.touched ? [...frame.touched] : undefined,
 				});
 			}
 		}
@@ -1734,8 +1750,17 @@ export class LogEventStream {
 		}
 
 		for (const ev of this.eventsThrough(seg, pos)) {
-			if (ev.event !== 'apaevt_flow' || !ev.body) continue;
+			if (!ev.body) continue;
 			const body = ev.body as Record<string, unknown>;
+			if (ev.event === 'apaevt_sse') {
+				const tracked = open.get(body.pipeId as number | string);
+				if (tracked && seg) {
+					if (!tracked.touched) tracked.touched = [];
+					if (!tracked.touched.includes(seg.id)) tracked.touched.push(seg.id);
+				}
+				continue;
+			}
+			if (ev.event !== 'apaevt_flow') continue;
 			const pid = body.id as number | string;
 			const op = body.op;
 			// An interior event proves this trace touches the covering

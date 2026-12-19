@@ -175,3 +175,116 @@ def test_a_bounded_send_that_fails_raises_its_own_failure():
             await client._send_within({'type': 'event', 'event': 'example'})
 
     asyncio.run(run_test())
+
+
+def test_a_timed_out_pipe_open_releases_its_late_response():
+    """A pipe open that times out cancels and closes the pipe when its late open response arrives."""
+
+    class RecordingTransport(SilentTransport):
+        def __init__(self):
+            self.sent = []
+            self.client = None
+
+        async def send(self, message):
+            self.sent.append(message)
+            args = message.get('arguments') or {}
+            if args.get('subcommand') in ('cancel', 'close'):
+                await self.client.on_receive(
+                    {'type': 'response', 'request_seq': message['seq'], 'success': True, 'body': {}}
+                )
+
+    async def run_test():
+        transport = RecordingTransport()
+        client = DAPClient(module='TEST', transport=transport, request_timeout=20)
+        transport.client = client
+        req = client.build_request('rrext_process', arguments={'subcommand': 'open'}, token='=control/orig')
+        with pytest.raises(asyncio.TimeoutError):
+            await client.request(req)
+        await client.on_receive(
+            {
+                'type': 'response',
+                'request_seq': req['seq'],
+                'success': True,
+                'body': {'pipeId': 0, 'traceId': '1.2.3', 'controlId': '=control/actual'},
+            }
+        )
+        if client._cleanup_tasks:
+            await asyncio.gather(*list(client._cleanup_tasks))
+        followups = [
+            (
+                (m.get('arguments') or {}).get('token'),
+                (m.get('arguments') or {}).get('subcommand'),
+                (m.get('arguments') or {}).get('pipeId'),
+                (m.get('arguments') or {}).get('traceId'),
+            )
+            for m in transport.sent[1:]
+        ]
+        assert followups == [
+            ('=control/actual', 'cancel', 0, '1.2.3'),
+            ('=control/actual', 'close', 0, '1.2.3'),
+        ]
+
+    asyncio.run(run_test())
+
+
+def test_a_cancelled_pipe_open_releases_response_arriving_before_resume():
+    """If on_receive runs after future.cancel() but before request() resumes, the pipe is still released once."""
+
+    class RecordingTransport(SilentTransport):
+        def __init__(self):
+            self.sent = []
+            self.client = None
+
+        async def send(self, message):
+            self.sent.append(message)
+            args = message.get('arguments') or {}
+            if args.get('subcommand') in ('cancel', 'close'):
+                await self.client.on_receive(
+                    {'type': 'response', 'request_seq': message['seq'], 'success': True, 'body': {}}
+                )
+
+    async def run_test():
+        transport = RecordingTransport()
+        client = DAPClient(module='TEST', transport=transport)
+        transport.client = client
+        req = client.build_request('rrext_process', arguments={'subcommand': 'open'}, token='=control/orig')
+        pending_task = asyncio.create_task(client.request(req))
+        await asyncio.sleep(0)
+        pending_task.cancel()
+        # Deliver the open response in the same turn, after future.cancel() but before pending_task resumes
+        await client.on_receive(
+            {
+                'type': 'response',
+                'request_seq': req['seq'],
+                'success': True,
+                'body': {'pipeId': 2, 'traceId': '1.9.1', 'controlId': '=control/raced'},
+            }
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await pending_task
+        if client._cleanup_tasks:
+            await asyncio.gather(*list(client._cleanup_tasks))
+        assert req['seq'] not in client._abandoned_opens
+        followups = [
+            ((m.get('arguments') or {}).get('token'), (m.get('arguments') or {}).get('subcommand'))
+            for m in transport.sent[1:]
+        ]
+        assert followups == [('=control/raced', 'cancel'), ('=control/raced', 'close')]
+
+    asyncio.run(run_test())
+
+
+def test_request_preserves_transport_connection_error_on_send():
+    """A ConnectionError raised by transport.send (e.g. send timeout) reaches the caller intact."""
+
+    class _SendTimeoutTransport(SilentTransport):
+        async def send(self, message):
+            raise ConnectionError('Send timeout after 180 seconds')
+
+    async def run_test():
+        client = DAPClient(module='TEST', transport=_SendTimeoutTransport())
+        with pytest.raises(ConnectionError, match='^Send timeout after 180 seconds$'):
+            await client.request({'type': 'request', 'command': 'rrext_ping', 'seq': 1})
+        assert client._pending_requests == {}
+
+    asyncio.run(run_test())

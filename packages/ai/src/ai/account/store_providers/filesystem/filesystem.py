@@ -821,28 +821,56 @@ class FilesystemStore(IStore):
             secret_key: Passed to the base store.
 
         Raises:
-            ValueError: If the URL is not a filesystem URL.
+            ValueError: If the URL is not a filesystem URL or does not name an absolute path.
         """
         super().__init__(url, secret_key)
 
-        if url.startswith('filesystem://'):
-            self._root_path = Path(url[len('filesystem://') :])
-        else:
+        if not url.startswith('filesystem://'):
             raise ValueError(f'Invalid filesystem URL: {url}')
 
-        # The canonical (Windows: \\?\-prefixed) root — every path in this
-        # class derives from it by joining, so the whole store operates in
-        # one spelling with no per-call-site handling.
-        self._root_path = _os_path(self._root_path.resolve())
+        raw = url[len('filesystem://') :]
+        if '\x00' in raw:
+            raise ValueError('Filesystem store URL path must not contain NUL bytes')
+        if not raw or not Path(raw).is_absolute():
+            raise ValueError(f'Filesystem store URL requires an absolute path: filesystem://{store_display_name(raw)}')
+
+        # Keep the validated root unresolved until first use (or probe() on its
+        # worker thread) so constructing the store never blocks the caller's
+        # thread on a hung network mount.
+        self._raw_root = Path(raw)
+        self._resolved_root: Optional[Path] = None
+        self._root_lock = threading.Lock()
 
         # The start-up sweep of stale temporaries, off the caller's thread
         self._sweeper = threading.Thread(
-            target=_sweep_stale_temporaries,
-            args=(self._root_path,),
+            target=self._run_sweep,
             name='FilesystemStore-sweep',
             daemon=True,
         )
         self._sweeper.start()
+
+    @property
+    def _root_path(self) -> Path:
+        """The canonical (resolved, Windows ``\\\\?\\``-prefixed) store root, resolved once lazily."""
+        if self._resolved_root is None:
+            with self._root_lock:
+                if self._resolved_root is None:
+                    self._resolved_root = _os_path(self._raw_root.resolve())
+        return self._resolved_root
+
+    @_root_path.setter
+    def _root_path(self, value: Path) -> None:
+        with self._root_lock:
+            self._resolved_root = value
+
+    def _run_sweep(self) -> None:
+        """Resolve the shared canonical root off the caller's thread, then sweep stale temporaries."""
+        try:
+            root = self._root_path
+        except (OSError, RuntimeError):
+            return
+        if isinstance(root, Path):
+            _sweep_stale_temporaries(root)
 
     # =========================================================================
     # Public Methods (IStore Interface Implementation)
@@ -880,13 +908,13 @@ class FilesystemStore(IStore):
             StoreUnavailable: The root is not a folder, could not be made, written, read or deleted in, or did not
                 answer in time.
         """
-        root = self._root_path
-        what = f'The store folder {store_display_name(str(root))}'
+        display_root = self._resolved_root if self._resolved_root is not None else self._raw_root
+        what = {'value': f'The store folder {store_display_name(str(display_root))}'}
         body = b'rocketride store probe'
         # The step in progress once the root's kind is known, so a failure names it ('' while looking at the path)
         step = {'name': ''}
 
-        def nearest() -> str:
+        def nearest(root: Path) -> str:
             """What the root is: 'folder', 'file', 'missing' (a folder above it can hold it) or 'under-a-file'."""
             path = root
             while True:
@@ -914,7 +942,9 @@ class FilesystemStore(IStore):
                 OSError: The system refused a step (``step['name']`` names it).
                 StorageError: The test file read back other bytes than were written.
             """
-            found = nearest()
+            root = self._root_path
+            what['value'] = f'The store folder {store_display_name(str(root))}'
+            found = nearest(root)
             if found in ('file', 'under-a-file'):
                 return found
 
@@ -950,20 +980,22 @@ class FilesystemStore(IStore):
             found = await call_within(check, PROBE_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             raise StoreUnavailable(
-                what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
+                what['value'],
+                missing=False,
+                reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit",
             ) from None
-        except (OSError, StorageError) as e:
+        except (OSError, RuntimeError, StorageError) as e:
             # The system's own reason, after the step it refused when there was one
             detail = getattr(e, 'strerror', None) or str(e) or type(e).__name__
             reason = f'{type(e).__name__}: {detail}'
             if step['name']:
                 reason = f'could not {step["name"]}: {reason}'
-            raise StoreUnavailable(what, missing=False, reason=reason) from None
+            raise StoreUnavailable(what['value'], missing=False, reason=reason) from None
         if found == 'file':
-            raise StoreUnavailable(what, missing=False, reason='that path is a file, not a folder')
+            raise StoreUnavailable(what['value'], missing=False, reason='that path is a file, not a folder')
         if found == 'under-a-file':
             raise StoreUnavailable(
-                what, missing=False, reason='a path above it is a file, so the folder can never be made'
+                what['value'], missing=False, reason='a path above it is a file, so the folder can never be made'
             )
 
     async def write_file(self, filename: str, data: str) -> None:

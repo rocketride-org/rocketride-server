@@ -198,6 +198,17 @@ SHARED_EXIT_CRASHED = 'The shared engine stopped unexpectedly'
 SHARED_EXIT_START_FAILED = 'The shared engine failed to start'
 
 
+def _serialize_trace_json(value: Any) -> Tuple[str, int]:
+    """Serialize ``value`` as UTF-8 JSON (falling back to ASCII escapes on lone surrogates) and return ``(text, utf8_bytes)``."""
+    text = json.dumps(value, ensure_ascii=False)
+    try:
+        encoded = text.encode('utf-8')
+    except UnicodeEncodeError:
+        text = json.dumps(value, ensure_ascii=True)
+        encoded = text.encode('utf-8')
+    return text, len(encoded)
+
+
 def cap_trace_payload(trace: Any) -> Any:
     """Clamp one trace payload to ``CONST_TRACE_PAYLOAD_CAP`` serialized bytes.
 
@@ -219,28 +230,28 @@ def cap_trace_payload(trace: Any) -> Any:
     if not trace:
         return trace
     try:
-        raw = json.dumps(trace)
+        raw, raw_bytes = _serialize_trace_json(trace)
     except (TypeError, ValueError):
         # Unserializable payloads fail later anyway — leave them for the
         # transport's own error handling rather than masking the bug here.
         return trace
-    if len(raw) <= CONST_TRACE_PAYLOAD_CAP:
+    if raw_bytes <= CONST_TRACE_PAYLOAD_CAP:
         return trace
     # The bound must hold for the marker AS IT TRAVELS: `preview` holds
     # already-serialized JSON text, and re-serializing it escapes every
     # quote/backslash (control chars become 6-byte \uXXXX escapes), so an
     # object-heavy preview inflates well past its slice length. Size the
-    # serialized marker and trim proportionally until it fits.
+    # serialized UTF-8 marker and trim proportionally until it fits.
     preview = raw[:CONST_TRACE_PREVIEW_BYTES]
     while preview:
-        marker = {'truncated': True, 'originalBytes': len(raw), 'preview': preview}
-        size = len(json.dumps(marker))
+        marker = {'truncated': True, 'originalBytes': raw_bytes, 'preview': preview}
+        _, size = _serialize_trace_json(marker)
         if size <= CONST_TRACE_PAYLOAD_CAP:
             return marker
         # Proportional trim converges in a couple of passes; the -1 makes
         # progress even when the ratio rounds to no change.
         preview = preview[: max(0, len(preview) * CONST_TRACE_PAYLOAD_CAP // size - 1)]
-    return {'truncated': True, 'originalBytes': len(raw), 'preview': ''}
+    return {'truncated': True, 'originalBytes': raw_bytes, 'preview': ''}
 
 
 def cap_status_message(message: Any) -> Any:
@@ -3859,7 +3870,22 @@ class TaskEngine(DAPBase):
                     self._process_killed = False
         return engine.returncode
 
-    async def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
+    def _refusal_exit_message(self) -> Optional[str]:
+        """Return the task's last self-refusal warning text, stripped of its Warning*...*file:line wrapper."""
+        for entry in reversed(self._status.warnings):
+            text = str(entry)
+            if text.startswith('Warning*'):
+                text = text[len('Warning*') :]
+                body, sep, loc = text.rpartition('*')
+                if sep and ':' in loc:
+                    text = body
+            if text.startswith('Refusing to run: '):
+                return text
+        return None
+
+    async def _apply_process_exit_code(
+        self, exit_code: Optional[int], stop_reason: Optional[str], *, was_running: bool = False
+    ) -> None:
         """Record the subprocess exit code when the task sent no >EXIT event this run.
 
         ``stop_reason`` is the stop asked for before the run ended (read once
@@ -3888,7 +3914,9 @@ class TaskEngine(DAPBase):
         """
         if not self._exit_event_seen and stop_reason is None:
             self._status.exitCode = exit_code if exit_code is not None else 1
-            self._status.exitMessage = 'Stopped'
+            self._status.exitMessage = (
+                self._refusal_exit_message() if self._status.exitCode != 0 and not was_running else None
+            ) or 'Stopped'
             if exit_code == 0 and self._launcher.isolated:
                 self._crash = (
                     'the task ended without reporting its end, as it does when its connection to the engine drops'
@@ -4018,7 +4046,7 @@ class TaskEngine(DAPBase):
                 self._settling_stop = None
 
         reported = self._crash
-        await self._apply_process_exit_code(exit_code, stop_reason)
+        await self._apply_process_exit_code(exit_code, stop_reason, was_running=was_running)
 
         # The engine reported nothing: the console still shows the crash. It is
         # engine-level output, so it reaches the holders of a private engine
@@ -4177,7 +4205,9 @@ class TaskEngine(DAPBase):
                 # What the run last said, when it said anything: a run that refuses itself (its nodes
                 # could not be fetched or installed) warns why and exits, and without this the log
                 # holds only its exit code
-                said = (self._status.errors or self._status.warnings or [None])[-1]
+                said = (None if was_running else self._refusal_exit_message()) or (
+                    self._status.errors or self._status.warnings or [None]
+                )[-1]
                 reason = f': {said}' if said else ''
                 self.debug_task_message(f'terminated abnormally with exit code {exit_code}{reason}')
             self._status.state = TASK_STATE.CANCELLED.value

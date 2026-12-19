@@ -341,6 +341,17 @@ async def test_validate_pipeline_wraps_flat_config_exactly_once(fake_engine):
 
 
 @pytest.mark.asyncio
+async def test_validate_pipeline_does_not_peel_doubly_wrapped_pipeline(fake_engine):
+    registry = ToolRegistry()
+    introspection.register(registry)
+    flat = {'schema': 2, 'source': 'a', 'components': [], 'version': 2}
+
+    await registry.handler('validate_pipeline')(fake_engine, None, {'pipeline': {'pipeline': {'pipeline': flat}}})
+
+    assert fake_engine.validate_calls == [{'pipeline': {'pipeline': {'pipeline': flat, 'version': 1}}, 'source': None}]
+
+
+@pytest.mark.asyncio
 async def test_validate_pipeline_keeps_explicit_version(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)

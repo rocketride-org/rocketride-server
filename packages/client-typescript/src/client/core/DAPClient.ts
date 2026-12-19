@@ -24,6 +24,7 @@
 
 import { DAPBase } from './DAPBase.js';
 import { DAPMessage, RocketRideClientConfig, ConnectResult } from '../types/index.js';
+import { ConnectionException } from '../exceptions/index.js';
 import { TransportBase } from './TransportBase.js';
 import { SDK_VERSION } from '../constants.js';
 
@@ -136,7 +137,7 @@ export class DAPClient extends DAPBase {
 	protected async _send(message: DAPMessage): Promise<void> {
 		// Guard: a transport must be present before any message can be sent
 		if (!this._transport) {
-			throw new Error('Transport not available');
+			throw new ConnectionException({ message: 'Transport not available' });
 		}
 
 		// Delegate serialisation and transmission to the transport implementation
@@ -294,7 +295,7 @@ export class DAPClient extends DAPBase {
 
 		// Guard: refuse to queue a request when the captured transport is not connected
 		if (!transport?.isConnected()) {
-			this.raiseException(new Error('Server is not connected'));
+			this.raiseException(new ConnectionException({ message: 'Server is not connected' }));
 		}
 
 		// Assign the next monotonically increasing sequence number to this request
@@ -344,7 +345,7 @@ export class DAPClient extends DAPBase {
 				if (this._pendingRequests.get(seq) === entry) {
 					if (entry.timer) clearTimeout(entry.timer);
 					this._pendingRequests.delete(seq);
-					reject(error instanceof RangeError ? error : new Error('Could not send request'));
+					reject(error instanceof RangeError || error instanceof ConnectionException ? error : new ConnectionException({ message: 'Could not send request' }));
 				}
 			});
 		});
@@ -379,7 +380,7 @@ export class DAPClient extends DAPBase {
 		// Request the transport to close the connection gracefully
 		const transport = this._transport;
 		if (transport) {
-			this._invalidateBoundTransport(transport, new Error('Disconnected'));
+			this._invalidateBoundTransport(transport, new ConnectionException({ message: 'Disconnected' }));
 			await transport.disconnect();
 		}
 	}

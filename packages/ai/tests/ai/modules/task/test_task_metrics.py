@@ -6243,3 +6243,32 @@ async def test_a_window_that_ended_before_ready_is_not_billed(fake_psutil, monke
     assert tm._cpu_seconds == pytest.approx(cpu_seconds * _TICK)
     assert status.metrics.peak_cpu_percent == pytest.approx(100.0)
     assert status.metrics.cpu_percent == pytest.approx(20.0)
+
+
+def test_orphan_open_copies_after_a_closed_copy_still_weigh_when_given_up(fake_psutil, monkeypatch):
+    """Open copies arriving while an unclaimed tree sits in _orphans still raise its figure, so other callers never pay it."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'}, seeded=False)
+    _unbounded(tm, 'a')
+    tm._in_flight['a'].window_ms = 10_000.0
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(0.0, 0.0, 0.0, False), t3=(100.0, 0.0, 0.0, True)))
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(500.0, 0.0, 0.0, False), t3=(600.0, 0.0, 0.0, False)))
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(1000.0, 0.0, 0.0, False), t3=(1000.0, 0.0, 0.0, False)))
+    _busy_cpu(tm, 2000.0)
+    _lapse(tm, 3)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(1000.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0})
+
+
+def test_copy_after_give_up_with_more_cpu_weighs_its_rise_to_nobody(fake_psutil, monkeypatch):
+    """A late copy arriving after a tree was given up weighs any rise in split CPU under given-up weight, not onto other callers."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'}, seeded=False)
+    _unbounded(tm, 'a')
+    tm._in_flight['a'].window_ms = 10_000.0
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(0.0, 0.0, 0.0, False), t3=(100.0, 0.0, 0.0, True)))
+    _lapse(tm, 3)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(500.0, 0.0, 0.0, False), t3=(1000.0, 0.0, 0.0, True)))
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(1000.0, 0.0, 0.0, False)))
+    _busy_cpu(tm, 2000.0)
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0})

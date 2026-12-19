@@ -75,7 +75,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 # Built-in defaults (OTLP over HTTP/protobuf; endpoint defaults are the
 # OTLP exporters' own, so signal-specific OTEL_EXPORTER_OTLP_*_ENDPOINT
@@ -458,6 +458,22 @@ def _is_cleartext(config: Any, environ: Mapping[str, str], signal: str, endpoint
     return _is_truthy(environ.get(signal_env) or environ.get(ENV_OTLP_INSECURE))
 
 
+def _parse_env_headers(headers_str: Optional[str]) -> Dict[str, str]:
+    """
+    Parse an ``OTEL_EXPORTER_OTLP_*HEADERS`` env value with percent-decoded names.
+
+    The OpenTelemetry SDK decodes percent-encoded header names from environment
+    variables via ``urllib.parse.unquote(name).strip().lower()``; decoding names
+    here keeps the cleartext-credential guard aligned with what goes on the wire.
+    """
+    headers: Dict[str, str] = {}
+    for raw_key, value in parse_headers(headers_str).items():
+        key = unquote(raw_key).strip()
+        if key:
+            headers[key] = value
+    return headers
+
+
 def credential_header_names(config: Any, environ: Mapping[str, str]) -> List[str]:
     """
     Return the sorted names of credential-bearing OTLP headers in effect.
@@ -475,7 +491,7 @@ def credential_header_names(config: Any, environ: Mapping[str, str]) -> List[str
     """
     names = set(getattr(config, 'headers', None) or {})
     for var in (ENV_OTLP_HEADERS, ENV_OTLP_TRACES_HEADERS, ENV_OTLP_METRICS_HEADERS):
-        names.update(parse_headers(environ.get(var)))
+        names.update(_parse_env_headers(environ.get(var)))
     return sorted(name for name in names if _is_credential_name(name))
 
 
@@ -500,14 +516,72 @@ def _signal_credential_header_names(config: Any, environ: Mapping[str, str], sig
     signal_env = ENV_OTLP_TRACES_HEADERS if signal == 'traces' else ENV_OTLP_METRICS_HEADERS
     headers = (
         getattr(config, 'headers', None)
-        or parse_headers(environ.get(signal_env))
-        or parse_headers(environ.get(ENV_OTLP_HEADERS))
+        or _parse_env_headers(environ.get(signal_env))
+        or _parse_env_headers(environ.get(ENV_OTLP_HEADERS))
     )
     return sorted(name for name in headers if _is_credential_name(name))
 
 
 class InsecureTransportError(RuntimeError):
     """Raised when OTLP credentials would be exported over cleartext transport."""
+
+
+class InvalidOtelHeadersError(ValueError):
+    """Raised when an OTEL_EXPORTER_OTLP_*HEADERS env var would be rejected by the OTel SDK."""
+
+
+# Matches opentelemetry.util.re.parse_env_headers(..., liberal=True) without
+# importing opentelemetry, so invalid entries can be rejected before the SDK
+# logs raw header values to stderr and silently drops them.
+_ENV_HEADER_DELIMITER = re.compile(r'[ \t]*,[ \t]*')
+_ENV_HEADER_KEY = re.compile(r'[\x21\x23-\x27\x2a\x2b\x2d\x2e\x30-\x39\x41-\x5a\x5e-\x7a\x7c\x7e]+')
+_ENV_HEADER_LIBERAL = re.compile(
+    r'[ \t]*[\x21\x23-\x27\x2a\x2b\x2d\x2e\x30-\x39\x41-\x5a\x5e-\x7a\x7c\x7e]+[ \t]*='
+    r'[ \t]*[\x20\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*[ \t]*'
+)
+
+
+def validate_env_headers(config: Any, env: Optional[Mapping[str, str]] = None) -> None:
+    """
+    Validate active ``OTEL_EXPORTER_OTLP_*HEADERS`` env vars before SDK parsing.
+
+    The OpenTelemetry SDK logs rejected env header pairs verbatim to stderr
+    (exposing secrets) and silently drops them. Failing here reports only the
+    variable and valid header name — never any header value.
+    """
+    if getattr(config, 'headers', None):
+        return
+
+    environ: Mapping[str, str] = os.environ if env is None else env
+    vars_to_check: List[str] = []
+    for signal, _endpoint_env, _insecure_env in _SIGNALS:
+        if signal == 'metrics' and getattr(config, 'no_metrics', False):
+            continue
+        signal_env = ENV_OTLP_TRACES_HEADERS if signal == 'traces' else ENV_OTLP_METRICS_HEADERS
+        chosen = signal_env if environ.get(signal_env) else ENV_OTLP_HEADERS
+        if environ.get(chosen) and chosen not in vars_to_check:
+            vars_to_check.append(chosen)
+
+    for var in vars_to_check:
+        raw = environ[var]
+        for pair in _ENV_HEADER_DELIMITER.split(raw):
+            if not pair:
+                continue
+            stripped = pair.strip()
+            if _ENV_HEADER_LIBERAL.fullmatch(stripped):
+                continue
+            detail = ''
+            if '=' in stripped:
+                raw_name = stripped.split('=', 1)[0].strip()
+                if _ENV_HEADER_KEY.fullmatch(raw_name):
+                    decoded_name = unquote(raw_name).strip()
+                    if decoded_name and decoded_name.isprintable():
+                        detail = f" (header '{decoded_name}')"
+            raise InvalidOtelHeadersError(
+                f'invalid header in {var}{detail}: header values in environment variables cannot contain '
+                'unencoded ";", \'"\', "\\", or non-ASCII characters (and must be name=value pairs). '
+                'Percent-encode the value or pass --headers instead.'
+            )
 
 
 def validate_transport_security(config: Any, env: Optional[Mapping[str, str]] = None) -> None:
