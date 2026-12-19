@@ -150,7 +150,7 @@ whether the engine was compiled or downloaded.
 ```bash
 ./builder engine:signature   # the signature of this checkout's C++ sources
 ./builder engine:build       # the engine and the C++ nodes: downloaded, or compiled
-./builder engine:test        # build, pack the bundle, run aptest and engtest
+./builder engine:test        # build, pack the bundle, run the engine's C++ and Java suites
 ```
 
 `engine:build` decides by one **signature**, a hash over what the C++ build is
@@ -163,8 +163,10 @@ made from and nothing else:
 - the vcpkg version, `packages/java`, and the Java version the root
   `package.json` names (`java.jdkVersion`), which the bundle's JRE is
   downloaded by
-- the whole folder of every node under the node sources that has a
-  `CMakeLists.txt` (found by that file, not listed anywhere)
+- the folder of every node under the node sources that has a
+  `CMakeLists.txt` (found by that file, not listed anywhere), but for its
+  `README.md`: `nodes:docs-generate` rewrites the READMEs during a build on
+  `main`, `stage` and `develop`, and no library is compiled from one
 
 Python is no part of it, so a change to rocketlib, `packages/ai` or a Python
 node keeps the signature. With the signature in hand:
@@ -180,16 +182,20 @@ engines only).
 
 `engine:test` packs the bundle first, from the list of files the compile steps
 registered, so nothing a build adds to `dist/server` afterwards is in it. It
-then stages what the two test binaries need around the engine (`engtest` builds
-pipelines, which import rocketlib, the ai modules and the nodes: the
-`server:build` steps) and runs `aptest` and `engtest`. A bundle that passes is
+then stages what the test binaries need around the engine (`engtest` and
+`nodetest` build pipelines, which import rocketlib, the ai modules and the nodes:
+the `server:build` steps), compiles the three in one build and runs the engine's
+five suites: `aptest`, `engtest` and `nodetest` (C++), then the Java tests of the
+engine's jars (`engine:run-javatest`) and of the parse node's jar
+(`engine:run-parsetest`). `server:test` runs them through `engine:test` and runs
+none of them itself. A bundle that passes is
 moved to `dist/artifacts/engine`, where the one that passed before stays until
 then. An engine that came from the cache is not tested again: only bundles that
 passed are published. Neither is one that already passed here at this
 signature.
 
 A pass is recorded, and a bundle released, only by a run of `engine:test` in
-which both suites ran whole and passed, for the bundle that run packed. A run
+which all five suites ran whole and passed, for the bundle that run packed. A run
 with `--catch` runs the tests it names and records nothing; `engine:mark-tested`
 asked for by itself is refused. `engine:publish` publishes only the bundle of
 the engine in `dist/server`, and only when that engine passed.

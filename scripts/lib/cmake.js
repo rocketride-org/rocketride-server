@@ -102,16 +102,18 @@ async function getConfigureArgs(srcDir, buildDir, cmakeConfig) {
 }
 
 /**
- * `cmake` arguments that build buildDir - everything by default, or one target.
+ * `cmake` arguments that build buildDir - everything by default, one target, or
+ * several targets in one build (an array), which the build tool then runs side by side.
  * Pass jobs: 0 for a target that is not worth parallelising.
  */
 function getBuildArgs(buildDir, cmakeConfig, { target, jobs = getParallelJobs() } = {}) {
+	const targets = target ? [].concat(target) : [];
 	return [
 		'--build',
 		buildDir,
 		'--config',
 		cmakeConfig,
-		...(target ? ['--target', target] : []),
+		...(targets.length ? ['--target', ...targets] : []),
 		...(jobs ? ['--parallel', String(jobs)] : []),
 	];
 }
