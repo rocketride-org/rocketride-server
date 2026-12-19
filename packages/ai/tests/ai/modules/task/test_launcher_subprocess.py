@@ -206,7 +206,7 @@ async def test_a_launchs_folder_is_removed_once_its_process_has_ended_and_never_
     # its path and says so, and the next cleanup tries again
     launch.process.returncode = 0
     said = []
-    monkeypatch.setattr(spawn, 'debug', said.append)
+    monkeypatch.setattr(spawn, 'warning', said.append)
     real_rmtree = spawn.shutil.rmtree
     monkeypatch.setattr(spawn.shutil, 'rmtree', lambda *args, **kwargs: None)
     await launch.cleanup()
@@ -276,6 +276,32 @@ async def test_the_server_start_removes_the_launch_folders_no_live_server_owns(m
     shutil.rmtree(envs)
     # A server that never launched has no such folder, and its start is no error
     await SubprocessLauncher(_server()).prepare()
+
+
+async def test_failed_task_file_and_sweep_removals_log_warnings(monkeypatch, tmp_path):
+    """A task file or swept launch folder that cannot be removed is named via warning(), not debug()."""
+    warned: list[str] = []
+    monkeypatch.setattr(spawn, 'warning', warned.append)
+
+    # _release logs warning naming the task file when os.remove fails
+    tf = tmp_path / 'task-locked.json'
+    tf.write_text('{}')
+    monkeypatch.setattr(spawn.os, 'remove', lambda _p: (_ for _ in ()).throw(PermissionError('locked')))
+    spawn._release(_server(), str(tf), None)
+    assert any(str(tf) in msg for msg in warned)
+
+    # _sweep_envs logs warning naming the leftover folder when rmtree leaves it behind
+    warned.clear()
+    engine = tmp_path / 'engine' / 'engine.exe'
+    leftover = engine.parent / 'envs' / '999999'
+    leftover.mkdir(parents=True)
+    monkeypatch.setattr(spawn.sys, 'executable', str(engine))
+    import psutil
+
+    monkeypatch.setattr(psutil, 'pid_exists', lambda _pid: False)
+    monkeypatch.setattr(spawn.shutil, 'rmtree', lambda *args, **kwargs: None)
+    spawn._sweep_envs()
+    assert warned == [f'The launch folder {leftover} could not be removed completely']
 
 
 # ---------------------------------------------------------------------------
@@ -417,7 +443,7 @@ def _refuse(path):
 async def test_a_task_file_left_on_disk_is_named_in_the_log(monkeypatch, launches, refused):
     """It holds the run's resolved secrets: a refused removal is logged, a file already gone is not; the port goes back."""
     said = []
-    monkeypatch.setattr(spawn, 'debug', said.append)
+    monkeypatch.setattr(spawn, 'warning', said.append)
     server = _server()
     launch = await SubprocessLauncher(server).start(_spec())
     taskpath = launches[0][0][2]
@@ -443,7 +469,7 @@ def _gone(path):
 async def test_a_half_written_task_file_left_on_disk_is_named_in_the_log(monkeypatch, tmp_path, remove):
     """The write fails: a refused removal names the file in the log, one already gone does not; the write's error is raised."""
     said = []
-    monkeypatch.setattr(spawn, 'debug', said.append)
+    monkeypatch.setattr(spawn, 'warning', said.append)
 
     async def full_disk(func, *args):
         """The write fails as on a full disk."""

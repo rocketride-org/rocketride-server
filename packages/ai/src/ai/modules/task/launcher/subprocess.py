@@ -39,7 +39,7 @@ import sys
 import tempfile
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
-from rocketlib import debug, nodesSourceDir
+from rocketlib import debug, nodesSourceDir, warning
 
 from ai import CONST_AI_NODE_SCRIPT
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT, CONST_TASK_DATA_PATH
@@ -100,7 +100,7 @@ async def write_task_file(task_id: str, data: bytes) -> str:
         except FileNotFoundError:
             pass
         except OSError as e:
-            debug(f'Could not remove the task file {taskpath}: {e}')
+            warning(f'Could not remove the task file {taskpath}: {e}')
         raise
     return taskpath
 
@@ -247,7 +247,7 @@ class SubprocessLaunch(Launch):
             await asyncio.to_thread(shutil.rmtree, self._env_dir, True)
             if os.path.exists(self._env_dir):
                 # Kept, so a later cleanup tries again; the next server start removes what is left
-                debug(f'The launch folder {self._env_dir} could not be removed completely')
+                warning(f'The launch folder {self._env_dir} could not be removed completely')
             else:
                 self._env_dir = None
 
@@ -289,7 +289,10 @@ def _sweep_envs() -> None:
     for name in names:
         if name != own and name.isdigit() and psutil.pid_exists(int(name)):
             continue
-        shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+        target = os.path.join(root, name)
+        shutil.rmtree(target, ignore_errors=True)
+        if os.path.exists(target):
+            warning(f'The launch folder {target} could not be removed completely')
 
 
 def _release(server: 'TaskServer', taskpath: Optional[str], port: Optional[int]) -> None:
@@ -309,7 +312,7 @@ def _release(server: 'TaskServer', taskpath: Optional[str], port: Optional[int])
         except FileNotFoundError:
             pass
         except OSError as e:
-            debug(f'Could not remove the task file {taskpath}: {e}')
+            warning(f'Could not remove the task file {taskpath}: {e}')
     if port:
         server.release_port(port)
 
@@ -400,6 +403,8 @@ class SubprocessLauncher(Launcher):
             # No process was started in it
             if spec.env_dir:
                 shutil.rmtree(spec.env_dir, ignore_errors=True)
+                if os.path.exists(spec.env_dir):
+                    warning(f'The launch folder {spec.env_dir} could not be removed completely')
             raise
         launch = SubprocessLaunch(process, port, taskpath, self._server, spec.env_dir)
         if spec.launch_line is not None:
