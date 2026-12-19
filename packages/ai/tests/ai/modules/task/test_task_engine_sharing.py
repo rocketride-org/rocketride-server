@@ -1990,6 +1990,95 @@ async def test_a_crash_before_running_is_not_retried(catalog, engines, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_a_failed_restart_of_a_dormant_control_rolls_back_to_dormant(catalog, engines, monkeypatch):
+    """A dormant control whose restarted engine dies before confirming running stays dormant so the next request retries."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
+    crashed = control.task
+    await _crash(crashed)
+    assert control.dormant and control.task is crashed
+
+    # The restarted engine enters STARTING and then crashes before confirming running
+    normal_start = TaskEngine.start_task
+
+    async def start_without_running(self):
+        self.state = EngineState.STARTING
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start_without_running)
+    restarted = await ts.ensure_engine(control)
+    assert restarted is not crashed and control.task is restarted and restarted.state is EngineState.STARTING
+
+    await _crash(restarted, exit_code=1)
+
+    # Rolled back to the dormant engine, out of the pool, and ready for the next request
+    assert restarted.state is EngineState.FAILED and restarted.engine_key not in ts._engines
+    assert control.task is crashed and control.dormant and control.live
+    assert control.key in crashed.holds and control.key not in restarted.holds
+
+    monkeypatch.setattr(TaskEngine, 'start_task', normal_start)
+    recovered = await ts.ensure_engine(control)
+    assert recovered is not crashed and recovered is not restarted
+    assert recovered.state is EngineState.RUNNING and control.task is recovered and not control.dormant
+
+
+@pytest.mark.asyncio
+async def test_a_failed_listener_restart_reschedules_backoff_once(catalog, engines, monkeypatch):
+    """A crashed listener whose restart fails (async STARTING death or sync start_task) schedules one retry, not two."""
+    real_sleep = asyncio.sleep
+    waiters: List[asyncio.Event] = []
+    slept: List[float] = []
+
+    async def gated_sleep(seconds):
+        slept.append(seconds)
+        e = asyncio.Event()
+        waiters.append(e)
+        await e.wait()
+
+    monkeypatch.setattr(asyncio, 'sleep', gated_sleep)
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=0)
+    crashed = control.task
+    await _crash(crashed)
+    await real_sleep(0)
+    assert len(ts._engine_restarts[crashed.engine_key]) == 1 and len(ts._restart_tasks) == 1
+
+    # 1. Async death in STARTING after start_task() returns
+    async def start_without_running(self):
+        self.state = EngineState.STARTING
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start_without_running)
+    first_tasks = list(ts._restart_tasks)
+    waiters.pop(0).set()
+    await asyncio.gather(*first_tasks)
+    restarted = control.task
+    assert restarted is not crashed and restarted.state is EngineState.STARTING and not ts._restart_tasks
+
+    await _crash(restarted, exit_code=1)
+    await real_sleep(0)
+    assert control.task is crashed and control.dormant
+    assert len(ts._engine_restarts[crashed.engine_key]) == 2 and len(ts._restart_tasks) == 1
+
+    # 2. Synchronous start_task() failure that invokes _terminated() before re-raising
+    async def sync_fail_after_terminated(self):
+        self.state = EngineState.STARTING
+        self._start_failed = True
+        await _crash(self, exit_code=1)
+        raise RuntimeError('start failed')
+
+    monkeypatch.setattr(TaskEngine, 'start_task', sync_fail_after_terminated)
+    second_tasks = list(ts._restart_tasks)
+    waiters.pop(0).set()
+    await asyncio.gather(*second_tasks)
+    await real_sleep(0)
+    assert control.task is crashed and control.dormant
+    assert len(ts._engine_restarts[crashed.engine_key]) == 3 and len(ts._restart_tasks) == 1
+    assert slept == [5, 10, 20]
+    for t in list(ts._restart_tasks):
+        t.cancel()
+    await asyncio.gather(*list(ts._restart_tasks), return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_a_natural_completion_is_not_a_crash(catalog, engines):
     """An engine that exits with code 0 after running completed: no restart."""
     ts = _server()

@@ -2449,6 +2449,8 @@ class TaskEngine(DAPBase):
         # confirmed running. Its holds stay, and the next request through any
         # of them starts a new engine under the same key (plan 7.2)
         self.dormant_reason: Optional[str] = None
+        # Rollback targets for controls that woke onto this engine from dormancy or a restart move
+        self._wake_rollbacks: Dict[str, Tuple['TaskEngine', Optional[Any], Any]] = {}
 
         # The lifecycle state the engine owns (plan 7.2): NEW until start_task,
         # STARTING until the pipeline reports its service up (the signal
@@ -4153,6 +4155,7 @@ class TaskEngine(DAPBase):
         # completed goes with the final state, so a status sent during the
         # cleanup above reads Stopping, not completed
         self._status.completed = True
+        rolled_back: List[str] = []
         if stop_reason is not None:
             self._status.status = 'Stopped'
             self._status.state = TASK_STATE.CANCELLED.value
@@ -4196,6 +4199,13 @@ class TaskEngine(DAPBase):
                     self._server.engine_crashed(self)
                 except Exception as e:
                     self.debug_message(f'Error reporting the engine crash: {e}')
+            else:
+                try:
+                    rolled = self._server.engine_start_failed(self)
+                    if isinstance(rolled, list):
+                        rolled_back = rolled
+                except Exception as e:
+                    self.debug_message(f'Error reporting the failed engine start: {e}')
 
         # Send final status update — the stream's LAST status. For a real
         # termination the utilization gauges are explicitly zeroed: the
@@ -4343,6 +4353,9 @@ class TaskEngine(DAPBase):
                 except Exception as e:
                     self.debug_message(f'Run-log close failed for {key}: {e}')
             self._run_logs.clear()
+
+        for key in rolled_back:
+            self.release(key)
 
         self.debug_message('Resource cleanup completed successfully')
 
@@ -5785,6 +5798,7 @@ class TaskEngine(DAPBase):
         self._status.state = TASK_STATE.RUNNING.value
         if self.state in (EngineState.NEW, EngineState.STARTING):
             self.state = EngineState.RUNNING
+            self._wake_rollbacks.clear()
 
     def send_scheduled_updates(self):
         """Mark status as updated for next broadcast cycle."""

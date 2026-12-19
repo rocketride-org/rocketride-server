@@ -1107,6 +1107,7 @@ class TaskServer(DAPBase):
         self._node_id = node_id()  # Taken once at startup: the first segment of every wire traceId (plan 7.4, P31)
         self._engine_restarts: Dict[str, Deque[float]] = {}  # Engine key -> automatic restart times, last hour
         self._restart_tasks: Set[asyncio.Task] = set()  # Pending automatic listener restarts
+        self._pending_listener_restarts: Set[TaskEngine] = set()  # Engines with a pending backoff restart
         self._release_tasks: Set[asyncio.Task] = set()  # Background work: IGlobal releases, hold bookkeeping
         self._ttl_stops: Set[asyncio.Task] = set()  # TTL stops still running (_ttl_stop)
         self._connections: Dict[int, TaskConn] = {}  # Active client connections
@@ -4573,6 +4574,44 @@ class TaskServer(DAPBase):
         if engine.holds and not engine.ages:
             self._schedule_listener_restart(engine)
 
+    def engine_start_failed(self, engine: TaskEngine) -> List[str]:
+        """
+        An engine exited abnormally before it confirmed running.
+
+        Drops the failed engine from the pool and rolls back any control that
+        woke onto it from dormancy or a restart move (``ensure_engine``) so
+        that a later request tries again, while leaving fresh starts that never
+        confirmed running as failed.
+
+        Returns:
+            The control keys rolled back, for teardown to release once final
+            events have been delivered.
+        """
+        self._drop_engine(engine)
+
+        rollbacks = list(engine._wake_rollbacks.items())
+        engine._wake_rollbacks.clear()
+        rolled_back: List[str] = []
+        listener_engines: List[TaskEngine] = []
+        for key, (previous, moved, spec) in rollbacks:
+            control = self._task_control.get(key)
+            if control is None or control.task is not engine:
+                continue
+            if control.pipeline is spec:
+                control.task = previous
+                control.moved_to = moved
+                if moved is None:
+                    previous.acquire(control.key, control.ttl, control.ages_engine)
+                    if previous.dormant_reason == 'crash' and not previous.ages and previous not in listener_engines:
+                        listener_engines.append(previous)
+            elif control.moved_to is None:
+                control.moved_to = self._shape_of(engine)
+            rolled_back.append(key)
+        for previous in listener_engines:
+            if previous.holds and not previous.ages:
+                self._schedule_listener_restart(previous)
+        return rolled_back
+
     # ==== Listener auto-restart ==================================================
 
     def _listener_restart_delay(self, key: str, now: Optional[float] = None) -> Optional[float]:
@@ -4618,6 +4657,9 @@ class TaskServer(DAPBase):
         # The server is stopping: nothing restarts behind the seal (stop_listener_restarts)
         if getattr(self, '_restarts_stopped', False):
             return
+        pending = self.__dict__.setdefault('_pending_listener_restarts', set())
+        if engine in pending:
+            return
         delay = self._listener_restart_delay(engine.engine_key)
         if delay is None:
             # TODO(C.9): route this to the OPS stream and the owner's run log
@@ -4629,6 +4671,7 @@ class TaskServer(DAPBase):
             self.debug_message(message)
             return
         self.debug_message(f'Engine "{engine.engine_key}" is a listener; restarting it in {delay:g}s')
+        pending.add(engine)
         task = asyncio.ensure_future(self._restart_listener(engine, delay))
         self._restart_tasks.add(task)
         task.add_done_callback(self._restart_tasks.discard)
@@ -4649,7 +4692,10 @@ class TaskServer(DAPBase):
             delay: Seconds to wait first.
         """
         # Step 1: the backoff
-        await asyncio.sleep(delay)
+        try:
+            await asyncio.sleep(delay)
+        finally:
+            self.__dict__.setdefault('_pending_listener_restarts', set()).discard(engine)
 
         # Step 2: the holders still dormant on this engine. A control a
         # restart moved to another engine is not one: its spec comes back on
@@ -7390,6 +7436,8 @@ class TaskServer(DAPBase):
                 self._release_control_globals(engine, control)
             # This request's hold is what moved the control onto the engine
             took_hold = True
+            if engine.state in (EngineState.NEW, EngineState.STARTING):
+                engine._wake_rollbacks[control.key] = (current, moved, spec)
             # A join (an engine another holder already runs) is told begun by
             # this request: until it has been, a restart waits
             # on the barrier, so no listener hears a later move's end
@@ -7428,7 +7476,7 @@ class TaskServer(DAPBase):
                 # the next request starts that shape again), and only the hold on
                 # the failed engine goes
                 failed = control.task
-                if took_hold and failed is not current:
+                if took_hold and failed is not current and failed._wake_rollbacks.pop(control.key, None) is not None:
                     if control.pipeline is spec:
                         control.task = current
                         control.moved_to = moved
