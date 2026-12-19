@@ -952,6 +952,54 @@ async def test_on_rrext_monitor_with_int_types():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('arguments', 'expected'),
+    [
+        ({'types': 36.0}, EVENT_TYPE.SUMMARY | EVENT_TYPE.TASK),
+        ({'types': 4.0}, EVENT_TYPE.SUMMARY),
+        ({'types': '36'}, EVENT_TYPE.SUMMARY | EVENT_TYPE.TASK),
+        ({'listenType': 36.0}, EVENT_TYPE.SUMMARY | EVENT_TYPE.TASK),
+        ({'listenType': '32'}, EVENT_TYPE.TASK),
+    ],
+)
+async def test_on_rrext_monitor_accepts_whole_float_and_digit_str_bitmasks(arguments, expected):
+    """Whole-number floats and digit strings subscribe consistently across types and listenType."""
+    conn = _make_conn(account_info=_account_info())
+    conn.set_monitor = AsyncMock()
+    conn.get_token_slot = MagicMock(return_value=ADDRESS)
+
+    await MonitorCommands.on_rrext_monitor(conn, {'arguments': arguments})
+    assert conn.set_monitor.await_args.kwargs['type'] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'arguments',
+    [
+        {'types': True},
+        {'types': False},
+        {'types': 32.5},
+        {'types': float('nan')},
+        {'types': float('inf')},
+        {'types': {'TASK': 1}},
+        {'listenType': True},
+        {'listenType': False},
+        {'listenType': 32.5},
+        {'listenType': {'TASK': 1}},
+    ],
+)
+async def test_on_rrext_monitor_rejects_bool_fractional_float_and_object_bitmasks(arguments):
+    """Booleans, non-whole floats, and objects are rejected without touching subscriptions."""
+    conn = _make_conn(account_info=_account_info())
+    conn.set_monitor = AsyncMock()
+    conn.get_token_slot = MagicMock(return_value=ADDRESS)
+
+    with pytest.raises(ValueError):
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': arguments})
+    conn.set_monitor.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_monitor_with_unknown_string_in_list_is_ignored():
     """An unknown name in the string list is silently skipped (warning printed)."""
     server = MagicMock()
