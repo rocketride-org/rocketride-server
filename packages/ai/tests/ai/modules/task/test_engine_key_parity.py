@@ -127,7 +127,7 @@ def test_engine_key_imports_the_standard_library_only():
 
 def test_avoid_mocks_is_part_of_the_content_identity():
     """A spec that strips RR_MOCK from its engine (avoidMocks) is another engine."""
-    from ai.modules.task.engine_key import content_hash, engine_content
+    from ai.modules.task.engine_key import avoid_mocks_flag, content_hash, engine_content, shape_spec
 
     parts = dict(types={'a': 'rocketride.webhook'}, connections={'a': connections_of({})}, source='a')
     assert content_hash(**parts) == content_hash(**parts, avoid_mocks=False)
@@ -142,6 +142,31 @@ def test_avoid_mocks_is_part_of_the_content_identity():
     mocked = engine_content({**spec, 'avoidMocks': True}, 'a', facts)
     assert (plain.avoid_mocks, mocked.avoid_mocks) == (False, True)
     assert plain.content_hash != mocked.content_hash
+
+    for raw, expected in [
+        (True, True),
+        (1, True),
+        (-1, True),
+        (1.0, True),
+        (-1.0, True),
+        (False, False),
+        (0, False),
+        (0.0, False),
+        ('false', False),
+        ('true', False),
+        (0.5, False),
+        (1e20, False),
+        (-1e20, False),
+        (None, False),
+        ([1], False),
+        ({'a': 1}, False),
+    ]:
+        s = {**spec, 'avoidMocks': raw}
+        ec = engine_content(s, 'a', facts)
+        assert avoid_mocks_flag(s) is expected
+        assert ec.avoid_mocks is expected
+        assert ec.content_hash == (mocked.content_hash if expected else plain.content_hash)
+        assert shape_spec(s)['avoidMocks'] is expected
 
 
 def test_configuration_is_out_of_the_engine_key_and_kept_for_the_control():

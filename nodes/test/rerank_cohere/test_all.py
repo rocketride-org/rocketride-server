@@ -624,27 +624,39 @@ class TestIInstance:
         with pytest.raises(ValueError, match='No query text found'):
             inst.writeQuestions(question)
 
-    def test_write_questions_no_documents_raises(self, rerank_pkg):
+    def test_write_questions_no_documents_passes_through(self, rerank_pkg):
         _, iinst_mod = rerank_pkg
         inst = self._make_instance(iinst_mod)
         question = self._make_question('query')
-        with pytest.raises(ValueError, match='No documents found'):
-            inst.writeQuestions(question)
+        inst.writeQuestions(question)
+        inst.IGlobal._reranker.rerank_with_threshold.assert_not_called()
+        inst.instance.writeDocuments.assert_not_called()
+        inst.instance.writeAnswers.assert_called_once()
+        answer = inst.instance.writeAnswers.call_args[0][0]
+        assert answer.getText() == ''
 
-    def test_write_questions_empty_page_content_raises(self, rerank_pkg):
+    def test_write_questions_empty_page_content_passes_through(self, rerank_pkg):
         _, iinst_mod = rerank_pkg
         inst = self._make_instance(iinst_mod)
         question = self._make_question('query', docs=[self._make_doc(page_content='')])
-        with pytest.raises(ValueError, match='No document content found'):
-            inst.writeQuestions(question)
+        inst.writeQuestions(question)
+        inst.IGlobal._reranker.rerank_with_threshold.assert_not_called()
+        inst.instance.writeDocuments.assert_not_called()
+        inst.instance.writeAnswers.assert_called_once()
+        answer = inst.instance.writeAnswers.call_args[0][0]
+        assert answer.getText() == ''
 
-    def test_write_questions_whitespace_page_content_raises(self, rerank_pkg):
-        """Whitespace-only document content is filtered out."""
+    def test_write_questions_whitespace_page_content_passes_through(self, rerank_pkg):
+        """Whitespace-only document content is filtered out without failing the query."""
         _, iinst_mod = rerank_pkg
         inst = self._make_instance(iinst_mod)
         question = self._make_question('query', docs=[self._make_doc(page_content='   ')])
-        with pytest.raises(ValueError, match='No document content found'):
-            inst.writeQuestions(question)
+        inst.writeQuestions(question)
+        inst.IGlobal._reranker.rerank_with_threshold.assert_not_called()
+        inst.instance.writeDocuments.assert_not_called()
+        inst.instance.writeAnswers.assert_called_once()
+        answer = inst.instance.writeAnswers.call_args[0][0]
+        assert answer.getText() == ''
 
     def test_write_questions_no_reranker_raises(self, rerank_pkg):
         _, iinst_mod = rerank_pkg

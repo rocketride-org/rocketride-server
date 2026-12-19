@@ -93,6 +93,9 @@ MAX_HANDLES_PER_CONNECTION = 64
 # handler will refuse the older generation instead of misreading it.
 FETCH_CLAIM_VERSION = 2
 
+# Maximum lifetime (seconds) for a signed/presigned store URL returned by FileStore.get_url.
+MAX_URL_EXPIRES_IN = 3600
+
 
 def fetch_signing_key() -> str:
     """
@@ -2370,16 +2373,16 @@ class FileStore:
             A direct HTTP(S) URL to the file.
 
         Raises:
-            ValueError: If ``expires_in`` is not positive.
+            ValueError: If ``expires_in`` is not a positive integer.
             RuntimeError: If the backend requires a locally-signed URL and
                 ``RR_BASE_URL`` is not configured or no signing key is set
                 (see ``fetch_signing_key``).
         """
         import os
 
-        if expires_in <= 0:
-            raise ValueError('expires_in must be positive')
-        expires_in = min(expires_in, 3600)
+        if isinstance(expires_in, bool) or not isinstance(expires_in, int) or expires_in <= 0:
+            raise ValueError('expires_in must be a positive integer')
+        expires_in = min(expires_in, MAX_URL_EXPIRES_IN)
 
         # Build the Content-Disposition header the backend should bake into the
         # URL. Sanitize the filename so it cannot inject header/quote characters.

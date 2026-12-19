@@ -37,10 +37,83 @@ export function coerceJsonObject(value: unknown): IDataObject {
 }
 
 /**
- * A pipeline address: `developerId.pipelineId` or
- * `developerId.pipelineId.source`, each segment letters, digits, `_` or `-`.
+ * A pipeline address with optional version pin: `developerId.pipelineId` or
+ * `developerId.pipelineId.source`, optionally followed by `:<version>` (1, 2, ...).
  */
-const ADDRESS_PATTERN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?$/;
+const ADDRESS_PATTERN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?(:[1-9][0-9]*)?$/;
+const RETIRED_AT_ROOTS = new Set(['team', 'user']);
+const ID_ROOT_KINDS = new Set(['team', 'org']);
+const IDENTITY_FORBIDDEN = /[\\/~?#%\s]/;
+const TEAM_NAME_FORBIDDEN = /[\\/]/;
+
+function hasControlChar(value: string): boolean {
+	for (let i = 0; i < value.length; i++) {
+		const code = value.charCodeAt(i);
+		if (code <= 0x1f || code === 0x7f) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Validate and encode a pipeline target for the `/webhook/` path:
+ * `[<root>/]developerId.pipelineId[.source][:<version>]`, where `<root>` is
+ * `@spec`, `@me`, `@org`, `@public`, `@<team>`, `=team/<tid>`, or `=org/<oid>`.
+ */
+function formatTargetPath(trimmed: string): string | null {
+	let prefix = '';
+	let rest = trimmed;
+
+	if (trimmed.startsWith('@')) {
+		const slash = trimmed.indexOf('/');
+		if (slash < 2) {
+			return null;
+		}
+		const rawName = trimmed.slice(1, slash);
+		const name = rawName.trim();
+		if (
+			!name ||
+			name !== rawName ||
+			name === '.' ||
+			name === '..' ||
+			name.startsWith('@') ||
+			name.startsWith('=') ||
+			TEAM_NAME_FORBIDDEN.test(name) ||
+			hasControlChar(name) ||
+			RETIRED_AT_ROOTS.has(name.toLowerCase())
+		) {
+			return null;
+		}
+		prefix = `@${encodeURIComponent(name)}/`;
+		rest = trimmed.slice(slash + 1);
+	} else if (trimmed.startsWith('=')) {
+		const parts = trimmed.split('/');
+		if (parts.length !== 3) {
+			return null;
+		}
+		const kind = parts[0].slice(1).toLowerCase();
+		const id = parts[1];
+		if (
+			!ID_ROOT_KINDS.has(kind) ||
+			!id ||
+			id.startsWith('@') ||
+			id.startsWith('=') ||
+			id.startsWith('.') ||
+			IDENTITY_FORBIDDEN.test(id) ||
+			hasControlChar(id)
+		) {
+			return null;
+		}
+		prefix = `=${kind}/${encodeURIComponent(id)}/`;
+		rest = parts[2];
+	}
+
+	if (!ADDRESS_PATTERN.test(rest)) {
+		return null;
+	}
+	return `${prefix}${rest}`;
+}
 
 /**
  * The webhook URL that reaches a pipeline. The address rides the path
@@ -48,19 +121,24 @@ const ADDRESS_PATTERN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?$/;
  * `{baseUrl}/webhook`, which the server serves only for an API key scoped to
  * exactly one pipeline endpoint (the key names the pipeline itself).
  *
- * Throws when `address` is set but is not an address.
+ * Accepts bare addresses (`developerId.pipelineId[.source]`), rooted targets
+ * (`@<team>/<address>`, `=team/<tid>/<address>`, `@me/`, `@org/`, `=org/<oid>/`,
+ * `@spec/`, `@public/`), and version-pinned targets (`<address>:<version>`).
+ *
+ * Throws when `address` is set but is not a valid pipeline address.
  */
 export function webhookUrl(baseUrl: string, address: string): string {
 	const trimmed = address.trim();
 	if (trimmed === '') {
 		return `${baseUrl}/webhook`;
 	}
-	if (!ADDRESS_PATTERN.test(trimmed)) {
+	const targetPath = formatTargetPath(trimmed);
+	if (targetPath === null) {
 		throw new Error(
-			`"${trimmed}" is not a pipeline address: use developerId.pipelineId.source (letters, digits, _ and - in each part)`,
+			`"${trimmed}" is not a pipeline address: use [<root>/]developerId.pipelineId[.source][:<version>] (letters, digits, _ and - in each address part)`,
 		);
 	}
-	return `${baseUrl}/webhook/${trimmed}`;
+	return `${baseUrl}/webhook/${targetPath}`;
 }
 
 /** Max bytes accepted for a single multipart upload — matches n8n's default payload cap. */

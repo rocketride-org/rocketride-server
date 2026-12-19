@@ -172,14 +172,14 @@ Key flags:
 | Flag | Description |
 | --- | --- |
 | `--pipeline <path>` | Path to the `.pipe` JSON file. |
-| `--threads <n>` | Number of worker threads. Default 4. |
+| `--threads <n>` | Number of worker threads. Default: server policy. |
 | `--token <id>` | Override the pipeline-id segment of the run's address (the pipeline's `project_id`): the run is addressed `developerId.<id>.source`. One segment of letters, digits, `_` and `-`; not a credential. A pipeline file is still required; to find tasks that are already running, use `list`. |
 
 ### upload
 
 Use `upload` when you need to push one or more files through a pipeline. The
-command starts a new private pipeline task under a fresh pipeline id (or uses
-a running one via `--token`), uploads each file, and streams results back.
+command starts a pipeline task under the file's `project_id` (or uses a
+running one via `--token`), uploads each file, and streams results back.
 
 ```bash
 rocketride upload --pipeline ./extract.pipe ./invoice.pdf

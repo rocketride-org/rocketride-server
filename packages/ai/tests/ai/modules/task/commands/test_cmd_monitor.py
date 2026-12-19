@@ -181,7 +181,7 @@ def _control(
     team — monitor keys scope by owner.
     """
     kind = owner_kind or ('team' if run_kind == 'deploy' else 'user')
-    return SimpleNamespace(
+    ctrl = SimpleNamespace(
         userId=user_id,
         teamId=team_id,
         project_id=project_id,
@@ -211,6 +211,13 @@ def _control(
         # Its own measured counts (R520): none on these runs
         own_advisory=lambda: None,
     )
+    ctrl.status_view = lambda: ctrl.project_status(
+        ctrl.task.get_status().model_dump(),
+        bool(ctrl.task.shared),
+        ctrl.own_tokens(),
+        ctrl.own_advisory(),
+    )
+    return ctrl
 
 
 @pytest.mark.asyncio
@@ -1270,3 +1277,119 @@ def test_the_permission_refusal_rides_the_error_packet_as_code():
     assert packet['success'] is False
     assert packet['code'] == 'TASK_PERMISSION_DENIED'
     assert packet['message'] == 'Access denied: no permissions for this team'
+
+
+@pytest.mark.asyncio
+async def test_set_monitor_wildcard_summary_seeds_live_controls_and_falls_back_when_idle():
+    """SUMMARY on projectId + source '*' seeds live controls' status instead of 'Not running', falling back when none match."""
+    from rocketride import TASK_STATUS
+
+    running = _control(project_id='proj-1', source='webhook_1', user_id='user-1')
+    running.run_ended = False
+    running.address = 'dev.proj-1.webhook_1'
+    running.task = MagicMock(shared=False)
+    running.task.get_status.return_value = TASK_STATUS(
+        state=TASK_STATE.RUNNING.value,
+        project_id='proj-1',
+        source='webhook_1',
+        status='Webhook ready',
+    )
+    running.own_tokens = MagicMock(return_value={})
+    running.own_advisory = MagicMock(return_value={})
+    running.project_status = MagicMock(side_effect=lambda body, *_args: body)
+
+    other_project = _control(project_id='proj-2', source='webhook_1', user_id='user-1')
+    other_project.run_ended = False
+    other_project.address = 'dev.proj-2.webhook_1'
+    other_project.task = MagicMock(shared=False)
+
+    server = MagicMock()
+    server.broadcast_server_event = AsyncMock()
+    server._task_control = {'k1': running, 'k2': other_project}
+
+    conn = _make_conn(account_info=_account_info(), server=server)
+    await MonitorCommands.set_monitor(conn, project_id='proj-1', source='*', type=EVENT_TYPE.SUMMARY)
+
+    conn.send_event.assert_awaited_once()
+    call = conn.send_event.await_args.kwargs
+    assert call['event'] == 'apaevt_status_update'
+    assert call['id'] == running.id
+    assert call['body']['state'] == TASK_STATE.RUNNING.value
+    assert call['body']['source'] == 'webhook_1'
+
+    # With no live matching controls, falls back to the 'Not running' placeholder
+    conn2 = _make_conn(account_info=_account_info(), server=server)
+    await MonitorCommands.set_monitor(conn2, project_id='proj-idle', source='*', type=EVENT_TYPE.SUMMARY)
+
+    conn2.send_event.assert_awaited_once()
+    idle = conn2.send_event.await_args.kwargs
+    assert idle['body']['state'] == TASK_STATE.NONE.value
+    assert idle['body']['status'] == 'Not running'
+    assert idle['body']['source'] == '*'
+
+
+@pytest.mark.asyncio
+async def test_wildcard_summary_catchup_skips_ended_targets_and_uses_status_view_and_pipe_scope():
+    """Wildcard catch-up respects pipe_id narrowing, skips targets ended mid-loop, and uses status_view()."""
+    first = _control(project_id='proj-1', source='webhook_1', task_id='t-1', user_id='user-1')
+    first.address = 'acme.proj-1.webhook_1'
+    first.task = MagicMock(shared=False)
+    first.status_view = MagicMock(return_value={'state': TASK_STATE.RUNNING.value, 'source': 'webhook_1'})
+
+    second = _control(project_id='proj-1', source='webhook_2', task_id='t-2', user_id='user-1')
+    second.address = 'acme.proj-1.webhook_2'
+    second.task = MagicMock(shared=False)
+    second.status_view = MagicMock(return_value={'state': TASK_STATE.RUNNING.value, 'source': 'webhook_2'})
+
+    server = MagicMock()
+    server.broadcast_server_event = AsyncMock()
+    server._task_control = {'k1': first, 'k2': second}
+
+    # Pipe-scoped wildcard subscription must NOT send task-wide SUMMARY catch-up for live controls
+    pipe_conn = _make_conn(account_info=_account_info(), server=server)
+    await MonitorCommands.set_monitor(pipe_conn, project_id='proj-1', source='*', pipe_id=42, type=EVENT_TYPE.SUMMARY)
+    pipe_conn.send_event.assert_awaited_once()
+    assert pipe_conn.send_event.await_args.kwargs['body']['state'] == TASK_STATE.NONE.value
+
+    # When second target ends while first target's send awaits, second is skipped; first uses status_view()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    sent = []
+
+    async def send_and_end_second(**kwargs):
+        sent.append(kwargs)
+        second.run_ended = True
+
+    conn.send_event = AsyncMock(side_effect=send_and_end_second)
+    await MonitorCommands.set_monitor(conn, project_id='proj-1', source='*', type=EVENT_TYPE.SUMMARY)
+
+    assert [item['id'] for item in sent] == ['t-1']
+    first.status_view.assert_called_once()
+    second.status_view.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_explicit_control_summary_catchup_sends_terminal_status_after_run_ended():
+    """An explicitly resolved completed control still sends its final status_view() before cleanup."""
+    ended = _control(project_id='proj-1', source='webhook_1', task_id='t-ended', user_id='user-1')
+    ended.run_ended = True
+    ended.address = 'acme.proj-1.webhook_1'
+    ended.task = MagicMock(shared=False)
+    terminal = {'state': TASK_STATE.COMPLETED.value, 'source': 'webhook_1', 'completed': True}
+    ended.status_view = MagicMock(return_value=terminal)
+
+    conn = _make_conn(account_info=_account_info())
+    await MonitorCommands._send_updates(
+        conn,
+        ended,
+        EVENT_TYPE.NONE,
+        EVENT_TYPE.SUMMARY,
+        project_id='proj-1',
+        source='webhook_1',
+    )
+
+    conn.send_event.assert_awaited_once()
+    call = conn.send_event.await_args.kwargs
+    assert call['event'] == 'apaevt_status_update'
+    assert call['id'] == 't-ended'
+    assert call['body'] == terminal
+    ended.status_view.assert_called_once()

@@ -2079,6 +2079,8 @@ async def test_where_serves_you_follows_precedence(registry):
     registry.publishes[('acme.brandy', registry._key(AUD_USER))]['state'] = 'disabled'
     pins = (await handle_deploy_app(conn, _request('where')))['body']['pins']
     assert [p['rung'] for p in pins if p['servesYou']] == ['public']
+    rail = (await handle_deploy_app(conn, _request('versions')))['body']['versions']
+    assert {r['registryVersion']: r['rungs'] for r in rail} == {2: ['public'], 1: []}
 
 
 @pytest.mark.asyncio

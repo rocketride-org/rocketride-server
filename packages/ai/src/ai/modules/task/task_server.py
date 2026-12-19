@@ -194,6 +194,7 @@ from .launcher import Launcher, create_launcher
 from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, resolve_implied_source
+from .commands.cmd_data import _stream_settled, schedule_engine_pipe_release
 from .commands.cmd_monitor import owner_key
 from .address import (
     Address,
@@ -1107,6 +1108,7 @@ class TaskServer(DAPBase):
         self._node_id = node_id()  # Taken once at startup: the first segment of every wire traceId (plan 7.4, P31)
         self._engine_restarts: Dict[str, Deque[float]] = {}  # Engine key -> automatic restart times, last hour
         self._restart_tasks: Set[asyncio.Task] = set()  # Pending automatic listener restarts
+        self._pending_listener_restarts: Set[TaskEngine] = set()  # Engines with a pending backoff restart
         self._release_tasks: Set[asyncio.Task] = set()  # Background work: IGlobal releases, hold bookkeeping
         self._ttl_stops: Set[asyncio.Task] = set()  # TTL stops still running (_ttl_stop)
         self._connections: Dict[int, TaskConn] = {}  # Active client connections
@@ -4064,9 +4066,42 @@ class TaskServer(DAPBase):
         # opened under the old key)
         if not keep_hold:
             for engine in control.held_engines():
+                self._retire_control_pipes(engine, control, release_engine=True)
                 engine.release(control.key)
                 self._release_control_globals(engine, control)
             control.draining.clear()
+
+    def _retire_control_pipes(
+        self, engine: Optional[TaskEngine], control: TaskControl, *, release_engine: bool
+    ) -> None:
+        """
+        Retire ``control``'s open pipes on ``engine``, and release their engine slots when ``engine`` stays running.
+
+        Once a control releases its hold on a shared engine, its clients can no longer write or close
+        any pipe it left open there. Retiring those records frees the bindings and, when the engine
+        keeps serving other holders, cancels and closes each pipe on the engine so its slot returns
+        immediately instead of waiting for the engine's idle sweep.
+        """
+        if engine is None or not control.open_pipes:
+            return
+        running = release_engine and engine.state is EngineState.RUNNING
+        for slot in list(control.open_pipes):
+            held = control.open_pipes[slot]
+            on_engine = [record for record in held if record.engine is engine]
+            if not on_engine:
+                continue
+            remaining = [record for record in held if record.engine is not engine]
+            if remaining:
+                control.open_pipes[slot] = remaining
+            else:
+                del control.open_pipes[slot]
+            for record in on_engine:
+                control.stats.failedCount += 1
+                control.stats.failedSize += record.bytes
+                _stream_settled(record)
+                self.trace_owners.release(record.trace_id)
+                if running:
+                    schedule_engine_pipe_release(control, slot, record, self.debug_message)
 
     def _release_control_globals(
         self, engine: Optional[TaskEngine], control: TaskControl, global_key: Optional[str] = None
@@ -4187,13 +4222,18 @@ class TaskServer(DAPBase):
         if control.key not in engine.holds:
             return
 
-        # Step 3: the last hold stops a live engine, and with it every IGlobal
+        # Step 3: retire open pipes before releasing the hold (settles stream brackets
+        # and ends each binding once); the last hold stops a live engine, and with it every IGlobal
+        last_hold = len(engine.holds) == 1
+        self._retire_control_pipes(engine, control, release_engine=not last_hold)
         if engine.release(control.key) == 0 and engine.is_live:
             await self._stop_engine_now(engine, reason)
             return
 
-        # Step 4: an engine that keeps running loses this control's IGlobals
+        # Step 4: an engine that keeps running loses this control's IGlobals and ends its run-log chapter
         self._release_control_globals(engine, control)
+        if engine.is_live:
+            await engine.end_control_run_log(control.key, reason)
 
     async def release_holds(self, control: TaskControl, reason: str) -> None:
         """
@@ -4432,7 +4472,12 @@ class TaskServer(DAPBase):
                     return
         for conn in self._connections.values():
             if hasattr(conn, '_monitors'):
-                keys_to_remove = [k for k in conn._monitors if k == project_key or k.rsplit('.', 1)[0] == project_key]
+                keep = getattr(conn, '_continuum_monitors', ())
+                keys_to_remove = [
+                    k
+                    for k in conn._monitors
+                    if (k == project_key or k.rsplit('.', 1)[0] == project_key) and k not in keep
+                ]
                 for monitor_key in keys_to_remove:
                     conn._monitors.pop(monitor_key, None)
 
@@ -4573,6 +4618,47 @@ class TaskServer(DAPBase):
         if engine.holds and not engine.ages:
             self._schedule_listener_restart(engine)
 
+    def engine_start_failed(self, engine: TaskEngine) -> List[str]:
+        """
+        An engine exited abnormally before it confirmed running.
+
+        Drops the failed engine from the pool and rolls back any control that
+        woke onto it from dormancy or a restart move (``ensure_engine``) so
+        that a later request tries again, while leaving fresh starts that never
+        confirmed running as failed.
+
+        Returns:
+            The remaining rolled-back control keys still pointing at ``engine``
+            (whose spec moved during the failed start), for teardown to release
+            once final events have been delivered.
+        """
+        self._drop_engine(engine)
+
+        rollbacks = list(engine._wake_rollbacks.items())
+        engine._wake_rollbacks.clear()
+        rolled_back: List[str] = []
+        listener_engines: List[TaskEngine] = []
+        for key, (previous, moved, spec) in rollbacks:
+            control = self._task_control.get(key)
+            if control is None or control.task is not engine:
+                continue
+            if control.pipeline is spec:
+                control.task = previous
+                control.moved_to = moved
+                engine.release(control.key)
+                if moved is None:
+                    previous.acquire(control.key, control.ttl, control.ages_engine)
+                    if previous.dormant_reason == 'crash' and not previous.ages and previous not in listener_engines:
+                        listener_engines.append(previous)
+            else:
+                if control.moved_to is None:
+                    control.moved_to = self._shape_of(engine)
+                rolled_back.append(key)
+        for previous in listener_engines:
+            if previous.holds and not previous.ages:
+                self._schedule_listener_restart(previous)
+        return rolled_back
+
     # ==== Listener auto-restart ==================================================
 
     def _listener_restart_delay(self, key: str, now: Optional[float] = None) -> Optional[float]:
@@ -4618,6 +4704,9 @@ class TaskServer(DAPBase):
         # The server is stopping: nothing restarts behind the seal (stop_listener_restarts)
         if getattr(self, '_restarts_stopped', False):
             return
+        pending = self.__dict__.setdefault('_pending_listener_restarts', set())
+        if engine in pending:
+            return
         delay = self._listener_restart_delay(engine.engine_key)
         if delay is None:
             # TODO(C.9): route this to the OPS stream and the owner's run log
@@ -4629,6 +4718,7 @@ class TaskServer(DAPBase):
             self.debug_message(message)
             return
         self.debug_message(f'Engine "{engine.engine_key}" is a listener; restarting it in {delay:g}s')
+        pending.add(engine)
         task = asyncio.ensure_future(self._restart_listener(engine, delay))
         self._restart_tasks.add(task)
         task.add_done_callback(self._restart_tasks.discard)
@@ -4649,7 +4739,10 @@ class TaskServer(DAPBase):
             delay: Seconds to wait first.
         """
         # Step 1: the backoff
-        await asyncio.sleep(delay)
+        try:
+            await asyncio.sleep(delay)
+        finally:
+            self.__dict__.setdefault('_pending_listener_restarts', set()).discard(engine)
 
         # Step 2: the holders still dormant on this engine. A control a
         # restart moved to another engine is not one: its spec comes back on
@@ -6109,7 +6202,7 @@ class TaskServer(DAPBase):
         key = shape.key
 
         def _same_spec(existing: TaskControl) -> bool:
-            """Whether ``existing`` runs this call's spec: its configuration and roots on the engine of this shape.
+            """Whether ``existing`` runs this call's spec: its configuration, roots and connections on the engine of this shape.
 
             Keys compare without the control they name: a self-driven source's engine
             key names its one control, and this call's spec was keyed on its own.
@@ -6117,6 +6210,8 @@ class TaskServer(DAPBase):
             return (
                 existing.config_hash == control.config_hash
                 and existing.roots == control.roots
+                and {nid: cred.account.row_id for nid, cred in (existing.credentials or {}).items()}
+                == {nid: cred.account.row_id for nid, cred in (control.credentials or {}).items()}
                 and key_shape(existing.spec_engine_key) == key_shape(key)
             )
 
@@ -7390,6 +7485,8 @@ class TaskServer(DAPBase):
                 self._release_control_globals(engine, control)
             # This request's hold is what moved the control onto the engine
             took_hold = True
+            if engine.state in (EngineState.NEW, EngineState.STARTING):
+                engine._wake_rollbacks[control.key] = (current, moved, spec)
             # A join (an engine another holder already runs) is told begun by
             # this request: until it has been, a restart waits
             # on the barrier, so no listener hears a later move's end
@@ -7428,7 +7525,7 @@ class TaskServer(DAPBase):
                 # the next request starts that shape again), and only the hold on
                 # the failed engine goes
                 failed = control.task
-                if took_hold and failed is not current:
+                if took_hold and failed is not current and failed._wake_rollbacks.pop(control.key, None) is not None:
                     if control.pipeline is spec:
                         control.task = current
                         control.moved_to = moved
@@ -7652,7 +7749,9 @@ class TaskServer(DAPBase):
             # and ``ttl`` are ignored, and the reply names them (``ignored``).
             # A run with no person (an unattended team, org or public run)
             # has no personal layer to keep
-            launch_args = args
+            # Keep the control's current threads and engine arguments when the owner omits them
+            base_launch_args = self._spec_launch_args(control)
+            launch_args = {**base_launch_args, **args}
             kept_roots = None
             kept_nodes = None
             compared: Optional[str] = None
@@ -7741,6 +7840,14 @@ class TaskServer(DAPBase):
                 or self._spec_launch_args(control) != launch_args
             ):
                 raise TaskPermissionDenied(CONST_RESTART_OTHERS_MOVED)
+
+            if compared is None and self._spec_launch_args(control) != base_launch_args:
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    f'Task "{control.id}" was restarted while this restart was being prepared; send the restart again',
+                    address=control.address,
+                    engineKey=control.spec_engine_key,
+                )
 
             # A Play over a listener its stop left running moves nothing off it, whatever the new shape
             self._require_not_left_running(control.task, control.address)

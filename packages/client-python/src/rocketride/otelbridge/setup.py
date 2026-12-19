@@ -58,6 +58,7 @@ Transport security:
 
 import logging
 from typing import Any, Callable, Dict, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 # InsecureTransportError is re-exported here: build_providers raises it, so
 # callers importing this module should not need to reach into .config.
@@ -86,15 +87,19 @@ def _resolve_endpoint(base: str, signal_path: str) -> str:
     """
     Append a per-signal OTLP path to a base endpoint unless already present.
 
+    Splits the URL before updating the path so query strings (e.g. signed
+    collector URLs) and fragments stay attached after the signal path.
+
     Args:
         base: User-supplied base URL (e.g. ``http://localhost:4318`` or
             ``https://cloud.langfuse.com/api/public/otel``).
         signal_path: Signal path without leading slash (``v1/traces``).
     """
-    trimmed = base.rstrip('/')
-    if trimmed.endswith('/' + signal_path):
-        return trimmed
-    return f'{trimmed}/{signal_path}'
+    parts = urlsplit(base)
+    path = parts.path.rstrip('/')
+    if not path.endswith('/' + signal_path):
+        path = f'{path}/{signal_path}'
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
 
 
 def _build_resource(config: Any) -> Any:

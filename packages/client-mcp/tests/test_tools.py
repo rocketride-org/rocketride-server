@@ -186,6 +186,31 @@ async def test_execute_tool_convenience_terminates_its_run(
     client.terminate.assert_awaited_once_with('acme.oneShot.parse_1')
 
 
+async def test_execute_tool_sends_guessed_mimetype(
+    mock_rocketride_client: MagicMock,
+    tmp_path: Path,
+) -> None:
+    """File uploads through execute_tool send an extension-based MIME type (text/plain for .txt)."""
+    mock_rocketride_client.request = AsyncMock(
+        return_value={'body': {'tasks': [{'name': 'Task1', 'token': 'tok-1', 'pipeline': {'source': 'webhook_1'}}]}}
+    )
+    mock_rocketride_client.send = AsyncMock(return_value={'ok': True})
+    txt = tmp_path / 'note.txt'
+    txt.write_text('hello')
+    await tools_mod.execute_tool(client=mock_rocketride_client, filepath=str(txt), name='Task1')
+    assert mock_rocketride_client.send.await_args.kwargs['mimetype'] == 'text/plain'
+
+    raw = tmp_path / 'blob.unknownext999'
+    raw.write_bytes(b'\x00\x01')
+    await tools_mod.execute_tool(client=mock_rocketride_client, filepath=str(raw), name='Task1')
+    assert mock_rocketride_client.send.await_args.kwargs['mimetype'] == 'application/octet-stream'
+
+    gz = tmp_path / 'note.txt.gz'
+    gz.write_bytes(b'\x1f\x8b\x08\x00')
+    await tools_mod.execute_tool(client=mock_rocketride_client, filepath=str(gz), name='Task1')
+    assert mock_rocketride_client.send.await_args.kwargs['mimetype'] == 'application/octet-stream'
+
+
 async def test_execute_tool_convenience_terminate_error_keeps_the_result(
     mock_rocketride_client: MagicMock,
     tmp_path: Path,

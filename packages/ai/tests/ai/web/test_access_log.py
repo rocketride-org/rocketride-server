@@ -113,6 +113,15 @@ class TestRedactRequestTarget:
             ('//task/fetch/eyJ.abc.def/x', '//task/fetch/[redacted]/x'),
             ('/task/fetch/eyJ.abc.def', '/task/fetch/[redacted]'),
             ('/task/fetch/eyJ.abc.def/x?token=t&a=1', '/task/fetch/[redacted]/x?token=[redacted]&a=1'),
+            # Percent-encoded /task/fetch/ path variants (uvicorn logs raw_path, Starlette routes decoded)
+            ('/task/%66etch/eyJ.abc.def/remoteEntry.js', '/task/%66etch/[redacted]/remoteEntry.js'),
+            ('/task/fetch%2FeyJ.abc.def/remoteEntry.js', '/task/fetch%2F[redacted]/remoteEntry.js'),
+            ('/%74ask/fetch/eyJ.abc.def/remoteEntry.js', '/%74ask/fetch/[redacted]/remoteEntry.js'),
+            ('/task/fetch/eyJ.abc.def%2FremoteEntry.js', '/task/fetch/[redacted]%2FremoteEntry.js'),
+            (
+                '/%74%61%73%6b/%66%65%74%63%68%2feyJ%2Eabc%2fremoteEntry.js',
+                '/%74%61%73%6b/%66%65%74%63%68%2f[redacted]%2fremoteEntry.js',
+            ),
             # Userinfo in an absolute-form target, plain and as h11 logs it
             ('http%3A//user%3Apass%40localhost/x?a=1', 'http%3A//[redacted]%40localhost/x?a=1'),
             ('http%3A//user:pass@host/x', 'http%3A//[redacted]@host/x'),

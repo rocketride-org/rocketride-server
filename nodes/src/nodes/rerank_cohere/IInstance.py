@@ -48,8 +48,7 @@ class IInstance(IInstanceBase):
 
         Raises:
             RuntimeError: The reranker was not initialized.
-            ValueError: The question has no text, no documents, or none with
-                content.
+            ValueError: The question has no query text.
         """
         # Deep copy to avoid mutating the shared question object in fan-out pipelines
         question = copy.deepcopy(question)
@@ -71,13 +70,10 @@ class IInstance(IInstanceBase):
         if not isinstance(query_text, str) or not query_text.strip():
             raise ValueError('No query text found in question')
 
-        # Extract document texts from the question's documents
-        if not question.documents:
-            raise ValueError('No documents found in question to rerank')
-
+        # Extract non-empty document texts from the question's documents
         doc_texts = []
         original_indices = []
-        for idx, doc in enumerate(question.documents):
+        for idx, doc in enumerate(question.documents or []):
             if hasattr(doc, 'page_content'):
                 content = doc.page_content
             elif isinstance(doc, dict):
@@ -91,42 +87,40 @@ class IInstance(IInstanceBase):
                 doc_texts.append(content)
                 original_indices.append(idx)
 
-        if not doc_texts:
-            raise ValueError('No document content found to rerank')
-
-        # Rerank the documents with threshold filtering, by this call's model,
-        # result count and score threshold
-        settings = self.settings
-        reranked = reranker.rerank_with_threshold(
-            query=query_text,
-            documents=doc_texts,
-            top_n=settings.top_n,
-            min_score=settings.min_score,
-            model=settings.model,
-        )
-
-        # Build reranked Doc objects preserving original metadata
         reranked_docs = []
-        for result in reranked:
-            # Map the rerank result index (into doc_texts) back to the
-            # original question.documents index.
-            original_idx = original_indices[result['index']]
-            original_doc = question.documents[original_idx]
-
-            # Build a new Doc with the updated score
-            if hasattr(original_doc, 'metadata'):
-                metadata = original_doc.metadata
-            elif isinstance(original_doc, dict):
-                metadata = original_doc.get('metadata')
-            else:
-                metadata = None
-
-            reranked_doc = Doc(
-                page_content=result['document'],
-                score=result['relevance_score'],
-                metadata=metadata,
+        if doc_texts:
+            # Rerank the documents with threshold filtering, by this call's model,
+            # result count and score threshold
+            settings = self.settings
+            reranked = reranker.rerank_with_threshold(
+                query=query_text,
+                documents=doc_texts,
+                top_n=settings.top_n,
+                min_score=settings.min_score,
+                model=settings.model,
             )
-            reranked_docs.append(reranked_doc)
+
+            # Build reranked Doc objects preserving original metadata
+            for result in reranked:
+                # Map the rerank result index (into doc_texts) back to the
+                # original question.documents index.
+                original_idx = original_indices[result['index']]
+                original_doc = question.documents[original_idx]
+
+                # Build a new Doc with the updated score
+                if hasattr(original_doc, 'metadata'):
+                    metadata = original_doc.metadata
+                elif isinstance(original_doc, dict):
+                    metadata = original_doc.get('metadata')
+                else:
+                    metadata = None
+
+                reranked_doc = Doc(
+                    page_content=result['document'],
+                    score=result['relevance_score'],
+                    metadata=metadata,
+                )
+                reranked_docs.append(reranked_doc)
 
         # Update the question's documents with the reranked results so
         # downstream nodes always see the reranked set (even if empty).

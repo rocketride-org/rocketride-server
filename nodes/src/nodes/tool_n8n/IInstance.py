@@ -90,6 +90,21 @@ def _doc_metadata(doc) -> Dict[str, Any]:
         return {}
 
 
+def _question_text(question) -> str:
+    """Extract plain question text(s) from a Question without LLM prompt scaffolding."""
+    if hasattr(question, 'questions'):
+        parts = []
+        for item in question.questions or ():
+            text = item.get('text') if isinstance(item, dict) else getattr(item, 'text', None)
+            if isinstance(text, str) and text:
+                parts.append(text)
+        return '\n'.join(parts)
+    getter = getattr(question, 'getPrompt', None)
+    if callable(getter):
+        return getter() or ''
+    return str(question) if question is not None else ''
+
+
 class IInstance(IInstanceBase):
     """Dual node: exposes n8n as an agent tool and as a pipeline step."""
 
@@ -543,9 +558,8 @@ class IInstance(IInstanceBase):
         Args:
             question: The question from the questions lane.
         """
-        # The question's prompt text is the input; non-empty text owes a flush
-        getter = getattr(question, 'getPrompt', None)
-        value = (getter() if callable(getter) else str(question)) or ''
+        # Plain question text only — never the full LLM prompt rendering
+        value = _question_text(question)
         if value:
             self._text_parts.append(value)
             self._unflushed = True

@@ -24,7 +24,7 @@
 
 import { normalizeSignupProperties } from './signup.js';
 import type { PkceCredential } from './types/signup.js';
-import { TransportWebSocket } from './core/TransportWebSocket.js';
+import { TransportWebSocket, WS_MAX_MESSAGE_BYTES } from './core/TransportWebSocket.js';
 import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { observeRejection } from './core/DAPBase.js';
@@ -38,6 +38,7 @@ import { CredentialsApi } from './credentials.js';
 import { DatabaseApi } from './database.js';
 import { DeployApi } from './deploy.js';
 import { refuseNonFinite, refuseUnsafeIntegers } from './json-integers.js';
+import { guessMimeType } from './mime.js';
 import { LogApi } from './log.js';
 import { AuthenticationException, CommandException, ConnectionException, DAPException, LoginAttemptCancelledError, type LoginAttemptCancellationReason, PipeException } from './exceptions/index.js';
 
@@ -2960,7 +2961,8 @@ export class RocketRideClient extends DAPClient {
 				}
 			}
 
-			const finalMimetype = mimetype || file.type || 'application/octet-stream';
+			const finalMimetype = mimetype || file.type || guessMimeType(file.name);
+			const mimeBase = finalMimetype.split(';', 1)[0].trim().toLowerCase();
 
 			try {
 				// Step 1: Create and open pipe (waits for server to allocate)
@@ -2976,27 +2978,54 @@ export class RocketRideClient extends DAPClient {
 					upload_time: 0,
 				});
 
-				// Step 3: Transfer data in chunks
-				const reader = file.stream().getReader();
-				try {
-					while (true) {
-						const { done, value } = await reader.read();
-						if (done) break;
-
-						await pipe.write(value);
-						bytesUploaded += value.length;
-
-						// Send progress updates during transfer
-						sendUploadEvent({
-							action: 'write',
-							filepath: file.name,
-							bytes_sent: bytesUploaded,
-							file_size: fileSize,
-							upload_time: (Date.now() - startTime) / 1000,
-						});
+				// Step 3: Transfer data (keep application/json as one logical value when
+				// within the server's value limit, using writeStreamed over STREAM_CHUNK
+				// so each wire frame stays under the transport limit)
+				const singleFrameJsonLimit = WS_MAX_MESSAGE_BYTES - 64 * 1024;
+				const emitWriteProgress = (): void => {
+					sendUploadEvent({
+						action: 'write',
+						filepath: file.name,
+						bytes_sent: bytesUploaded,
+						file_size: fileSize,
+						upload_time: (Date.now() - startTime) / 1000,
+					});
+				};
+				const useWholeJson = mimeBase === 'application/json' && fileSize <= (this._streams ? WS_MAX_MESSAGE_BYTES : singleFrameJsonLimit);
+				if (useWholeJson) {
+					const payload = new Uint8Array(await file.arrayBuffer());
+					if (payload.length > 0) {
+						if (this._streams && payload.length > STREAM_CHUNK) {
+							await pipe.writeStreamed(payload);
+							bytesUploaded += payload.length;
+							emitWriteProgress();
+						} else if (payload.length <= singleFrameJsonLimit) {
+							await pipe.write(payload);
+							bytesUploaded += payload.length;
+							emitWriteProgress();
+						} else {
+							for (let offset = 0; offset < payload.length; offset += STREAM_CHUNK) {
+								const chunk = payload.subarray(offset, offset + STREAM_CHUNK);
+								await pipe.write(chunk);
+								bytesUploaded += chunk.length;
+								emitWriteProgress();
+							}
+						}
 					}
-				} finally {
-					reader.releaseLock();
+				} else {
+					const reader = file.stream().getReader();
+					try {
+						while (true) {
+							const { done, value } = await reader.read();
+							if (done) break;
+
+							await pipe.write(value);
+							bytesUploaded += value.length;
+							emitWriteProgress();
+						}
+					} finally {
+						reader.releaseLock();
+					}
 				}
 
 				// Step 4: Close pipe and get result
@@ -4397,7 +4426,7 @@ export class RocketRideClient extends DAPClient {
 	 * `<audio>`, and `<iframe>` elements for native browser streaming.
 	 *
 	 * @param path - Relative path within the account store (a leading `/` or `\` is refused before anything is sent)
-	 * @param expiresIn - URL validity in seconds (default 3600)
+	 * @param expiresIn - URL validity in seconds (1 to 3600, default 3600)
 	 * @param downloadName - If set, the URL forces a browser download with this
 	 *   filename (`Content-Disposition: attachment`). This is the only reliable
 	 *   way to control the download filename for cross-origin cloud URLs, where

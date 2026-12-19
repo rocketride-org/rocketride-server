@@ -2292,6 +2292,100 @@ describe('RocketRideClient sendFiles concurrency', () => {
 
 		await expect(client.sendFiles(files, 'task-token', maxConcurrent)).rejects.toThrow(RangeError);
 	});
+
+	it('sends large extension-inferred application/json files in a single write frame', async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		const writes: Uint8Array[] = [];
+		const mimetypes: Array<string | undefined> = [];
+
+		(client as any).pipe = jest.fn(async (_token: string, _objinfo: unknown, mimetype?: string) => {
+			mimetypes.push(mimetype);
+			return {
+				open: jest.fn(async () => undefined),
+				write: jest.fn(async (chunk: Uint8Array) => {
+					writes.push(chunk);
+				}),
+				close: jest.fn(async () => undefined),
+			};
+		});
+
+		const jsonBody = JSON.stringify({ payload: 'x'.repeat(200_000) });
+		const file = new File([jsonBody], 'records.json');
+
+		const results = await client.sendFiles([{ file }], 'task-token');
+
+		expect(results[0].action).toBe('complete');
+		expect(mimetypes).toEqual(['application/json']);
+		expect(writes).toHaveLength(1);
+		expect(JSON.parse(new TextDecoder().decode(writes[0]))).toEqual({ payload: 'x'.repeat(200_000) });
+	});
+
+	it('uses writeStreamed for large application/json files when the server supports streaming', async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		(client as unknown as { _connectResult: Record<string, unknown> })._connectResult = {
+			serverFeatures: ['stream'],
+		};
+		const writes: Uint8Array[] = [];
+		const streamedWrites: Uint8Array[] = [];
+
+		(client as any).pipe = jest.fn(async () => ({
+			open: jest.fn(async () => undefined),
+			write: jest.fn(async (chunk: Uint8Array) => {
+				writes.push(chunk);
+			}),
+			writeStreamed: jest.fn(async (chunk: Uint8Array) => {
+				streamedWrites.push(chunk);
+			}),
+			close: jest.fn(async () => undefined),
+		}));
+
+		const jsonBody = JSON.stringify({ payload: 'x'.repeat(300_000) });
+		const file = new File([jsonBody], 'records.json');
+
+		const results = await client.sendFiles([{ file }], 'task-token');
+
+		expect(results[0].action).toBe('complete');
+		expect(writes).toHaveLength(0);
+		expect(streamedWrites).toHaveLength(1);
+		expect(JSON.parse(new TextDecoder().decode(streamedWrites[0]))).toEqual({ payload: 'x'.repeat(300_000) });
+	});
+
+	it('falls back to chunked stream writes for application/json files over the single-frame transport limit', async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		const writes: Uint8Array[] = [];
+		const arrayBuffer = jest.fn(async () => new ArrayBuffer(0));
+		const chunkA = new TextEncoder().encode('{"part":1,');
+		const chunkB = new TextEncoder().encode('"part2":2}');
+
+		const oversizedFile = {
+			name: 'huge.json',
+			size: 250 * 1024 * 1024,
+			type: 'application/json',
+			arrayBuffer,
+			stream: () =>
+				new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(chunkA);
+						controller.enqueue(chunkB);
+						controller.close();
+					},
+				}),
+		} as unknown as File;
+
+		(client as any).pipe = jest.fn(async () => ({
+			open: jest.fn(async () => undefined),
+			write: jest.fn(async (chunk: Uint8Array) => {
+				writes.push(chunk);
+			}),
+			close: jest.fn(async () => undefined),
+		}));
+
+		const results = await client.sendFiles([{ file: oversizedFile }], 'task-token');
+
+		expect(results[0].action).toBe('complete');
+		expect(arrayBuffer).not.toHaveBeenCalled();
+		expect(writes).toEqual([chunkA, chunkB]);
+	});
 });
 
 describe('RocketRideClient SSE dispatch', () => {

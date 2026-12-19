@@ -255,21 +255,6 @@ function nodeSavepoint(sql: string): string {
  */
 export function makePgShim(ctx: ShimContext): PgShim {
 	// -----------------------------------------------------------------------
-	// Inner connection object — Sequelize hooks parameterStatus events on it
-	// -----------------------------------------------------------------------
-	const shimConnection: ShimConnection = {
-		on(_event: string, _cb: unknown): typeof shimConnection {
-			return shimConnection;
-		},
-		once(_event: string, _cb: unknown): typeof shimConnection {
-			return shimConnection;
-		},
-		removeListener(_event: string, _cb: unknown): typeof shimConnection {
-			return shimConnection;
-		},
-	};
-
-	// -----------------------------------------------------------------------
 	// Client class
 	// -----------------------------------------------------------------------
 
@@ -308,10 +293,40 @@ export function makePgShim(ctx: ShimContext): PgShim {
 		/** How many submitted operations have not settled yet. */
 		private _pending = 0;
 
-		/** Inner connection object — exposes parameterStatus event hooks. */
-		connection: ShimConnection = shimConnection;
+		/** Listeners hooked onto `this.connection` (e.g. Sequelize's `parameterStatus` hook). */
+		private _connListeners = new Map<string, Set<{ cb: (msg: unknown) => void; once: boolean }>>();
 
-		constructor(_config: unknown) {}
+		/** Inner connection object — exposes parameterStatus event hooks. */
+		connection: ShimConnection;
+
+		constructor(_config: unknown) {
+			const listeners = this._connListeners;
+			const add = (event: string, cb: unknown, once: boolean): ShimConnection => {
+				if (typeof cb === 'function') {
+					let set = listeners.get(event);
+					if (!set) {
+						set = new Set();
+						listeners.set(event, set);
+					}
+					set.add({ cb: cb as (msg: unknown) => void, once });
+				}
+				return conn;
+			};
+			const conn: ShimConnection = {
+				on: (event: string, cb: unknown) => add(event, cb, false),
+				once: (event: string, cb: unknown) => add(event, cb, true),
+				removeListener: (event: string, cb: unknown) => {
+					const set = listeners.get(event);
+					if (set) {
+						for (const entry of set) {
+							if (entry.cb === cb) set.delete(entry);
+						}
+					}
+					return conn;
+				},
+			};
+			this.connection = conn;
+		}
 
 		// ------------------------------------------------------------------
 		// Lifecycle
@@ -320,6 +335,9 @@ export function makePgShim(ctx: ShimContext): PgShim {
 		/**
 		 * Establish a connection.
 		 *
+		 * Emits `parameterStatus` for `standard_conforming_strings=on` as pg does
+		 * during startup so Sequelize does not issue `SET standard_conforming_strings=on;`.
+		 *
 		 * Dual-mode: if `cb` is supplied (callback form used by Sequelize's pool
 		 * acquire path), calls `cb(null)` synchronously and returns `undefined`.
 		 * Otherwise returns a resolved `Promise<void>`.
@@ -327,6 +345,14 @@ export function makePgShim(ctx: ShimContext): PgShim {
 		connect(): Promise<void>;
 		connect(cb: (err: Error | null) => void): undefined;
 		connect(cb?: (err: Error | null) => void): Promise<void> | undefined {
+			const set = this._connListeners.get('parameterStatus');
+			if (set) {
+				const msg = { parameterName: 'standard_conforming_strings', parameterValue: 'on' };
+				for (const entry of [...set]) {
+					if (entry.once) set.delete(entry);
+					entry.cb(msg);
+				}
+			}
 			if (typeof cb === 'function') {
 				cb(null);
 				return undefined;

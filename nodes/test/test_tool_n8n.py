@@ -974,6 +974,25 @@ def test_writetext_and_writequestions_buffer_the_input():
     assert inst._text_parts == ['hello ', 'what is due?']
 
 
+def test_writequestions_uses_question_text_not_llm_prompt():
+    """Real Question objects send only their question text, never getPrompt() scaffolding or role/history."""
+    from types import SimpleNamespace
+
+    class _RealLikeQuestion:
+        def __init__(self, texts):
+            self.questions = None if texts is None else [SimpleNamespace(text=t) for t in texts]
+
+        def getPrompt(self):
+            return 'You are terse\r\n\r\n### Current Task:\r\n    leaked prompt\r\n\r\n'
+
+    inst = _bin_inst()
+    _collect(inst.writeQuestions, _RealLikeQuestion(['ping via n8n']))
+    _collect(inst.writeQuestions, _RealLikeQuestion(['first', 'second']))
+    _collect(inst.writeQuestions, _RealLikeQuestion([]))
+    _collect(inst.writeQuestions, _RealLikeQuestion(None))
+    assert inst._text_parts == ['ping via n8n', 'first\nsecond']
+
+
 def test_avi_size_guard(monkeypatch):
     monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
     inst = _bin_inst()

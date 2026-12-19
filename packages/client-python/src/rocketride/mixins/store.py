@@ -299,7 +299,7 @@ class StoreMixin(DAPClient):
 
         Args:
             path: Relative path within the account store.
-            expires_in: URL validity in seconds (default 3600).
+            expires_in: URL validity in seconds (1 to 3600, default 3600).
             download_name: If set, the URL forces a browser download with this
                 filename (``Content-Disposition: attachment``). This is the only
                 reliable way to set the download filename for cross-origin cloud

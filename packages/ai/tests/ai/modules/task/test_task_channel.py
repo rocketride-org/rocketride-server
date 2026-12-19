@@ -47,6 +47,7 @@ def _engine(client=None):
     # untreed event is credited to no control's idle clock
     t.self_driven = False
     t._holds = {}
+    t._wake_rollbacks = []
     TaskEngine._reset_channel_state(t)
     return t
 

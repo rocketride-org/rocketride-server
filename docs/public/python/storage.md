@@ -130,7 +130,8 @@ Read mode's `fs_open` result also includes `'size'`; an empty `bytes` from
 ## Direct URLs
 
 `fs_get_url(path, expires_in=3600, download_name=None)` returns a time-limited
-HTTP(S) URL for direct browser access. Cloud backends (S3/Azure) return a
+HTTP(S) URL for direct browser access (`expires_in` in seconds: 1 to 3600,
+default 3600). Cloud backends (S3/Azure) return a
 presigned/SAS URL; the local filesystem backend returns a JWT-signed `/task/fetch`
 URL. Served **inline** by default — right for streaming and `<img>`/`<video>`
 sources:

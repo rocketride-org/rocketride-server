@@ -36,6 +36,7 @@ import * as path from 'path';
 import * as glob from 'glob';
 import { Command } from 'commander';
 import { DAPMessage, UPLOAD_RESULT } from '../../client/types';
+import { guessMimeType } from '../../client/mime';
 import { addConnectionOptions, connectClient, envOption, loadPipelineConfig, runCliCommand, formatSize, parsePositiveCount } from '../common';
 
 /**
@@ -195,7 +196,7 @@ export function registerTaskCommands(program: Command): void {
 		.description('Start a new pipeline')
 		.addOption(envOption('--pipeline <file>', 'Path to pipeline configuration file (can use ROCKETRIDE_PIPELINE in .env or env var)', 'ROCKETRIDE_PIPELINE'))
 		.option('--token <token>', "Override the pipeline-id segment of the run's address (the pipeline's project_id): the run is addressed developerId.<token>.source; not a credential")
-		.option('--threads <num>', 'Number of threads to use for pipeline execution', parsePositiveCount, 4)
+		.option('--threads <num>', 'Number of threads to use for pipeline execution (default: server policy)', parsePositiveCount)
 		.option('--args <args...>', 'Additional arguments to pass to pipeline execution')
 		.action(async (options) => {
 			// The pipeline file is the local input a --json=FILE must not name
@@ -280,10 +281,17 @@ export function registerTaskCommands(program: Command): void {
 		.argument('<files...>', 'Files, wildcards, or directories to upload')
 		.addOption(envOption('--pipeline <file>', 'Pipeline file to start new task (can use ROCKETRIDE_PIPELINE in .env or env var)', 'ROCKETRIDE_PIPELINE'))
 		.addOption(envOption('--token <token>', 'Existing task token to use for uploads (can use ROCKETRIDE_TOKEN in .env or env var)', 'ROCKETRIDE_TOKEN'))
-		.option('--threads <num>', 'Number of threads to use for pipeline execution', parsePositiveCount, 4)
+		.option('--threads <num>', 'Number of threads to use for pipeline execution (default: server policy)', parsePositiveCount)
 		.option('--max-concurrent <num>', 'Maximum number of concurrent file uploads', parsePositiveCount, 5)
 		.option('--args <args...>', 'Additional arguments to pass to pipeline execution')
-		.action(async (files, options) => {
+		.action(async (files, options, command: Command) => {
+			// Resolve --pipeline vs --token: an explicit CLI flag overrides the other
+			// option's environment default; passing both on the CLI is refused.
+			const pipelineFromCli = command.getOptionValueSource('pipeline') === 'cli';
+			const tokenFromCli = command.getOptionValueSource('token') === 'cli';
+			const effectivePipeline: string | undefined = tokenFromCli && !pipelineFromCli ? undefined : options.pipeline;
+			const effectiveToken: string | undefined = pipelineFromCli && !tokenFromCli ? undefined : options.token;
+
 			// step: expand the file arguments (files, folders, patterns) once, before the output channel
 			// exists: the files found are the inputs a --json=FILE must not name, and the same list is
 			// what the body uploads. An error is kept for the body, which reports it as any other failure.
@@ -297,8 +305,12 @@ export function registerTaskCommands(program: Command): void {
 			// The pipeline file and the files to upload are the local inputs a --json=FILE must not name: the
 			// arguments as typed first (so a refusal names a file as it was typed), then every file a folder
 			// or pattern came to
-			await runCliCommand(options, [options.pipeline, ...files, ...found.files], async (out) => {
-				if (!options.pipeline && !options.token) {
+			const protectedPipeline = effectivePipeline && (pipelineFromCli || !effectiveToken) ? effectivePipeline : undefined;
+			await runCliCommand(options, [protectedPipeline, ...files, ...found.files], async (out) => {
+				if (pipelineFromCli && tokenFromCli) {
+					return out.fail('Cannot specify both --pipeline and --token for the upload command', 'pass --pipeline to start a fresh run, or --token to upload to an existing task');
+				}
+				if (!effectivePipeline && !effectiveToken) {
 					return out.fail('Either --pipeline or --token must be specified for the upload command', 'pass one of them or set ROCKETRIDE_PIPELINE/ROCKETRIDE_TOKEN in .env');
 				}
 				const maxConcurrent: number = options.maxConcurrent;
@@ -350,43 +362,47 @@ export function registerTaskCommands(program: Command): void {
 				const client = await connectClient(options, onEvent);
 
 				// step: resolve the task token (start a pipeline when asked to)
-				let taskToken: string | undefined = options.token;
-				const managePipeline = Boolean(options.pipeline) && !options.token;
+				let taskToken: string | undefined = effectiveToken;
+				const managePipeline = Boolean(effectivePipeline) && !effectiveToken;
+				let terminatePipeline = false;
 				if (managePipeline) {
-					const pipelineConfig = loadPipelineConfig(options.pipeline);
-					// A private run: its own pipeline id, so it neither attaches to nor
-					// collides with another run of the same pipe; terminated below.
+					const pipelineConfig = loadPipelineConfig(effectivePipeline!);
+					// Keep the pipeline's own project_id so chosen Agent Connections (dev:<project_id>)
+					// resolve; only mint an upload-<uuid> id when an object pipeline omits project_id.
+					const hasObjectConfig = typeof pipelineConfig === 'object' && pipelineConfig !== null && !Array.isArray(pipelineConfig);
 					const useResult = await client.use({
 						pipeline: pipelineConfig,
 						threads: options.threads,
-						token: `upload-${randomUUID()}`,
+						...(hasObjectConfig && !pipelineConfig.project_id ? { token: `upload-${randomUUID()}` } : {}),
 						args: options.args || [],
 					});
 					taskToken = useResult.token;
+					// Only tear down a control this command created; leave an existing one running.
+					terminatePipeline = useResult.converged !== 'none';
 					// The private address, so a caller can follow or stop this run
 					out.line(`Token: ${taskToken}`);
 				}
 
 				// step: send the files and collect per-file results
 				const startTime = Date.now();
-				const fileObjects = validFiles.map((filePath) => {
-					const stats = fs.statSync(filePath);
-					const content = fs.readFileSync(filePath);
-					return {
-						file: new File([content], path.basename(filePath), {
-							type: 'application/octet-stream',
-							lastModified: stats.mtimeMs,
-						}),
-						objinfo: { filepath: filePath, size: stats.size },
-					};
-				});
 				let results: UPLOAD_RESULT[];
 				try {
+					const fileObjects = validFiles.map((filePath) => {
+						const stats = fs.statSync(filePath);
+						const content = fs.readFileSync(filePath);
+						return {
+							file: new File([content], path.basename(filePath), {
+								type: guessMimeType(filePath),
+								lastModified: stats.mtimeMs,
+							}),
+							objinfo: { filepath: filePath, size: stats.size },
+						};
+					});
 					results = await client.sendFiles(fileObjects, taskToken!, maxConcurrent);
 				} finally {
 					// step: tear down a pipeline this command started — in a
 					// finally so a failed send never strands the pipeline
-					if (managePipeline && taskToken) {
+					if (terminatePipeline && taskToken) {
 						try {
 							await client.terminate(taskToken);
 						} catch (error) {

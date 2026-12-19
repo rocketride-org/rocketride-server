@@ -674,6 +674,34 @@ async def test_node_text_spelled_like_a_cut_frame_is_a_plain_line():
         assert [e['body']['output'] for e in events] == ['\\>CUT*1*forged\n', 'x >CUT*0*forged\n']
 
 
+@pytest.mark.asyncio
+async def test_cut_pieces_split_inside_utf8_char_and_stray_bytes_are_never_dropped():
+    """
+    A multi-byte UTF-8 character cut across >CUT*1* / >CUT*0* reassembles intact (even across interleaved control
+    frames), and stray non-UTF-8 bytes are replaced instead of dropping the line.
+    """
+    nichi = '日'.encode('utf-8')
+    raw = (
+        b'>CUT*1*prefix '
+        + nichi[:2]
+        + b'\n>SVC*1\n>CUT*0*'
+        + nichi[2:]
+        + b' tail\n'
+        + b'>CUT*1*caf\xc3\n>CUT*0*\xa9 end\n'
+        + b'latin-1 caf\xe9 tail\n'
+    )
+    events = await _read_lines(raw, 'stdout')
+    outputs = [e['body'] for e in events if e.get('event') == 'output']
+
+    assert outputs == [
+        {'category': 'console', 'output': 'prefix \n', 'cut': True},
+        {'category': 'console', 'output': '日 tail\n', 'cut': False},
+        {'category': 'console', 'output': 'caf\n', 'cut': True},
+        {'category': 'console', 'output': 'é end\n', 'cut': False},
+        {'category': 'console', 'output': 'latin-1 caf\ufffd tail\n'},
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Constructor — basic shape
 # ---------------------------------------------------------------------------
@@ -1280,3 +1308,13 @@ async def test_a_close_that_has_already_reported_does_not_report_again():
 
     assert stub.disconnects == [{'reason': 'Disconnected by request', 'has_error': False}]
     assert stub._connected is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('channel', 'category'), [('stdout', 'console'), ('stderr', 'stderr')])
+async def test_cut_decoder_finalizes_incomplete_utf8_at_eof(channel, category):
+    """An incomplete UTF-8 byte buffered in >CUT*1* is flushed as a replacement char on normal EOF."""
+    events = await _read_lines(b'>CUT*1*caf\xe9\n', channel)
+    assert [e['event'] for e in events] == ['output', 'output']
+    assert events[0]['body'] == {'category': category, 'output': 'caf\n', 'cut': True}
+    assert events[1]['body'] == {'category': category, 'output': '\ufffd\n', 'cut': False}

@@ -300,6 +300,16 @@ CONST_SHAPE_COMPONENT_KEYS = ('id', 'provider', 'input', 'control')
 CONST_SHAPE_SPEC_KEYS = ('version', 'source', 'avoidMocks')
 
 
+def avoid_mocks_flag(pipeline: Mapping[str, Any]) -> bool:
+    """Read ``avoidMocks`` as ``stack.cpp`` does: bool, non-zero int, or non-zero 32-bit integral float, else False."""
+    value = pipeline.get('avoidMocks')
+    if isinstance(value, int):
+        return bool(value)
+    if isinstance(value, float):
+        return -(1 << 31) <= value <= (1 << 31) - 1 and value.is_integer() and value != 0.0
+    return False
+
+
 def shape_spec(pipeline: Mapping[str, Any]) -> Dict[str, Any]:
     """
     A spec reduced to its SHAPE: what a shared engine is built with (plan 7.2).
@@ -317,6 +327,8 @@ def shape_spec(pipeline: Mapping[str, Any]) -> Dict[str, Any]:
         A new spec with the shape alone; every component's config is empty.
     """
     shape: Dict[str, Any] = {key: pipeline[key] for key in CONST_SHAPE_SPEC_KEYS if key in pipeline}
+    if 'avoidMocks' in shape:
+        shape['avoidMocks'] = avoid_mocks_flag(pipeline)
     shape['project_id'] = ''
     components: List[Dict[str, Any]] = []
     for component in pipeline.get('components') or []:
@@ -830,6 +842,6 @@ def engine_content(pipeline: Mapping[str, Any], source: str, facts: ComponentFac
         wiring,
         source,
         kinds.get(str(source), ''),
-        avoid_mocks=bool(pipeline.get('avoidMocks')),
+        avoid_mocks=avoid_mocks_flag(pipeline),
         index_map=index_map,
     )

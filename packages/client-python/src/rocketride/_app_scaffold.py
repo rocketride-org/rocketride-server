@@ -1149,7 +1149,7 @@ def create_app_workspace(
     ws_yaml = os.path.join(ws_abs, 'pnpm-workspace.yaml')
     if not os.path.exists(ws_yaml):
         with open(ws_yaml, 'w', encoding='utf-8', newline='') as f:
-            f.write("packages:\n  - 'apps/*'\n")
+            f.write("packages:\n  - 'apps/*'\nallowBuilds:\n  core-js: false\n")
         progress('+ pnpm-workspace.yaml (claims apps/*)')
     else:
         # A yaml that cannot be read is a warning: the app is already written and valid
