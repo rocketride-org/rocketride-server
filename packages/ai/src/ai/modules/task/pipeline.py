@@ -199,44 +199,45 @@ def _holds_engine_env_macro(text: str) -> bool:
     Returns:
         True when the engine could expand an environment variable into it.
     """
-    marked = _ENGINE_VAR_MACRO.sub(_MACRO_MARK, text.lower())
-    return _ENGINE_ENV_SPELLINGS.search(_MACRO_RUN.sub(_MACRO_MARK, marked)) is not None
+    if '%' not in text and _MACRO_MARK not in text:
+        return '$' in text and ENGINE_ENV_MACRO in text.lower()
+    lower = text.lower()
+    marked = _ENGINE_VAR_MACRO.sub(_MACRO_MARK, lower) if '%' in lower else lower
+    if ENGINE_ENV_MACRO in marked:
+        return True
+    if _MACRO_MARK not in marked:
+        return False
+    return any(needle in marked for needle in _ENGINE_ENV_MACRO_NEEDLES)
 
 
 #: What each ``%name%`` becomes before the spellings are looked for (a text's own NUL counts as one too,
 #: which only refuses more).
 _MACRO_MARK = '\x00'
 
-#: A run of marks. The spellings only ask for "one or more" or "any number" of marks between characters,
-#: so a run means what one mark means; collapsing it first keeps the search linear, where a long run of
-#: ``%%`` would otherwise backtrack cubically (2,000 macros took 20 s).
-_MACRO_RUN = re.compile(f'{_MACRO_MARK}+')
 
-
-def _engine_env_spellings() -> 're.Pattern[str]':
+def _engine_env_macro_needles() -> tuple:
     """
-    Every way a text, its macros marked, can spell the engine's environment macro (``_holds_engine_env_macro``).
+    Minimal literal substrings equivalent to every spelling that uses at least one macro mark.
 
-    One alternative per choice of which of the five characters the text writes itself (at least one): each
-    of those is the character, each run of the others is one or more macros, and any number of macros (each
-    standing for nothing) may sit between.
-
-    Returns:
-        The compiled alternatives.
+    Any match of ``ENGINE_ENV_MACRO`` with at least one character written and at least one macro mark
+    splits on ``_MACRO_MARK`` into non-empty contiguous slices of ``ENGINE_ENV_MACRO``: a proper prefix
+    followed by a mark, a proper suffix preceded by a mark, or an interior slice bounded by marks on
+    both sides. Searching for those fixed literals with C-speed substring containment matches the exact
+    same language as all 31 regex spellings in linear time without regex alternation overhead.
     """
-    alternatives = []
-    for written in range(1, 2 ** len(ENGINE_ENV_MACRO)):
-        parts: list = []
-        for index, char in enumerate(ENGINE_ENV_MACRO):
-            if written >> index & 1:
-                parts.append(re.escape(char))
-            elif not parts or parts[-1] != f'{_MACRO_MARK}+':
-                parts.append(f'{_MACRO_MARK}+')
-        alternatives.append(f'{_MACRO_MARK}*'.join(parts))
-    return re.compile('|'.join(alternatives))
+    length = len(ENGINE_ENV_MACRO)
+    needles = []
+    for end in range(1, length):
+        needles.append(f'{ENGINE_ENV_MACRO[:end]}{_MACRO_MARK}')
+    for start in range(1, length):
+        needles.append(f'{_MACRO_MARK}{ENGINE_ENV_MACRO[start:]}')
+    for start in range(1, length - 1):
+        for end in range(start + 1, length):
+            needles.append(f'{_MACRO_MARK}{ENGINE_ENV_MACRO[start:end]}{_MACRO_MARK}')
+    return tuple(needles)
 
 
-_ENGINE_ENV_SPELLINGS = _engine_env_spellings()
+_ENGINE_ENV_MACRO_NEEDLES = _engine_env_macro_needles()
 
 
 def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:

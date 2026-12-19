@@ -145,6 +145,31 @@ def test_a_long_run_of_macros_is_read_in_linear_time():
     assert time.perf_counter() - start < 1.0
 
 
+def test_large_plain_and_macro_bearing_strings_are_scanned_without_regex_stall():
+    """Regression for R07-C07-01-b2: 10 MB plain text and macro-bearing strings do not stall the event loop."""
+    import time
+
+    plain_10mb = ('The quick brown fox jumps over the lazy dog. ' * 250_000)[: 10 * 1024 * 1024]
+    single_pct_10mb = '50% ' + plain_10mb
+    plain_with_macro_10mb = plain_10mb + '$ENV[X]'
+    dollar_macro_10mb = '$' * 9_999_990 + 'x%%'
+    sep_macro = '%%x' * 500_000
+
+    start = time.perf_counter()
+    assert _holds_engine_env_macro(plain_10mb) is False
+    assert _holds_engine_env_macro(single_pct_10mb) is False
+    assert _holds_engine_env_macro(dollar_macro_10mb) is False
+    assert _holds_engine_env_macro(sep_macro) is False
+    assert _holds_engine_env_macro(plain_with_macro_10mb) is True
+    assert _holds_engine_env_macro('\x00[x]') is True
+    assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize('text', ['%a%e%b%', '%a%nv%b%', '$env%a%', '%a%nv['])
+def test_prefix_suffix_and_interior_macro_needle_shapes_are_refused(text):
+    assert _holds_engine_env_macro(text) is True
+
+
 @pytest.mark.parametrize('saas', [True, False])
 def test_every_engine_refuses_the_macro_at_start(monkeypatch, saas):
     import rocketlib
