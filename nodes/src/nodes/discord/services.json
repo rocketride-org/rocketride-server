@@ -13,7 +13,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "discord://",
+	"protocol": "rocketride.discord://",
 	//
 	// Required:
 	//		Class type of the node - what it does

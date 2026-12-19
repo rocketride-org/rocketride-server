@@ -97,18 +97,18 @@ CHAIN = {{
         'components': [
             {{
                 'id': 'webhook_1',
-                'provider': 'webhook',
-                'config': {{'hideForm': True, 'mode': 'Source', 'type': 'webhook'}},
+                'provider': 'rocketride.webhook',
+                'config': {{'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'}},
             }},
             {{
                 'id': 'parse_1',
-                'provider': 'parse',
+                'provider': 'rocketride.parse',
                 'config': {{}},
                 'input': [{{'lane': 'tags', 'from': 'webhook_1'}}],
             }},
             {{
                 'id': 'response_1',
-                'provider': 'response',
+                'provider': 'rocketride.response',
                 'config': {{}},
                 'input': [
                     {{'lane': 'text', 'from': 'parse_1'}},

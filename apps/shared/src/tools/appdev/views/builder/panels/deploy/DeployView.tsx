@@ -56,6 +56,14 @@ export interface IDeployViewProps {
 	app: AppSummary;
 	/** Render everything non-interactive (namespace mismatch gating). */
 	readOnly?: boolean;
+	/**
+	 * This view is the stage on screen. The builder keeps it mounted (hidden)
+	 * once shown; while inactive no dialog of it is drawn, so no hidden Modal
+	 * keeps the keyboard: the pickers, confirmations and the build log are
+	 * closed, and the deploy-message dialog, which holds a typed comment, is
+	 * put away and comes back with it. Default true.
+	 */
+	active?: boolean;
 }
 
 // =============================================================================
@@ -373,7 +381,7 @@ function formatWhen(unixSeconds?: number): string {
 // by app id.
 const railCache = new Map<string, { versions: AppVersionInfo[] | null; pins: RungPin[] | null }>();
 
-export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) => {
+export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, active = true }) => {
 	// ── Data — loaded through the host adapter, seeded from the cache ─────
 	const [versions, setVersions] = useState<AppVersionInfo[] | null>(() => railCache.get(app.id)?.versions ?? null);
 	const [pins, setPins] = useState<RungPin[] | null>(() => railCache.get(app.id)?.pins ?? null);
@@ -541,6 +549,17 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 		logRequestRef.current = null;
 		setLogFor(null);
 	}, []);
+
+	// Hidden: close the pickers, confirmations and the build log. The
+	// deploy-message dialog keeps its open state and comment; the render
+	// below draws it only while active.
+	useEffect(() => {
+		if (active) return;
+		setPublishFor(null);
+		setPendingPublish(null);
+		setRemovePin(null);
+		closeBuildLog();
+	}, [active, closeBuildLog]);
 
 	/** Open the "Publish v<N> to…" audience dialog (the pipe deploy dialog's
 	 * picker pattern) and lazily load the team roster for its rows. */
@@ -831,8 +850,9 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 			)}
 
 			{/* ── Deploy-message dialog (stock Modal — window.prompt is
-			    disabled inside the VSCode webview) ─────────────────────── */}
-			{deployOpen && (
+			    disabled inside the VSCode webview); drawn only while this
+			    stage is on screen, its comment kept while it is not ───── */}
+			{deployOpen && active && (
 				<Modal
 					title="Deploy a new version"
 					onClose={() => setDeployOpen(false)}

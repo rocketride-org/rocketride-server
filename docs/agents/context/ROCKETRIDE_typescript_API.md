@@ -101,11 +101,11 @@ const pipeline = {
 	project_id: '{guid}', // Replace with your unique GUID
 	source: 'webhook_1',
 	components: [
-		{ id: 'webhook_1', provider: 'webhook', config: { hideForm: true, mode: 'Source', type: 'webhook' } },
-		{ id: 'parse_1', provider: 'parse', config: {}, input: [{ lane: 'tags', from: 'webhook_1' }] },
+		{ id: 'webhook_1', provider: 'rocketride.webhook', config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' } },
+		{ id: 'parse_1', provider: 'rocketride.parse', config: {}, input: [{ lane: 'tags', from: 'webhook_1' }] },
 		{
 			id: 'qdrant_1',
-			provider: 'qdrant',
+			provider: 'rocketride.qdrant',
 			// One of the collections the node's Qdrant connection lists (a call may choose another it lists)
 			config: { collection: 'my_documents' },
 			input: [{ lane: 'documents', from: 'parse_1' }],
@@ -238,7 +238,7 @@ Lower-level primitives that `connect()`/`disconnect()` build on — open a trans
 Every login also names the wire protocol the SDK speaks: the auth arguments carry `protocol: 2`, and `getServerInfo()` reports the server's own value as `protocol`. That one number decides compatibility; package versions are never compared. A server refuses a login whose `protocol` it does not speak with the error code `TASK_VERSION_MISMATCH` and closes the connection, so `login()`/`connect()` throw `AuthenticationException`. A 1.x SDK sends no `protocol`: the server serves it as protocol 1 and translates the renamed wire fields (`pipe_id` beside `pipeId`) at the connection, until that support is retired.
 
 - `attach(uri?: string, options?: { timeout?: number }): Promise<void>` — open the WebSocket transport without authenticating. If `uri` differs from the current one, the client detaches first; if already attached to the same URI this is a no-op. After attach, public (`rrext_public_*`) APIs are available
-- `login(credential?, options?): Promise<ConnectResult>` — authenticate over an already-attached transport; same credential forms as `connect()`. If `options.uri` differs, it detaches and re-attaches first. Throws `AuthenticationException` on failure — the transport stays attached. A login superseded by a newer `login()`/`logout()`/`detach()` rejects with `LoginAttemptCancelledError` (`reason`: `'superseded' | 'logout' | 'detached'`)
+- `login(credential?, options?): Promise<ConnectResult>` — authenticate over an already-attached transport; same credential forms as `connect()`. If `options.uri` differs, it detaches and re-attaches first. Throws `AuthenticationException` on failure; the server ends a connection whose login it refused, so the client closes it too and the next `login()` opens a new one (a `persist` client re-attaches without logging in). A login superseded by a newer `login()`/`logout()`/`detach()` rejects with `LoginAttemptCancelledError` (`reason`: `'superseded' | 'logout' | 'detached'`)
 - `logout(): Promise<void>` — deauthenticate (sends `deauth`) and clear client auth state. The transport stays attached, so public APIs keep working
 - `detach(): Promise<void>` — close the WebSocket transport entirely and stop reconnection
 - `isAttached(): boolean` — transport connected; `isAuthenticated(): boolean` — auth handshake succeeded on the current connection
@@ -252,7 +252,7 @@ await client.detach();              // close transport
 
 ### Identity & Connection Accessors
 
-- `getAccountInfo(): ConnectResult | undefined` — the `ConnectResult` from the last successful authentication. Refreshed automatically when the server pushes an `apaext_account` event (e.g. after a plan or org change)
+- `getAccountInfo(): ConnectResult | undefined` — the `ConnectResult` from the last successful authentication. Refreshed automatically when the server pushes an `apaext_account` event (e.g. after a plan or org change). Its `platformPlan?: { appId; status; plan }` is the organization's RocketRide plan (`status` `''` and `plan` `null` when it has none); it is absent on an open-source server, which sells no plans
 - `getOrgId(): string | undefined` — the user's organization ID (shortcut for `getAccountInfo()?.organization?.id`)
 - `getConnectionInfo(): { connected: boolean; transport: string; uri: string }` — connection snapshot
 - `getApiKey(): string | undefined` — the current credential. After authentication this holds the server-issued `rr_` session token, which persist-mode reconnects replay
@@ -456,7 +456,7 @@ if (token) {
 
 One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Options: exactly one of `name`, `pipeline`, `filepath` (Node only) or `app` (an app's own pipe by reference, as on `use()`), plus `source?`, `params?`, `data?`, `objinfo?`, `mimetype?`, `onSSE?`, `threads?`, `args?`, `ttl?`, `pipelineTraceLevel?`, `appId?` (the app a spec is run for, as on `use()`; spec calls only).
 
-- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a pinned run is a control of its own. The per-call `team` option is retired: write the root instead. A published rung starts from its artifact when nothing is live. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`ttl` are ignored on a name call and listed in `ignored`.
+- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a version whose deploy failed is `TASK_NOT_REGISTERED` on every rung; a pinned run is a control of its own. The per-call `team` option is retired: write the root instead. A published rung starts from its artifact when nothing is live. An address without a source (`acme.docBrain`) means the pipe's default source (the `source` of the version the rung publishes, or its one marked source): your live run of that source answers, or the publication starts it; another live source answers only by its full address, for every call that takes a name, monitoring included. A pipe with several sources and no default needs the source named (`TASK_SOURCE_REQUIRED` lists the live ones); so do several of your own live `@spec` runs, which keep no default. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`ttl` are ignored on a name call and listed in `ignored`.
 - **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone.
 - Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data streams through a pipe on the control the server answered with (a call with `onSSE` goes inline to a server whose login answer names `process` in `serverFeatures`; to any other it streams). Same result either way.
 - No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
@@ -484,7 +484,10 @@ A control a `restart()` moved off its engine reads stopped until its next reques
 
 ```typescript
 // status.state is a TASK_STATE number (3 = RUNNING, 5 = COMPLETED, ...)
-// Prefer status.completed — it flips true once the task finishes. A control a
+// Prefer status.completed — it flips true once the task finishes. Only a run
+// that ends by itself (a scan) finishes alone: a webhook, chat or dropper
+// source keeps running until terminate() or its idle ttl, so do not wait on
+// completed for one of those. A control a
 // restart() moved reads completed before its next run has started, so keep
 // polling while awaitingRequestAfterRestart is set.
 for (;;) {
@@ -516,7 +519,7 @@ const databases = interfaces['acme.docBrain']?.database ?? [];   // [{ nodeId: '
 const dialect = await client.tool({ address: 'acme.docBrain', nodeId: databases[0].nodeId, tool: 'dialect' });
 ```
 
-The answer also carries `parameters`: the pipeline's per-call parameters as a caller sees them, in the publisher's order. Each is `{ name, default, type?, title?, description?, enum?, minimum?, maximum? }`: `name` is the key a call sets in `params`, `default` is what a call gets when it omits it (the publisher's configured value, else the node's default). The node and field behind a name are not told.
+The answer also carries `parameters`: the pipeline's per-call parameters as a caller sees them, in the publisher's order. Each is `{ name, default, type?, title?, description?, enum?, minimum?, maximum?, items? }`: `name` is the key a call sets in `params`, `default` is what a call gets when it omits it (the publisher's configured value, else the node's default), and `items` (`{ type }`) is the item type of a list parameter whose items are single values. The node and field behind a name are not told.
 
 ```typescript
 const { parameters = [] } = await client.interfaces('acme.docBrain');
@@ -545,16 +548,16 @@ if (result.errors.length > 0) {
 }
 ```
 
-A whole pipeline without its format marker (`"schema": 2` at its root) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
+A whole pipeline without its format marker (`"schema": 2` at its root: a number with an integer value of at least 2, so `2.0` is the same marker; a fraction, a number below 2, a boolean, a string and `null` do not count) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
 
 ### `getServices()` / `getService(service)`
 
-`getServices(): Promise<ServicesResponse>` returns the server's service catalog: every entry is a summary (title, classType, lanes, capabilities bitmask, ...) **without** its configuration schema, plus a deduplicated `icons` table (icon id → raw SVG) that each summary's `icon` id points into. A summary also carries what a node needs to run, where that applies: `credentials` (`ServiceCredentials`, `{ type, label?, scopes? }`: the node runs on a connection of that credential type) or, for a node with no `credentials` block, `secrets` (`ServiceSecretField[]`, `{ path, title, required }`: the settings of its own config that hold a secret). So the list alone answers which nodes need a credential, and of which type. A node's full definition is requested singly: `getService(service: string): Promise<ServiceDefinition>` returns one service's FULL definition by name (e.g. `'ocr'`, `'chat'`): the summary fields plus the dynamic configuration sections (schema + UI schema per section). An unknown service name is an error, not an `undefined` result.
+`getServices(): Promise<ServicesResponse>` returns the server's service catalog: every entry is a summary (title, classType, lanes, capabilities bitmask, ...) **without** its configuration schema, plus a deduplicated `icons` table (icon id → raw SVG) that each summary's `icon` id points into. A summary also carries what a node needs to run, where that applies: `credentials` (`ServiceCredentials`, `{ type, label?, scopes? }`: the node runs on a connection of that credential type) or, for a node with no `credentials` block, `secrets` (`ServiceSecretField[]`, `{ path, title, required }`: the settings of its own config that hold a secret). So the list alone answers which nodes need a credential, and of which type. A node's full definition is requested singly: `getService(service: string): Promise<ServiceDefinition>` returns one service's FULL definition by name (e.g. `'rocketride.ocr'`, `'rocketride.chat'`): the summary fields plus the dynamic configuration sections (schema + UI schema per section). An unknown service name is an error, not an `undefined` result.
 
 ```typescript
 const { services, icons } = await client.getServices();
 console.log(Object.keys(services)); // available provider names
-const ocr = await client.getService('ocr');
+const ocr = await client.getService('rocketride.ocr');
 ```
 
 ---
@@ -606,6 +609,7 @@ A stream-like interface over one server-side data pipe.
 
 - `open(): Promise<DataPipe>` — open the pipe; must be called before `write()`. Throws `PipeException` when the server rejects the open (wrong token, terminated task, source not `chat`/`webhook`/`dropper`, or MIME type not matching a source lane)
 - `write(buffer: Uint8Array): Promise<void>` — write one chunk; call repeatedly to stream large datasets
+- `writeStreamed(buffer: Uint8Array): Promise<void>` — write one buffer as a stream of frames (`rrext_write_stream` events, an acknowledged `write` per window of 32, the last frame a `write` with `streamEnd`). One call is one write to the pipeline. Only for a server that names `stream` in `serverFeatures`; `send()` checks that and uses it by itself for a payload it streams through a pipe. One write of a pipe runs at a time, so overlapping calls never mix their frames. A `close()` on a streamed write the server did not take whole fails and finishes no object. After a stream fails the SDK also asks the server to cancel the pipe's request, as a best effort: a refusal is ignored
 - `close(): Promise<PIPELINE_RESULT | undefined>` — close the pipe and get the processing result; a closed pipe cannot be reopened. After an accepted `cancel()`, `close()` rejects with `PipeException` code `TASK_CANCELLED` instead of returning a result (the object counts as failed); it still releases the pipe
 - `cancel(): Promise<void>` — cancel the request in flight. The pending `write()` (or `tool()`) rejects at the next node boundary with a `PipeException` whose `code` is `TASK_CANCELLED`. The pipe stays open: call `close()` afterwards to release it. After an accepted cancel, `close()` finishes nothing (what the pipe still held is dropped, and no node's close-time work completes the object) and rejects with a `PipeException` whose `code` is `TASK_CANCELLED`. A cancel is accepted until the engine's close pass begins: while `close()` frames the end of the object and while the nodes' flush pass runs (where a text body is worked on and the nodes finish their output), it still lands. A cancel sent once the close pass has begun is refused with a `PipeException` saying it is too late, because a node may already have committed the object, and `close()` then returns the object's result as usual. Work a node finished before the cancel landed is not undone. Cancellation is cooperative: a node in the middle of its step finishes it first, and a cancel that arrives while the last node runs lets that write complete. Neither the SDK nor the server adds a deadline of its own: this is how a caller stops a request
 - `tool<T>(tool: string, nodeId?: string, input?: Record<string, unknown>): Promise<T>` — invoke a `@tool_function` on a pipeline node **through this open pipe**, reusing its pipeline instance (no pool borrow). An empty `nodeId` broadcasts to all tool-lane nodes; the first owner of the tool handles it
@@ -1078,7 +1082,7 @@ Only a source that drives itself takes a schedule or a run-now. A request source
 
 ## 10. Apps — Publish Automation
 
-The automation layer under the App Builder UI: the same scaffold, version rail, review flow, and audience bindings, scriptable. `createApp`, `addApp`, and `verifyApp` read and pack local files, so they run only in Node.js (a local checkout, a script, or CI); where your host provides its own scaffold and deploy tools, use those instead. Scaffold a new app with `client.deploy.createApp(slug, { template, displayName, ... })` (Node.js) — the wizard's exact templates, written under `./apps/<slug>-ui`, platform packages vendored from this client's own server, workspace install included. The files carry the slug alone, exactly as the wizard and `rocketride app create` write them: the organization that deploys the app attaches its developer id. The `developerId` option of SDK 1.x is still accepted, deprecated and ignored. Deploy an app version with `client.deploy.addApp(appFolder, { comment, onProgress? })` (Node.js) — it packs the source exactly as the App Builder does (workspace-rooted layout, `appManifest.include` honored, gitignore + baseline filtering, the 50MB zipped / 512MB uncompressed caps) and ships it through the registry rail, narrating each step through `onProgress` when given; `client.deploy.add({ kind: 'app', data })` (section 9) remains the raw door when you packed the zip yourself. Pre-check everything first with `client.deploy.verifyApp(appFolder)` — a purely local dry run (no server call) returning `{ ok, checks: [{ id, ok, note }], fileCount, uncompressedBytes }` covering the manifest shape, id grammar, declared assets, include entries, and pack size. In CI the same ship is two commands: `rocketride app verify ./apps/reports-ui && rocketride app deploy ./apps/reports-ui --comment 'v1.4'` — both read the `ROCKETRIDE_DEPLOY_*` pair, and deploy refuses to run without a configured deployment target. The methods below manage the deployed versions. For building apps themselves, see ROCKETRIDE_APPS.md.
+The automation layer under the App Builder UI: the same scaffold, version rail, review flow, and audience bindings, scriptable. `createApp`, `addApp`, and `verifyApp` read and pack local files, so they run only in Node.js (a local checkout, a script, or CI); where your host provides its own scaffold and deploy tools, use those instead. Scaffold a new app with `client.deploy.createApp(slug, { template, displayName, ... })` (Node.js) — the wizard's exact templates, written under `./apps/<slug>-ui`, platform packages vendored from this client's own server, workspace install included. The files carry the slug alone, exactly as the wizard and `rocketride app create` write them: the organization that deploys the app attaches its developer id. The `developerId` option of SDK 1.x is still accepted, deprecated and ignored. Deploy an app version with `client.deploy.addApp(appFolder, { comment, onProgress? })` (Node.js) — it packs the source exactly as the App Builder does (workspace-rooted layout, `appManifest.include` honored, gitignore + baseline filtering, the 50MB zipped / 100MB uncompressed caps) and ships it through the registry rail, narrating each step through `onProgress` when given; `client.deploy.add({ kind: 'app', data })` (section 9) remains the raw door when you packed the zip yourself. Pre-check everything first with `client.deploy.verifyApp(appFolder)` — a purely local dry run (no server call) returning `{ ok, checks: [{ id, ok, note }], fileCount, uncompressedBytes }` covering the manifest shape, id grammar, the listing fields' types and `mode`, declared assets, include entries, pipe format markers, and the pack against the server's file and size caps. In CI the same ship is two commands: `rocketride app verify ./apps/reports-ui && rocketride app deploy ./apps/reports-ui --comment 'v1.4'` — both read the `ROCKETRIDE_DEPLOY_*` pair, and deploy refuses to run without a configured deployment target. The methods below manage the deployed versions. For building apps themselves, see ROCKETRIDE_APPS.md.
 
 **Manifest check at deploy and publish.** The `appManifest` fields every caller's app entry carries (`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`, `requiredPermissions`, `authenticated`, `public`, and `configuration`, read from `contributes.configuration` when the manifest has a `contributes` block) are held to their declared types, strictly: a list of strings is a JSON list of strings, a flag is `true` or `false`, and `mode` is `free`, `paywall` or `subscription`. A field set to `null` counts as left out. `deploy.addApp` / `deploy.add({ kind: 'app' })` is refused with `package.json appManifest cannot be deployed: appManifest.<field>: <why>; ...`, and `publishApp` of a version deployed before the check with `Version <n> of <appId> cannot be published: ...`, each naming every field that does not fit. A malformed entry already stored is left out of the sign-in of the users it reaches, with a server warning naming the app, instead of failing their sign-in: publish a corrected version.
 
@@ -1114,7 +1118,7 @@ if (latest.buildStatus !== 'ok') {
 
 ### `client.account`
 
-Typed wrapper for profile, organization, API keys, members, teams, and environment secrets.
+Typed wrapper for profile, organization, API keys, members, and teams.
 
 **Profile:** `getProfile(): Promise<ConnectResult>` (includes `memberships` and `defaultOrgId`, which the auth handshake omits) · `updateProfile(fields)` · `setTeamOrder(order)` (the team order `@team` resolution walks; the first team is the HOME team dev-mode runs bill to, and must carry `task.control`) · `setDevTeam(teamId)` (makes a team the home team: moves it to the front of the order) · `setDefaultOrg(orgId)` (switches the active org; the server resets the default team and refreshes all your connections) · `deleteAccount()`
 
@@ -1126,25 +1130,23 @@ Typed wrapper for profile, organization, API keys, members, teams, and environme
 
 **Teams:** `listTeams(orgId): Promise<TeamRecord[]>` · `getTeamDetail(orgId, teamId): Promise<TeamDetail>` (includes members) · `createTeam(orgId, name)` (a new team's name is at most 32 characters, counted after trimming and Unicode NFC normalization, and may not match another team's name in the organization ignoring case or how a character is encoded; the server stores the NFC form; teams made before this rule keep their names, however long) · `deleteTeam(orgId, teamId)` · `addTeamMember(orgId, { teamId, userId, permissions })` · `updateTeamMemberPerms(orgId, { teamId, userId, permissions })` · `removeTeamMember(orgId, { teamId, userId })`
 
-**Environment secrets** (the layered `ROCKETRIDE_*` store, merged server-side at auth; the server fills nothing in a pipeline from it):
-
-- `getEnvironmentKeys(): Promise<string[]>` — available key NAMES from the merged environment (no values; for dropdowns)
-- `getEnv(scope: 'org' | 'team' | 'user', scopeId?): Promise<Record<string, string>>` — the names stored at one scope, each mapped to the mask `CONST_ENV_MASK` (exported by `rocketride`); values are never returned (org: pass orgId; team: pass teamId; user: omit)
-- `setEnv(scope, env, scopeId?): Promise<void>` — merge into one scope: a value sets, `null` deletes, the mask keeps the stored value; names not sent are untouched
+**Stored environment variables (removed):** `getEnvironmentKeys()`, `getEnv(scope, scopeId?)` and `setEnv(scope, env, scopeId?)` keep their signatures and are marked `@deprecated`, but always reject with a `CommandException`: "Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections)." They send nothing to the server. Do not call them. Nothing fills a `${...}` placeholder in a pipeline: a node's key is its connection, chosen in Settings > Agent Connections. `client.setEnv(env)` on the client itself is a different call and still works (section 2).
 
 #### What members can do vs admins
 
 Every operation above is role-checked server-side; an unauthorized call is refused with an explicit error (`'Admin role required ...'`) — nothing fails silently. The split for the documented operations:
 
-- **Any org member**: their own profile (`getProfile`, `updateProfile`, `setTeamOrder`, `setDevTeam`, `setDefaultOrg`); leaving an organization they belong to (`leaveOrg` — refused for its last admin); their OWN API keys (`listKeys`, `createKey`, revoking their own); reading the org (`getOrg`); listing members and teams and reading a team's detail; USER-scope environment (`getEnv('user')` / `setEnv('user')`) and the merged key names (`getEnvironmentKeys`); billing reads (`getDetails`, `getCreditBalance`, `getProductPrices`) and promo codes (`validatePromoCode`, `redeemPromoCode`).
-- **Org admin only**: renaming the org (`updateOrgName`); member management (`invite`, `inviteMember`, `updateMemberRole`, `removeMember`, `resendInvite`); revoking ANOTHER member's key (own-org keys only); creating teams (`createTeam`); ORG-scope environment — both `getEnv('org', ...)` and `setEnv('org', ...)` (reads too: the org layer holds shared secrets); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `getUsageByUser`/`getUsageByTeam`/`getUsageByPublication`, `getTransactions`, `getTransactionDistinct`.
-- **Team admin** (the `team.admin` permission on that team; org admins pass implicitly): `deleteTeam`, `addTeamMember`, `updateTeamMemberPerms`, `removeTeamMember`, and TEAM-scope `getEnv`/`setEnv` — both read and write.
+- **Any org member**: their own profile (`getProfile`, `updateProfile`, `setTeamOrder`, `setDevTeam`, `setDefaultOrg`); leaving an organization they belong to (`leaveOrg` — refused for its last admin); their OWN API keys (`listKeys`, `createKey`, revoking their own); reading the org (`getOrg`); listing members and teams and reading a team's detail; billing reads (`getDetails`, `getCreditBalance`, `getProductPrices`) and promo codes (`validatePromoCode`, `redeemPromoCode`).
+- **Org admin only**: renaming the org (`updateOrgName`); member management (`invite`, `inviteMember`, `updateMemberRole`, `removeMember`, `resendInvite`); revoking ANOTHER member's key (own-org keys only); creating teams (`createTeam`); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `getUsageByUser`/`getUsageByTeam`/`getUsageByPublication`, `getTransactions`, `getTransactionDistinct`.
+- **Team admin** (the `team.admin` permission on that team; org admins pass implicitly): `deleteTeam`, `addTeamMember`, `updateTeamMemberPerms` and `removeTeamMember`.
 
 ### `client.billing`
 
 Typed wrapper for subscriptions, Stripe checkout, credit wallets, and usage.
 
 **Subscriptions:**
+
+A call that takes an `appId` takes `'rocketride.platform'` for RocketRide's own plans (Builder, Pro, Team), and an app's registry name for that app's plans.
 
 - `getDetails(orgId): Promise<BillingDetail[]>` — per-app subscription rows
 - `getProductPrices(appId): Promise<AppPrice[]>` — active plans for an app, month-first
@@ -1156,7 +1158,7 @@ Typed wrapper for subscriptions, Stripe checkout, credit wallets, and usage.
 - `cancelSubscription(orgId, appId): Promise<{ canceled: boolean }>` — cancel at period end (access retained until then)
 - `upgradeSubscription(orgId, appId, newPriceId)` — swap plans with automatic proration
 
-**Compute credits:** `purchaseTopup(orgId, priceId): Promise<{ status; clientSecret? }>` (charges the card on file; credits land immediately; `clientSecret` returned when 3DS is required) · `getCreditBalance(orgId): Promise<CreditBalance>` (cheap; safe to poll ~1 req/s) · `listCreditPacks(): Promise<CreditPack[]>` · `createCreditCheckout(orgId, packId, returnUrl): Promise<{ url }>` (Stripe-hosted checkout)
+**Compute credits:** `purchaseTopup(orgId, priceId): Promise<{ status; clientSecret? }>` (charges the card on file; credits land immediately; `clientSecret` returned when 3DS is required) · `getCreditBalance(orgId): Promise<CreditBalance>` (cheap; safe to poll ~1 req/s) · `listCreditPacks(): Promise<CreditPack[]>` · `createCreditCheckout(orgId, packId, returnUrl): Promise<{ url }>` (Stripe-hosted checkout) · `createTopupCheckout(orgId, priceId, returnUrl): Promise<{ url }>` (hosted Stripe Checkout for a token top-up pack, named by its Stripe price id; unlike `purchaseTopup` it needs no card on file and no subscription; the tokens are credited when Stripe confirms the payment; org admins only)
 
 **Token lots, usage by day and month, history:** `getLots(orgId, resource?): Promise<TokenLot[]>` (any member; open lots in the order they are used, `order` 1 next, then the ones used up or expired in the last 180 days; each `{ id, grantedAt, source, resource, units, remaining, paidCents, expiresAt, order }`: a lot holds ONE resource, so `units` and `remaining` are amounts of `resource`, tokens only when it is `"tokens"`; `paidCents` is `null` for a free lot) · `getUsageDay(orgId, day, groupBy): Promise<UsageDayResult>` (one UTC day `'YYYY-MM-DD'`; `groupBy` `'user' | 'team' | 'subject' | 'app' | 'detail'`; `{ day, total: { tokens, requests }, rows }`; day detail is kept 180 days, an older day answers no rows and `detailUntil`) · `getUsageDays(orgId, since, until): Promise<UsageDaysResult>` (daily totals; `since` inclusive, `until` EXCLUSIVE) · `getUsageMonth(orgId, from, to, groupBy): Promise<UsageRow[]>` (months `YYYYMM`, both inclusive; kept without limit) · `getHistory(orgId, { cursor?, limit? }): Promise<BillingHistoryPage>` (`{ items, next? }` newest first: payments, grants and days of usage for 180 days, then one `rollup` per kind (`rollupKind`) per month; items carry a stable `id`)
 
@@ -1166,7 +1168,7 @@ Typed wrapper for subscriptions, Stripe checkout, credit wallets, and usage.
 
 ### `client.credentials` (Agent Connections)
 
-The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `types(): Promise<CredentialTypeInfo[]>` (each `{ type, label, description, fields, sendingFields? }`: `sendingFields` names the fields that decide where the type's key goes: every non-secret field but `scopes`, `[]` for a type whose only other fields are secret) · `list(filter?: { type?, scope?, status? }): Promise<CredentialRecord[]>` (each with `id`, `type`, `fields`, `canEdit`, ...) · `create(params: CreateCredentialParams)` · `get(credentialId): Promise<CredentialRecord>` (one connection, with `secretFieldsHeld`: the names of the secret fields it holds; or `heldUnknown` and `heldUnknownReason` when not known) · `update(credentialId, changes: UpdateCredentialParams): Promise<CredentialRecord>` (`{ name?, fields?, secretFields?, clearSecretFields?, destination?, status?, scopesLoaded? }`) · `delete(credentialId)` · `allow(credentialId, scopes)` · `test(credentialId, scopes?, node?)` · `choose(agentKey, nodeId, changes)` · `agents()` · `context()`. `create` needs no `destination`. `test` answers "not available" (`available: false`) for every type: a node reaches its provider itself, so a wrong key shows on the node's first call.
+The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `types(): Promise<CredentialTypeInfo[]>` (each `{ type, label, description, fields, sendingFields? }`: `sendingFields` names the fields that decide where the type's key goes: every non-secret field but `scopes`, `[]` for a type whose only other fields are secret) · `list(filter?: { type?, scope?, status? }): Promise<CredentialRecord[]>` (each with `id`, `type`, `fields`, `canEdit`, ...) · `create(params: CreateCredentialParams)` · `get(credentialId): Promise<CredentialRecord>` (one connection, with `secretFieldsHeld`: the names of the secret fields it holds; or `heldUnknown` and `heldUnknownReason` when not known) · `update(credentialId, changes: UpdateCredentialParams): Promise<CredentialRecord>` (`{ name?, fields?, secretFields?, clearSecretFields?, destination?, status?, scopesLoaded? }`) · `delete(credentialId)` · `allow(credentialId, scopes)` · `test(credentialId, scopes?, node?)` · `choose(agentKey, nodeId, changes)` · `agents()` · `context()`. `create` needs no `destination`. `test` answers "not available" (`available: false`) for every type: a node reaches its provider itself, so a wrong key shows on the node's first call. `*`, `?`, `[` and `]` are pattern characters in a connection's scopes: a scope holding one is always a pattern (`logs-*`), never the name it spells, and a database, bucket, collection or user whose name contains one cannot be reached through a connection (a node naming one is refused at validation and at start).
 
 #### Updating a connection's key
 
@@ -1374,7 +1376,7 @@ interface PipelineConfig {
 	name?: string;             // display name — REQUIRED when deploying (renders on every deploy surface)
 	components: Array<{
 		id: string;              // unique component identifier
-		provider: string;        // component type (e.g. 'webhook', 'parse', 'chat', 'llm_openai')
+		provider: string;        // component type (e.g. 'rocketride.webhook', 'rocketride.parse', 'rocketride.chat', 'rocketride.llm_openai')
 		config: Record<string, unknown>;
 		input?: Array<{ lane: string; from: string }>;        // data-flow connections
 		control?: Array<{ classType: string; from: string }>; // invoke (control-flow) connections
@@ -1382,6 +1384,7 @@ interface PipelineConfig {
 		ui?: Record<string, unknown>;
 	}>;
 	source?: string;           // entry-point component ID
+	schema?: number;           // the pipeline format marker: 2 (a pipeline without it is refused)
 	project_id?: string;       // project identifier
 	// plus optional editor fields: description, version, viewport, ...
 }
@@ -1436,7 +1439,7 @@ interface TASK_STATUS {
 	serviceUp: boolean;        // ready to process requests
 	exitCode: number;          // 0 = success (exitMessage carries detail)
 	pipeflow: { totalPipes: number; byPipe: Record<number, string[]> };
-	metrics: TASK_METRICS;     // cpu_percent, cpu_memory_mb, gpu_memory_mb + peaks (the avg_* fields read 0)
+	metrics: TASK_METRICS;     // cpu_percent, cpu_memory_mb + peaks (the avg_* and gpu_*memory_mb fields read 0, gpu_percent is null; gpu_* are deprecated)
 	tokens: TASK_TOKENS;       // cumulative billing tokens: cpu_utilization, gpu_inference, gpu_memory, custom, total (cpu_memory reads 0)
 	advisoryUsage?: Record<string, number>; // counts measured and not charged: LLM tokens by llm.<kind>:<provider>:<model>
 	awaitingRequestAfterRestart?: boolean; // true only on a control a restart moved off its engine

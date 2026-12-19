@@ -54,12 +54,13 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
    object the script did not create (reached from a module or a library class).
    An in-place operator on anything but a list or dict gives a new value. A copy
    made by a builtin or a slice of a list or tuple is the script's own, its
-   items are not. Not covered: methods that change a value (append, update,
-   add, ...) and values the script gets back from a call (a method, a module
-   function, an operator, ``sum(x, [])``) or from ``*x`` or ``**d`` in a
-   literal or a call, which are not tracked, a type a library call hands out,
-   and a class derived from a typing alias (``typing.List[int]``), whose base
-   is Python's own class.
+   items are not. A plain operator and ``*x``/``**d`` in a literal or a call
+   are checked the same way (``sum(x, [])`` included). Not covered: methods
+   that change a value (append, update, add, ...), one reached through the
+   class rather than the instance, and values the script gets back from a
+   call other than those builtins (a method, a module function), which are
+   not tracked, a type a library call hands out, and a class derived from a
+   typing alias (``typing.List[int]``), whose base is Python's own class.
 
 4. **stdout capture** via a ``StringIO``-backed ``print()`` override.
 
@@ -68,11 +69,16 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
 
 from __future__ import annotations
 
+import ast
 import builtins
 import collections
+import copy
 import enum
 import functools
 import importlib
+import inspect
+import re
+import string
 import subprocess
 import operator
 import sys
@@ -83,7 +89,7 @@ import warnings
 from types import BuiltinFunctionType, FunctionType, MethodType, MethodWrapperType, ModuleType, UnionType
 from typing import Any, Callable, Dict, FrozenSet, Set
 
-from RestrictedPython import compile_restricted, safe_builtins, PrintCollector
+from RestrictedPython import RestrictingNodeTransformer, compile_restricted, safe_builtins, PrintCollector
 from RestrictedPython.Eval import default_guarded_getiter
 from RestrictedPython.Guards import (
     full_write_guard,
@@ -299,6 +305,14 @@ _WITHHELD: Dict[str, tuple] = {
         'use collections.namedtuple, typing.NamedTuple or a dict instead',
     ),
     'string.Formatter': ('a custom string formatter', 'use an f-string or the format() builtin instead'),
+    'collections.UserString.format': (
+        "a wrapper for str's format*() methods, unsafe for the same reason",
+        'use an f-string or the format() builtin instead',
+    ),
+    'collections.UserString.format_map': (
+        "a wrapper for str's format*() methods, unsafe for the same reason",
+        'use an f-string or the format() builtin instead',
+    ),
     'typing.get_type_hints': (
         'type-hint evaluation',
         "use typing.get_origin and typing.get_args on the type itself instead; an origin such as list is Python's "
@@ -470,6 +484,8 @@ _WITHHELD_FUNCTION_NAMES = (
     'calendar.TextCalendar.prmonth',
     'calendar.TextCalendar.prweek',
     'calendar.TextCalendar.pryear',
+    'collections.UserString.format',
+    'collections.UserString.format_map',
 )
 
 
@@ -491,6 +507,109 @@ def _find_objects(dotted_names: tuple) -> Dict[int, tuple]:
 
 _SHARED_OBJECTS = _find_objects(_SHARED_OBJECT_NAMES)
 _WITHHELD_FUNCTIONS = _find_objects(_WITHHELD_FUNCTION_NAMES)
+
+# Every name in _WITHHELD, refused by identity wherever it is reached, not only when read straight off its own
+# module: a forwarding object (typing.Annotated[module, ...], a types.GenericAlias, ...) that is not itself a
+# module escapes the module name-allowlist check in _guarded_getattr, but still hands out the very same object.
+_WITHHELD_BY_NAME = _find_objects(tuple(_WITHHELD))
+
+
+def _safe_deepcopy(x: Any, memo: Any = None, _nil: Any = []) -> Any:  # noqa: B006 - copy.deepcopy's own signature
+    """``copy.deepcopy``, with a memo of its own: a memo the script passes (positional, keyword, through
+    ``functools.partial``, or a dict subclass with its own ``get``/``__setitem__``) is never handed to the real
+    ``copy.deepcopy``, so it is never filled with the objects met while copying (#4302): memoization within one
+    call still works (deepcopy still needs some memo to track self-references), it is only never the script's.
+    """
+    return copy.deepcopy(x, {})
+
+
+_safe_deepcopy.__name__ = _safe_deepcopy.__qualname__ = 'deepcopy'
+
+# re.DEBUG (128): the sandbox already withholds the name (it is not on re's list in _MODULE_NAMES), but a script
+# that spells the same bit as a plain int, or as re.RegexFlag(128), reaches it anyway and re prints the pattern's
+# parse tree to the process's real stdout past the sandbox's print(). Refused by the flags value itself, in every
+# re function that takes one, not only when the name re.DEBUG is read.
+_RE_DEBUG_BIT = 128
+_RE_DEBUG_REFUSED = (
+    "'re.DEBUG' is not available in the sandbox (it prints the pattern's parse tree to the process's real "
+    'standard output, past the sandbox); compile the pattern without that flag instead.'
+)
+
+
+def _re_wrapper(real: Callable) -> Callable:
+    """*real* (one of the ``re`` module's functions that takes ``flags``), refusing the DEBUG bit by its value."""
+    signature = inspect.signature(real)
+
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        # bind_partial raising means this call does not fit *real*'s own signature either, so it would raise the
+        # same TypeError from *real* regardless; re-raising here instead of calling *real* never changes that
+        # outcome, and never calls *real* with a flags value this wrapper could not inspect.
+        bound = signature.bind_partial(*args, **kwargs)
+        flags = bound.arguments.get('flags', 0)
+        if isinstance(flags, int) and flags & _RE_DEBUG_BIT:
+            raise AttributeError(_RE_DEBUG_REFUSED)
+        return real(*args, **kwargs)
+
+    wrapper.__name__ = wrapper.__qualname__ = real.__name__
+    return wrapper
+
+
+class _SandboxTemplate(string.Template):
+    """``string.Template``, refusing a subclass whose ``flags`` sets the DEBUG bit (#4303, a sibling route).
+
+    Subclassing is ``Template``'s own documented hook for a custom match pattern: creating the subclass itself
+    calls ``Template.__init_subclass__``, which compiles the pattern with ``cls.flags`` right there, through the
+    real ``re.compile`` (``string``'s own, imported once at its own module's load, never the wrapped one in
+    ``_MODULE_ATTR_OVERRIDES`` above) — so the DEBUG bit must be refused here, before that call ever runs.
+    """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        flags = getattr(cls, 'flags', 0)
+        if isinstance(flags, int) and flags & _RE_DEBUG_BIT:
+            raise AttributeError(_RE_DEBUG_REFUSED)
+        super().__init_subclass__(**kwargs)
+
+
+_SandboxTemplate.__name__ = _SandboxTemplate.__qualname__ = 'Template'
+_SandboxTemplate.__module__ = 'string'
+
+# A module attribute the sandbox hands the script a safe replacement for, instead of the real one: keyed by the
+# module's own name and the attribute, checked wherever the value is read (an attribute, or `from <module> import
+# <name>`), so a substitute is handed out exactly where the real object would otherwise have been.
+_MODULE_ATTR_OVERRIDES: Dict[tuple, tuple] = {
+    ('copy', 'deepcopy'): (copy.deepcopy, _safe_deepcopy),
+    ('string', 'Template'): (string.Template, _SandboxTemplate),
+}
+_MODULE_ATTR_OVERRIDES.update(
+    {
+        ('re', name): (getattr(re, name), _re_wrapper(getattr(re, name)))
+        for name in ('compile', 'match', 'search', 'fullmatch', 'findall', 'finditer', 'split', 'sub', 'subn')
+    }
+)
+
+# str.format/format_map reached through a proxy (super(), collections.UserString, typing.Annotated[str, ...], a
+# types.GenericAlias, a class wrapped by functools.cache/lru_cache, ...) resolve, one way or another, to this very
+# function: RestrictedPython's safer_getattr only refuses the two when the receiver it is given is itself a str (or
+# a str subclass), so a proxy whose own type is not a str escapes it even though the call still runs on a str.
+_STR_FORMAT_FUNCS = {'format': str.format, 'format_map': str.format_map}
+_STR_FORMAT_UNSAFE = 'Using the format*() methods of `str` is not safe'
+
+
+def _is_str_format_method(found: Any, name: str) -> bool:
+    """Whether *found* (read under *name*) is str's format/format_map, bound or not, of a str the script did not pick.
+
+    Bound through a proxy (super(), an instance whose class forwards unknown attributes to a str it wraps), *found*
+    is a fresh built-in bound method each read, matched by its ``__self__`` (the str it is bound to) and its name,
+    not by identity. Read unbound (a module, typing.Annotated[str, ...], a types.GenericAlias, a class wrapped by
+    functools.cache or lru_cache), it is the very same method object every time: matched by identity instead.
+    """
+    real = _STR_FORMAT_FUNCS.get(name)
+    if real is None:
+        return False
+    if isinstance(getattr(found, '__self__', None), str) and getattr(found, '__name__', None) == name:
+        return True
+    return getattr(found, '__func__', found) is real
+
 
 # A class's mro() hands out its bases, the library classes the sandbox stands in for among them;
 # type's own mro takes any class
@@ -766,6 +885,24 @@ _INPLACE_METHODS = {
     '@=': '__imatmul__',
 }
 
+# A plain (never in-place) binary operator: RestrictedPython's own transform never wraps one (see _guarded_binop),
+# so the AST transform below names it by the same key _BINARY_OPS already uses for the plain form of each operator.
+_BINOP_TYPE_TO_KEY = {
+    ast.Add: '+=',
+    ast.Sub: '-=',
+    ast.Mult: '*=',
+    ast.Div: '/=',
+    ast.Mod: '%=',
+    ast.Pow: '**=',
+    ast.LShift: '<<=',
+    ast.RShift: '>>=',
+    ast.BitOr: '|=',
+    ast.BitXor: '^=',
+    ast.BitAnd: '&=',
+    ast.FloorDiv: '//=',
+    ast.MatMult: '@=',
+}
+
 # ── Objects the script did not create ──────────────────────────────────────
 # Each run remembers the values the script reaches from outside itself: from a
 # module, from a class it did not define (also when seen through an instance),
@@ -840,6 +977,14 @@ def _checked(
     if shared is not None and shared[0] is value:
         names = shared[1]
         raise error(_not_available(next((n for n in names if n.rsplit('.', 1)[1] == attr), names[0])))
+    withheld_name = _WITHHELD_BY_NAME.get(id(value))
+    if withheld_name is not None and withheld_name[0] is value:
+        names = withheld_name[1]
+        raise error(_not_available(next((n for n in names if n.rsplit('.', 1)[-1] == attr), names[0])))
+    module_name = getattr(parent, '__name__', None) if isinstance(parent, ModuleType) else None
+    override = _MODULE_ATTR_OVERRIDES.get((module_name, attr))
+    if override is not None and value is override[0]:
+        return override[1]
     if _is_metaclass(value):
         raise error(_CLASS_THAT_CREATES_CLASSES)
     function = value.__func__ if isinstance(value, MethodType) else value
@@ -864,9 +1009,25 @@ def _not_the_scripts(value: Any, foreign: Dict[int, Any] | None) -> bool:
     return foreign is not None and foreign.get(id(value), _UNRECORDED) is value
 
 
+_MAX_FOREIGN_PER_RUN = 100_000  # bounds the host process's own per-run registry of values reached from outside
+# the script (a review of #4428, 2026-12-16): unlike the warning buffer above, this registry cannot just stop
+# growing past some limit and keep going — a value this function never recorded as foreign is later treated as
+# the script's own, so its mutation would not be refused. A script whose fixed working set keeps colliding with
+# an unguarded operator (every "a + b" on a foreign operand makes a brand-new result object, remembered whole
+# when its type is not recognised) can otherwise grow this registry once per loop iteration, unbounded by
+# anything but the run's timeout. Refusing the run once the budget is spent, rather than silently admitting
+# values past it, keeps that failure mode closed instead of open.
+
+
 def _remember(value: Any, foreign: Dict[int, Any] | None) -> None:
-    """Remember a non-scalar *value* as reached from outside the script (kept alive for the run)."""
+    """Remember a non-scalar *value* as reached from outside the script (kept alive for the run).
+
+    Refuses instead of silently dropping a value past the per-run budget: a value this never records stays
+    unmarked, and an unmarked value is later treated as the script's own.
+    """
     if foreign is not None and not isinstance(value, _UNREMEMBERED):
+        if len(foreign) >= _MAX_FOREIGN_PER_RUN and id(value) not in foreign:
+            raise SandboxRefusal('Too many values reached from outside the script in this run')
         foreign[id(value)] = value
 
 
@@ -894,6 +1055,47 @@ def _held_outside_script(obj: Any, name: str, value: Any, foreign: Dict[int, Any
     return False
 
 
+_ANNOTATED_ALIAS = type(typing.Annotated[int, 0])  # typing's own wrapper type for Annotated[...], stable since 3.9
+
+
+def _alias_origin(obj: Any) -> Any:
+    """What *obj* forwards an unknown attribute read to, or ``None`` if it is not a recognized wrapper of that kind.
+
+    ``typing.get_origin`` only returns non-``None`` for the specific generic-alias-like shapes it recognizes (a
+    ``types.GenericAlias``, ...) and, for ``typing.Annotated[X, ...]``, deliberately returns ``Annotated`` itself
+    (its own documented asymmetry), not ``X`` — ``Annotated``'s wrapped value is read directly off ``__origin__``
+    instead. *obj* is matched by its exact type (``_ANNOTATED_ALIAS``), never by probing it for a ``__metadata__``
+    attribute: that probe ran through the ordinary attribute protocol on every non-module receiver this guard
+    saw, which calls an object's own ``__getattr__`` even to read an attribute it already has, every time, not
+    only for an Annotated alias (CodeRabbit review of PR #4400, 2026-12-16).
+    """
+    if type(obj) is _ANNOTATED_ALIAS:
+        return obj.__origin__
+    return typing.get_origin(obj)
+
+
+_FORWARD_CHASE_LIMIT = 5
+
+
+def _forwarded_module(obj: Any) -> ModuleType | None:
+    """The module *obj* forwards attribute reads to, if any (chased through a short chain of such wrappers).
+
+    A chain that is still an unresolved wrapper once the limit is reached raises instead of falling through as
+    "not a forwarder": the caller skips the module name-list and admitted check for anything this returns as
+    ``None``, so a chain merely too deep to fully chase must never be treated as an ordinary, unguarded object
+    — it can still forward to a module past the limit, through the wrapper's own attribute protocol, with no
+    guard on the way (CodeRabbit review of PR #4400, 2026-12-16).
+    """
+    seen = 0
+    origin = _alias_origin(obj)
+    while origin is not None and not isinstance(origin, ModuleType) and seen < _FORWARD_CHASE_LIMIT:
+        origin = _alias_origin(origin)
+        seen += 1
+    if origin is not None and not isinstance(origin, ModuleType):
+        raise AttributeError('A wrapper chain this deep cannot be checked in the sandbox')
+    return origin if isinstance(origin, ModuleType) else None
+
+
 def _guarded_getattr(
     obj: Any,
     name: str,
@@ -905,25 +1107,30 @@ def _guarded_getattr(
 ) -> Any:
     """RestrictedPython's attribute guard, plus each default module's name list and the module/builtins check.
 
-    The receiver is checked too, so a module or the builtins dict that reached
-    the script some other way (a call, a loop) cannot be used: a module receiver
-    must be one this run admitted or one the script may import.
+    The receiver is checked too, so a module or the builtins dict that reached the script some other way (a call,
+    a loop) cannot be used: a module receiver must be one this run admitted or one the script may import. A
+    wrapper that forwards to a module (``typing.Annotated[module, ...]``, a ``types.GenericAlias`` over a module)
+    is not itself a module, but gets the same name-list check as reading the module directly: otherwise a script
+    reaches, through the wrapper, a name the module's own list refuses or never listed at all.
     """
     if obj is _BUILTINS_DICT:
         raise AttributeError('The builtins are not available in the sandbox')
-    if isinstance(obj, ModuleType):
-        if admitted is not None and admitted.get(id(obj)) is not obj:
-            if not _module_allowed(obj, granted):
-                raise AttributeError(f"Module '{getattr(obj, '__name__', '?')}' is not available in the sandbox")
-            admitted[id(obj)] = obj
-        allowed = _MODULE_NAMES.get(getattr(obj, '__name__', None))
+    module = obj if isinstance(obj, ModuleType) else _forwarded_module(obj)
+    if module is not None:
+        if admitted is not None and admitted.get(id(module)) is not module:
+            if not _module_allowed(module, granted):
+                raise AttributeError(f"Module '{getattr(module, '__name__', '?')}' is not available in the sandbox")
+            admitted[id(module)] = module
+        allowed = _MODULE_NAMES.get(getattr(module, '__name__', None))
         if allowed is not None and name not in allowed:
-            raise AttributeError(_not_available(f'{obj.__name__}.{name}'))
+            raise AttributeError(_not_available(f'{module.__name__}.{name}'))
         # A name a module lacks raises (a listed name this Python does not have, too); it never reads as None
         found = safer_getattr_raise(obj, name)
     else:
         found = safer_getattr(obj, name, default)
-    value = _checked(found, granted, AttributeError, obj, name, admitted)
+    if _is_str_format_method(found, name):
+        raise NotImplementedError(_STR_FORMAT_UNSAFE)
+    value = _checked(found, granted, AttributeError, module if module is not None else obj, name, admitted)
     if foreign is not None and not isinstance(value, _UNREMEMBERED) and _held_outside_script(obj, name, value, foreign):
         _remember(value, foreign)
     return value
@@ -999,6 +1206,120 @@ def _guarded_getiter(
     return _remembering(iter(ob), granted, foreign, admitted)
 
 
+def _mark_result_items(
+    result: Any, granted: FrozenSet[str], foreign: Dict[int, Any] | None, admitted: Dict[int, ModuleType] | None
+) -> None:
+    """*result* came from an operation on a value from outside the script (a binary operator, sum()'s own +): its
+    top-level container is new, the script's own, but when the operation can pull an operand's nested contents into
+    it (concatenation, union, a reduction), those contents are aliases of the operand's, not new values. Each item
+    gets the item check and is remembered, exactly as a slice of a foreign list or tuple already is (_guarded_getitem).
+    """
+    if type(result) is dict:
+        for key, value in result.items():
+            _outside_item(key, granted, foreign, admitted)
+            _outside_item(value, granted, foreign, admitted)
+    elif type(result) in (list, tuple, set, frozenset):
+        for item in result:
+            _outside_item(item, granted, foreign, admitted)
+
+
+def _guarded_binop(
+    op: str,
+    x: Any,
+    y: Any,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """``x <op> y``: a binary operator, which RestrictedPython's own transform never wraps (CPython's BINARY_OP
+    opcode calls ``type(x).__add__`` and friends directly in C, past every attribute/item guard; see #4304). *op*
+    is one of _BINARY_OPS's own keys (the plain form of an augmented-assignment operator).
+
+    Each operand that is foreign contributes its own top-level items to the result by alias (concatenation,
+    union): those get the item check, exactly as a slice of a foreign list already does (marking the result's
+    own items instead would also catch the other, script-owned operand's). Only an item the operator actually
+    carries into the result is checked: one a repetition by zero, a set difference or intersection, or a dict
+    union's overridden key drops never reaches the script, so it must not be refused for merely sitting in the
+    foreign operand (a review of #4428 found ``h.MODS * 0``, discarding a withheld module, refused all the same).
+    An operand of a type this does not recognise (one that overrides the operator itself, such as UserList or
+    OrderedDict) is not walked this way; the whole result is remembered instead, since its shape is not known here.
+
+    For a dict union, a key the operator carries over keeps its own identity in the result even where the other
+    operand's value for it wins (CPython's own union/update semantics never replace a surviving key's object,
+    only its paired value), so the key gets the check whenever it survives, independently of whether its paired
+    value does too; checking it only when the value also happened to survive let a foreign key that outlived its
+    own value through an override go unchecked (a review of #4428). Survival, for a key as for a list/tuple/set/
+    frozenset item below, is by identity, not by the operand's own ``==``: the operator either carries an
+    operand's exact object into the result or it does not, so an object's own, possibly overridden, equality
+    must not decide whether it gets the check — a right-hand key merely equal to a left-hand one that wins the
+    union (CPython keeps the left object, only the value comes from the right) is never itself in the result,
+    but ``key in result`` would still say it is (a review of #4428).
+
+    The value's own survival is checked independently of the key's, not nested inside it, and across the whole
+    result rather than only under the key the operand itself paired it with: a dict union never moves a value
+    from one key to another, but the exact same value object can legitimately sit under two different keys at
+    once (the script aliased a foreign value out through an existing, already-documented gap — a method result
+    such as ``.get()`` is not itself tracked — and placed that alias at a key of its own choosing in the other
+    operand), so an operand's own value can resurface in the result under a key that is not the one it came in
+    with. Checking only ``result[key]`` missed exactly that: a foreign operand's own value, discarded under its
+    own key, that the OTHER operand (the script's own) happened to also hold, verbatim, under a different key
+    (a third review of #4428). Looking the value up this way also needed a key lookup (``result[key]``), which
+    can invoke that key's ``__hash__``/``__eq__`` again after the union itself already relied on them once to
+    succeed; checking survival by identity against the result's own value set, as below, never hashes anything
+    at all, so that concern no longer applies either.
+    """
+    if x is _BUILTINS_DICT or y is _BUILTINS_DICT:
+        raise SandboxRefusal('The builtins are not available in the sandbox')
+    result = _BINARY_OPS[op](x, y)
+    for operand in (x, y):
+        if not _not_the_scripts(operand, foreign):
+            continue
+        if type(operand) is dict and type(result) is dict:
+            retained_keys = {id(k) for k in result}
+            retained_values = {id(v) for v in result.values()}
+            for key, value in operand.items():
+                if id(key) in retained_keys:
+                    _outside_item(key, granted, foreign, admitted)
+                if id(value) in retained_values:
+                    _outside_item(value, granted, foreign, admitted)
+        elif type(operand) in (list, tuple, set, frozenset) and type(result) in (list, tuple, set, frozenset):
+            retained = {id(r) for r in result}
+            for item in operand:
+                if id(item) in retained:
+                    _outside_item(item, granted, foreign, admitted)
+        else:
+            _remember(result, foreign)
+    return result
+
+
+def _guarded_mapping_spread(
+    source: Any,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """The value after ``**`` in a call or a dict literal (#4304): unlike ``*``, which iterates lazily through
+    _getiter_, ``**`` merges a mapping by reading ``.keys()``/``__getitem__`` all at once, so a foreign mapping's
+    keys and values are checked here, eagerly, before Python's own ``**`` merge ever runs on the result.
+
+    Only a value with its own ``.keys()`` is read this way, the same as Python's own ``**``: native ``**`` refuses
+    a plain list of pairs even though ``dict()`` itself would accept one (a review of #4428 found this guard
+    reading such a foreign list where the script's own would already raise ``TypeError``).
+    """
+    if source is _BUILTINS_DICT:
+        raise SandboxRefusal('The builtins are not available in the sandbox')
+    if not _not_the_scripts(source, foreign):
+        return source
+    if not hasattr(source, 'keys'):
+        raise TypeError(f"argument of type '{type(source).__name__}' is not a mapping")
+    return {
+        _outside_item(key, granted, foreign, admitted): _outside_item(value, granted, foreign, admitted)
+        for key, value in dict(source).items()
+    }
+
+
 def _guarded_write(ob: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
     """The write guard for item and attribute assignment and del: never an object the script did not create.
 
@@ -1024,7 +1345,8 @@ def _guarded_delattr(ob: Any, name: str, *, foreign: Dict[int, Any] | None = Non
 def _apply(func: Any, /, *args: Any, **kwargs: Any) -> Any:
     """A call written with ``*`` or ``**``: RestrictedPython turns ``f(*a, **k)`` into ``_apply_(f, *a, **k)``.
 
-    Python unpacks ``*a`` and ``**k`` before this runs, so their items are not checked (not covered, see the README).
+    Python unpacks ``*a`` and ``**k`` before this runs; the AST transform wraps each in ``_getiter_``/``_getmapping_``
+    first (#4304), so their items are already checked by the time this is called.
     """
     return func(*args, **kwargs)
 
@@ -1133,10 +1455,52 @@ def _run_builtins(granted: FrozenSet[str], foreign: Dict[int, Any], admitted: Di
             (reversed, sequence),
         )
     ]
+
+    def marking_result(real: Callable) -> Callable:
+        """Sum's own reduction (``total = total + item``, repeated) runs in C: the same leak _guarded_binop
+        closes for a script's own ``+`` (#4304), but unreachable by the AST transform, since the loop is never
+        in the script's own source. Mark what sum folds in before its own loop runs: each item the iterable
+        yields, and the start value, exactly as _guarded_binop marks a foreign operand (an overriding type's
+        own item leaves the accumulated total itself remembered, once sum has produced it). sorted, any, all,
+        max, min and iter never need this: each returns one of the already-item-checked values the iteration
+        guard produced, a bool, or a new container that only reorders them, never one that recombines their
+        contents.
+        """
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            if not args:
+                return real(*args, **kwargs)
+            start = args[1] if len(args) > 1 else kwargs.get('start')
+            remember_result = False
+
+            def mark_each(iterable: Any) -> Any:
+                nonlocal remember_result
+                for item in iterable:
+                    if _not_the_scripts(item, foreign):
+                        if type(item) is dict or type(item) in (list, tuple, set, frozenset):
+                            _mark_result_items(item, granted, foreign, admitted)
+                        else:
+                            remember_result = True
+                    yield item
+
+            if start is not None and _not_the_scripts(start, foreign):
+                if type(start) is dict or type(start) in (list, tuple, set, frozenset):
+                    _mark_result_items(start, granted, foreign, admitted)
+                else:
+                    remember_result = True
+            source = through(args[0]) if outside(args[0]) else args[0]
+            args = (mark_each(source),) + args[1:]
+            result = real(*args, **kwargs)
+            if remember_result:
+                _remember(result, foreign)
+            return result
+
+        return _named(call, real.__name__)
+
     made: Dict[str, Any] = {real.__name__: stand_in for real, stand_in in classes}
+    made[sum.__name__] = marking_result(sum)
     for real, arguments in (
         (sorted, first),
-        (sum, first),
         (any, first),
         (all, first),
         (max, first_if_alone),
@@ -1217,11 +1581,92 @@ def _guarded_inplace(op: str, x: Any, y: Any, *, foreign: Dict[int, Any] | None 
     return _BINARY_OPS[op](x, y)
 
 
+def _wrapped_call(name: str, args: list, template: ast.AST) -> ast.Call:
+    """A call to the sandbox's own *name* with *args*, placed at *template*'s source location."""
+    new_node = ast.Call(func=ast.Name(name, ast.Load()), args=args, keywords=[])
+    ast.copy_location(new_node, template)
+    ast.fix_missing_locations(new_node)
+    return new_node
+
+
+class _SandboxTransformer(RestrictingNodeTransformer):
+    """RestrictingNodeTransformer, plus the AST shapes it leaves untouched that still reach a value from outside
+    the script without going through any of its guards (#4304): a binary operator (CPython's BINARY_OP opcode
+    calls the operand type's own ``__add__`` and friends directly, in C) and a ``*``/``**`` spread in a literal
+    or a call (Python unpacks both before any guard runs; a plain ``a, b = x`` unpack is already covered, by
+    RestrictedPython's own ``protect_unpack_sequence``, through ``_getiter_``).
+    """
+
+    def visit_BinOp(self, node: ast.BinOp) -> Any:
+        node = super().visit_BinOp(node)
+        key = _BINOP_TYPE_TO_KEY.get(type(node.op))
+        if key is None:
+            return node
+        return _wrapped_call('_binop_', [ast.Constant(key), node.left, node.right], node)
+
+    def visit_Starred(self, node: ast.Starred) -> Any:
+        node = super().visit_Starred(node)
+        if not isinstance(node.ctx, ast.Load):
+            return node  # an assignment target (a, *b = x): protect_unpack_sequence already covers it
+        node.value = _wrapped_call('_getiter_', [node.value], node.value)
+        return node
+
+    def visit_keyword(self, node: ast.keyword) -> Any:
+        node = super().visit_keyword(node)
+        if node.arg is None:  # f(**d)
+            node.value = _wrapped_call('_getmapping_', [node.value], node.value)
+        return node
+
+    def visit_Dict(self, node: ast.Dict) -> Any:
+        node = super().visit_Dict(node)
+        for i, key in enumerate(node.keys):
+            if key is None:  # {**d}
+                node.values[i] = _wrapped_call('_getmapping_', [node.values[i]], node.values[i])
+        return node
+
+
 # warnings.catch_warnings() swaps the interpreter-GLOBAL filter list, so two
 # concurrent compiles would race on it (one thread's restore can clobber the
 # other's filter mid-compile). The compile step is fast — one lock serializes
 # it without meaningfully gating sandbox throughput.
 _COMPILE_LOCK = threading.Lock()
+
+# A warning raised while a script runs (such as the FutureWarning re.compile gives for a pattern a later Python
+# will read differently) goes, by default, to the process's real stderr, past the sandbox's own stdout/stderr —
+# the run may hold the GIL for up to its timeout, far too long to serialize behind one lock the way the compile
+# step above does. warnings.showwarning is installed over once, at import time, never swapped again: it is itself
+# thread-safe (a dict keyed by the calling thread's id, read and written under one short-held lock), and each run
+# registers its own list in it for the run's own duration, so a warning from the run's thread is collected into
+# the run's own stderr instead of the process's. A thread with nothing registered (code outside the sandbox) is
+# unaffected: it reaches the original showwarning as before. Not fixed by this: Python's own default warnings
+# filter shows an identical (message, category, line) combination only once per process, so two different runs
+# that trigger the exact same warning may see it on the first only — a pre-existing limit of the warnings module
+# itself, not of the sandbox.
+_REAL_SHOWWARNING = warnings.showwarning
+_WARNING_SINKS: Dict[int, list] = {}
+_WARNING_SINKS_LOCK = threading.Lock()
+_MAX_WARNINGS_PER_RUN = 50  # bounds the host process's own diagnostic buffer for one run (CodeRabbit review of
+# PR #4400, 2026-12-16): unlike stdout/stderr text, nothing truncates this list while the run is still going,
+# so a script that provokes many distinct warnings (a different (message, category, line) each time, past the
+# warnings module's own per-process dedup) would otherwise grow it without limit.
+
+
+def _sandboxed_showwarning(
+    message: Any, category: Any, filename: str, lineno: int, file: Any = None, line: Any = None
+) -> None:
+    with _WARNING_SINKS_LOCK:
+        sink = _WARNING_SINKS.get(threading.get_ident())
+    if sink is None:
+        _REAL_SHOWWARNING(message, category, filename, lineno, file, line)
+    elif len(sink) < _MAX_WARNINGS_PER_RUN:
+        # No file/line: the module that raises it (re, for instance) may run one of the sandbox's own Python
+        # wrappers (_re_wrapper) between the script and itself, so the real file/line the warning machinery
+        # reports is the wrapper's, not the script's — misleading rather than useful; the category and message
+        # on their own are not.
+        sink.append(f'{getattr(category, "__name__", category)}: {message}')
+
+
+warnings.showwarning = _sandboxed_showwarning
 
 
 def execute_sandboxed(
@@ -1256,6 +1701,7 @@ def execute_sandboxed(
                 code,
                 filename='<agent_script>',
                 mode='exec',
+                policy=_SandboxTransformer,
             )
     except SyntaxError as exc:
         return {
@@ -1363,6 +1809,8 @@ def execute_sandboxed(
         '_iter_unpack_sequence_': guarded_iter_unpack_sequence,
         '_write_': functools.partial(_guarded_write, foreign=foreign),
         '_inplacevar_': functools.partial(_guarded_inplace, foreign=foreign),
+        '_binop_': functools.partial(_guarded_binop, granted=granted, foreign=foreign, admitted=admitted),
+        '_getmapping_': functools.partial(_guarded_mapping_spread, granted=granted, foreign=foreign, admitted=admitted),
         '_print_': PrintCollector,
         '_apply_': _apply,
         '_unpack_sequence_': guarded_unpack_sequence,
@@ -1374,22 +1822,52 @@ def execute_sandboxed(
     timed_out = False
     stderr = ''
     exit_code = 0
+    # Outside _run(), not inside it: a timeout response is built while the thread is still running, so it
+    # must be able to read whatever the sink already holds (CodeRabbit review of PR #4400, 2026-12-16).
+    warning_sink: list = []
+    # Guards stderr/exit_code themselves, which a timeout response and the worker's own finally can otherwise
+    # write at the same time: without this, a worker that is only slow (not hung) can still be mid-finally —
+    # merging warning_sink into stderr — right as the timeout branch below reads and overwrites the very same
+    # variables, so the published response could carry either thread's half-written value, or the same
+    # warnings merged in twice (CodeRabbit review of PR #4400, 2026-12-16).
+    result_lock = threading.Lock()
+    abandoned = False  # set once the caller has already published a timeout response
 
     def _run() -> None:
         nonlocal stderr, exit_code
+        ident = threading.get_ident()
+        with _WARNING_SINKS_LOCK:
+            _WARNING_SINKS[ident] = warning_sink
+        own_stderr = ''
+        own_exit_code = 0
         try:
             exec(compiled, sandbox_globals)  # noqa: S102
         except SystemExit as e:
             if e.code is None:
-                exit_code = 0
+                own_exit_code = 0
             elif isinstance(e.code, int):
-                exit_code = e.code
+                own_exit_code = e.code
             else:
-                stderr = f'SystemExit: {e.code}'
-                exit_code = 1
-        except Exception:
-            stderr = traceback.format_exc()
-            exit_code = 1
+                try:
+                    own_stderr = f'SystemExit: {e.code}'
+                except BaseException:  # noqa: BLE001 - showing e.code itself may raise (e.g. a huge int inside it)
+                    own_stderr = f'SystemExit: a {type(e.code).__name__} that could not be shown as text'
+                own_exit_code = 1
+        except BaseException:
+            # BaseException, not Exception: a script that raises KeyboardInterrupt, GeneratorExit or a bare
+            # BaseException is not Exception, so it used to escape here and print its traceback to the
+            # process's real stderr instead (the thread's default excepthook), past the sandbox entirely.
+            own_stderr = traceback.format_exc()
+            own_exit_code = 1
+        finally:
+            with _WARNING_SINKS_LOCK:
+                _WARNING_SINKS.pop(ident, None)
+            if warning_sink:
+                own_stderr = (own_stderr + '\n' if own_stderr else '') + '\n'.join(warning_sink)
+            with result_lock:
+                if not abandoned:
+                    stderr = own_stderr
+                    exit_code = own_exit_code
 
     effective_timeout = timeout if timeout is not None else _TIMEOUT
     thread = threading.Thread(target=_run, daemon=True)
@@ -1397,9 +1875,13 @@ def execute_sandboxed(
     thread.join(timeout=effective_timeout)
 
     if thread.is_alive():
-        timed_out = True
-        stderr = f'[Execution timed out after {effective_timeout}s]'
-        exit_code = -1
+        with result_lock:
+            abandoned = True
+            timed_out = True
+            stderr = f'[Execution timed out after {effective_timeout}s]'
+            if warning_sink:
+                stderr += '\n' + '\n'.join(list(warning_sink))
+            exit_code = -1
 
     # ── 6. Collect output ──────────────────────────────────────────────
     # RestrictedPython stores the PrintCollector instance as '_print';

@@ -141,7 +141,7 @@ class TestResolvedValues(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.schema = rocketlib.getServiceSchema('scan_cropper')
+        cls.schema = rocketlib.getServiceSchema('rocketride.scan_cropper')
         cls.services = _load_services()
 
     def _resolve(self, conn_config):

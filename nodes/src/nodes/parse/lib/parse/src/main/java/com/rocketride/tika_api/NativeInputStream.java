@@ -8,21 +8,41 @@ import org.apache.log4j.Logger;
 public class NativeInputStream extends java.io.InputStream {
     private static Logger logger = Logger.getLogger(NativeInputStream.class);
 
+    // The buffer's capacity: 8 MB, which is also how far the stream can rewind
+    // (TikaApi.NATIVE_STREAM_REWIND_LIMIT)
+    private static final int BUFFER_SIZE = 1024 * 1024 * 8;
+
+    // A closed stream's buffer, kept for the next stream this thread opens. A
+    // document is parsed on one thread and a thread parses one document at a
+    // time, so a stream took a new 8 MB array for every document, 48 KB ones
+    // included. The buffer is TAKEN from here by the stream that uses it and
+    // put back by its close(), so two streams open at once on one thread never
+    // share one: the second finds nothing here and allocates its own
+    private static final ThreadLocal<byte[]> SPARE = new ThreadLocal<byte[]>();
+    private static final byte[] NO_BUFFER = new byte[0];
+
     private long nativeHandle;
     private byte[] buffer;
+    private boolean closed = false;
     // We should be fine leaving bufferLength & bufferOffset
     // as int since the max size of buffer should be less than
-    // MAX_INT_VAL (2^31-1) 
+    // MAX_INT_VAL (2^31-1)
     private int bufferLength;
     private int bufferOffset;
     private long fileOffset;
     private long markedOffset;
     private long fileLength;
-    
+
     public NativeInputStream(long nativeHandle) {
         this.nativeHandle = nativeHandle;
-        // Create a buffer with a capacity of 8 MB
-        this.buffer = new byte[1024 * 1024 * 8];
+        // This thread's spare buffer, or a new one with a capacity of 8 MB
+        byte[] spare = SPARE.get();
+        if (spare != null) {
+            SPARE.remove();
+            this.buffer = spare;
+        } else {
+            this.buffer = new byte[BUFFER_SIZE];
+        }
         this.bufferLength = 0;
         this.bufferOffset = 0;
         this.fileOffset = 0;
@@ -43,8 +63,8 @@ public class NativeInputStream extends java.io.InputStream {
     private void invalidateBuffer() {
         bufferLength = 0;
         bufferOffset = 0;
-    }    
-    
+    }
+
     // Our absolute position within the file
     private long tell() {
         return fileOffsetOfBuffer() + (long)bufferOffset;
@@ -86,7 +106,7 @@ public class NativeInputStream extends java.io.InputStream {
             return 0;
 
         if (available() == 0 && !readFromNativeStream())
-            return -1;            
+            return -1;
 
         int bytesRead = Math.min(available(), len);
         System.arraycopy(buffer, bufferOffset, b, off, bytesRead);
@@ -95,6 +115,10 @@ public class NativeInputStream extends java.io.InputStream {
     }
 
     boolean readFromNativeStream() throws IOException {
+        // A closed stream has given its buffer back: it reads nothing more
+        if (closed)
+            return false;
+
         // We should have emptied our buffer before reading more
         Core.Assert(available() == 0, "Reading from native stream prematurely");
 
@@ -157,6 +181,25 @@ public class NativeInputStream extends java.io.InputStream {
             markedOffset = -1;
         }
     }
+
+    /**
+     * Ends the stream and keeps its buffer for the next stream this thread
+     * opens. A closed stream reads as ended: nothing it held is reachable, so
+     * the buffer's next user never shares it. Closing twice does nothing more.
+     */
+    @Override
+    public void close() throws IOException {
+        if (closed)
+            return;
+        closed = true;
+
+        // The buffer goes back only at its full capacity, and only this
+        // stream's own; from here this stream holds none
+        byte[] mine = buffer;
+        buffer = NO_BUFFER;
+        bufferLength = 0;
+        bufferOffset = 0;
+        if (mine.length == BUFFER_SIZE)
+            SPARE.set(mine);
+    }
 }
-
-

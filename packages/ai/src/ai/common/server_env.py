@@ -70,6 +70,89 @@ OAUTH_BROKER_SETTING = 'RR_OAUTH_BROKER_URL'
 MEDIA_FFMPEG_SETTING = 'RR_MEDIA_FFMPEG'
 MEDIA_FFMPEG_TIMEOUT_SETTING = 'RR_MEDIA_FFMPEG_TIMEOUT'
 
+#: The standalone server's API key: the one credential an OSS server accepts.
+API_KEY_SETTING = 'RR_APIKEY'
+
+#: The server's secrets for which an empty value in the environment is never the setting: each is a key, token
+#: or secret the server reads for itself (the secrets of task_engine's ``CONST_SUBPROCESS_ENV_NEVER``), and a
+#: blank one can only be a shell, container spec or service unit that left it empty, so it must not hide the
+#: value the operator wrote in the ``.env``. The rule is not general: for other variables an empty value is
+#: meaningful (``RR_NODES=`` is no node sources, a blank proxy variable is no proxy, a blank URL setting picks
+#: the default), so the environment's blank stands there, as python-dotenv's ``override=False`` keeps it.
+BLANK_IS_UNSET_SECRETS = frozenset(
+    {
+        API_KEY_SETTING,
+        'RR_SIGNING_KEY',
+        'RR_MCP_ENGINE_AUTH',
+        'RR_DATACORE_GRANT_KEY',
+        'RR_DB_BROKER_TOKEN',
+        'RR_STORE_SECRET_KEY',
+        'RR_ENCRYPTION_KEY',
+        'RR_STRIPE_SECRET_KEY',
+        'RR_STRIPE_WEBHOOK_SECRET',
+        'RR_STRIPE_CONNECT_WEBHOOK_SECRET',
+        'RR_MCP_PROXY_CLIENT_SECRET',
+        'RR_ZITADEL_SERVICE_TOKEN',
+        'RR_LAMBDA_SERVICE_TOKEN',
+        'RR_MODEL_SERVER_AUTH_TOKEN',
+    }
+)
+
+
+# ==== The .env layering ==========================================================
+
+
+def load_server_dotenv(path: str) -> bool:
+    """
+    Load the server's ``.env`` into this process's environment, under the variables the environment sets.
+
+    A variable the environment sets wins over the file, even when it sets it
+    to nothing: an empty value can be the setting (``RR_NODES=`` is no node
+    sources). The exception is a server secret (``BLANK_IS_UNSET_SECRETS``:
+    ``RR_APIKEY``, ``RR_SIGNING_KEY`` and the rest): one the environment sets
+    to nothing, or to whitespace alone, is unset, so a blank ``RR_APIKEY=`` in
+    a shell, a container spec or a service unit does not hide the key the
+    operator wrote in the ``.env``.
+
+    Args:
+        path: The ``.env`` file; a missing file loads nothing.
+
+    Returns:
+        True when the file set at least one variable (``load_dotenv``'s answer).
+    """
+    from dotenv import dotenv_values, load_dotenv
+
+    # Step 1: a blank secret the file has a value for is taken out of the environment, so the file's value
+    # fills it in the step below; every other blank variable is left as the environment set it
+    for name, value in dotenv_values(path).items():
+        current = os.environ.get(name)
+        if name in BLANK_IS_UNSET_SECRETS and value and current is not None and not current.strip():
+            del os.environ[name]
+
+    # Step 2: the file fills every name the environment does not set; a set one wins
+    return load_dotenv(dotenv_path=path)
+
+
+# ==== The server's own key =======================================================
+
+
+def server_api_key(environ: Optional[Mapping[str, str]] = None) -> str:
+    """
+    The standalone server's API key (``RR_APIKEY``), without the whitespace around it; '' when unset or blank.
+
+    A ``.env`` saved on Windows or a key mounted from a secret file can end
+    the value with a line break or carry spaces around it, which no client
+    sends; whitespace inside the key is kept, as part of it.
+
+    Args:
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        The key, or '' when none is configured.
+    """
+    environ = os.environ if environ is None else environ
+    return str(environ.get(API_KEY_SETTING) or '').strip()
+
 
 # ==== The startup check ==========================================================
 

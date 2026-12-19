@@ -2925,7 +2925,7 @@ class IEndpoint(IEndpointBase):
         obj_meta = dict(meta, eventType='message')
         entry = self._new_entry(
             {
-                'url': f'discord://{channel_id}/{message_id}{suffix}',
+                'url': f'rocketride.discord://{channel_id}/{message_id}{suffix}',
                 'name': object_name or str(message_id),
             }
         )
@@ -2994,7 +2994,7 @@ class IEndpoint(IEndpointBase):
         obj_meta = dict(meta, eventType='message')
         entry = self._new_entry(
             {
-                'url': f'discord://{channel_id}/{message_id}/{attachment_id}',
+                'url': f'rocketride.discord://{channel_id}/{message_id}/{attachment_id}',
                 'name': f'{message_id}:{attachment_index}',
                 'size': len(file_data),
                 'mimeType': mime_type,
@@ -3077,7 +3077,7 @@ class IEndpoint(IEndpointBase):
         """Emit a small tagged JSON event object without waiting for an answer.
 
         The object goes out on the ``tags`` lane with the URL
-        ``discord://<channel_id>/<message_id>/<event_type>`` and the name
+        ``rocketride.discord://<channel_id>/<message_id>/<event_type>`` and the name
         ``<message_id>:<event_type>``, and is broadcast as an ``apaevt_sse``
         event. Blocking; called through ``asyncio.to_thread``.
 
@@ -3094,7 +3094,7 @@ class IEndpoint(IEndpointBase):
         channel_id = event_meta.get('channelId') or 'unknown'
         entry = self._new_entry(
             {
-                'url': f'discord://{channel_id}/{message_id}/{event_type}',
+                'url': f'rocketride.discord://{channel_id}/{message_id}/{event_type}',
                 'name': f'{message_id}:{event_type}',
             }
         )

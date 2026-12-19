@@ -925,8 +925,8 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
     };
 
     // The C++ nodes may not be available
-    const auto filterHash = declaredFilter("hash"_itv);
-    const auto filterParse = declaredFilter("parse"_itv);
+    const auto filterHash = declaredFilter("rocketride.hash"_itv);
+    const auto filterParse = declaredFilter("rocketride.parse"_itv);
     const auto filterClassify = declaredFilter("classify"_itv);
 
     // Add the filter

@@ -9,7 +9,7 @@
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "qdrant://",
+	"protocol": "rocketride.qdrant://",
 	//
 	// Required:
 	//		Class type of the node - what it does

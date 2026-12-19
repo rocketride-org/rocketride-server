@@ -41,12 +41,15 @@ EXPERIMENTAL_ONLY = {'capabilities': ['experimental']}
 
 
 def _pipeline(*providers):
+    # A component's id is the node's name in its namespace, numbered: rocketride.webhook is webhook_1
     return {
-        'components': [{'id': f'{provider}_1', 'provider': provider, 'config': {}} for provider in providers],
+        'components': [
+            {'id': f'{provider.rpartition(".")[2]}_1', 'provider': provider, 'config': {}} for provider in providers
+        ],
     }
 
 
-def _services(**defs):
+def _services(defs):
     return lambda provider: defs.get(provider)
 
 
@@ -67,19 +70,25 @@ def test_a_test_node_outside_a_development_layout_is_refused_by_name_and_logged(
     monkeypatch.setattr(engine, '_development_layout', lambda: False)
 
     refusal = engine.refused_test_node(
-        _pipeline('webhook', 'test_doors'), _services(webhook=SHIPPED, test_doors=TEST_NODE)
+        _pipeline('rocketride.webhook', 'rocketride.test_doors'),
+        _services({'rocketride.webhook': SHIPPED, 'rocketride.test_doors': TEST_NODE}),
     )
 
-    assert refusal == 'Node "test_doors_1" (test_doors) is a test node and runs only in a development layout.'
+    assert refusal == (
+        'Node "test_doors_1" (rocketride.test_doors) is a test node and runs only in a development layout.'
+    )
     assert warned == [
-        'Refused a pipeline that names the test node test_doors: test nodes run only in a development layout'
+        'Refused a pipeline that names the test node rocketride.test_doors: test nodes run only in a development layout'
     ]
 
 
 def test_a_test_node_in_a_development_layout_runs(monkeypatch, warned):
     monkeypatch.setattr(engine, '_development_layout', lambda: True)
 
-    assert engine.refused_test_node(_pipeline('test_crash'), _services(test_crash=TEST_NODE)) is None
+    assert (
+        engine.refused_test_node(_pipeline('rocketride.test_crash'), _services({'rocketride.test_crash': TEST_NODE}))
+        is None
+    )
     assert warned == []
 
 
@@ -92,7 +101,7 @@ def test_a_node_without_both_marks_is_never_refused_and_the_layout_is_not_asked(
 
     monkeypatch.setattr(engine, '_development_layout', asked)
 
-    assert engine.refused_test_node(_pipeline('node'), _services(node=service)) is None
+    assert engine.refused_test_node(_pipeline('rocketride.node'), _services({'rocketride.node': service})) is None
     assert warned == []
 
 
@@ -103,11 +112,15 @@ def test_the_engine_refuses_it_on_every_engine_hosted_or_not(monkeypatch, warned
     monkeypatch.setattr(engine, '_development_layout', lambda: False)
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     monkeypatch.setattr(engine, 'engine_env_violation', lambda *args, **kwargs: None)
-    monkeypatch.setattr(rocketlib, 'getServiceDefinition', _services(test_crash=TEST_NODE), raising=False)
+    monkeypatch.setattr(
+        rocketlib, 'getServiceDefinition', _services({'rocketride.test_crash': TEST_NODE}), raising=False
+    )
 
-    refusal = engine.hosted_refusal(_pipeline('test_crash'), environ={})
+    refusal = engine.hosted_refusal(_pipeline('rocketride.test_crash'), environ={})
 
-    assert refusal == 'Node "test_crash_1" (test_crash) is a test node and runs only in a development layout.'
+    assert refusal == (
+        'Node "test_crash_1" (rocketride.test_crash) is a test node and runs only in a development layout.'
+    )
 
 
 # ---------------------------------------------------------------------------

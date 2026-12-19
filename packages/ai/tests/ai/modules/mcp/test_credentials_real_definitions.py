@@ -97,7 +97,9 @@ def test_every_source_node_with_a_credentials_block_is_in_the_catalog():
 
     # Guard against a vacuous pass: #3615's two providers and Qdrant's scope
     # must be among them, or the walk found the wrong files
-    assert {'llm_openai', 'llm_anthropic', 'qdrant'} <= set(credentialed), sorted(credentialed)
+    assert {'rocketride.llm_openai', 'rocketride.llm_anthropic', 'rocketride.qdrant'} <= set(credentialed), sorted(
+        credentialed
+    )
     assert _missing_from_catalog(definitions) == []
 
 

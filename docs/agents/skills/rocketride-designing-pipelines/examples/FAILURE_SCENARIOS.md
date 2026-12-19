@@ -6,7 +6,7 @@ Each shows a tempting mistake, what happens, and the correct move.
 ## ❌ Fabricating a node that isn't in the index
 > User: "add a `transform` node to clean the data."
 A `transform` node does **not** exist in the catalog (it appears in an old doc as a placeholder).
-**Wrong:** wire in `transform` anyway → `The service transform was not found` at run time.
+**Wrong:** wire in `transform` anyway → refused at validate (`names its node "transform" without its namespace`); written in full, `rocketride.transform` → `The service rocketride.transform was not found` at run time.
 **Right:** check the index. There's no `transform`. STOP and offer real options: a `preprocessor_*`
 node, `anonymize_text`, `extract_data` (needs an LLM), or ask what cleanup is needed. Never invent
 a node — if it's not in the index, it doesn't exist.
@@ -22,7 +22,7 @@ the query embedding must match the ingest embedding.
 > Setting `"max_tokens": 4096` on `llm_openai`.
 The real field is `modelTotalTokens`, a constant of each named model; only the `custom` model takes one.
 **Wrong:** `validate()` rejects unknown field / the limit is ignored.
-**Right:** fetch the schema (`describe_component llm_openai` / the shim), read each field's `path`, set
+**Right:** fetch the schema (`describe_component rocketride.llm_openai` / the shim), read each field's `path`, set
 `{"model":"custom","custom":{"customModel":"gpt-4o","modelTotalTokens":4096}}`.
 
 ## ❌ Putting the control array on the agent
