@@ -36,6 +36,29 @@ from .anonymize import (
 )
 
 
+# GLiNER's default (whitespace) word splitter: a word, or any other single non-space character.
+_GLINER_WORD = re.compile(r'\w+(?:[-_]\w+)*|\S')
+_NON_SPACE = re.compile(r'\S')
+
+
+def _word_limit(metadata):
+    """Return the most words the model reads and a function giving each word's end in text[start:end]."""
+    # 384 is the lowest max_len among the shipped profiles
+    max_words = metadata.get('max_len') or 384
+    # A model server that does not report it predates this field: GLiNER's default is whitespace
+    splitter_type = metadata.get('words_splitter_type') or 'whitespace'
+    if splitter_type == 'whitespace':
+        return max_words, lambda text, start, end: [m.end() for m in _GLINER_WORD.finditer(text, start, end)]
+    try:
+        from gliner.data_processing import WordsSplitter
+
+        splitter = WordsSplitter(splitter_type)
+        return max_words, lambda text, start, end: [start + e for _, _, e in splitter(text[start:end])]
+    except Exception:
+        # No splitter here (e.g. a model server holds the model): each non-space character counts as a word.
+        return max_words, lambda text, start, end: [m.end() for m in _NON_SPACE.finditer(text, start, end)]
+
+
 class GliNERRecognizer:
     def __init__(self, config: Mapping[str, Any], bag: Dict[str, Any], process: Any):
         """
@@ -63,6 +86,7 @@ class GliNERRecognizer:
 
         # Use ai.common.models.GLiNER - auto-detects local vs model server mode
         self.model = GLiNER(self.model_name)
+        self._max_words, self._word_ends = _word_limit(self.model.metadata or {})
 
         # In-process GLiNER wraps a single torch module, which cannot run concurrent
         # forward passes: doing so corrupts the CUDA heap and aborts the worker. With
@@ -135,15 +159,30 @@ class GliNERRecognizer:
         # Use larger chunks with overlap to avoid missing entities at boundaries
         CHUNK_SIZE = 1024
         OVERLAP = 128
+        # GLiNER drops every word past the model's max_len, so a chunk also ends at
+        # its max_len-th word, counted with the model's own splitter.
+        MAX_WORDS = self._max_words
+        if MAX_WORDS <= OVERLAP:
+            # A chunk of MAX_WORDS one-character words would not reach past the overlap.
+            raise RuntimeError(
+                f'GLiNER model {self.model_name} reads {MAX_WORDS} words; anonymize needs more than {OVERLAP}'
+            )
 
-        # Create overlapping chunks
+        # Create overlapping chunks; each starts OVERLAP before the previous one's end
         chunks = []
         chunk_offsets = []
-        for i in range(0, len(text), CHUNK_SIZE - OVERLAP):
-            chunk = text[i : i + CHUNK_SIZE]
-            if chunk:
-                chunks.append(chunk)
-                chunk_offsets.append(i)
+        start = 0
+        while start < len(text):
+            end = min(start + CHUNK_SIZE, len(text))
+            # Count in the chunk itself: a word cut at its start splits differently than in the full text.
+            word_ends = self._word_ends(text, start, end)
+            if len(word_ends) > MAX_WORDS:
+                end = word_ends[MAX_WORDS - 1]
+            chunks.append(text[start:end])
+            chunk_offsets.append(start)
+            if end == len(text):
+                break
+            start = end - OVERLAP
 
         label_batches = list(self.batch_labels(cleaned_labels, batch_size))
         total_chunks = len(chunks)
