@@ -62,7 +62,7 @@ def _store():
 
     # The caller's login opens the store's own session: here, the fake client
     login = SimpleNamespace(connect=_FakeClient)
-    settings = resolveConfig(rocketlib.getServiceSchema('postgres'), {'collection': 'pg_vec'})
+    settings = resolveConfig(rocketlib.getServiceSchema('rocketride.postgres'), {'collection': 'pg_vec'})
     return driver.Store('postgres', settings, {}, login)
 
 

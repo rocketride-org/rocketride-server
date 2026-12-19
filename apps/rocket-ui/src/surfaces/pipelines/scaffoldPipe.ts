@@ -25,7 +25,8 @@
 // =============================================================================
 //
 // The browser twin of the SDK's Node-only `scaffoldPipe`, over the workspace
-// store's pipelines mount: `<dir>/<pipeId>/` holding `<pipeId>.pipe` (the id,
+// view (workspace paths; the folder is the defaultPipelinePath setting's,
+// pipelines/ unless set): `<dir>/<pipeId>/` holding `<pipeId>.pipe` (the id,
 // the display name, the default store block), `README.md` (the SDK's stub)
 // and an empty `assets/` — the same files the CLI and VS Code write, so a
 // pipeline looks the same wherever it was born. No icon file is written: the
@@ -33,14 +34,23 @@
 // =============================================================================
 
 import { defaultStoreBlock, normalizePosixPath, PIPELINE_FORMAT_SCHEMA, pipeReadmeStub } from 'rocketride';
-import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
 import { getWorkspaceVfs } from '../workspace/vfs/workspace';
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/** The README the scaffold writes beside the pipe, in the pipeline's folder. */
+export const SCAFFOLD_README = 'README.md';
+
+/** The folder the scaffold makes beside the pipe for the pipeline's files. */
+export const SCAFFOLD_ASSETS = 'assets';
 
 // =============================================================================
 // TYPES
 // =============================================================================
 
-/** What the scaffold wrote, as paths under the pipelines mount. */
+/** What the scaffold wrote, as workspace paths. */
 export interface ScaffoldedPipe {
 	/** The pipeline's folder. */
 	folder: string;
@@ -57,7 +67,7 @@ export interface ScaffoldedPipe {
 /**
  * Scaffolds a new pipeline folder in the workspace store.
  *
- * @param dir - The parent directory under the pipelines mount ('' for its root).
+ * @param dir - The parent folder, a workspace path (e.g. 'pipelines').
  * @param pipeId - The pipeline's short id: the folder and file name AND `project_id`.
  * @param displayName - The pipeline's display name (`name`, the README title).
  * @param project - The untitled document's content; its components ride along.
@@ -65,7 +75,7 @@ export interface ScaffoldedPipe {
  * @throws Error when a write fails; the folder THIS call made is removed if it is still empty.
  */
 export async function scaffoldPipe(dir: string, pipeId: string, displayName: string, project: unknown): Promise<ScaffoldedPipe> {
-	const view = scopedFileSystem(getWorkspaceVfs(), 'pipelines');
+	const view = getWorkspaceVfs();
 	const folder = dir ? `${dir}/${pipeId}` : pipeId;
 	const pipePath = `${folder}/${pipeId}.pipe`;
 	const files: string[] = [];
@@ -79,9 +89,9 @@ export async function scaffoldPipe(dir: string, pipeId: string, displayName: str
 		await view.write(pipePath, `${JSON.stringify(pipe, null, 2)}\n`);
 		files.push(pipePath);
 		// Step 3: what the block points at — the README — and assets/
-		await view.write(`${folder}/README.md`, pipeReadmeStub(displayName));
-		files.push(`${folder}/README.md`);
-		await view.mkdir(`${folder}/assets`);
+		await view.write(`${folder}/${SCAFFOLD_README}`, pipeReadmeStub(displayName));
+		files.push(`${folder}/${SCAFFOLD_README}`);
+		await view.mkdir(`${folder}/${SCAFFOLD_ASSETS}`);
 	} catch (err) {
 		// A failed write must leave the name retryable: the folder THIS call
 		// made goes if it is still empty (never anyone else's content).
@@ -105,7 +115,7 @@ export async function scaffoldPipe(dir: string, pipeId: string, displayName: str
  * deletes the file. A README that is already there is never replaced: two
  * pipes may share a folder and its README.
  *
- * @param pipePath - The pipe's path under the pipelines mount (`<dir>/<name>.pipe`).
+ * @param pipePath - The pipe's workspace path (`<dir>/<name>.pipe`), wherever it is.
  * @param displayName - The README's title: the pipeline's name, or its file stem.
  * @returns The README's path when this call wrote it, null when one was there.
  * @throws Error when the store refuses the read or the write.
@@ -113,7 +123,7 @@ export async function scaffoldPipe(dir: string, pipeId: string, displayName: str
 export async function ensurePipeReadme(pipePath: string, displayName: string): Promise<string | null> {
 	const rel = normalizePosixPath(defaultStoreBlock().readme ?? '');
 	if (!rel) return null;
-	const view = scopedFileSystem(getWorkspaceVfs(), 'pipelines');
+	const view = getWorkspaceVfs();
 	const slash = pipePath.lastIndexOf('/');
 	const readme = slash >= 0 ? `${pipePath.slice(0, slash)}/${rel}` : rel;
 	if ((await view.stat(readme)) !== null) return null;

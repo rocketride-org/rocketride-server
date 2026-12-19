@@ -27,7 +27,7 @@ Set overrides in the selected profile block. `chunk_kb` controls output chunk si
 
 - `probe`: duration, display/coded dimensions, pixel aspect, codecs, frame rate, audio channels and sample rate.
 - `levels`: `range` is `start_ms-end_ms`; `ranges` measures selected RMS windows; `scan: "no"` skips whole-range scans; `scan_scenes: "no"` skips transition scanning. `silence_db`, `silence_ms` and `peak_ms` configure measurements; `scene_threshold` overrides the transition score.
-- `stills`: `stills` is an array of `{id, t_ms, crop, width}`; crop is `[x,y,width,height]` in display pixels. `quality` sets JPEG quantization (clamped to 2–31; missing or zero uses the default). JPEGs always stream on `image`; connect an image sink. Invalid entries are returned in `failed`; other entries continue.
+- `stills`: `stills` is an array of `{id, t_ms, crop, width}`; crop is `[x,y,width,height]` in display pixels. `quality` sets JPEG quantization (clamped to 2–31; missing or zero uses the default). JPEGs always stream on `image`; connect an image sink. Invalid entries are returned in `failed`; other entries continue. When no entry yields a still (ffmpeg missing, an unreadable file, every entry invalid), the object fails with each entry's reason.
 
 Example: `{"mode":"stills","stills":[{"id":"poster","t_ms":1000,"width":320}]}`.
 

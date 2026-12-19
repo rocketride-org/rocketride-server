@@ -120,13 +120,13 @@ def _old_pipe():
         'components': [
             {
                 'id': 'a',
-                'provider': 'webhook',
+                'provider': 'rocketride.webhook',
                 'config': {'mode': 'Source'},
                 'ui': {'position': {'x': 0, 'y': 0}},
             },
             {
                 'id': 'b',
-                'provider': 'chat',
+                'provider': 'rocketride.chat',
                 # old shape on purpose: the diff compares configs; never started
                 'config': {'default': {'strlen': 512}},
                 'input': [{'lane': 'text', 'from': 'a'}],
@@ -143,7 +143,7 @@ def _new_pipe():
     pipe['components'].append(
         {
             'id': 'c',
-            'provider': 'qdrant',
+            'provider': 'rocketride.qdrant',
             'config': {},
             'input': [{'lane': 'vec', 'from': 'b'}],
             'ui': {'position': {'x': 20, 'y': 20}},
@@ -186,7 +186,7 @@ async def test_two_file_changes_exit_1(tmp_path, capsys):
     out = capsys.readouterr().out
     assert code == 1
     assert 'Nodes' in out
-    assert '+ c (qdrant)' in out
+    assert '+ c (rocketride.qdrant)' in out
     assert '+ b --vec--> c' in out
     assert 'config.default.strlen' in out
 
@@ -218,7 +218,7 @@ async def test_git_mode_diffs_against_ref(tmp_path, capsys, monkeypatch):
 
     out = capsys.readouterr().out
     assert code == 1
-    assert '+ c (qdrant)' in out
+    assert '+ c (rocketride.qdrant)' in out
 
 
 @pytest.mark.asyncio
@@ -393,7 +393,7 @@ async def test_json_output_is_pure_and_parseable(tmp_path, capsys):
     assert code == 1
     # stdout must be exactly one JSON document, nothing else.
     doc = json.loads(captured.out)
-    assert set(doc.keys()) == {'nodes', 'edges', 'viewport', 'summary'}
+    assert set(doc.keys()) == {'nodes', 'edges', 'pipeline', 'viewport', 'summary'}
     assert doc['summary']['has_semantic_changes'] is True
     # Without --include-layout the viewport is never enumerated.
     assert doc['viewport'] == []
@@ -491,7 +491,7 @@ async def test_exit_zero_forces_success_on_changes(tmp_path, capsys):
     out = capsys.readouterr().out
     # Changes are still reported, but the exit code is forced to 0 for non-gating use.
     assert code == 0
-    assert '+ c (qdrant)' in out
+    assert '+ c (rocketride.qdrant)' in out
 
 
 @pytest.mark.asyncio
@@ -1087,7 +1087,7 @@ async def test_dispatch_routes_diff_to_run_diff(tmp_path, capsys):
 
     out = capsys.readouterr().out
     assert code == 1
-    assert '+ c (qdrant)' in out
+    assert '+ c (rocketride.qdrant)' in out
 
 
 # =========================================================================

@@ -1,7 +1,7 @@
 {
 	"title": "Normalize Facts",
 	"version": "1.0.0",
-	"protocol": "normalize_facts://",
+	"protocol": "rocketride.normalize_facts://",
 	"classType": ["text"],
 	"capabilities": ["experimental"],
 	"register": "filter",

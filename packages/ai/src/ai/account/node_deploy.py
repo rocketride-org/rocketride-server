@@ -51,6 +51,24 @@ from .roots import KIND_ORG, format_root
 
 PACKAGE_FILE = 'package.rrnode'
 
+# The largest Python source of a package the upload compiles. Compiling builds the source's whole syntax
+# tree in the server's memory, many times the source's size, so a larger file is refused unread; a node's
+# hand-written sources are far below it
+MAX_PYTHON_SOURCE_BYTES = 1024 * 1024
+
+# The node's IInstance, as a module or as a package: the engine imports nodes.<module>.IInstance for every instance
+_INSTANCE_MODULES = ('IInstance.py', 'IInstance/__init__.py')
+
+# The sources the engine imports by name for a node, by path inside it: the node's package, its global, its
+# instance, its endpoint and its validator. The engine imports each by its dotted name (nodes.<module>.IGlobal),
+# which a module file and a package folder both answer, so both forms of each are here. Only these are compiled
+# and size-limited at upload: any other .py (a helper, a fixture, a template) is imported, if ever, by the
+# node's own code
+_ENGINE_IMPORTED_MODULES = frozenset(
+    {'__init__.py', *_INSTANCE_MODULES}
+    | {form for name in ('IGlobal', 'IEndpoint', 'IValidator') for form in (f'{name}.py', f'{name}/__init__.py')}
+)
+
 # A requirement line that names an index, a direct reference (name @ ...), a URL or a local path, instead of a package
 _UNSAFE_REQUIREMENT = re.compile(r'^\s*[-.~]|[/\\@]|\bfile:', re.IGNORECASE)
 
@@ -183,6 +201,18 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     services = {name: _object(archive, entry, name) for name, entry in files.items() if _is_services(name)}
     if not services:
         raise NodePackageInvalid('The package has no services.json')
+    # Every services file must name the node's own type (_check_definition), and the engine refuses a
+    # folder that defines one type twice: a second file would keep the node from ever loading
+    if len(services) > 1:
+        raise NodePackageInvalid(
+            f'The package holds {len(services)} services files ({", ".join(sorted(services))}), each defining '
+            f'{node_id}: a node has one services file'
+        )
+
+    # The engine imports nodes.<module>.IInstance for every instance of the node: without it at the
+    # node's top (a module or a package), no pipeline could ever use the node
+    if not any(name in files for name in _INSTANCE_MODULES):
+        raise NodePackageInvalid('The package has no IInstance.py (or IInstance/__init__.py) at the top of the node')
 
     icons = {}
     for name, definition in services.items():
@@ -203,6 +233,9 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
             for line in _text(archive, entry, name).splitlines():
                 if _UNSAFE_REQUIREMENT.search(line.split('#', 1)[0]):
                     raise NodePackageInvalid(f'{name}: {line.strip()!r} is not a package name')
+        # A module the engine imports by name that does not compile fails every run: compiled here, never run
+        elif name in _ENGINE_IMPORTED_MODULES:
+            _check_compiles(archive, entry, name)
 
     return {
         'nodeId': node_id,
@@ -285,6 +318,47 @@ def _object(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> Dict
     if not isinstance(value, dict):
         raise NodePackageInvalid(f'{name} is not a JSON object')
     return value
+
+
+def _check_compiles(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> None:
+    """
+    Refuse a Python source of the package that does not compile.
+
+    The source is compiled to a code object and dropped: nothing in it is
+    imported or run. The server compiles with the interpreter its runs use, so
+    a source refused here would fail its import in every run. A source over
+    ``MAX_PYTHON_SOURCE_BYTES`` is refused before it is read or compiled.
+
+    Args:
+        archive: The package.
+        entry: The source's entry in it.
+        name: The source's path inside the node, for the refusal.
+
+    Raises:
+        NodePackageInvalid: The source is over the size limit, has a syntax
+            error, holds bytes the compiler refuses, or nests deeper than the
+            compiler can take.
+    """
+    # The size first, by the entry's declared size and again by what is read (a header may understate it)
+    too_large = f'{name} is over the {MAX_PYTHON_SOURCE_BYTES // (1024 * 1024)} MiB limit for a Python source'
+    if entry.file_size > MAX_PYTHON_SOURCE_BYTES:
+        raise NodePackageInvalid(too_large)
+    with archive.open(entry) as stream:
+        source = stream.read(MAX_PYTHON_SOURCE_BYTES + 1)
+    if len(source) > MAX_PYTHON_SOURCE_BYTES:
+        raise NodePackageInvalid(too_large)
+
+    # Compiled and dropped; every way the compiler refuses a source is the package's fault
+    try:
+        compile(source, name, 'exec', dont_inherit=True)
+    except SyntaxError as e:
+        raise NodePackageInvalid(f'{name} does not compile: {e.msg} (line {e.lineno})') from None
+    except ValueError as e:
+        # A null byte in the source
+        raise NodePackageInvalid(f'{name} does not compile: {e}') from None
+    except (RecursionError, MemoryError):
+        # Expressions nested deeper than the parser's stack or the compiler's recursion limit
+        raise NodePackageInvalid(f'{name} does not compile: it nests deeper than the compiler can take') from None
 
 
 def _is_services(name: str) -> bool:
@@ -399,91 +473,9 @@ async def read_package(node: Dict[str, Any]) -> bytes:
 #: The artifact kind of a node on the rail
 KIND_NODE = 'node'
 
-#: The developer id the seeded nodes are seeded under (``seed_nodes``): a seeded node is ``rocketride.<type>``
+#: The developer id the seeded nodes are seeded under (``seed_nodes``): a seeded node is ``rocketride.<type>``,
+#: on the rail, in a pipeline and in the engine
 PLATFORM_NAMESPACE = 'rocketride'
-
-
-def platform_node_id(provider: str) -> str:
-    """The rail id of a seeded node: the provider a pipeline names it by, under the platform's namespace."""
-    return f'{PLATFORM_NAMESPACE}.{provider}'
-
-
-def pipeline_node_name(provider: Any) -> Any:
-    """
-    The name a pipeline's component names its node by, in its one form.
-
-    A node of the platform's namespace has two spellings in a pipeline: its type alone (``llm_openai``) and
-    its rail id (``rocketride.llm_openai``). They name the same node, and the type alone is the form the
-    engine loads it by, so the rail id is rewritten to it. Every other provider is returned as given: a
-    published node's ``<developerId>.<name>``, and a name of more than two segments, which is no node's id.
-
-    Args:
-        provider: A component's ``provider``.
-
-    Returns:
-        The provider, with the platform's namespace removed from a platform node's rail id.
-    """
-    if not isinstance(provider, str):
-        return provider
-    namespace, _, name = provider.partition('.')
-    if namespace.lower() == PLATFORM_NAMESPACE and name and '.' not in name:
-        return name
-    return provider
-
-
-def with_node_names(pipeline: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    A pipeline with every component's node named in its one form (``pipeline_node_name``).
-
-    Args:
-        pipeline: The pipeline as a caller gave it.
-
-    Returns:
-        The same pipeline when no component names a platform node by its rail id; otherwise a copy whose
-        components do not.
-    """
-    components = pipeline.get('components') if isinstance(pipeline, dict) else None
-    if not isinstance(components, list):
-        return pipeline
-    renamed = [
-        {**component, 'provider': pipeline_node_name(component.get('provider'))}
-        if isinstance(component, dict) and pipeline_node_name(component.get('provider')) != component.get('provider')
-        else component
-        for component in components
-    ]
-    if all(new is old for new, old in zip(renamed, components)):
-        return pipeline
-    return {**pipeline, 'components': renamed}
-
-
-async def resolve_platform_nodes(account_info: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:
-    """
-    The version of each seeded node among ``providers`` that the rail serves the caller.
-
-    A seeded node is ``rocketride.<type>`` on the rail, seeded under the platform's org and bound to the
-    public audience (``seed_nodes``). It is resolved as any node is: the caller's rungs in order (``@me``, a
-    team, ``@org``, ``@public``), so the caller is handed the version they are served and no other. A run
-    with no caller is served the public binding.
-
-    A provider no rung serves is left out, not refused: it is one the engine has on disk (the shared core, a
-    node of its node sources) or one that does not exist, which the engine says when it loads the pipeline.
-
-    Args:
-        account_info: The caller the nodes are resolved for, or None for a run with no caller.
-        providers: The providers a pipeline names, in lower case. Published ones (``<developerId>.<name>``)
-            are skipped: ``resolve_nodes`` resolves those.
-
-    Returns:
-        provider -> the version's ``metadata.node`` (``module``, ``sha256``, ...) with its ``version``,
-        ``orgId`` and ``artifactPath``: the shape ``read_package`` takes.
-    """
-    nodes: Dict[str, Dict[str, Any]] = {}
-    for provider in sorted({str(p) for p in providers or [] if p and '.' not in str(p)}):
-        row = await _served_row(account_info, platform_node_id(provider))
-        node = _node_of_row(row) if row is not None else None
-        if node is not None:
-            nodes[provider] = node
-    return nodes
 
 
 # The rail rows the request being served has read, by caller and node id, or None outside ``begin_rail_reads``.
@@ -721,7 +713,7 @@ async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
         account_info: The caller, or None for no caller: the platform org's public rows only.
 
     Returns:
-        provider (the name a pipeline uses, ``pipeline_node_name``, in lower case) -> ``{nodeId, module,
+        provider (the node's id, the name a pipeline uses, in lower case) -> ``{nodeId, module,
         sha256, version, orgId, artifactPath, definition, summary, declaration, rung}``, and an uploaded
         node's ``services`` and ``icons``. A row with no node record, and an uploaded one with no summary
         that cannot be computed, are left out.
@@ -794,7 +786,7 @@ async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
         summary = await _summary_of_row(node)
         if summary is None:
             continue
-        provider = str(pipeline_node_name(str(row.get('projectId') or node_id))).lower()
+        provider = str(row.get('projectId') or node_id).lower()
         nodes[provider] = {
             **node,
             'definition': node.get('definition'),
@@ -810,28 +802,57 @@ async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
 
 async def resolve_nodes(account_info: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:
     """
-    The version of each published node among ``providers`` the caller's rungs serve.
+    The version of each node among ``providers`` the caller's rungs serve.
 
-    A published node's provider is its id, ``<developerId>.<name>``; a seeded node's holds no dot.
+    A provider is the node's id, ``<developerId>.<name>``: a seeded node's (``rocketride.webhook``) and an
+    uploaded one's alike. Each is resolved through the caller's rungs in order (``@me``, a team, ``@org``,
+    ``@public``), so the caller is handed the version they are served and no other. A run with no caller is
+    served the platform's public rows.
+
+    A node of the platform's namespace that no rung serves is left out, not refused: it is one the engine
+    has on disk (the shared core, a node of its node sources) or one that does not exist, which the engine
+    says when it loads the pipeline.
 
     Args:
-        account_info: The caller.
+        account_info: The caller, or None for a run with no caller.
         providers: The providers a pipeline names, in lower case.
 
     Returns:
-        provider -> the version's ``metadata.node`` (``sha256``, ``services``, ``icons``, ``summary`` ...)
-        with its ``version``, ``orgId`` and ``artifactPath``.
+        provider -> the version's ``metadata.node`` (``module``, ``sha256``, ``summary`` ..., and an uploaded
+        node's ``services`` and ``icons``) with its ``version``, ``orgId`` and ``artifactPath``: the shape
+        ``read_package`` takes.
 
     Raises:
-        PermissionError: No rung serves the caller one of them, or the run has no caller.
+        PermissionError: No rung serves the caller a node outside the platform's namespace, or the run has
+            no caller.
     """
     nodes: Dict[str, Dict[str, Any]] = {}
-    for provider in sorted(p for p in providers if '.' in p):
+    for provider in sorted({str(p) for p in providers or [] if p}):
+        platform = provider.partition('.')[0] == PLATFORM_NAMESPACE
         row = await _served_row(account_info, provider)
-        if row is None:
+        node = _node_of_row(row) if row is not None else None
+        if node is not None:
+            nodes[provider] = node
+        elif platform:
+            continue
+        elif row is None:
             raise PermissionError(f'Node {provider} is not published to you')
-        node = _node_of_row(row)
-        if node is None:
+        else:
             raise PermissionError(f'Node {provider} v{row.get("version")} has no package on the rail')
-        nodes[provider] = node
     return nodes
+
+
+def is_uploaded(node: Dict[str, Any]) -> bool:
+    """
+    Whether a resolved node's version was uploaded as a package, not seeded from the build.
+
+    An uploaded version's record holds its definitions (``services``, ``inspect_package``); a seeded one's
+    names its definition file (``definition``, ``seed_nodes``).
+
+    Args:
+        node: A resolved node (``resolve_nodes``).
+
+    Returns:
+        True for an uploaded version.
+    """
+    return isinstance(node.get('services'), dict)

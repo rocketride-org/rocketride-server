@@ -58,6 +58,15 @@ What is NOT masked, by design:
   aligned.
 - **What a node transforms.** A value split, reversed, XORed, hashed, or encoded in a way :data:`FORMS` does not
   list.
+- **A short line of a multi-line secret, written on a line of its own.** The secret is held whole (with its real line
+  breaks, with them escaped, and as the engine flattens them into one line of a warning's or an error's text), and
+  line by line only for lines of :data:`MIN_LINE_LENGTH` characters or more.
+- **Fewer than** :data:`MIN_TAIL` **characters of a value a cut split.** Where a text is cut inside a value (a capped
+  trace's preview; a lane's text the engine cut at :data:`ENGINE_TRACE_TEXT_BYTES`; a node's output line the engine's
+  output sink ended at its longest line or after its partial wait), the value's start left at the text's end is
+  masked only when it is that long. A sink's cut is framed (:data:`OUTPUT_CUT`), so the rest of the value, at the
+  head of the line's next piece, is masked whatever its length: the server keeps the end of the cut piece in memory,
+  per engine and stream, for that (``TaskEngine._output_cuts``), never logged or sent.
 - **Dictionary keys, tuples and bytes.** Only text, and the values of mappings and lists, are walked.
 - **A key file's public members.** Only its secret members are held (:data:`SECRET_MEMBER_MARKS`: its private key, a
   token document's tokens, a client secret, an AWS document's secret key and session token, a passphrase); its
@@ -113,12 +122,234 @@ def _as_given(value: str) -> str:
     return value
 
 
+def _line_end_trimmed(value: str) -> str:
+    """
+    ``value`` as it reads printed last on an engine line: without its trailing blanks.
+
+    The stdio reader outputs every engine line, and the last piece of a line the engine's output sink cut, with the
+    line's trailing blanks removed (``TransportStdio._read_stream``), before the server masks it. A value that ends in
+    blanks (a key pasted with its trailing space), printed last on its line, reaches the masking without them.
+
+    Args:
+        value: The held value.
+
+    Returns:
+        The value without its trailing blanks; a value that ends in none unchanged.
+    """
+    return value.rstrip()
+
+
 def _url_encoded(value: str) -> str:
     return urllib.parse.quote(value, safe='')
 
 
 def _form_encoded(value: str) -> str:
     return urllib.parse.quote_plus(value, safe='')
+
+
+def _url_encoded_slash_kept(value: str) -> str:
+    """
+    ``value`` percent-encoded with every slash left as written: ``ab/cd+ef`` reads ``ab/cd%2Bef``.
+
+    This is ``urllib.parse.quote`` as most callers write it, with its default safe characters, the spelling of a
+    value in a URL's path or in a query built that way.
+
+    Args:
+        value: The held value.
+
+    Returns:
+        The value's spelling with its slashes kept.
+    """
+    # The default safe set is '/', which is exactly the spelling this form names
+    return urllib.parse.quote(value)
+
+
+#: What JavaScript's encodeURIComponent leaves as written besides the unreserved characters
+_JS_COMPONENT_KEPT = "!'()*"
+
+
+def _js_component_encoded(value: str) -> str:
+    """
+    ``value`` as JavaScript's ``encodeURIComponent`` spells it: ``a!b/c`` reads ``a!b%2Fc``.
+
+    A JavaScript client building a URL leaves ``! ' ( ) *`` as written where Python's fully encoded form escapes
+    them, so a value holding one of them is held in this spelling too.
+
+    Args:
+        value: The held value.
+
+    Returns:
+        The value's ``encodeURIComponent`` spelling.
+    """
+    return urllib.parse.quote(value, safe=_JS_COMPONENT_KEPT)
+
+
+#: What aiohttp's URL library (yarl) leaves decoded when it re-quotes a URL's user information: the unreserved
+#: characters and these sub-delimiters. Every other character stays percent-encoded
+_YARL_KEPT = "!$'()*,"
+
+
+def _yarl_requoted(value: str) -> str:
+    """
+    ``value`` as aiohttp prints it inside a URL's user information: ``Prx!pw/2026`` reads ``Prx!pw%2F2026``.
+
+    A client hands aiohttp a password fully percent-encoded (``Prx%21pw%2F2026``), and yarl, which every aiohttp
+    error's URL goes through, decodes back the characters it allows there. That spelling matches neither the value as
+    given nor its percent-encoded form, so every value is held in it too.
+
+    Args:
+        value: The held value.
+
+    Returns:
+        The value's spelling as yarl re-quotes it.
+    """
+    return urllib.parse.quote(value, safe=_YARL_KEPT)
+
+
+#: What requests leaves as written when it re-quotes a URL besides the unreserved characters: ``safe_with_percent`` of
+#: ``requests.utils.requote_uri``, the reserved characters and ``%``
+_REQUESTS_KEPT = "!#$%&'()*+,/:;=?@[]~"
+
+#: The same without ``%`` (``safe_without_percent``), used once the URL holds an escape that is not hex
+_REQUESTS_KEPT_NO_PERCENT = _REQUESTS_KEPT.replace('%', '')
+
+#: The unreserved characters, whose escapes requests decodes before it re-quotes (``requests.utils.UNRESERVED_SET``)
+_UNRESERVED = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~')
+
+
+def _requests_requoted(value: str) -> str:
+    """
+    ``value`` placed in a URL as written, as requests prepares that URL: ``ab/cd+ef gh`` reads ``ab/cd+ef%20gh``.
+
+    requests passes every URL it prepares through ``requests.utils.requote_uri``, so a secret a node put in a URL by
+    hand appears in an error's text with its spaces, quotes, angle brackets, braces, ``|``, backslashes, ``^``,
+    backticks and non-ASCII characters encoded and everything else as written. Reproduced here without importing
+    requests: escapes of unreserved characters are decoded and every other ``%`` kept (``unquote_unreserved``), then
+    the text is quoted keeping ``_REQUESTS_KEPT``; an escape of two letters or digits that is not hex makes requests
+    quote the text as it was, ``%`` included.
+
+    Args:
+        value: The value.
+
+    Returns:
+        The value as requests writes it in a URL it re-quoted.
+    """
+    # The text after each %: its first two characters are the escape, if there is one
+    parts = value.split('%')
+    for index in range(1, len(parts)):
+        pair = parts[index][:2]
+        if len(pair) == 2 and pair.isalnum():
+            # Two letters or digits that are not hex: requests quotes the whole text with every % encoded
+            try:
+                char = chr(int(pair, 16))
+            except ValueError:
+                return urllib.parse.quote(value, safe=_REQUESTS_KEPT_NO_PERCENT)
+
+            # An escape of an unreserved character is decoded; any other escape stays as written
+            if char in _UNRESERVED:
+                parts[index] = char + parts[index][2:]
+                continue
+
+        # Every % that is not decoded is kept, and quote() keeps it too
+        parts[index] = '%' + parts[index]
+    return urllib.parse.quote(''.join(parts), safe=_REQUESTS_KEPT)
+
+
+#: What JavaScript's encodeURI leaves as written besides the unreserved characters: its reserved set, ``#``, and the
+#: marks ``! ' ( ) *``. Unlike requests it encodes brackets and every ``%``
+_JS_URI_KEPT = "!#$&'()*+,/:;=?@~"
+
+
+def _js_uri_encoded(value: str) -> str:
+    """
+    ``value`` as JavaScript's ``encodeURI`` spells it: ``a/b c%`` reads ``a/b%20c%25``.
+
+    A JavaScript client that encodes a whole URL leaves the reserved characters, ``#`` and ``! ' ( ) *`` as written
+    (:data:`_JS_URI_KEPT`), so a value holding one of them is held in this spelling too.
+
+    Args:
+        value: The held value.
+
+    Returns:
+        The value's ``encodeURI`` spelling.
+    """
+    return urllib.parse.quote(value, safe=_JS_URI_KEPT)
+
+
+#: One percent escape as Python's encoders write it, with upper-case hex digits
+_PERCENT_ESCAPE = re.compile('%[0-9A-F]{2}')
+
+
+def _lower_case_hex(encode: Callable[[str], str]) -> Callable[[str], str]:
+    """
+    A percent-encoder's spelling with its hex digits in lower case (``%2b`` for ``%2B``), as some encoders write them.
+
+    Every encoder it is given encodes a literal ``%``, so each ``%XX`` of its output is an escape and nothing of the
+    value itself is changed.
+
+    Args:
+        encode: One of the percent-encoders of :data:`FORMS`.
+
+    Returns:
+        The encoder of the lower-case spelling.
+    """
+
+    def encoded(value: str) -> str:
+        """
+        ``value`` in ``encode``'s spelling with each percent escape's hex digits lower-cased.
+
+        Args:
+            value: The held value.
+
+        Returns:
+            The lower-case-hex spelling.
+        """
+        return _PERCENT_ESCAPE.sub(lambda escape: escape.group().lower(), encode(value))
+
+    return encoded
+
+
+#: The characters the engine replaces in the text of a warning, an error and every other line its monitor writes:
+#: ``string::isVerticalSpace`` over 8-bit text (packages/server/engine-core/apLib/string/api.h), which
+#: ``stripVerticalWhitespace`` (packages/server/engine-lib/engLib/monitor/App.hpp) turns into one space each
+_ENGINE_LINE_BREAKS = '\f\n\r\v'
+_ENGINE_SPACED = str.maketrans(dict.fromkeys(_ENGINE_LINE_BREAKS, ' '))
+
+
+def _engine_flattened(value: str) -> str:
+    """
+    A multi-line ``value`` as the engine writes it in a warning's or an error's text.
+
+    The engine writes a space for each line-break character (CR LF reads as two spaces), so the server never sees the
+    value with its real line breaks there.
+
+    A break at either end of the value is left out: it becomes a space at the edge of the value, which the writer of
+    the text may have trimmed, and the value is found with or without it.
+
+    Args:
+        value: The held value.
+
+    Returns:
+        The value with its outer line breaks dropped and each inner one a space; a one-line value unchanged.
+    """
+    return value.strip(_ENGINE_LINE_BREAKS).translate(_ENGINE_SPACED)
+
+
+def _engine_trace_joined(value: str) -> str:
+    """
+    A multi-line ``value`` as the engine writes it in an error's trace.
+
+    The trace's lines are joined with ``*`` in place of each ``\\n`` (``outputWarningOrError``, App.hpp), then every
+    other line-break character becomes a space, so CR LF reads as a space and a ``*``. A break at either end of the
+    value is left out, as in :func:`_engine_flattened`.
+
+    Args:
+        value: The held value.
+
+    Returns:
+        The value with its outer line breaks dropped, each inner ``\\n`` a ``*`` and every other break a space.
+    """
+    return value.strip(_ENGINE_LINE_BREAKS).replace('\n', '*').translate(_ENGINE_SPACED)
 
 
 def _base64(value: str) -> str:
@@ -171,10 +402,31 @@ def _single_quote_escaped_raw(value: str) -> str:
 FORMS: Tuple[Tuple[str, Callable[[str], str]], ...] = (
     # Printed, logged, or inside quotes of any kind ("...", '...', `...`)
     ('as given', _as_given),
+    # Printed last on an engine line, whose trailing blanks the stdio reader removes before the server masks it
+    ('trailing blanks trimmed at a line end', _line_end_trimmed),
     # In a URL's path or query (percent-encoding, as a client library builds a query string)
     ('URL-encoded', _url_encoded),
     # In a form body or a query a library encodes with + for a space
     ('form-encoded', _form_encoded),
+    # In a URL's path, or a query built with urllib.parse.quote's default safe: a slash stays as written
+    ('URL-encoded, slash kept', _url_encoded_slash_kept),
+    # In a URL a JavaScript client built (encodeURIComponent), which leaves ! ' ( ) * as written
+    ('URL-encoded as JavaScript encodes a component', _js_component_encoded),
+    # In a URL's user information as aiohttp prints it in an error's text
+    ('URL-encoded as aiohttp re-quotes it', _yarl_requoted),
+    # Placed in a URL as written, as requests re-quotes every URL it prepares (an error's text quotes that URL)
+    ('URL-encoded as requests re-quotes a URL', _requests_requoted),
+    # Placed in a URL a JavaScript client passed through encodeURI, which also encodes brackets and every %
+    ('URL-encoded as JavaScript encodes a URI', _js_uri_encoded),
+    # The three general spellings as an encoder that writes lower-case hex digits spells them. The JavaScript,
+    # aiohttp and requests spellings are each one encoder's own, and all write upper case
+    ('URL-encoded, lower-case hex', _lower_case_hex(_url_encoded)),
+    ('form-encoded, lower-case hex', _lower_case_hex(_form_encoded)),
+    ('URL-encoded, slash kept, lower-case hex', _lower_case_hex(_url_encoded_slash_kept)),
+    # In a warning's or an error's text, whose line breaks the engine replaced before the server read it; a value
+    # of one line is its plain form again
+    ('line breaks flattened by the engine', _engine_flattened),
+    ('line breaks flattened by the engine in a trace', _engine_trace_joined),
     # In a header or a document that carries it in base64 (a token header, a JSON key file's field)
     ('base64', _base64),
     # In an HTTP Basic header a client built over Latin-1 bytes (aiohttp's BasicAuth, requests)
@@ -502,21 +754,6 @@ OPERATOR_KEY = 'operator:outbound'
 #: The proxy variables of the server's own environment whose passwords join the operator's group, in either case
 AMBIENT_PROXY_VARIABLES = frozenset({'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'})
 
-#: What aiohttp's URL library (yarl) leaves decoded when it re-quotes a URL's user information: the unreserved
-#: characters and these sub-delimiters. Every other character stays percent-encoded
-_YARL_KEPT = "!$'()*,"
-
-
-def _yarl_requoted(value: str) -> str:
-    """
-    ``value`` as aiohttp prints it inside a URL's user information: ``Prx!pw/2026`` reads ``Prx!pw%2F2026``.
-
-    The outbound helpers write a proxy password fully percent-encoded (``Prx%21pw%2F2026``), and yarl, which every
-    aiohttp error's URL goes through, decodes back the characters it allows there. That spelling matches neither the
-    value as given nor its percent-encoded form, so it is held as a value of its own.
-    """
-    return urllib.parse.quote(value, safe=_YARL_KEPT)
-
 
 def proxy_login(url: Any) -> Optional[Tuple[str, str]]:
     """
@@ -562,6 +799,8 @@ def register_operator(proxy_auth: str, environ: Mapping[str, str]) -> None:
     values: List[str] = []
     for user, password in logins:
         values.extend(handed_forms([password], [user] if user else []))
+        # The re-quoted spelling is a form of every value (FORMS); here it is a value too, held in every other form:
+        # the proxy URL an error quotes may itself sit inside a repr or a JSON string, which escape what yarl kept
         values.append(_yarl_requoted(password))
         # A proxy URL with no user (http://:password@host) still gets a Basic header from aiohttp, over ':password';
         # basic_form pairs only a named user, so the empty-user pair is held here
@@ -710,25 +949,109 @@ def _period(form: str) -> int:
 
 def _mask_cut_tail(text: str, forms: Sequence[str]) -> str:
     """
-    ``text`` with a tail masked that is the start of a held form: what a cut through the middle of a value leaves.
+    ``text`` with every held form masked, and a tail that is the start of one: what a cut through a value leaves.
 
-    A trace over its cap ships a preview cut at a byte count, which can fall inside a held value; the part before the
-    cut is no whole form, so :func:`_mask_with` cannot see it. The longest tail of :data:`MIN_TAIL` characters or
-    more that begins a held form is masked.
+    A trace over its cap ships a preview cut at a byte count, and the engine cuts a lane's text in a trace at its own
+    limit (:data:`ENGINE_TRACE_TEXT_BYTES`); either cut can fall inside a held value, and the part before the cut is
+    no whole form, so :func:`_mask_with` cannot see it. The longest tail of :data:`MIN_TAIL` characters or more that
+    begins a held form is masked. A shorter tail of a cut value is left showing.
+
+    The tail is read in the text as it arrived, and the whole forms and the tail are cut in one pass
+    (:func:`replace_spans`): a held value masked first could cover the start of a longer one the cut split, or end
+    inside it, and leave the rest of that value showing.
+
+    Each form costs one search of the text's end for the form's first :data:`MIN_TAIL` characters, and a comparison
+    only where they are found: this runs on every text the engine cut, and most hold the start of no form.
+
+    Args:
+        text: The cut text as it arrived, nothing in it masked.
+        forms: The held forms.
+
+    Returns:
+        The text, each held form and the tail replaced by :data:`MASK`; the text itself when it holds neither.
+    """
+    best = _cut_tail(text, forms)
+    # The whole forms and the tail as spans of the text as it arrived; the tail runs to the text's end, so it takes in
+    # every whole form that reaches it and the spans stay merged for the one cut
+    spans = held_spans(text, forms)
+    if best:
+        start = len(text) - best
+        while spans and spans[-1][1] >= start:
+            start = min(start, spans.pop()[0])
+        spans.append((start, len(text)))
+    return replace_spans(text, spans, lambda _held: MASK) if spans else text
+
+
+def _cut_tail(text: str, forms: Sequence[str]) -> int:
+    """
+    How long the longest tail of ``text`` is that begins a held form, :data:`MIN_TAIL` characters or more; 0 for none.
+
+    Args:
+        text: The cut text.
+        forms: The held forms.
+
+    Returns:
+        The tail's length in characters.
     """
     best = 0
     for form in forms:
-        for length in range(min(len(form) - 1, len(text)), MIN_TAIL - 1, -1):
-            if length <= best:
+        # A tail is a proper start of the form, so it is at most one character shorter than the form: only that much
+        # of the text's end can hold one, and only a tail longer than the best found so far is of interest
+        reach = min(len(form) - 1, len(text))
+        if reach < MIN_TAIL or reach <= best:
+            continue
+        window = text[len(text) - reach :]
+        head = form[:MIN_TAIL]
+        # Each place the form's first characters occur in the window is a candidate, leftmost (longest) first; the
+        # first that matches the form all the way to the text's end is this form's longest tail
+        at = window.find(head)
+        while at != -1 and reach - at > best:
+            if form.startswith(window[at:]):
+                best = reach - at
                 break
-            if text.endswith(form[:length]):
-                best = length
-                break
-    return text[: len(text) - best] + MASK if best else text
+            at = window.find(head, at + 1)
+    return best
 
 
-#: The shortest tail of a cut value :func:`_mask_cut_tail` masks: shorter would mask ordinary endings of a preview
+#: The shortest tail of a cut value :func:`_mask_cut_tail` masks: shorter would mask ordinary endings of a cut text
 MIN_TAIL = 4
+
+#: How many bytes of UTF-8 the engine keeps of a text or table lane's payload in a trace at the FULL level. It cuts
+#: there and flags nothing: this mirrors the literal ``2000`` of ``substr(0, 2000)`` in ``Binder::writeText`` and
+#: ``Binder::writeTable`` (packages/server/engine-lib/engLib/store/core/binder.cpp), a count of bytes of 8-bit text
+ENGINE_TRACE_TEXT_BYTES = 2000
+
+#: The members of a trace's ``data`` the engine cuts at :data:`ENGINE_TRACE_TEXT_BYTES`: the lane's own name
+ENGINE_CUT_MEMBERS = ('text', 'table')
+
+
+def _engine_cut_members(trace: Any) -> List[str]:
+    """
+    The members of a trace's ``data`` that are as long as the engine leaves a text it cut.
+
+    The engine cuts at a byte count and says nothing, so a text of exactly :data:`ENGINE_TRACE_TEXT_BYTES` bytes of
+    UTF-8 is read as cut (one that happened to be that long is read so too). The cut can fall inside a character's
+    bytes; such a line is not valid UTF-8, the transport that reads the engine's output drops it whole, and it never
+    arrives here, so every cut text that does arrive has exactly that many bytes.
+
+    Args:
+        trace: An ``apaevt_trace`` event's ``trace``, before masking (masking changes a text's length).
+
+    Returns:
+        The names, of :data:`ENGINE_CUT_MEMBERS`; none for a trace with no such text.
+    """
+    data = trace.get('data') if isinstance(trace, dict) else None
+    if not isinstance(data, dict):
+        return []
+    cut: List[str] = []
+    for name in ENGINE_CUT_MEMBERS:
+        text = data.get(name)
+        # A character is one to four bytes of UTF-8, so only a text within those bounds is worth encoding to count
+        if not isinstance(text, str) or not len(text) <= ENGINE_TRACE_TEXT_BYTES <= 4 * len(text):
+            continue
+        if len(text.encode('utf-8')) == ENGINE_TRACE_TEXT_BYTES:
+            cut.append(name)
+    return cut
 
 
 def _walk(value: Any, forms: Sequence[str]) -> Any:
@@ -916,7 +1239,66 @@ def mask_answer(body: Any, forms: Sequence[str]) -> Any:
         raise MaskingFailed(type(e).__name__) from None
 
 
-def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
+#: The member the stdio reader sets on an ``output`` event that is a piece of one node line the engine's output sink
+#: cut (its ``>CUT`` frame): True on a piece the sink ended itself, the node's line going on in the next piece of the
+#: same stream; False on the last piece, which the node's own newline ended. A plain line has no such member.
+#: :func:`mask_event` takes it off: it is the server's own, and no reader is sent it
+OUTPUT_CUT = 'cut'
+
+
+def _mask_piece(text: str, goes_on: bool, forms: Sequence[str], cuts: Dict[str, str], stream: str) -> str:
+    """
+    One piece of a node line the engine's output sink cut, masked across the cut.
+
+    The line's text before this piece (``cuts[stream]``, kept by the piece before) is read in front of it, so the
+    rest of a value that started there is masked at this piece's head, and a whole value inside the piece is masked
+    as on any line. A piece the line goes on after has its tail masked at once when that tail, read with the carry,
+    begins a held form (as a cut trace text's is, :func:`_mask_cut_tail`): nothing is held back waiting for the rest.
+    The end of such a piece becomes the stream's carry, as long as the longest form less one character (what a value
+    the next cut splits can have left here); the last piece drops it.
+
+    Args:
+        text: The piece as the reader delivered it, ending in the newline the reader gave it.
+        goes_on: Whether the sink ended the piece and the node's line goes on in the next piece of the stream.
+        forms: The held forms, longest first.
+        cuts: The engine's carry per stream, changed in place.
+        stream: The piece's stream (the output event's category).
+
+    Returns:
+        The piece, each held form and each part of one the cut split replaced by :data:`MASK`.
+    """
+    # The newline the reader ended the piece with is no part of the node's line
+    own = text[:-1] if text.endswith('\n') else text
+    # The line before this piece, as it arrived: a value that started there ends here
+    before = cuts.pop(stream, '')
+    joined = before + own
+    start = len(before)
+
+    # Every held form that reaches into this piece is masked in it: a whole one, and the rest of one the cut split
+    spans = [(max(begin, start) - start, end - start) for begin, end in held_spans(joined, forms) if end > start]
+
+    if goes_on:
+        # The line goes on: a tail that begins a held form is masked now, before its rest arrives, and the piece's end
+        # is kept for the next piece. The tail is read across the carry, so short pieces add up to a tail too
+        tail = _cut_tail(joined, forms)
+        if tail and len(own) > len(joined) - tail - start:
+            spans.append((max(len(joined) - tail - start, 0), len(own)))
+        keep = len(forms[0]) - 1 if forms else 0
+        if keep > 0:
+            cuts[stream] = joined[-keep:]
+
+    # The spans merged in order, so the piece is cut once (replace_spans takes merged spans)
+    merged: List[Tuple[int, int]] = []
+    for begin, end in sorted(spans):
+        if merged and begin <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        elif end > begin:
+            merged.append((begin, end))
+    masked = replace_spans(own, merged, lambda _held: MASK) if merged else own
+    return masked + text[len(own) :]
+
+
+def mask_event(event_type: str, body: Any, control_keys: Iterable[str], cuts: Optional[Dict[str, str]] = None) -> None:
     """
     Mask, in place, the text members of an engine event that is a log, a trace, an error or an exit (:data:`TEXT_MEMBERS`).
 
@@ -924,33 +1306,63 @@ def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
     status, run log, watchers and operations stream all see the masked text. Identity members (ids, keys, counters)
     are never touched, and neither is any event that carries pipeline data. The held forms are taken once for the
     event. A trace is expected capped already (the engine caps it before this); a capped trace's preview, cut at a
-    byte count, has any tail that begins a held form masked too (:func:`_mask_cut_tail`).
+    byte count, has any tail that begins a held form masked too (:func:`_mask_cut_tail`), and so has a lane's text
+    the engine cut at its own limit with no flag (:func:`_engine_cut_members`). An ``output`` event that is a piece of
+    a node line the engine's output sink cut (:data:`OUTPUT_CUT`) is masked across the cut with the engine's carry
+    (:func:`_mask_piece`). A tail shorter than :data:`MIN_TAIL` characters of a value any of these cuts split is left
+    showing.
 
     Args:
         event_type: The event's name.
         body: The event's body, changed in place.
         control_keys: The controls whose values the event may quote.
+        cuts: The engine's carry of the line its sink last cut, per stream, kept by the caller across the engine's
+            events and changed in place; None masks a piece as a line of its own.
     """
     members = TEXT_MEMBERS.get(event_type)
     if not members or not isinstance(body, dict):
         return
+    # A piece of a node line the sink cut: its member is the server's own and comes off here, whatever is held
+    piece = body.pop(OUTPUT_CUT, None) if event_type == 'output' else None
+    stream = str(body.get('category', ''))
     keys = _keys(control_keys)
     if not _holds_any(keys):
+        # Nothing to mask, so nothing of the line is carried to its next piece
+        if cuts is not None and piece is not None:
+            cuts.pop(stream, None)
         return
     try:
         forms = _snapshot(keys)
+        if piece is not None and cuts is not None and isinstance(body.get('output'), str):
+            body['output'] = _mask_piece(body['output'], bool(piece), forms, cuts, stream)
+            return
+        # Which lane texts the engine cut is read from their lengths as they arrived: masking changes a length
+        engine_cut = _engine_cut_members(body.get('trace')) if event_type == 'apaevt_trace' else []
+        # The trace as it arrived (the walk builds new containers): a cut text is masked from it, not from the
+        # walked copy, where a held value already masked could hide the start of the value the cut split
+        arrived = body.get('trace')
         for member in members:
             if member in body:
                 body[member] = _walk(body[member], forms)
+        # A value the engine's cut split left its start at the text's end, where no whole form is: the text is masked
+        # again from its arrived form, tail and whole forms in one pass (a trace with such a text is a mapping with a
+        # data mapping, and stays one)
+        for name in engine_cut:
+            data = body['trace']['data']
+            data[name] = _mask_cut_tail(arrived['data'][name], forms)
         trace = body.get('trace') if event_type == 'apaevt_trace' else None
         if isinstance(trace, dict) and trace.get('truncated') and isinstance(trace.get('preview'), str):
             # A capped trace's preview is the trace serialized as JSON: every string in it is escaped once more, so a
             # value a trace string already held escaped (JSON text in a tool's args, an exception's repr) is escaped
-            # twice there. Each form's own JSON-escaped form is masked too, and the cut tail is read in both
+            # twice there. Each form's own JSON-escaped form is masked too, and the cut tail is read in both, in the
+            # preview as it arrived, as a cut lane text is
             escaped = [_json_escaped(form) for form in forms]
             both = sorted(set(forms) | set(escaped), key=_longest_first)
-            trace['preview'] = _mask_cut_tail(_mask_with(trace['preview'], both), both)
+            trace['preview'] = _mask_cut_tail(arrived['preview'], both)
     except Exception:
+        # Withheld whole, and nothing of a cut line is carried past a piece that could not be masked
+        if cuts is not None and piece is not None:
+            cuts.pop(stream, None)
         for member in members:
             if member in body:
                 body[member] = WITHHELD

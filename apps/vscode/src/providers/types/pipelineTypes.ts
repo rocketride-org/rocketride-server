@@ -7,8 +7,7 @@
  * Pipeline editor message types — all that remain are REALM-LOCAL.
  *
  * The host sends the webview nothing: publish is `host.pipeline.publish`,
- * the Subscribe overlay is the per-doc `:checkout` signal, and subscription
- * state is derived from the mirrored account. `shell:event` below is
+ * and the document's state rides the per-doc topics. `shell:event` below is
  * synthesized BY THE REALM from its bus `mirror.event` so the existing fold
  * keeps its shape; `view:ready` is useMessaging's page-lifecycle marker.
  */

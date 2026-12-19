@@ -133,7 +133,7 @@ _origin = McpSseClient._origin
 
 
 #: The Butterbase preset's provider (services.butterbase.json's protocol); its connection mode is a node with no key
-BUTTERBASE_PROVIDER = 'tool_butterbase'
+BUTTERBASE_PROVIDER = 'rocketride.tool_butterbase'
 
 #: The Butterbase production server, the origin of a Butterbase connection with no custom endpoint
 BUTTERBASE_SERVER = 'https://api.butterbase.ai'

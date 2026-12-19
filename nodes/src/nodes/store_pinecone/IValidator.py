@@ -25,11 +25,12 @@
 Pinecone save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), then the checks that need no provider: the key is
-not blank, and the collection (index) name follows
-Pinecone's rules. A save runs on the server's event loop, so nothing here calls
-Pinecone: a wrong key or an index of the other type is reported by the
-store's first call (``pinecone.Store._doesCollectionExist``).
+resolver (``self.config``), then the check that needs no provider: the
+collection (index) name follows Pinecone's rules. Nothing is probed: the key
+and the collections it may reach belong to the node's connection in the
+keyring, which a save does not open. A save runs on the server's event loop,
+so nothing here calls Pinecone: a wrong key or an index of the other type is
+reported by the store's first call (``pinecone.Store._doesCollectionExist``).
 """
 
 import re
@@ -77,8 +78,9 @@ class IValidator(IValidatorBase):
         Validate the stored config: its shape, then, unless ``syntaxOnly``, the local checks.
 
         Nothing here leaves the process (R418): a save runs on the server's
-        event loop. A blank key is named here; whether Pinecone takes the key,
-        and the index type, are checked by the store's first call to Pinecone.
+        event loop. The key is the node's connection's, which a save does not
+        open; whether Pinecone takes it, and the index type, are checked by the
+        store's first call to Pinecone.
         A stored value of the wrong type is a warning, never an exception.
 
         Args:
@@ -92,9 +94,4 @@ class IValidator(IValidatorBase):
         config = self._resolved()
         if syntaxOnly:
             return
-        apikey = config.get('apikey')
-        # The schema refuses an empty key, but a key of spaces passes it; the start
-        # refuses it in these words (IGlobal.beginGlobal), so the save names it first
-        if not isinstance(apikey, str) or not apikey.strip():
-            warning("Pinecone: no API key: set the node's API key.")
         check_collection(config)

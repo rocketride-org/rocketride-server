@@ -214,7 +214,6 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 	return (
 		<PipelinesSidebarPanel
 			isConnected={isConnected}
-			{...(services.isSubscribed !== undefined ? { isSubscribed: services.isSubscribed } : {})}
 			entries={entries}
 			activeTasks={activeTasks}
 			unknownTasks={unknownTasks}
