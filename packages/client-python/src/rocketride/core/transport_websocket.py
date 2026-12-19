@@ -490,8 +490,15 @@ class TransportWebSocket(TransportBase):
         Exceptions propagate to the caller (accept or _run_receive_task)
         which owns cleanup; on the way out it reports ``on_closing``.
         """
+        message = None
+        data = None
+        task = None
         try:
             while self._connected:
+                # Release references to the previous frame before suspending on the next read
+                message = None
+                data = None
+                task = None
                 if self._is_fastapi_websocket():
                     # FastAPI WebSocket receiving
                     message = await self._websocket.receive()
@@ -518,6 +525,9 @@ class TransportWebSocket(TransportBase):
                             data = message['bytes']
                         else:
                             continue
+                    else:
+                        continue
+                    message = None
 
                 else:
                     # websockets library receiving
@@ -529,9 +539,14 @@ class TransportWebSocket(TransportBase):
 
                 # Dispatch each message in its own task for concurrent processing
                 task = asyncio.create_task(self._receive_data(data))
+                data = None
                 self._message_tasks.add(task)
                 task.add_done_callback(self._on_message_task_done)
+                task = None
         finally:
+            message = None
+            data = None
+            task = None
             # Before the caller drains in-flight handlers, which can take as long as they run
             await self._transport_closing()
 

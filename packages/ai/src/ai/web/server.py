@@ -85,6 +85,45 @@ from .denied import (
 
 __all__ = ['WebServer', 'AccountInfo']
 
+try:
+    from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIOProtocol as _BaseWSProtocol
+except ImportError:  # pragma: no cover
+    _BaseWSProtocol = None
+
+if _BaseWSProtocol is not None:
+
+    class _ReleasingWebSocketsProtocol(_BaseWSProtocol):
+        """Release each received Frame's payload ref once handed to the ASGI queue.
+
+        websockets' Sans-IO ``Protocol.parse()`` generator keeps its local
+        ``frame`` bound across ``yield from self.reader.at_eof()``, pinning the
+        last binary payload in live RAM per idle connection until another frame
+        arrives. Clearing ``event.data`` once ``self.frames`` takes ownership
+        lets the payload be freed as soon as the app consumes it.
+        """
+
+        def handle_bytes(self, event: Any) -> None:
+            try:
+                super().handle_bytes(event)
+            finally:
+                event.data = b''
+
+        def handle_text(self, event: Any) -> None:
+            try:
+                super().handle_text(event)
+            finally:
+                event.data = b''
+
+        def handle_cont(self, event: Any) -> None:
+            try:
+                super().handle_cont(event)
+            finally:
+                event.data = b''
+
+    _WS_PROTOCOL: Any = _ReleasingWebSocketsProtocol
+else:  # pragma: no cover
+    _WS_PROTOCOL = 'auto'
+
 # Remove event loop - use default which should be ProactorEventLoop
 # # Check if running on Windows
 # if platform.system() == 'Windows':
@@ -599,6 +638,7 @@ class WebServer:
             port=port,
             ssl_keyfile=ssl_keyfile,
             ssl_certfile=ssl_certfile,
+            ws=_WS_PROTOCOL,
             ws_max_size=CONST_WEB_WS_MAX_SIZE,
             ws_ping_interval=CONST_WS_PING_INTERVAL,
             ws_ping_timeout=CONST_WS_PING_TIMEOUT,
