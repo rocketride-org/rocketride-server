@@ -1120,6 +1120,66 @@ async def test_a_choice_that_is_no_longer_usable_is_missing_and_never_passed_ove
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('tamper', ['copy-seal', 'name', 'org_id', 'scope_id'])
+async def test_a_chosen_row_whose_seal_fails_or_owner_changed_is_unusable(tmp_path, tamper):
+    """Tampering with a row's seal, name, org, or owner makes it unusable at start."""
+    import json
+
+    from ai.credentials.credentials_file import FileKeyringBackend
+
+    path = tmp_path / 'credentials.json'
+    ring = FileKeyringBackend(str(path))
+    x = ring.create(
+        org_id='org-1',
+        scope_kind='user',
+        scope_id='user-a',
+        provider='qdrant',
+        name='row-x',
+        origin='',
+        fields={},
+        secret=json.dumps({'apikey': 'key-x'}),
+        scopes=(),
+    )
+    y = ring.create(
+        org_id='org-1',
+        scope_kind='user',
+        scope_id='user-a',
+        provider='qdrant',
+        name='row-y',
+        origin='',
+        fields={},
+        secret=json.dumps({'apikey': 'key-y'}),
+        scopes=(),
+    )
+    ring.set_choice(
+        org_id='org-1',
+        owner_kind='user',
+        owner_id='user-a',
+        pipeline_key=DEV_KEY,
+        node_id='store_1',
+        row_id=y.id,
+    )
+    doc = json.loads(path.read_text())
+    rows = {a['id']: a for a in doc['accounts']}
+    if tamper == 'copy-seal':
+        rows[y.id]['nonce'] = rows[x.id]['nonce']
+        rows[y.id]['ciphertext'] = rows[x.id]['ciphertext']
+    elif tamper == 'name':
+        rows[y.id]['name'] = 'row-y-renamed'
+    else:
+        rows[y.id][tamper] = 'someone-else'
+    path.write_text(json.dumps(doc))
+
+    set_keyring_backend(ring)
+    try:
+        with pytest.raises(CredentialMissing) as missing:
+            await select_account(_control(), 'store_1', DECL)
+        assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_CHOICE_UNUSABLE}
+    finally:
+        set_keyring_backend(None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'rows, registered, reason',
     [([ROW, OTHER_ROW], True, REASON_NOT_CHOSEN), ([], True, REASON_NONE), ([ROW], False, REASON_NO_KEYRING)],
@@ -3347,6 +3407,40 @@ async def test_no_keyring_on_the_server_is_said_to_anyone(catalog, engines, stor
     assert [entry['reason'] for entry in _wire(refused.value)['missing']] == [REASON_NO_KEYRING]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('where', ['ladder', 'connection_id'])
+async def test_a_damaged_keyring_refuses_with_auth_required_and_no_host_path(
+    catalog, engines, stores, keyring, monkeypatch, where
+):
+    """A keyring fault becomes TASK_AUTH_REQUIRED without host paths and logs a server warning."""
+    from ai.credentials.credentials_file import CredentialsFileError
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_credentials import REASON_KEYRING_UNAVAILABLE
+
+    logged = []
+    monkeypatch.setattr(task_credentials, 'warning', logged.append)
+    path = '/srv/secret-host-path/credentials.key'
+    if where == 'ladder':
+        keyring.choice = lambda **kw: (_ for _ in ()).throw(
+            CredentialsFileError(f'The keyring key file {path} is missing')
+        )
+    else:
+        row = AccountRef('row-t', 'team', 'qdrant', 'team-store', '', {}, ALLOWED)
+        keyring.rows[row.row_id] = row
+        keyring.choose('team', 'team-1', 'store_1', row.row_id, key='acme.docBrain')
+        keyring.connection_id = lambda row_id: (_ for _ in ()).throw(
+            CredentialsFileError(f'The keyring key file {path} is missing')
+        )
+
+    with pytest.raises(TaskError) as refused:
+        await _team_run(_proxied(), trigger='manual')
+
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    assert path not in str(refused.value)
+    assert [entry['reason'] for entry in _wire(refused.value)['missing']] == [REASON_KEYRING_UNAVAILABLE]
+    assert any('keyring' in msg.lower() and path in msg for msg in logged)
+
+
 #: The team's connection, for another url than the collection the node names.
 TEAM_ELSEWHERE = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {'url': 'https://t.example.com'}, ALLOWED)
 
@@ -3441,3 +3535,20 @@ async def test_a_publication_whose_scheduled_run_is_refused_for_credentials_stil
     # A caller of the same publication, with a connection of their own: it runs
     control = await sharing._resolve(_proxied(), sharing.ADDRESS, _caller('user-a'), 'task.data')
     assert control is not None and control.live
+
+
+@pytest.mark.asyncio
+async def test_keyless_pipeline_starts_without_loading_credentials_file_module(catalog, engines, monkeypatch):
+    """A server whose credentials_file module cannot load keeps its no-keyring fallback for keyless pipelines."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, 'ai.credentials.credentials_file', None)
+
+    keyless = {
+        'schema': 2,
+        'project_id': 'proj-keyless',
+        'source': 'webhook_1',
+        'components': [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}],
+    }
+    control = await _start(_proxied(), keyless)
+    assert control.live and control.control_id

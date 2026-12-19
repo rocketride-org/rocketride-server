@@ -1239,6 +1239,7 @@ class TestDeleteVersion:
         assert delete_block_of(building, []) == 'v5 is still building; wait for the build to finish'
         # The pin outranks the other reasons: unpublishing is the first step.
         assert 'unpublish' in delete_block_of({**building, 'state': 'submit'}, [pin])
+        assert 'platform-seeded' in delete_block_of({**free, 'comment': 'Platform seed'}, [])
 
     def test_audience_display_stores_the_pair_and_name_and_never_a_handle(self):
         """The stored payload goes through audience.py: a stored handle is dropped, the store's id too."""

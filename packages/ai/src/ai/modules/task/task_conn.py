@@ -61,7 +61,7 @@ of concerns through specialized command handler classes.
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 from rocketride import EVENT_TYPE
 from rocketride.core.constants import STREAM_EVENT
 from ai.common.dap import DAPConn, TransportBase
@@ -370,6 +370,9 @@ class TaskConn(
         # (on_auth). Until a login says otherwise it is the server's own, so
         # the commands served before authentication are never translated.
         self._protocol: int = CONST_WIRE_PROTOCOL
+        # Protocol-1 open pipes opened by address: (address, pipeId) -> [controlId, ...],
+        # because 1.x SDKs keep sending the address instead of the returned controlId.
+        self._legacy_pipe_controls: Dict[Tuple[str, int], List[str]] = {}
 
         # Brute-force guard: per-connection lifetime count of auth requests.
         # Enforced in on_auth against CONST_AUTH_MAX_ATTEMPTS_PER_CONN so a

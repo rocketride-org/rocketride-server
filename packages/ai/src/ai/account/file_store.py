@@ -1786,35 +1786,41 @@ class FileStore:
         # Go through the raw store operation, not self.write(): the handle
         # API spreads the write over several backend calls with a handle
         # open between them, and the conditional writes need one backend
-        # call. The shared write lock is held for the whole backend write.
+        # call. An unconditional write holds the shared write lock for its
+        # backend write; a conditional write still refuses a path held open
+        # by a write lock (such as a streaming open_write handle), but does
+        # not take the lock itself — concurrent conditional writes and
+        # deletes serialize at the backend's atomic conditional primitive so
+        # losers get VersionMismatchError and a stale write never blocks a
+        # current-version writer or deleter.
         full_path = self._full_path(path)
         if full_path in self._write_locks:
             raise StorageError(f'File already open for writing: {path}')
-        self._write_locks.add(full_path)
-        try:
-            # 3. One backend write, conditional when asked. write_object stores the payload's bytes as given, which
-            #    get_json reads back through the handle API; write_bytes may not (on Azure it re-encodes them as
-            #    UTF-8 text, R447). The payload is ASCII today (json.dumps escapes the rest), so this keeps it right
-            #    whatever the document holds; the conditional writes store the bytes as given too
-            if if_version is UNCONDITIONAL:
+        if if_version is UNCONDITIONAL:
+            self._write_locks.add(full_path)
+            try:
+                # 3. One backend write. write_object stores the payload's bytes as given, which
+                #    get_json reads back through the handle API; write_bytes may not (on Azure it re-encodes them as
+                #    UTF-8 text, R447). The payload is ASCII today (json.dumps escapes the rest), so this keeps it right
+                #    whatever the document holds
                 await self._store.write_object(full_path, payload)
                 return len(payload), None
-            if if_version is None:
-                # A refusal is final here: the create is a create-once claim, so of two callers with the same bytes
-                # exactly one succeeds (a backend that retries its own request settles that itself, S3's)
-                if not await self._store.write_bytes_if_absent(full_path, payload):
-                    raise VersionMismatchError(path)
-                return len(payload), await self._version_of(full_path, payload)
-            if not isinstance(if_version, str) or not if_version:
-                raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
-            try:
-                version = await self._store.write_object_if_version(full_path, payload, if_version)
-            except VersionMismatchError:
-                # The backend's error names the physical path and the stored version: the caller gets neither
-                raise VersionMismatchError(path) from None
-            return len(payload), version or None
-        finally:
-            self._write_locks.discard(full_path)
+            finally:
+                self._write_locks.discard(full_path)
+        if if_version is None:
+            # A refusal is final here: the create is a create-once claim, so of two callers with the same bytes
+            # exactly one succeeds (a backend that retries its own request settles that itself, S3's)
+            if not await self._store.write_bytes_if_absent(full_path, payload):
+                raise VersionMismatchError(path)
+            return len(payload), await self._version_of(full_path, payload)
+        if not isinstance(if_version, str) or not if_version:
+            raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
+        try:
+            version = await self._store.write_object_if_version(full_path, payload, if_version)
+        except VersionMismatchError:
+            # The backend's error names the physical path and the stored version: the caller gets neither
+            raise VersionMismatchError(path) from None
+        return len(payload), version or None
 
     async def _version_of(self, full_path: str, payload: bytes) -> Optional[str]:
         """

@@ -59,7 +59,7 @@ import json
 import os
 import sys
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional
 
 from rocketlib import debug, warning
 
@@ -106,6 +106,15 @@ def load_manifest_entries() -> List[Dict[str, Any]]:
         FileNotFoundError: If nodes.json cannot be found (broken build).
     """
     return seed_manifest_entries(os.path.join(seed_root(), 'nodes.json'), 'nodes')
+
+
+def seeded_node_ids() -> FrozenSet[str]:
+    """Return the node ids declared in ``seed/nodes.json``, or empty when no manifest is present."""
+    try:
+        entries = load_manifest_entries()
+    except FileNotFoundError:
+        return frozenset()
+    return frozenset(str(entry['id']) for entry in entries if entry.get('id'))
 
 
 # =============================================================================
@@ -500,10 +509,14 @@ async def bind_seed_public(
         True when the binding was written, False when it was left as it is.
     """
     public = await account.publish_get(org_id, kind, name, PUBLIC_AUDIENCE)
-    if public is not None and (
-        int(public.get('version') or 0) == version or public_serves_user_deploy(rows or [], public)
-    ):
-        return False
+    if public is not None:
+        if int(public.get('version') or 0) == version:
+            return False
+        if public_serves_user_deploy(rows or [], public):
+            warning(
+                f'[seed_{kind}s] {name}: @public serves a non-seed deployment; platform seed v{version} left unbound'
+            )
+            return False
     state = 'disabled' if public is not None and public.get('state') == 'disabled' else 'enabled'
     await account.publish_set(org_id, kind, name, PUBLIC_AUDIENCE, version, snapshot, actor, state=state)
     return True
@@ -573,8 +586,7 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
     # Step 4: bind the public audience, unless it serves a deliberate deploy. The binding is read at the
     # write: the mint expanded the definition and stored the files, and a binding disabled meanwhile stays so
     snapshot = manifest_snapshot(registered, artifact)
-    if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor):
-        debug(f'[seed_nodes] {node_id}: the public binding serves a direct deploy and is left alone')
+    await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor)
     return True
 
 

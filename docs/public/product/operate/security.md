@@ -407,14 +407,21 @@ Nothing in a pipeline is filled in from an environment at run time: a `${...}`
 placeholder stays as written.
 
 Do not commit `.pipe` files containing embedded credentials to version control.
-Add them to `.gitignore`:
+Ignore only those specific local or scratch files in `.gitignore` (for example,
+`*.local.pipe` or an explicit file path), not a blanket `*.pipe`:
 
 ```gitignore
-*.pipe
+*.local.pipe
 ```
 
-In CI/CD, keep keys in connections on the server the pipeline runs on; the
-pipeline file then holds none.
+A blanket `*.pipe` rule keeps keyless pipelines out of version control and
+silently drops `.pipe` files imported by apps from app uploads, because app
+packing honors `.gitignore`.
+
+In CI/CD, keep keys in connections on the server the pipeline runs on so the
+pipeline file holds no connection-backed key. Before committing a `.pipe` file,
+check that it contains no other embedded credentials (for example,
+`text_output.password`).
 
 ## Dependency scanning
 

@@ -1482,3 +1482,46 @@ def test_the_dap_path_still_refuses_a_string_for_an_integer(knobs):
     per_node, errors = _admitted(knobs, {'count': '5'})
     assert per_node == {}
     assert errors == [{'name': 'count', 'reason': '"count" expects integer, got str'}]
+
+
+@pytest.mark.asyncio
+async def test_send_stream_omits_size_without_content_length_and_sets_actual_bytes(monkeypatch):
+    """Chunked HTTP POSTs (no Content-Length) must omit size rather than sending Entry's default 0."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    monkeypatch.setattr(
+        task_data_mod,
+        'getObject',
+        lambda filename=None: SimpleNamespace(objectId='oid', size=0, storeSize=0, toDict=lambda: {'objectId': 'oid'}),
+    )
+
+    pipe = _FakePipe(result={'data': b'ok'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.media.webhook_1')
+
+    _, _, obj = await asyncio.wait_for(proc._send_stream(_Request([b'abc', b'de'], content_type='image/png')), 5)
+    opened_obj = client.pipe.await_args.args[1]
+    assert 'size' not in opened_obj
+    assert obj.size == 5
+    assert obj.storeSize == 5
+
+    # Explicit Content-Length (including 0) is still forwarded
+    req_zero = _Request([], content_type='image/png')
+    req_zero.headers['Content-Length'] = '0'
+    await asyncio.wait_for(proc._send_stream(req_zero), 5)
+    assert client.pipe.await_args.args[1]['size'] == 0
+
+
+@pytest.mark.asyncio
+async def test_send_file_omits_size_when_upload_size_is_none(monkeypatch):
+    """Multipart uploads with unknown UploadFile.size omit size instead of passing None."""
+    _stub_objects(monkeypatch)
+    pipe = _FakePipe(result={'data': b'a'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.media.webhook_1')
+    upload = UploadFile(io.BytesIO(b'abc'), filename='dot.png', size=None)
+
+    await asyncio.wait_for(proc._send_file(upload, 'f'), 5)
+    assert 'size' not in client.pipe.await_args.args[1]

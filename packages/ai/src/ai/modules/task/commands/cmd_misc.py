@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Dict, Any, List, Optional, Tuple
 from rocketride import EVENT_TYPE
 from rocketlib import validatePipeline
 from ai.common.dap import DAPConn, TransportBase
+from ai.common.dap.dap_conn import reject_lone_surrogates
 from ai.common.node_config import resolve_node_config
 from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
@@ -363,6 +364,7 @@ class MiscCommands(DAPConn):
         """
         try:
             args = request.get('arguments', {})
+            reject_lone_surrogates(args)
             pipeline = args.get('pipeline', {})
 
             # Whose session this validation is, read before the first await:

@@ -157,16 +157,20 @@ async def _connect(task_side, task=None):
 
 @pytest.fixture
 def commands():
-    """Register handlers for a test and forget them after."""
-    names = []
+    """Register handlers for a test and restore the registry after."""
+    saved = {}
 
     def add(name, handler, phase='run', **options):
+        if name not in saved:
+            saved[name] = registry._commands.get(name)
         register_channel_command(name, handler, phase, **options)
-        names.append(name)
 
     yield add
-    for name in names:
-        unregister_channel_command(name)
+    for name, prior in saved.items():
+        if prior is None:
+            unregister_channel_command(name)
+        else:
+            registry._commands[name] = prior
 
 
 async def echo(task, arguments, data):
@@ -323,6 +327,19 @@ async def test_handler_refusal_reaches_the_task_verbatim(task_side, commands):
 
     with pytest.raises(ChannelError, match='forbidden'):
         await ask('node.fetch', {'id': 'x'})
+    await client.disconnect()
+
+
+async def test_handler_refusal_already_prefixed_with_command_is_not_doubled(task_side, commands):
+    async def handler(task, arguments, data):
+        raise ChannelRefused('credential.get: not_declared: the node does not declare this credential type')
+
+    commands('credential.get', handler)
+    task, client = await _connect(task_side)
+
+    with pytest.raises(ChannelError) as info:
+        await ask('credential.get', {'node': 'n1', 'type': 'openai'})
+    assert str(info.value) == 'credential.get: not_declared: the node does not declare this credential type'
     await client.disconnect()
 
 

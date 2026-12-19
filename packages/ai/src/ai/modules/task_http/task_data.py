@@ -219,19 +219,25 @@ class RequestProcessing:
         try:
             # Get content length if available
             content_length = request.headers.get('Content-Length')
+            declared_size: Optional[int] = None
             if content_length:
                 try:
-                    obj.size = int(content_length)
-                    obj.storeSize = obj.size
+                    parsed_length = int(content_length)
+                    if parsed_length >= 0:
+                        declared_size = parsed_length
+                        obj.size = declared_size
+                        obj.storeSize = declared_size
                 except ValueError:
                     pass
 
-            # Create object metadata
-            obj_metadata = {
+            # Create object metadata; omit size when undeclared so the engine
+            # does not mistake Entry's default 0 for a declared length.
+            obj_metadata: Dict[str, Any] = {
                 'name': filename,
                 'objectId': obj.objectId,
-                'size': getattr(obj, 'size', None),
             }
+            if declared_size is not None:
+                obj_metadata['size'] = declared_size
 
             self._client.debug_message(f'Starting stream for {filename} with MIME type: {mime_type}')
 
@@ -253,7 +259,7 @@ class RequestProcessing:
                     raise
 
                 # Update object size if we didn't have it before
-                if not hasattr(obj, 'size') or obj.size is None:
+                if declared_size is None:
                     obj.size = total_bytes
                     obj.storeSize = total_bytes
 
@@ -292,12 +298,14 @@ class RequestProcessing:
             # Get MIME type and setup metadata: the part's type, with the charset it declared
             mime_type = self._getDeclaredMimeType(file.content_type or 'application/octet-stream')
 
-            # Create object metadata
-            obj_metadata = {
+            # Create object metadata; omit size when unknown
+            obj_metadata: Dict[str, Any] = {
                 'name': filename,
                 'objectId': obj.objectId,
-                'size': getattr(file, 'size', None),  # Size if available
             }
+            file_size = getattr(file, 'size', None)
+            if file_size is not None:
+                obj_metadata['size'] = file_size
 
             self._client.debug_message(f'Starting streaming upload for {filename} with MIME type: {mime_type}')
 

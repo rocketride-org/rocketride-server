@@ -1968,10 +1968,11 @@ export class RocketRideClient extends DAPClient {
 	private async _readPipelineFile(filepath: string): Promise<PipelineConfig> {
 		// Load the file without static fs imports (browser-safe bundle)
 		const fsPromises = await this._loadNodeFsPromises();
-		const fileContent = await fsPromises.readFile(filepath, 'utf-8').catch((err: { code?: string; message: string }) => {
+		const raw = await fsPromises.readFile(filepath).catch((err: { code?: string; message: string }) => {
 			if (err?.code === 'ENOENT') err.message = `Pipeline file not found: '${filepath}'. Please provide a valid file path or use inline pipeline configuration.`;
 			throw err;
 		});
+		const fileContent = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
 
 		// Parse first, so a file that is not JSON keeps the parser's own error
 		const parsed = JSON.parse(fileContent);
@@ -1991,7 +1992,7 @@ export class RocketRideClient extends DAPClient {
 	 * This keeps browser bundles free of Node built-ins while preserving Node features.
 	 */
 	private async _loadNodeFsPromises(): Promise<{
-		readFile: (path: string, encoding: string) => Promise<string>;
+		readFile: (path: string) => Promise<Uint8Array>;
 		stat: (path: string) => Promise<{ size: number }>;
 	}> {
 		if (typeof window !== 'undefined') {
@@ -2004,7 +2005,7 @@ export class RocketRideClient extends DAPClient {
 				const fsPromises = req('fs/promises');
 				if (fsPromises) {
 					return fsPromises as {
-						readFile: (path: string, encoding: string) => Promise<string>;
+						readFile: (path: string) => Promise<Uint8Array>;
 						stat: (path: string) => Promise<{ size: number }>;
 					};
 				}
@@ -2017,7 +2018,7 @@ export class RocketRideClient extends DAPClient {
 		const dynamicImport = new Function('specifier', 'return import(specifier);') as (specifier: string) => Promise<any>;
 		const fsPromises = await dynamicImport('fs/promises');
 		return fsPromises as {
-			readFile: (path: string, encoding: string) => Promise<string>;
+			readFile: (path: string) => Promise<Uint8Array>;
 			stat: (path: string) => Promise<{ size: number }>;
 		};
 	}

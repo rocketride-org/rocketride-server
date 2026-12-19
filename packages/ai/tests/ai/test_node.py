@@ -1539,3 +1539,83 @@ def test_a_node_package_replaces_the_requirement_files_written_for_it(monkeypatc
     monkeypatch.setattr(node, '_env_holds_nodes', False)
     node._install_nodes()
     assert node_packages.digest_of(str(stub)) is None
+
+
+def test_with_node_sources_elsewhere_an_unmarked_folder_beside_the_engine_is_replaced(monkeypatch, tmp_path):
+    from ai.common import node_packages
+
+    sources = tmp_path / 'custom_nodes'
+    sources.mkdir()
+    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x'}, ['llm_x'], sources=sources)
+    leftover = rail.nodes_dir / 'llm_x'
+    leftover.mkdir(parents=True)
+    (leftover / 'IInstance.py').write_text('OLD = True\n')
+    monkeypatch.setattr(node, '_env_dir', str(tmp_path / 'env'))
+    monkeypatch.setattr(node, '_env_holds_nodes', False)
+    warned = []
+    monkeypatch.setattr(node, 'warning', warned.append)
+
+    assert node._install_nodes() == ['llm_x']
+    assert node_packages.digest_of(str(leftover)) == rail.manifests['llm_x']['sha256']
+    assert not (leftover / 'IInstance.py').exists()
+    assert warned and 'Replaced unmarked node folder' in warned[0]
+
+    # A corrupt package restores the unmarked folder instead of deleting it
+    shutil.rmtree(leftover)
+    leftover.mkdir()
+    (leftover / 'IInstance.py').write_text('OLD = True\n')
+    rail.packages['llm_x'] = b'corrupt'
+    with pytest.raises(node.TaskNodesError, match='could not be installed'):
+        node._install_nodes()
+    assert (leftover / 'IInstance.py').read_text() == 'OLD = True\n'
+
+    # When --nodes points at the engine's own nodes folder, an unmarked folder stays intact
+    rail_same = _rail(
+        monkeypatch, tmp_path / 'same', {'ocr_c': 'ocr_c'}, ['ocr_c'], sources=tmp_path / 'same' / 'nodes'
+    )
+    same_dir = rail_same.nodes_dir / 'ocr_c'
+    same_dir.mkdir(parents=True)
+    (same_dir / 'services.json').write_text('{}')
+    (same_dir / 'CMakeLists.txt').write_text('project(ocr_c)\n')
+    assert node._install_nodes() == ['ocr_c']
+    assert node_packages.digest_of(str(same_dir)) is None
+
+
+def test_ensure_nodes_namespace_neutralizes_leftover_init_py(monkeypatch, tmp_path):
+    import importlib
+
+    import ai
+    import engLib
+
+    env_root = tmp_path / 'env'
+    exec_root = tmp_path / 'exec'
+    (env_root / 'nodes' / 'demo_ns_pkg').mkdir(parents=True)
+    (env_root / 'nodes' / 'demo_ns_pkg' / '__init__.py').write_text('ORIGIN = "env"\n')
+    (exec_root / 'nodes' / 'demo_ns_pkg').mkdir(parents=True)
+    (exec_root / 'nodes' / 'demo_ns_pkg' / '__init__.py').write_text('ORIGIN = "stale"\n')
+    (exec_root / 'nodes' / 'core_ns_only').mkdir(parents=True)
+    (exec_root / 'nodes' / 'core_ns_only' / '__init__.py').write_text('CORE = True\n')
+
+    # Clean path without nodes/__init__.py: no finder installed
+    monkeypatch.setattr(sys, 'path', [str(env_root), str(exec_root)])
+    monkeypatch.setattr(sys, 'meta_path', list(sys.meta_path))
+    assert ai.ensure_nodes_namespace() is False
+
+    # Leftover 3.6.0-style nodes/__init__.py in exec_root: warns, never executes it, and env wins
+    (exec_root / 'nodes' / '__init__.py').write_text('raise AssertionError("leftover __init__.py ran")\n')
+    warned = []
+    monkeypatch.setattr(engLib, 'warning', warned.append, raising=False)
+    mod_names = ('nodes', 'nodes.demo_ns_pkg', 'nodes.core_ns_only')
+    saved = {name: sys.modules.pop(name) for name in mod_names if name in sys.modules}
+    importlib.invalidate_caches()
+    try:
+        assert ai.ensure_nodes_namespace() is True
+        assert warned and 'Ignoring leftover' in warned[0]
+        assert importlib.import_module('nodes.demo_ns_pkg').ORIGIN == 'env'
+        assert importlib.import_module('nodes.core_ns_only').CORE is True
+        assert sys.modules['nodes'].__file__ is None
+    finally:
+        for name in mod_names:
+            sys.modules.pop(name, None)
+        sys.modules.update(saved)
+        importlib.invalidate_caches()

@@ -1448,7 +1448,7 @@ def session_end(monkeypatch) -> List[str]:
     """The bindings ended, by correlation id; the process Store's handle close (the session end's await) stubbed."""
     ended: List[str] = []
     monkeypatch.setattr(TaskEngine, 'end_binding', lambda self, correlation_id: ended.append(correlation_id))
-    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(close_all_handles=AsyncMock())))
+    monkeypatch.setattr(Store.instance(), 'close_all_handles', AsyncMock())
     return ended
 
 
@@ -1804,7 +1804,7 @@ async def test_an_open_in_flight_when_another_person_signs_in_answers_no_pipe_id
         in_close.set()
         await close_release.wait()
 
-    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(close_all_handles=held_close)))
+    monkeypatch.setattr(Store.instance(), 'close_all_handles', held_close)
 
     opening = asyncio.create_task(
         TaskConn.on_receive(
@@ -1851,7 +1851,7 @@ async def test_a_refresh_keeps_the_sessions_file_handles_and_another_person_clos
     across it; another person closes them. Before this change a refresh closed them too.
     """
     close = AsyncMock()
-    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(close_all_handles=close)))
+    monkeypatch.setattr(Store.instance(), 'close_all_handles', close)
     ts = _server()
     control = await _start(ts, _pipeline())
     mine = _session_data_conn(ts, control)
@@ -2148,3 +2148,184 @@ async def test_the_same_user_in_another_org_is_another_caller(catalog, engines, 
     assert slot in control.open_pipes
 
     assert await _frame(mine, **_attached('close', slot, '1.1.7')) == RESULTS
+
+
+@pytest.mark.asyncio
+async def test_protocol_1_pipe_opened_by_address_routes_followup_frames_and_clears_on_close(
+    catalog, engines, engine_log
+):
+    """Protocol-1 SDKs keep sending the address after open; map (address, pipeId) -> controlId until close."""
+    ts = _server()
+    first = await _start(ts, _pipeline(project_id='p1'))
+    second = await _start(ts, _pipeline(project_id='p2'))
+    assert first.control_id != second.control_id
+    addr = first.address
+
+    conn = _data_conn(ts, first)
+    conn._protocol = 1
+    conn._legacy_pipe_controls = {}
+    conn.get_control = MethodType(TaskConn.get_control, conn)
+    conn.get_token_slot = MethodType(TaskConn.get_token_slot, conn)
+    ts.resolve_target = AsyncMock(return_value=Resolution(None, first, None, False))
+
+    slot = await _opened(ts, conn, token=addr)
+    assert (addr, slot) in conn._legacy_pipe_controls
+
+    # Even if the address later resolves to a different control, follow-up frames stay pinned to the original one
+    ts.resolve_target = AsyncMock(return_value=Resolution(None, second, None, False))
+    await _frame(conn, subcommand='write', token=addr, pipeId=slot, data=b'hi')
+    assert engine_log[-1]['_caller']['controlId'] == first.control_id
+
+    # Unhashable pipeId is rejected via get_control rather than raising TypeError
+    with pytest.raises(PermissionError, match='control id'):
+        await _frame(conn, subcommand='write', token=addr, pipeId=[], data=b'bad')
+
+    await _frame(conn, subcommand='close', token=addr, pipeId=slot)
+    assert (addr, slot) not in conn._legacy_pipe_controls
+    assert slot not in first.open_pipes
+
+    # After close, a stale write by address is refused
+    with pytest.raises(PermissionError, match='control id'):
+        await _frame(conn, subcommand='write', token=addr, pipeId=slot, data=b'late')
+
+
+@pytest.mark.asyncio
+async def test_protocol_1_pipe_mapping_clears_on_session_end(catalog, engines, engine_log):
+    """Ending a session (closing its pipes) clears protocol-1 address->controlId bindings."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    conn._protocol = 1
+    conn._legacy_pipe_controls = {}
+    conn.get_control = MethodType(TaskConn.get_control, conn)
+    conn.get_token_slot = MethodType(TaskConn.get_token_slot, conn)
+    ts.resolve_target = AsyncMock(return_value=Resolution(None, control, None, False))
+
+    slot = await _opened(ts, conn, token=control.address)
+    assert (control.address, slot) in conn._legacy_pipe_controls
+
+    DataCommands._close_session_pipes(conn)
+    assert conn._legacy_pipe_controls == {}
+
+
+@pytest.mark.asyncio
+async def test_protocol_2_pipe_opened_by_address_still_rejects_address_on_write(catalog, engines, engine_log):
+    """Protocol-2 connections must send the returned controlId on follow-up frames."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    conn._protocol = 2
+    conn._legacy_pipe_controls = {}
+    conn.get_control = MethodType(TaskConn.get_control, conn)
+    conn.get_token_slot = MethodType(TaskConn.get_token_slot, conn)
+    ts.resolve_target = AsyncMock(return_value=Resolution(None, control, None, False))
+
+    slot = await _opened(ts, conn, token=control.address)
+    with pytest.raises(PermissionError, match='control id'):
+        await _frame(conn, subcommand='write', token=control.address, pipeId=slot, data=b'hi')
+
+
+@pytest.mark.asyncio
+async def test_protocol_1_ambiguous_slot_across_controls_is_refused_and_restart_close_keeps_mapping(
+    catalog, engines, monkeypatch
+):
+    """Concurrent same-slot opens on two controls refuse ambiguity; closing one engine's pipe keeps a second engine's mapping."""
+    from ai.modules.task.task_control import OpenPipe
+    from ai.modules.task import caller_stamp
+
+    async def send(self, request):
+        if request['arguments'].get('subcommand') == 'open':
+            return {'body': {'pipeId': 0, 'traceId': f'1.{id(self)}.1'}}
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+
+    ts = _server()
+    first = await _start(ts, _pipeline(project_id='p1'))
+    second = await _start(ts, _pipeline(project_id='p2'))
+    assert first.control_id != second.control_id
+    addr = first.address
+
+    conn = _data_conn(ts, first)
+    conn._protocol = 1
+    conn._legacy_pipe_controls = {}
+    conn.get_control = MethodType(TaskConn.get_control, conn)
+    conn.get_token_slot = MethodType(TaskConn.get_token_slot, conn)
+
+    ts.resolve_target = AsyncMock(return_value=Resolution(None, first, None, False))
+    assert await _opened(ts, conn, token=addr) == 0
+
+    # Second control opens the same slot under the same address -> ambiguous, never silently overwrites first
+    ts.resolve_target = AsyncMock(return_value=Resolution(None, second, None, False))
+    assert await _opened(ts, conn, token=addr) == 0
+    with pytest.raises(PermissionError, match='2 controls'):
+        await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'x')
+
+    # Closing second by controlId removes its address alias immediately so reusing slot 0 on second
+    # by controlId does not collide with a later address-open on first
+    await _frame(conn, subcommand='close', token=second.control_id, pipeId=0)
+    assert conn._legacy_pipe_controls.get((addr, 0)) == [first.control_id]
+    await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'ok')
+
+    # Re-open slot 0 on second by controlId; addr still resolves unambiguously to first
+    assert await _opened(ts, conn, token=second.control_id) == 0
+    await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'still-first')
+    await _frame(conn, subcommand='close', token=second.control_id, pipeId=0)
+
+    # Simulate a second engine holding slot 0 on first (post-restart): closing the first engine's pipe keeps mapping
+    caller = caller_stamp.caller_identity(conn._account_info)
+    other_engine = second.task
+    first.open_pipes[0].append(OpenPipe(engine=other_engine, trace_id='2.1.1', correlation_id='c2', opener=caller))
+    trace0 = first.open_pipes[0][0].trace_id
+    await _frame(conn, subcommand='close', token=addr, pipeId=0, traceId=trace0)
+    assert conn._legacy_pipe_controls.get((addr, 0)) == [first.control_id]
+
+
+@pytest.mark.asyncio
+async def test_protocol_1_revoked_control_preserves_coded_unavailable_after_removal(catalog, engines, monkeypatch):
+    """After revocation removes a protocol-1 address-opened control, follow-up frames still get TASK_ENGINE_UNAVAILABLE."""
+    from ai.modules.task.types import TaskError, TaskPermissionDenied
+
+    async def send(self, request):
+        if request['arguments'].get('subcommand') == 'open':
+            return {'body': {'pipeId': 0, 'traceId': '1.1.1'}}
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    addr = control.address
+
+    conn = _data_conn(ts, control)
+    conn._protocol = 1
+    conn._legacy_pipe_controls = {}
+    conn.get_control = MethodType(TaskConn.get_control, conn)
+    conn.get_token_slot = MethodType(TaskConn.get_token_slot, conn)
+    ts.resolve_target = AsyncMock(return_value=Resolution(None, control, None, False))
+
+    assert await _opened(ts, conn, token=addr) == 0
+
+    ts._note_connection_revoked(control)
+    ts._task_control.pop(control.key, None)
+
+    for payload in (b'after-revoke-1', b'after-revoke-2'):
+        with pytest.raises(TaskError) as exc:
+            await _frame(conn, subcommand='write', token=addr, pipeId=0, data=payload)
+        assert exc.value.code == TaskError.ENGINE_UNAVAILABLE
+        assert exc.value.reason == 'connection revoked'
+    assert conn._legacy_pipe_controls.get((addr, 0)) == [control.control_id]
+
+    # Foreign caller on the retained alias is still denied rather than told about the owner's revocation
+    conn._account_info = AccountInfo(userId='stranger')
+    with pytest.raises(TaskPermissionDenied):
+        await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'foreign')
+
+    # Once the revocation snapshot expires, the stale alias is dropped
+    ts._connection_revoked_controls.pop(control.control_id, None)
+    conn._account_info = AccountInfo(userId='user-a')
+    with pytest.raises(PermissionError):
+        await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'after-expiry')
+    assert (addr, 0) not in conn._legacy_pipe_controls

@@ -211,6 +211,100 @@ async def test_a_delete_at_the_version_read_deletes_and_at_another_is_refused(fs
         await fs.get_json(PATH)
 
 
+@pytest.mark.asyncio
+async def test_concurrent_conditional_writes_resolve_with_one_winner_and_version_mismatches(fs):
+    """Concurrent conditional writes at the same version (or create-once) yield one winner and VersionMismatchError for all losers."""
+    # 1. Create-once race (if_version=None)
+    create_results = await asyncio.gather(
+        *(fs.put_json_with_version(PATH, {'creator': i}, if_version=None) for i in range(6)),
+        return_exceptions=True,
+    )
+    winners = [r for r in create_results if not isinstance(r, BaseException)]
+    losers = [r for r in create_results if isinstance(r, BaseException)]
+    assert len(winners) == 1
+    assert len(losers) == 5 and all(isinstance(e, VersionMismatchError) for e in losers)
+
+    # 2. Same-version update race
+    _, current = await fs.get_json_with_version(PATH)
+    update_results = await asyncio.gather(
+        *(fs.put_json_with_version(PATH, {'writer': i}, if_version=current) for i in range(6)),
+        return_exceptions=True,
+    )
+    winners = [r for r in update_results if not isinstance(r, BaseException)]
+    losers = [r for r in update_results if isinstance(r, BaseException)]
+    assert len(winners) == 1
+    assert len(losers) == 5 and all(isinstance(e, VersionMismatchError) for e in losers)
+
+    # 3. Stale writer racing a current-version writer: the current writer always wins
+    for i in range(10):
+        _, stale = await fs.get_json_with_version(PATH)
+        _, fresh = await fs.put_json_with_version(PATH, {'base': i}, if_version=stale)
+        stale_res, fresh_res = await asyncio.gather(
+            fs.put_json_with_version(PATH, {'writer': f'stale-{i}'}, if_version=stale),
+            fs.put_json_with_version(PATH, {'writer': f'fresh-{i}'}, if_version=fresh),
+            return_exceptions=True,
+        )
+        assert isinstance(stale_res, VersionMismatchError)
+        assert not isinstance(fresh_res, BaseException)
+        assert await fs.get_json(PATH) == {'writer': f'fresh-{i}'}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_conditional_delete_racing_versioned_write(fs):
+    """Conditional delete racing a versioned write settles with VersionMismatchError, and a stale write never blocks a current delete."""
+    # 1. Same-version write + conditional delete: exactly one wins, the loser gets VersionMismatchError
+    for i in range(10):
+        await fs.put_json(PATH, {'base': i})
+        _, current = await fs.get_json_with_version(PATH)
+        w_res, d_res = await asyncio.gather(
+            fs.put_json_with_version(PATH, {'writer': i}, if_version=current),
+            fs.delete(PATH, if_version=current),
+            return_exceptions=True,
+        )
+        assert (isinstance(w_res, BaseException)) != (isinstance(d_res, BaseException))
+        loser = w_res if isinstance(w_res, BaseException) else d_res
+        assert isinstance(loser, VersionMismatchError)
+
+    # 2. Stale write + current-version delete: stale write fails with VersionMismatchError, delete removes the file
+    for i in range(10):
+        await fs.put_json(PATH, {'base': f'old-{i}'})
+        _, stale = await fs.get_json_with_version(PATH)
+        _, fresh = await fs.put_json_with_version(PATH, {'base': f'new-{i}'}, if_version=stale)
+        w_res, d_res = await asyncio.gather(
+            fs.put_json_with_version(PATH, {'writer': 'stale'}, if_version=stale),
+            fs.delete(PATH, if_version=fresh),
+            return_exceptions=True,
+        )
+        assert isinstance(w_res, VersionMismatchError)
+        assert d_res is None
+        with pytest.raises(StorageNotFoundError):
+            await fs.get_json(PATH)
+
+    # 3. Unconditional delete + stale write: delete succeeds and stale write fails with VersionMismatchError
+    await fs.put_json(PATH, {'base': 'v0'})
+    _, stale = await fs.get_json_with_version(PATH)
+    await fs.put_json_with_version(PATH, {'base': 'v1'}, if_version=stale)
+    w_res, d_res = await asyncio.gather(
+        fs.put_json_with_version(PATH, {'writer': 'stale'}, if_version=stale),
+        fs.delete(PATH),
+        return_exceptions=True,
+    )
+    assert isinstance(w_res, VersionMismatchError)
+    assert d_res is None
+    with pytest.raises(StorageNotFoundError):
+        await fs.get_json(PATH)
+
+    # 4. An open streaming write handle still blocks conditional delete
+    await fs.put_json(PATH, {'base': 'locked'})
+    _, version = await fs.get_json_with_version(PATH)
+    handle = await fs.open_write(PATH)
+    try:
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.delete(PATH, if_version=version)
+    finally:
+        await fs.discard_write(handle)
+
+
 # ============================================================================
 # The backends' strict conditional write (IStore.write_object_if_version)
 # ============================================================================
