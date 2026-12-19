@@ -30,7 +30,7 @@ and ``server``. Its ``expect`` names what it is about, and only that is compared
 ``stdout``, ``stderr``, ``json`` (stdout parsed) and ``sent`` (the requests, without sign-in and
 sign-out).
 
-``{URI}`` in argv, env or files is the fake engine below and ``{DEAD}`` a closed port. ``server`` holds
+``{URI}`` in argv, env, files or expect is the fake engine below (``{PORT}`` its port) and ``{DEAD}`` a closed port. ``server`` holds
 the fake's replies by ``"<command>:<subcommand>"``, then ``"<command>"``: a response body, or
 ``{"$error": "text"}`` to refuse the request. Anything not listed gets an empty body.
 
@@ -128,7 +128,7 @@ def test_case(case, side, fake, tmp_path):
     uri = f'http://127.0.0.1:{fake.port}'
 
     def sub(text):
-        return text.replace('{URI}', uri).replace('{DEAD}', DEAD)
+        return text.replace('{URI}', uri).replace('{PORT}', str(fake.port)).replace('{DEAD}', DEAD)
 
     cwd, home = tmp_path / 'work', tmp_path / 'home'
     cwd.mkdir()
@@ -165,7 +165,7 @@ def test_case(case, side, fake, tmp_path):
     }
     if case.get('no_connect'):
         assert not fake.requests, f'"no_connect" case, but the CLI sent {json.dumps(fake.requests)}'
-    for field, want in case['expect'].items():
+    for field, want in json.loads(sub(json.dumps(case['expect']))).items():
         assert json.dumps(got[field], sort_keys=True) == json.dumps(want, sort_keys=True), (
             f'{field}\n    want: {json.dumps(want)}\n    got:  {json.dumps(got[field])}'
         )

@@ -1533,7 +1533,7 @@ try {
 
 **Which methods throw what:**
 
-- `AuthenticationException`: thrown by `login()` (and therefore `connect()`) on auth failure. In persist mode the client does **not** retry after an auth failure — fix credentials and reconnect.
+- `AuthenticationException`: thrown by `login()` (and therefore `connect()`) on auth failure. In persist mode the client does **not** retry after an auth failure — fix credentials and reconnect. When the server refuses the key itself, the message is `API key rejected (expired, revoked or for another host). Server said: <the server's text>` and `hint` says to set `ROCKETRIDE_APIKEY` (`ROCKETRIDE_DEPLOY_APIKEY` for CLI deployment commands such as `deploy` and `app deploy`) to a current key, or on RocketRide Cloud to run `rocketride login --apikey ""` (with `--deploy --uri <uri>` for the deployment key); a refused protocol (`TASK_VERSION_MISMATCH`), too many attempts on one connection, `Bad request` (the server could not check the key), a refused sign-in code (a `cd_` credential) and an empty key keep only the server's own text.
 - `ConnectionException`: `attach()`/`connect()` transport failures; also delivered to the `onConnectError` constructor callback (whose argument is typed `ConnectionException`).
 - `PipeException`: `DataPipe.open()/write()/close()` (and therefore `send()`, `sendFiles()`, `chat()`) on server-reported pipe failures.
 - `LoginAttemptCancelledError`: a `login()`/`connect()` superseded by newer intent (`reason`: `'superseded' | 'logout' | 'detached'`) — treat as control flow, not an error condition.

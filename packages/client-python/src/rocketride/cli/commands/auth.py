@@ -21,7 +21,7 @@
 # SOFTWARE.
 
 """
-Workspace credential and provisioning commands: ``login`` and ``init``.
+Workspace credential and provisioning commands: ``login``, ``init`` and ``status``.
 
 ``login`` is the credential half: resolve the server, probe it, sign in
 (OSS: API key; saas: browser PKCE ending in a durable minted rr_* key),
@@ -30,16 +30,21 @@ validate, and write the ``.env`` pairs.
 ``init`` is ``login`` plus the provisioning half: services catalog +
 schemas, vendored platform packages, the agent docs bundle from
 GET /client/docs, the CLAUDE.md stub, ``.gitignore`` entries, and the
-workspace directory conventions. The provisioning operations live in the
+workspace directory conventions.
+
+``status`` changes nothing: it reports whether the server answers and
+accepts the key, and who the key signs in as. The provisioning operations live in the
 rocketride_common source library (shared with the TypeScript CLI and the
 VS Code extension); this module owns only the CLI-shaped parts —
 prompts, the loopback OAuth listener, and command wiring. Kept in exact
 parity with the TypeScript CLI's ``src/cli/commands/auth.ts``.
 """
 
+import asyncio
 import html
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -862,6 +867,120 @@ async def run_init(args) -> int:
         out.line(f'Workspace initialized against {uri}.')
         out.line('Docs: .rocketride/docs/ROCKETRIDE_README.md is the starting point.')
         out.result({'uri': uri, 'workspaceRoot': workspace_root, 'initialized': True, 'catalog': catalog})
+        return 0
+
+    return await run_cli_command(args, action)
+
+
+#: How long ``status`` waits for the server to answer the probe, and then the sign-in, in milliseconds.
+STATUS_TIMEOUT_MS = 15000
+
+
+def _unreachable_reason(err: BaseException) -> str:
+    """
+    Why the probe failed, in the same words as the TypeScript CLI: a refused connection and a
+    timeout are named, since the socket's own text differs by language and system; anything else
+    is the error's own message.
+    """
+    seen, cause = set(), err
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, ConnectionRefusedError):
+            return 'connection refused'
+        if isinstance(cause, (TimeoutError, asyncio.TimeoutError)):
+            return f'no answer within {STATUS_TIMEOUT_MS // 1000} seconds'
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    return str(err)
+
+
+async def run_status(args) -> int:
+    """
+    Report the server, the API key and the signed-in account, changing nothing.
+
+    The server is probed without the key first, so a server that cannot be
+    reached and a key it refuses are told apart. Each check that passes prints
+    one line; the first that fails ends the command with exit 1.
+
+    Args:
+        args: Parsed argparse namespace (uri/apikey).
+
+    Returns:
+        Exit code: 0 when the server answers, speaks this CLI's protocol and accepts the key
+        for an active account, else 1.
+    """
+    from rocketride import RocketRideClient
+    from rocketride.core.constants import CONST_DEFAULT_WEB_LOCAL, WIRE_PROTOCOL
+
+    async def action(out: Output) -> int:
+        uri = args.uri
+        # The address as printed: a user:password@ in it is a credential, and status output gets pasted
+        shown = re.sub(r'^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@', r'\1', uri)
+
+        # step: the server, probed without the key: reachable, its kind, its version. A host that never
+        # answers is given up on after STATUS_TIMEOUT_MS, not the system's minute or more
+        try:
+            info = await RocketRideClient.get_server_info(uri, timeout=STATUS_TIMEOUT_MS)
+        except Exception as err:
+            if uri == CONST_DEFAULT_WEB_LOCAL:
+                hint = f'this is the local default address; start the local server, or point {ENV_DEV_URI} in .env (or --uri) at your server: `rocketride init --uri <server>` sets it'
+            else:
+                hint = f'check the server address ({ENV_DEV_URI} in .env, or --uri)'
+            return out.fail(f'Cannot reach the server at {shown}: {_unreachable_reason(err)}', hint)
+        mode = 'cloud' if 'saas' in (info.get('capabilities') or []) else 'self-hosted'
+        version = info.get('version') or ''
+        out.line(f'Server: {shown} ({mode}{f", version {version}" if version else ""})')
+        server = {'uri': shown, 'mode': mode, **({'version': version} if version else {})}
+
+        # step: the protocol, which the server checks before the key: a mismatch is a version problem, not a key one
+        protocol = info.get('protocol')
+        if protocol is not None and protocol != WIRE_PROTOCOL:
+            if isinstance(protocol, int) and protocol > WIRE_PROTOCOL:
+                hint = 'update the CLI (pip install -U rocketride, npm install -g rocketride)'
+            else:
+                hint = f'update the server, or use an older CLI release that speaks protocol {protocol}'
+            return out.fail(f'This CLI speaks protocol {WIRE_PROTOCOL}; the server speaks protocol {protocol}', hint)
+
+        # step: the key, refused before anything is sent when there is none
+        if not (args.apikey or '').strip():
+            return out.fail(
+                'No API key is set', f'set {ENV_DEV_APIKEY} in .env or pass --apikey; `rocketride login` writes it'
+            )
+        # A refused key is the SDK's own error and hint, printed as every other command prints it
+        # The sign-in is bounded too: a server that answers the probe but never the sign-in would hold the command
+        try:
+            client = await asyncio.wait_for(connect_client(uri, args.apikey), STATUS_TIMEOUT_MS / 1000)
+        except asyncio.TimeoutError:
+            return out.fail(
+                f'The server answered the probe but not the sign-in within {STATUS_TIMEOUT_MS // 1000} seconds',
+                "try again; if it keeps happening, check the server's logs, or that a proxy in front of it passes WebSocket messages",
+            )
+        out.line('API key: accepted')
+
+        # step: who the key signs in as, from the sign-in's own answer
+        me = client.get_account_info() or {}
+        org = me.get('organization') or {}
+        team_id = me.get('devTeam') or ''
+        team = next((t.get('name') for t in org.get('teams') or [] if t.get('id') == team_id), None) or team_id
+        account = {
+            'name': me.get('displayName') or me.get('email') or me.get('userId') or '',
+            'email': me.get('email') or '',
+            'organization': org.get('name') or '',
+            'team': team,
+        }
+        account = {key: value for key, value in account.items() if value}
+        if account.get('name'):
+            email = account.get('email', '')
+            out.line(f'Account: {account["name"]}{f" <{email}>" if email and email != account["name"] else ""}')
+        if account.get('organization'):
+            out.line(f'Organization: {account["organization"]}')
+        if account.get('team'):
+            out.line(f'Team: {account["team"]}')
+        if me.get('waitlisted'):
+            return out.fail(
+                'The account is waitlisted: its access is not active yet',
+                'you will be emailed when it is activated; nothing needs changing in this workspace',
+            )
+        out.result({'server': server, 'account': account})
         return 0
 
     return await run_cli_command(args, action)

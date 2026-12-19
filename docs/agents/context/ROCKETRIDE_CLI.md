@@ -52,6 +52,7 @@ Flags are never abbreviated: write `--uri`, not `--ur`.
 | Step | Do this |
 |---|---|
 | Set up or refresh the workspace | `rocketride init` (first time and whenever the server changes); `rocketride login --apikey ""` when development credentials are rejected, `rocketride login --deploy --uri <uri> --apikey ""` for deployment ones (see `login` below) |
+| Check the setup works | `rocketride status`: server, API key and account; exit 1 with the reason when one fails |
 | Find components and their config fields | Read `.rocketride/services-catalog.json` and `.rocketride/schema/` — synced by `init` (and by the editor on connect); each schema file is the node's full definition as the server serves it to the workspace's connection, fetched only when the node has no file or its digest or the server's version changed, and the folder holds exactly the nodes the server serves. A failed fetch leaves the previous file (or none) and `init` reports the catalog as incomplete (exit 1, `catalog` in its `--json` result); a linked `.rocketride` or `.rocketride/schema` is refused. Restart a local server after editing a node's definition before syncing. There is no lookup command (ROCKETRIDE_COMPONENT_REFERENCE.md explains the shapes) |
 | Validate a pipeline | `rocketride validate path/to/pipeline.pipe` (globs allowed) |
 | Run a pipeline | `rocketride start --pipeline file.pipe` prints the task token; `rocketride upload files/* --pipeline file.pipe` starts, uploads, and terminates in one go |
@@ -108,6 +109,19 @@ loop is a command.
   because `--uri` defaults to `ROCKETRIDE_URI`, the development server. `--apikey <key>` saves that key without
   opening a browser, on either kind of server, which is how to sign in
   from CI or an agent.
+- `rocketride status` — check the development connection without changing
+  anything: whether the server answers (and whether it is RocketRide Cloud
+  or self-hosted, and its version), whether it accepts the API key, and
+  the account, organization and team the key signs in as. Exit 0 when all
+  pass; exit 1 at the first that fails (server or sign-in not answering
+  within 15 seconds, the server speaks another protocol than this CLI, no
+  `ROCKETRIDE_APIKEY`, key refused, account waitlisted), with the reason and
+  the fix on stderr. `--json` gives `{"server": {...}, "account": {...}}`.
+  It does not read the deployment pair; to check that target, with both
+  of its variables exported in the shell (an empty one falls back to the
+  development value in `.env`), run
+  `ROCKETRIDE_URI="$ROCKETRIDE_DEPLOY_URI" ROCKETRIDE_APIKEY="$ROCKETRIDE_DEPLOY_APIKEY" rocketride status`,
+  which keeps the key off the command line.
 
 ## Validate
 
