@@ -88,6 +88,8 @@ def launches(monkeypatch, tmp_path):
         return _Process()
 
     monkeypatch.setattr(spawn.asyncio, 'create_subprocess_exec', fake_exec)
+    if hasattr(spawn.os, 'killpg'):
+        monkeypatch.setattr(spawn.os, 'killpg', MagicMock())
     # The task files go to the test's own directory, not the system temp directory
     monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
     # start() creates the task data directory: one that exists, not the one next to the interpreter
@@ -115,6 +117,7 @@ async def test_start_writes_a_private_task_file_and_takes_a_port(launches):
         assert kwargs['env'] == {'PATH': '/usr/bin'}
         assert kwargs['cwd'] == os.path.dirname(sys.executable)
         assert kwargs['limit'] == CONST_SUBPROCESS_BUFFER_LIMIT
+        assert kwargs['start_new_session'] == (os.name != 'nt')
         for stream in ('stdin', 'stdout', 'stderr'):
             assert kwargs[stream] == asyncio.subprocess.PIPE
         assert launch.address == '127.0.0.1:20007'
@@ -541,3 +544,79 @@ def test_file_checksum_empty_file_yields_empty_sha256(tmp_path):
     p = tmp_path / 'empty.bin'
     p.write_bytes(b'')
     assert file_checksum(str(p)) == hashlib.sha256(b'').hexdigest()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX process groups')
+async def test_start_wires_process_group_and_cleanup_reaps_once(launches, monkeypatch):
+    """SubprocessLauncher.start enables process_group; cleanup signals the group once after exit."""
+    import signal
+
+    killpg = MagicMock()
+    monkeypatch.setattr(spawn.os, 'killpg', killpg)
+    launch = await SubprocessLauncher(_server()).start(_spec())
+    assert launch._process_group is True
+
+    # While alive, cleanup does not signal the process group
+    await launch.cleanup()
+    killpg.assert_not_called()
+
+    # Once exited, cleanup signals the group once and disarms further calls
+    launch.process.returncode = 0
+    await launch.cleanup()
+    await launch.cleanup()
+    killpg.assert_called_once_with(launch.process.pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX process groups')
+@pytest.mark.parametrize('mode', ['graceful', 'forced-kill', 'crash'])
+async def test_descendant_holding_stdout_ends_with_launch(mode):
+    """R08-C05-04-b1: a descendant that inherits stdout dies and releases stdout EOF on stop, kill, or crash."""
+    import signal
+
+    from ai.modules.task.launcher.subprocess import SubprocessLaunch
+
+    # Descendant intentionally inherits stdout (no redirection) so stdout EOF proves it died too.
+    proc = await asyncio.create_subprocess_exec(
+        '/bin/sh',
+        '-c',
+        '/bin/sleep 60 & echo $!; exec /bin/sleep 60',
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    launch = SubprocessLaunch(proc, 0, None, _server(), process_group=True)
+    helper_pid = None
+    try:
+        line = await asyncio.wait_for(proc.stdout.readline(), timeout=10)
+        helper_pid = int(line.decode().strip())
+        os.kill(helper_pid, 0)  # alive
+
+        if mode == 'forced-kill':
+            launch.kill()
+            await asyncio.wait_for(launch.wait(), timeout=5)
+        elif mode == 'graceful':
+            launch.terminate()
+            await asyncio.wait_for(launch.wait(), timeout=5)
+        else:
+            # Unexpected leader crash without wait() or cleanup() being called first
+            os.kill(proc.pid, signal.SIGKILL)
+
+        # stdout must hit EOF (proving the descendant holding it open was reaped)
+        assert await asyncio.wait_for(proc.stdout.read(), timeout=5) == b''
+        import psutil
+
+        try:
+            assert psutil.Process(helper_pid).status() == psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            pass
+    finally:
+        if proc.returncode is None:
+            launch.kill()
+            await proc.wait()
+        await launch.cleanup()
+        if helper_pid is not None:
+            try:
+                os.kill(helper_pid, 9)
+            except ProcessLookupError:
+                pass
