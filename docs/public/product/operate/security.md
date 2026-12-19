@@ -43,20 +43,27 @@ Each running pipeline is a separate engine process (a task). A task does not
 inherit the engine's full environment, only an allowlist:
 
 - process basics: `PATH`, `HOME`, locale, TLS and proxy settings
-- interpreter and ML runtime settings (`PYTHON*`, `HF_*`, `CUDA_*`, and similar),
-  except the Hugging Face tokens (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`,
+- interpreter, package-tooling, and ML runtime prefixes (`PYTHON*`, `UV_*`,
+  `PIP_*`, `VIRTUAL_ENV*`, `LC_*`, `XDG_*`, `HF_*`, `HUGGINGFACE_*`,
+  `TRANSFORMERS_*`, `TOKENIZERS_*`, `TORCH_*`, `PYTORCH_*`, `CUDA_*`,
+  `NVIDIA_*`, `OMP_*`, `MKL_*`, `OPENBLAS_*`, `TIKTOKEN_*`, `NLTK_*`), except
+  the four Hugging Face token names (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`,
   `HUGGINGFACE_HUB_TOKEN`, `HF_API_TOKEN`), which pass only when you opt them
-  in with `RR_SUBPROCESS_ENV`
+  in with `RR_SUBPROCESS_ENV`. On a self-hosted engine, the secret-name filter
+  below does not run, so any other variable matching one of these prefixes
+  (such as `NVIDIA_API_KEY`, `HUGGINGFACE_API_KEY`, `HF_AUTH_TOKEN`,
+  `UV_PUBLISH_TOKEN`, `UV_INDEX_<NAME>_PASSWORD`, or `PIP_PASSWD`) passes to
+  every task without opt-in — keep them out of the engine's environment if
+  tasks should not read them
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
   `RR_PROC_PRIVATE`, `RR_TRUSTED_MODEL_CODE`, `RR_DUMPABLE`, `RR_MOCK` (test
   servers only), `RR_POOL_STARTUP_BILLED`, the operator's outbound proxy and
   CA file for the nodes' own calls, `RR_OUTBOUND_PROXY` (with its user name
   and password, when it has them) and `RR_OUTBOUND_CA_FILE`, and
   the engine's crash-reporting overrides on Linux, `RR_CRASHPAD_HANDLER` and
-  `RR_CRASHDB_DIR`. A bare
-  provider variable (such as `OPENAI_API_KEY`) is not on the list: on a
-  self-hosted engine it reaches a task only when the operator names it in
-  `RR_SUBPROCESS_ENV`.
+  `RR_CRASHDB_DIR`. Provider variables outside those prefixes (such as
+  `OPENAI_API_KEY`) are not on the list: on a self-hosted engine they reach a
+  task only when the operator names them in `RR_SUBPROCESS_ENV`.
 
 No `ROCKETRIDE_` variable reaches a task, on any engine, whatever
 `RR_SUBPROCESS_ENV` names (a bare `*` included). `ROCKETRIDE_` is the clients'
