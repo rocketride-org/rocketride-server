@@ -1219,3 +1219,41 @@ def test_matcher_multi_control_and_eviction(control, monkeypatch):
         assert credential_scrub.mask('short-01 and third-003', [control]) == 'short-01 and ***'
     finally:
         credential_scrub.release_control(other)
+
+
+def test_snapshot_deduplicates_shared_controls_and_clears_merged_cache_on_drop():
+    """Shared-engine controls holding identical or overlapping keys produce deduplicated forms and drop cleanly."""
+    controls = [f'control-shared-{i}-{uuid.uuid4().hex}' for i in range(50)]
+    extra = f'control-extra-{uuid.uuid4().hex}'
+    try:
+        shared_secrets = [f'shared-rot-{r:02d}-secret-012345' for r in range(20)]
+        for key in controls:
+            for secret in shared_secrets:
+                credential_scrub.register_values(key, [secret])
+
+        one_forms = credential_scrub.held_forms([controls[0]])
+        fifty_forms = credential_scrub.held_forms(controls)
+        assert len(fifty_forms) == len(one_forms)
+        assert len(fifty_forms) == len(set(fifty_forms))
+
+        # Partially overlapping controls also deduplicate and cache cleanly
+        credential_scrub.register_values(extra, [shared_secrets[0], 'extra-only-secret-987654'])
+        merged = credential_scrub.held_forms([*controls, extra])
+        assert len(merged) == len(set(merged))
+        assert [len(f) for f in merged] == sorted((len(f) for f in merged), reverse=True)
+        assert credential_scrub.mask(f'{shared_secrets[-1]} and extra-only-secret-987654', [*controls, extra]) == '*** and ***'
+        assert len(credential_scrub._merged_cache) == 1
+        # Order-independent cache hit and caller mutation isolation
+        reordered = credential_scrub.held_forms([extra, *controls])
+        assert len(credential_scrub._merged_cache) == 1
+        reordered.clear()
+        assert credential_scrub.mask('extra-only-secret-987654', [*controls, extra]) == '***'
+
+        # Dropping a control clears _merged_cache so no dropped secret lingers
+        credential_scrub.release_control(extra)
+        assert not credential_scrub._merged_cache
+        assert credential_scrub.mask('extra-only-secret-987654', [*controls, extra]) == 'extra-only-secret-987654'
+    finally:
+        for key in controls:
+            credential_scrub.release_control(key)
+        credential_scrub.release_control(extra)

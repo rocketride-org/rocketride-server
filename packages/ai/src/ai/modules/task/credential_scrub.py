@@ -41,12 +41,14 @@ A control's values are kept while the control lives, and after it ends while an 
 them (its IGlobals' teardown, the engine's exit message): each engine pins the controls it holds (:func:`pin`)
 and lets go when that output is over (:func:`unpin`).
 
-The scan keeps no process-wide regex cache: each control's held forms are indexed by per-control literal RE2 Sets
-(owned by the control's :class:`_Held` entry and freed immediately on :func:`_drop`), releasing the GIL during scanning
-so large answers never stall the server event loop, and falling back to a plain substring scan when RE2 cannot encode
-the text or is unavailable. Every occurrence of every matched form is found as a span of the original text before the
-text is cut once, so two values that overlap are both masked whole. The held forms are taken once per event (one lock
-and one merge of the holders' lists, :func:`_snapshot`), never once per string the event holds.
+The scan keeps no external/unbounded regex cache (such as Python's ``re._cache``): each control's held forms are
+indexed by per-control literal RE2 Sets (owned by :class:`_Held` and freed on :func:`_drop`), and multi-control
+snapshots share a bounded module-local cache (:data:`_merged_cache`) cleared on every mutation or drop so dropped
+controls' forms never linger. Scanning releases the GIL so large answers never stall the server event loop, and falls
+back to a plain substring scan when RE2 cannot encode the text or is unavailable. Every occurrence of every matched
+form is found as a span of the original text before the text is cut once, so two values that overlap are both masked
+whole. The held forms are taken once per event (one lock and one merge of the holders' lists, :func:`_snapshot`),
+never once per string the event holds.
 
 What is NOT masked, by design:
 
@@ -697,9 +699,9 @@ class _Matcher:
     """
     Per-control literal multi-pattern prefilter backed by sharded ``re2.Set`` instances.
 
-    Owned strictly by one control's :class:`_Held` entry (never placed in any process-wide cache) and freed when the
-    control is dropped. ``Set.Match`` runs in C++ with the GIL released, returning candidate forms whose exact spans
-    are then located by :func:`held_spans`.
+    Owned by :class:`_Held` (or the epoch-invalidated :data:`_merged_cache`, never placed in ``re._cache``) and freed
+    when the control is dropped. ``Set.Match`` runs in C++ with the GIL released, returning candidate forms whose exact
+    spans are then located by :func:`held_spans`.
     """
 
     __slots__ = ('min_len', '_shards')
@@ -779,18 +781,33 @@ class _Held:
         counts: How many groups hold each form, so a form two groups share goes with the last of them.
         ordered: Every held form, longest first. Replaced, never changed in place, so a reader holding it is safe;
             maintained in longest-first order as forms come and go.
+        groups_key: Frozen set of held groups, used to collapse controls holding identical keys in :func:`_snapshot`.
         compiled: Cached ``(ordered, matcher)`` pair matching the current ``ordered`` list identity.
     """
 
     groups: 'OrderedDict[FrozenSet[str], None]' = field(default_factory=OrderedDict)
     counts: Dict[str, int] = field(default_factory=dict)
     ordered: List[str] = field(default_factory=list)
+    groups_key: FrozenSet[FrozenSet[str]] = field(default_factory=frozenset)
     compiled: Optional[Tuple[List[str], Optional[_Matcher]]] = None
 
 
 #: The held forms, per control
 _held: Dict[str, _Held] = {}
 _lock = threading.Lock()
+
+#: Bounded cache of deduplicated multi-control snapshots, cleared on any registry mutation or control drop so no
+#: evicted or dropped control's forms ever linger here.
+_MAX_MERGED_CACHE = 64
+_merged_cache: Dict[FrozenSet[int], _Forms] = {}
+_cache_epoch = 0
+
+
+def _invalidate_merged_cache() -> None:
+    """Clear cached multi-control snapshots; the caller holds ``_lock``."""
+    global _cache_epoch
+    _cache_epoch += 1
+    _merged_cache.clear()
 
 #: The engines each control held whose output may still quote its values, and the controls that ended meanwhile
 _pins: Dict[str, Set[str]] = {}
@@ -865,6 +882,7 @@ def register_forms(control_key: str, group: FrozenSet[str]) -> None:
         new = [form for form in group if form not in held.counts]
         for form in group:
             held.counts[form] = held.counts.get(form, 0) + 1
+        changed = False
         if new:
             # A new list, so a reader holding the old one is never changed under it; Timsort merges the
             # already-sorted held.ordered with new in C without O(M^2) insertions
@@ -872,10 +890,15 @@ def register_forms(control_key: str, group: FrozenSet[str]) -> None:
             ordered.sort(key=len, reverse=True)
             held.ordered = ordered
             held.compiled = None
+            changed = True
         while len(held.groups) > MAX_GROUPS_PER_CONTROL:
             oldest = next(iter(held.groups))
             del held.groups[oldest]
             _remove_group(held, oldest)
+            changed = True
+        held.groups_key = frozenset(held.groups)
+        if changed:
+            _invalidate_merged_cache()
 
 
 def register_values(control_key: str, values: Iterable[Any]) -> None:
@@ -969,42 +992,56 @@ def register_operator(proxy_auth: str, environ: Mapping[str, str]) -> None:
         if user and password:
             values.append(f'{user}:{password}')
     with _lock:
-        _held.pop(OPERATOR_KEY, None)
+        if _held.pop(OPERATOR_KEY, None) is not None:
+            _invalidate_merged_cache()
     register_values(OPERATOR_KEY, values)
 
 
 def _holds_any(control_keys: Sequence[str]) -> bool:
-    """Whether any of the named controls holds a form (a quick test before any text is walked)."""
-    return any(key in _held and _held[key].counts for key in control_keys)
+    """Whether any of the named controls holds a form (a quick, TOCTOU-safe test before any text is walked)."""
+    return any((held := _held.get(key)) is not None and bool(held.counts) for key in control_keys)
 
 
 def _snapshot(control_keys: Sequence[str]) -> List[str]:
     """
-    The held forms of the named controls, longest first, taken once: one lock and one merge for a whole event.
+    The held forms of the named controls, longest first and deduplicated, taken once for a whole event.
 
-    Each control's list is kept in order as forms come and go, so this merges them and sorts nothing. A form two
-    controls hold comes twice; the second finds its span already masked.
+    Controls holding the exact same set of groups collapse before merging (common on a shared engine where N
+    controls use the same connection), and distinct multi-control merges are deduplicated and cached until any
+    control's forms change or are dropped.
     """
     with _lock:
-        entries = [
-            (_held[key], _held[key].ordered, _held[key].compiled)
-            for key in control_keys
-            if key in _held and _held[key].ordered
-        ]
+        epoch = _cache_epoch
+        seen_groups: Set[FrozenSet[FrozenSet[str]]] = set()
+        entries: List[Tuple[_Held, List[str], Optional[Tuple[List[str], Optional[_Matcher]]]]] = []
+        for key in control_keys:
+            held = _held.get(key)
+            if held is None or not held.ordered:
+                continue
+            if held.groups_key in seen_groups:
+                continue
+            seen_groups.add(held.groups_key)
+            entries.append((held, held.ordered, held.compiled))
+        if len(entries) > 1:
+            cache_key = frozenset(id(ordered) for _, ordered, _ in entries)
+            cached = _merged_cache.get(cache_key)
+            if cached is not None:
+                return cached
     if not entries:
         return []
     if len(entries) == 1:
         held, ordered, compiled = entries[0]
         matcher = _ensure_matcher(held, ordered, compiled)
         return _Forms(ordered, (matcher,) if matcher is not None else None)
-    merged = list(heapq.merge(*(ordered for _, ordered, _ in entries), key=_longest_first))
-    matchers: List[_Matcher] = []
-    for held, ordered, compiled in entries:
-        matcher = _ensure_matcher(held, ordered, compiled)
-        if matcher is None:
-            return merged
-        matchers.append(matcher)
-    return _Forms(merged, tuple(matchers))
+    merged = list(dict.fromkeys(heapq.merge(*(ordered for _, ordered, _ in entries), key=_longest_first)))
+    matcher = _compile_matcher(merged)
+    result = _Forms(merged, (matcher,) if matcher is not None else None)
+    with _lock:
+        if _cache_epoch == epoch:
+            if len(_merged_cache) >= _MAX_MERGED_CACHE:
+                _merged_cache.clear()
+            _merged_cache[cache_key] = result
+    return result
 
 
 def _mask_with(text: str, forms: Sequence[str]) -> str:
@@ -1281,7 +1318,10 @@ def mask(text: Any, control_keys: Iterable[str]) -> Any:
     if not isinstance(text, str) or not text:
         return text
     try:
-        return _mask_with(text, _snapshot(_keys(control_keys)))
+        keys = _keys(control_keys)
+        if not _holds_any(keys):
+            return text
+        return _mask_with(text, _snapshot(keys))
     except Exception:
         return WITHHELD
 
@@ -1362,7 +1402,12 @@ def held_forms(control_keys: Iterable[str]) -> List[str]:
         The forms.
     """
     keys = _keys(control_keys)
-    return _snapshot(keys) if _holds_any(keys) else []
+    if not _holds_any(keys):
+        return []
+    forms = _snapshot(keys)
+    if isinstance(forms, _Forms):
+        return _Forms(forms, forms._matchers)
+    return list(forms)
 
 
 def _mask_json_text(text: str, forms: Sequence[str]) -> str:
@@ -1568,7 +1613,8 @@ def mask_event(event_type: str, body: Any, control_keys: Iterable[str], cuts: Op
 
 def _drop(control_key: str) -> None:
     """Forget a control's forms; the caller holds the lock."""
-    _held.pop(control_key, None)
+    if _held.pop(control_key, None) is not None:
+        _invalidate_merged_cache()
     _retired.discard(control_key)
 
 
