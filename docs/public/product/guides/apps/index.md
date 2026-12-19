@@ -216,21 +216,31 @@ interface AppManifest {
   description?: string;
   /** Path to icon file (e.g. './src/icon.svg'). */
   icon?: string;
-  /** Markdown readme for the app detail page. */
+  /** Path to markdown readme file for the app detail page (e.g. './README.md'). */
   readme?: string;
   /** Categories for filtering (e.g. ['tools', 'ai']). */
   categories?: string[];
   /** Shell editions the app serves ('saas' | 'oss' | 'vscode'). Absent: every shell. */
   shells?: string[];
+  /** Monetization model ('free' | 'paywall' | 'subscription'). Default: 'free'. */
+  mode?: 'free' | 'paywall' | 'subscription';
+  /** Permission names required to access the app in SaaS (e.g. ['app.use']). */
+  requiredPermissions?: string[];
   /** When false, the app runs without authentication. Default: true. */
   authenticated?: boolean;
+  /** When false, hides a published app from unauthenticated (pre-auth) listings. Default: true. */
+  public?: boolean;
   /** Settings contribution (VSCode `contributes.configuration` shape). Shown in the shell's Settings overlay. */
   contributes?: { configuration?: AppConfiguration };
-  /** Internal: MF module identifier (derived from id). */
+  /** Additional workspace folders packaged with the app for server builds. */
+  include?: string[];
+  /** Set to false to skip the server build's `tsc --noEmit` check. Default: true. */
+  typecheck?: boolean;
+  /** Server-computed: MF module identifier (derived from id). */
   moduleId?: string;
-  /** App lifecycle status (e.g. 'auth', 'free', 'unsubscribed', 'subscribed', 'trialing', 'past_due', 'canceled'). */
+  /** Server-computed: app lifecycle status (e.g. 'auth', 'free', 'unsubscribed', 'subscribed', 'trialing', 'past_due', 'canceled'). */
   appStatus?: string;
-  /** Whether the app is available on the desktop (non-cloud) platform. */
+  /** Server-computed: whether this app is on the user's desktop. */
   onDesktop?: boolean;
   /** Platform apps only: public pages on the app origin (see Public pages). */
   publicPages?: PublicPage[];
