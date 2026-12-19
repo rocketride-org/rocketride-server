@@ -77,6 +77,7 @@ const {
 	whenNot,
 	fingerprint,
 	cachedContentHash,
+	contentHash,
 	taskDebug,
 	STATE_FILE,
 	getBuildBaseEnv,
@@ -86,7 +87,13 @@ const {
 const { runCompilerSetup } = require('../../../scripts/compiler');
 const cmake = require('../../../scripts/lib/cmake');
 const vcpkg = require('../../vcpkg/scripts/tasks');
-const { parseNmSymbols, multiarchLibDir, realCompiler } = require('./runtime-libs');
+const {
+	parseNmSymbols,
+	multiarchLibDir,
+	realCompiler,
+	embeddedPythonProblems,
+	embeddedPythonBuildProblems,
+} = require('./runtime-libs');
 
 // Paths
 const PACKAGES_DIR = path.join(PROJECT_ROOT, 'packages');
@@ -101,7 +108,7 @@ const ROCKETLIB_DIR = path.join(PACKAGES_DIR, 'rocketlib');
 // The JRE and the jars the engine loads are built from here
 const JAVA_DIR = path.join(PACKAGES_DIR, 'java');
 
-// An engine bundle packed here: untested first, moved once aptest and engtest passed on it
+// An engine bundle packed here: untested first, moved once every suite of the engine passed on it (ENGINE_SUITES)
 const ENGINE_UNTESTED_DIR = path.join(DIST_ARTIFACTS_DIR, 'engine-untested');
 const ENGINE_BUNDLE_DIR = path.join(DIST_ARTIFACTS_DIR, 'engine');
 
@@ -118,6 +125,12 @@ const ENGINE_INPUT_FILES = ['CMakeLists.txt', 'vcpkg.json'];
 // signature has to change when the tests do, or an edit to a test alone would
 // reuse the proof of the tests as they were
 const ENGINE_INPUT_EXCLUDE = ['version.h', 'version.rc'];
+
+// Never an input of a C++ node's folder: the target/ an IDE builds its pom into, and its README.md.
+// nodes:docs-generate rewrites every node README during a build on main, stage and develop, so a README in the
+// signature made every such build change the signature it had downloaded its engine by. No library is compiled
+// from a README, and none is in the engine bundle: nodes:sync seeds it from the checkout on every build
+const NODE_INPUT_EXCLUDE = ['target', 'README.md'];
 
 // The vcpkg.json a node installs from too, and our ports and triplets
 const VCPKG_DIRS = {
@@ -186,8 +199,9 @@ const ENGINE_CACHE_PREFIX = `${ENGINE_CACHE_TAG}_rocketride-engine-`;
  * The engine's sources and CMake files with their test trees (the tests a
  * cached engine is taken to have passed), the vcpkg manifest, ports, triplets
  * and version, the Java sources behind the jars and the Java version the JRE
- * is downloaded by, and the whole folder of every C++ node (a folder under the
- * node sources with a CMakeLists.txt: found, not listed). Python is no part of it,
+ * is downloaded by, and the folder of every C++ node (a folder under the
+ * node sources with a CMakeLists.txt: found, not listed) but for its README.md
+ * (NODE_INPUT_EXCLUDE). Python is no part of it,
  * so a change to rocketlib, ai or a Python node keeps the signature, and the
  * engine built from it.
  *
@@ -225,11 +239,209 @@ async function engineSignature(task) {
 	// Read when called: the nodes module reads this one's exports as it loads
 	const { CPP_NODE_DIRS } = require('../../../nodes/scripts/tasks');
 	for (const { name, dir } of CPP_NODE_DIRS) {
-		const digest = await cachedContentHash(dir, `engine.inputs.node-${name}`, { task, exclude: ['target'] });
+		const digest = await cachedContentHash(dir, `engine.inputs.node-${name}`, {
+			task,
+			exclude: NODE_INPUT_EXCLUDE,
+		});
 		parts.push(`node/${name}=${digest}`);
 	}
 
 	return crypto.createHash('sha256').update(parts.join('\n')).digest('hex');
+}
+
+// =============================================================================
+// Engine Digest
+// =============================================================================
+
+// Where a compile records, file by file, what it was made from. Under dist/server,
+// and registered as an engine file of its own, so every platform's bundle carries it
+// (the rest of symbols/ is there only off Windows, and only when dump_syms ran)
+const ENGINE_DIGEST_NAME = path.join('symbols', 'digest.json');
+const ENGINE_DIGEST_DIST = path.join(DIST_DIR, ENGINE_DIGEST_NAME);
+// The same record as the compile wrote it, before anything was compiled
+const ENGINE_DIGEST_BUILD = path.join(BUILD_ROOT, 'engine-digest.json');
+
+// How many differing files one report names
+const DIGEST_REPORT_FILES = 25;
+
+/**
+ * Every input of the engine signature, read file by file: the record a compile
+ * writes beside its engine (symbols/digest.json).
+ *
+ * The signature says only that something among the inputs differs; this says
+ * which file. Each file goes by the name of its input and its path under it
+ * (`server/engine-lib/...`, `java/...`, `node/hash/...`), never by a path of
+ * this machine, and each hash is of the file's text with CR removed, as the
+ * signature reads it: the record means the same on every platform and in a
+ * tree that holds this one as a submodule.
+ *
+ * Nothing is taken from the fingerprint cache: every file is read. The
+ * signature it returns is computed from what was read, in the order
+ * engineSignature uses, so the two agree unless a file changed without its
+ * size or time changing.
+ *
+ * @returns {Promise<{signature: string, inputs: Object, files: Object}>}
+ */
+async function engineDigest() {
+	const crypto = require('crypto');
+	const fs = require('fs');
+	const files = {};
+	const dirs = {};
+	const parts = [];
+
+	const tree = async (key, dir, exclude) => {
+		const perFile = {};
+		const digest = await contentHash(dir, { exclude, perFile });
+		for (const [rel, hash] of Object.entries(perFile)) files[`${key}/${rel}`] = hash;
+		dirs[key] = dir;
+		return digest;
+	};
+
+	for (const dir of ENGINE_INPUT_DIRS) {
+		parts.push(`server/${dir}=${await tree(`server/${dir}`, path.join(SERVER_DIR, dir), ENGINE_INPUT_EXCLUDE)}`);
+	}
+	for (const file of ENGINE_INPUT_FILES) {
+		const text = fs.readFileSync(path.join(SERVER_DIR, file), 'utf8').replace(/\r/g, '');
+		const hash = crypto.createHash('sha256').update(text).digest('hex');
+		files[`server/${file}`] = hash;
+		parts.push(`server/${file}=${hash}`);
+	}
+	dirs.server = SERVER_DIR;
+	parts.push(`java=${await tree('java', JAVA_DIR, ['target'])}`);
+	const rootPackage = (await readJson(path.join(PROJECT_ROOT, 'package.json'))) ?? {};
+	const inputs = { jdk: String(rootPackage.java?.jdkVersion || '17'), vcpkg: String(await vcpkg.getVcpkgVersion()) };
+	parts.push(`jdk=${inputs.jdk}`);
+	parts.push(`vcpkg=${inputs.vcpkg}`);
+
+	const { CPP_NODE_DIRS } = require('../../../nodes/scripts/tasks');
+	for (const { name, dir } of CPP_NODE_DIRS) {
+		parts.push(`node/${name}=${await tree(`node/${name}`, dir, NODE_INPUT_EXCLUDE)}`);
+	}
+
+	// The record is no input of its own: it would change the signature it records
+	for (const [key, dir] of Object.entries(dirs)) {
+		// `server` is only where the two lone files are: the folder itself is no input
+		if (key === 'server') continue;
+		for (const record of [ENGINE_DIGEST_DIST, ENGINE_DIGEST_BUILD]) {
+			const rel = path.relative(dir, record);
+			if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
+				throw new Error(`The engine digest ${record} lies inside the signature input ${dir}`);
+			}
+		}
+	}
+
+	return { signature: crypto.createHash('sha256').update(parts.join('\n')).digest('hex'), inputs, files };
+}
+
+/**
+ * What differs between two engine digests, in words: the signatures, the
+ * inputs that are no file, then each file added, removed or changed with both
+ * hashes. The hashes are read from disk: git is not asked.
+ *
+ * @param {Object} recorded - The digest that was written
+ * @param {Object} current - The digest of the sources as they are (engineDigest)
+ * @returns {string[]} The lines, empty when the two agree
+ */
+function digestDifferences(recorded, current) {
+	const lines = [];
+	if (recorded.signature !== current.signature) {
+		lines.push(`signature recorded ${recorded.signature}`, `signature now      ${current.signature}`);
+	}
+	for (const key of new Set([...Object.keys(recorded.inputs ?? {}), ...Object.keys(current.inputs ?? {})])) {
+		const was = recorded.inputs?.[key];
+		const now = current.inputs?.[key];
+		if (was !== now) lines.push(`input ${key}: recorded ${was ?? '(none)'}, now ${now ?? '(none)'}`);
+	}
+
+	const changed = [];
+	for (const name of new Set([...Object.keys(recorded.files ?? {}), ...Object.keys(current.files ?? {})])) {
+		const was = recorded.files?.[name];
+		const now = current.files?.[name];
+		if (was === now) continue;
+		changed.push({
+			name,
+			line: `${was ? (now ? 'changed' : 'removed') : 'added  '} ${name}  ${was ?? '-'} -> ${now ?? '-'}`,
+		});
+	}
+	changed.sort((a, b) => (a.name < b.name ? -1 : 1));
+	if (changed.length) lines.push(`${changed.length} file(s) differ:`);
+	for (const { line } of changed.slice(0, DIGEST_REPORT_FILES)) lines.push(`  ${line}`);
+	if (changed.length > DIGEST_REPORT_FILES) lines.push(`  ... and ${changed.length - DIGEST_REPORT_FILES} more`);
+
+	return lines;
+}
+
+/**
+ * Fails unless the engine's sources are, file by file, what a digest recorded.
+ *
+ * @param {Object} recorded - The digest to hold the sources to
+ * @param {string} when - What was just done, for the message ("after the compile")
+ * @returns {Promise<Object>} The digest of the sources as they are
+ */
+async function requireEngineDigest(recorded, when) {
+	const current = await engineDigest();
+	const lines = digestDifferences(recorded, current);
+	if (lines.length) {
+		throw new Error(
+			`The engine's sources are not what was recorded ${when}. The engine signature covers them, ` +
+				'so an engine built or packed now would go by a signature its sources do not have.\n' +
+				lines.join('\n')
+		);
+	}
+	return current;
+}
+
+/** The digest beside the engine in dist/server, or null when that engine carries none. */
+async function readEngineDigest() {
+	return (await exists(ENGINE_DIGEST_DIST)) ? await readJson(ENGINE_DIGEST_DIST) : null;
+}
+
+/**
+ * Says why the engine in dist/server no longer fits these sources, when it does not.
+ *
+ * Called where the signature just computed is not the one the engine here was
+ * built or downloaded under. The digest beside the engine names the files; the
+ * signature alone would only lead to a silent compile.
+ *
+ * A downloaded engine in CI is the case that must not go on: the job fetched an
+ * engine for its checkout and set up no compiler, so sources that differ now
+ * were changed by the job itself. It fails here, with the files. Anywhere else
+ * (a developer who edited a C++ file) the files are printed and the build
+ * compiles, as it always did.
+ *
+ * @param {string} signature - The signature of the sources as they are
+ * @param {Object} task - Task to report on
+ */
+async function explainStaleEngine(signature, task) {
+	const held = await getState('server.buildHash');
+	if (!held || held === signature) return;
+	const downloaded = (await getState('server.downloadHash')) === held;
+	const origin = downloaded ? 'downloaded' : 'compiled';
+	const what = `The ${origin} engine in dist/server is of signature ${held.slice(0, 16)}`;
+
+	const recorded = await readEngineDigest();
+	let lines;
+	if (!recorded) {
+		lines = [
+			`it carries no ${ENGINE_DIGEST_NAME} (made by an older builder), so the files that differ cannot be named`,
+		];
+	} else if (recorded.signature !== held) {
+		lines = [
+			`its ${ENGINE_DIGEST_NAME} records another signature, ${recorded.signature.slice(0, 16)}: not compared`,
+		];
+	} else {
+		lines = digestDifferences(recorded, await engineDigest());
+		if (!lines.length) lines = ['no file differs from its digest: the signature moved for another reason'];
+	}
+
+	const message = `${what}; these sources give ${signature.slice(0, 16)}.\n${lines.join('\n')}`;
+	if (downloaded && process.env.CI) {
+		throw new Error(
+			`${message}\nThis run downloaded its engine and is not set up to compile one. A step of the run ` +
+				'changed the sources the engine signature covers; that step has to stop writing there.'
+		);
+	}
+	for (const line of message.split('\n')) task.output = line;
 }
 
 /**
@@ -729,6 +941,10 @@ function makeFetchAction(options = {}) {
 				return;
 			}
 
+			// An engine is here, and the sources no longer give its signature: say which
+			// files moved before anything is fetched or compiled in its place
+			await explainStaleEngine(signature, task);
+
 			// A non-Release request always compiles, so dist/server's engine is
 			// unmarked before any later step can fail
 			if (cmakeConfig !== 'Release') {
@@ -764,8 +980,21 @@ function makeFetchAction(options = {}) {
 			task.output = `Downloaded ${distFilename}`;
 
 			task.output = `Extracting ${distFilename}...`;
+			// The record of the engine this replaces is not this bundle's: an older bundle carries none
+			await removeFile(ENGINE_DIGEST_DIST);
 			await extractArchive(distPath, DIST_DIR);
 			task.output = `Extracted ${distFilename}`;
+
+			// The bundle says, file by file, what it was compiled from: these sources, or it is refused
+			const bundled = await readEngineDigest();
+			if (!bundled) {
+				task.output =
+					`${distFilename} carries no ${ENGINE_DIGEST_NAME} ` + '(an older builder packed it): not checked';
+			} else {
+				task.output = `Checking these sources against ${ENGINE_DIGEST_NAME}...`;
+				await requireEngineDigest(bundled, `in ${distFilename}`);
+				task.output = `Sources match ${ENGINE_DIGEST_NAME} (${Object.keys(bundled.files ?? {}).length} files)`;
+			}
 
 			// The cache's archives are named by signature, so drop the ones this replaced
 			const keep = path.basename(distPath);
@@ -976,6 +1205,29 @@ async function dynamicSymbols(nm, file, undefinedOnly) {
 	return parseNmSymbols(stdout, undefinedOnly);
 }
 
+// A binutils tool that runs here: binutils' own (gcc is a build dependency on
+// every Linux leg), else the configured compiler's llvm- one; whichever actually
+// runs (an LLVM release tarball's tools can need a libtinfo the host lacks)
+async function findBinutil(name) {
+	const { execFile } = require('child_process');
+	const { promisify } = require('util');
+	const tried = [name];
+	for (const dir of await compilerRuntimeDirs()) {
+		const prefix = path.dirname(dir.endsWith('-gnu') ? path.dirname(dir) : dir);
+		const candidate = path.join(prefix, 'bin', `llvm-${name}`);
+		if (!tried.includes(candidate)) tried.push(candidate);
+	}
+	for (const candidate of tried) {
+		try {
+			await promisify(execFile)(candidate, ['--version']);
+			return { tool: candidate, tried };
+		} catch {
+			// Not here, or does not run: the next one
+		}
+	}
+	return { tool: '', tried };
+}
+
 // A post-stage check, the real guard against a mismatched C++ runtime (version
 // numbers lie): every C++ runtime symbol the engine and the node libraries in
 // dist import must be defined by the staged libc++, libc++abi or libunwind, or
@@ -998,30 +1250,9 @@ async function checkRuntimeLibs() {
 	if (!runtime.some((file) => file.endsWith('libc++.so.1')))
 		throw new Error(`No libc++.so.1 staged in ${libDir}: the engine cannot load. Run engine:setup-runtime-libs`);
 
-	// nm: binutils' (gcc is a build dependency on every Linux leg), else the
-	// configured compiler's llvm-nm; whichever actually runs (an LLVM release
-	// tarball's llvm-nm can need a libtinfo the host lacks)
 	const { execFile } = require('child_process');
 	const { promisify } = require('util');
-	const runs = async (tool) => {
-		try {
-			await promisify(execFile)(tool, ['--version']);
-			return true;
-		} catch {
-			return false;
-		}
-	};
-	const nmCandidates = ['nm'];
-	for (const dir of await compilerRuntimeDirs()) {
-		nmCandidates.push(path.join(path.dirname(dir.endsWith('-gnu') ? path.dirname(dir) : dir), 'bin', 'llvm-nm'));
-	}
-	let nm = '';
-	for (const candidate of nmCandidates) {
-		if (await runs(candidate)) {
-			nm = candidate;
-			break;
-		}
-	}
+	const { tool: nm, tried: nmCandidates } = await findBinutil('nm');
 	// A downloaded engine is the release's, checked where it was built; its host need not have
 	// binutils, so a missing nm or ldd skips the check there with a note, never fails the build
 	const downloaded = !!(await getState('server.downloadHash'));
@@ -1095,6 +1326,66 @@ function makeCheckRuntimeLibsAction() {
 	};
 }
 
+// The embedded Python's direct binding and its ThinLTO build, checked in the
+// staged engine (see embeddedPythonProblems and embeddedPythonBuildProblems)
+async function checkEmbeddedPython() {
+	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
+	const engineLib = path.join(DIST_DIR, 'libengine.so');
+	if (!(await exists(engineLib))) throw new Error(`No ${engineLib}: the engine is not staged`);
+
+	const { tool: readelf, tried } = await findBinutil('readelf');
+	if (!readelf) {
+		const reason = `No readelf runs here (tried ${tried.join(', ')}): the embedded Python cannot be checked`;
+		// As for the C++ runtime: a downloaded engine was checked where it was built
+		if (await getState('server.downloadHash')) {
+			const note = `Skipped on a downloaded engine: ${reason} (install binutils to check it)`;
+			return { checked: false, reason: note };
+		}
+		throw new Error(reason);
+	}
+
+	const fs = require('fs');
+	const { execFile } = require('child_process');
+	const { promisify } = require('util');
+	const read = async (flag) => {
+		const options = { maxBuffer: 256 * 1024 * 1024 };
+		const { stdout } = await promisify(execFile)(readelf, [flag, '-W', engineLib], options);
+		return stdout;
+	};
+	const problems = embeddedPythonProblems(await read('-d'), await read('-r'));
+	// The current version's dir: staging keeps an old version's dir after a Python bump
+	const pythonLib = await getPythonLibDest();
+	const sysconfig = await glob('_sysconfigdata_*.py', { cwd: pythonLib, absolute: true, nodir: true });
+	const staged =
+		sysconfig.length === 1
+			? embeddedPythonBuildProblems(fs.readFileSync(sysconfig[0], 'utf8'))
+			: [`Expected one staged _sysconfigdata in ${pythonLib}, found ${sysconfig.length}`];
+	problems.push(...staged);
+	if (!problems.length) return { checked: true };
+
+	let next = '';
+	// A compiled engine is marked built only after its Python is staged (engine:mark-built).
+	// One whose staged Python fails here was marked by a build from before that step, or the
+	// Python was changed by hand: unmark it, so the next build stages again instead of
+	// skipping to this check
+	if (staged.length && !(await getState('server.downloadHash'))) {
+		await setState('server.buildHash', null);
+		next = `\n  The engine in ${DIST_DIR} is now marked as not built: the next build stages its Python again`;
+	}
+	throw new Error(`The embedded Python staged in ${DIST_DIR} fails the check:\n  ${problems.join('\n  ')}${next}`);
+}
+
+function makeCheckEmbeddedPythonAction() {
+	return {
+		run: async (ctx, task) => {
+			const result = await checkEmbeddedPython();
+			task.output = result.checked
+				? 'libengine.so binds its embedded Python directly; the Python is built with ThinLTO'
+				: result.reason;
+		},
+	};
+}
+
 function makeSetupSambaAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
@@ -1121,6 +1412,26 @@ function makeCompileEngineAction(options = {}) {
 			task.output = `Compiling v${version}...`;
 
 			if (!ctx.engineSignature) ctx.engineSignature = await engineSignature(task);
+
+			// What this compile is made from, file by file, before anything is compiled. The
+			// signature it will be recorded and cached under has to be the one these files give
+			task.output = 'Recording the engine digest...';
+			const digest = await engineDigest();
+			if (digest.signature !== ctx.engineSignature) {
+				throw new Error(
+					'The engine sources changed after their signature was computed: ' +
+						`signature ${ctx.engineSignature}, sources now ${digest.signature}. ` +
+						'Nothing was compiled. Run the build again; if it repeats, a step before the compile writes ' +
+						'into the engine or C++ node sources'
+				);
+			}
+			await mkdir(BUILD_ROOT);
+			await writeJson(ENGINE_DIGEST_BUILD, {
+				signature: digest.signature,
+				inputs: digest.inputs,
+				files: digest.files,
+			});
+			task.output = `Engine digest recorded (${Object.keys(digest.files).length} files)`;
 
 			const env = vcpkg.getVcpkgEnv(await getBuildBaseEnv(task));
 
@@ -1205,14 +1516,35 @@ function makeCompileEngineAction(options = {}) {
 				}
 			}
 
-			// Save the signature after successful compilation
-			await setState('server.buildHash', ctx.engineSignature);
+			// The compile must not have written into what it was made from: the same
+			// files, read again. Only then does the record go beside the engine
+			task.output = 'Checking the engine digest after the compile...';
+			await requireEngineDigest(digest, 'before the compile');
+			await syncFile(ENGINE_DIGEST_BUILD, ENGINE_DIGEST_DIST, packed);
+
+			// Marked as built by engine:mark-built, once what the engine needs is staged
+			ctx.engineCompiled = ctx.engineSignature;
 			// A local compile supersedes any prior downloaded-engine marker;
 			// clear it so `server:test` doesn't read a stale `downloadHash` and
 			// wrongly skip the test block for a freshly-compiled engine.
 			await setState('server.downloadHash', null);
 
 			task.output = `Compiled v${version}`;
+		},
+	};
+}
+
+/**
+ * Marks dist/server's engine as built from the signature engine:compile compiled
+ * (engine:mark-built). engine:fetch takes an engine marked so as ready and skips
+ * every step that stages what it needs, so this runs after them.
+ */
+function makeMarkBuiltAction() {
+	return {
+		run: async (ctx, task) => {
+			if (!ctx.engineCompiled) throw new Error('No engine was compiled in this run: nothing to mark as built');
+			await setState('server.buildHash', ctx.engineCompiled);
+			task.output = `Engine marked as built (${ctx.engineCompiled.slice(0, 16)})`;
 		},
 	};
 }
@@ -1267,7 +1599,12 @@ function makeCompileTestsAction(options = {}) {
 	};
 }
 
-/** Builds aptest and engtest, the two binaries an engine bundle is tested with (engine:compile-tests). */
+/**
+ * Builds aptest, engtest and nodetest, the binaries an engine bundle is tested with (engine:compile-tests).
+ *
+ * One build of the three: each is a precompiled header and one unity source, so a build of one target has a
+ * single compile running at a time, and three builds in a row leave the other cores idle.
+ */
 function makeCompileEngineTestsAction(options = {}) {
 	return {
 		locks: ['cmake'],
@@ -1275,14 +1612,12 @@ function makeCompileEngineTestsAction(options = {}) {
 			const cmakeConfig = options.cmakeConfig || 'Release';
 			const env = vcpkg.getVcpkgEnv(await getBuildBaseEnv(task));
 
-			for (const target of ['aptest', 'engtest']) {
-				task.output = `Building ${target}...`;
-				await execCommand('cmake', cmake.getBuildArgs(BUILD_ROOT, cmakeConfig, { target }), {
-					task,
-					env,
-					verbose: options.verbose,
-				});
-			}
+			task.output = `Building ${ENGINE_TEST_BINARIES.join(', ')}...`;
+			await execCommand('cmake', cmake.getBuildArgs(BUILD_ROOT, cmakeConfig, { target: ENGINE_TEST_BINARIES }), {
+				task,
+				env,
+				verbose: options.verbose,
+			});
 
 			task.output = 'Engine test executables compiled';
 		},
@@ -1503,8 +1838,23 @@ function makeRunAptestAction(options = {}) {
 	};
 }
 
-/** The two suites an engine has to pass, whole, before its bundle is released (engine:mark-tested). */
-const ENGINE_SUITES = ['aptest', 'engtest'];
+/**
+ * The C++ test programs of the engine: each is a CMake target, a binary of that name, and a suite an engine has
+ * to pass. nodetest is one of them because what it tests ships in the bundle (engine-mod and the C++ nodes).
+ */
+const ENGINE_TEST_BINARIES = ['aptest', 'engtest', 'nodetest'];
+
+/**
+ * The Java suites of the engine, by the action that builds and runs each: the engine's own jars (packages/java)
+ * and the parse node's jar. Both are in the engine's signature and ship in its bundle.
+ */
+const ENGINE_JAR_SUITES = { javatest: 'java:submodule-test', parsetest: 'parse:submodule-test' };
+
+/**
+ * The suites an engine has to pass, whole, before its bundle is released (engine:mark-tested). An engine taken
+ * from the cache runs none of them again, so every test of what the bundle holds is one of them.
+ */
+const ENGINE_SUITES = [...ENGINE_TEST_BINARIES, ...Object.keys(ENGINE_JAR_SUITES)];
 
 /**
  * Notes that one of the engine's suites passed in this invocation, on the engine
@@ -1516,7 +1866,7 @@ const ENGINE_SUITES = ['aptest', 'engtest'];
  * it has just seen from one it is only told about.
  *
  * @param {object} ctx - The invocation's shared context.
- * @param {string} suite - 'aptest' or 'engtest'.
+ * @param {string} suite - One of ENGINE_SUITES.
  * @param {object} options - Builder options (catch).
  */
 async function recordSuitePassed(ctx, suite, options = {}) {
@@ -1551,8 +1901,8 @@ function makeRunNodetestAction(options = {}) {
 		run: async (ctx, task) => {
 			await stageTestData(ctx, task);
 			// The one copy of this invocation may have run before nodetest was
-			// compiled: engine:test stages aptest and engtest first, and server:test
-			// compiles nodetest after it. Its own binary only, which nothing else runs
+			// compiled (server:copy-test-data, then server:compile-tests, in one
+			// invocation). Its own binary only, which nothing else runs
 			await stageTestBinary({
 				name: getExecName('nodetest'),
 				dir: path.join(BUILD_ROOT, 'engine-mod', 'test'),
@@ -1565,8 +1915,30 @@ function makeRunNodetestAction(options = {}) {
 			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
 			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
+			await recordSuitePassed(ctx, 'nodetest', options);
 		},
 	};
+}
+
+/**
+ * Runs one of the engine's Java suites and notes its pass (engine:run-javatest, engine:run-parsetest).
+ *
+ * The suite's own module builds and runs it (ENGINE_JAR_SUITES); this is the engine's name for it, and where the
+ * pass is noted for engine:mark-tested. A step that fails ends the action before the note.
+ *
+ * @param {string} suite - A key of ENGINE_JAR_SUITES.
+ * @returns {function(object): object} The action factory.
+ */
+function makeRunJarSuiteAction(suite) {
+	return (options = {}) => ({
+		steps: [
+			ENGINE_JAR_SUITES[suite],
+			{
+				name: `engine:note-${suite}`,
+				action: () => ({ run: async (ctx) => recordSuitePassed(ctx, suite, options) }),
+			},
+		],
+	});
 }
 
 /** The engine itself, downloaded or compiled, with what it needs to start (engine:build-core). */
@@ -1587,6 +1959,9 @@ function makeEngineBuildCoreAction() {
 					parallel(['engine:setup-python', 'engine:setup-jre'], 'Setup dependencies'),
 					parallel(['engine:setup-runtime-libs', 'engine:setup-samba'], 'Setup runtime'),
 					'java:submodule-build',
+					// Last: a ready engine skips every step above, so a build stopped
+					// before here leaves the engine to be staged again
+					'engine:mark-built',
 				],
 			}),
 		],
@@ -1619,12 +1994,20 @@ function makeBuildAction() {
 			// include these modules, and they must match the current repo checkout.
 			// The nodes build their c++ libraries first: a node staged without
 			// the library its services.json names is one the engine cannot load.
-			parallel(['nodes:submodule-build', 'ai:sync', 'client-python:sync-source'], 'Sync modules'),
+			// The platform's own pipelines go into the seed root beside the nodes.
+			parallel(
+				['nodes:submodule-build', 'pipelines:sync', 'ai:sync', 'client-python:sync-source'],
+				'Sync modules'
+			),
 			// The engine and every node library are in dist now, compiled or
 			// downloaded: each C++ runtime symbol they import must resolve against
 			// the staged libc++, or the build fails here rather than a node dying
 			// at its first use in a run
 			'server:check-runtime-libs',
+			// Linux: the engine's Python calls its own functions and reads its
+			// thread state directly, and is built with ThinLTO. A lost setting
+			// only makes it slower, so nothing else would fail
+			'server:check-embedded-python',
 			// After sync, the engine's own requirement files are in the dist, so depends()
 			// has the engine's constraint set — install the test/runtime deps through it.
 			'server:setup-test-deps',
@@ -1729,7 +2112,8 @@ function makeBuildAllAction() {
 function makeCompileAction() {
 	return {
 		description: 'Compiling server',
-		steps: ['engine:configure', 'engine:setup-python', 'engine:compile'],
+		// The Python is staged after the compile, whose CMake run can reinstall it
+		steps: ['engine:configure', 'engine:compile', 'engine:setup-python', 'engine:mark-built'],
 	};
 }
 
@@ -1745,36 +2129,10 @@ function makeTestAction() {
 		description: 'Testing server',
 		steps: [
 			'server:build',
-			// aptest and engtest, unless this engine already passed them (a
-			// downloaded one did, before it was published)
+			// Every suite of the engine (the C++ ones, its jars' and the parse
+			// node's), unless this engine already passed them (a downloaded one
+			// did, before it was published)
 			'engine:test',
-			whenNot({
-				name: 'downloaded',
-				// `ctx.serverDownloaded` only reflects a download that happened in THIS
-				// process. In CI the engine is downloaded during the `build` step and
-				// the `test` step is a separate invocation where `server:build` is
-				// skipped, so the flag is lost and we'd fall through to compiling tests
-				// against a downloaded engine that has no configured CMake build dir
-				// (server:compile-tests -> "not a CMake build directory"). Fall back to
-				// the persisted download marker so a downloaded (non-compiled) engine
-				// still skips the test-compile block across step boundaries.
-				condition: async (ctx) => ctx.serverDownloaded || Boolean(await getState('server.downloadHash')),
-				then: [
-					// Build modules needed for tests. mcp-widgets:build must complete before
-					// ai:build — see makeBuildAllAction for the full rationale.
-					parallel(
-						[
-							'nodes:build',
-							sequence(['mcp-widgets:build', 'ai:build'], 'ai (with widgets)'),
-							'client-python:build',
-						],
-						'Build modules'
-					),
-					'server:compile-tests',
-					'server:copy-test-data',
-					parallel(['java:submodule-test', 'parse:submodule-test', 'server:run-nodetest'], 'Run tests'),
-				],
-			}),
 			// rocketlib is no input of the engine's signature, so a downloaded
 			// engine says nothing about it: its tests run on every tree
 			'server:run-rocketlib-test',
@@ -1916,6 +2274,24 @@ function makeEnginePackageAction(options = {}) {
 				throw new Error('The engine bundle has no files listed — rebuild with engine:build --force');
 			}
 
+			// Held once more to the record the compile wrote, right before it is packed: the
+			// tests ran in between, and the bundle is cached under this record's signature
+			const recorded = await readEngineDigest();
+			if (!recorded) {
+				throw new Error(
+					`The engine in dist/server has no ${ENGINE_DIGEST_NAME}: it was compiled by a builder that ` +
+						'wrote none. Rebuild with engine:build --force'
+				);
+			}
+			if (recorded.signature !== signature) {
+				throw new Error(
+					`${ENGINE_DIGEST_NAME} records signature ${recorded.signature}, the engine is recorded as ` +
+						`${signature}. Rebuild with engine:build --force`
+				);
+			}
+			task.output = 'Checking the engine digest before packing...';
+			await requireEngineDigest(recorded, 'by the compile');
+
 			const { manifestFilename, distFilename } = engineBundleInfo(signature, options);
 			await mkdir(ENGINE_UNTESTED_DIR);
 
@@ -1935,9 +2311,10 @@ function makeEnginePackageAction(options = {}) {
 }
 
 /**
- * Records that aptest and engtest passed on this engine, and releases its bundle (engine:mark-tested).
+ * Records that the engine's suites (ENGINE_SUITES) passed on this engine, and releases its bundle
+ * (engine:mark-tested).
  *
- * It records what this invocation saw, never what it is told: both suites have to
+ * It records what this invocation saw, never what it is told: every suite has to
  * have run whole and passed here, on the engine that is in dist/server now
  * (recordSuitePassed). Asked for by itself it is refused. After a filtered run
  * (--catch) it records nothing and releases nothing, and says so: such a run is
@@ -1987,11 +2364,13 @@ function makeEngineMarkTestedAction(options = {}) {
 /**
  * Builds the engine, packs it, then tests it (engine:test).
  *
- * The bundle is packed first, from the compile's own file list. What the two
- * test binaries need around the engine comes next: engtest builds pipelines,
- * and a pipeline imports rocketlib, the ai modules and the nodes, so the rest
- * of the server build is staged as server:build stages it. A bundle that
- * passes is released for publishing.
+ * The bundle is packed first, from the compile's own file list. What the test
+ * binaries (aptest, engtest, nodetest) need around the engine comes next:
+ * engtest and nodetest build pipelines, and a pipeline imports rocketlib, the
+ * ai modules and the nodes, so the rest of the server build is staged as
+ * server:build stages it. The Java suites follow, of the engine's jars and of
+ * the parse node's jar. A bundle that passes all five is released for
+ * publishing.
  *
  * An engine that came from the cache passed before it was published, and one
  * that passed here at this signature has nothing new to show: neither runs
@@ -2008,9 +2387,27 @@ function makeEngineTestAction() {
 				then: [
 					'engine:package',
 					'server:build',
+					// What nodetest and the Java suites ran after when server:test ran
+					// them. mcp-widgets:build must complete before ai:build — see
+					// makeBuildAllAction for the full rationale.
+					parallel(
+						[
+							'nodes:build',
+							sequence(['mcp-widgets:build', 'ai:build'], 'ai (with widgets)'),
+							'client-python:build',
+						],
+						'Build modules'
+					),
 					'engine:compile-tests',
 					'server:copy-test-data',
 					parallel(['engine:run-aptest', 'engine:run-engtest'], 'Run engine tests'),
+					// After the two, and beside the Java suites, as the three ran before
+					// they were the engine's suites: nothing has shown nodetest runs
+					// safely beside engtest
+					parallel(
+						['engine:run-javatest', 'engine:run-parsetest', 'engine:run-nodetest'],
+						'Run node and Java tests'
+					),
 					'engine:mark-tested',
 				],
 			}),
@@ -2087,9 +2484,13 @@ const engineModule = {
 		{ name: 'engine:setup-runtime-libs', action: makeSetupRuntimeLibsAction },
 		{ name: 'engine:setup-samba', action: makeSetupSambaAction },
 		{ name: 'engine:compile', action: makeCompileEngineAction },
+		{ name: 'engine:mark-built', action: makeMarkBuiltAction },
 		{ name: 'engine:compile-tests', action: makeCompileEngineTestsAction },
 		{ name: 'engine:run-aptest', action: makeRunAptestAction },
 		{ name: 'engine:run-engtest', action: makeRunEngtestAction },
+		{ name: 'engine:run-nodetest', action: makeRunNodetestAction },
+		{ name: 'engine:run-javatest', action: makeRunJarSuiteAction('javatest') },
+		{ name: 'engine:run-parsetest', action: makeRunJarSuiteAction('parsetest') },
 		{ name: 'engine:package', action: makeEnginePackageAction },
 		{ name: 'engine:mark-tested', action: makeEngineMarkTestedAction },
 
@@ -2111,11 +2512,11 @@ const serverModule = {
 		{ name: 'server:build-core', action: makeBuildCoreAction },
 		{ name: 'server:setup-rocketlib', action: makeSetupRocketlibAction },
 		{ name: 'server:check-runtime-libs', action: makeCheckRuntimeLibsAction },
+		{ name: 'server:check-embedded-python', action: makeCheckEmbeddedPythonAction },
 		{ name: 'server:compile-tests', action: makeCompileTestsAction },
 		{ name: 'server:setup-pip', action: makeInstallPipAction },
 		{ name: 'server:setup-test-deps', action: makeSetupTestDepsAction },
 		{ name: 'server:copy-test-data', action: makeCopyTestDataAction },
-		{ name: 'server:run-nodetest', action: makeRunNodetestAction },
 		{ name: 'server:run-rocketlib-test', action: makeRocketlibPythonTestAction },
 		{ name: 'server:clean-run', action: makeCleanServerAction },
 		{
@@ -2202,3 +2603,6 @@ module.exports = [serverModule, engineModule];
 
 module.exports.VCPKG_DIRS = VCPKG_DIRS;
 module.exports.engineSignature = engineSignature;
+// The file-by-file record behind the signature, and the report of two that differ
+module.exports.engineDigest = engineDigest;
+module.exports.digestDifferences = digestDifferences;

@@ -139,9 +139,21 @@ except CommandException as e:
 ```
 
 `allow` needs the same role as `update` on the connection, takes at least one
-scope, and is refused for a type that holds no scopes. A connection allows at most
+scope, and is refused for a type that holds no scopes. `scopes` is a list, each
+entry granted exactly as given: one scope is `['logs-*']`, and a bare text
+(`'logs-*'`) raises `TypeError` rather than being read as its characters (one of
+which, `*`, would allow every target). The same holds for `test`'s `scopes` and
+`update`'s `scopes_loaded` and `clear_secret_fields`. A connection allows at most
 256 scopes. A per-call node's `scopes` can hold `/per-call`, a marker rather than a
 name; `allow` refuses it.
+
+`*`, `?`, `[` and `]` are pattern characters in a scope: `*` is any run of
+characters, `?` one, `[abc]` or `[a-z]` one of those, `[!x]` one that is not. A
+scope holding one is always a pattern, never the name it spells: `db*prod` admits
+`db_test_prod` and is no grant of a database literally named `db*prod`. A
+database, bucket, collection or user whose name contains one of these characters
+cannot be reached through a connection; a node that names one is refused at
+validation and at start.
 
 ## Managing connections
 

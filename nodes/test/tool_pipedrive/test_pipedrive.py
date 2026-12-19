@@ -1200,7 +1200,7 @@ class TestTheSurfaceIsTheNodesSetting:
         """``(read_only, allow_raw_request)`` as a control starts with them: its stored config, the real view."""
         from test.framework.controls import control_config
 
-        glb = _started(control_config('tool_pipedrive', {'apiToken': TEST_TOKEN, **stored}))
+        glb = _started(control_config('rocketride.tool_pipedrive', {'apiToken': TEST_TOKEN, **stored}))
         try:
             assert (glb.read_only, glb.allow_raw_request) == expected
         finally:
@@ -1215,7 +1215,7 @@ class TestTheSurfaceIsTheNodesSetting:
         for key in _SURFACE_KEYS:
             assert 'param' not in _MANIFEST['propertyDefinitions'][f'pipedrive.{key}']
             with pytest.raises(ConfigError):
-                resolved_config('tool_pipedrive', {'apiToken': 'k1'}).overlay({key: sent[key]})
+                resolved_config('rocketride.tool_pipedrive', {'apiToken': 'k1'}).overlay({key: sent[key]})
 
     def test_the_server_refuses_a_call_that_sends_one_before_the_engine(self):
         """
@@ -1228,7 +1228,7 @@ class TestTheSurfaceIsTheNodesSetting:
 
         pipeline = {
             'schema': 2,
-            'components': [{'id': 'pd_1', 'provider': 'tool_pipedrive', 'config': {'apiToken': 'k1'}}],
+            'components': [{'id': 'pd_1', 'provider': 'rocketride.tool_pipedrive', 'config': {'apiToken': 'k1'}}],
         }
         sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
         for key in _SURFACE_KEYS:

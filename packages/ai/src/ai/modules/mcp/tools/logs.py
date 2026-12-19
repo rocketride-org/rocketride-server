@@ -29,7 +29,11 @@ LOG_READ_MAX_BYTES = 1_048_576
 # unbounded concurrency multiplies worst-case memory.
 _LOG_READ_CONCURRENCY = asyncio.Semaphore(4)
 LOG_TRACES_MIN_N = 1
-LOG_TRACES_MAX_N = 100
+# The widest trace window the SDK serves: ``LogEventStream.get_traces`` refuses
+# an ``n`` above 50 (the run log's keyframe keeps the last 50 closed traces,
+# ``CONST_LOG_KF_CLOSED_TRACES``), so a larger request is clamped here rather
+# than passed on to be refused.
+LOG_TRACES_MAX_N = 50
 LOG_TRACES_DEFAULT_N = 20
 
 _RETENTION_HINT = (

@@ -11,6 +11,7 @@ module alone, through `tests.loop_sleep`, rather than on asyncio itself.
 
 import asyncio
 import itertools
+import time
 
 import pytest
 
@@ -251,6 +252,117 @@ async def test_monitor_single_poll_timeout_returns_current_snapshot_not_hard_err
     assert result['poll_timed_out'] is True
     assert fake_engine.get_task_status_calls == ['tok-1']
     # Not terminal -- the token must remain registered.
+    assert tasks.get('tok-1') is not None
+
+
+@pytest.mark.asyncio
+async def test_monitor_returns_within_its_timeout_when_the_interval_is_longer(fake_engine):
+    """The wait between polls ends at the deadline: an interval past it is cut to the time left."""
+    fake_engine._task_statuses = [{'state': 3, 'completed': False}]
+    registry = ToolRegistry()
+    visibility.register(registry)
+
+    started = time.monotonic()
+    result = await registry.handler('monitor')(fake_engine, None, {'address': 'tok-1', 'timeout': 0.3, 'interval': 5})
+    elapsed = time.monotonic() - started
+
+    assert result['ok'] is True and result['terminal'] is False
+    assert elapsed < 1.3  # the timeout plus scheduling slack, far below the 5 s interval
+
+
+@pytest.mark.asyncio
+async def test_monitor_returns_within_its_timeout_when_a_status_call_hangs(fake_engine):
+    """A status call under way at the deadline is given the grace, never the whole per-poll budget."""
+    calls = []
+
+    async def _hangs(token):
+        calls.append(token)
+        await asyncio.Event().wait()
+
+    fake_engine.get_task_status = _hangs
+    registry = ToolRegistry()
+    visibility.register(registry)
+
+    started = time.monotonic()
+    result = await registry.handler('monitor')(fake_engine, None, {'address': 'tok-1', 'timeout': 0.2})
+    elapsed = time.monotonic() - started
+
+    assert result['ok'] is True and result['poll_timed_out'] is True
+    assert elapsed < 1.5
+
+
+@pytest.mark.asyncio
+async def test_monitor_reports_a_run_that_left_the_engine_while_it_watched(fake_engine, monkeypatch):
+    """A run removed between two polls (terminated elsewhere, its ttl expired) is refused by the
+    engine as an unknown control: monitor reports it ended, not an error, and forgets it.
+    """
+    _no_sleep(monkeypatch)
+    fake_engine._task_statuses = [
+        {'state': 3, 'completed': False, 'completedCount': 2},
+        _refused('Access denied: not your control, or it no longer exists', 'TASK_PERMISSION_DENIED'),
+    ]
+    registry = ToolRegistry()
+    visibility.register(registry)
+    tasks = TaskRegistry()
+    tasks.add('acme.proj.src', instance='tok-1')
+
+    result = await registry.handler('monitor')(fake_engine, tasks, {'address': 'tok-1'})
+
+    assert result['ok'] is True, result
+    assert result['terminal'] is True and result['ended'] is True
+    assert result['counts']['completedCount'] == 2  # the last status the run reported
+    assert result['polls'] == 1
+    assert tasks.get('tok-1') is None
+
+
+def _refused(message, code=None):
+    """The exception the SDK raises for an engine refusal: its message, and the server's code when it sent one."""
+    from rocketride.core.exceptions import CommandException
+
+    return CommandException({'success': False, 'message': message, **({'code': code} if code else {})})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'error',
+    [
+        RuntimeError('engine error: the status could not be read'),
+        _refused('the status could not be read', 'TASK_NOT_REGISTERED'),
+        _refused('Access denied: not your control, or it no longer exists'),
+    ],
+    ids=['uncoded-runtime-error', 'other-code', 'permission-message-without-the-code'],
+)
+async def test_monitor_an_engine_error_after_a_poll_is_not_read_as_the_run_ending(fake_engine, monkeypatch, error):
+    """Only the coded permission refusal means the run is gone: any other error is returned and the run stays tracked."""
+    _no_sleep(monkeypatch)
+    fake_engine._task_statuses = [{'state': 3, 'completed': False}, error]
+    registry = ToolRegistry()
+    visibility.register(registry)
+    tasks = TaskRegistry()
+    tasks.add('acme.proj.src', instance='tok-1')
+
+    result = await registry.handler('monitor')(fake_engine, tasks, {'address': 'tok-1'})
+
+    # The error is surfaced, never an ended run, and the run's upload links survive
+    assert result['ok'] is False, result
+    assert 'ended' not in result
+    assert tasks.get('tok-1') is not None
+
+
+@pytest.mark.asyncio
+async def test_monitor_lost_connection_after_a_poll_is_not_read_as_the_run_ending(fake_engine, monkeypatch):
+    """Only the engine's own refusal means the run is gone; a status call that got no answer stays an error."""
+    from ai.modules.mcp.errors import HardError
+
+    _no_sleep(monkeypatch)
+    fake_engine._task_statuses = [{'state': 3, 'completed': False}, ConnectionError('socket closed')]
+    registry = ToolRegistry()
+    visibility.register(registry)
+    tasks = TaskRegistry()
+    tasks.add('acme.proj.src', instance='tok-1')
+
+    with pytest.raises(HardError):
+        await registry.handler('monitor')(fake_engine, tasks, {'address': 'tok-1'})
     assert tasks.get('tok-1') is not None
 
 

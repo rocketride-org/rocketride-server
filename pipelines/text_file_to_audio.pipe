@@ -9,7 +9,7 @@
   "components": [
     {
       "id": "parse_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "ui": {
         "position": {
@@ -32,7 +32,7 @@
     },
     {
       "id": "audio_player_1",
-      "provider": "audio_player",
+      "provider": "rocketride.audio_player",
       "config": {},
       "ui": {
         "position": {
@@ -55,11 +55,11 @@
     },
     {
       "id": "dropper_1",
-      "provider": "dropper",
+      "provider": "rocketride.dropper",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "dropper"
+        "type": "rocketride.dropper"
       },
       "ui": {
         "position": {
@@ -76,7 +76,7 @@
     },
     {
       "id": "audio_tts_1",
-      "provider": "audio_tts",
+      "provider": "rocketride.audio_tts",
       "config": {
         "kokoro_voice": "am_fenrir"
       },

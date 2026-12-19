@@ -14,11 +14,9 @@
  *     identity is stamped in the served HTML as data-rr-doc), dirty/new ride
  *     the pipeline:doc:<doc> retained topic, content changes go back through
  *     host.pipeline.contentSet, and save/publish/run resolve host-side
- *     (settings, snapshotting, the run gate);
+ *     (settings, snapshotting);
  *   - the OAuth round-trip (tokens land on the doc's retained topic and the
  *     applying content change is stamped saveAfter);
- *   - the checkout overlay (the host's run gate signals it; the webview
- *     sells through its own CheckoutModal);
  *   - webview-state persistence for the view state.
  */
 
@@ -31,16 +29,10 @@ import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor'
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 import { pipelineEditorViewOf } from '../developerGateViews';
 import type { ViewState } from 'shared/tools/pipelines';
-import { CheckoutModal } from 'shell';
-import type { CheckoutPlan, PlanAction } from 'shell';
 import { createMirroredPrefsStore, useGridConfigAnswering, ConnectionManager } from 'shell';
 import { SHELL_PARTITION } from 'shell';
-import { isAppSubscribed } from 'shared/utils/subscriptionGate';
 import { base64ToBytes, bytesToBase64 } from 'shared/components/assets/assetsModel';
-import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
 import { useMessaging } from '../hooks/useMessaging';
-import { useStripeKey } from '../hooks/useStripeKey';
-import { CheckoutUnavailableNotice } from '../components';
 import type { PipelineHostToWebview, PipelineWebviewToHost } from '../../types/pipelineTypes';
 
 // =============================================================================
@@ -71,12 +63,7 @@ const PipelineWebview: React.FC = () => {
 	const [pendingOAuthTokens, setPendingOAuthTokens] = useState<{ tokens: string; state: string } | undefined>(undefined);
 	const [isDirty, setIsDirty] = useState(false);
 	const [isNew, setIsNew] = useState(false);
-	const [subscribed, setSubscribed] = useState(true);
 	const [isReadonly, setIsReadonly] = useState(false);
-	const [showCheckout, setShowCheckout] = useState(false);
-	// Server-supplied Stripe publishable key — matches the connected server's
-	// Stripe account instead of a build-time value.
-	const { key: stripeKey, reason: stripeKeyReason } = useStripeKey();
 	const [cloudConnectionConfigured, setCloudConnectionConfigured] = useState(false);
 
 	// This panel's bus identity (the document URI, or task:<pid>.<sid> for
@@ -99,7 +86,6 @@ const PipelineWebview: React.FC = () => {
 			const saved = getStateRef.current();
 			const vs = (saved && Object.keys(saved).length > 0 ? saved : payload.viewState) as ViewState | undefined;
 			setProject(payload.project);
-			if (payload.isSubscribed !== undefined) setSubscribed(payload.isSubscribed);
 			setIsReadonly(payload.isReadonly ?? false);
 			setViewState({
 				mode: vs?.mode ?? 'design',
@@ -154,18 +140,6 @@ const PipelineWebview: React.FC = () => {
 				saveAfterOAuthRef.current = true;
 				setPendingOAuthTokens({ tokens: t.tokens, state: t.state });
 				cm.publish(`pipeline:doc:${doc}:oauth`, undefined);
-			}),
-			// The host's run gate asks for the Subscribe overlay — a SIGNAL
-			// (one-shot): replaying it after a later subscribe would reopen it.
-			cm.subscribe(`pipeline:doc:${doc}:checkout`, (payload) => {
-				if ((payload as { required?: boolean } | undefined)?.required) setShowCheckout(true);
-			}),
-			// Subscription state follows the MIRRORED account — the host no
-			// longer pushes it (every realm can derive the same answer).
-			cm.on('shell:accountUpdate', () => {
-				const sub = isAppSubscribed(cm.getAccountInfo(), PIPE_BUILDER_APP_ID);
-				setSubscribed(sub);
-				if (sub) setShowCheckout(false);
 			}),
 			cm.subscribe('pipeline:cloudSetup', (snap) => {
 				const v = (snap as { cloudConnectionConfigured?: boolean } | undefined)?.cloudConnectionConfigured;
@@ -263,10 +237,6 @@ const PipelineWebview: React.FC = () => {
 					() => false
 				);
 			},
-			isSubscribed: subscribed,
-			// The host's run gate also signals the overlay; the lock icon's own
-			// click opens it directly.
-			promptSubscribe: () => setShowCheckout(true),
 			openLink: (url) => ConnectionManager.getInstance().emitOp('host.pipeline.openLink', { url }),
 			// A node's front end: the extension opens the dev-tool panel bound
 			// to the running control's address and the node (plan 3.6), and
@@ -295,33 +265,8 @@ const PipelineWebview: React.FC = () => {
 			...(pendingOAuthTokens !== undefined ? { pendingOAuthTokens } : {}),
 			clearPendingOAuthTokens: () => setPendingOAuthTokens(undefined),
 		}),
-		[isDirty, isNew, isReadonly, viewState, subscribed, cloudConnectionConfigured, oauthReturnUrl, pendingOAuthTokens, handleContentChanged, handleViewStateChange, assetOps]
+		[isDirty, isNew, isReadonly, viewState, cloudConnectionConfigured, oauthReturnUrl, pendingOAuthTokens, handleContentChanged, handleViewStateChange, assetOps]
 	);
-
-	// --- Checkout callbacks — the realm client's billing surface --------------
-
-	const needBillingClient = useCallback(() => {
-		const cm = ConnectionManager.getInstance();
-		const client = cm.getClient();
-		if (!client || !cm.isConnected()) throw new Error('Not connected to server');
-		return client;
-	}, []);
-
-	const handleFetchPlans = useCallback((): Promise<CheckoutPlan[]> => {
-		return needBillingClient().billing.getProductPrices(PIPE_BUILDER_APP_ID) as Promise<CheckoutPlan[]>;
-	}, [needBillingClient]);
-
-	const handleCreateCheckout = useCallback((priceId: string): Promise<{ clientSecret: string; subscriptionId: string }> => {
-		const orgId = ConnectionManager.getInstance().getAccountInfo()?.organization?.id;
-		if (!orgId) return Promise.reject(new Error('No organisation found'));
-		return needBillingClient().billing.createCheckoutSession(orgId, PIPE_BUILDER_APP_ID, priceId) as Promise<{ clientSecret: string; subscriptionId: string }>;
-	}, [needBillingClient]);
-
-	const handleConfirmPending = useCallback(async (subscriptionId: string, priceId: string): Promise<void> => {
-		// No SDK method exists for confirm_pending; wrap the public call()
-		// exactly as BillingApi wraps its other verbs.
-		await needBillingClient().call('rrext_account_billing', { subcommand: 'confirm_pending', appId: PIPE_BUILDER_APP_ID, subscriptionId, priceId });
-	}, [needBillingClient]);
 
 	// --- The account loading, or no developer id (SaaS): the gate, before the
 	// wait for the host's first state (pipelineEditorViewOf) -------------------
@@ -335,13 +280,7 @@ const PipelineWebview: React.FC = () => {
 
 	// --- Render ----------------------------------------------------------------
 
-	return (
-		<>
-			<PipelineEditor project={project} host={editorHost} />
-			{showCheckout && stripeKey && <CheckoutModal appName="RocketRide" appDescription="Visual AI pipeline editor: run and deploy pipelines on RocketRide Cloud." stripePublishableKey={stripeKey} onFetchPlans={handleFetchPlans} onCreateCheckout={handleCreateCheckout} onConfirmPending={handleConfirmPending} onSuccess={() => { setShowCheckout(false); setSubscribed(true); }} onClose={() => setShowCheckout(false)} onActionClick={(_plan: CheckoutPlan, action: PlanAction) => ConnectionManager.getInstance().emitOp('host.pipeline.openLink', { url: action.type === 'mailto' ? `mailto:${action.url}${action.subject ? `?subject=${encodeURIComponent(action.subject)}` : ''}` : action.url })} />}
-			{showCheckout && !stripeKey && <CheckoutUnavailableNotice reason={stripeKeyReason} onClose={() => setShowCheckout(false)} />}
-		</>
-	);
+	return <PipelineEditor project={project} host={editorHost} />;
 };
 
 export default PipelineWebview;

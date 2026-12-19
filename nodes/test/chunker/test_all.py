@@ -391,7 +391,7 @@ def _control(conn_config):
     """Start the node's IGlobal on a stored config, through the real resolver."""
     IGlobal, _ = _import_node_classes()
     iglobal = IGlobal()
-    iglobal.glb = SimpleNamespace(logicalType='chunker', id='node_1', connConfig=conn_config)
+    iglobal.glb = SimpleNamespace(logicalType='rocketride.chunker', id='node_1', connConfig=conn_config)
     iglobal.beginGlobal()
     return iglobal
 
@@ -503,7 +503,7 @@ class TestInstanceStrategy:
         from chunker.IValidator import IValidator
 
         validator = IValidator()
-        validator.glb = SimpleNamespace(logicalType='chunker', id='node_1', connConfig=stored)
+        validator.glb = SimpleNamespace(logicalType='rocketride.chunker', id='node_1', connConfig=stored)
         with pytest.raises(ConfigError, match='must be less than chunk_size'):
             validator.validateConfig()
         # The shape-only check does not compare them
@@ -514,7 +514,9 @@ class TestInstanceStrategy:
 
         validator = IValidator()
         validator.glb = SimpleNamespace(
-            logicalType='chunker', id='node_1', connConfig={'sentence': {'chunk_size': 100, 'chunk_overlap': 99}}
+            logicalType='rocketride.chunker',
+            id='node_1',
+            connConfig={'sentence': {'chunk_size': 100, 'chunk_overlap': 99}},
         )
         validator.validateConfig()
 
@@ -523,7 +525,7 @@ class TestInstanceStrategy:
             self._begin({}, {'sentence.chunk_size': 100, 'sentence.chunk_overlap': 100})
 
     def test_the_control_config_refuses_the_strategy_params(self):
-        assert_config_refuses(control_config('chunker'), ['strategy', 'chunk_size', 'chunk_overlap'])
+        assert_config_refuses(control_config('rocketride.chunker'), ['strategy', 'chunk_size', 'chunk_overlap'])
 
 
 class TestIInstanceWriteDocuments:
