@@ -29,6 +29,25 @@ class DataResult(BaseModel):
     objects: Dict[str, Optional[Dict]] = {}  # Dictionary mapping unique field names to pipe results
 
 
+def _http_status_of(results: DataResult) -> int:
+    """
+    The HTTP status for a finished upload: 200 unless every requested object failed.
+
+    Every object failing with TASK_NOT_REGISTERED means the address names no
+    pipeline the caller can reach: 404. Any other all-failed upload: 400.
+    The body is the same DataResult either way.
+    """
+    if results.objectsRequested == 0 or results.objectsCompleted > 0 or not results.objects:
+        return 200
+    codes = set()
+    for entry in results.objects.values():
+        err = entry.get('error') if isinstance(entry, dict) else None
+        codes.add(err.get('code') if isinstance(err, dict) else None)
+    if codes == {TaskError.NOT_REGISTERED}:
+        return 404
+    return 400
+
+
 class RequestProcessing:
     """
     Processes incoming FastAPI requests and routes them through RocketRideClient.
@@ -616,7 +635,9 @@ class RequestProcessing:
                 self._client.debug_message('Routing to single request processing')
                 results = await self._processSingle(request)
 
-            return response(results.model_dump())
+            # Every object failed: the upload failed, so the status says so
+            # (404 when the address names no pipeline) instead of a 200 that hides lost data
+            return response(results.model_dump(), httpStatus=_http_status_of(results))
 
         except Exception as e:
             self._client.debug_message(f'Error in request processing: {e}')
