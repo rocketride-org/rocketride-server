@@ -121,7 +121,9 @@ describe('createAppWorkspace', () => {
 	it('writes the workspace file and every ignore entry', async () => {
 		await createAppWorkspace(ws, 'clock', { install: false });
 
-		expect(read('pnpm-workspace.yaml')).toMatch(/^\s*- 'apps\/\*'/m);
+		const wsYaml = read('pnpm-workspace.yaml');
+		expect(wsYaml).toMatch(/^\s*- 'apps\/\*'/m);
+		expect(wsYaml).toMatch(/^allowBuilds:\n  core-js: false$/m);
 		const ignore = read('.gitignore').split(/\r?\n/);
 		for (const entry of ['.env', '.env.*', '*.env', '.envrc', '.flaskenv', '.rocketride/', '**/node_modules/', '**/dist/', ...TEMPLATE_REINCLUDES]) {
 			expect(ignore).toContain(entry);
