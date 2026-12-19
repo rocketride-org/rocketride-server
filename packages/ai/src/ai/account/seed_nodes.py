@@ -55,10 +55,13 @@
 """Edition-neutral seeding of the seeded nodes from nodes.json."""
 
 import asyncio
+import io
 import json
 import os
 import sys
 import time
+import zipfile
+import zlib
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from rocketlib import debug, warning
@@ -469,6 +472,62 @@ def _seed_is_current(row: Dict[str, Any], entry: Dict[str, Any], digest: str) ->
     return seed_build_current(row, digest)
 
 
+def _package_matches(data: bytes, module_id: str, files: Dict[str, bytes]) -> bool:
+    """Whether ``data`` is a valid zip rooted at ``module_id/`` holding ``files`` unchanged."""
+    prefix = f'{module_id}/'
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+            if any(not entry.filename.startswith(prefix) for entry in entries):
+                return False
+            file_entries = [entry for entry in entries if not entry.is_dir()]
+            if len(file_entries) != len(files):
+                return False
+            seen = set()
+            for entry in file_entries:
+                rel = entry.filename[len(prefix) :]
+                expected = files.get(rel)
+                if (
+                    expected is None
+                    or rel in seen
+                    or entry.flag_bits & 0x1
+                    or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                    or entry.file_size != len(expected)
+                ):
+                    return False
+                with archive.open(entry) as stream:
+                    if stream.read(len(expected) + 1) != expected:
+                        return False
+                seen.add(rel)
+            return len(seen) == len(files)
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        zlib.error,
+        EOFError,
+        KeyError,
+        OSError,
+        ValueError,
+        RuntimeError,
+        NotImplementedError,
+    ):
+        return False
+
+
+async def _stored_package_intact(
+    org_id: str, row: Dict[str, Any], module_id: str, files: Dict[str, bytes]
+) -> bool:
+    """Whether a seed row's stored ``package.rrnode`` exists and holds ``files`` intact."""
+    from ai.account.node_deploy import read_package
+    from ai.account.store import StorageNotFoundError
+
+    try:
+        data = await read_package({'orgId': org_id, 'artifactPath': row.get('artifactPath')})
+    except (StorageNotFoundError, FileNotFoundError, ValueError):
+        return False
+    return await asyncio.to_thread(_package_matches, data, module_id, files)
+
+
 async def bind_seed_public(
     account: Any,
     org_id: str,
@@ -557,14 +616,18 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
     artifact = seed_artifact_of(entry, digest)
 
     if seed is not None and _seed_is_current(seed, entry, digest):
-        # The version is there. A pointer that is not on it (none at all, or one an earlier seed left on an
-        # older seed version when its move failed) is bound to it, a disabled binding staying disabled
-        version = int(seed.get('version', 1))
-        snapshot = manifest_snapshot(seed, artifact)
-        if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor):
-            return False
-        debug(f'[seed_nodes] restored the public binding of {node_id} v{version}')
-        return True
+        if await _stored_package_intact(org_id, seed, module_id, files):
+            # The version is there. A pointer that is not on it (none at all, or one an earlier seed left on an
+            # older seed version when its move failed) is bound to it, a disabled binding staying disabled
+            version = int(seed.get('version', 1))
+            snapshot = manifest_snapshot(seed, artifact)
+            if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor):
+                return False
+            debug(f'[seed_nodes] restored the public binding of {node_id} v{version}')
+            return True
+        warning(
+            f'[seed_nodes] {node_id} v{seed.get("version")} package is missing or damaged; seeding a fresh version'
+        )
 
     # Step 3: mint the version
     registered = await seed_node(account, org_id, entry, actor, files, digest)

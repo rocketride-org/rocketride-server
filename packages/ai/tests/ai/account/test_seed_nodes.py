@@ -571,3 +571,55 @@ def test_a_row_seeded_in_an_older_shape_is_seeded_again(env):
     newest = next(v for v in asyncio.run(account.deployments_versions('local', ECHO)) if v['version'] == 3)
     assert newest['metadata']['node']['summary']['protocol'] == 'echo://'
     assert 'services' not in newest['metadata']['node']
+
+
+@pytest.mark.parametrize('damage', ['missing', 'corrupt', 'other-node'])
+def test_a_seeded_node_whose_stored_package_is_missing_or_damaged_is_reseeded(env, tmp_path, damage):
+    store_dir, _seed = env
+    _boot()
+
+    pkg_path = os.path.join(_content_dir(store_dir, ECHO, 1), node_deploy.PACKAGE_FILE)
+    if damage == 'missing':
+        os.remove(pkg_path)
+    elif damage == 'corrupt':
+        with open(pkg_path, 'wb') as handle:
+            handle.write(b'not-a-zip-package')
+    else:
+        other_pkg = os.path.join(_content_dir(store_dir, MAIL, 1), node_deploy.PACKAGE_FILE)
+        with open(other_pkg, 'rb') as src, open(pkg_path, 'wb') as dst:
+            dst.write(src.read())
+
+    account = _boot()
+
+    _raw, meta = _meta(store_dir, ECHO)
+    assert [v['version'] for v in meta['versions']] == [1, 2]
+    assert meta['publishes']['@public']['version'] == 2
+    assert [v['version'] for v in _meta(store_dir, MAIL)[1]['versions']] == [1]
+
+    newest = next(v for v in asyncio.run(account.deployments_versions('local', ECHO)) if v['version'] == 2)
+    node = newest['metadata']['node']
+    package = asyncio.run(node_deploy.read_package({**node, 'orgId': 'local', 'artifactPath': newest['artifactPath']}))
+    folder = node_packages.unpack(node['module'], package, node['sha256'], str(tmp_path / 'nodes'))
+    assert node_packages.digest_of(folder) == node['sha256']
+
+    # A subsequent unchanged start is a no-op again
+    before = _meta(store_dir, ECHO)[0]
+    _boot()
+    assert _meta(store_dir, ECHO)[0] == before
+
+
+def test_a_transient_store_error_checking_a_package_does_not_mint_a_duplicate(env, monkeypatch):
+    from ai.account.seed_apps import SYSTEM_ACTOR
+    from ai.account.store import StorageError
+
+    store_dir, _seed = env
+    account = _boot()
+
+    async def outage(node):
+        raise StorageError('temporary store outage')
+
+    monkeypatch.setattr(node_deploy, 'read_package', outage)
+    summary = asyncio.run(account.seed_nodes_from_manifest('local', SYSTEM_ACTOR))
+
+    assert summary['failed'] == summary['total'] and summary['seeded'] == 0
+    assert [v['version'] for v in _meta(store_dir, ECHO)[1]['versions']] == [1]
