@@ -101,9 +101,9 @@ override the run's pipeline id is the `token` value, so look it up with
 without an override, if any.
 
 **Check `reused` before trusting the result.** `useExisting` attaches to a
-control already live for that `project_id` rather than starting a new one, and
+control already live for that `project_id` and `source` rather than starting a new one, and
 the result's `reused` flag is `true` when that happened. When several controls
-are live for that `project_id`, `useExisting` prefers the one matching the
+are live for that `project_id` and `source`, `useExisting` prefers the one matching the
 submitted configuration and otherwise attaches to the most recently active one
 (listing `'pipeline'` in `ignored`). A reused control keeps the configuration it was created with — the
 pipeline in this call is ignored, edits included — along with whatever state it has
@@ -275,7 +275,10 @@ starting it and returns errors and warnings — cheap insurance before `use()`.
 
 `terminate(token)` stops the pipeline and frees server resources. A task started
 without `ttl` stops after 15 minutes idle (the server default, 900 s); pass
-`ttl: 0` for a task that runs until you terminate it.
+`ttl: 0` for a task that runs until you terminate it. Reusing an existing control
+with `useExisting: true` keeps that control's original `ttl` — to change an
+existing control to `ttl: 0`, call `terminate()` first and start a new one with
+`ttl: 0`.
 
 ## Discover services
 

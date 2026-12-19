@@ -75,9 +75,13 @@ RocketRide server, which builds and serves it.
 ```bash
 mkdir my-app && cd my-app
 npm init -y
+rocketride init
 npm install rocketride react react-dom
 npm install -D @rsbuild/core @rsbuild/plugin-react @module-federation/rsbuild-plugin typescript
+npm install -D ./.rocketride/shell/shell.tgz
 ```
+
+`rocketride init` downloads the server-matched `shell.tgz` (containing `shell.d.ts`) into `.rocketride/shell/shell.tgz`. Installing it as a devDependency gives TypeScript local type declarations for `import { ... } from 'shell'` while Module Federation (`import: false` in `rsbuild.config.ts`) supplies the runtime singleton from the shell host.
 
 ### 2. Project structure
 
@@ -834,21 +838,9 @@ The shell reports its own product facts on its own reporter, stamped with app `s
 
 `connectionManager.drainTelemetry()` and the `shell:telemetry` event are deprecated. Nothing feeds them any more: `drainTelemetry()` always returns an empty list and `shell:telemetry` is never emitted. They stay typed only for compatibility with the frozen v8/v9 floor. Do not subscribe to them or forward from them; your own events go through `useReport()` as described in [Telemetry](#telemetry).
 
-### Extending the event map
+### App-private events
 
-Add custom events via TypeScript module augmentation:
-
-```typescript
-declare module 'shell' {
-  interface ShellConnectionEventMap {
-    'myapp:dataUpdated': { recordId: string; timestamp: number };
-    'myapp:exportComplete': { fileUrl: string };
-  }
-}
-
-// Now type-safe:
-ConnectionManager.getInstance().emit('myapp:dataUpdated', { recordId: '123', timestamp: Date.now() });
-```
+`ShellEventMap` (exported from `'shell'`) is a closed catalog of shared platform events, and the shipped `shell.d.ts` declares fixed overloads for those events on `ConnectionManager.emit` and `ConnectionManager.on`. Keep app-private messages in app-owned state, React context, or an app-local event emitter rather than augmenting `ShellEventMap`.
 
 ### Debug logging
 

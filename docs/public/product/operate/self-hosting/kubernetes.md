@@ -84,10 +84,10 @@ Two ready-made examples under
 [`deploy/helm/examples/`](https://github.com/rocketride-org/rocketride-server/tree/develop/deploy/helm/examples)
 show GPU setups:
 
-- **`gpu-values.yaml`**: GPU resource requests, node selection, tolerations:
+- **`gpu-values.yaml`**: GPU resource requests, node selection, tolerations (combine with your credentials values file so the chart's secret check passes):
 
   ```bash
-  helm install rocketride deploy/helm/rocketride/ -f deploy/helm/examples/gpu-values.yaml
+  helm install rocketride deploy/helm/rocketride/ -f my-values.yaml -f deploy/helm/examples/gpu-values.yaml
   ```
 
 - **`keda-gpu-scaling.yaml`**: autoscale GPU workloads with KEDA instead of
@@ -98,9 +98,13 @@ show GPU setups:
 
 The chart deliberately bundles no databases. Point pipelines at your own
 Postgres, vector store, or graph database through a connection in Settings >
-Agent Connections (or the node's own settings) — no pipeline reads `engine.env`
-or `engine.secrets`; the [production topology page](/operate/self-hosting/production)
-covers co-location and sizing.
+Agent Connections (or the node's own settings) — pipelines do not read database
+connection settings from `engine.env` or `engine.secrets` (though the chart
+injects both into the engine environment, and allowlisted engine variables such
+as `RR_OUTBOUND_PROXY` reach task subprocesses; see the
+[security page](/operate/security)). The
+[production topology page](/operate/self-hosting/production) covers co-location
+and sizing.
 
 ## Health probes
 
