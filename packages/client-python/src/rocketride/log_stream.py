@@ -1529,7 +1529,11 @@ class LogEventStream:
                 # the walk never saw. The walk goes on, over that catalog
                 if self._timeline_stored != walked:
                     continue
-                if self._keep_watching or (self._timeline is not None and self._timeline.get('completed') is False):
+                if (
+                    self._keep_watching
+                    or self._pinned
+                    or (self._timeline is not None and self._timeline.get('completed') is False)
+                ):
                     # An arrival that landed in the bucket during the awaits
                     # above is delivered by the loop, in its turn and after
                     # whatever the disk holds before it: the walk goes on

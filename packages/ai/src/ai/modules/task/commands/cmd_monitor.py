@@ -172,6 +172,8 @@ class MonitorCommands(DAPConn):
         # Initialize the monitor subscription registry
         # Format: "apikey:token" -> EVENT_TYPE mapping
         self._monitors: Dict[str, EVENT_TYPE] = {}
+        # Keys subscribed by project_id+source (continuum-scoped): survive run termination
+        self._continuum_monitors: set = set()
 
         # Held while this connection is sent its task-channel snapshot
         # (``running``) or one task-lifecycle event (begin, end, restart), so
@@ -872,6 +874,8 @@ class MonitorCommands(DAPConn):
             if type == EVENT_TYPE.NONE:
                 # Unsubscribe: remove from monitor registry
                 self._monitors.pop(event_key, None)
+                if hasattr(self, '_continuum_monitors'):
+                    self._continuum_monitors.discard(event_key)
                 self.debug_message(f'Removed monitoring for "{filter_name}"')
 
                 await self._server.broadcast_server_event(
@@ -896,6 +900,8 @@ class MonitorCommands(DAPConn):
 
                 # Subscribe or update: add/modify registry entry
                 self._monitors[event_key] = type
+                if project_id and source and pipe_id is None:
+                    self.__dict__.setdefault('_continuum_monitors', set()).add(event_key)
                 self.debug_message(f'Set "{filter_name}" monitoring to {type}')
 
                 await self._server.broadcast_server_event(

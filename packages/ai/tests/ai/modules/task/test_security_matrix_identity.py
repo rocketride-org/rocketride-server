@@ -567,6 +567,23 @@ async def test_s6_terminating_one_source_leaves_the_others_monitors():
     assert webhook.key in ts._task_control
 
 
+@pytest.mark.asyncio
+async def test_s6_continuum_monitor_survives_run_termination():
+    """A project_id+source monitor recorded in _continuum_monitors survives run termination while pipe/token monitors clear."""
+    ts = _server()
+    webhook = _control(ts, source='webhook_1')
+    key = owner_key('dev', 'user-a', 'docBrain', 'webhook_1')
+    conn = SimpleNamespace(
+        _monitors={key: 1, key + '.7': 1},
+        _continuum_monitors={key},
+    )
+    ts._connections = {1: conn}
+
+    await ts.remove_task(webhook.key)
+
+    assert set(conn._monitors) == {key}
+
+
 def test_s6_address_parses_on_exact_segments():
     """Only 2 or 3 dot-free segments parse; anything else is an invalid argument."""
     assert parse_address('acme.docBrain') == ('acme', 'docBrain', None)

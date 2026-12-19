@@ -4472,7 +4472,12 @@ class TaskServer(DAPBase):
                     return
         for conn in self._connections.values():
             if hasattr(conn, '_monitors'):
-                keys_to_remove = [k for k in conn._monitors if k == project_key or k.rsplit('.', 1)[0] == project_key]
+                keep = getattr(conn, '_continuum_monitors', ())
+                keys_to_remove = [
+                    k
+                    for k in conn._monitors
+                    if (k == project_key or k.rsplit('.', 1)[0] == project_key) and k not in keep
+                ]
                 for monitor_key in keys_to_remove:
                     conn._monitors.pop(monitor_key, None)
 
