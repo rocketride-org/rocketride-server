@@ -26,6 +26,30 @@ import { DAPMessage, RocketRideClientConfig } from '../types/index.js';
 import { TransportBase } from './TransportBase.js';
 
 /**
+ * Observe what a caller's callback returned, so an async one that rejects is never an unhandled rejection.
+ *
+ * Hooks typed to return nothing (`onTrace`, `onDebugMessage`, an `onStatus`) still accept an
+ * async function, and its rejection, unobserved, ends a Node process. A value that is not a
+ * promise is left alone.
+ *
+ * @param outcome - What the callback returned.
+ * @param report - Told the rejection's reason; left out where there is nothing to tell it with.
+ */
+export function observeRejection(outcome: unknown, report?: (reason: unknown) => void): void {
+	// Only a thenable can reject later; anything else has already done all it will
+	if (typeof (outcome as PromiseLike<unknown> | undefined)?.then !== 'function') return;
+
+	// The reason goes to the report, whose own failure is swallowed: it may not raise one in turn
+	Promise.resolve(outcome).catch((reason: unknown) => {
+		try {
+			report?.(reason);
+		} catch {
+			// Nothing to tell it with
+		}
+	});
+}
+
+/**
  * Base class for DAP (Debug Adapter Protocol) components.
  *
  * Provides standardized logging, error handling, message building, and debugging
@@ -203,7 +227,8 @@ export class DAPBase {
 	 */
 	debugMessage(msg: string): void {
 		if (this._callDebugMessage) {
-			this._callDebugMessage(`[${this._msgType}]: ${msg}`);
+			// An async hook's rejection is observed and dropped: the debug channel is the one it would be told on
+			observeRejection(this._callDebugMessage(`[${this._msgType}]: ${msg}`));
 		}
 	}
 
@@ -212,7 +237,8 @@ export class DAPBase {
 	 */
 	debugProtocol(packet: string): void {
 		if (this._callDebugProtocol) {
-			this._callDebugProtocol(`[${this._msgType}]: ${packet}`);
+			// An async hook's rejection is observed, and reported on the debug channel
+			observeRejection(this._callDebugProtocol(`[${this._msgType}]: ${packet}`), (reason) => this.debugMessage(`Error in user onProtocolMessage handler: ${reason}`));
 		}
 	}
 

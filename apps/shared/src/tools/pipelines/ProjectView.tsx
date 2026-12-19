@@ -166,12 +166,6 @@ export interface IProjectViewProps {
 	/** When true, the canvas is fully read-only: editing, saving, and run/stop are disabled. */
 	isReadonly?: boolean;
 	/**
-	 * Whether the user has an active subscription for pipeline execution.
-	 * When false, play buttons show a lock overlay and the run button shows "Subscribe".
-	 * Defaults to true (ungated) when not provided.
-	 */
-	isSubscribed?: boolean;
-	/**
 	 * Raw STAMPED live events (header eventTime + seq) as received from the
 	 * server subscription — the host appends, sections absorb increments
 	 * (deduped on seq). Feeds live Trace/Flow/Log/Analyze and the DVR buffer.
@@ -306,7 +300,7 @@ function migrateViewMode(mode: string | undefined): ProjectViewMode {
 /** The prefs key behind the Cloud prompt's "Don't show again". */
 const CLOUD_CANVAS_PROMPT_DISMISSED_KEY = 'cloudCanvasPromptDismissed';
 
-const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, isSubscribed = true, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, liveLogEvents = [], runningBySource, openEventStream, fetchTimeline, deploy, review }) => {
+const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, liveLogEvents = [], runningBySource, openEventStream, fetchTimeline, deploy, review }) => {
 	// --- Local view state (initialized from props, managed locally) -----------
 
 	const [viewState, setViewState] = useState<ViewState>(() => ({
@@ -654,7 +648,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	 * rebuilt on the real DVR stream the moment the host provides one (and
 	 * on the live store again if the connection drops).
 	 */
-	const renderSections = (runKind: 'dev' | 'deploy'): ReactNode => (sources.length > 0 ? sources.map((src) => <SourcePanel key={`${projectId}.${src.id}.${runKind}.${openEventStream ? 'stream' : 'live'}`} source={src} runKind={runKind} projectId={projectId} liveEvents={runKind === 'dev' ? (liveBySource.get(src.id) ?? []) : []} openSession={openEventStream ? () => openEventStream({ source: src.id, runKind }) : () => liveStore(`${src.id}.${runKind}.${projectId}`).open()} fetchTimeline={fetchTimeline ? () => fetchTimeline({ source: src.id, runKind }) : null} liveTaskStatus={runKind === 'dev' ? statusMap[src.id] : undefined} liveRunActive={runKind === 'dev' && runningBySource ? isSourceRunning(runningBySource, src.id) : undefined} componentNames={componentNames} isSubscribed={isSubscribed} isReadonly={isReadonly} serverHost={serverHost} onCreateEndpointKey={onCreateEndpointKey} onOpenTool={onOpenTool} onPipelineAction={isReadonly ? undefined : handlePipelineAction} onOpenLink={handleOpenLink} params={exampleParams} lanes={src.lanes} />) : <div style={commonStyles.empty}>No source components found</div>);
+	const renderSections = (runKind: 'dev' | 'deploy'): ReactNode => (sources.length > 0 ? sources.map((src) => <SourcePanel key={`${projectId}.${src.id}.${runKind}.${openEventStream ? 'stream' : 'live'}`} source={src} runKind={runKind} projectId={projectId} liveEvents={runKind === 'dev' ? (liveBySource.get(src.id) ?? []) : []} openSession={openEventStream ? () => openEventStream({ source: src.id, runKind }) : () => liveStore(`${src.id}.${runKind}.${projectId}`).open()} fetchTimeline={fetchTimeline ? () => fetchTimeline({ source: src.id, runKind }) : null} liveTaskStatus={runKind === 'dev' ? statusMap[src.id] : undefined} liveRunActive={runKind === 'dev' && runningBySource ? isSourceRunning(runningBySource, src.id) : undefined} componentNames={componentNames} isReadonly={isReadonly} serverHost={serverHost} onCreateEndpointKey={onCreateEndpointKey} onOpenTool={onOpenTool} onPipelineAction={isReadonly ? undefined : handlePipelineAction} onOpenLink={handleOpenLink} params={exampleParams} lanes={src.lanes} />) : <div style={commonStyles.empty}>No source components found</div>);
 
 	const panels = {
 		design: {
@@ -695,7 +689,6 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 								onOpenTool={onOpenTool}
 								isConnected={isConnected}
 								cloudConnectionConfigured={cloudConnectionConfigured}
-								isSubscribed={isSubscribed}
 								initialViewport={viewState.viewport}
 								isDirty={isReadonly ? false : isDirty}
 								isNew={isReadonly ? false : isNew}
@@ -758,7 +751,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 					isDirty={isDirty}
 					isNew={isNew}
 					packagePending={packagePending}
-					artifactContext={{ servicesJson, handleValidatePipeline: handleValidate, isConnected, isSubscribed, serverHost, ...(onOpenLink ? { onOpenLink } : {}) }}
+					artifactContext={{ servicesJson, handleValidatePipeline: handleValidate, isConnected, serverHost, ...(onOpenLink ? { onOpenLink } : {}) }}
 				/>
 			),
 		},

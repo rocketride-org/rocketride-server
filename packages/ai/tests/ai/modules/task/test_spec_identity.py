@@ -158,7 +158,9 @@ async def test_a_spelled_out_default_keeps_both_keys(catalog, engines):
     # The prompt's instructions left out, and written out at their default
     ts = _server()
     omitted = await _start(ts, _pipeline(project_id='omitted'))
-    spelled = await _start(ts, _pipeline(project_id='spelled', instructions=sharing.DEFAULTS['prompt']['instructions']))
+    spelled = await _start(
+        ts, _pipeline(project_id='spelled', instructions=sharing.DEFAULTS['rocketride.prompt']['instructions'])
+    )
 
     # Two controls on one engine, one configuration identity, one global key
     assert spelled is not omitted and spelled.task is omitted.task
@@ -168,10 +170,12 @@ async def test_a_spelled_out_default_keeps_both_keys(catalog, engines):
     # The opens still carry each spec's own stored config
     prompt = omitted.index_map.to_index('prompt_1')
     assert omitted.caller_config()[prompt] == {}
-    assert spelled.caller_config()[prompt] == {'instructions': sharing.DEFAULTS['prompt']['instructions']}
+    assert spelled.caller_config()[prompt] == {'instructions': sharing.DEFAULTS['rocketride.prompt']['instructions']}
 
     # Under the omitted spec's own project id the spelled-out spec is that control
-    again = await _start(ts, _pipeline(project_id='omitted', instructions=sharing.DEFAULTS['prompt']['instructions']))
+    again = await _start(
+        ts, _pipeline(project_id='omitted', instructions=sharing.DEFAULTS['rocketride.prompt']['instructions'])
+    )
     assert again is omitted
 
 
@@ -243,7 +247,7 @@ async def test_wiring_provider_source_and_avoid_mocks_each_move_the_engine_key(c
     rewired = copy.deepcopy(base)
     rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
     other_provider = copy.deepcopy(base)
-    other_provider['components'][1]['provider'] = 'local_tool'
+    other_provider['components'][1]['provider'] = 'rocketride.local_tool'
     other_source = copy.deepcopy(base)
     other_source['source'] = 'prompt_1'
     real_models = dict(copy.deepcopy(base), avoidMocks=True)

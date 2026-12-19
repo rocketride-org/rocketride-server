@@ -62,38 +62,38 @@ MODEL_LEAVES = ['model', 'custom.customModel', 'custom.modelTotalTokens', 'custo
 
 #: logical type -> (every param leaf path, the tool: false ones, the param keys reachable by default)
 SCHEMAS = {
-    'background_removal': (['birefnet-default.maxEdge', 'birefnet-hr.maxEdge'], [], ['maxEdge']),
-    'depth_estimate': (['maxEdge'], [], ['maxEdge']),
-    'detect': (['threshold', 'mmgdino.prompt'], [], ['threshold', 'prompt']),
-    'detect_segment': (
+    'rocketride.background_removal': (['birefnet-default.maxEdge', 'birefnet-hr.maxEdge'], [], ['maxEdge']),
+    'rocketride.depth_estimate': (['maxEdge'], [], ['maxEdge']),
+    'rocketride.detect': (['threshold', 'mmgdino.prompt'], [], ['threshold', 'prompt']),
+    'rocketride.detect_segment': (
         ['maxEdge', 'mask2former-instance.threshold', 'mask2former-semantic.threshold'],
         [],
         ['maxEdge', 'threshold'],
     ),
-    'pose_estimation': (['threshold', 'max_persons'], [], ['threshold', 'max_persons']),
-    'image_orient': (
+    'rocketride.pose_estimation': (['threshold', 'max_persons'], [], ['threshold', 'max_persons']),
+    'rocketride.image_orient': (
         ['margin', 'minFaces', 'confidenceWeight', 'minConfidence', 'detectSize', 'quality'],
         [],
         ['margin', 'minFaces', 'confidenceWeight', 'minConfidence', 'detectSize', 'quality'],
     ),
-    'caption': (['task'], [], ['task']),
-    'face_detection': (['threshold', 'emit_landmarks'], [], ['threshold', 'emit_landmarks']),
-    'image_vision_openai': (
+    'rocketride.caption': (['task'], [], ['task']),
+    'rocketride.face_detection': (['threshold', 'emit_landmarks'], [], ['threshold', 'emit_landmarks']),
+    'rocketride.image_vision_openai': (
         [*MODEL_LEAVES, 'systemPrompt', 'prompt'],
         [*MODEL_LEAVES, 'systemPrompt'],
         ['model', 'systemPrompt', 'prompt'],
     ),
-    'image_vision_gemini': (
+    'rocketride.image_vision_gemini': (
         [*MODEL_LEAVES, 'systemPrompt', 'prompt'],
         MODEL_LEAVES,
         ['model', 'systemPrompt', 'prompt'],
     ),
-    'image_vision_mistral': (
+    'rocketride.image_vision_mistral': (
         [*MODEL_LEAVES, 'systemPrompt', 'prompt'],
         MODEL_LEAVES,
         ['model', 'systemPrompt', 'prompt'],
     ),
-    'image_vision_ollama': (
+    'rocketride.image_vision_ollama': (
         [*MODEL_LEAVES, 'systemPrompt', 'prompt'],
         MODEL_LEAVES,
         ['model', 'systemPrompt', 'prompt'],
@@ -101,7 +101,7 @@ SCHEMAS = {
 }
 
 #: The services a release engine drops (``debug`` capability): their schema is checked in a debug build only.
-DEBUG_ONLY = {'caption', 'face_detection'}
+DEBUG_ONLY = {'rocketride.caption', 'rocketride.face_detection'}
 
 #: A detect control on the open-vocabulary backend, whose branch carries the prompt.
 DETECT_OPEN_VOCAB = {'profile': 'mmgdino', 'mmgdino': {'prompt': 'person'}}
@@ -123,13 +123,13 @@ def test_the_schema_flags_exactly_the_per_call_knobs(logical_type):
 @pytest.mark.parametrize('logical_type', sorted(SCHEMAS))
 def test_the_control_config_refuses_every_param(logical_type):
     _require(logical_type)
-    stored = DETECT_OPEN_VOCAB if logical_type == 'detect' else {}
+    stored = DETECT_OPEN_VOCAB if logical_type == 'rocketride.detect' else {}
     # Ollama needs no key, and the OpenAI, Gemini and Mistral nodes' keys are their connections' (Agent Connections)
-    if logical_type.startswith('image_vision_') and logical_type not in (
-        'image_vision_ollama',
-        'image_vision_openai',
-        'image_vision_gemini',
-        'image_vision_mistral',
+    if logical_type.startswith('rocketride.image_vision_') and logical_type not in (
+        'rocketride.image_vision_ollama',
+        'rocketride.image_vision_openai',
+        'rocketride.image_vision_gemini',
+        'rocketride.image_vision_mistral',
     ):
         stored = {'apikey': 'k1'}
     assert_config_refuses(control_config(logical_type, stored), SCHEMAS[logical_type][2])
@@ -199,21 +199,21 @@ def _call(module: str, glb, params=None):
 
 
 def test_depth_estimate_resizes_each_call_to_its_own_edge():
-    glb, model = _control('depth_estimate', 'estimator')
+    glb, model = _control('rocketride.depth_estimate', 'estimator')
     _drive(_call('nodes.depth_estimate.IInstance', glb, {'maxEdge': 256}), _png(1024, 512))
     _drive(_call('nodes.depth_estimate.IInstance', glb, {'maxEdge': 512}), _png(1024, 512))
     assert [size for size, _ in model.calls] == [(256, 128), (512, 256)]
 
 
 def test_background_removal_resizes_each_call_to_its_own_edge():
-    glb, model = _control('background_removal', 'remover')
+    glb, model = _control('rocketride.background_removal', 'remover')
     _drive(_call('nodes.background_removal.IInstance', glb, {'maxEdge': 256}), _png(1024, 512))
     _drive(_call('nodes.background_removal.IInstance', glb, {'maxEdge': 512}), _png(1024, 512))
     assert [size for size, _ in model.calls] == [(256, 128), (512, 256)]
 
 
 def test_detect_sends_each_call_its_own_prompt_and_threshold():
-    glb, model = _control('detect', 'detector', DETECT_OPEN_VOCAB)
+    glb, model = _control('rocketride.detect', 'detector', DETECT_OPEN_VOCAB)
     model.backend = glb.config.engine
     for params in ({}, {'prompt': 'car . dog', 'threshold': 0.7}):
         instance = _call('nodes.detect.IInstance', glb, params)
@@ -226,7 +226,7 @@ def test_detect_sends_each_call_its_own_prompt_and_threshold():
 
 
 def test_detect_refuses_a_prompt_that_names_no_class():
-    glb, model = _control('detect', 'detector', DETECT_OPEN_VOCAB)
+    glb, model = _control('rocketride.detect', 'detector', DETECT_OPEN_VOCAB)
     model.backend = glb.config.engine
     with pytest.raises(ValueError, match='requires a non-empty prompt') as refused:
         _call('nodes.detect.IInstance', glb, {'prompt': ' . , '}).beginInstance()
@@ -235,7 +235,7 @@ def test_detect_refuses_a_prompt_that_names_no_class():
 
 
 def test_detect_segment_sends_each_call_its_own_threshold_and_edge():
-    glb, model = _control('detect_segment', 'segmenter')
+    glb, model = _control('rocketride.detect_segment', 'segmenter')
     _drive(_call('nodes.detect_segment.IInstance', glb), _png())
     _drive(_call('nodes.detect_segment.IInstance', glb, {'threshold': 0.9, 'maxEdge': 512}), _png())
     assert [kwargs for _, kwargs in model.calls] == [
@@ -245,7 +245,7 @@ def test_detect_segment_sends_each_call_its_own_threshold_and_edge():
 
 
 def test_pose_estimation_sends_each_call_its_own_threshold_and_cap():
-    glb, model = _control('pose_estimation', 'pose_estimator')
+    glb, model = _control('rocketride.pose_estimation', 'pose_estimator')
     _drive(_call('nodes.pose_estimation.IInstance', glb), _png())
     _drive(_call('nodes.pose_estimation.IInstance', glb, {'threshold': 0.6, 'max_persons': 3}), _png())
     assert [kwargs for _, kwargs in model.calls] == [
@@ -334,9 +334,18 @@ DRIVERS = {
 }
 
 
+#: node folder -> the node's name (its folder is llm_vision_*, its name image_vision_*)
+VISION_NODES = {
+    'llm_vision_openai': 'rocketride.image_vision_openai',
+    'llm_vision_gemini': 'rocketride.image_vision_gemini',
+    'llm_vision_mistral': 'rocketride.image_vision_mistral',
+    'llm_vision_ollama': 'rocketride.image_vision_ollama',
+}
+
+
 def _vision_config(node: str):
     """The control's config of a vision LLM node."""
-    return control_config(node.replace('llm_vision_', 'image_vision_'), DRIVERS[node][0])
+    return control_config(VISION_NODES[node], DRIVERS[node][0])
 
 
 class _Chat(ChatBase):

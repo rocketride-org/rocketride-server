@@ -129,6 +129,10 @@ class AVIReader(ABC):
                 if not value:
                     continue
 
+                # Keep the last line: on a failed decode it is ffmpeg's reason,
+                # which stop() puts in the stream's error
+                self._last_info = value
+
                 try:
                     self.onInfo(value)  # Call the callback with the read data
                 except Exception as e:
@@ -314,8 +318,10 @@ class AVIReader(ABC):
         self._exit_code = 0
         self._ended_by_consumer = False
 
-        # New stream - restart the decoded-output byte count
+        # New stream - restart the decoded-output byte count, and forget the
+        # previous stream's last ffmpeg message
         self._bytes_read = 0
+        self._last_info = ''
 
         # Capture errors from the background _data_process thread so they
         # can be re-raised on the pipe thread when stop() is called
@@ -354,7 +360,17 @@ class AVIReader(ABC):
 
     def stop(self):
         """
-        Clean up resources and wait for thread to finish.
+        End the stream: wait for ffmpeg and the reader threads, then release everything.
+
+        A stream whose decoder failed is a failed stream, so after the cleanup
+        this raises rather than returning as if the input decoded to nothing.
+
+        Raises:
+            Exception: The first error the data callback raised on the data thread.
+            RuntimeError: ffmpeg exited nonzero by itself (it could not read or
+                decode the input); its last stderr line is in the message. An exit
+                the consumer caused (``end_decoding``) or this method's own kill
+                after the wait timed out is not reported here.
         """
         debug(f'[Reader] Stopping {self._name}')
 
@@ -362,6 +378,10 @@ class AVIReader(ABC):
         if not self._started:
             return
         self._started = False
+
+        # Set when this method kills an ffmpeg that did not finish in time: its
+        # nonzero exit is then this method's doing, not a decode failure
+        killed_here = False
 
         # Now, if we are writing to a cache file, we need to process the
         # everything we gathered
@@ -389,6 +409,7 @@ class AVIReader(ABC):
                     self._ffmpeg_process.wait(timeout=15)
                 except subprocess.TimeoutExpired:
                     self._ffmpeg_process.kill()
+                    killed_here = True
 
         # Wait for data thread to finish reading ffmpeg stdout
         if self._watch_thread and self._watch_thread.is_alive():
@@ -432,6 +453,14 @@ class AVIReader(ABC):
         # so the exception propagates back to C++ and surfaces as a task error.
         if self._error is not None:
             raise self._error
+
+        # ffmpeg exited nonzero by itself: it could not read or decode the input,
+        # so the stream produced nothing (or only part of it). Reported here, on
+        # the pipe thread, so the object fails instead of completing empty. The
+        # watcher thread was joined above, so the exit code is final
+        if self._exit_code != 0 and not self._ended_by_consumer and not killed_here:
+            reason = f': {self._last_info}' if self._last_info else ''
+            raise RuntimeError(f'[Reader] {self._name} failed with exit code {self._exit_code}{reason}')
 
     def write(self, buffer: bytes):
         """Send buffer to FFmpeg for decoding."""

@@ -1,7 +1,7 @@
 {
 	"title": "File Store Source",
 	"version": "1.0.0",
-	"protocol": "filestore_source://",
+	"protocol": "rocketride.filestore_source://",
 	"classType": ["source"],
 	"sourceKind": "scan",
 	"capabilities": ["noinclude"],

@@ -100,6 +100,8 @@ class _Writer:
         self.last_offered_seq = chapter
         self.chapter_begin_seq = chapter
         self.appended: list = []
+        # Open: the forward appends through it without resolving it again
+        self.is_live = True
 
     def append(self, event) -> None:
         self.appended.append(event)
@@ -1025,8 +1027,226 @@ async def test_a_server_stop_completes_the_live_runs_recordings_first_and_goes_o
         order.append('egress')
 
     monkeypatch.setattr(task_server_module, 'end_live_runs', end_runs)
-    ts._stop_egress = stop_egress
+    ts._stop_doors = stop_egress
 
     await asyncio.wait_for(ts.shutdown(), 5)
 
     assert order == ['runs', 'egress']
+
+
+# =============================================================================
+# ONE WRITER PER STREAM: SHARED WHILE LIVE, NEVER APPENDED TO ONCE CLOSED
+# =============================================================================
+
+
+class _StreamWriter(_Writer):
+    """A run-log writer registered on a control's stream, live or closed as a test sets it; a closed one drops appends."""
+
+    def __init__(self, control, chapter: int, *, live: bool = True) -> None:
+        from ai.modules.task import run_log
+
+        super().__init__(chapter)
+        self.key = run_log.continuum_key(
+            control.owner, control.project_id, control.source, control.run_kind, control.pinned_version
+        )
+        self.is_live = live
+        self.is_opening = False
+        self.is_ending = False
+
+    def append(self, event) -> None:
+        """Recorded while live; dropped once closed, as ``RunLogWriter.append`` drops it."""
+        if self.is_live:
+            super().append(event)
+
+    async def wait_opened(self) -> bool:
+        """Its open is not in flight: whether it is open."""
+        return self.is_live
+
+
+@pytest.mark.asyncio
+async def test_an_engine_appends_through_another_engines_live_writer_of_the_stream(catalog, engines, monkeypatch):
+    """The stream has one writer: another engine's live one is shared, and this engine numbers above what it recorded."""
+    from ai.modules.task import run_log
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    other = _StreamWriter(control, 40)
+    monkeypatch.setattr(run_log, 'WRITERS', {other.key: other})
+
+    assert await asyncio.wait_for(engine._shared_run_log(control.key), 5) is other
+    assert engine.build_event('apaevt_task', body={'action': 'x'}, id=engine.id)['body']['logSeq'] == 41
+
+
+@pytest.mark.asyncio
+async def test_an_engine_tearing_down_still_appends_through_its_own_writer(catalog, engines, monkeypatch):
+    """Its own writer of the stream, opened for another control and still open, is this control's too."""
+    from ai.modules.task import run_log
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    own = _StreamWriter(control, 40)
+    own.is_ending = True
+    monkeypatch.setattr(run_log, 'WRITERS', {own.key: own})
+    engine._run_logs['another-control-of-the-stream'] = own
+
+    assert await asyncio.wait_for(engine._run_log_for(control.key), 5) is own
+    assert engine._run_logs[control.key] is own
+
+
+@pytest.mark.asyncio
+async def test_an_engine_whose_own_writer_of_the_stream_is_closing_records_nothing_more_and_opens_nothing(
+    catalog, engines, monkeypatch
+):
+    """Its teardown is closing its own writer of the stream: an event for another control of that stream is not logged, and no writer is opened."""
+    from ai.modules.task import run_log
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    own = _StreamWriter(control, 40, live=False)
+    engine._run_logs['another-control-of-the-stream'] = own
+    opened = []
+
+    async def open_run_log(key):
+        """A writer opened for the control: what the teardown's clear would leave never ended."""
+        opened.append(key)
+        return _Writer(41)
+
+    engine._open_run_log = open_run_log
+
+    # Closing and still registered (its seal and upload in flight), then torn down and deregistered: neither opens one
+    monkeypatch.setattr(run_log, 'WRITERS', {own.key: own})
+    assert await asyncio.wait_for(engine._run_log_for(control.key), 5) is None
+    run_log.WRITERS.clear()
+    assert await asyncio.wait_for(engine._run_log_for(control.key), 5) is None
+    assert opened == [] and control.key not in engine._run_logs
+
+
+@pytest.mark.asyncio
+async def test_an_event_whose_shared_writer_closes_while_its_writers_are_resolved_lands_in_the_next_writer(
+    catalog, engines, monkeypatch
+):
+    """Another engine's writer, resolved for one holder, closes while the next holder's writer opens: the event is not dropped with it."""
+    from ai.modules.task import run_log
+
+    ts = _server()
+    first = await _start(ts, _pipeline())
+    second = await _start(ts, _copy())
+    engine = first.task
+    assert second.task is engine
+    ts.broadcast_task_event = AsyncMock()
+
+    # The first holder's stream is held by another engine's live writer: shared, not opened beside
+    previous = _StreamWriter(first, 40)
+    monkeypatch.setattr(run_log, 'WRITERS', {previous.key: previous})
+    following = _StreamWriter(first, 40)
+    second_writer = _StreamWriter(second, 3)
+    order = []
+
+    async def open_run_log(key):
+        """The second holder's writer opens while the previous run of the first one's stream ends; then the first's opens."""
+        order.append(key)
+        if key == second.key:
+            # The previous run ends while this open awaits: its writer closes and leaves the registry
+            await asyncio.sleep(0)
+            previous.is_live = False
+            run_log.WRITERS.pop(previous.key, None)
+            writer = second_writer
+        else:
+            writer = following
+            run_log.WRITERS[following.key] = following
+        engine._run_logs[key] = writer
+        return writer
+
+    engine._open_run_log = open_run_log
+
+    line = engine.build_event('output', body={'category': 'console', 'output': 'one'})
+    await asyncio.wait_for(engine._forward_task_event(EVENT_TYPE.OUTPUT, line), 5)
+
+    # Recorded in the stream's next writer, numbered above the previous run; nothing went to the closed one
+    assert previous.appended == []
+    assert [event['body']['output'] for event in following.appended] == ['one']
+    assert following.appended[0]['body']['logSeq'] > 40
+    assert [event['body']['output'] for event in second_writer.appended] == ['one']
+    # The first holder's writer was resolved (shared) before the second's opened, and opened once that one closed
+    assert order == [second.key, first.key]
+
+
+# =============================================================================
+# THE TEARDOWN ENDS EVERY WRITER IT HAS, AND OPENS NONE WHILE IT ENDS THEM
+# =============================================================================
+
+
+class _EndingWriter(_StreamWriter):
+    """This engine's own writer of a control's stream: counts its run ends, and lets a test act while one awaits."""
+
+    def __init__(self, control, chapter: int, while_ending=None) -> None:
+        super().__init__(control, chapter)
+        self.ended = 0
+        self.while_ending = while_ending
+
+    def mark_ending(self) -> None:
+        """The engine's teardown has begun (``RunLogWriter.mark_ending``)."""
+        self.is_ending = True
+
+    async def end_run(self, outcome, exit_message='', reason=None) -> bool:
+        """The run's end: counted, then what the test does while the seal and upload would await, then closed."""
+        self.ended += 1
+        if self.while_ending is not None:
+            await self.while_ending()
+        self.is_live = False
+        return True
+
+
+@pytest.mark.asyncio
+async def test_a_writer_the_teardown_would_open_while_ending_its_run_logs_is_never_opened(
+    catalog, engines, monkeypatch
+):
+    """A control's first logged event arrives while the teardown ends another control's run, and after: no writer opens.
+
+    The second control only drains the engine (its spec moved elsewhere), so the engine's own final events never
+    reach it and its writer is not open when the teardown starts ending its run logs; its requests' events still
+    do. A writer opened for them then would be dropped by the teardown's clear without its run ever being ended.
+    """
+    from ai.modules.task import run_log
+
+    from .test_task_engine_sharing import _crash
+
+    ts = _server()
+    first = await _start(ts, _pipeline())
+    second = await _start(ts, _copy())
+    engine = first.task
+    assert second.task is engine
+    ts.broadcast_task_event = AsyncMock()
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    # The second control drains this engine: the engine's own events (its status, output, lifecycle) skip it
+    engine._finishing_only = lambda key: key == second.key
+    opened = []
+    resolved = []
+
+    async def open_run_log(key):
+        """The open's registration, as ``_open_run_log`` makes it: a writer only the teardown's end loop ends."""
+        writer = _EndingWriter(second if key == second.key else first, 3)
+        opened.append(writer)
+        engine._run_logs[key] = writer
+        return writer
+
+    async def second_controls_event():
+        """The second control's request event, resolved (``_forward_task_event`` Step 3) while the first's run ends."""
+        resolved.append(await asyncio.wait_for(engine._run_log_for(second.key), 5))
+
+    first_writer = _EndingWriter(first, 40, while_ending=second_controls_event)
+    engine._run_logs[first.key] = first_writer
+    engine._open_run_log = open_run_log
+
+    await asyncio.wait_for(_crash(engine), 5)
+    # After the teardown's clear, another of its events
+    resolved.append(await asyncio.wait_for(engine._run_log_for(second.key), 5))
+
+    # The first control's run ended once; nothing was opened for the second, during the end loop or after it
+    assert first_writer.ended == 1
+    assert resolved == [None, None]
+    assert [writer for writer in opened if not writer.ended] == []
+    assert engine._run_logs == {}

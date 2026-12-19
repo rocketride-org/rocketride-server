@@ -80,7 +80,7 @@ export interface SettingsPayload {
  *  pull covers open-with-args racing the realm attach, push covers an
  *  already-open page). */
 export interface SettingsOpenArgs {
-	/** Settings section to activate (e.g. 'deployment', 'environment'). */
+	/** Settings section to activate (e.g. 'deployment', 'account:billing'). */
 	focus?: string;
 	/** Auth-failure banner text, when opened because a connection was rejected. */
 	authError?: string;

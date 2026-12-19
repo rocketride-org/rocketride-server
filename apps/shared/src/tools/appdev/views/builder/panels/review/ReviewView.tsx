@@ -65,6 +65,13 @@ export interface IReviewViewProps {
 	readOnly?: boolean;
 	/** What the thread is about, for the copy; 'app' by default. */
 	subject?: 'app' | 'pipeline';
+	/**
+	 * This view is on screen. A page that keeps it mounted while hidden (the
+	 * App Builder's PACKAGE stage) passes false then, and the build-log
+	 * viewer is closed so its Modal does not keep the keyboard. The reply
+	 * draft stays. Default true.
+	 */
+	active?: boolean;
 }
 
 /** The version filter: one registry version, or the whole thread. */
@@ -345,7 +352,7 @@ export function formatAt(epochSeconds: number): string {
  *
  * @param props - See {@link IReviewViewProps}.
  */
-export const ReviewView: React.FC<IReviewViewProps> = ({ host, readOnly, subject = 'app' }) => {
+export const ReviewView: React.FC<IReviewViewProps> = ({ host, readOnly, subject = 'app', active = true }) => {
 	// ── Data — loaded through the host adapter ───────────────────────────
 	// null = first load in flight; [] = loaded and empty.
 	const [history, setHistory] = useState<AppHistoryEntry[] | null>(null);
@@ -389,6 +396,11 @@ export const ReviewView: React.FC<IReviewViewProps> = ({ host, readOnly, subject
 		logRequest.current += 1;
 		setLogFor(null);
 	}, []);
+
+	// Hidden: no build-log Modal holding the keyboard behind the stage on screen.
+	useEffect(() => {
+		if (!active) closeBuildLog();
+	}, [active, closeBuildLog]);
 
 	/** Batched refresh: the history stream and the version rail. Only the
 	 *  newest refresh commits: the mount load finishing after a reply's or a

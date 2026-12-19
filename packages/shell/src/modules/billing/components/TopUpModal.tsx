@@ -79,6 +79,20 @@ const S = {
 // PROPS
 // =============================================================================
 
+/**
+ * The purchase status of a pack paid on Stripe's Checkout page instead of with
+ * a card on file: the page has been opened, and the tokens arrive when Stripe
+ * confirms the payment.
+ */
+export const TOPUP_OPENED_CHECKOUT = 'opened_checkout';
+
+/**
+ * How the server's refusal of a card-on-file purchase begins when the org has
+ * no card on file (the SaaS extension's own sentence). The purchase then goes
+ * to Stripe's Checkout page.
+ */
+export const NO_CARD_ON_FILE = 'No payment method on file';
+
 /** Props for the TopUpModal component. */
 export interface TopUpModalProps {
 	/** All plans from app_prices -- the modal filters to kind='topup'. */
@@ -139,6 +153,9 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 				setSuccess(true);
 				// Auto-close after a brief success display
 				setTimeout(() => onClose(), 1500);
+			} else if (result.status === TOPUP_OPENED_CHECKOUT) {
+				// Paid on Stripe's page: nothing more to do here.
+				onClose();
 			} else if (result.status === 'requires_action') {
 				// 3DS required -- for now show a message; full inline handling is future work
 				setError('Your card requires additional verification. Please try using the Stripe billing portal.');
