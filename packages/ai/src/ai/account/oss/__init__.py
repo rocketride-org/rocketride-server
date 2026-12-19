@@ -42,6 +42,7 @@ The single authenticated identity is a local "Developer" user who belongs to
 a synthetic ``local`` organisation and team with full admin permissions.
 """
 
+import asyncio
 import hmac
 import os
 from depends import depends as _depends
@@ -243,7 +244,7 @@ class Account(AccountBase):
             info.apps = [*info.apps, *tiles]
         return info
 
-    async def _assemble_apps(self) -> List[Dict]:
+    async def _assemble_apps(self, *, coalesce: bool = True) -> List[Dict]:
         """The full OSS app list — registry-only (single source of truth).
 
         Built-ins are seeded into the deployment registry at init
@@ -255,11 +256,39 @@ class Account(AccountBase):
         everything is free; ``onDesktop`` is the local user's stored desktop,
         seeded with this whole inventory on the first sign-in.
 
+        Concurrent callers on the same event loop coalesce onto one in-flight
+        assembly when ``coalesce`` is True so bursts of HTTP/WebSocket connects
+        do not stack full registry scans behind each other. Explicit post-mutation
+        refreshes pass ``coalesce=False`` to start a fresh scan and replace the
+        in-flight slot.
+
         Raises:
             InventoryUnavailableError: The registry did not answer. Distinct
                 from an empty inventory so no caller seeds a desktop from an
                 outage; the first successful assembly seeds.
         """
+        loop = asyncio.get_running_loop()
+        if coalesce:
+            inflight = getattr(self, '_assemble_apps_inflight', None)
+            if inflight is not None and inflight[0] is loop and not inflight[1].done():
+                return [dict(entry) for entry in await asyncio.shield(inflight[1])]
+
+        task: asyncio.Task[List[Dict]]
+
+        async def _run() -> List[Dict]:
+            try:
+                return await self._assemble_apps_fresh()
+            finally:
+                if getattr(self, '_assemble_apps_inflight', None) == (loop, task):
+                    self._assemble_apps_inflight = None
+
+        task = loop.create_task(_run())
+        task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        self._assemble_apps_inflight = (loop, task)
+        return [dict(entry) for entry in await asyncio.shield(task)]
+
+    async def _assemble_apps_fresh(self) -> List[Dict]:
+        """Run one uncoalesced OSS app assembly from the publish registry and desktop."""
         from ai.account.app_deploy import resolve_app_pins
 
         try:
@@ -645,7 +674,7 @@ class Account(AccountBase):
         Returns:
             List of all app manifest dicts.
         """
-        return await self._assemble_apps()
+        return await self._assemble_apps(coalesce=False)
 
     # =========================================================================
     # HANDLE ACCOUNT — the commands OSS answers

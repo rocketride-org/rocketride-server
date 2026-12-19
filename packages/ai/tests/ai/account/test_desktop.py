@@ -557,6 +557,68 @@ async def test_oss_login_assembly_empty_inventory_still_seeds(monkeypatch):
     assert await acct._desktop_backend().read('local', 'local') == []
 
 
+@pytest.mark.asyncio
+async def test_oss_assemble_apps_coalesces_concurrent_calls(monkeypatch):
+    import asyncio
+    from ai.account import app_deploy
+    from ai.account.oss import Account
+
+    calls = 0
+    started = asyncio.Event()
+    release = asyncio.Event()
+    fail_mode = {'fail': False}
+
+    async def pins(org_id, team_id, teams, strict=False):
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        if fail_mode['fail']:
+            raise RuntimeError('registry down')
+        return [{'id': 'rocketride.playground'}]
+
+    monkeypatch.setattr(app_deploy, 'resolve_app_pins', pins)
+    acct = Account.__new__(Account)
+    acct._desktop_backend_instance = FileDesktopBackend(MemoryStore())
+
+    # 1. Burst of 10 concurrent calls shares one resolve_app_pins walk.
+    t_first = asyncio.create_task(acct._assemble_apps())
+    await started.wait()
+    others = [asyncio.create_task(acct._assemble_apps()) for _ in range(9)]
+    # Cancelling the initiating caller must not break waiting callers.
+    t_first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t_first
+    release.set()
+    results = await asyncio.gather(*others)
+    assert calls == 1
+    assert all(r == [{'id': 'rocketride.playground', 'appStatus': 'free', 'onDesktop': True}] for r in results)
+    # Waiters receive independent dict copies.
+    results[0][0]['id'] = 'mutated'
+    assert results[1][0]['id'] == 'rocketride.playground'
+
+    # 2. Follow-up call runs fresh and propagates InventoryUnavailableError without sticking.
+    fail_mode['fail'] = True
+    with pytest.raises(InventoryUnavailableError):
+        await acct._assemble_apps()
+    assert calls == 2
+    fail_mode['fail'] = False
+    fresh = await acct._assemble_apps()
+    assert calls == 3
+    assert fresh == [{'id': 'rocketride.playground', 'appStatus': 'free', 'onDesktop': True}]
+
+    # 3. Post-mutation get_apps_for_user() bypasses an older in-flight scan.
+    started.clear()
+    release.clear()
+    t_old = asyncio.create_task(acct._assemble_apps())
+    await started.wait()
+    t_refresh = asyncio.create_task(acct.get_apps_for_user('local', []))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(t_old, t_refresh)
+    assert calls == 5
+
+
 # ---------------------------------------------------------------------------
 # PR #3385 round 2: the REAL OSS account path (the _Account double bypasses
 # decoration): no deadlock on the writes, no seed from a failed inventory
