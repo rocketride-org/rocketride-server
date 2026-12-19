@@ -93,6 +93,7 @@ Usage Patterns:
     ```
 """
 
+import codecs
 import json
 import asyncio
 from typing import Callable, Dict, Any, Optional
@@ -104,6 +105,8 @@ from . import TransportBase
 #: its longest line or after its partial wait (engLib/monitor/OutputSink.hpp). A '>' that starts a node line is
 #: escaped by the sink, so no node text can write it
 CUT_TAG = '>CUT*'
+_CUT_PIECE_PREFIX = b'>CUT*1*'
+_CUT_LAST_PREFIX = b'>CUT*0*'
 
 
 class TransportStdio(TransportBase):
@@ -646,6 +649,10 @@ class TransportStdio(TransportBase):
 
         try:
             self._debug_message(f'Starting to read {stream_name} stream')
+            # Incremental UTF-8 decoder across >CUT*1* .. >CUT*0* pieces so a
+            # multi-byte character split by the sink's 64 KiB cap or 200 ms
+            # flush reassembles intact instead of failing UTF-8 decode.
+            cut_decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
 
             while not stream.at_eof():
                 try:
@@ -669,16 +676,16 @@ class TransportStdio(TransportBase):
                     # newline the sink ended it with: the node's line goes on
                     # in the next piece, and a value the cut split is read
                     # across the two, its blanks included
-                    data_str = line.decode('utf-8')
-                    if data_str.startswith(CUT_TAG) and data_str.endswith('\n'):
-                        data_str = data_str[:-1]
+                    if line.startswith(_CUT_PIECE_PREFIX):
+                        payload = line[len(_CUT_PIECE_PREFIX) :].removesuffix(b'\n')
+                        data_str = f'>CUT*1*{cut_decoder.decode(payload, final=False)}'
+                    elif line.startswith(_CUT_LAST_PREFIX):
+                        payload = line[len(_CUT_LAST_PREFIX) :].removesuffix(b'\n')
+                        data_str = f'>CUT*0*{cut_decoder.decode(payload, final=True)}'
                     else:
-                        data_str = data_str.rstrip()
+                        data_str = line.decode('utf-8', errors='replace').rstrip()
                     await self._process_message(stream_name, data_str)
 
-                except UnicodeDecodeError:
-                    self._debug_message(f'Unicode decode error on {stream_name}, skipping line')
-                    continue
                 except Exception as e:
                     self._debug_message(f'Error processing {stream_name} message: {e}')
                     continue
