@@ -379,6 +379,44 @@ def test_trigger_webhook_enforces_total_wall_clock_timeout_on_dripping_body():
                 self.send_header('Content-Length', str(len(gz_payload)))
                 self.end_headers()
                 _drip(self, gz_payload)
+            elif self.path.endswith('/drip-chunk-ext'):
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
+                try:
+                    self.wfile.write(b'c;ext=')
+                    self.wfile.flush()
+                except OSError:
+                    return
+                _drip(self, b'a' * 20)
+                try:
+                    self.wfile.write(b'\r\n{"ok": true}\r\n0\r\n\r\n')
+                    self.wfile.flush()
+                except OSError:
+                    return
+            elif self.path.endswith('/drip-chunk-trailer'):
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
+                try:
+                    self.wfile.write(b'c\r\n{"ok": true}\r\n0\r\n')
+                    self.wfile.flush()
+                except OSError:
+                    return
+                for _ in range(20):
+                    time.sleep(0.08)
+                    try:
+                        self.wfile.write(b'X-Drip: a\r\n')
+                        self.wfile.flush()
+                    except OSError:
+                        return
+                try:
+                    self.wfile.write(b'\r\n')
+                    self.wfile.flush()
+                except OSError:
+                    return
             elif self.path.endswith('/drip-close'):
                 body = b'"' + b'x' * 8 + b'"'
                 self.send_response(200)
@@ -425,7 +463,7 @@ def test_trigger_webhook_enforces_total_wall_clock_timeout_on_dripping_body():
     base = f'http://127.0.0.1:{server.server_address[1]}'
     http = n8n_client.open_http_session()
     try:
-        for path in ('drip-len', 'drip-chunk-multi', 'drip-gzip'):
+        for path in ('drip-len', 'drip-chunk-multi', 'drip-gzip', 'drip-chunk-ext', 'drip-chunk-trailer'):
             t0 = time.monotonic()
             with pytest.raises(ValueError, match='ReadTimeout'):
                 n8n_client.trigger_webhook(http, base, path, {'data': 'hi'}, timeout=0.6)
@@ -452,7 +490,9 @@ def test_trigger_webhook_enforces_total_wall_clock_timeout_on_dripping_body():
 
         # Fast compressed, chunked+compressed, and plain responses decode cleanly on the reused session
         assert n8n_client.trigger_webhook(http, base, 'fast-gzip', {'data': 'hi'}, timeout=2.0) == {'gzip': True}
-        assert n8n_client.trigger_webhook(http, base, 'fast-chunked-gzip', {'data': 'hi'}, timeout=2.0) == {'gzip': True}
+        assert n8n_client.trigger_webhook(http, base, 'fast-chunked-gzip', {'data': 'hi'}, timeout=2.0) == {
+            'gzip': True
+        }
         assert n8n_client.trigger_webhook(http, base, 'fast', {'data': 'hi'}, timeout=2.0) == {'ok': True}
     finally:
         http.close()

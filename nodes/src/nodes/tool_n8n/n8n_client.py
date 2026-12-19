@@ -97,14 +97,40 @@ def _translate_urllib3_error(exc: Exception) -> Exception:
     return _requests_error(('ConnectionError',), name)
 
 
+class _DeadlineSocket:
+    """Proxy over a live socket that shrinks its timeout to a shared wall-clock deadline before each read."""
+
+    def __init__(self, sock: Any, deadline: float) -> None:
+        self._sock = sock
+        self._deadline = deadline
+
+    def _bound(self) -> None:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('Read timed out.')
+        self._sock.settimeout(remaining)
+
+    def recv_into(self, *args: Any, **kwargs: Any) -> Any:
+        self._bound()
+        return self._sock.recv_into(*args, **kwargs)
+
+    def recv(self, *args: Any, **kwargs: Any) -> Any:
+        self._bound()
+        return self._sock.recv(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._sock, name)
+
+
 def _read_response_with_deadline(resp: Any, deadline: float) -> None:
     """Read a streamed response body under one wall-clock deadline and close it cleanly.
 
     ``requests`` applies ``timeout=`` per socket read rather than to the whole
     response, so a server dripping bytes faster than the timeout would keep the
-    call open indefinitely. Shrinking the underlying socket timeout to the
-    remaining budget before each wire-level ``read1`` bounds the total wait across
-    Content-Length, chunked, and compressed responses alike.
+    call open indefinitely. Wrapping the buffered reader's underlying socket so
+    every ``recv``/``recv_into`` shrinks its timeout to the remaining budget
+    bounds Content-Length, chunked (including extensions and trailers), and
+    compressed responses alike.
     """
     resp_cls = getattr(requests, 'Response', None)
     if not (isinstance(resp_cls, type) and isinstance(resp, resp_cls)):
@@ -120,6 +146,13 @@ def _read_response_with_deadline(resp: Any, deadline: float) -> None:
     except ImportError:
         Urllib3HTTPError = ()  # type: ignore[assignment]
 
+    fp_raw = getattr(getattr(getattr(raw, '_fp', None), 'fp', None), 'raw', None)
+    orig_fp_sock = getattr(fp_raw, '_sock', None) if fp_raw is not None else None
+    wrapped_fp_sock = False
+    if fp_raw is not None and orig_fp_sock is not None and hasattr(orig_fp_sock, 'settimeout'):
+        fp_raw._sock = _DeadlineSocket(orig_fp_sock, deadline)
+        wrapped_fp_sock = True
+
     buf = bytearray()
     try:
         while True:
@@ -127,12 +160,10 @@ def _read_response_with_deadline(resp: Any, deadline: float) -> None:
             if remaining <= 0:
                 raise _requests_error(('ReadTimeout', 'Timeout'), 'Read timed out.')
             try:
-                sock = getattr(getattr(raw, '_connection', None), 'sock', None)
-                if sock is None:
-                    # Connection: close / HTTP/1.0 detaches raw._connection.sock; live socket stays on _fp.
-                    sock = getattr(getattr(getattr(getattr(raw, '_fp', None), 'fp', None), 'raw', None), '_sock', None)
-                if sock is not None:
-                    sock.settimeout(remaining)
+                if not wrapped_fp_sock:
+                    sock = getattr(getattr(raw, '_connection', None), 'sock', None)
+                    if sock is not None:
+                        sock.settimeout(remaining)
                 chunk = raw.read1(_READ_CHUNK_SIZE, decode_content=False)
             except TimeoutError:
                 raise _requests_error(('ReadTimeout', 'Timeout'), 'Read timed out.') from None
@@ -141,6 +172,8 @@ def _read_response_with_deadline(resp: Any, deadline: float) -> None:
             except (OSError, Urllib3HTTPError) as exc:
                 raise _translate_urllib3_error(exc) from None
             if not chunk:
+                if time.monotonic() > deadline:
+                    raise _requests_error(('ReadTimeout', 'Timeout'), 'Read timed out.')
                 break
             buf.extend(chunk)
         if buf:
@@ -162,6 +195,9 @@ def _read_response_with_deadline(resp: Any, deadline: float) -> None:
         raise
     else:
         resp.close()
+    finally:
+        if wrapped_fp_sock:
+            fp_raw._sock = orig_fp_sock
 
 
 class SystemTrustAdapter(HTTPAdapter):
