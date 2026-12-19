@@ -201,7 +201,7 @@ def _team_id_corpus():
 
 def test_the_engine_and_the_server_refuse_the_same_team_id_words():
     # The non-live agreement check: rocketlib's word rule against the server's own resolver, one corpus
-    from ai.modules.task.door_scope import WORD_TEAM_ID, ScopeRefused, scope_word
+    from ai.doors.scope import WORD_TEAM_ID, ScopeRefused, scope_word
 
     disagreements, answers = [], set()
     for word in _team_id_corpus():

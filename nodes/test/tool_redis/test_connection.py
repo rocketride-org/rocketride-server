@@ -72,7 +72,7 @@ def built(monkeypatch):
 def _node(stored: dict) -> IGlobal:
     """The node's IGlobal on ``stored`` (the stored, path-addressed tree), resolved by the engine's schema."""
     node = IGlobal()
-    node.glb = SimpleNamespace(connConfig=stored, logicalType='tool_redis', id='redis_1')
+    node.glb = SimpleNamespace(connConfig=stored, logicalType='rocketride.tool_redis', id='redis_1')
     return node
 
 
@@ -363,7 +363,7 @@ def test_the_save_time_check_leaves_the_connections_host_and_tls_to_the_start(mo
     validator = IValidator()
     validator.glb = SimpleNamespace(
         connConfig={**ON_CONNECTION, 'host': 'rediss://user:secret@redis.example', 'use_tls': False},
-        logicalType='tool_redis',
+        logicalType='rocketride.tool_redis',
     )
     validator.validateConfig()
     assert warnings == []

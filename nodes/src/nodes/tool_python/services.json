@@ -1,7 +1,7 @@
 {
 	"title": "Python",
 	"version": "1.0.0",
-	"protocol": "tool_python://",
+	"protocol": "rocketride.tool_python://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

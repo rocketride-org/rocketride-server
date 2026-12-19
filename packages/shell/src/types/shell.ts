@@ -150,12 +150,11 @@ export interface ShellConnectionEventMap {
 	'shell:event': { event: DAPMessage };
 
 	/**
-	 * Server-pushed account update (e.g. subscription change, profile edit,
-	 * environment variable change).
+	 * Server-pushed account update (e.g. subscription change, profile edit).
 	 *
 	 * Triggered by the `apaext_account` DAP event. The payload is the
 	 * updated `ConnectResult` containing identity, organizations, teams,
-	 * envKeys, and subscription status.
+	 * and subscription status.
 	 */
 	'shell:accountUpdate': ConnectResult;
 
@@ -345,7 +344,9 @@ export interface ShellConnectionEventMap {
 	/**
 	 * Request the shell open a built-in overlay (e.g. from a guest app's
 	 * profile/account menu, which can't render the shell's overlays directly).
-	 * The `id` selects which overlay to show.
+	 * The `id` selects which overlay to show. 'environment' stays in the
+	 * frozen type, but stored environment variables are removed: a request
+	 * for it opens nothing.
 	 */
 	'shell:openOverlay': {
 		id: 'account' | 'settings' | 'environment';
@@ -452,7 +453,7 @@ export interface IConnectionManager {
 	 * Returns the cached `ConnectResult` from the most recent successful
 	 * authentication, or `null` if never connected.
 	 *
-	 * Contains identity, organizations, teams, envKeys, subscription status.
+	 * Contains identity, organizations, teams, subscription status.
 	 */
 	getAccountInfo(): unknown | null;
 

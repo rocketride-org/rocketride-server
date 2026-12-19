@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "answer_documents://",
+	"protocol": "rocketride.answer_documents://",
 	//
 	// Required:
 	//		Class type of the node - what it does

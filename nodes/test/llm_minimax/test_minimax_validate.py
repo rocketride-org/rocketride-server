@@ -31,7 +31,7 @@ sys.path.insert(0, str(NODES_SRC))
 
 from llm_minimax import IValidator as minimax_validator  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_minimax'
+_LOGICAL_TYPE = 'rocketride.llm_minimax'
 
 
 @pytest.fixture

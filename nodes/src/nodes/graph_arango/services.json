@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "db_arango://",
+	"protocol": "rocketride.db_arango://",
 	//
 	// Required:
 	//		Class type of the node - what it does

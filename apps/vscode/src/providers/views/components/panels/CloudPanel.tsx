@@ -74,7 +74,7 @@ export interface CloudPanelProps {
 	probeUnreachable?: boolean;
 	/** Called on mount to probe the cloud server. Receives the cloud endpoint URL. */
 	onProbeServer?: (cloudUrl: string) => void;
-	/** Whether the user has an active subscription. When false, shows a subscribe button. */
+	/** Whether the org holds a platform plan (true when the server sells none). When false, shows a subscribe button. */
 	isSubscribed?: boolean;
 	/** Checkout callbacks -- when provided, CloudPanel renders the CheckoutModal itself. */
 	onFetchPlans?: () => Promise<CheckoutPlan[]>;
@@ -288,14 +288,14 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({ cloudSignedIn, cloudUser
 			{isSaas && cloudSignedIn && !pending?.signIn && !pending?.signOut && sessionMatchesTarget && isSubscribed === false && onFetchPlans && (
 				<div style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '14px 16px', borderRadius: 8, border: '1px solid var(--vscode-input-border, #444)', background: 'var(--vscode-editor-background)' }}>
 					<div style={{ flex: 1, fontSize: 13, lineHeight: 1.5, color: 'var(--rr-text-secondary)' }}>
-						You are currently not subscribed to the RocketRide Cloud. You will be able to run all your pipelines locally, but to run them in the cloud, or deploy pipelines to the cloud, requires a subscription.
+						You have no RocketRide plan. Runs need only tokens; a plan adds tokens and unlocks the developer tools.
 					</div>
 					<button
 						type="button"
 						onClick={() => setShowCheckout(true)}
 						style={{ whiteSpace: 'nowrap', padding: '10px 24px', fontWeight: 600, flexShrink: 0 }}
 					>
-						Subscribe to Pipe Builder
+						Subscribe to RocketRide
 					</button>
 				</div>
 			)}
@@ -303,8 +303,8 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({ cloudSignedIn, cloudUser
 			{/* Checkout modal overlay */}
 			{showCheckout && stripeKey && onFetchPlans && onCreateCheckout && onConfirmPending && (
 				<CheckoutModal
-					appName="Pipe Builder"
-					appDescription="Visual AI pipeline editor: run and deploy pipelines on RocketRide Cloud."
+					appName="RocketRide"
+					appDescription="RocketRide's plans and token packs."
 					stripePublishableKey={stripeKey}
 					onFetchPlans={onFetchPlans}
 					onCreateCheckout={onCreateCheckout}

@@ -43,7 +43,7 @@ def make_validator(values):
 def started_global(config):
     """An IGlobal started on ``config`` (the stored, path-addressed tree), resolved by the engine's schema."""
     node = IGlobal()
-    node.glb = SimpleNamespace(connConfig=config, logicalType='tool_redis', id='redis_1')
+    node.glb = SimpleNamespace(connConfig=config, logicalType='rocketride.tool_redis', id='redis_1')
     node.beginGlobal()
     return node
 

@@ -49,7 +49,7 @@ def _services() -> dict:
 def _node(stored: dict, served: StandInServer) -> IGlobal:
     """The real IGlobal on ``stored`` as the engine resolves it, served by ``served``: not yet started."""
     node = type('_Node', (IGlobal,), {'server': served})()
-    node._config_restricted = control_config('memory_persistent', stored)
+    node._config_restricted = control_config('rocketride.memory_persistent', stored)
     return node
 
 
@@ -100,7 +100,7 @@ def test_the_connection_backend_keeps_the_sessions_and_history_settings_where_th
         'memory_persistent.auto_summarize',
     ]
     # The engine resolves it: the Redis TTL default, and a stored history setting read at its old root path
-    config = resolved_config('memory_persistent', {**ON_CONNECTION, 'max_history': 7})
+    config = resolved_config('rocketride.memory_persistent', {**ON_CONNECTION, 'max_history': 7})
     assert config.backend == 'connection'
     assert config.session_ttl_hours == 24
     assert config.max_history == 7

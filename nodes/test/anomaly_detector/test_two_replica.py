@@ -93,7 +93,7 @@ def _severities(outputs):
 
 def _run(calls):
     """Play the calls alternately on two replicas and on one."""
-    return run_alternating_and_alone(NODE_DIR, 'anomaly_detector', NODE_ID, calls)
+    return run_alternating_and_alone(NODE_DIR, 'rocketride.anomaly_detector', NODE_ID, calls)
 
 
 # ==== One series, two replicas ====================================================
@@ -171,7 +171,9 @@ def _two_detectors(calls):
     """Play the calls on two detector nodes of one server in turn (calls 0, 2, ... on the first)."""
     # Two detector nodes over one server; the keys the state store holds once the calls are played
     with ReplicaServer() as server:
-        detectors = [Replica(server, NODE_DIR, 'anomaly_detector', node_id) for node_id in (NODE_ID, 'anomaly_2')]
+        detectors = [
+            Replica(server, NODE_DIR, 'rocketride.anomaly_detector', node_id) for node_id in (NODE_ID, 'anomaly_2')
+        ]
         try:
             outputs = run(calls, detectors)
         finally:
@@ -228,7 +230,7 @@ def test_the_node_keeps_at_most_its_share_of_histories_and_an_expired_one_frees_
     """The node keeps 15 histories per scope; one more is refused until one expires."""
     calls = [_text(ALICE, 1, series=f's{index}') for index in range(MAX_HISTORIES)]
     with ReplicaServer() as server:
-        replica = Replica(server, NODE_DIR, 'anomaly_detector', NODE_ID)
+        replica = Replica(server, NODE_DIR, 'rocketride.anomaly_detector', NODE_ID)
         try:
             run(calls, [replica])
 
@@ -276,7 +278,7 @@ def test_a_history_is_written_while_its_admission_holds_the_index():
     server = ReplicaServer()
     server.state = _WatchingStore()
     with server:
-        replica = Replica(server, NODE_DIR, 'anomaly_detector', NODE_ID)
+        replica = Replica(server, NODE_DIR, 'rocketride.anomaly_detector', NODE_ID)
         try:
             run([_text(ALICE, 1, series=f's{index}') for index in range(3)] + [_text(ALICE, 2, series='s0')], [replica])
         finally:
@@ -307,7 +309,7 @@ def test_the_index_outlives_every_history_it_lists():
     server = ReplicaServer()
     server.state = _OrderedStore()
     with server:
-        replica = Replica(server, NODE_DIR, 'anomaly_detector', NODE_ID)
+        replica = Replica(server, NODE_DIR, 'rocketride.anomaly_detector', NODE_ID)
         try:
             replica.call(_text(ALICE, 1, series='s0'))
             time.sleep(0.05)

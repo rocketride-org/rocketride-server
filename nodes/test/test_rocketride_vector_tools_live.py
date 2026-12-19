@@ -6,13 +6,13 @@
 """Live tests of the rocketride_vector agent tools through a running server's vector door (#2587).
 
 The node no longer connects to a database: every operation is a call on the
-instance's vector door, which the server's doors listener runs against the
+instance's vector door, which the server's doors service runs against the
 scope's database (pgvector with a broker, a SQLite file per owner without
 one). So this drives the REAL chain end to end, the way an app reaches the
 store through ``client.tool``:
 
     client.use() -> engine subprocess -> the node's Store on self.vector.scope(<scope>)
-    -> gw.vec.* over the proxy's doors listener -> the server resolves the scope for
+    -> vec.* over the server's doors service -> the server resolves the scope for
        the binding, authorizes it and runs the operation on that scope's database.
 
 The pipeline uses the ``tools`` endpoint: a data-less source that hosts the
@@ -84,10 +84,10 @@ def _pipeline(
         'project_id': f'pr_rrvector_door_{uuid.uuid4().hex[:8]}',
         'source': 'tools_1',
         'components': [
-            {'id': 'tools_1', 'provider': 'tools', 'config': {}, 'input': []},
+            {'id': 'tools_1', 'provider': 'rocketride.tools', 'config': {}, 'input': []},
             {
                 'id': NODE_ID,
-                'provider': 'rocketride_vector',
+                'provider': 'rocketride.rocketride_vector',
                 'config': {
                     'collection': collection,
                     'similarity': 'cosine',

@@ -339,6 +339,16 @@ const ApiTable: React.FC<IApiTableProps> = ({ rows }) => (
 // COMPONENT
 // =============================================================================
 
+/** Props for the {@link ComponentGallery} component. */
+export interface IComponentGalleryProps {
+	/**
+	 * The gallery is on screen. A host that keeps it mounted while hidden
+	 * passes false then, and the live demo is unmounted (its open Modal or
+	 * popup with it); the selected entry and knob values stay. Default true.
+	 */
+	active?: boolean;
+}
+
 /**
  * Renders the component gallery.
  *
@@ -346,8 +356,10 @@ const ApiTable: React.FC<IApiTableProps> = ({ rows }) => (
  * survive switching entries within the mounted gallery); lazily wrap heavy
  * demos in React.lazy exactly once per entry; render the grouped list and
  * the selected entry's detail pane.
+ *
+ * @param props - See {@link IComponentGalleryProps}.
  */
-export const ComponentGallery: React.FC = () => {
+export const ComponentGallery: React.FC<IComponentGalleryProps> = ({ active = true }) => {
 	// ── Selection — default to the first registered entry ────────────────
 	const [selectedId, setSelectedId] = useState<string>(GALLERY_ENTRIES[0].id);
 
@@ -457,9 +469,13 @@ export const ComponentGallery: React.FC = () => {
 						<span style={styles.sectionLabel}>Live demo</span>
 						<div style={styles.demoBezel}>
 							<div style={styles.demoStage}>
-								<Suspense fallback={<div style={styles.demoLoading}>Loading demo...</div>}>
-									<Demo knobs={knobValues} />
-								</Suspense>
+								{/* Unmounted while the gallery is hidden: a demo's open Modal
+								    or portalled popup must not outlive the view showing it. */}
+								{active && (
+									<Suspense fallback={<div style={styles.demoLoading}>Loading demo...</div>}>
+										<Demo knobs={knobValues} />
+									</Suspense>
+								)}
 							</div>
 						</div>
 					</>

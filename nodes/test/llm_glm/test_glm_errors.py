@@ -27,7 +27,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_glm import IGlobal as node_global  # noqa: E402
 from llm_glm import glm as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_glm'
+_LOGICAL_TYPE = 'rocketride.llm_glm'
 _TYPE = 'zai'
 _FIELDS = {'apikey': 'sk-test-connection-key', 'region': 'china'}  # gitleaks:allow
 _CONFIG = {'model': 'glm-5.2'}

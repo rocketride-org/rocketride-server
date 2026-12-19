@@ -161,7 +161,8 @@ async def _require_store() -> None:
     The server never creates its store: a missing bucket or container stops the
     start, naming it, rather than letting the server look healthy while every
     file operation fails. The check is the store's own probe (``IStore.probe``):
-    read-only, at most ``PROBE_TIMEOUT_SECONDS``, made here once, in the server
+    one test file written, read back and deleted under the store's own prefix,
+    at most ``PROBE_TIMEOUT_SECONDS``, made here once, in the server
     process only. A store URL that cannot be opened at all is refused the same
     way. No credential reaches the sentence: URLs in it are redacted and a name
     with ``userinfo@`` is masked.
@@ -355,9 +356,9 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     # Add our modules
     server.use('clients')
-    # The egress service starts with the task module: enabled and not startable,
-    # the boot stops here, naming why, as the checks above do
-    from ai.modules.task.task_server import EgressStartError
+    # The task module checks the operator's outbound setting as it starts: one it cannot use
+    # stops the boot here, naming the variable, as the checks above do
+    from ai.modules.task.task_server import OutboundStartError
 
     # An engine starts with no node, and the server scans no installed node: it loads the shared core alone,
     # which holds the field definitions a node's settings form is resolved with, and each request resolves
@@ -370,7 +371,7 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     try:
         server.use('task')
-    except EgressStartError as e:
+    except OutboundStartError as e:
         raise SystemExit(str(e)) from None
     server.use('task_http')
     server.use('shell')
@@ -388,9 +389,9 @@ async def run(config: Dict[str, Any] = None) -> None:
     from ai.modules.task import node_store
 
     await node_store.refresh_declarations()
-    # Nothing reads them again until a public binding of the platform's moves, so a server that started
-    # without them would refuse every node that runs on a connection until its next restart: the start
-    # stops here instead, as it does for a store it cannot reach. The reason is in the log line above
+    # A rail that cannot be read at the start stops the start, as a store that cannot be reached does: the
+    # reason is in the log line above. A rail that is read and holds no node yet (a seed still running)
+    # does not: a request that names a node whose type is not held reads them again (node_store._learn_types)
     unreadable = node_store.unavailable()
     if unreadable:
         raise SystemExit(f'{unreadable}. Start the server again once the rail can be read.')

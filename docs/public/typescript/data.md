@@ -62,6 +62,20 @@ for await (const line of rl) {
 const result = await pipe.close();
 ```
 
+A large buffer you already hold goes faster as a stream of frames:
+`await pipe.writeStreamed(buffer)` cuts it into frames and waits for an
+acknowledgement per window of frames instead of one per chunk. One call is one write
+to the pipeline, in its place among the pipe's other writes. It needs a server that
+names `stream` in `serverFeatures`; `send()` checks that and streams by itself, so
+call it only on a pipe of your own. See
+[Streamed writes](/connect/websocket#streamed-writes-rrext_write_stream) for the protocol.
+
+`close()` takes its turn among the pipe's writes: called while a write is still out (not
+awaited, or one of a `Promise.all`), it is sent once that write has settled, so it never
+reaches the server ahead of the write's data. If that write failed, `close()` still
+releases the pipe and answers as the server left the object: after a streamed write that
+did not finish it rejects with `PipeException` code `TASK_CANCELLED`, never a result.
+
 A request has no timeout of its own: a write resolves when the pipeline has processed
 it, however long that takes (a `requestTimeout` configured on the client still applies).
 To stop one, call `cancel()` from a timer. Cancellation is cooperative and takes effect

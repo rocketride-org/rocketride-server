@@ -70,6 +70,14 @@ export interface IButtonProps {
 	 * label; `title` is a tooltip, not a name.
 	 */
 	ariaLabel?: string;
+	/**
+	 * Let a long label wrap onto further lines instead of running past its
+	 * container: the button is never wider than the container and grows in
+	 * height (its size's height becomes the minimum). For a label the caller
+	 * does not choose, such as a file path. Off by default: a button label is
+	 * one line.
+	 */
+	wrap?: boolean;
 }
 
 // =============================================================================
@@ -145,6 +153,19 @@ const styles = {
 		color: 'var(--rr-fg-button)',
 	} as CSSProperties,
 
+	// Wrapping modifier: the label breaks inside the container's width (anywhere,
+	// since a path has no spaces) and the button grows downward to hold it.
+	wrap: {
+		height: 'auto',
+		maxWidth: '100%',
+		paddingTop: 3,
+		paddingBottom: 3,
+		whiteSpace: 'normal',
+		overflowWrap: 'anywhere',
+		textAlign: 'left',
+		lineHeight: 1.35,
+	} as CSSProperties,
+
 	// Disabled modifier — half opacity, no pointer interaction.
 	disabled: {
 		...commonStyles.buttonDisabled,
@@ -177,7 +198,7 @@ const VARIANT_STYLES: Record<ButtonVariant, CSSProperties> = {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export function Button({ variant = 'primary', small, mini, disabled, disabledReason, onClick, children, title, pressed, ariaExpanded, ariaLabel }: IButtonProps): React.ReactElement {
+export function Button({ variant = 'primary', small, mini, disabled, disabledReason, onClick, children, title, pressed, ariaExpanded, ariaLabel, wrap }: IButtonProps): React.ReactElement {
 	const reasonId = useId();
 	const reason = disabled && disabledReason ? disabledReason : undefined;
 
@@ -189,6 +210,8 @@ export function Button({ variant = 'primary', small, mini, disabled, disabledRea
 		...(small ? styles.small : null),
 		...(small && variant === 'ghost' ? styles.ghostSmall : null),
 		...(mini ? styles.mini : null),
+		// The size's fixed height becomes the floor of a wrapping button
+		...(wrap ? { ...styles.wrap, minHeight: mini ? styles.mini.height : small ? styles.small.height : styles.base.height } : null),
 		...(disabled ? (reason ? styles.disabledWithReason : styles.disabled) : null),
 	};
 
