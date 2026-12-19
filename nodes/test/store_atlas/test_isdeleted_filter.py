@@ -22,6 +22,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from ..render_memory import render_with_peak
+
 
 # ---------------------------------------------------------------------------
 # Lightweight DocFilter stand-in
@@ -276,3 +278,17 @@ def test_trash_round_trip_filters_paths_before_paging(store):
     store.markActive(['a'])
     assert store.getPaths(parent='/A') == {'/a': 'a'}
     assert store.getPaths() == {'/a': 'a', '/b': 'b'}
+
+
+def test_render_holds_only_the_chunks_it_read(store):
+    """A three-chunk render at the real renderChunkSize holds memory for three chunks, not 32M slots."""
+    store.renderChunkSize = Store.renderChunkSize
+    store.collection.find.return_value.limit.return_value = [
+        {'content': content, 'meta': {'objectId': 'a', 'chunkId': chunk_id}}
+        for chunk_id, content in ((2, 'three'), (0, 'one '), (1, 'two '))
+    ]
+
+    out, peak = render_with_peak(store, 'a')
+
+    assert out == ['one two three']
+    assert peak < 1024 * 1024

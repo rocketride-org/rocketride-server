@@ -394,7 +394,7 @@ class Store(DocumentStoreBase):
             cursor = self.collection.find(filter_conditions).limit(self.renderChunkSize)
             documents = list(cursor)
 
-            text = [''] * self.renderChunkSize
+            text: Dict[int, str] = {}
             lastIndex = -1
 
             for document in documents:
@@ -421,7 +421,7 @@ class Store(DocumentStoreBase):
             if numberOfItems < 1:
                 break
 
-            fullText = ''.join(text[0:numberOfItems])
+            fullText = ''.join(text[index] for index in sorted(text))
             callback(fullText)
 
             if numberOfItems < self.renderChunkSize:
