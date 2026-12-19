@@ -575,6 +575,10 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
             ),
             'UTF-8 BOM',
         ),
+        (
+            lambda: _package(files={'__MACOSX/._services.json': '\x00\x05\x16\x07'}),
+            '__MACOSX/',
+        ),
     ],
     ids=[
         'not-a-zip',
@@ -644,6 +648,7 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'syntax-error-in-the-endpoint-package',
         'two-definitions-of-one-type',
         'services-utf8-bom',
+        'macos-finder-metadata',
     ],
 )
 @pytest.mark.asyncio

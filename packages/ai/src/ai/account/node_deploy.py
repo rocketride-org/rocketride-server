@@ -176,6 +176,11 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     if any(part.lower().startswith('services.') for name in names for part in name.split('/')[1:-1]):
         raise NodePackageInvalid('The package holds a folder named services.*, which the engine reads definitions from')
     roots = {entry.filename.split('/')[0] for entry in entries}
+    if '__MACOSX' in roots:
+        raise NodePackageInvalid(
+            'The package holds macOS Finder metadata (__MACOSX/); re-zip without it '
+            '(e.g. "zip -r <node>.rrnode <folder> -x \'__MACOSX/*\'" or "ditto -c -k --norsrc --keepParent")'
+        )
     if len(roots) != 1:
         raise NodePackageInvalid('The package must hold one folder, the node')
     module = roots.pop()
