@@ -13,7 +13,8 @@
  *   shell.tgz
  *     package.json   — name 'shell', version, exports map (barrel + the
  *                      sanctioned CSS entries — the enforcement travels)
- *     shell.d.ts     — the NEWEST FROZEN contract, verbatim (types entry)
+ *     shell.d.ts     — the NEWEST FROZEN contract, with non-runtime type-only
+ *                      value declarations demoted to `export type` (types entry)
  *     tokens.css     — the --rr-* design-token vocabulary
  *     dist/**        — per-file esbuild-transpiled ESM of src/** plus its
  *                      css/svg/asset files (consumers' bundlers resolve
@@ -67,6 +68,235 @@ const TGZ_DIR = path.join(DIST_ROOT, 'server', 'static', 'clients', 'shell');
 // esbuild is a devDependency of the shell package itself, so it resolves
 // through the normal module chain from this script's location.
 const esbuild = require('esbuild');
+
+/**
+ * Resolve TypeScript across both standalone rocketride-server and wrapper
+ * workspaces (e.g. rocketride-saas, where `typescript` is not hoisted to the
+ * wrapper root but rides under `dts-bundle-generator` or `client-typescript`).
+ *
+ * @returns {typeof import('typescript')}
+ */
+function loadTypeScript() {
+	const paths = [APP_ROOT, REPO_ROOT];
+	try {
+		paths.push(path.dirname(require.resolve('dts-bundle-generator/package.json', { paths: [APP_ROOT, REPO_ROOT] })));
+	} catch {
+		// Fall through to remaining candidates.
+	}
+	paths.push(path.join(REPO_ROOT, 'packages', 'client-typescript'));
+	return require(require.resolve('typescript', { paths }));
+}
+
+const ts = loadTypeScript();
+
+/**
+ * Resolve a relative TypeScript/JavaScript module specifier on disk.
+ *
+ * @param {string} fromFile - Importing file path.
+ * @param {string} specifier - Relative module specifier.
+ * @returns {string|null} Resolved file path, or null if not found.
+ */
+function resolveRelativeModule(fromFile, specifier) {
+	const base = path.resolve(path.dirname(fromFile), specifier);
+	const stripped = base.replace(/\.m?js$/, '');
+	const candidates = [
+		base,
+		`${stripped}.ts`,
+		`${stripped}.tsx`,
+		`${stripped}.js`,
+		`${base}.ts`,
+		`${base}.tsx`,
+		`${base}.js`,
+		path.join(base, 'index.ts'),
+		path.join(base, 'index.tsx'),
+		path.join(base, 'index.js'),
+	];
+	for (const cand of candidates) {
+		if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand;
+	}
+	return null;
+}
+
+/**
+ * Recursively collects the runtime VALUE export names of a TypeScript module
+ * (ignoring `export type` and type-only imports), following non-type
+ * `export * from './...'` and `export { ... } from './...'` re-exports.
+ *
+ * @param {string} filePath - Entry TypeScript file (e.g. `src/index.ts`).
+ * @param {Set<string>} [seen] - Visited paths to guard cycles.
+ * @returns {Set<string>} Runtime value export names.
+ */
+function collectValueExports(filePath, seen = new Set()) {
+	const real = path.resolve(filePath);
+	if (seen.has(real)) return new Set();
+	seen.add(real);
+	const sf = ts.createSourceFile(real, fs.readFileSync(real, 'utf8'), ts.ScriptTarget.Latest, true);
+	const typeOnlyLocal = new Set();
+	for (const st of sf.statements) {
+		if (!ts.isImportDeclaration(st) || !st.importClause) continue;
+		const ic = st.importClause;
+		if (ic.isTypeOnly) {
+			if (ic.name) typeOnlyLocal.add(ic.name.text);
+			if (ic.namedBindings) {
+				if (ts.isNamespaceImport(ic.namedBindings)) typeOnlyLocal.add(ic.namedBindings.name.text);
+				else if (ts.isNamedImports(ic.namedBindings)) {
+					for (const el of ic.namedBindings.elements) typeOnlyLocal.add(el.name.text);
+				}
+			}
+		} else if (ic.namedBindings && ts.isNamedImports(ic.namedBindings)) {
+			for (const el of ic.namedBindings.elements) {
+				if (el.isTypeOnly) typeOnlyLocal.add(el.name.text);
+			}
+		}
+	}
+	const vals = new Set();
+	for (const st of sf.statements) {
+		const exp = (ts.getCombinedModifierFlags(st) & ts.ModifierFlags.Export) !== 0;
+		if (ts.isExportDeclaration(st)) {
+			if (st.isTypeOnly) continue;
+			const target =
+				st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier) && st.moduleSpecifier.text.startsWith('.')
+					? resolveRelativeModule(real, st.moduleSpecifier.text)
+					: null;
+			if (st.exportClause && ts.isNamedExports(st.exportClause)) {
+				const targetVals = target ? collectValueExports(target, new Set(seen)) : null;
+				for (const el of st.exportClause.elements) {
+					if (el.isTypeOnly) continue;
+					const orig = el.propertyName ? el.propertyName.text : el.name.text;
+					if (!st.moduleSpecifier && typeOnlyLocal.has(orig)) continue;
+					if (targetVals && !targetVals.has(orig)) continue;
+					vals.add(el.name.text);
+				}
+			} else if (st.exportClause && ts.isNamespaceExport(st.exportClause)) {
+				vals.add(st.exportClause.name.text);
+			} else if (!st.exportClause && target) {
+				for (const v of collectValueExports(target, seen)) vals.add(v);
+			}
+		} else if (exp && ts.isVariableStatement(st)) {
+			for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) vals.add(d.name.text);
+		} else if (
+			exp &&
+			(ts.isFunctionDeclaration(st) ||
+				ts.isClassDeclaration(st) ||
+				ts.isEnumDeclaration(st) ||
+				ts.isModuleDeclaration(st)) &&
+			st.name &&
+			ts.isIdentifier(st.name)
+		) {
+			vals.add(st.name.text);
+		}
+	}
+	return vals;
+}
+
+/**
+ * Demotes bundled value declarations (`export declare class/enum/const/function/namespace`)
+ * that are NOT runtime exports of `shell` into local declarations re-exported
+ * via `export type { ... }`. dts-bundle-generator drops the `type` modifier when
+ * inlining `export type * from 'rocketride'`, which otherwise lets consumers
+ * value-import symbols absent from `dist/api.js`.
+ *
+ * @param {string} dtsText - The frozen contract declaration text.
+ * @param {Set<string>} runtimeValues - Runtime value export names of `src/index.ts`.
+ * @returns {string} The declaration text with non-runtime value exports demoted.
+ */
+function demoteTypeOnlyValueExports(dtsText, runtimeValues) {
+	const sf = ts.createSourceFile('shell.d.ts', dtsText, ts.ScriptTarget.Latest, true);
+	const valueDecls = new Set();
+	const demotedNames = new Set();
+	for (const st of sf.statements) {
+		const mods = ts.canHaveModifiers(st) ? ts.getModifiers(st) : undefined;
+		const hasExport = Boolean(mods && mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+		const hasDefault = Boolean(mods && mods.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
+		if (ts.isVariableStatement(st)) {
+			for (const d of st.declarationList.declarations) {
+				if (!ts.isIdentifier(d.name)) continue;
+				valueDecls.add(d.name.text);
+				if (hasExport && !hasDefault && !runtimeValues.has(d.name.text)) demotedNames.add(d.name.text);
+			}
+		} else if (
+			(ts.isFunctionDeclaration(st) ||
+				ts.isClassDeclaration(st) ||
+				ts.isEnumDeclaration(st) ||
+				ts.isModuleDeclaration(st)) &&
+			st.name &&
+			ts.isIdentifier(st.name)
+		) {
+			valueDecls.add(st.name.text);
+			if (hasExport && !hasDefault && !runtimeValues.has(st.name.text)) demotedNames.add(st.name.text);
+		}
+	}
+
+	const splices = [];
+	const typeExports = new Set();
+	const valueExports = new Set();
+
+	function stripExportModifier(st, mods, needsDeclare) {
+		const exportMod = mods.find((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+		const hasDeclare = mods.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword);
+		if (needsDeclare && !hasDeclare) {
+			splices.push([exportMod.getStart(sf), exportMod.getEnd(), 'declare']);
+		} else {
+			splices.push([exportMod.getStart(sf), exportMod.getEnd() + (dtsText[exportMod.getEnd()] === ' ' ? 1 : 0), '']);
+		}
+	}
+
+	for (const st of sf.statements) {
+		const mods = ts.canHaveModifiers(st) ? ts.getModifiers(st) : undefined;
+		const hasExport = Boolean(mods && mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+		const hasDefault = Boolean(mods && mods.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
+		if (ts.isVariableStatement(st)) {
+			const names = st.declarationList.declarations.filter((d) => ts.isIdentifier(d.name)).map((d) => d.name.text);
+			if (hasExport && !hasDefault && names.some((n) => !runtimeValues.has(n))) {
+				stripExportModifier(st, mods, true);
+				for (const n of names) {
+					if (runtimeValues.has(n)) valueExports.add(n);
+					else typeExports.add(n);
+				}
+			}
+		} else if (
+			(ts.isFunctionDeclaration(st) ||
+				ts.isClassDeclaration(st) ||
+				ts.isEnumDeclaration(st) ||
+				ts.isModuleDeclaration(st)) &&
+			st.name &&
+			ts.isIdentifier(st.name)
+		) {
+			if (hasExport && !hasDefault && !runtimeValues.has(st.name.text)) {
+				stripExportModifier(st, mods, true);
+				typeExports.add(st.name.text);
+			}
+		} else if ((ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) && st.name) {
+			// Merged declaration sharing a name with a demoted value (e.g. class + interface):
+			// strip `export` so the single trailing `export type { Name }` covers both cleanly.
+			if (hasExport && !hasDefault && demotedNames.has(st.name.text)) {
+				stripExportModifier(st, mods, false);
+				typeExports.add(st.name.text);
+			}
+		} else if (ts.isExportDeclaration(st) && !st.isTypeOnly && st.exportClause && ts.isNamedExports(st.exportClause)) {
+			for (const el of st.exportClause.elements) {
+				if (el.isTypeOnly) continue;
+				const orig = el.propertyName ? el.propertyName.text : el.name.text;
+				if (valueDecls.has(orig) && !runtimeValues.has(el.name.text)) {
+					splices.push([el.getStart(sf), el.getStart(sf), 'type ']);
+				}
+			}
+		}
+	}
+
+	splices.sort((a, b) => b[0] - a[0]);
+	let out = dtsText;
+	for (const [start, end, rep] of splices) {
+		out = out.slice(0, start) + rep + out.slice(end);
+	}
+	if (valueExports.size > 0) {
+		out = `${out.trimEnd()}\nexport { ${[...valueExports].join(', ')} };\n`;
+	}
+	if (typeExports.size > 0) {
+		out = `${out.trimEnd()}\nexport type { ${[...typeExports].join(', ')} };\n`;
+	}
+	return out;
+}
 
 /**
  * Finds the newest frozen shell-api snapshot (vN.d.ts with the highest N).
@@ -170,9 +400,13 @@ async function packShell(options = {}) {
 	}
 
 	// step: the frozen contract IS the package's type surface; tokens.css is
-	// its visual counterpart
+	// its visual counterpart. Demote value declarations inlined from type-only
+	// re-exports (e.g. `export type * from 'rocketride'`) so shell.d.ts matches
+	// the runtime exports of dist/index.js.
 	const frozen = newestFrozenContract();
-	fs.copyFileSync(frozen.file, path.join(STAGE_DIR, 'shell.d.ts'));
+	const runtimeValues = collectValueExports(path.join(SRC_DIR, 'index.ts'));
+	const frozenText = fs.readFileSync(frozen.file, 'utf8');
+	fs.writeFileSync(path.join(STAGE_DIR, 'shell.d.ts'), demoteTypeOnlyValueExports(frozenText, runtimeValues));
 	fs.copyFileSync(path.join(SRC_DIR, 'themes', 'rocketride-default.css'), path.join(STAGE_DIR, 'tokens.css'));
 
 	// step: vendor the in-repo SDK at node_modules/rocketride — its publish
@@ -289,7 +523,7 @@ async function packShell(options = {}) {
 	log('pack-shell: workspace relinked');
 }
 
-module.exports = { packShell };
+module.exports = { packShell, loadTypeScript, collectValueExports, demoteTypeOnlyValueExports };
 
 // Direct invocation (node pack-shell.js) still works for ad-hoc runs.
 if (require.main === module) {
