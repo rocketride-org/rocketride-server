@@ -83,7 +83,16 @@ from ai.constants import (
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
 from ai.account.store import StorageNotFoundError
-from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
+from .run_log_seal import (
+    ESCAPE,
+    SEAL_STAMP,
+    SEAL_VERSION,
+    TOKEN_END,
+    TOKEN_START,
+    escape,
+    escape_record,
+    is_sealed_record,
+)
 from .task_home import _is_link_status, _server_running
 
 if TYPE_CHECKING:
@@ -1693,12 +1702,30 @@ class RunLogWriter:
 
         # ---- Lifecycle: run boundaries reset the accumulated state ----------
         if event == 'apaevt_log_lifecycle' and isinstance(body, dict):
-            if body.get('action') == 'run-begin':
+            action = body.get('action')
+            if action == 'run-begin':
                 self._kf_chapter = {'beginSeq': body.get('logSeq'), 'beginTime': body.get('eventTime')}
                 self._kf_open.clear()
                 self._kf_docs.clear()
                 self._kf_closed.clear()
                 self._kf_console.clear()
+                self._kf_by_pipe = {}
+            elif action == 'run-end':
+                etime = float(body.get('eventTime') or 0)
+                for pid, info in list(self._kf_docs.items()):
+                    self._kf_closed.append(
+                        {
+                            'doc': info.get('doc'),
+                            'id': pid,
+                            'beginSeq': info.get('beginSeq'),
+                            'beginTime': info.get('beginTime'),
+                            'elapsed': max(0.0, etime - float(info.get('beginTime') or etime)),
+                            'calls': info.get('calls', 0),
+                            'touched': sorted(info.get('touched', ())),
+                        }
+                    )
+                self._kf_open.clear()
+                self._kf_docs.clear()
                 self._kf_by_pipe = {}
             return msg
 
@@ -1728,7 +1755,7 @@ class RunLogWriter:
                 doc_info.setdefault('touched', set()).add(seg_id)
 
             if op == 'begin':
-                self._kf_docs[pid] = {
+                doc_entry: Dict[str, Any] = {
                     'doc': component,
                     'calls': 0,
                     'beginTime': etime,
@@ -1736,7 +1763,12 @@ class RunLogWriter:
                     # (slot ids recycle; the seq never does).
                     'beginSeq': body.get('logSeq'),
                     'touched': {seg_id},
+                    'pipes': list(body.get('pipes') or []),
                 }
+                for key in ('traceId', 'controlId', 'userId', 'runKind', 'audience', 'version', 'pinned', 'rung'):
+                    if key in body and body[key] is not None:
+                        doc_entry[key] = body[key]
+                self._kf_docs[pid] = doc_entry
                 self._kf_open[pid] = []
                 self._kf_by_pipe[pid] = body.get('pipes') or []
                 return msg
@@ -2103,6 +2135,30 @@ class RunLogWriter:
         # Above everything this continuum was OFFERED (a status it sampled
         # away was still sent under its seq), not only what it recorded
         self._raise_seq_floor(self.last_offered_seq + 1)
+        # Close any traces still open when the run ends (e.g. task-engine crash
+        # or mid-flight termination) so replay tools and trace viewers see them
+        # terminated with the run's outcome instead of forever in flight.
+        if self._kf_docs:
+            err_msg = exit_message or (f'run {outcome} ({reason})' if reason else f'run ended ({outcome})')
+            escaped_err = escape(err_msg)
+            escaped_project = escape(self._project_id)
+            escaped_source = escape(self._source)
+            for pid, info in list(self._kf_docs.items()):
+                end_body: Dict[str, Any] = {
+                    'id': pid,
+                    'op': 'end',
+                    'pipes': list(info.get('pipes') or ([info['doc']] if info.get('doc') is not None else [])),
+                    'component': info.get('doc'),
+                    'trace': {'result': 'error', 'error': escaped_err},
+                    'project_id': escaped_project,
+                    'source': escaped_source,
+                }
+                for key in ('traceId', 'controlId', 'userId', 'runKind', 'audience', 'version', 'pinned', 'rung'):
+                    if key in info:
+                        end_body[key] = info[key]
+                self._append_event(
+                    self._stamp({'type': 'event', 'event': 'apaevt_flow', 'body': end_body, SEAL_STAMP: SEAL_VERSION})
+                )
         end = self._stamp(
             _lifecycle_event('run-end', outcome=outcome, detail=exit_message, **({'reason': reason} if reason else {}))
         )
