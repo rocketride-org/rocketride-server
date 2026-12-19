@@ -147,7 +147,6 @@ async def _shared_engine():
     ts.trace_owners.claim(engine.trace_ref(B_TRACE), b.key, B_CONN)
     ts.broadcast_task_event = AsyncMock()
     ts.broadcast_server_event = AsyncMock()
-    ts.egress_revoke = MagicMock()
     ts.engine_crashed = MagicMock(wraps=ts.engine_crashed)
     # No run-log store in this harness: every holder is marked unlogged
     engine._run_log_failed = set(engine.holds)
@@ -272,7 +271,6 @@ async def test_a_forged_exit_line_from_a_live_engine_is_ignored_after_the_bound(
         data_client.disconnect.assert_not_awaited()
         assert not engine._exit_event_seen and engine._crash is None
         assert engine.state is EngineState.RUNNING and engine._status.state == TASK_STATE.RUNNING.value
-        ts.egress_revoke.assert_not_called()
         ts.engine_crashed.assert_not_called()
 
         # The holders: live, not dormant, told nothing, and a next request runs on the same engine

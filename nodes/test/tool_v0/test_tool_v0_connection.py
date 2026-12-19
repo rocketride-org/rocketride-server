@@ -8,7 +8,7 @@ tool_v0 fetches its v0 key when the pipeline starts and builds its own HTTP clie
 
 On the stand-in server: one fetch in beginGlobal, the key in the client's
 constructor, a refused fetch fails beginGlobal, endGlobal closes the client,
-and the node imports nothing of ``ai.egress``.
+and the node imports nothing of ``ai.credentials``.
 """
 
 import importlib.util
@@ -101,4 +101,4 @@ def test_a_refused_fetch_fails_begin_global(node, monkeypatch):
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in NODE.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+        assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name

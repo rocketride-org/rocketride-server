@@ -12,9 +12,9 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
 2. **`components` first; meta last** *(editor convention)* — keep `components` as the first key;
    `project_id`, `viewport`, `schema` at the bottom. The schema marks key order optional, but the
    visual editor is happiest this way. (`--static` flags this as a warning, not an error.)
-3. **`project_id`, if present, is a literal GUID** *(optional, editor convention)* — never a
-   placeholder (nothing fills a `${...}` placeholder anywhere in a pipeline). The current schema marks
-   `project_id` optional; include a literal GUID when authoring for the editor.
+3. **`project_id` is a literal id** — one dot-free segment of letters, digits, `_` or `-` (a short
+   id or a GUID), never a placeholder (nothing fills a `${...}` placeholder anywhere in a pipeline).
+   A start without a `project_id` is refused, so always include one.
 4. **`source` matches a real component id** (if you include the optional `source` field).
 5. **All component ids unique.**
 6. **Every non-source node has an `input` array** — `[{lane, from}]`. Sources have none.
@@ -24,14 +24,14 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
 9. **No keys in the pipeline** — never literal API keys, and no `${ROCKETRIDE_...}` placeholder of
    any kind (nothing fills one). A node's key is a connection, chosen for it in
    Settings > Agent Connections; its own secret setting stays empty. The exception is a node with
-   no connection (no `credentials` block, such as `store_pinecone` or `llm_bedrock`): its key is
+   no connection (no `credentials` block, such as `llm_bedrock`): its key is
    written in its own setting. Any other value is written in the node's setting, or passed per
    call as a pipeline parameter where the node marks the field `"param": true`.
 
 ## Configuration anti-patterns
 - **Empty source config.** Source nodes need the full block, not `{}`:
   `{ "hideForm": true, "mode": "Source", "type": "<provider>" }` (use the
-  provider name as `type`: `"webhook"`, `"chat"`, `"dropper"`, …). `memory_internal` takes an
+  provider's full name as `type`: `"rocketride.webhook"`, `"rocketride.chat"`, `"rocketride.dropper"`, …). `memory_internal` takes an
   empty config, `{}`: it declares no `type`, so write none there.
 - **Missing LLM model.** LLM nodes select their model with `model`: `{ "model": "gpt-5" }`
   (omitted, the schema's default model runs). Their key is not config but a

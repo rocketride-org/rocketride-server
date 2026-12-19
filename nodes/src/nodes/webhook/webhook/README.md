@@ -37,16 +37,16 @@ Agent Connections.
   "project_id": "webhook-example",
   "source": "source_1",
   "components": [
-    { "id": "source_1", "provider": "webhook", "config": {} },
+    { "id": "source_1", "provider": "rocketride.webhook", "config": {} },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": { "model": "gpt-4o-mini" },
       "input": [{ "lane": "questions", "from": "source_1" }]
     },
     {
       "id": "target_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {},
       "input": [{ "lane": "answers", "from": "llm_1" }]
     }

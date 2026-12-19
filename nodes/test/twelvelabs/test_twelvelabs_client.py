@@ -252,7 +252,7 @@ def node(request, monkeypatch):
 def _iglobal(node, monkeypatch, fields=None):
     """A control's IGlobal; ``self.server`` serves it a TwelveLabs connection with ``fields`` (none: no connection)."""
     iglobal = node.IGlobal.IGlobal()
-    iglobal._config_restricted = control_config('twelvelabs')
+    iglobal._config_restricted = control_config('rocketride.twelvelabs')
     iglobal.stand_in = StandInServer({} if fields is None else {'twelvelabs': fields})
     # ``server`` is a property of the engine's base class: the node's own class shadows it
     monkeypatch.setattr(node.IGlobal.IGlobal, 'server', iglobal.stand_in)
@@ -290,7 +290,7 @@ def test_the_service_declares_a_twelvelabs_credential_and_no_key():
 
 
 def test_the_config_holds_no_key():
-    schema = rocketlib.getServiceSchema('twelvelabs')
+    schema = rocketlib.getServiceSchema('rocketride.twelvelabs')
     assert schema is not None, 'twelvelabs is not registered with the engine'
     with pytest.raises(ConfigError, match='apikey'):
         resolveConfig(schema, {'apikey': 'tlk_REAL'})
@@ -653,7 +653,7 @@ def test_a_refused_fetch_fails_the_start(node, monkeypatch):
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for source in NODE.glob('*.py'):
         text = source.read_text(encoding='utf-8')
-        assert 'ai.egress' not in text and 'egress_chat' not in text, source.name
+        assert 'ai.credentials' not in text and 'egress_chat' not in text, source.name
 
 
 def test_ending_the_control_closes_the_client_the_sdk_sends_through(node, monkeypatch):

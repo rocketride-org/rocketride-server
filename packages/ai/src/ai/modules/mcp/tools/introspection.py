@@ -248,7 +248,7 @@ def register(registry: ToolRegistry) -> None:
         {
             'type': 'object',
             'properties': {
-                'provider': {'type': 'string', 'description': 'Component provider, e.g. llm_openai'},
+                'provider': {'type': 'string', 'description': 'Component provider, e.g. rocketride.llm_openai'},
                 'config': {'type': 'object', 'description': "The component's config block; omit for defaults"},
             },
             'required': ['provider'],

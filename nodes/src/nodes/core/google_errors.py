@@ -67,9 +67,9 @@ whose credentials failed:
 
 Through the egress proxy, the proxy trades the key: a refusal at Google's token
 endpoint comes back as gRPC UNAUTHENTICATED (``Unauthenticated``) whose text
-keeps Google's code (ai/egress/flows/_cached.py ``CachedTokenFlow._mint``
+keeps Google's code (ai/credentials/flows/_cached.py ``CachedTokenFlow._mint``
 "Google refused the <type> connection's service account key (<code>)", sent by
-ai/egress/grpc_relay.py ``_refusal_of``), so ``invalid_grant`` there is read as
+ai/credentials/grpc_relay.py ``_refusal_of``), so ``invalid_grant`` there is read as
 the sign-in refused, as above.
 
 Shared by db_firestore and tool_vertex_search.

@@ -41,7 +41,7 @@ def node_schema(provider: str) -> Optional[Dict[str, Any]]:
     """Return the engine-resolved schema of ``provider`` as native dicts, or None when unknown.
 
     Args:
-        provider: Component provider, e.g. 'tool_mcp_client'.
+        provider: Component provider, e.g. 'rocketride.tool_mcp_client'.
 
     Returns:
         The schema ``resolveConfig`` consumes (``properties`` with a ``path`` on
@@ -64,7 +64,7 @@ def resolve_node_config(provider: str, config: Dict[str, Any]) -> ConfigView:
     """Resolve a component's stored config exactly as the node does at start.
 
     Args:
-        provider: Component provider, e.g. 'tool_mcp_client'.
+        provider: Component provider, e.g. 'rocketride.tool_mcp_client'.
         config: The component's config block as the pipeline stores it.
 
     Returns:

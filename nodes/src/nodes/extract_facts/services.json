@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "extract_facts://",
+	"protocol": "rocketride.extract_facts://",
 	//
 	// Required:
 	//		Class type of the node - what it does

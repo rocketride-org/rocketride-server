@@ -302,6 +302,14 @@ export interface TASK_STATUS {
 	/** Current processing rate in items per second (instantaneous) */
 	rateCount: number;
 
+	// Requests In Flight
+
+	/**
+	 * Requests sent to the task's engine process that it has not answered yet; 0 when idle or finished.
+	 * Absent in a status from a server that does not report it.
+	 */
+	requestsInFlight?: number;
+
 	// Service Health and Operational State
 
 	/** Service operational status - true when ready to process requests */
@@ -453,16 +461,15 @@ export interface TASK_METRICS {
 	/** Current CPU memory (RAM) usage in megabytes (per-process) */
 	cpu_memory_mb: number;
 
-	/** Current GPU memory (VRAM) usage in megabytes (per-process) */
+	/**
+	 * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+	 * billed from the model timers, not from this field.
+	 */
 	gpu_memory_mb: number;
 
 	/**
-	 * Current GPU utilization percentage (0-100), or absent.
-	 *
-	 * It is the utilization of the GPU the task was found running on, which is what NVML
-	 * reports: a percentage belongs to the device, not to one process. Absent (or null) when
-	 * the host has no GPU, when nothing of this task is on a GPU, or when the driver reports
-	 * no utilization -- never 0, which would read as an idle GPU.
+	 * @deprecated The server no longer samples the GPU, so this is always null. GPU usage is
+	 * billed from the model timers, not from this field.
 	 */
 	gpu_percent?: number | null;
 
@@ -473,7 +480,10 @@ export interface TASK_METRICS {
 	/** Peak CPU memory usage in megabytes during task execution */
 	peak_cpu_memory_mb: number;
 
-	/** Peak GPU memory usage in megabytes during task execution */
+	/**
+	 * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+	 * billed from the model timers, not from this field.
+	 */
 	peak_gpu_memory_mb: number;
 
 	// Average values
@@ -489,6 +499,9 @@ export interface TASK_METRICS {
 	 */
 	avg_cpu_memory_mb: number;
 
-	/** Average GPU memory usage in megabytes over task lifetime */
+	/**
+	 * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+	 * billed from the model timers, not from this field.
+	 */
 	avg_gpu_memory_mb: number;
 }

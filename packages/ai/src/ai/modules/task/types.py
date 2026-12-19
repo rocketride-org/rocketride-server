@@ -154,12 +154,17 @@ class TaskError(RuntimeError):
     - TASK_STOPPED: the task was stopped or cancelled before the request
     - TASK_PERMISSION_DENIED: the caller may not do what the request asks
       (``TaskPermissionDenied``, also a ``PermissionError``): rrext_monitor's
-      refusals for want of permission carry it, so a client stops asking
-      instead of retrying (F67)
+      refusals for want of permission carry it, and so does every access
+      refusal of the resolver (a control id not the caller's or gone, a run
+      without the permission asked, a team or org root not the caller's, an
+      address outside a scoped key's endpoints, a version the caller may not
+      run), so a client stops asking instead of retrying (F67)
     - TASK_INVALID_ARGUMENT: a request value breaks the grammar — an address
       that is not 2 or 3 dot-free segments, a component or project id with
       a character outside ``[A-Za-z0-9_-]``, an identity carrying ``/``,
-      whitespace or ``~``, or a client trying to name the registry key
+      whitespace or ``~``, or a client trying to name the registry key; or a
+      bad target: data sent to a run whose source drives itself (a listener or
+      a scan takes no data; ``field='token'``)
     - TASK_SOURCE_REQUIRED: a two-segment address names a pipe with several
       live sources and no default; ``sources`` lists them
     - TASK_CANCELLED: the caller cancelled the request (``pipe.cancel()``);

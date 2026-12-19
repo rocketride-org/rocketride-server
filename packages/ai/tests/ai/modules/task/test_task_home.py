@@ -36,7 +36,7 @@ operator's home.
 The environment is built by the real ``TaskEngine._build_subprocess_env`` on an
 engine whose ``__init__`` is bypassed (``test_task_engine._task``); the start
 that makes and ends a launch is the egress tests' harness
-(``test_egress_wiring._launchable``), whose runtime is a stand-in.
+(``test_doors_wiring._launchable``), whose runtime is a stand-in.
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ from ai.modules.task.task_home import (
 )
 
 from . import test_task_engine as engine_tests
-from .test_egress_wiring import _LaunchStop, _launchable, _server
+from .test_doors_wiring import _LaunchStop, _launchable, _server
 
 #: The operator's home folder's name: a distinctive string no other variable holds
 _OPERATOR = 'operator-home-x7'

@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "audio_transcribe://",
+	"protocol": "rocketride.audio_transcribe://",
 	//
 	// Required:
 	//		Class type of the node - what it does

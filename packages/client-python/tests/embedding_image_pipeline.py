@@ -28,18 +28,18 @@ def get_embedding_image_pipeline() -> Dict[str, Any]:
         'components': [
             {
                 'id': 'webhook_1',
-                'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                'provider': 'rocketride.webhook',
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
             },
             {
                 'id': 'embedding_image_1',
-                'provider': 'embedding_image',
+                'provider': 'rocketride.embedding_image',
                 'config': {'profile': 'openai-patch16'},
                 'input': [{'lane': 'documents', 'from': 'webhook_1'}],
             },
             {
                 'id': 'response_1',
-                'provider': 'response',
+                'provider': 'rocketride.response',
                 'config': {'lanes': []},
                 'input': [{'lane': 'documents', 'from': 'embedding_image_1'}],
             },

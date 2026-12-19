@@ -2,16 +2,16 @@
 	"components": [
 		{
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"id": "booking_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": {
 				"instructions": [
 					"You are a booking agent for a clinic. Available slots are Mon 09:00, Mon 14:00, Tue 10:00 and Wed 16:00. Use the Python tool to check that the requested slot is in that list.",
@@ -30,7 +30,7 @@
 		},
 		{
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"config": {
 				"model": "claude-haiku-4-5"
 			},
@@ -43,7 +43,7 @@
 		},
 		{
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"config": {},
 			"control": [
 				{
@@ -54,9 +54,9 @@
 		},
 		{
 			"id": "tool_python_1",
-			"provider": "tool_python",
+			"provider": "rocketride.tool_python",
 			"config": {
-				"type": "tool_python"
+				"type": "rocketride.tool_python"
 			},
 			"control": [
 				{
@@ -67,7 +67,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": {
 				"laneName": "answers"
 			},

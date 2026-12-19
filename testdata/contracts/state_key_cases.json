@@ -3,7 +3,7 @@
 	"cases": [
 		{
 			"name": "aws with no url: the public endpoint",
-			"service": "aws",
+			"service": "rocketride.aws",
 			"parameters": { "accessKey": "AKIAIOSFODNN7EXAMPLE", "secretKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "region": "us-east-1" },
 			"old": { "url": "", "accessKey": "AKIAIOSFODNN7EXAMPLE" },
 			"connection": { "origin": "https://s3.us-east-1.amazonaws.com", "accessKeyId": "AKIAIOSFODNN7EXAMPLE" },
@@ -11,7 +11,7 @@
 		},
 		{
 			"name": "aws in eu-west-1 with its access key written",
-			"service": "aws",
+			"service": "rocketride.aws",
 			"parameters": { "accessKey": "AKIAENVSUPPLIED00000", "secretKey": "secret", "region": "eu-west-1" },
 			"old": { "url": "", "accessKey": "AKIAENVSUPPLIED00000" },
 			"connection": { "origin": "https://s3.eu-west-1.amazonaws.com", "accessKeyId": "AKIAENVSUPPLIED00000" },
@@ -19,7 +19,7 @@
 		},
 		{
 			"name": "aws with a custom url, as written",
-			"service": "aws",
+			"service": "rocketride.aws",
 			"parameters": { "url": "https://s3.us-west-2.amazonaws.com", "accessKey": "AKIACUSTOMURL0000000", "secretKey": "secret", "region": "us-west-2" },
 			"old": { "url": "https://s3.us-west-2.amazonaws.com", "accessKey": "AKIACUSTOMURL0000000" },
 			"connection": { "origin": "https://s3.us-west-2.amazonaws.com", "accessKeyId": "AKIACUSTOMURL0000000" },
@@ -27,7 +27,7 @@
 		},
 		{
 			"name": "objstore with a trailing slash on its url: kept, as the old concatenation kept it",
-			"service": "objstore",
+			"service": "rocketride.objstore",
 			"parameters": { "url": "https://minio.example.com/", "accessKey": "minio-id", "secretKey": "minio-secret" },
 			"old": { "url": "https://minio.example.com/", "accessKey": "minio-id" },
 			"connection": { "origin": "https://minio.example.com", "accessKeyId": "minio-id" },
@@ -35,7 +35,7 @@
 		},
 		{
 			"name": "objstore with a port",
-			"service": "objstore",
+			"service": "rocketride.objstore",
 			"parameters": { "url": "http://127.0.0.1:9000", "accessKey": "minio-id", "secretKey": "minio-secret" },
 			"old": { "url": "http://127.0.0.1:9000", "accessKey": "minio-id" },
 			"connection": { "origin": "http://127.0.0.1:9000", "accessKeyId": "minio-id" },
@@ -43,7 +43,7 @@
 		},
 		{
 			"name": "objstore with a url written without its scheme (useSSL chose it)",
-			"service": "objstore",
+			"service": "rocketride.objstore",
 			"parameters": { "url": "minio.internal:9000", "accessKey": "minio-id", "secretKey": "minio-secret", "useSSL": true },
 			"old": { "url": "minio.internal:9000", "accessKey": "minio-id" },
 			"connection": { "origin": "https://minio.internal:9000", "accessKeyId": "minio-id" },
@@ -51,7 +51,7 @@
 		},
 		{
 			"name": "objstore whose connection is for another port: another store, no pin",
-			"service": "objstore",
+			"service": "rocketride.objstore",
 			"parameters": { "url": "http://127.0.0.1:9000", "accessKey": "minio-id", "secretKey": "minio-secret" },
 			"old": { "url": "http://127.0.0.1:9000", "accessKey": "minio-id" },
 			"connection": { "origin": "http://127.0.0.1:9001", "accessKeyId": "minio-id" },
@@ -59,7 +59,7 @@
 		},
 		{
 			"name": "aws with no url whose connection is a MinIO: another store, no pin",
-			"service": "aws",
+			"service": "rocketride.aws",
 			"parameters": { "accessKey": "AKIAIOSFODNN7EXAMPLE", "secretKey": "secret", "region": "us-east-1" },
 			"old": { "url": "", "accessKey": "AKIAIOSFODNN7EXAMPLE" },
 			"connection": { "origin": "http://127.0.0.1:9000", "accessKeyId": "AKIAIOSFODNN7EXAMPLE" },
@@ -67,7 +67,7 @@
 		},
 		{
 			"name": "aws whose connection holds another access key: its key, so one full scan, as changing the key did",
-			"service": "aws",
+			"service": "rocketride.aws",
 			"parameters": { "accessKey": "AKIAIOSFODNN7EXAMPLE", "secretKey": "secret", "region": "us-east-1" },
 			"old": { "url": "", "accessKey": "AKIAIOSFODNN7EXAMPLE" },
 			"connection": { "origin": "https://s3.us-east-1.amazonaws.com", "accessKeyId": "AKIAROTATEDKEY000000" },
@@ -76,7 +76,7 @@
 		},
 		{
 			"name": "azure with the default endpoint suffix",
-			"service": "azure",
+			"service": "rocketride.azure",
 			"parameters": { "accountName": "acmedata", "accountKey": "a2V5" },
 			"old": { "accountName": "acmedata", "endpointSuffix": "blob.core.windows.net" },
 			"connection": { "origin": "https://acmedata.blob.core.windows.net" },
@@ -84,7 +84,7 @@
 		},
 		{
 			"name": "azure in a sovereign cloud",
-			"service": "azure",
+			"service": "rocketride.azure",
 			"parameters": { "accountName": "acmedata", "accountKey": "a2V5", "endpointSuffix": "blob.core.chinacloudapi.cn" },
 			"old": { "accountName": "acmedata", "endpointSuffix": "blob.core.chinacloudapi.cn" },
 			"connection": { "origin": "https://acmedata.blob.core.chinacloudapi.cn" },
@@ -92,7 +92,7 @@
 		},
 		{
 			"name": "azure whose connection is for another account: no pin",
-			"service": "azure",
+			"service": "rocketride.azure",
 			"parameters": { "accountName": "acmedata", "accountKey": "a2V5" },
 			"old": { "accountName": "acmedata", "endpointSuffix": "blob.core.windows.net" },
 			"connection": { "origin": "https://otheraccount.blob.core.windows.net" },

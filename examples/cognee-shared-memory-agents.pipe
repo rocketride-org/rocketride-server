@@ -2,14 +2,14 @@
 	"components": [
 		{
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"name": "Shared-memory request",
-			"config": { "hideForm": true, "mode": "Source", "type": "chat" },
+			"config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" },
 			"ui": { "position": { "x": 20, "y": 220 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "agent_writer_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"name": "Writer",
 			"config": {
 				"agent_description": "Primary chat agent that delegates durable fact storage and answers from shared Cognee memory.",
@@ -26,7 +26,7 @@
 		},
 		{
 			"id": "llm_anthropic_writer_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"name": "Writer LLM",
 			"config": { "model": "claude-sonnet-4-6" },
 			"control": [{ "classType": "llm", "from": "agent_writer_1" }],
@@ -34,7 +34,7 @@
 		},
 		{
 			"id": "memory_internal_writer_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"name": "Writer working memory",
 			"config": {},
 			"control": [{ "classType": "memory", "from": "agent_writer_1" }],
@@ -42,7 +42,7 @@
 		},
 		{
 			"id": "agent_researcher_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"name": "Researcher",
 			"config": {
 				"agent_description": "Researches facts requested by the writer and stores them in shared Cognee memory.",
@@ -57,7 +57,7 @@
 		},
 		{
 			"id": "llm_anthropic_researcher_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"name": "Researcher LLM",
 			"config": { "model": "claude-sonnet-4-6" },
 			"control": [{ "classType": "llm", "from": "agent_researcher_1" }],
@@ -65,7 +65,7 @@
 		},
 		{
 			"id": "memory_internal_researcher_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"name": "Researcher working memory",
 			"config": {},
 			"control": [{ "classType": "memory", "from": "agent_researcher_1" }],
@@ -73,11 +73,11 @@
 		},
 		{
 			"id": "tool_cognee_1",
-			"provider": "tool_cognee",
+			"provider": "rocketride.tool_cognee",
 			"name": "Shared Cognee memory",
 			"config": {
 				"dataset": "shared-research",
-				"type": "tool_cognee",
+				"type": "rocketride.tool_cognee",
 				"name": "Shared Cognee memory",
 				"allow_dataset_override": false,
 				"request_timeout": 120,
@@ -92,7 +92,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"name": "Writer response",
 			"config": { "laneName": "answers" },
 			"input": [{ "lane": "answers", "from": "agent_writer_1" }],

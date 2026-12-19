@@ -66,8 +66,7 @@ rather than only as a full-screen app:
   "appManifest": {
     "categories": ["tools", "devTool"],
     "mode": "free",
-    "authenticated": true,
-    "showStatusBar": true
+    "authenticated": true
   }
 }
 ```
