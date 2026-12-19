@@ -746,6 +746,12 @@ class MonitorCommands(DAPConn):
             # Platform-wide bits on the wildcard are an operator's (plan 7.5):
             # OPS is every shared engine's internals, DASHBOARD every connection
             if type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator():
+                if type & EVENT_TYPE.DASHBOARD:
+                    raise PermissionError(
+                        'OPS and DASHBOARD subscriptions require sys.admin '
+                        '(ALL includes DASHBOARD; name individual event types instead, '
+                        'e.g. TASK, SUMMARY, FLOW, OUTPUT, SSE)'
+                    )
                 raise PermissionError('OPS and DASHBOARD subscriptions require sys.admin')
 
             event_key = '*'
