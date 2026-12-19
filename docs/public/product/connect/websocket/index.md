@@ -196,7 +196,8 @@ own beside `message`, so a client never reads them out of the prose:
 
 | `code` | Meaning |
 | --- | --- |
-| `TASK_NOT_REGISTERED` | A project/source (or address) lookup names no live control of yours: never started, terminated, restarted, or the server restarted (the control registry is in-memory and rebuilt at boot). A request that names a CONTROL ID never gets this code: an id that is not yours, or that no longer exists (terminated, or issued before a server restart; a restart keeps it), is `permission_denied` either way, so the registry is no existence oracle. Recover by resolving the id again (`rrext_get_token`) or starting the pipeline. |
+| `TASK_NOT_REGISTERED` | A project/source (or address) lookup names no live control of yours: never started, terminated, restarted, or the server restarted (the control registry is in-memory and rebuilt at boot). A request that names a CONTROL ID never gets this code: an id that is not yours, or that no longer exists (terminated, or issued before a server restart; a restart keeps it), is `TASK_PERMISSION_DENIED` either way, so the registry is no existence oracle. Recover by resolving the id again (`rrext_get_token`) or starting the pipeline. |
+| `TASK_PERMISSION_DENIED` | The address or control id resolved, or would, to something the caller may not reach: a control id that is not yours or no longer exists, a run you hold no permission on (or not the one the request needs), a team root you are not a member of (or, for a key scoped to endpoints, not its own team), another organization's root, an address outside the key's endpoints, or a `:<version>` you may not run. Asking again does not help until your permissions change. |
 | `TASK_AMBIGUOUS` | An unscoped lookup matched several running tasks; retry with a scope. |
 | `TASK_COMPLETED` | The task finished before the request could be served. A start (`execute`, a run-now, a scheduled fire) of a source that runs by itself (a scan or a listener) whose run finished cleanly before it was seen running is not refused: it counts as started. A request source that finished before it could take data still gets this code. |
 | `TASK_STOPPED` | The task was stopped or cancelled before the request. |
@@ -209,6 +210,96 @@ message nor a code, deliberately, so that a rejected credential reveals nothing
 about why it was rejected. A client therefore cannot tell an invalidated task
 key from any other bad credential at connect time; the codes above appear only
 once a command is in flight.
+
+### Streamed writes (`rrext_write_stream`)
+
+A server that names `stream` in the `serverFeatures` list of its `auth` response
+takes a pipe's data as a **stream of frames**. Most frames are events, which have
+no response, so a large payload does not pay one round trip per chunk. The SDKs'
+`send()` uses this by itself for a payload it sends through a pipe; `write_streamed()` /
+`writeStreamed()` on a pipe does the same for one buffer.
+
+A frame is an event whose fields are in its `body`, followed by the `\n` byte and
+the frame's bytes, as a request's payload is:
+
+```json
+{
+	"type": "event",
+	"seq": 7,
+	"event": "rrext_write_stream",
+	"body": { "token": "$CONTROL_ID", "pipeId": 1, "traceId": "...", "streamSeq": 0 }
+}
+```
+
+- **`streamSeq`** is the frame's place in the pipe's stream: 0 for the pipe's first
+  frame, then 1, 2, ... across every streamed write on that pipe. The server may
+  forward frames in any order; the task writes them to the pipeline in `streamSeq`
+  order.
+- **An acknowledged write** is an ordinary `write` request that also names its
+  `streamSeq`. Its response comes once every frame before it has been written to
+  the pipeline, so it is the sender's flow control and its word on everything
+  sent so far. The SDKs send one after every 32 events, go on sending, and wait
+  only while two are unanswered.
+- **`streamEnd: true`** on a `write` marks the last frame of one streamed write.
+  The last frame is always a `write`, never an event. A lane that takes one value
+  per write (`json`, `questions`, `tags`) receives the frames since the previous
+  end as one value at that point, at most 250 MB; the byte lanes and `text` receive
+  each frame as it comes in order. An ordinary `write` sent after the response
+  therefore lands after the streamed one.
+
+```json
+{
+	"type": "request",
+	"seq": 40,
+	"command": "rrext_process",
+	"arguments": { "subcommand": "write", "pipeId": 1, "traceId": "...", "streamSeq": 33, "streamEnd": true, "token": "$CONTROL_ID" }
+}
+```
+
+**Errors are reported late.** Nothing answers an event, so an error on one
+shows on a later acknowledged write:
+
+- A frame the task takes and the pipeline fails on, or a `streamSeq` sent twice,
+  fails the stream. That first error is the answer to every acknowledged write
+  from then on, and to the pipe's `close`.
+- A frame the server refuses before it reaches the task (a wrong `traceId`, a
+  pipe that is not yours) is dropped, and its refusal is not kept. The next
+  acknowledged write is usually refused for the same reason. When it is not, it
+  waits on the frame that never arrived and fails as incomplete, with that
+  error and not the original refusal.
+- An acknowledged write that waits on a missing frame fails as incomplete once
+  30 seconds pass in which the stream does not move. On a byte lane or `text`,
+  the frames in order before the gap have already reached the pipeline; the
+  failure does not undo them, it keeps the object from being finished. On a lane
+  that takes one value per write, the frames of the unfinished value were being
+  held for its `streamEnd` and are not written.
+- Two limits apply to one pipe, each 250 MB, the size one ordinary write may be,
+  and a frame past either fails the stream. One is on the frames waiting their
+  turn: those that arrived ahead of a missing one, or faster than the pipeline
+  takes them. The other is on the value a `json`, `questions` or `tags` lane is
+  putting together. Neither counts the frames being written at that moment, so
+  250 MB is not the most memory one pipe can hold.
+
+**A close finishes only a whole stream.** A `close` on a pipe with a frame
+missing, or with a streamed write begun and no `streamEnd` frame written, fails,
+and the object is failed, not finished: what arrived is part of the object, not
+the object. The task can only check the frames it saw: a stream whose every
+frame was refused before the task (see above) is one it never knew, and the
+`close` is then an ordinary one. A sender that cannot finish a stream sends
+`cancel`, then `close` to release the pipe.
+
+**Send the `close` after the last write's answer.** A `close` that arrives while
+a write or a stream frame is still being written on the pipe waits for it, for
+at most 60 seconds (the pipe idle timeout). Work still running then is
+cancelled, the `close` fails with a timeout error, and the pipe is released
+only when that work ends. Cancelling is cooperative: after a `cancel` the work
+stops at its next node boundary, so a node that is blocked inside its own work
+is not interrupted, and the pipe stays held until the node returns. A `close`
+that arrives before
+a stream's first frame finds no stream: it closes the object as it stands, and
+the frames that follow name a pipe that is gone, so the events are dropped and the stream's
+acknowledged `write` is refused, since its pipe is no longer open. The SDKs
+send a pipe's `close` after its writes for this reason.
 
 ### Validation (`rrext_validate`)
 
@@ -323,8 +414,10 @@ reads that lane; anything unmatched falls through to the raw/tags lane.
 
 The prefix `lane/<name>` bypasses detection and targets a lane directly.
 
-On the `json` lane a body nested deeper than 256 levels (objects and arrays
-inside one another) fails the request.
+On the `json` lane the body is one JSON object or one JSON array; a body whose
+top level is a bare number, string, boolean or `null` fails the request, as a
+body that does not parse does. A body nested deeper than 256 levels (objects
+and arrays inside one another) fails the request.
 
 On the `text` lane the body is decoded as UTF-8 and delivered as **one** text when
 the pipe closes, however many `write` calls carried it. A node such as `question`

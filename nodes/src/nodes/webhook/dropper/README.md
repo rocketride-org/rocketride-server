@@ -29,8 +29,8 @@ file to its `tags` lane, for example a parsing or OCR node.
 ```json
 {
   "id": "source_1",
-  "provider": "dropper",
-  "config": { "hideForm": true, "mode": "Source", "type": "dropper" }
+  "provider": "rocketride.dropper",
+  "config": { "hideForm": true, "mode": "Source", "type": "rocketride.dropper" }
 }
 ```
 

@@ -196,9 +196,9 @@ export interface CheckoutModalBaseProps {
 
 	/**
 	 * Id of the app being subscribed to. Optional. It picks the label of the
-	 * button shown after a grant or hackathon code is redeemed: the pipeline
-	 * builder (`rocketride.pipeBuilder`) keeps "Start building", every other
-	 * app gets "Continue to <appName>".
+	 * button shown after a grant or hackathon code is redeemed: the platform
+	 * app (`rocketride.platform`, RocketRide's own plans) keeps "Start building",
+	 * every other app gets "Continue to <appName>".
 	 */
 	appId?: string;
 

@@ -15,9 +15,6 @@ export interface StatusDataPoint {
 	failedDelta: number;
 	cpuPercent?: number;
 	cpuMemoryMb?: number;
-	gpuMemoryMb?: number;
-	/** The GPU utilization percent at this point, absent when the status carried none. */
-	gpuPercent?: number;
 }
 
 export type TimeRange = '1min' | '5min' | '15min' | 'all';

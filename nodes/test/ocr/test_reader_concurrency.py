@@ -164,7 +164,7 @@ def make_global(monkeypatch):
 
         glb = IGlobal.__new__(IGlobal)
         glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
-        glb.glb = types.SimpleNamespace(logicalType='ocr', connConfig={})
+        glb.glb = types.SimpleNamespace(logicalType='rocketride.ocr', connConfig={})
         glb.beginGlobal()
         return glb
 

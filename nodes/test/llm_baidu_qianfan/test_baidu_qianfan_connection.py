@@ -25,7 +25,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_baidu_qianfan import IGlobal as node_global  # noqa: E402
 from llm_baidu_qianfan import qianfan_client as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_baidu_qianfan'
+_LOGICAL_TYPE = 'rocketride.llm_baidu_qianfan'
 _TYPE = 'qianfan'
 _CONFIG = {'model': 'ernie-4.5-turbo-128k'}
 
@@ -156,6 +156,6 @@ def test_an_unknown_region_is_refused_in_words_before_any_client_is_built(monkey
 
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in (NODES_SRC / _LOGICAL_TYPE).glob('*.py'):
+    for path in (NODES_SRC / 'llm_baidu_qianfan').glob('*.py'):
         source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name
+        assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name

@@ -385,7 +385,7 @@ class RunLogKeys:
 
     @staticmethod
     def _admin():
-        from ai.egress.keyring import keyring_backend
+        from ai.credentials.keyring import keyring_backend
 
         backend = keyring_backend()
         if (
@@ -399,7 +399,7 @@ class RunLogKeys:
     @staticmethod
     def _rows(backend: Any, org_id: str) -> Dict[int, Any]:
         """The org's run-log key rows by generation: org scope, the internal type, a generation name and field."""
-        from ai.egress.keyring import RUN_LOG_KEY_TYPE
+        from ai.credentials.keyring import RUN_LOG_KEY_TYPE
 
         found: Dict[int, Any] = {}
         for row in backend.list(org_id=org_id, scope_kind='org', scope_id=org_id, provider=RUN_LOG_KEY_TYPE):
@@ -419,7 +419,7 @@ class RunLogKeys:
 
     @staticmethod
     def _read_key(backend: Any, row: Any) -> Optional[bytes]:
-        from ai.egress.keyring import secret_fields
+        from ai.credentials.keyring import secret_fields
 
         try:
             fields = secret_fields(backend.secret(row.id)) or {}
@@ -429,7 +429,7 @@ class RunLogKeys:
         return key if len(key) == 32 else None
 
     def _make(self, backend: Any, org_id: str, generation: int) -> None:
-        from ai.egress.keyring import RUN_LOG_KEY_TYPE
+        from ai.credentials.keyring import RUN_LOG_KEY_TYPE
 
         backend.create(
             org_id=org_id,

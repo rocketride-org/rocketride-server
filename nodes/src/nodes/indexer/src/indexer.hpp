@@ -116,7 +116,7 @@ _const size_t DocWordCountSoftCap = DocWordCountHardCap - ReservedDocWordCount;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "indexer"_itv;
+_const auto Type = "rocketride.indexer"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details

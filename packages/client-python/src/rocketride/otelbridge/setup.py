@@ -45,8 +45,10 @@ Endpoint semantics (matching the OTLP exporter spec):
 Transport security:
     - ``build_providers`` runs
       :func:`~rocketride.otelbridge.config.validate_transport_security` first,
-      so credential-bearing OTLP headers are never exported in cleartext to a
-      non-loopback collector without an explicit ``--insecure`` opt-in.
+      so OTLP credentials (credential-bearing headers, or userinfo / a
+      credential-named query parameter in the endpoint URL) are never
+      exported in cleartext to a non-loopback collector without an explicit
+      ``--insecure`` opt-in.
     - The HTTP exporters are given a session that does NOT follow redirects.
       ``requests`` drops ``Authorization`` only when the redirect changes
       host, so a 3xx from a collector would otherwise replay custom
@@ -240,9 +242,10 @@ def build_providers(
     Raises:
         OtelNotInstalledError: The 'otel' extra (or the gRPC exporter for
             ``protocol='grpc'``) is not installed.
-        InsecureTransportError: Credential-bearing OTLP headers would be
-            exported in cleartext to a non-loopback collector and
-            ``config.allow_insecure`` is not set.
+        InsecureTransportError: Credential-bearing OTLP headers, or
+            credentials in the endpoint URL, would be exported in cleartext
+            to a non-loopback collector and ``config.allow_insecure`` is not
+            set.
     """
     # Fail before anything is constructed: no exporter, no worker thread and
     # no credential on the wire until the transport is known to be safe.

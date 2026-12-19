@@ -29,6 +29,10 @@ else()
     # target_link_options
     target_link_libraries(engineMod PRIVATE
         -Wl,--whole-archive engLib -Wl,--no-whole-archive)
+    # Calls between functions of this module, the embedded Python's included,
+    # go direct instead of through the PLT, so Python code runs faster. Code
+    # outside the module can no longer replace them for the module's own calls.
+    target_link_options(engineMod PRIVATE "LINKER:-Bsymbolic-functions")
 endif()
 
 rocketride_set_common_target_options(engineMod)

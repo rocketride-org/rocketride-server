@@ -64,6 +64,9 @@ def _ensure_rocketlib_stubs() -> None:
     rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
     if not hasattr(rocketlib, 'ToolDescriptor'):
         rocketlib.ToolDescriptor = dict
+    if not hasattr(rocketlib, 'Ec'):
+        # The engine's error codes, as far as the host reads them
+        rocketlib.Ec = types.SimpleNamespace(PreventDefault=67, Exception=12)
     rl_types = types.ModuleType('rocketlib.types')
     rl_types.IInvokeOp = IInvokeOp
     rl_types.IInvokeTool = IInvokeTool
@@ -83,6 +86,14 @@ _spec.loader.exec_module(host)
 Tools = host.AgentHostServices.Tools
 ToolNotFoundError = host.ToolNotFoundError
 IInvokeTool = host.IInvokeTool
+Ec = sys.modules['rocketlib'].Ec
+
+
+def _engine_error(code: Any, message: str) -> Exception:
+    """An engine error as a targeted ``invoke`` raises it: a plain ``Exception`` carrying the integer ``code``."""
+    error = Exception(message)
+    error.code = int(code)
+    return error
 
 
 class _FakeInstance:
@@ -93,6 +104,8 @@ class _FakeInstance:
         self.queries: List[str] = []
         self.invocations: List[tuple] = []
         self.validations: List[tuple] = []
+        #: A node whose query fails, by id: the error its invoke raises in place of the chain's PreventDefault
+        self.failing: Dict[str, Exception] = {}
 
     def getControllerNodeIds(self, kind: str) -> List[str]:
         return list(self.tools_by_node) if kind == 'tool' else []
@@ -100,10 +113,13 @@ class _FakeInstance:
     def invoke(self, param, component_id: str):
         if isinstance(param, IInvokeTool.Query):
             self.queries.append(component_id)
+            # A node that cannot start (its IGlobal failed) answers its error, with no descriptors
+            if component_id in self.failing:
+                raise self.failing[component_id]
             param.tools.extend(dict(t) for t in self.tools_by_node.get(component_id, []))
-            # Real tool nodes append their descriptors and raise PreventDefault;
-            # the host swallows this and reads param.tools.
-            raise RuntimeError('no node returned success')
+            # Real tool nodes append their descriptors and raise PreventDefault, which the
+            # targeted invoke raises back as an engine error carrying that code
+            raise _engine_error(Ec.PreventDefault, 'PreventDefault: tool.query: continue chain')
         if isinstance(param, IInvokeTool.Invoke):
             self.invocations.append((component_id, param.tool_name, param.input))
             param.output = {'called': param.tool_name}
@@ -223,3 +239,38 @@ class TestMiss:
 
         assert instance.queries == ['n1', 'n2', 'n2']
         assert {d['name'] for d in tools.list} == {'n1.srv.a', 'n2.other.z', 'n2.other.late'}
+
+
+class TestNodeThatCannotStart:
+    """A tool node whose query fails for any reason but the chain's PreventDefault: the agent never runs without it."""
+
+    def test_a_node_that_fails_to_start_fails_discovery_naming_the_node_and_the_reason(self):
+        # The node's IGlobal could not start (an MCP server that refused the handshake): its query raises that error
+        instance = _FakeInstance({'n1': [_descriptor('srv.a')], 'mcp_1': [_descriptor('mcp.search')]})
+        instance.failing['mcp_1'] = _engine_error(Ec.Exception, 'MCP client could not start: connection refused')
+
+        with pytest.raises(RuntimeError) as raised:
+            Tools(_FakeInvoker(instance))
+
+        # The failure names the node and carries the node's own reason, instead of a catalog without its tools
+        message = str(raised.value)
+        assert 'mcp_1' in message and 'connection refused' in message
+
+    def test_a_node_that_fails_on_a_miss_refresh_raises_its_reason_not_tool_not_found(self, instance, tools):
+        # The node started, then could not answer the re-query a miss makes: its reason reaches the caller
+        instance.failing['n1'] = _engine_error(Ec.Exception, 'MCP client could not start: handshake failed')
+
+        with pytest.raises(Exception) as raised:
+            tools.invoke('n1.srv.late', {})
+
+        assert not isinstance(raised.value, ToolNotFoundError)
+        assert 'n1' in str(raised.value) and 'handshake failed' in str(raised.value)
+        assert instance.invocations == []
+
+    def test_the_chains_prevent_default_is_the_normal_answer_of_every_node(self):
+        # Two healthy nodes each end their query with PreventDefault: both catalogs are read, nothing raised
+        instance = _FakeInstance({'n1': [_descriptor('srv.a')], 'n2': [_descriptor('other.z')]})
+
+        tools = Tools(_FakeInvoker(instance))
+
+        assert {d['name'] for d in tools.list} == {'n1.srv.a', 'n2.other.z'}

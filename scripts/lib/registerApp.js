@@ -24,8 +24,9 @@
  * registerApp — App self-registration action factory
  *
  * Returns an action object for use in a tasks.js bundle action.
- * Declares locks: ['apps-json'] so the action runner handles mutual
- * exclusion automatically — safe when multiple apps build concurrently.
+ * Declares locks: [SEED_LOCK] so the action runner handles mutual
+ * exclusion automatically — safe when multiple apps build concurrently,
+ * and beside the node sync, which holds the same lock (see paths.js).
  *
  * The app's package.json must have an appManifest field:
  *   "appManifest": {
@@ -73,7 +74,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { BUILD_ROOT, DIST_ROOT, SEED_DIR, setState } = require('./index');
+const { BUILD_ROOT, DIST_ROOT, SEED_DIR, SEED_LOCK, setState } = require('./index');
 
 const BUILD_APPS_JSON = path.join(BUILD_ROOT, 'apps.json');
 const DIST_APPS_JSON = path.join(SEED_DIR, 'apps.json');
@@ -301,7 +302,7 @@ async function copyAppPipes(appRoot, appId) {
  */
 function registerApp(appRoot) {
 	return {
-		locks: ['apps-json'],
+		locks: [SEED_LOCK],
 		run: async (ctx, task) => {
 			// Read the app's package.json
 			let pkg;
@@ -461,6 +462,19 @@ function registerApp(appRoot) {
 					throw new Error(
 						`${appRoot}: the app id ${appId} is the id of the node ${node.moduleId}/${node.services}: ` +
 							'an app and a node may not share one. Change appManifest.id.'
+					);
+				}
+			}
+
+			// The same for the platform's pipelines (pipelines/scripts/tasks.js writeSeeds checks the other way)
+			const pipesJson = path.join(SEED_DIR, 'pipes.json');
+			if (fs.existsSync(pipesJson)) {
+				const pipes = JSON.parse(fs.readFileSync(pipesJson, 'utf8')).pipes ?? [];
+				const pipe = pipes.find((entry) => String(entry.id).toLowerCase() === appId.toLowerCase());
+				if (pipe) {
+					throw new Error(
+						`${appRoot}: the app id ${appId} is the id of the pipeline pipelines/src/${pipe.folder}: ` +
+							'an app and a pipeline may not share one. Change appManifest.id.'
 					);
 				}
 			}

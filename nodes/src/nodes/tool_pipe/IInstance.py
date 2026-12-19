@@ -26,11 +26,14 @@
 """
 tool_pipe node instance.
 
-Exposes a configurable tool to agents. When invoked, routes the input to all
-connected output lanes, then flushes (closing) and closes the sub-pipeline in
-dependency order so buffer-and-flush nodes (e.g. a join) emit their accumulated
-output into currentObject.response before it is read. The new response entries
-are snapshotted and then removed so they don't leak into the parent pipeline.
+Exposes a configurable tool to agents. When invoked, opens the sub-pipeline on
+a new object of its own (getObject()), routes the input to all connected output
+lanes, then flushes (closing) and closes the sub-pipeline in dependency order so
+buffer-and-flush nodes (e.g. a join) emit their accumulated output into that
+object's response before it is read. The node reads the whole response of that
+object and returns the value of the configured return type; it removes nothing
+from it. The sub-pipeline's responses stay out of the parent pipeline because
+they are written to that separate object, never to the parent's.
 """
 
 from __future__ import annotations
