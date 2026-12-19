@@ -437,13 +437,14 @@ class DataCommands(DAPConn):
                 if subcommand == 'open':
                     kept = self._record_open(control, frame, body, caller, publication)
                     if kept:
-                        body['controlId'] = control.control_id
-                        body['address'] = control.address
+                        self._stamp_control(body, control, publication[1])
+                elif subcommand == 'close' and isinstance(body, dict):
+                    version = frame.record.version if frame.record is not None else publication[1]
+                    self._stamp_control(body, control, version)
                 elif subcommand == 'tool' and pipe_id is None:
                     self._note_borrowed(control, frame, body, publication)
                 elif subcommand == 'process' and isinstance(body, dict):
-                    body['controlId'] = control.control_id
-                    body['address'] = control.address
+                    self._stamp_control(body, control, publication[1])
                     # The tree ran under another id than the one claimed (the
                     # engine was relaunched between the claim and the send, so
                     # its prefix changed, or it numbers its own trees): the id
@@ -858,6 +859,7 @@ class DataCommands(DAPConn):
                 trace_id=trace_id,
                 correlation_id=frame.correlation_id,
                 opener=opener,
+                version=publication[1],
             )
         )
         control.stats.totalCount += 1
@@ -865,6 +867,30 @@ class DataCommands(DAPConn):
         # The tree is the binding's on the engine: it is final when the binding ends (R327)
         frame.engine.bind_tree(frame.correlation_id, trace_id)
         return True
+
+    @staticmethod
+    def _stamp_control(body: Dict[str, Any], control: 'TaskControl', version: Optional[int]) -> None:
+        """
+        Stamp the control identity (controlId, address, rung, team, version, appId) onto a data response.
+
+        Mirrors ``cmd_submit._stamps`` so every data path — ``send()``, ``pipe().close()``,
+        ``POST /webhook/<address>``, ``POST /task/data/<address>``, and MCP ``send_data`` —
+        reports which rung and version served the request.
+        """
+        body['controlId'] = control.control_id
+        body['address'] = control.address
+        rung = getattr(control, 'rung', None)
+        if isinstance(rung, str) and rung:
+            body['resolved'] = f'@{rung}'
+            if rung == 'team':
+                owner_id = getattr(control, 'owner_id', '')
+                if isinstance(owner_id, str) and owner_id:
+                    body['team'] = owner_id
+        if isinstance(version, int) and not isinstance(version, bool):
+            body['version'] = version
+        app_id = getattr(control, 'app_id', '')
+        if isinstance(app_id, str) and app_id:
+            body['appId'] = app_id
 
     @staticmethod
     def _note_processed(control: 'TaskControl', arguments: Dict[str, Any], succeeded: bool) -> None:

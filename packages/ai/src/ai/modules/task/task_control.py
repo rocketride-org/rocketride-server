@@ -708,6 +708,7 @@ class OpenPipe:
     trace_id: str
     correlation_id: str
     opener: Tuple[str, str, str]
+    version: Optional[int] = None
     bytes: int = 0
     stream_high: int = -1
     stream_bracket: Any = None

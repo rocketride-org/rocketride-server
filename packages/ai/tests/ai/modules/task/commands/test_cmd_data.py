@@ -946,7 +946,8 @@ async def test_a_close_whose_object_failed_counts_a_failed_binding(catalog, engi
 
     body = await _frame(conn, subcommand='close', pipeId=slot)
 
-    assert body == {'error': 'node raised'}
+    assert body['error'] == 'node raised'
+    assert body['controlId'] == control.control_id and body['resolved'] == '@spec'
     assert control.open_pipes == {}
     assert (control.stats.completedCount, control.stats.failedCount) == (0, 1)
 
@@ -2030,7 +2031,7 @@ async def test_a_second_caller_cannot_receive_another_callers_results(catalog, e
         assert 'answers' not in str(refused) and 'for the opener only' not in str(refused)
     assert [entry['subcommand'] for entry in results_log] == ['open']
 
-    assert await _frame(mine, **_attached('close', slot, '1.1.7')) == RESULTS
+    assert RESULTS.items() <= (await _frame(mine, **_attached('close', slot, '1.1.7'))).items()
 
 
 @pytest.mark.asyncio
@@ -2070,7 +2071,7 @@ async def test_the_opener_writes_closes_and_receives_as_before(catalog, engines,
     await _frame(mine, **_attached('write', slot, None))
     await _frame(mine, **_attached('tool', slot, '1.1.7'))
     await _frame(mine, **_attached('cancel', slot, '1.1.7'))
-    assert await _frame(mine, **_attached('close', slot, '1.1.7')) == RESULTS
+    assert RESULTS.items() <= (await _frame(mine, **_attached('close', slot, '1.1.7'))).items()
 
     assert [entry['subcommand'] for entry in results_log] == ['open', 'write', 'write', 'tool', 'cancel', 'close']
     opened = results_log[0]
@@ -2097,7 +2098,7 @@ async def test_the_opener_signed_in_again_on_a_new_connection_keeps_its_pipe(cat
 
     await _frame(reconnected, **_attached('write', slot, '1.1.7'))
     await _frame(reconnected, **_attached('write', slot, None))
-    assert await _frame(reconnected, **_attached('close', slot, '1.1.7')) == RESULTS
+    assert RESULTS.items() <= (await _frame(reconnected, **_attached('close', slot, '1.1.7'))).items()
     assert slot not in control.open_pipes
     assert control.stats.completedCount == 1
 
@@ -2127,7 +2128,7 @@ async def test_an_unattended_opener_is_held_to_the_same_rule(catalog, engines, r
     # The same unattended identity, read again on another connection, is the opener
     same = _conn_as(ts, control, _unattended('team-1'), 5)
     await _frame(same, **_attached('write', slot, '1.1.7'))
-    assert await _frame(same, **_attached('close', slot, '1.1.7')) == RESULTS
+    assert RESULTS.items() <= (await _frame(same, **_attached('close', slot, '1.1.7'))).items()
     assert slot not in control.open_pipes
 
 
@@ -2147,7 +2148,7 @@ async def test_the_same_user_in_another_org_is_another_caller(catalog, engines, 
     assert [entry['subcommand'] for entry in results_log] == ['open']
     assert slot in control.open_pipes
 
-    assert await _frame(mine, **_attached('close', slot, '1.1.7')) == RESULTS
+    assert RESULTS.items() <= (await _frame(mine, **_attached('close', slot, '1.1.7'))).items()
 
 
 @pytest.mark.asyncio
@@ -2203,3 +2204,35 @@ async def test_open_racing_with_remove_task_releases_engine_slot(catalog, engine
         'close',
     ]
     assert control_b.task.state.name == 'RUNNING'
+
+
+@pytest.mark.asyncio
+async def test_data_frames_stamp_resolved_rung_and_version(catalog, engines, results_log):
+    """open, close, and process responses stamp resolved rung, team, and version (preserving open's version on close)."""
+    ts = _server()
+    deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='docBrain')
+    control = await _start(ts, _pipeline(), user='', run_kind='deploy', owner_kind='team', deployment=deployment)
+    control.version = 3
+    conn = _conn_as(ts, control, _unattended('team-1'), 1)
+
+    opened = await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain', token=control.control_id)
+    assert opened['resolved'] == '@team'
+    assert opened['team'] == 'team-1'
+    assert opened['version'] == 3
+    assert opened['controlId'] == control.control_id and opened['address'] == control.address
+
+    # Even if the control repoints to version 4 while the pipe is open, close stamps version 3
+    control.version = 4
+    closed = await _frame(conn, **_attached('close', opened['pipeId'], '1.1.7'))
+    assert closed['resolved'] == '@team'
+    assert closed['team'] == 'team-1'
+    assert closed['version'] == 3
+    assert closed['controlId'] == control.control_id and closed['address'] == control.address
+
+    processed = await _frame(
+        conn, subcommand='process', object={'name': 'x'}, mimeType='text/plain', data=b'hi', token=control.control_id
+    )
+    assert processed['resolved'] == '@team'
+    assert processed['team'] == 'team-1'
+    assert processed['version'] == 4
+    assert processed['controlId'] == control.control_id and processed['address'] == control.address
