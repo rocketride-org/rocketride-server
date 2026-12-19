@@ -231,4 +231,26 @@ describe('monitor key scope', () => {
 		await internals._publishConnected(operation).catch(() => undefined);
 		expect(claimed).toBe(false);
 	});
+
+	it('addMonitor and removeMonitor with an empty types list do not leak entries or send RPCs', async () => {
+		const { client, calls } = makeClientShell();
+		const internals = client as unknown as {
+			_monitorKeys: Map<string, Map<string, number>>;
+			_monitorAdds: Map<string, Map<string, number[]>>;
+		};
+		const key = { projectId: 'proj-empty', source: 'webhook_1' };
+
+		await client.addMonitor(key, []);
+		expect(internals._monitorKeys.size).toBe(0);
+		expect(internals._monitorAdds.size).toBe(0);
+		expect(calls).toHaveLength(0);
+
+		// Active key: empty add/remove is also a no-op with no redundant RPC
+		await client.addMonitor(key, ['summary']);
+		calls.length = 0;
+		await client.addMonitor(key, []);
+		await client.removeMonitor(key, []);
+		expect(calls).toHaveLength(0);
+		expect(internals._monitorKeys.size).toBe(1);
+	});
 });

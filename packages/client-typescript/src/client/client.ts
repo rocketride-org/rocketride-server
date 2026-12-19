@@ -3364,6 +3364,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async addMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const keyStr = this._monitorKeyToString(key);
+		if (types.length === 0) return;
 		let refCounts = this._monitorKeys.get(keyStr);
 		if (!refCounts) {
 			refCounts = new Map();
@@ -3424,6 +3425,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async removeMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const keyStr = this._monitorKeyToString(key);
+		if (types.length === 0) return;
 		const refCounts = this._monitorKeys.get(keyStr);
 		if (!refCounts) return;
 

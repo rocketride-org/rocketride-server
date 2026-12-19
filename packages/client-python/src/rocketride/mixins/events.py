@@ -635,6 +635,8 @@ class EventMixin(DAPClient):
             types: Event types to subscribe to (e.g. ``['summary', 'flow']``).
         """
         key_str = self._monitor_key_to_string(key)
+        if not types:
+            return
         ref_counts = self._monitor_keys.get(key_str)
         if ref_counts is None:
             ref_counts = {}
@@ -704,6 +706,8 @@ class EventMixin(DAPClient):
             types: Event types to unsubscribe from.
         """
         key_str = self._monitor_key_to_string(key)
+        if not types:
+            return
         ref_counts = self._monitor_keys.get(key_str)
         if ref_counts is None:
             return
