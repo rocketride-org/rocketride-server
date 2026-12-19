@@ -60,7 +60,7 @@ What is NOT masked, by design:
   list.
 - **A short line of a multi-line secret, written on a line of its own.** The secret is held whole (with its real line
   breaks, with them escaped, and as the engine flattens them into one line of a warning's or an error's text), and
-  line by line only for lines of :data:`MIN_LINE_LENGTH` characters or more.
+  line by line only for up to :data:`MAX_LINES` distinct lines of :data:`MIN_LINE_LENGTH` characters or more.
 - **Fewer than** :data:`MIN_TAIL` **characters of a value a cut split.** Where a text is cut inside a value (a capped
   trace's preview; a lane's text the engine cut at :data:`ENGINE_TRACE_TEXT_BYTES`; a node's output line the engine's
   output sink ended at its longest line or after its partial wait), the value's start left at the text's end is
@@ -87,7 +87,6 @@ Registered once, when the server starts (:func:`register_operator`); what reache
 """
 
 import base64
-import bisect
 import heapq
 import json
 import re
@@ -103,6 +102,10 @@ MIN_LENGTH = 8
 #: The shortest line of a multi-line secret held on its own (a PEM body line is 64 characters): engine output
 #: arrives a line per event, so such a value is never whole in one string
 MIN_LINE_LENGTH = 16
+
+#: The most lines :func:`lines_of` and :func:`handed_forms` hold from a multi-line secret (an RSA-4096 PEM private
+#: key has ~50 body lines)
+MAX_LINES = 52
 
 #: The longest plain field paired with a secret as an HTTP Basic user
 MAX_BASIC_USER = 256
@@ -479,13 +482,17 @@ def basic_form(user: Optional[str], password: Optional[str]) -> Optional[str]:
     return f'{user}:{password}'
 
 
+#: A real line break (CR LF or LF), or a JSON-escaped one (optionally after a JSON-escaped CR)
+_LINE_BREAK = re.compile(r'\r?\n|(?:\\r)?\\n')
+
+
 def lines_of(value: str) -> List[str]:
     """
     The lines of a multi-line secret worth holding on their own: a PEM key's body lines, a JSON key's lines.
 
     Lines are split at real line breaks and at JSON-escaped ones (``\\n``, a key quoted inside JSON). A line
     shorter than :data:`MIN_LINE_LENGTH` is left out, and so is a PEM armour line (``-----BEGIN ...``), which is
-    the same in every key.
+    the same in every key. At most :data:`MAX_LINES` distinct lines are returned.
 
     Args:
         value: A secret value.
@@ -495,9 +502,21 @@ def lines_of(value: str) -> List[str]:
     """
     if '\n' not in value and '\\n' not in value:
         return []
-    # A real break (CR LF or LF), or a JSON-escaped one: a backslash and n, optionally after a backslash and r
-    lines = (line.strip() for line in re.split(r'\r?\n|(?:\\r)?\\n', value))
-    return [line for line in lines if len(line) >= MIN_LINE_LENGTH and not line.startswith('-----')]
+    result: List[str] = []
+    seen: Set[str] = set()
+    pos = 0
+    for match in _LINE_BREAK.finditer(value):
+        line = value[pos : match.start()].strip()
+        pos = match.end()
+        if len(line) >= MIN_LINE_LENGTH and not line.startswith('-----') and line not in seen:
+            seen.add(line)
+            result.append(line)
+            if len(result) >= MAX_LINES:
+                return result
+    line = value[pos:].strip()
+    if len(line) >= MIN_LINE_LENGTH and not line.startswith('-----') and line not in seen:
+        result.append(line)
+    return result
 
 
 #: How deep, and how many string members, :func:`json_members` reads in one secret that is a JSON document
@@ -618,15 +637,34 @@ def handed_forms(secrets: Iterable[Any], users: Iterable[Any]) -> List[str]:
         The values to register.
     """
     given = list(dict.fromkeys(value for value in secrets if isinstance(value, str) and value))
-    members = [member for value in given for member in json_members(value)]
+    members: List[str] = []
+    json_given: List[str] = []
+    non_json_given: List[str] = []
+    for value in given:
+        found = json_members(value)
+        if found:
+            members.extend(found)
+            json_given.append(value)
+        else:
+            non_json_given.append(value)
     pairing = {
         value
         for value in users
         if isinstance(value, str) and value and '\n' not in value and len(value) <= MAX_BASIC_USER
     }
     values: List[str] = list(dict.fromkeys(given + members))
-    for secret in list(values):
-        values.extend(lines_of(secret))
+    seen_lines: Set[str] = set()
+    # Extract lines from parsed JSON secret members and non-JSON secrets before raw JSON documents so JSON fragments
+    # do not crowd out real secret lines
+    for secret in list(dict.fromkeys(members + non_json_given + json_given)):
+        for line in lines_of(secret):
+            if line not in seen_lines:
+                seen_lines.add(line)
+                values.append(line)
+                if len(seen_lines) >= MAX_LINES:
+                    break
+        if len(seen_lines) >= MAX_LINES:
+            break
     for secret in given:
         # Every secret as handed out is paired, a multi-line one too: a one-line password may hold a literal
         # backslash-n, which reads as a JSON-escaped break, and it must still be masked in a Basic header. A user
@@ -644,7 +682,7 @@ class _Held:
         groups: Each fetch's forms, oldest first. A fetch handing out the same forms again moves its group last.
         counts: How many groups hold each form, so a form two groups share goes with the last of them.
         ordered: Every held form, longest first. Replaced, never changed in place, so a reader holding it is safe;
-            kept in order as forms come and go, never sorted again.
+            maintained in longest-first order as forms come and go.
     """
 
     groups: 'OrderedDict[FrozenSet[str], None]' = field(default_factory=OrderedDict)
@@ -697,24 +735,27 @@ def _remove_group(held: _Held, forms: FrozenSet[str]) -> None:
         held.ordered = [form for form in held.ordered if form not in gone]
 
 
-def register_values(control_key: str, values: Iterable[Any]) -> None:
+def collect_forms(values: Iterable[Any]) -> FrozenSet[str]:
     """
-    Hold the values a fetch handed out, so the logs, traces, statuses and errors of the control's engines mask them.
+    Every encoded form of ``values`` (:func:`forms_of`), ready to register with :func:`register_forms`.
 
-    One fetch's forms are one group, kept while the control's values are. A control keeps at most
-    :data:`MAX_GROUPS_PER_CONTROL` groups; past it the oldest goes. New forms are put in their place in the
-    control's longest-first list, which is never sorted again.
-
-    Args:
-        control_key: The control the fetch was answered for.
-        values: The values handed out (:func:`handed_forms`); each is held in every form of :data:`FORMS`.
+    Pure and lock-free, so callers on an event loop can run it in a worker thread before registering.
     """
     forms: Set[str] = set()
     for value in values:
         forms |= forms_of(value)
-    if not forms or not control_key:
+    return frozenset(forms)
+
+
+def register_forms(control_key: str, group: FrozenSet[str]) -> None:
+    """
+    Hold a precomputed group of forms (from :func:`collect_forms`) for ``control_key``.
+
+    One fetch's forms are one group, kept while the control's values are. A control keeps at most
+    :data:`MAX_GROUPS_PER_CONTROL` groups; past it the oldest goes.
+    """
+    if not group or not control_key:
         return
-    group = frozenset(forms)
     with _lock:
         held = _held.setdefault(control_key, _Held())
         if group in held.groups:
@@ -726,15 +767,31 @@ def register_values(control_key: str, values: Iterable[Any]) -> None:
         for form in group:
             held.counts[form] = held.counts.get(form, 0) + 1
         if new:
-            # A new list, so a reader holding the old one is never changed under it
-            ordered = list(held.ordered)
-            for form in new:
-                bisect.insort(ordered, form, key=_longest_first)
+            # A new list, so a reader holding the old one is never changed under it; Timsort merges the
+            # already-sorted held.ordered with new in C without O(M^2) insertions
+            ordered = held.ordered + new
+            ordered.sort(key=len, reverse=True)
             held.ordered = ordered
         while len(held.groups) > MAX_GROUPS_PER_CONTROL:
             oldest = next(iter(held.groups))
             del held.groups[oldest]
             _remove_group(held, oldest)
+
+
+def register_values(control_key: str, values: Iterable[Any]) -> None:
+    """
+    Hold the values a fetch handed out, so the logs, traces, statuses and errors of the control's engines mask them.
+
+    One fetch's forms are one group, kept while the control's values are. A control keeps at most
+    :data:`MAX_GROUPS_PER_CONTROL` groups; past it the oldest goes.
+
+    Args:
+        control_key: The control the fetch was answered for.
+        values: The values handed out (:func:`handed_forms`); each is held in every form of :data:`FORMS`.
+    """
+    if not control_key:
+        return
+    register_forms(control_key, collect_forms(values))
 
 
 def _keys(control_keys: Iterable[str]) -> Tuple[str, ...]:

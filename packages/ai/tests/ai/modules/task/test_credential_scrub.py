@@ -1120,3 +1120,46 @@ def test_an_answer_is_masked_with_the_forms_read_when_it_was_checked(control):
     credential_scrub.release_control(control)
 
     assert credential_scrub.mask_answer({'x': 'sk-held-key-0123456789'}, forms) == {'x': '***'}
+
+
+def test_lines_of_and_handed_forms_cap_derived_lines(control):
+    """Multi-line secrets (and multi-member JSON secrets) derive at most MAX_LINES distinct lines."""
+    secret = '\n'.join(f'line-secret-{i:04d}-abcdef' for i in range(500))
+    lines = credential_scrub.lines_of(secret)
+    assert len(lines) == credential_scrub.MAX_LINES
+    assert lines[0] == 'line-secret-0000-abcdef'
+
+    # Duplicate lines do not consume the cap
+    padded = '\n'.join(['duplicate-line-0123456789'] * 100 + [f'unique-line-{i:04d}-xyz' for i in range(100)])
+    deduped = credential_scrub.lines_of(padded)
+    assert len(deduped) == credential_scrub.MAX_LINES
+    assert deduped[0] == 'duplicate-line-0123456789'
+    assert deduped[1] == 'unique-line-0000-xyz'
+
+    # Across many JSON secret members, derived lines stay bounded by MAX_LINES
+    doc = json.dumps({f'secret_key_{k}': '\n'.join(f'm{k:02d}-line-{i:04d}-abcdef' for i in range(50)) for k in range(10)})
+    values = credential_scrub.handed_forms([doc], [])
+    credential_scrub.register_values(control, values)
+    # 1 whole doc + 10 JSON members + at most MAX_LINES distinct lines
+    assert len(set(values)) <= 1 + 10 + credential_scrub.MAX_LINES
+    assert credential_scrub.mask('saw m00-line-0000-abcdef', [control]) == 'saw ***'
+
+    # Pretty-printed JSON metadata lines do not crowd out a multi-line secret member's lines
+    pretty = json.dumps(
+        {**{f'meta_{i:03d}': f'public-metadata-value-{i:03d}' for i in range(credential_scrub.MAX_LINES + 10)},
+         'private_key': 'secret-pem-line-0001\nsecret-pem-line-0002'},
+        indent=2,
+    )
+    pretty_values = credential_scrub.handed_forms([pretty], [])
+    assert 'secret-pem-line-0001' in pretty_values and 'secret-pem-line-0002' in pretty_values
+
+
+def test_register_values_keeps_longest_first_order_without_quadratic_insertion(control):
+    """Batching thousands of forms into register_values keeps longest-first order without O(M^2) insort."""
+    batch1 = [f'token-a-{i:04d}-' + ('x' * (i % 40)) for i in range(500)]
+    batch2 = [f'token-b-{i:04d}-' + ('y' * (i % 40)) for i in range(500)]
+    credential_scrub.register_values(control, batch1)
+    credential_scrub.register_values(control, batch2)
+    ordered = credential_scrub._held[control].ordered
+    assert [len(form) for form in ordered] == sorted((len(form) for form in ordered), reverse=True)
+    assert credential_scrub.held_count(control) == len(ordered)
