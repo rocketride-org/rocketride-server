@@ -1564,3 +1564,25 @@ async def test_a_monitor_call_during_a_login_not_yet_accepted_sends_nothing_and_
     shell._authenticated = True
     await shell.on_connected('accepted')
     assert shell.calls == [{'token': 'tk-a', 'types': ['output']}, {'token': 'tk-b', 'types': ['x']}]
+
+
+@pytest.mark.asyncio
+async def test_monitor_methods_reject_bare_string_types_without_mutating_registry():
+    """R14-C11-05-b1: passing a bare str like 'task' raises TypeError instead of splitting into chars."""
+    shell = _RetryShell([True])
+    with pytest.raises(TypeError):
+        await shell.add_monitor({'token': 'tk-1'}, 'task')  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        await shell.add_monitor({'token': 'tk-1'}, [123])  # type: ignore[list-item]
+    assert shell._monitor_keys == {}
+    assert shell.calls == []
+
+    await shell.add_monitor({'token': 'tk-1'}, ['task'])
+    with pytest.raises(TypeError):
+        await shell.remove_monitor({'token': 'tk-1'}, 'task')  # type: ignore[arg-type]
+    assert shell._monitor_keys == {'t:tk-1': {'task': 1}}
+
+    with pytest.raises(TypeError):
+        await shell.set_events('tk-1', 'task')  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        await shell.set_events('tk-1', [123])  # type: ignore[list-item]

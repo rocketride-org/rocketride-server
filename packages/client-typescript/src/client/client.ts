@@ -3331,13 +3331,31 @@ export class RocketRideClient extends DAPClient {
 		this._scheduleReconnect();
 	}
 
+	/** Validate that monitor/event types were passed as a dense array of strings, returning a shallow copy. */
+	private _validateMonitorTypes(types: unknown, name: string): string[] {
+		if (!Array.isArray(types)) {
+			const got = types === null ? 'null' : typeof types;
+			throw new TypeError(`${name} must be an array of event type names (got ${got}); e.g. ['task']`);
+		}
+		const out: string[] = new Array(types.length);
+		for (let i = 0; i < types.length; i++) {
+			const t = types[i];
+			if (typeof t !== 'string') {
+				throw new TypeError(`${name} must contain only string event type names`);
+			}
+			out[i] = t;
+		}
+		return out;
+	}
+
 	/**
 	 * Subscribe to specific types of events from the server.
 	 * @deprecated Use {@link addMonitor} / {@link removeMonitor} instead.
 	 */
 	async setEvents(token: string, eventTypes: string[], pipeId?: number): Promise<void> {
+		const validated = this._validateMonitorTypes(eventTypes, 'eventTypes');
 		// Build event subscription args
-		const args: Record<string, unknown> = { types: eventTypes };
+		const args: Record<string, unknown> = { types: validated };
 		if (pipeId !== undefined) args.pipeId = pipeId;
 
 		try {
@@ -3359,6 +3377,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param types - Event types to subscribe to (e.g. `['summary', 'flow']`).
 	 */
 	async addMonitor(key: MonitorKey, types: string[]): Promise<void> {
+		const validated = this._validateMonitorTypes(types, 'types');
 		const keyStr = this._monitorKeyToString(key);
 		let refCounts = this._monitorKeys.get(keyStr);
 		if (!refCounts) {
@@ -3373,7 +3392,7 @@ export class RocketRideClient extends DAPClient {
 			owners = new Map();
 			this._monitorAdds.set(keyStr, owners);
 		}
-		for (const t of types) {
+		for (const t of validated) {
 			refCounts.set(t, (refCounts.get(t) ?? 0) + 1);
 			const held = owners.get(t);
 			if (held) held.push(id);
@@ -3393,7 +3412,7 @@ export class RocketRideClient extends DAPClient {
 		} catch (error) {
 			// Refused: the registry gives back only this call's references, and once the key's requests drain the
 			// server is brought to the registry's set if it holds another (a request that carried these types may land)
-			this._takeBackMonitorAdd(keyStr, types, id);
+			this._takeBackMonitorAdd(keyStr, validated, id);
 			this._monitorDrained(keyStr, key, session);
 			throw error;
 		}
@@ -3419,13 +3438,14 @@ export class RocketRideClient extends DAPClient {
 	 * @param types - Event types to unsubscribe from.
 	 */
 	async removeMonitor(key: MonitorKey, types: string[]): Promise<void> {
+		const validated = this._validateMonitorTypes(types, 'types');
 		const keyStr = this._monitorKeyToString(key);
 		const refCounts = this._monitorKeys.get(keyStr);
 		if (!refCounts) return;
 
 		// Decrement reference counts; each gives up the oldest reference whose add landed, or the oldest when none has (F77, N2)
 		const owners = this._monitorAdds.get(keyStr);
-		for (const t of types) {
+		for (const t of validated) {
 			const current = refCounts.get(t) ?? 0;
 			if (current <= 1) {
 				refCounts.delete(t);
