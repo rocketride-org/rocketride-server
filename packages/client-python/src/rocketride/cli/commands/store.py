@@ -28,6 +28,7 @@ listing output. Kept in exact parity with the TypeScript CLI's
 ``src/cli/commands/store.ts``.
 """
 
+import codecs
 import sys
 from datetime import datetime, timezone
 
@@ -76,6 +77,41 @@ async def _upload_file(client, path: str, local_file: str) -> None:
 
     # Every byte was sent: commit, which replaces the store file
     await client.fs_close(handle, 'w')
+
+
+async def _stream_file_to_stdout(client, path: str) -> None:
+    """
+    Stream a store file's UTF-8 text to stdout without buffering the whole file.
+
+    Reads sequential chunks through the read-handle API and decodes with an
+    incremental UTF-8 decoder so multi-byte sequences split across chunk
+    boundaries decode cleanly.
+    """
+    handle = (await client.fs_open(path, 'r'))['handle']
+    decoder = codecs.getincrementaldecoder('utf-8')()
+    offset = 0
+    failed = False
+    try:
+        while True:
+            chunk = await client.fs_read(handle, offset)
+            if not chunk:
+                break
+            offset += len(chunk)
+            text = decoder.decode(chunk, final=False)
+            if text:
+                sys.stdout.write(text)
+        tail = decoder.decode(b'', final=True)
+        if tail:
+            sys.stdout.write(tail)
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        try:
+            await client.fs_close(handle, 'r')
+        except Exception:
+            if not failed:
+                raise
 
 
 async def run_store(args) -> int:
@@ -132,10 +168,11 @@ async def run_store(args) -> int:
 
         if subcommand == 'type':
             # step: stream the file's text to stdout (raw, no decoration)
-            text = await client.fs_read_string(args.path)
-            if not out.json_requested:
-                sys.stdout.write(text)
-            out.result({'path': args.path, 'content': text})
+            if out.json_requested:
+                text = await client.fs_read_string(args.path)
+                out.result({'path': args.path, 'content': text})
+            else:
+                await _stream_file_to_stdout(client, args.path)
             return 0
 
         if subcommand == 'write':
