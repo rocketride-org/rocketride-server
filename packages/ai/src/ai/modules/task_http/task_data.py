@@ -880,6 +880,8 @@ async def task_Data(
         curl -X POST "http://localhost:8000/webhook"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: text/plain"              -d "Some text content"
     """
     client = None
+    loopback_token: Optional[str] = None
+    server: Optional[WebServer] = None
 
     try:
         # Step 1: the target (path, or the scoped key's one endpoint) and
@@ -895,15 +897,26 @@ async def task_Data(
         address = format_target(target)
 
         # Get the WebServer instance from application state
-        server: WebServer = request.app.state.server
+        server = request.app.state.server
         port = server.get_port()
+
+        # Hand the already-authenticated AccountInfo across the loopback WebSocket
+        # via a single-use in-process token so the loopback connect never re-runs
+        # full authentication or UI app-manifest scans.
+        mint = getattr(server, 'mint_loopback_auth', None)
+        loopback_auth = mint(request.state.account) if isinstance(server, WebServer) and callable(mint) else None
+        if isinstance(loopback_auth, str):
+            loopback_token = loopback_auth
+            auth_credential = loopback_auth
+        else:
+            auth_credential = request.state.account.auth
 
         # Create RocketRideClient instance for data streaming operations,
         # authenticated as the caller: the DAP side resolves the address
         # under this account and checks task.data on every call
         client = RocketRideClient(
             uri=f'http://localhost:{port}',
-            auth=request.state.account.auth,
+            auth=auth_credential,
         )
 
         # Establish connection to the RocketRide service
@@ -924,6 +937,10 @@ async def task_Data(
         return exception(e)
 
     finally:
+        if loopback_token and server is not None:
+            revoke = getattr(server, 'revoke_loopback_auth', None)
+            if callable(revoke):
+                revoke(loopback_token)
         # Always disconnect the client to clean up resources
         if client:
             await client.disconnect()

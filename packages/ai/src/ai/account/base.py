@@ -182,6 +182,14 @@ class AccountBase(ABC):
         """
         ...
 
+    async def authenticate_headless(self, credential: str):
+        """Authenticate a credential without assembling UI app/desktop manifests.
+
+        Used by headless HTTP routes (such as ``/webhook``, ``/task/data``, and
+        asset/pipeline serving) that never read ``AccountInfo.apps``.
+        """
+        return await self.authenticate(credential)
+
     # =========================================================================
     # CONCRETE SHARED — both editions use these; override if needed
     # =========================================================================

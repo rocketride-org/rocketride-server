@@ -330,7 +330,10 @@ async def _authenticated(token: str) -> Optional[Any]:
     if not token:
         return None
     try:
-        info = await account.authenticate(token)
+        if hasattr(account, 'authenticate_headless'):
+            info = await account.authenticate_headless(token)
+        else:
+            info = await account.authenticate(token)
     except Exception as e:
         raise _AuthUnavailable(str(e)) from e
     if hasattr(info, 'userId'):
