@@ -406,6 +406,10 @@ class DAPClient(DAPBase):
             # JSON) before sending anything: the caller gets that reason, the connection is fine
             self._pending_requests.pop(seq, None)
             self.raise_exception(refused)
+        except ConnectionError as err:
+            # Preserve transport-specific connection errors (e.g. send timeout, lost connection)
+            self._pending_requests.pop(seq, None)
+            self.raise_exception(err)
         except Exception:
             self._pending_requests.pop(seq, None)
             self.raise_exception(ConnectionError('Could not send request'))

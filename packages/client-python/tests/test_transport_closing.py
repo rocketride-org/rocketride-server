@@ -197,3 +197,48 @@ async def test_server_disconnect_while_receive_loop_drains_exits_without_error(m
     await asyncio.wait_for(asyncio.gather(accept_task, disconnect_task), 2)
 
     assert heard == [('Connection closed', False)]
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        {'type': 'request', 'seq': 1, 'command': 'rrext_ping'},
+        {'type': 'request', 'seq': 2, 'command': 'rrext_process', 'arguments': {'data': b'abc'}},
+    ],
+)
+async def test_send_times_out_at_socket_timeout_and_closes(monkeypatch, payload):
+    """A stalled WebSocket send raises ConnectionError after CONST_SOCKET_TIMEOUT and tears down the socket."""
+    from rocketride.core import transport_websocket as tw
+
+    closed = asyncio.Event()
+    heard = []
+
+    async def on_disconnected(reason, has_error):
+        heard.append((reason, has_error))
+
+    class _StalledSendSocket(_Socket):
+        async def recv(self):
+            await asyncio.Event().wait()
+
+        async def send(self, _data):
+            await asyncio.Event().wait()
+
+        async def close(self):
+            closed.set()
+
+    monkeypatch.setattr(tw, 'CONST_SOCKET_TIMEOUT', 0.05)
+    transport = TransportWebSocket('ws://localhost:1')
+    transport.bind(on_disconnected=on_disconnected)
+    transport._websocket = _StalledSendSocket([])
+    transport._connected = True
+    transport._receive_task = asyncio.create_task(transport._run_receive_task())
+    await asyncio.sleep(0)
+
+    with pytest.raises(ConnectionError, match='Send timeout after 0.05 seconds'):
+        await asyncio.wait_for(transport.send(payload), 1.5)
+
+    assert transport.is_connected() is False
+    assert transport._drain_task is not None
+    await asyncio.wait_for(closed.wait(), 1.5)
+    await asyncio.wait_for(transport._drain_task, 1.5)
+    assert heard == [('Send timeout after 0.05 seconds', True)]

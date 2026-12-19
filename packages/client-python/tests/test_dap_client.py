@@ -272,3 +272,19 @@ def test_a_cancelled_pipe_open_releases_response_arriving_before_resume():
         assert followups == [('=control/raced', 'cancel'), ('=control/raced', 'close')]
 
     asyncio.run(run_test())
+
+
+def test_request_preserves_transport_connection_error_on_send():
+    """A ConnectionError raised by transport.send (e.g. send timeout) reaches the caller intact."""
+
+    class _SendTimeoutTransport(SilentTransport):
+        async def send(self, message):
+            raise ConnectionError('Send timeout after 180 seconds')
+
+    async def run_test():
+        client = DAPClient(module='TEST', transport=_SendTimeoutTransport())
+        with pytest.raises(ConnectionError, match='^Send timeout after 180 seconds$'):
+            await client.request({'type': 'request', 'command': 'rrext_ping', 'seq': 1})
+        assert client._pending_requests == {}
+
+    asyncio.run(run_test())
