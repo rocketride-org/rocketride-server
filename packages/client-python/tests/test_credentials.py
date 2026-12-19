@@ -157,6 +157,22 @@ async def test_every_list_of_names_refuses_one_bare_text():
 
 
 @pytest.mark.asyncio
+async def test_every_list_of_names_refuses_a_mapping():
+    # A dict iterated as a list drops its values: {'readPassword': False} would clear readPassword
+    fake = FakeClient(RECORD)
+    api = CredentialsApi(fake)
+    for call, argument in (
+        (lambda: api.allow('row-1', {'logs-*': False}), 'scopes'),
+        (lambda: api.test('row-1', scopes={'logs-*': False}), 'scopes'),
+        (lambda: api.update('row-1', fields={'scopes': ['a']}, scopes_loaded={'beta': False}), 'scopes_loaded'),
+        (lambda: api.update('row-1', clear_secret_fields={'readPassword': False}), 'clear_secret_fields'),
+    ):
+        with pytest.raises(TypeError, match=argument):
+            await call()
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
 async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summary():
     fake = FakeClient(SUMMARY)
     created = await CredentialsApi(fake).create(

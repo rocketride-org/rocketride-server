@@ -155,6 +155,12 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', fields: { 'url': 'https://q2.example.com', 'scopes': ['docs', 'new'] }, scopesLoaded: ['docs', 'old'] });
 	});
 
+	it('update does not spread non-array scopesLoaded or clearSecretFields into character arrays', async () => {
+		const client = fakeClient(record);
+		await new CredentialsApi(client).update('row-1', { scopesLoaded: 'beta' as unknown as string[], clearSecretFields: 'readPassword' as unknown as string[] });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', scopesLoaded: 'beta', clearSecretFields: 'readPassword' });
+	});
+
 	it('delete sends the credential and resolves to undefined', async () => {
 		const client = fakeClient({ id: 'row-1' });
 		expect(await new CredentialsApi(client).delete('row-1')).toBeUndefined();
