@@ -156,9 +156,11 @@ whatever `RR_SUBPROCESS_ENV` says:
   spanning or inside one, refuses server start and every task's start, naming
   the entry. None of these reaches a task by default on any engine; self-hosted
   opt-in is unchanged
-- Google Cloud Application Default Credentials on `db_firestore` and
-  `tool_vertex_search` are refused, naming Service Account JSON instead; a
-  self-hosted engine is unchanged
+- Google Cloud Application Default Credentials on `tool_vertex_search` are
+  refused on managed engines, naming Service Account JSON instead (a
+  self-hosted engine may still use ADC on a permitted host). `db_firestore`
+  always requires a Service Account JSON key on both managed and self-hosted
+  engines
 - a variable that passes only by a prefix does
   not pass when its name looks like a secret: a `_`-separated part of it
   starts or ends with `TOKEN`, `TOKENS`, `AUTHTOKEN`, `APITOKEN`,

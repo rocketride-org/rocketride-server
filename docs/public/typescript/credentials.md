@@ -327,16 +327,22 @@ Deletes the connection and every choice of it. Same roles as `update`.
   certificate field (on Windows for S3, install it in the Windows certificate
   store).
 - **Exclusive CA trust:** setting a server CA (`caCertificate`, or `sslrootcert`
-  for MySQL and MariaDB) on a Qdrant, Hotdata, MySQL/MariaDB, HydraDB, or Cognee
-  connection trusts that CA and `RR_OUTBOUND_CA_FILE` only — not public roots
-  alongside them (matching Postgres, Chroma, and Milvus). Clear the CA field if
-  the server uses a public certificate.
+  for MySQL and MariaDB when TLS mode is `verify-ca`, `verify-full`, or
+  `require` with a CA) on a Qdrant, Hotdata, MySQL/MariaDB, HydraDB, or Cognee
+  connection trusts that CA and `RR_OUTBOUND_CA_FILE` only (not public roots
+  alongside them, matching Postgres, Chroma, and Milvus). On MySQL and MariaDB,
+  `prefer` (the default), `allow`, and `disable` do not build that TLS context
+  or load `sslrootcert`. Clear the CA field if the server uses a public
+  certificate.
 - **CA field validation and limit:** connection CA fields (`caCertificate`,
   `sslrootcert`) must contain valid PEM certificate text and are capped at
-  64 KB. This is enforced on save and at node start for every node except S3 and
-  Azure Blob Storage (whose engine still loads an existing stored CA over 64 KB
-  until the connection is saved again). Put large provider bundles in the
-  server's `RR_OUTBOUND_CA_FILE`.
+  64 KB. This is enforced on save and at node start whenever the node loads the
+  CA (every node except S3 and Azure Blob Storage, whose engine still loads an
+  existing stored CA over 64 KB until the connection is saved again, and
+  MySQL/MariaDB in `prefer`, `allow`, or `disable` mode where `sslrootcert` is
+  not loaded). Put large provider bundles in the server's `RR_OUTBOUND_CA_FILE`
+  (for S3 on Windows, install them in the Windows certificate store instead, as
+  S3 on Windows does not apply CA files).
 
 ## Testing a connection
 

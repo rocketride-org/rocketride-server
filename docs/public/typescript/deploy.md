@@ -149,17 +149,26 @@ at a `ready` deployment; `@me`/`@team` bindings accept any internal-eligible
 (not `failed`) deployment. So there is no separate "publish-and-wait". Public
 listing is: submit → approve → repoint the public pointer.
 
-Deployment and publication rows carry the composed audience (`=user/<uid>`,
-`=team/<tid>`, `=org/<oid>`, `@public`) in `teamId` instead of `user~{uid}`, a
-bare team id, or `~public`, alongside `audience`, `rung`, and `handle`. Pass the
-value back unchanged, and read `rung` and `handle` instead of parsing `teamId`
-(`teamNameOf` and `wireTeamIdOf` remain as deprecated pass-throughs). Team names
-are unique per org ignoring case, and `me`, `org`, `spec`, `public`, `team`, and
+Pipeline deployment rows carry the composed audience (`=user/<uid>`,
+`=team/<tid>`, `=org/<oid>`, `@public`) in `teamId` (replacing the retired
+tilde-delimited spellings and bare team ids) alongside `audience`, `rung`, and
+`handle`; pass `teamId` or `audience` back unchanged, and read `rung` and
+`handle` instead of parsing `teamId`. App publication rows returned by
+`whereApp` carry `audience`, `rung`, and `handle` with no `teamId` (pass
+`audience` back as the publish target), while `listDeployments` returns
+version-rail rows without audience fields. `wireTeamIdOf` remains as a
+deprecated pass-through for a row's `teamId`, while the deprecated `teamNameOf`
+looks up the matching team's display name in the roster (falling back to
+`teamId` unchanged) and should not be sent as a publish target. Team names are
+unique per org ignoring case, and `me`, `org`, `spec`, `public`, `team`, and
 `user` are reserved team names (case-insensitive).
 
-Apps, pipelines, and nodes share one namespace per **developer id**: every id is
-`<developerId>.<name>` (one short id per org, with a fixed kind), so publishing
-a pipe under an app's short id in the same org (or the reverse) is refused.
+Apps, pipelines, and nodes share one namespace per **developer id**: every
+registry name is `<developerId>.<name>` (one short id per org, with a fixed
+kind), so publishing a pipe under an app's short id in the same org (or the
+reverse) is refused. Inside a `.pipe` file, `project_id` holds only the short
+`<name>` without the `<developerId>.` prefix (a dotted value is rejected on
+deploy).
 Deploying an app, or publishing one from your own namespace, requires the org to
 have claimed a developer id (pinning another organization's store app to `@me`
 or `@team` does not): an org admin claims it once, permanently, with

@@ -71,7 +71,8 @@ A node that opens an `image`, `audio`, or `video` stream sends a flat JSON
 description on `BEGIN` (no `{type, metadata}` envelope and no `type` lane
 marker; keys such as `origin`, `stream_index`, and `resource_name` sit at the
 top level, and `size` is omitted when unknown). The `response` node returns that
-description verbatim in `metadata` (or omits `metadata` when none was sent).
+description verbatim in `metadata` (or omits `metadata` when none was sent or
+the description is empty).
 `RR_STREAM_DESCRIPTOR` and `ROCKETRIDE_STREAM_DESCRIPTOR` are removed and
 ignored if set.
 
