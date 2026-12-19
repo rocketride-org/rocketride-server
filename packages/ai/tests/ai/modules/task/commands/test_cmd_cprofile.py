@@ -381,3 +381,130 @@ async def test_data_conn_enforces_forwarded_owner_on_start_and_stop(monkeypatch)
         await data_conn_mod.DataConn.on_rrext_cprofile_stop(dc, {'arguments': {'_owner': 'task:11'}})
     )['body']
     assert stop_a['status'] == 'completed'
+
+
+# ---------------------------------------------------------------------------
+# Disconnect releases proxied task profiling sessions (R14-C10-09-b4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_release_profiler_releases_proxied_task_session_on_disconnect():
+    """Disconnecting a client that started a proxied session sends a _release stop to that engine."""
+    import asyncio
+
+    control = _running_control()
+    server = _server_for(control)
+    bg_tasks = []
+    server._in_background = lambda coro, _what: bg_tasks.append(asyncio.ensure_future(coro))
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=19)
+
+    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET, 'session': 'abandoned'}})
+    control.task._send_data.reset_mock()
+
+    CProfileCommands.release_profiler(conn)
+    assert len(bg_tasks) == 1
+    await asyncio.gather(*bg_tasks)
+
+    control.task._send_data.assert_awaited_once()
+    sent = control.task._send_data.await_args.args[0]
+    assert sent['command'] == 'rrext_cprofile_stop'
+    assert sent['arguments'] == {'_owner': 'task:19', '_release': True}
+
+
+@pytest.mark.asyncio
+async def test_normal_stop_untracks_target_and_strips_client_release_flag():
+    """Explicit stop strips any client-supplied _release flag and clears tracking so disconnect is a no-op."""
+    control = _running_control()
+    control.task._send_data = AsyncMock(
+        side_effect=[{'body': {'status': 'started'}}, {'body': {'status': 'completed'}}]
+    )
+    server = _server_for(control)
+    server._in_background = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=21)
+
+    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+    await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET, '_release': True}})
+
+    stop_sent = control.task._send_data.await_args_list[1].args[0]
+    assert '_release' not in stop_sent['arguments']
+
+    CProfileCommands.release_profiler(conn)
+    server._in_background.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_data_conn_release_stops_only_matching_owner(monkeypatch):
+    """DataConn _release=True releases the owning session without generating a report, ignoring other owners."""
+    from ai.common.cprofile_manager import CProfileManager
+    from ai.modules.data import data_conn as data_conn_mod
+
+    local_profiler = CProfileManager()
+    monkeypatch.setattr(data_conn_mod, 'profiler', local_profiler)
+
+    dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
+    dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
+
+    await data_conn_mod.DataConn.on_rrext_cprofile_start(
+        dc, {'arguments': {'session': 'abandoned', '_owner': 'task:31'}}
+    )
+    # Wrong owner is a no-op
+    await data_conn_mod.DataConn.on_rrext_cprofile_stop(
+        dc, {'arguments': {'_owner': 'task:32', '_release': True}}
+    )
+    assert local_profiler.status()['active'] is True
+
+    # Matching owner releases cleanly without producing a report
+    res = (
+        await data_conn_mod.DataConn.on_rrext_cprofile_stop(
+            dc, {'arguments': {'_owner': 'task:31', '_release': True}}
+        )
+    )['body']
+    assert res == {'status': 'released'}
+    st = local_profiler.status()
+    assert st['active'] is False and st['has_report'] is False
+
+
+@pytest.mark.asyncio
+async def test_release_profiler_skips_completed_or_terminating_engines():
+    """Disconnect cleanup does not send stop frames to already-completed or terminating engines."""
+    control_done = _running_control()
+    control_done.task.is_task_complete = lambda: True
+    control_dead = _running_control()
+    control_dead.task.is_live = False
+    control_term = _running_control()
+    control_term.task._is_terminating = True
+
+    server = MagicMock()
+    server._in_background = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=25)
+    conn._proxied_profile_tasks = {'t1': control_done.task, 't2': control_dead.task, 't3': control_term.task}
+
+    CProfileCommands.release_profiler(conn)
+    server._in_background.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_during_inflight_start_releases_once_start_completes():
+    """If release_profiler runs while on_rrext_cprofile_start is in flight, the session is released immediately."""
+    import asyncio
+
+    control = _running_control()
+    server = _server_for(control)
+    bg_tasks = []
+    server._in_background = lambda coro, _what: bg_tasks.append(asyncio.ensure_future(coro))
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=27)
+
+    async def slow_start(req):
+        # Simulate disconnect arriving before the engine replies to start
+        CProfileCommands.release_profiler(conn)
+        return {'body': {'status': 'started'}}
+
+    control.task._send_data = AsyncMock(side_effect=slow_start)
+    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+    assert len(bg_tasks) == 1
+    control.task._send_data = AsyncMock(return_value={'body': {'status': 'released'}})
+    await asyncio.gather(*bg_tasks)
+
+    control.task._send_data.assert_awaited_once()
+    assert control.task._send_data.await_args.args[0]['arguments'] == {'_owner': 'task:27', '_release': True}

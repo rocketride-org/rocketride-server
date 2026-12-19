@@ -3394,6 +3394,9 @@ class DataConn(DAPConn):
         """
         args = request.get('arguments') or {}
         owner = args.get('_owner') or f'data:{id(self)}'
+        if args.get('_release'):
+            profiler.release(owner)
+            return self.build_response(request, body={'status': 'released'})
         result = profiler.stop(owner)
         return self.build_response(request, body=result)
 
