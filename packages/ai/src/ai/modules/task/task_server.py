@@ -6566,7 +6566,18 @@ class TaskServer(DAPBase):
         control.config = [dict(entry) for entry in content.stored_by_index]
         control.config_hash = config_hash(content)
 
-        # Step 4a: each node whose service declares a credential: the keyring
+        # Step 4a: the pre-launch refusals hold for EVERY control before it holds
+        # an engine, a warm one included (an engine's own start checked its first
+        # control only): on every engine, a node whose engine environment still
+        # sets a variable it once read (R427); on a hosted one, the hosted policy
+        # (nosaas nodes, the stdio MCP transport). Checked before credential
+        # resolution so a missing connection never masks a retired-env or policy
+        # refusal.
+        refusal = hosted_refusal(control.pipeline)
+        if refusal:
+            raise ValueError(refusal)
+
+        # Step 4b: each node whose service declares a credential: the keyring
         # row a level chose for its caller, and the value its config carries under
         # ``credential``. Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
@@ -6581,14 +6592,6 @@ class TaskServer(DAPBase):
         # one IGlobal per node, a spelled-out default included
         control.refresh_global_key()
 
-        # Step 6: the pre-launch refusals hold for EVERY control before it holds
-        # an engine, a warm one included (an engine's own start checked its first
-        # control only): on every engine, a node whose engine environment still
-        # sets a variable it once read (R427); on a hosted one, the hosted policy
-        # (nosaas nodes, the stdio MCP transport)
-        refusal = hosted_refusal(control.pipeline)
-        if refusal:
-            raise ValueError(refusal)
         for env_warn in engine_env_warnings(control.pipeline):
             warning(env_warn['message'])
 

@@ -1915,3 +1915,24 @@ async def test_start_task_refuses_a_deployment_run_without_its_format_marker_say
     assert excinfo.value.field == 'pipeline'
     assert str(excinfo.value) == FORMAT_MARKER_MISSING_VERSION
     assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
+async def test_build_spec_refuses_retired_engine_env_before_missing_credentials(monkeypatch):
+    """Retired engine env refusals (REDUCTO_BASE_URL, etc.) fire before TASK_AUTH_REQUIRED."""
+    monkeypatch.setenv('REDUCTO_BASE_URL', 'https://reducto.internal')
+    ts = _make_server()
+    pipeline = {
+        'schema': 2,
+        'project_id': 'p-reducto',
+        'source': 'drop_1',
+        'components': [
+            {'id': 'drop_1', 'provider': 'rocketride.dropper', 'config': {'mode': 'Source', 'type': 'rocketride.dropper'}},
+            {'id': 'reducto_1', 'provider': 'rocketride.reducto', 'config': {}, 'input': [{'lane': 'tags', 'from': 'drop_1'}]},
+        ],
+    }
+    with pytest.raises(ValueError, match='REDUCTO_BASE_URL'):
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}}, conn=MagicMock(), **LAUNCH_IDENTITY
+        )
+    assert ts._task_control == {}
