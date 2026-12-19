@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { extractEventToken } from '../src/format';
+import { extractEventToken, formatMonitorError } from '../src/format';
 
 test('extractEventToken prefers top-level token, then body.controlId, then address/taskId/id', () => {
 	assert.equal(extractEventToken({ token: 'top-tok', body: { controlId: '=control/abc' } }), 'top-tok');
@@ -12,4 +12,11 @@ test('extractEventToken prefers top-level token, then body.controlId, then addre
 	assert.equal(extractEventToken({ body: { __id: 'dev.p.snap' } }), 'dev.p.snap');
 	assert.equal(extractEventToken({ id: 'dev.p.src', body: {} }), 'dev.p.src');
 	assert.equal(extractEventToken({ body: { __id: '', action: 'running', tasks: [] } }), '');
+});
+
+test('formatMonitorError extracts server refusal text from Error, object, or string', () => {
+	assert.equal(formatMonitorError(new Error('OPS and DASHBOARD subscriptions require sys.admin')), 'OPS and DASHBOARD subscriptions require sys.admin');
+	assert.equal(formatMonitorError({ message: 'Access denied: not your control, or it no longer exists' }), 'Access denied: not your control, or it no longer exists');
+	assert.equal(formatMonitorError("Address 'abc' is not developerId.pipelineId"), "Address 'abc' is not developerId.pipelineId");
+	assert.equal(formatMonitorError(null), 'Failed to start monitoring');
 });

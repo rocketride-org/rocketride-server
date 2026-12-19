@@ -101,3 +101,19 @@ export function extractEventToken(event: {
 	if (typeof event.id === 'string' && event.id) return event.id;
 	return '';
 }
+
+/**
+ * Extract a human-readable message from a failed `addMonitor` rejection.
+ *
+ * @param err - The caught rejection value (Error, DAP error object, or string).
+ * @returns The server's refusal sentence or a fallback string.
+ */
+export function formatMonitorError(err: unknown): string {
+	if (err instanceof Error && err.message) return err.message;
+	if (typeof err === 'string' && err.trim()) return err;
+	if (err && typeof err === 'object' && 'message' in err) {
+		const msg = (err as { message?: unknown }).message;
+		if (typeof msg === 'string' && msg.trim()) return msg;
+	}
+	return 'Failed to start monitoring';
+}
