@@ -1318,16 +1318,16 @@ A transaction opened without `nodeId` is pinned to the node that answered its `b
 
 ## 14. `rocketride/app-sdk` — Shell App Development
 
-The subpath export for building apps that run inside the RocketRide shell (the document-model host API). At build time it provides full type declarations; at runtime Module Federation substitutes the shell host's real implementations — apps never bundle them. **For app development** — see ROCKETRIDE_APPS.md for the app model, descriptors, and publish flow.
+The type-only subpath export for building apps that run inside the RocketRide shell (the document-model host API). It provides TypeScript declarations only (`import type { ... } from 'rocketride/app-sdk'`); runtime hooks and classes are imported from `'shell'`, which the shell host supplies via Module Federation (`'shell'` and `'rocketride'` shared singletons with `import: false`). **For app development** — see ROCKETRIDE_APPS.md for the app model, descriptors, and publish flow.
 
 ```typescript
 import type { AppDescriptor, ShellAppProps } from 'rocketride/app-sdk';
-import { useShellConnection, useWorkspace, connectionManager } from 'rocketride/app-sdk';
+import { useShellConnection, useWorkspace, ConnectionManager, Documents } from 'shell';
 ```
 
-**Type exports:** `ShellAppProps`, `ConnectResult`, `AppDescriptor`, `AppManifestEntry`, `SettingValue`, `SettingSchema`, `AppConfiguration`, `ShellBrandingConfig`, `WorkspacePrefs`, `IWorkspaceContext`, `ShellApiConfig`, `ShellThemeConfig`, `ShellThemeOption`, `IVirtualFileSystem`, `Document`, `Editor`, `EditorGroup`, `SplitOrientation`, `DocumentsState`, `ShellEventMap`.
+**Type exports:** `ShellAppProps`, `ConnectResult`, `DevToolProps`, `ToolChannel`, `AppDescriptor`, `AppManifestEntry`, `SettingValue`, `SettingSchema`, `AppConfiguration`, `ShellBrandingConfig`, `WorkspacePrefs`, `IWorkspaceContext`, `ShellApiConfig`, `ShellThemeConfig`, `ShellThemeOption`, `IVirtualFileSystem`, `Document`, `Editor`, `EditorGroup`, `SplitOrientation`, `DocumentsState`, `ShellEventMap`.
 
-**Hooks:**
+**Hooks (from `'shell'`):**
 
 - `useShellConnection(): { client: RocketRideClient | null; isConnected: boolean; statusMessage: string | null }` — the active shell connection; the shell owns auth and the client, apps consume it
 - `useShellApiConfig(): ShellApiConfig` — shell-level config keys (server-forwarded environment plus user settings)
@@ -1336,7 +1336,7 @@ import { useShellConnection, useWorkspace, connectionManager } from 'rocketride/
 - `useSubscriptions(): { desktopApps, isOnDesktop(appId), getStatus(appId) }` — desktop apps and subscription state
 - `useAppComponent(appId, componentName): React.ComponentType | null` — load a React component from another app's catalog (lazy-loads the descriptor; `null` while loading)
 
-**Documents class** — VS Code-style document model, app-owned:
+**Documents class (from `'shell'`)** — VS Code-style document model, app-owned:
 
 ```typescript
 const docs = new Documents(vfs);
@@ -1347,9 +1347,9 @@ docs.destroy();
 
 Methods: `getState()`, `getDocument(uri)`, `useStore()`, `openDocument(uri, groupId?)`, `createDocument(groupId?, initialContent?)`, `closeEditor(editorId)`, `updateContent(uri, content)`, `saveDocument(uri)`, `revertDocument(uri)`, `splitGroup(groupId, orientation)`, `moveEditor(editorId, targetGroupId)`, `closeGroup(groupId)`, `setActiveEditor(groupId, editorIndex)`, `setActiveGroup(groupId)`, `updateEditorViewport(editorId, patch)`, `destroy()`.
 
-**Connection manager (non-React):** `connectionManager.emit(event, payload)` / `connectionManager.on(event, handler)` (typed `ShellEventMap` events; `on` returns an unsubscribe function) · `connectionManager.getClient()` / `connectionManager.isConnected()` · module-level `getClient(): RocketRideClient | null`
+**Connection manager (non-React, from `'shell'`):** `const cm = ConnectionManager.getInstance()` — `cm.emit(event, payload)` / `cm.on(event, handler)` (typed `ShellEventMap` events; `on` returns an unsubscribe function) · `cm.getClient()` / `cm.isConnected()` · module-level `getClient(): RocketRideClient | null`
 
-**Debug helpers:** `getDebugLog()` (last 500 events), `clearDebugLog()`, `onAny(handler)` (wildcard listener; returns unsubscribe).
+**Debug helpers (on `ConnectionManager.getInstance()`):** `cm.getDebugLog()` (last 500 events), `cm.clearDebugLog()`, `cm.onAny(handler)` (wildcard listener; returns unsubscribe).
 
 ---
 

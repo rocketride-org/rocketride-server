@@ -21,21 +21,18 @@
 // SOFTWARE.
 
 // =============================================================================
-// rocketride/app-sdk — subpath export for shell app development
+// rocketride/app-sdk — type-only subpath export for shell app development
 // =============================================================================
 //
-// External developers install `rocketride` and import from this subpath:
+// External developers install `rocketride` for TypeScript type declarations:
 //
 //   import type { AppDescriptor, ShellAppProps } from 'rocketride/app-sdk';
-//   import { useShellConnection, useWorkspace, connectionManager } from 'rocketride/app-sdk';
 //
-// At build time:   TypeScript resolves these declarations and provides full
-//                  IntelliSense for all types, hooks, and functions.
-//
-// At runtime:      Module Federation's shared singleton mechanism replaces
-//                  these stubs with the real implementations from the shell
-//                  host (the shell).  Third-party apps never bundle the
-//                  implementations.
+// Runtime hooks and classes (`useShellConnection`, `useWorkspace`, `Documents`,
+// `ConnectionManager`, etc.) are imported from `'shell'`, which the shell host
+// supplies at runtime via Module Federation (`'shell': { singleton: true,
+// requiredVersion: false, import: false }`). This subpath emits no runtime
+// exports.
 // =============================================================================
 
 // =============================================================================
