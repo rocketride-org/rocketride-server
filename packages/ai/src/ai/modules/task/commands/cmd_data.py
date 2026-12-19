@@ -38,14 +38,14 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
 
-from ai.account.base import OutOfCreditsError
+from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.dap import DAPConn, TransportBase
 from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, require_session, session_standing, standing_holds
+from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
 from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
@@ -358,10 +358,30 @@ class DataCommands(DAPConn):
                 seq = request.get('seq') if subcommand == 'process' else None
                 self._claim(control, claimed, publication, seq if isinstance(seq, int) else None)
                 frame.engine.bind_tree(frame.correlation_id, claimed)
+            registry = getattr(self._server, '_task_control', None)
+            was_registered = registry is not None and registry.get(control.key) is control
+
+            def _stopped_mid_flight() -> bool:
+                return was_registered and registry.get(control.key) is not control
+
             try:
                 try:
                     body = await self._forward(control, frame, request, arguments)
                     succeeded = True
+                except Exception as exc:
+                    if (
+                        not isinstance(
+                            exc,
+                            (SessionChanged, TaskError, PermissionError, OutOfCreditsError, SubscriptionRequiredError),
+                        )
+                        and _stopped_mid_flight()
+                    ):
+                        raise TaskError(
+                            TaskError.STOPPED,
+                            f'Task "{control.id}" was stopped while this request was in flight',
+                            address=control.address,
+                        ) from None
+                    raise
                 finally:
                     if subcommand == 'close' and frame.record is not None:
                         # Transport success is not object success: a close the
@@ -375,6 +395,13 @@ class DataCommands(DAPConn):
                         # counts in the control's own totals as an open and its
                         # close do, by what the engine answered
                         self._note_processed(control, arguments, succeeded and not _object_failed(body))
+
+                if _object_failed(body) and _stopped_mid_flight():
+                    raise TaskError(
+                        TaskError.STOPPED,
+                        f'Task "{control.id}" was stopped while this request was in flight',
+                        address=control.address,
+                    )
 
                 # Step 4: a successful open is a binding the control now has open,
                 # answered with the control it opened on: an open that named an
