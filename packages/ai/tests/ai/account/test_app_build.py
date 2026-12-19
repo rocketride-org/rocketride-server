@@ -1135,3 +1135,28 @@ async def test_cancelled_log_write_still_triggers_finally_fallback_write(monkeyp
     home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
     assert calls == 2
     assert 'TS2322' in (home / 'build.log').read_text(encoding='utf-8')
+
+
+@pytest.mark.asyncio
+async def test_interrupted_build_at_max_attempts_preserves_saved_failure_log(monkeypatch, build_store, toolchain):
+    """Failing an interrupted build at _MAX_ATTEMPTS appends the interruption note without clobbering saved diagnostics."""
+    rail = _FakeRail(
+        _app_source_zip(),
+        {'status': 'building', 'attempt': app_build._MAX_ATTEMPTS, 'phase': 'typecheck'},
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    home.mkdir(parents=True, exist_ok=True)
+    prior_log = (
+        '== typecheck ==\nsrc/App.tsx(1,1): error TS2322: nope\n\n== failed (typecheck) ==\n[typecheck] error TS2322'
+    )
+    (home / 'build.log').write_text(prior_log, encoding='utf-8')
+
+    requeue = await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1)
+
+    assert requeue is False
+    assert rail.stamps[-1]['status'] == 'failed'
+    saved = (home / 'build.log').read_text(encoding='utf-8')
+    assert 'error TS2322: nope' in saved
+    assert f'build interrupted after {app_build._MAX_ATTEMPTS} attempt(s)' in saved

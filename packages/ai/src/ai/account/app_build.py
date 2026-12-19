@@ -1112,9 +1112,13 @@ class AppBuildWorker:
             phase = str(prior.get('phase') or 'build')
             now = time.time()
             content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
+            existing_log = (await self._read_log(content_root)).rstrip()
+            interrupted = (
+                f'== failed ({phase}) ==\nbuild interrupted after {prior_attempt} attempt(s) (max {_MAX_ATTEMPTS})'
+            )
             await self._write_log(
                 content_root,
-                [f'== failed ({phase}) ==\nbuild interrupted after {prior_attempt} attempt(s) (max {_MAX_ATTEMPTS})'],
+                [existing_log, interrupted] if existing_log else [interrupted],
             )
             failed_build: Dict[str, Any] = {
                 'status': 'failed',
@@ -1544,6 +1548,35 @@ class AppBuildWorker:
                 await broadcast_app_changed(self._server, org_id, app_id, 'build')
             except Exception as exc:
                 debug(f'[app_build] deploy event failed: {exc}')
+
+    async def _read_log(self, content_root: str) -> str:
+        """Read any existing ``build.log`` so an interruption footer can append without losing prior diagnostics."""
+        if not content_root:
+            return ''
+        log_path = f'{content_root}/build.log'
+        try:
+            from ai.account.store import Store
+
+            store = Store.instance()._store
+            opened = await store.open_read(log_path)
+        except Exception:
+            return ''
+        context = opened.get('context')
+        size = int(opened.get('size') or 0)
+        try:
+            if size <= 0:
+                return ''
+            max_bytes = 256 * 1024
+            offset = max(0, size - max_bytes)
+            data = await store.read_chunk(log_path, context, offset, max_bytes)
+            return data.decode('utf-8', errors='replace')
+        except Exception:
+            return ''
+        finally:
+            try:
+                await store.close_read(log_path, context)
+            except Exception:
+                pass
 
     async def _write_log(
         self, content_root: str, log_parts: List[str], scrub_roots: Optional[List[str]] = None
