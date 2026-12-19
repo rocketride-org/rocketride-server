@@ -6810,6 +6810,14 @@ class TaskEngine(DAPBase):
             self._start_failed = True
             await self._terminated()
             self.debug_message(f'Task startup failed: {e!r}')
+            if isinstance(e, OSError) and not isinstance(e, TaskError):
+                warning(f'Engine "{self.engine_key}" failed to launch: {e}')
+                reason = e.strerror if e.errno is not None and e.strerror else type(e).__name__
+                raise TaskError(
+                    TaskError.ENGINE_START_FAILED,
+                    f'The engine {self.engine_key!r} could not be launched ({reason})',
+                    engineKey=self.engine_key,
+                ) from e
             raise
 
     def _cancel_launching(self) -> None:

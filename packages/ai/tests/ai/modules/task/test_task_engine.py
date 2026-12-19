@@ -6332,3 +6332,27 @@ async def test_masking_failed_on_shared_engine_emits_ops_without_touching_shared
         assert len(warnings_logged) == 1 and secret not in warnings_logged[0]
     finally:
         credential_scrub.release_control(control_key)
+
+
+@pytest.mark.asyncio
+async def test_start_task_wraps_os_launch_error_as_engine_start_failed_without_host_path(monkeypatch):
+    """R14-C11-06-b1: an OSError from launcher.start logs full details and raises TASK_ENGINE_START_FAILED without host path."""
+    import ai.modules.task.task_engine as te_mod
+    from ai.modules.task.types import TaskError
+
+    t, _launches = _startable_task(monkeypatch)
+    secret_path = '/srv/internal/host/server/engine'
+    t._launcher.start = AsyncMock(side_effect=PermissionError(13, 'Permission denied', secret_path))
+    warnings_logged = []
+    monkeypatch.setattr(te_mod, 'warning', lambda msg: warnings_logged.append(msg))
+
+    with pytest.raises(TaskError) as exc_info:
+        await TaskEngine.start_task(t)
+
+    assert exc_info.value.code == TaskError.ENGINE_START_FAILED
+    assert exc_info.value.engineKey == t.engine_key
+    assert 'Permission denied' in str(exc_info.value)
+    assert secret_path not in str(exc_info.value)
+    assert 'Errno' not in str(exc_info.value)
+    assert len(warnings_logged) == 1
+    assert secret_path in warnings_logged[0]
