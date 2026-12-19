@@ -2870,3 +2870,34 @@ async def test_a_version_whose_source_drives_itself_as_built_is_not_repointed_by
 
     assert reason == 'superseded'
     assert control.version == 1 and resolve_tests._instructions(control) == ['v1'] and control.restarting is None
+
+
+@pytest.mark.asyncio
+async def test_overlapping_owner_restart_refuses_stale_inherited_threads(catalog, engines, monkeypatch):
+    """An owner restart whose inherited threads changed while it awaited _build_spec is refused with ENGINE_UNAVAILABLE."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', threads=4)
+    build = task_server_module.TaskServer._build_spec
+    entered, gate = asyncio.Event(), asyncio.Event()
+    held_once = False
+
+    async def hold_first(self, candidate, launch_args, **kwargs):
+        nonlocal held_once
+        if not held_once and launch_args.get('threads') == 4:
+            held_once = True
+            entered.set()
+            await gate.wait()
+        return await build(self, candidate, launch_args, **kwargs)
+
+    monkeypatch.setattr(task_server_module.TaskServer, '_build_spec', hold_first)
+    first = asyncio.ensure_future(_restart(ts, control, _pipeline(), user='user-a'))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+
+    await _restart(ts, control, _pipeline(), user='user-a', threads=8)
+    assert control.moved_to.threads == 8
+    gate.set()
+
+    with pytest.raises(TaskError) as err:
+        await asyncio.wait_for(first, timeout=5)
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert control.moved_to.threads == 8

@@ -2892,6 +2892,14 @@ class DataConn(DAPConn):
         conn_pipe = self._pop_binding(pipe_id)
         self._closing[pipe_id] = conn_pipe
 
+        # An abandoned-pipe close (session end or retiring control) must never
+        # turn an unconfirmed cancel into a normal END/flush/commit.
+        if args.get('abort') and not conn_pipe.cancelled:
+            if conn_pipe.pipe is not None:
+                conn_pipe.pipe.cancel()
+            conn_pipe.cancelled = True
+            self._stream_fail(conn_pipe, RequestCancelled(f'Pipe {pipe_id}: the request was cancelled'))
+
         # Whether the object went to the engine's close: from then on the
         # engine decides what becomes of it, and this close fails nothing
         handed_off = False

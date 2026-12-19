@@ -3231,3 +3231,23 @@ def test_close_sync_fails_object_before_close_when_end_raises():
     assert conn_pipe.has_failed is True
     assert conn_pipe.entry.completionCode.call_count == 1
     assert results['error'] == {'message': 'end failed'}
+
+
+@pytest.mark.asyncio
+async def test_abort_close_never_commits_without_prior_cancel(monkeypatch):
+    """A close with abort=True cancels and fails the object even if no prior cancel frame reached DataConn."""
+    from ai.constants import CONST_TASK_CANCELLED_CODE
+    from ai.modules.data.data_conn import RequestCancelled
+
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    engine = _two_pass_close(conn_pipe)
+    await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
+
+    with pytest.raises(RequestCancelled) as err:
+        await conn._close({}, {'pipeId': 1, 'abort': True})
+
+    assert err.value.code == CONST_TASK_CANCELLED_CODE
+    assert engine.commits == [False]
+    assert failed == [len(b'{"k": 1}')] and completed == []
+    assert 1 not in conn._closing

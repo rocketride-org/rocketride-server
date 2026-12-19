@@ -576,17 +576,17 @@ class MonitorCommands(DAPConn):
                     # under the same permission as a live status update
                     for target in targets:
                         still_the_session()
-                        if self._may_monitor(target):
+                        endpoints = getattr(self._account_info, 'endpoints', None)
+                        if (
+                            not target.run_ended
+                            and self._may_monitor(target)
+                            and in_endpoint_scope(endpoints, target.address)
+                        ):
                             # The same projection the live status carries (plan 7.5)
                             await self.send_event(
                                 event='apaevt_status_update',
                                 id=target.id,
-                                body=target.project_status(
-                                    target.task.get_status().model_dump(),
-                                    target.task.shared,
-                                    target.own_tokens(),
-                                    target.own_advisory(),
-                                ),
+                                body=target.status_view(),
                             )
                 elif project_id is not None and source is not None:
                     # Task is not running: send empty state so client shows "not running"
@@ -897,7 +897,7 @@ class MonitorCommands(DAPConn):
             raise ValueError('You must specifiy either token or project_id/source')
 
         # If a pipe_id is specified, narrow the key to that specific pipe
-        wildcard_key = event_key if (project_id and source == ENDPOINT_ANY_SOURCE) else None
+        wildcard_key = event_key if (project_id and source == ENDPOINT_ANY_SOURCE and pipe_id is None) else None
         if pipe_id is not None and event_key != '*':
             event_key = f'{event_key}.{pipe_id}'
             filter_name = f'{filter_name}.pipe{pipe_id}'

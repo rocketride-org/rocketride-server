@@ -1034,15 +1034,28 @@ class TestSignedFetchUrls:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('expires_in', [1, 3600])
-    async def test_get_url_accepts_boundary_expires_in(self, store, expires_in):
+    async def test_get_url_accepts_boundary_expires_in(self, store, monkeypatch, expires_in):
         """Boundary lifetimes 1s and 3600s mint valid claims matching the requested window."""
+        import datetime
         import time
 
+        import jwt.api_jwt
+
+        fixed_now = 1_750_000_000
+        fixed_dt = datetime.datetime.fromtimestamp(fixed_now, tz=datetime.timezone.utc)
+
+        class _FrozenDateTime(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return fixed_dt if tz is not None else fixed_dt.replace(tzinfo=None)
+
+        monkeypatch.setattr(time, 'time', lambda: fixed_now)
+        monkeypatch.setattr(jwt.api_jwt, 'datetime', _FrozenDateTime)
+
         fs = _fs(store, _account())
-        before = int(time.time())
         url = await fs.get_url('reports/q1.csv', expires_in=expires_in)
         exp = self._claim(url)['exp']
-        assert before + expires_in <= exp <= int(time.time()) + expires_in
+        assert exp == fixed_now + expires_in
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

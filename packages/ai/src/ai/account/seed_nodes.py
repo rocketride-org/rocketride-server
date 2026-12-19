@@ -480,7 +480,18 @@ def _package_matches(data: bytes, module_id: str, files: Dict[str, bytes]) -> bo
             entries = archive.infolist()
             if any(not entry.filename.startswith(prefix) for entry in entries):
                 return False
-            file_entries = [entry for entry in entries if not entry.is_dir()]
+            expected_dirs = {prefix}
+            for rel in files:
+                parts = rel.split('/')[:-1]
+                for idx in range(1, len(parts) + 1):
+                    expected_dirs.add(f'{prefix}{"/".join(parts[:idx])}/')
+            file_entries = []
+            for entry in entries:
+                if entry.is_dir():
+                    if entry.filename not in expected_dirs or entry.flag_bits & 0x1:
+                        return False
+                else:
+                    file_entries.append(entry)
             if len(file_entries) != len(files):
                 return False
             seen = set()

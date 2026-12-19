@@ -181,7 +181,7 @@ def _control(
     team — monitor keys scope by owner.
     """
     kind = owner_kind or ('team' if run_kind == 'deploy' else 'user')
-    return SimpleNamespace(
+    ctrl = SimpleNamespace(
         userId=user_id,
         teamId=team_id,
         project_id=project_id,
@@ -211,6 +211,13 @@ def _control(
         # Its own measured counts (R520): none on these runs
         own_advisory=lambda: None,
     )
+    ctrl.status_view = lambda: ctrl.project_status(
+        ctrl.task.get_status().model_dump(),
+        bool(ctrl.task.shared),
+        ctrl.own_tokens(),
+        ctrl.own_advisory(),
+    )
+    return ctrl
 
 
 @pytest.mark.asyncio
@@ -1319,3 +1326,44 @@ async def test_set_monitor_wildcard_summary_seeds_live_controls_and_falls_back_w
     assert idle['body']['state'] == TASK_STATE.NONE.value
     assert idle['body']['status'] == 'Not running'
     assert idle['body']['source'] == '*'
+
+
+@pytest.mark.asyncio
+async def test_wildcard_summary_catchup_skips_ended_targets_and_uses_status_view_and_pipe_scope():
+    """Wildcard catch-up respects pipe_id narrowing, skips targets ended mid-loop, and uses status_view()."""
+    first = _control(project_id='proj-1', source='webhook_1', task_id='t-1', user_id='user-1')
+    first.address = 'acme.proj-1.webhook_1'
+    first.task = MagicMock(shared=False)
+    first.status_view = MagicMock(return_value={'state': TASK_STATE.RUNNING.value, 'source': 'webhook_1'})
+
+    second = _control(project_id='proj-1', source='webhook_2', task_id='t-2', user_id='user-1')
+    second.address = 'acme.proj-1.webhook_2'
+    second.task = MagicMock(shared=False)
+    second.status_view = MagicMock(return_value={'state': TASK_STATE.RUNNING.value, 'source': 'webhook_2'})
+
+    server = MagicMock()
+    server.broadcast_server_event = AsyncMock()
+    server._task_control = {'k1': first, 'k2': second}
+
+    # Pipe-scoped wildcard subscription must NOT send task-wide SUMMARY catch-up for live controls
+    pipe_conn = _make_conn(account_info=_account_info(), server=server)
+    await MonitorCommands.set_monitor(
+        pipe_conn, project_id='proj-1', source='*', pipe_id=42, type=EVENT_TYPE.SUMMARY
+    )
+    pipe_conn.send_event.assert_awaited_once()
+    assert pipe_conn.send_event.await_args.kwargs['body']['state'] == TASK_STATE.NONE.value
+
+    # When second target ends while first target's send awaits, second is skipped; first uses status_view()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    sent = []
+
+    async def send_and_end_second(**kwargs):
+        sent.append(kwargs)
+        second.run_ended = True
+
+    conn.send_event = AsyncMock(side_effect=send_and_end_second)
+    await MonitorCommands.set_monitor(conn, project_id='proj-1', source='*', type=EVENT_TYPE.SUMMARY)
+
+    assert [item['id'] for item in sent] == ['t-1']
+    first.status_view.assert_called_once()
+    second.status_view.assert_not_called()

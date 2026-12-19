@@ -2623,6 +2623,7 @@ class TaskEngine(DAPBase):
         # Set once the teardown starts ending this run's writers: nothing more is logged and no writer is opened
         # until the next start, so none is left open that the teardown's clear would drop unended
         self._run_logs_ending = False
+        self._ending_run_logs: set = set()
         self._run_kind: str = run_kind
         # Owner scope: 'user' (interactive .use OR a personal @me deploy) vs
         # 'team' (a @team deploy). Decides where the run's working files and
@@ -4354,6 +4355,10 @@ class TaskEngine(DAPBase):
                     self.debug_message(f'Run-log close failed for {key}: {e}')
             self._run_logs.clear()
 
+        ending = list(getattr(self, '_ending_run_logs', ()))
+        if ending:
+            await asyncio.gather(*ending, return_exceptions=True)
+
         for key in rolled_back:
             self.release(key)
 
@@ -5392,10 +5397,18 @@ class TaskEngine(DAPBase):
                     return
             writer.mark_ending()
         outcome = 'ok' if reason == 'ttl' else 'cancelled'
-        try:
-            await writer.end_run(outcome, '', reason=reason)
-        except Exception as e:
-            self.debug_message(f'Run-log close failed for {control_key}: {e}')
+
+        async def _finish() -> None:
+            try:
+                await writer.end_run(outcome, '', reason=reason)
+            except Exception as e:
+                self.debug_message(f'Run-log close failed for {control_key}: {e}')
+
+        ending = self.__dict__.setdefault('_ending_run_logs', set())
+        close_task = asyncio.create_task(_finish())
+        ending.add(close_task)
+        close_task.add_done_callback(ending.discard)
+        await asyncio.shield(close_task)
 
     def _continuum_key_for(self, key: str) -> Optional[str]:
         """The run-log continuum key of ``key``, or None when unavailable or malformed."""

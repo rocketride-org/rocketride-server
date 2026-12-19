@@ -7747,7 +7747,8 @@ class TaskServer(DAPBase):
             # A run with no person (an unattended team, org or public run)
             # has no personal layer to keep
             # Keep the control's current threads and engine arguments when the owner omits them
-            launch_args = {**self._spec_launch_args(control), **args}
+            base_launch_args = self._spec_launch_args(control)
+            launch_args = {**base_launch_args, **args}
             kept_roots = None
             kept_nodes = None
             compared: Optional[str] = None
@@ -7836,6 +7837,14 @@ class TaskServer(DAPBase):
                 or self._spec_launch_args(control) != launch_args
             ):
                 raise TaskPermissionDenied(CONST_RESTART_OTHERS_MOVED)
+
+            if compared is None and self._spec_launch_args(control) != base_launch_args:
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    f'Task "{control.id}" was restarted while this restart was being prepared; send the restart again',
+                    address=control.address,
+                    engineKey=control.spec_engine_key,
+                )
 
             # A Play over a listener its stop left running moves nothing off it, whatever the new shape
             self._require_not_left_running(control.task, control.address)

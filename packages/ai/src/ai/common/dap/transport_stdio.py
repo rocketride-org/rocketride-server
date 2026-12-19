@@ -690,6 +690,13 @@ class TransportStdio(TransportBase):
                     self._debug_message(f'Error processing {stream_name} message: {e}')
                     continue
 
+            trailing = cut_decoder.decode(b'', final=True)
+            if trailing:
+                try:
+                    await self._process_message(stream_name, f'>CUT*0*{trailing}')
+                except Exception as e:
+                    self._debug_message(f'Error processing trailing {stream_name} message: {e}')
+
             # Output a trace message
             self._debug_message(f'{stream_name} reading completed')
 

@@ -2203,6 +2203,8 @@ async def test_open_racing_with_remove_task_releases_engine_slot(catalog, engine
         'cancel',
         'close',
     ]
+    close_frames = [entry for entry in engine_log if entry['subcommand'] == 'close']
+    assert close_frames and close_frames[-1].get('abort') is True
     assert control_b.task.state.name == 'RUNNING'
 
 

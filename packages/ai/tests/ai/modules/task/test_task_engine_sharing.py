@@ -4063,3 +4063,42 @@ async def test_releasing_one_holder_of_shared_engine_ends_only_its_run_log(catal
     assert first.key not in engine._run_logs
     assert engine._run_logs.get(same_continuum.key) is writer_a
     writer_a.end_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_end_control_run_log_does_not_abandon_writer(catalog, engines):
+    """Cancelling end_control_run_log while waiting on writer.end_run() still completes the writer close."""
+    ts = _server()
+    first = await _start(ts, _pipeline(project_id='proj-a'), user='user-a')
+    second = await _start(ts, _pipeline(project_id='proj-b'), user='user-a')
+    engine = first.task
+    assert second.task is engine and engine.is_live
+
+    started = asyncio.Event()
+    allow_finish = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def slow_end_run(outcome, exit_text, *, reason=None):
+        started.set()
+        await allow_finish.wait()
+        finished.set()
+        return True
+
+    writer_b = MagicMock(key='=user/user-a/proj-b.webhook_1.dev')
+    writer_b.end_run = AsyncMock(side_effect=slow_end_run)
+    engine._run_logs[second.key] = writer_b
+
+    engine.shared = True
+    release_task = asyncio.create_task(ts.release_hold(engine, second, 'user'))
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    release_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await release_task
+
+    assert second.key not in engine._run_logs
+    assert len(engine._ending_run_logs) == 1
+    allow_finish.set()
+    await asyncio.wait_for(finished.wait(), timeout=5)
+    await asyncio.sleep(0)
+    assert len(engine._ending_run_logs) == 0

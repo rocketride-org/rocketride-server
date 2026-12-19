@@ -623,3 +623,26 @@ def test_a_transient_store_error_checking_a_package_does_not_mint_a_duplicate(en
 
     assert summary['failed'] == summary['total'] and summary['seeded'] == 0
     assert [v['version'] for v in _meta(store_dir, ECHO)[1]['versions']] == [1]
+
+
+def test_package_matches_rejects_conflicting_directory_entry_and_keeps_valid_dirs():
+    """A zip with a conflicting directory like echo/IGlobal.py/ is rejected, while valid ancestor dirs pass."""
+    import io
+    import zipfile
+
+    files = {'IGlobal.py': b'class IGlobal: pass\n', 'sub/helper.py': b'x = 1\n'}
+
+    good = io.BytesIO()
+    with zipfile.ZipFile(good, 'w', zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr('echo/', b'')
+        zf.writestr('echo/sub/', b'')
+        for rel, body in files.items():
+            zf.writestr(f'echo/{rel}', body)
+    assert seed_nodes._package_matches(good.getvalue(), 'echo', files) is True
+
+    bad = io.BytesIO()
+    with zipfile.ZipFile(bad, 'w', zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr('echo/IGlobal.py/', b'')
+        for rel, body in files.items():
+            zf.writestr(f'echo/{rel}', body)
+    assert seed_nodes._package_matches(bad.getvalue(), 'echo', files) is False

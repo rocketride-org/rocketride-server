@@ -157,6 +157,8 @@ async def _abandon_engine_pipe(
     """
     for subcommand in ('cancel', 'close'):
         arguments: Dict[str, Any] = {'subcommand': subcommand, 'pipeId': slot}
+        if subcommand == 'close':
+            arguments['abort'] = True
         if record.trace_id:
             arguments['traceId'] = record.trace_id
         # No session is left to stamp: the stamp carries the open's request id and the control, not the caller

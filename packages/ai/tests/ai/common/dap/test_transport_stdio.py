@@ -1308,3 +1308,13 @@ async def test_a_close_that_has_already_reported_does_not_report_again():
 
     assert stub.disconnects == [{'reason': 'Disconnected by request', 'has_error': False}]
     assert stub._connected is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('channel', 'category'), [('stdout', 'console'), ('stderr', 'stderr')])
+async def test_cut_decoder_finalizes_incomplete_utf8_at_eof(channel, category):
+    """An incomplete UTF-8 byte buffered in >CUT*1* is flushed as a replacement char on normal EOF."""
+    events = await _read_lines(b'>CUT*1*caf\xe9\n', channel)
+    assert [e['event'] for e in events] == ['output', 'output']
+    assert events[0]['body'] == {'category': category, 'output': 'caf\n', 'cut': True}
+    assert events[1]['body'] == {'category': category, 'output': '\ufffd\n', 'cut': False}
