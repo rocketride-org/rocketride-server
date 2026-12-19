@@ -4296,6 +4296,21 @@ async def test_process_exit_code_used_when_no_exit_event():
 
 
 @pytest.mark.asyncio
+async def test_refusal_warning_becomes_exit_message_when_no_exit_event():
+    """A task self-refusal warning (e.g. conflicting node pins) becomes exitMessage without the file:line wrapper."""
+    t = _exit_task()
+    t._status.errors = ['Error*Failed to compile constraints: unsatisfiable*/srv/depends.py:1,371']
+    t._status.warnings = [
+        'Warning*Refusing to run: node_a and node_b cannot be installed together: six==1.* vs six==2.*/srv/node.py:512'
+    ]
+    await TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
+    assert t._status.exitCode == 1
+    assert t._status.exitMessage == (
+        'Refusing to run: node_a and node_b cannot be installed together: six==1.* vs six==2.'
+    )
+
+
+@pytest.mark.asyncio
 async def test_exit_event_wins_over_process_exit_code():
     t = _exit_task(exit_event_seen=True)
     t._status.exitMessage = 'Completed'
