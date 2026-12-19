@@ -455,9 +455,7 @@ class TestLiveCoordination:
             writer1._worker.cancel()
         run_log.WRITERS.clear()
 
-        reader = run_log.RunLogReader(
-            make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root
-        )
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
         after_crash = await reader.chapters()
         assert after_crash['completed'] is True
         assert len(after_crash['chapters']) == 1
@@ -515,17 +513,35 @@ class TestLiveCoordination:
             release_upload.set()
             await end_task
 
-        # Now pause reader._store.read while a new writer opens concurrently.
+        # Concurrent open-and-close while chapters() reads the store must serialize via stream_lock,
+        # never producing a torn snapshot that falsely synthesizes outcome='interrupted' for an ok run.
         writer2 = run_log.RunLogWriter(
             make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor, spool_root=spool_root
         )
+        read_started = asyncio.Event()
+        release_read = asyncio.Event()
         orig_read = reader._store.read
 
-        async def read_while_opening(path):
-            await writer2.open(trigger='manual', user=CLIENT, pipeline_hash='h2', trace_level=None)
+        async def paused_read(path):
+            read_started.set()
+            await release_read.wait()
             return await orig_read(path)
 
-        reader._store.read = read_while_opening
+        reader._store.read = paused_read
+        chapters_task = asyncio.create_task(reader.chapters())
+        await read_started.wait()
+        open_and_close_task = asyncio.create_task(
+            writer2.open(trigger='manual', user=CLIENT, pipeline_hash='h2', trace_level=None)
+        )
+        await asyncio.sleep(0)
+        # stream_lock serializes writer2.open behind the in-flight fallback read.
+        assert not open_and_close_task.done()
+        release_read.set()
+        before_open = await chapters_task
+        assert before_open['completed'] is True
+        assert all(ch['outcome'] == 'ok' for ch in before_open['chapters'])
+
+        await open_and_close_task
         try:
             during_open = await reader.chapters()
             assert during_open['completed'] is False
@@ -533,3 +549,7 @@ class TestLiveCoordination:
             assert during_open['chapters'][-1]['outcome'] is None
         finally:
             await writer2.end_run('ok')
+
+        after_close = await reader.chapters()
+        assert after_close['completed'] is True
+        assert after_close['chapters'][-1]['outcome'] == 'ok'

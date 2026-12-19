@@ -2348,12 +2348,12 @@ class RunLogReader:
         if writer is not None and not writer.is_opening and writer._control:
             control = writer._control
         else:
-            control = await self._load_control()
-            # Re-check after awaiting the store read: a writer may have opened
-            # or entered _close_run while the read was in flight.
-            writer = WRITERS.get(key)
-            if writer is not None and not writer.is_opening and writer._control:
-                control = writer._control
+            async with stream_lock(key):
+                writer = WRITERS.get(key)
+                if writer is not None and not writer.is_opening and writer._control:
+                    control = writer._control
+                else:
+                    control = await self._load_control()
         spans = [
             {
                 # id + seq make the spans directly addressable by the raw
