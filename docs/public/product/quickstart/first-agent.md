@@ -227,5 +227,5 @@ and [Advanced Agents](/guides/advanced-agents) for more patterns.
 - [Agent Templates](/examples/agent-templates): runnable agent pipelines to start from, such as support triage with a manager and specialists, and a write-and-review loop.
 - [Python SDK: Chat](/clients/python/chat): instructions, examples and JSON answers.
 - [Python SDK: Sending Data](/clients/python/data): `send()` for text and files.
-- [Webhook Pipeline](/examples/webhook-pipeline): call the same pipeline over HTTP with `curl`.
+- [Webhook Pipeline](/examples/webhook-pipeline): call the same pipeline over HTTP with `curl`, or [publish it](/examples/webhook-pipeline#publish-and-share-it) with `rocketride deploy add` and `rocketride deploy publish`.
 - [Use RocketRide from a coding agent](/quickstart/coding-agents): the hosted MCP server and a local engine.
