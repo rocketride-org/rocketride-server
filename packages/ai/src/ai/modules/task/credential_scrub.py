@@ -1415,6 +1415,37 @@ def held_forms(control_keys: Iterable[str]) -> List[str]:
     return list(forms)
 
 
+#: Matches leading JSON whitespace (RFC 8259) followed by '{' or '[' without copying the string via ``lstrip()``.
+_JSON_OPEN = re.compile(r'[ \t\r\n]*[{\[]')
+
+
+def _odd_backslashes(text: str, pos: int) -> bool:
+    """Whether an odd run of backslashes immediately precedes ``pos`` (without slicing ``text[:pos]``)."""
+    count = 0
+    while pos > 0 and text[pos - 1] == '\\':
+        count += 1
+        pos -= 1
+    return bool(count & 1)
+
+
+def _mask_json_spans(text: str, spans: Sequence[Tuple[int, int]], forms: Sequence[str]) -> str:
+    """Mask ``text`` using precomputed non-empty ``spans``, preserving valid JSON on escape collisions."""
+    masked = replace_spans(text, spans, lambda _held: MASK)
+    # Only an escape collision (every match starting after an odd run of backslashes, turning e.g. \n into \***)
+    # requires falling back to parsing and walking the JSON document.
+    if not all(_odd_backslashes(text, start) for start, _end in spans):
+        return masked
+    try:
+        json.loads(masked)
+        return masked
+    except ValueError:
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return masked
+        return json.dumps(_walk(parsed, forms), separators=(',', ':'), ensure_ascii=False)
+
+
 def _mask_json_text(text: str, forms: Sequence[str]) -> str:
     """
     A member that holds JSON text, masked so it stays JSON: as text when that still parses, else parsed and walked.
@@ -1428,16 +1459,7 @@ def _mask_json_text(text: str, forms: Sequence[str]) -> str:
     spans = held_spans(text, forms)
     if not spans:
         return text
-    masked = replace_spans(text, spans, lambda _held: MASK)
-    try:
-        json.loads(masked)
-        return masked
-    except ValueError:
-        # Walked again only when every match starts inside an escape (an odd run of backslashes before it): then no
-        # match is a value of the data, and the parsed value holds whatever held value there is as a value
-        if all((start - len(text[:start].rstrip('\\'))) % 2 for start, _end in spans):
-            return json.dumps(_walk(json.loads(text), forms), separators=(',', ':'), ensure_ascii=False)
-        return masked
+    return _mask_json_spans(text, spans, forms)
 
 
 def mask_answer(body: Any, forms: Sequence[str]) -> Any:
@@ -1466,14 +1488,12 @@ def mask_answer(body: Any, forms: Sequence[str]) -> Any:
         if isinstance(value, str):
             if not value:
                 return value
-            # JSON text may open after whitespace, as json.loads reads it
-            if value.lstrip()[:1] in '{[':
-                try:
-                    json.loads(value)
-                except ValueError:
-                    return _mask_with(value, forms)
-                return _mask_json_text(value, forms)
-            return _mask_with(value, forms)
+            spans = held_spans(value, forms)
+            if not spans:
+                return value
+            if _JSON_OPEN.match(value) is not None:
+                return _mask_json_spans(value, spans, forms)
+            return replace_spans(value, spans, lambda _held: MASK)
         if isinstance(value, Mapping):
             # A key is masked as text: a held value used as a key reaches nobody either
             return {_walk(name, forms): walk(item) for name, item in value.items()}

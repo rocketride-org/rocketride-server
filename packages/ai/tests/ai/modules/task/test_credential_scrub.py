@@ -1268,3 +1268,34 @@ def test_holds_any_matches_held_forms_truthiness(control):
     assert credential_scrub.holds_any([control])
     credential_scrub.release_control(control)
     assert not credential_scrub.holds_any([control])
+
+
+def test_mask_answer_does_not_parse_json_when_no_held_form_matches(control, monkeypatch):
+    """Strings starting with '{'/'[' never call json.loads() unless a held form collides with a JSON escape."""
+    held = 'held-value-' + 'x' * 12
+    credential_scrub.register_values(control, [held])
+    forms = credential_scrub.held_forms([control])
+    loads_calls = 0
+    real_loads = json.loads
+
+    def counting_loads(*args, **kwargs):
+        nonlocal loads_calls
+        loads_calls += 1
+        return real_loads(*args, **kwargs)
+
+    monkeypatch.setattr(credential_scrub.json, 'loads', counting_loads)
+
+    payload = {'arr': '[1,2,3]', 'obj': '  {"a": "plain"}', 'hit': f'{{"key": "{held}"}}'}
+    served = credential_scrub.mask_answer(payload, forms)
+    assert served == {'arr': '[1,2,3]', 'obj': '  {"a": "plain"}', 'hit': '{"key": "***"}'}
+    assert loads_calls == 0
+
+    # Even backslash run precedes a literal backslash, not an escape, so no json.loads is needed
+    credential_scrub.register_values(control, ['n12345678'])
+    forms = credential_scrub.held_forms([control])
+    even_served = credential_scrub.mask_answer({'even': '{"a": "\\\\n12345678"}'}, forms)
+    assert even_served == {'even': '{"a": "\\\\***"}'}
+    assert loads_calls == 0
+
+    # Invalid JSON with an escape-adjacent match falls back cleanly to plain masked text without raising
+    assert credential_scrub.mask_answer({'bad': '{not valid "\\n12345678"'}, forms) == {'bad': '{not valid "\\***"'}
