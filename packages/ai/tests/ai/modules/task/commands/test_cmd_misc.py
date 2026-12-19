@@ -3375,3 +3375,137 @@ async def test_on_rrext_validate_names_a_number_json_cannot_hold_inside_a_note(m
     body = await _validate_body(monkeypatch, {'pipeline': {'schema': 2, 'components': [hook, note]}})
 
     assert [e for e in body.get('errors') or [] if 'annotation_1: config.width' in str(e.get('message'))], body
+
+
+@pytest.mark.asyncio
+async def test_dashboard_and_list_connections_project_status_view_once_and_dedup_monitors(monkeypatch):
+    """Dashboard and list_connections call status_view() once per control and match monitors via pre-indexed keys."""
+    from rocketride import EVENT_TYPE
+
+    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
+    caller_account = SimpleNamespace(
+        userId='user-1',
+        auth='ak_caller',
+        userToken='ak_caller_secret',
+        organization={
+            'id': 'org-1',
+            'permissions': [],
+            'teams': [{'id': 'team-1', 'permissions': ['task.monitor']}],
+        },
+    )
+
+    calls = {'c1': 0, 'c2': 0}
+
+    def make_control(cid: str, project_id: str, source: str, name: str):
+        def sv():
+            calls[cid] += 1
+            return {
+                'name': name,
+                'startTime': 900.0,
+                'endTime': 0,
+                'completed': False,
+                'state': 3,
+                'totalCount': 0,
+                'completedCount': 0,
+                'rateCount': 0,
+                'rateSize': 0,
+                'requestsInFlight': 0,
+                'metrics': None,
+            }
+
+        return SimpleNamespace(
+            id=f'acme.{project_id}.{source}',
+            key=f'dev.user-1.{project_id}.{source}',
+            address=f'acme.{project_id}.{source}',
+            userId='user-1',
+            teamId='team-1',
+            source=source,
+            project_id=project_id,
+            run_kind='dev',
+            owner_kind='user',
+            owner_id='user-1',
+            pinned_version=None,
+            provider='rocketride.webhook',
+            ttl=600,
+            idle_seconds=lambda: 0.0,
+            engine_state='running',
+            status_view=sv,
+            task=SimpleNamespace(),
+            launch_type=SimpleNamespace(value='EXECUTE'),
+        )
+
+    c1 = make_control('c1', 'proj-1', 'src', 'Proj1.src')
+    c2 = make_control('c2', 'proj-1', 'src2', 'Proj1.src2')
+    c_torn = make_control('c1', 'proj-1', 'dead', 'Proj1.dead')
+    c_torn.status_view = MagicMock(side_effect=RuntimeError('torn down'))
+    c_dormant = make_control('c2', 'proj-1', 'dormant', 'Proj1.dormant')
+    c_dormant.task = None
+    c_dormant.status_view = lambda: {
+        'name': 'Proj1.dormant',
+        'startTime': 900.0,
+        'endTime': 0,
+        'completed': False,
+        'state': 0,
+        'totalCount': 0,
+        'completedCount': 0,
+        'rateCount': 0,
+        'rateSize': 0,
+        'requestsInFlight': 0,
+        'metrics': None,
+    }
+
+    # Pipe-scoped + exact + project wildcard + global wildcard + non-matching similar prefix
+    conn_pipe_and_wc = SimpleNamespace(
+        _account_info=caller_account,
+        _authenticated=True,
+        _monitors={
+            'p.dev.user-1.proj-1.src.pipeA': EVENT_TYPE.SUMMARY,
+            'p.dev.user-1.proj-1.src.pipeB': EVENT_TYPE.SUMMARY,
+            'p.dev.user-1.proj-1.*': EVENT_TYPE.SUMMARY,
+        },
+    )
+    conn_pipe_only = SimpleNamespace(
+        _account_info=caller_account,
+        _authenticated=True,
+        _monitors={
+            'p.dev.user-1.proj-1.src2.pipe1': EVENT_TYPE.SUMMARY,
+        },
+    )
+    conn_exact = SimpleNamespace(
+        _account_info=caller_account,
+        _authenticated=True,
+        _monitors={'p.dev.user-1.proj-1.src': EVENT_TYPE.SUMMARY},
+    )
+    conn_all = SimpleNamespace(
+        _account_info=caller_account,
+        _authenticated=True,
+        _monitors={'*': EVENT_TYPE.SUMMARY, 'p.dev.user-1.proj-1.src': EVENT_TYPE.SUMMARY},
+    )
+
+    server = MagicMock()
+    server._task_control = {c1.key: c1, c2.key: c2, c_torn.key: c_torn, c_dormant.key: c_dormant}
+    server._connections = {1: conn_pipe_and_wc, 2: conn_pipe_only, 3: conn_exact, 4: conn_all}
+    server._server = SimpleNamespace(_startTime=900.0)
+
+    conn = _make_conn(account_info=caller_account, server=server)
+
+    dash = await MiscCommands.on_rrext_dashboard(conn, {})
+    assert calls == {'c1': 1, 'c2': 1}
+    assert c_torn.status_view.call_count == 1
+    assert len(dash['body']['tasks']) == 3  # c1, c2, and dormant (torn skipped)
+    rows_by_id = {row['id']: row for row in dash['body']['connections']}
+    assert rows_by_id[1]['attachedTasks'] == ['Proj1.src', 'Proj1.src2']
+    # Pipe prefix match is exact on prefix before last dot: src2.pipe1 must NOT match src
+    assert rows_by_id[2]['attachedTasks'] == ['Proj1.src2']
+    assert rows_by_id[3]['attachedTasks'] == ['Proj1.src']
+    assert rows_by_id[3]['monitors'][0]['key'] == 'Proj1.src'
+    assert rows_by_id[4]['attachedTasks'] == ['Proj1.src', 'Proj1.src2']
+
+    calls['c1'] = calls['c2'] = 0
+    lconn = await MiscCommands.on_rrext_list_connections(conn, {'arguments': {'page': 1, 'page_size': 50}})
+    assert calls == {'c1': 1, 'c2': 1}
+    by_id = {row['id']: row['attachedTasks'] for row in lconn['body']['rows']}
+    assert by_id[1] == ['Proj1.src', 'Proj1.src2']
+    assert by_id[2] == ['Proj1.src2']
+    assert by_id[3] == ['Proj1.src']
+    assert by_id[4] == ['Proj1.src', 'Proj1.src2']
