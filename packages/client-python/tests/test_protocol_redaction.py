@@ -230,3 +230,32 @@ def test_a_late_response_is_logged_redacted():
 
     assert len(lines) == 2 and SECRET not in '\n'.join(lines) and 'text' in lines[1]
     assert traced('RECV', REPLY) == f'RECV: {loggable(REPLY)}'
+
+
+def test_binary_payload_in_received_frame_is_summarized_not_repr_dumped():
+    """Binary fields inside a traced frame summarize as '<N bytes>' without mutating the frame or leaking credential lengths."""
+    payload = bytes(range(256)) * 4
+    frame = {
+        'type': 'request',
+        'seq': 1,
+        'command': 'rrext_process',
+        'arguments': {
+            'data': payload,
+            'buf': bytearray(b'\x00\x01\x02'),
+            'view': memoryview(b'abcd').cast('I'),
+            'secret': b'do-not-leak-length',
+        },
+    }
+    transport, printed = _traced()
+
+    asyncio.run(transport._transport_receive(frame))
+
+    assert len(printed) == 1
+    assert f'<{len(payload)} bytes>' in printed[0]
+    assert '<3 bytes>' in printed[0]
+    assert '<4 bytes>' in printed[0]
+    assert "b'\\x00\\x01" not in printed[0]
+    assert f"'secret': '{WITHHELD}'" in printed[0]
+    assert '<18 bytes>' not in printed[0]
+    # Original frame is never mutated
+    assert frame['arguments']['data'] is payload

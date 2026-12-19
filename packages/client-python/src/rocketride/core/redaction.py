@@ -130,6 +130,10 @@ def _withheld(value: Any, depth: int) -> Any:
     """
     if isinstance(value, str):
         return loggable(value) if depth else value
+    if isinstance(value, (bytes, bytearray)):
+        return f'<{len(value)} bytes>'
+    if isinstance(value, memoryview):
+        return f'<{value.nbytes} bytes>'
     if not isinstance(value, (dict, list, tuple)):
         return value
     if depth >= MAX_DEPTH:
