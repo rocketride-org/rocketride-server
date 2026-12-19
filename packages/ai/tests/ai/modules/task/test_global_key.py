@@ -695,7 +695,7 @@ async def test_an_edit_of_a_connection_releases_every_iglobal_of_an_idle_control
     result = ts.connection_changed('row-1', revoked=False, may_see=lambda c: True)
     await _drain(ts)
 
-    assert result == {'released': 1, 'stillHeld': 0, 'ended': 0, 'controls': [control.id]}
+    assert result == {'released': 1, 'stillHeld': 0, 'ended': 0, 'controls': [control.control_id]}
     # None: every configuration of the control, its own slot among them, every caller's
     assert released == [(engine, control.key)] and released.keys == [None]
     # The control's value and key are left as they are: its next fetch reads the row as it is now
@@ -717,7 +717,7 @@ async def test_an_edit_counts_a_control_whose_work_holds_the_old_iglobal_and_nev
     result = ts.connection_changed('row-1', revoked=False, may_see=lambda c: True)
     await _drain(ts)
 
-    assert result == {'released': 1, 'stillHeld': 1, 'ended': 0, 'controls': [control.id]}
+    assert result == {'released': 1, 'stillHeld': 1, 'ended': 0, 'controls': [control.control_id]}
     assert stopped == []
     assert released.keys == [None]
 
@@ -737,7 +737,7 @@ async def test_a_revocation_stops_a_control_whose_work_holds_the_old_secret(
     result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
     await _drain(ts)
 
-    assert result == {'released': 1, 'stillHeld': 1, 'ended': 1, 'controls': [control.id]}
+    assert result == {'released': 1, 'stillHeld': 1, 'ended': 1, 'controls': [control.control_id]}
     assert stopped == [(control.key, 'connection revoked')]
     assert released.keys == [None]
 
@@ -754,7 +754,7 @@ async def test_a_revocation_releases_an_idle_control_and_stops_nothing(catalog, 
     result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
     await _drain(ts)
 
-    assert result == {'released': 1, 'stillHeld': 0, 'ended': 0, 'controls': [control.id]}
+    assert result == {'released': 1, 'stillHeld': 0, 'ended': 0, 'controls': [control.control_id]}
     assert stopped == []
     assert released == [(engine, control.key)] and released.keys == [None]
     assert control.key in ts._task_control
@@ -827,7 +827,7 @@ async def test_a_control_on_another_row_is_left_as_it_was(catalog, engines, rele
     result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
     await _drain(ts)
 
-    assert result == {'released': 1, 'stillHeld': 0, 'ended': 0, 'controls': [mine.id]}
+    assert result == {'released': 1, 'stillHeld': 0, 'ended': 0, 'controls': [mine.control_id]}
     assert theirs.global_key == their_key and theirs.credentials is their_credentials
     assert released == [(mine.task, mine.key)] and stopped == []
 
@@ -850,7 +850,7 @@ async def test_a_control_the_caller_may_not_see_is_counted_and_never_named(catal
     result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: c is shown)
     await _drain(ts)
 
-    assert result == {'released': 2, 'stillHeld': 1, 'ended': 1, 'controls': [shown.id]}
+    assert result == {'released': 2, 'stillHeld': 1, 'ended': 1, 'controls': [shown.control_id]}
     # The hidden control is still reached: its old IGlobals released and a stop of its work started
     assert stopped == [(hidden.key, 'connection revoked')]
     assert sorted(key for _, key in released) == sorted([shown.key, hidden.key])
@@ -875,7 +875,7 @@ async def test_a_revocation_stops_a_self_driven_source_that_is_still_starting(ca
     await _drain(ts)
 
     # Held and stopped, never counted as released: nothing was sent to the engine
-    assert result == {'released': 0, 'stillHeld': 1, 'ended': 1, 'controls': [control.id]}
+    assert result == {'released': 0, 'stillHeld': 1, 'ended': 1, 'controls': [control.control_id]}
     assert stopped == [(control.key, 'connection revoked')] and released == []
 
 
@@ -925,3 +925,23 @@ async def test_a_release_the_engine_was_not_told_stops_the_control_only_on_a_rev
     assert tried == [control.key]
     assert result['released'] == 1
     assert stopped == ([(control.key, 'connection revoked')] if revoked else [])
+
+
+@pytest.mark.asyncio
+async def test_two_controls_with_the_same_address_report_distinct_control_ids(catalog, engines, released, monkeypatch):
+    """Two controls of one project_id share an address (control.id) but must appear in controls by control_id."""
+    ts = _server()
+    first = await _start(ts, _pipeline(), user='user-a')
+    second = await _start(ts, _pipeline(), user='user-b')
+    assert first.id == second.id and first.control_id != second.control_id
+    _on_row(first)
+    _on_row(second)
+    _hold_old_global(first, monkeypatch, 'request')
+    _hold_old_global(second, monkeypatch, 'request')
+    _stops(ts, monkeypatch)
+
+    result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
+    await _drain(ts)
+
+    assert sorted(result['controls']) == sorted([first.control_id, second.control_id])
+    assert first.id not in result['controls']

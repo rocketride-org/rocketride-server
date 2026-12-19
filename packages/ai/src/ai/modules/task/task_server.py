@@ -5130,7 +5130,7 @@ class TaskServer(DAPBase):
                             self.stop_task(control.key, reason='connection revoked'), f'stop of {control.key}'
                         )
                 if may_see(control):
-                    named.append(control.id)
+                    named.append(control.control_id)
             except Exception as error:  # noqa: BLE001 - the release went; only this control's counts are short
                 self.debug_message(f'Connection row {row_id}: a control could not be counted ({type(error).__name__})')
 
