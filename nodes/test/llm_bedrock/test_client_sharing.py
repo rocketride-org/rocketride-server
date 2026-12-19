@@ -49,7 +49,7 @@ def _config():
         'secretKey': 'secret-example',
         'region': 'us-east-1',
     }
-    schema = rocketlib.getServiceSchema('llm_bedrock')
+    schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
     return resolveConfig(schema, config)
 

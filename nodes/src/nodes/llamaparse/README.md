@@ -177,34 +177,42 @@ Annotation is idempotent (re-running does not double-inject; the injected marker
 
 The node concatenates the returned document text and reads tables from either
 `structured_data` or `items` metadata. It does not retain page boundaries,
-bounding boxes, or a table HTML cell grid. A result with no text raises
-nothing: when the document's `tags` stream ends, the node writes a fallback
-Markdown note to `text` in its place, headed `# Document Processing Result`
-(`# Image Processing Result` for an `image/` MIME type), saying that no text
-was extracted and giving the MIME type and size. A parse that fails inside the
-LlamaParse call (an error it raises, or the worker timing out) gives that
-empty result with no tables, except a refused request (the connection's key:
-see Authentication), which fails the object instead; a result with no text but with structured tables
-still writes them to a connected `table` lane. A client that cannot be built
-(the `llama_parse` import failing, or a configuration it refuses) fails the
-object instead, and nothing is written for it. Any other error while the node
-handles the document's `tags` stream fails the object with "LlamaParse: the
-document could not be parsed" and the error's type, followed by its words with
-every URL, host and key removed; an error's text is never written to `text`,
-since LlamaParse's answer may echo a value the job sent (a key or the
-`webhook_url` of the advanced block). The run log holds the same sanitized
-words. A stream that ends with no bytes writes nothing.
+bounding boxes, or a table HTML cell grid. A parse that completed with no text
+(a blank document) raises nothing: when the document's `tags` stream ends, the
+node writes a fallback Markdown note to `text` in its place, headed
+`# Document Processing Result` (`# Image Processing Result` for an `image/`
+MIME type), saying that no text was extracted and giving the MIME type and
+size; a result with no text but with structured tables still writes them to a
+connected `table` lane.
+
+A parse that failed is a failed object, and nothing is written for it to any
+lane, the note included: LlamaParse unreachable, an HTTP error, a call that
+returns no document (the SDK's `ignore_errors`, on by default, turns a failed
+request into no documents, while a completed parse always returns at least one,
+empty for a blank document), a worker that ends with no result, and the
+node's wait running out. The object fails with "LlamaParse: the document could
+not be parsed", then the node's own words for a failure it detected
+("LlamaParse did not finish the parse within 300 seconds", "LlamaParse
+returned no document: ..."), or the error's type and its words with every URL,
+host and key removed. An error's text is never written to `text`, since
+LlamaParse's answer may echo a value the job sent (a key or the `webhook_url`
+of the advanced block); the run log holds the same sanitized words. A refused
+request (the connection's key: see Authentication) fails the object naming the
+key. A client that cannot be built (the `llama_parse` import failing, or a
+configuration it refuses) fails the object too. The same holds for documents
+received on the `documents` lane: a failed parse fails the object and no
+document of that call is emitted. No page event is booked for a failed parse. A
+stream that ends with no bytes writes nothing.
 
 For files over 50 MiB the isolated call raises the client's timeouts to at
 least 600 seconds. A call that returns no documents, at any size, is retried
 once, without the client's page limit when one is set. The longer timeouts and
 the dropped page limit are set on a copy of the client, so the next document
 parses with the configured values. The worker waits up to 300 seconds, 600
-above 100 MiB and 900 above 500 MiB. When it times out, the parser returns
-empty text with the timeout in `parsing_metadata.error`; that metadata stays
-inside the node (no lane carries it, and the `tags` path does not read it), so
-`text` receives the fallback note above and no table is written, while the
-worker's daemon thread is left to finish.
+above 100 MiB and 900 above 500 MiB. When it times out, the node stops the
+parse (no request leaves after it) and the object fails as above, with nothing
+written for it. A call retried after no documents that then returns them is a
+parse like any other.
 
 ### Clients shared between callers
 

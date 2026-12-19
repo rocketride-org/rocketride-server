@@ -37,7 +37,7 @@ harness builds the closest thing in one process:
   IGlobal per control, and constructs a fresh IInstance per call with the
   caller bound once, as the engine does;
 - both replicas reach ONE ``ReplicaServer``: the real server-side handlers of
-  the node doors (``ai.modules.task.node_doors``) over one ``StateStore`` and
+  the node doors (``ai.doors.channel``) over one ``StateStore`` and
   one file store of its own (a fresh root per server), dispatched through the
   real channel handler. A request carries only its binding's
   ``correlationId``; the server names the owning control AND the binding's
@@ -83,7 +83,7 @@ from ai.account.state_store import MemoryStateStore, install_state_store
 from ai.account.store import Store
 from ai.account.store_providers.filesystem import FilesystemStore
 from ai.constants import CONST_CHANNEL_CHUNK
-from ai.modules.task import node_doors  # noqa: F401  (registers the state.* and fs_* channel commands)
+from ai.doors import channel as node_doors  # noqa: F401  (registers the state.* and fs_* channel commands)
 from ai.modules.task.task_channel import CONST_CHANNEL_READ, ChannelStreams, handle
 
 # ==== Constants ==================================================================
@@ -389,11 +389,11 @@ class ReplicaServer:
     def engine(self) -> ReplicaEngine:
         """A new engine launch of this server."""
         engine = ReplicaEngine(self, next(self._engines))
-        self._by_id[engine.id] = engine
+        self._by_id[str(engine.engine_id)] = engine
         return engine
 
     def engine_of(self, engine_id: str) -> Optional[ReplicaEngine]:
-        """The engine of a launch's display id, or None (the server's TaskServer._egress_engines.get)."""
+        """The engine of a launch's id, or None: what the doors service asks for a launch, as the server answers it."""
         return self._by_id.get(engine_id)
 
     @property
@@ -401,20 +401,23 @@ class ReplicaServer:
         """The one loop every request of this server runs on (a service installed for it runs there too)."""
         return self._loop
 
-    def node_storage(self, kind: str, ident: str) -> Path:
+    def node_storage(self, kind: str, ident: str, org: str = '') -> Path:
         """
         Where one scope's ``.node-storage`` folder lies on this server's disk.
 
         Args:
             kind: ``'user'``, ``'team'`` or ``'org'``.
             ident: The user, team or org id.
+            org: A user's org: a person's folder is one an org.
 
         Returns:
-            ``<root>/users|teams|orgs/<id>/files/.node-storage`` (it may not exist yet).
+            ``<root>/users/<id>/files/.node-storage/<org>`` or
+            ``<root>/teams|orgs/<id>/files/.node-storage`` (it may not exist yet).
         """
         # The physical layout of the filesystem store (file_store.node_storage_root)
         top = {'user': 'users', 'team': 'teams', 'org': 'orgs'}[kind]
-        return Path(self._files_root) / top / ident / 'files' / '.node-storage'
+        folder = Path(self._files_root) / top / ident / 'files' / '.node-storage'
+        return folder / org if kind == 'user' and org else folder
 
     def files_on_disk(self) -> List[Path]:
         """

@@ -59,10 +59,13 @@ engine:
       cpu: '2'
       memory: 2Gi
 
-  # -- Readiness probe configuration
+  # -- Readiness probe configuration. /version is the engine's health address:
+  # public (no key) and always registered. /ping is not: the server starts
+  # without the standard endpoints, so it answers 401. helm test asks the
+  # readiness path too.
   readinessProbe:
     httpGet:
-      path: /ping
+      path: /version
       port: 5565
     initialDelaySeconds: 10
     periodSeconds: 10
@@ -73,7 +76,7 @@ engine:
   # -- Liveness probe configuration
   livenessProbe:
     httpGet:
-      path: /ping
+      path: /version
       port: 5565
     initialDelaySeconds: 30
     periodSeconds: 15
@@ -84,7 +87,7 @@ engine:
   # -- Startup probe configuration (allows longer initial startup)
   startupProbe:
     httpGet:
-      path: /ping
+      path: /version
       port: 5565
     initialDelaySeconds: 5
     periodSeconds: 5
@@ -115,12 +118,12 @@ engine:
     # -- Number of worker threads
     WORKER_THREADS: '4'
     # -- Account file store backend. REQUIRED for any multi-replica deployment:
-    # left unset, the engine keeps files on a container-local filesystem path,
-    # so each pod gets its own private copy and the chart refuses to render
-    # more than one replica. Supported schemes:
+    # left unset, the chart sets it to filesystem://<engine.store.mountPath>,
+    # the store volume of each pod, so each pod gets its own private copy and
+    # the chart refuses to render more than one replica. Supported schemes:
     #   s3://bucket/prefix          (credentials in engine.secrets.RR_STORE_SECRET_KEY)
     #   azureblob://container/prefix   (azure://container/prefix is an accepted alias)
-    #   filesystem://path           (single replica only; lost on pod restart)
+    #   filesystem://path           (single replica only; a path on a mounted volume)
     # RR_STORE_URL: 's3://my-bucket/rocketride'
 
   # -- Acknowledge that RR_STORE_URL is supplied outside this chart's view
@@ -129,6 +132,32 @@ engine:
   # multi-replica deployment it cannot otherwise verify. Leave false when
   # RR_STORE_URL is set in engine.env above.
   sharedStoreConfigured: false
+
+  # -- The account file store the engine uses when engine.env sets no
+  # RR_STORE_URL and sharedStoreConfigured is false: a volume of its own,
+  # mounted at mountPath, with RR_STORE_URL set to filesystem://<mountPath>.
+  # The root filesystem is read-only, so the store needs a volume to write
+  # to. By default it is an emptyDir: files written to it are lost when the
+  # pod is deleted or rescheduled. Enable persistence to keep them on a
+  # PersistentVolumeClaim (one replica only; scaling out needs s3:// or
+  # azureblob://, see RR_STORE_URL above).
+  store:
+    # -- Where the store volume is mounted in the engine container
+    mountPath: /var/lib/rocketride/store
+    persistence:
+      # -- Keep the store on a PersistentVolumeClaim instead of an emptyDir
+      enabled: false
+      # -- Use this existing claim instead of creating one
+      existingClaim: ''
+      # -- Storage class of the created claim (falls back to global.storageClass, then the cluster default)
+      storageClass: ''
+      # -- Access modes of the created claim
+      accessModes:
+        - ReadWriteOnce
+      # -- Size of the created claim
+      size: 10Gi
+      # -- Annotations of the created claim
+      annotations: {}
 
   # -- Name of an existing Secret to use instead of creating one
   # If set, the chart will not create a Secret resource

@@ -42,7 +42,7 @@ from rocketlib.config import ConfigError, resolveConfig
 from .._operator_ca import private_ca
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_clickhouse'
-_LOGICAL_TYPE = 'db_clickhouse'
+_LOGICAL_TYPE = 'rocketride.db_clickhouse'
 
 
 @contextlib.contextmanager

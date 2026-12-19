@@ -729,10 +729,10 @@ class TestMetadataAndEvents:
             endpoint._run_binary_pipeline(b'pdf', 'application/pdf', 66, 44, 55, 1, dict(meta, groupIndex=1))
 
         assert get_object.call_args_list[0].kwargs['obj'] == {
-            'url': 'discord://44/55',
+            'url': 'rocketride.discord://44/55',
             'name': '55',
         }
-        assert get_object.call_args_list[1].kwargs['obj']['url'] == 'discord://44/55/66'
+        assert get_object.call_args_list[1].kwargs['obj']['url'] == 'rocketride.discord://44/55/66'
         assert get_object.call_args_list[1].kwargs['obj']['name'] == '55:1'
         # Metadata is attached via the pipe's sendTagMetadata (contract API),
         # not by mutating the entry; both objects share the one pipe mock.

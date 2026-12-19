@@ -427,7 +427,7 @@ class TestIGlobal:
         # A plain namespace, not a Mock: the base reads the node identity off glb
         # for config.node, so an auto-created attribute would masquerade as one
         iglobal.glb = types.SimpleNamespace(
-            logicalType='rerank_cohere',
+            logicalType='rocketride.rerank_cohere',
             connConfig={} if config is None else config,
         )
         return iglobal
@@ -468,7 +468,7 @@ class TestIGlobal:
     def test_the_node_imports_nothing_of_the_egress_proxy(self):
         for name in ('IGlobal.py', 'IInstance.py', 'rerank_client.py'):
             source = (_RERANK_DIR / name).read_text(encoding='utf-8')
-            assert 'ai.egress' not in source and 'egress_chat' not in source, name
+            assert 'ai.credentials' not in source and 'egress_chat' not in source, name
 
     @pytest.mark.parametrize(
         'stored, expected',
@@ -732,6 +732,44 @@ class TestIInstance:
         assert question.documents == original_documents
         assert len(question.documents) == 1
         assert question.documents[0] is original_doc
+
+
+# ===========================================================================
+# The documents a question holds are ranked
+# ===========================================================================
+
+
+class TestTheQuestionsDocumentsAreRanked:
+    """Rerank ranks every document on the question it receives, as a client sends it."""
+
+    def test_the_documents_a_sent_question_holds_are_ranked_and_emitted(self, rerank_pkg):
+        """A question parsed from a client's JSON with two documents: both are ranked and emitted in ranked order."""
+        from ai.common.schema import Question
+
+        _, iinst_mod = rerank_pkg
+        rerank = TestIInstance()._make_instance(
+            iinst_mod,
+            rerank_results=[
+                {'index': 1, 'relevance_score': 0.9, 'document': 'refunds within 30 days'},
+                {'index': 0, 'relevance_score': 0.4, 'document': 'shipping takes a week'},
+            ],
+        )
+        question = Question.model_validate(
+            {
+                'questions': [{'text': 'what is the refund policy?'}],
+                'documents': [{'page_content': 'shipping takes a week'}, {'page_content': 'refunds within 30 days'}],
+            }
+        )
+
+        rerank.writeQuestions(question)
+
+        # Both documents went to the reranker, in the question's order
+        kwargs = rerank.IGlobal._reranker.rerank_with_threshold.call_args.kwargs
+        assert kwargs['documents'] == ['shipping takes a week', 'refunds within 30 days']
+
+        # And leave on the documents lane in the order the reranker chose
+        (emitted,) = rerank.instance.writeDocuments.call_args[0]
+        assert [doc.page_content for doc in emitted] == ['refunds within 30 days', 'shipping takes a week']
 
 
 # ===========================================================================

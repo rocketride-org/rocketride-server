@@ -24,7 +24,8 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { awaitsSubscription, checkoutFallback, NOT_SERVED_STATUSES } from './appServing';
+import { awaitsSubscription, checkoutAppOf, checkoutFallback, NOT_SERVED_STATUSES } from './appServing';
+import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../modules/billing/platform';
 
 test('a subscription app is withheld for every status the server does not serve', () => {
 	for (const appStatus of ['unsubscribed', 'past_due', 'canceled', 'incomplete']) {
@@ -52,6 +53,49 @@ test('an app under development, a deployed pin and an unknown app are not withhe
 	assert.equal(awaitsSubscription({ mode: 'subscription', appStatus: 'deployed' }), false);
 	assert.equal(awaitsSubscription({ mode: 'subscription' }), false);
 	assert.equal(awaitsSubscription(undefined), false);
+});
+
+test('a free RocketRide dev tool the server says is unsubscribed is withheld until the org holds a plan', () => {
+	assert.equal(awaitsSubscription({ id: 'rocketride.monitor', mode: 'free', appStatus: 'unsubscribed', categories: ['devTool'] }), true);
+	// The category is matched in any case, as apps/shared's isDevToolEntry matches it
+	assert.equal(awaitsSubscription({ id: 'rocketride.monitor', mode: 'free', appStatus: 'unsubscribed', categories: ['devtool'] }), true);
+	assert.equal(awaitsSubscription({ id: 'rocketride.sql', appStatus: 'unsubscribed', categories: ['tools', 'devTool'] }), true);
+});
+
+test('a RocketRide dev tool the server says is free (the org holds a plan, or open source) is served', () => {
+	assert.equal(awaitsSubscription({ id: 'rocketride.monitor', mode: 'free', appStatus: 'free', categories: ['devTool'] }), false);
+	assert.equal(awaitsSubscription({ id: 'rocketride.monitor', mode: 'free', categories: ['devTool'] }), false);
+});
+
+test("another publisher's app tagged devTool follows its own mode, not the platform plan", () => {
+	// Free: never withheld, whatever its status says, and never sold by the platform
+	const free = { id: 'acme.inspector', name: 'Inspector', mode: 'free', appStatus: 'unsubscribed', categories: ['devTool'] };
+	assert.equal(awaitsSubscription(free), false);
+	assert.equal(checkoutAppOf(free), free);
+	// Subscription: withheld by its own subscription, and its checkout is its own
+	const paid = { id: 'acme.profiler', name: 'Profiler', mode: 'subscription', appStatus: 'unsubscribed', categories: ['devTool'] };
+	assert.equal(awaitsSubscription(paid), true);
+	assert.equal(checkoutAppOf(paid), paid);
+	// An entry with no id is nobody's dev tool
+	assert.equal(awaitsSubscription({ mode: 'free', appStatus: 'unsubscribed', categories: ['devTool'] }), false);
+});
+
+test('a free app that is not a dev tool is served whatever its status says', () => {
+	assert.equal(awaitsSubscription({ mode: 'free', appStatus: 'unsubscribed', categories: ['tools'] }), false);
+	assert.equal(awaitsSubscription({ mode: 'free', appStatus: 'unsubscribed', categories: [] }), false);
+});
+
+test('a subscription app is withheld by its own status, with or without categories', () => {
+	assert.equal(awaitsSubscription({ mode: 'subscription', appStatus: 'unsubscribed', categories: ['tools'] }), true);
+	assert.equal(awaitsSubscription({ mode: 'subscription', appStatus: 'subscribed', categories: ['tools'] }), false);
+});
+
+test('a RocketRide dev tool is sold by the platform plan; any other app by itself', () => {
+	assert.deepEqual(checkoutAppOf({ id: 'rocketride.monitor', name: 'Monitor', mode: 'free', appStatus: 'unsubscribed', categories: ['devTool'] }), { id: PLATFORM_APP_ID, name: PLATFORM_APP_NAME });
+	const paid = { id: 'acme.paid', name: 'Paid', mode: 'subscription', appStatus: 'unsubscribed', categories: ['tools'] };
+	assert.equal(checkoutAppOf(paid), paid);
+	const plain = { id: 'acme.plain', name: 'Plain' };
+	assert.equal(checkoutAppOf(plain), plain);
 });
 
 test('a dismissed checkout goes back to an app still served, else home', () => {

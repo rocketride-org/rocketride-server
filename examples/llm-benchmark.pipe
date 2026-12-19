@@ -2,34 +2,34 @@
 	"components": [
 		{
 			"id": "chat_1",
-			"provider": "chat",
-			"config": { "hideForm": true, "mode": "Source", "type": "chat" },
+			"provider": "rocketride.chat",
+			"config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" },
 			"ui": { "position": { "x": 20, "y": 300 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "agent_rocketride_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": { "instructions": ["You are a helpful assistant. Answer the user's question clearly and concisely."], "max_waves": 5 },
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 240, "y": 140 }, "measured": { "width": 150, "height": 86 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "agent_crewai_1",
-			"provider": "agent_crewai",
+			"provider": "rocketride.agent_crewai",
 			"config": { "instructions": ["You are a helpful assistant. Answer the user's question clearly and concisely."] },
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 240, "y": 300 }, "measured": { "width": 150, "height": 86 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "agent_langchain_1",
-			"provider": "agent_langchain",
+			"provider": "rocketride.agent_langchain",
 			"config": { "instructions": ["You are a helpful assistant. Answer the user's question clearly and concisely."] },
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 240, "y": 460 }, "measured": { "width": 150, "height": 86 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"config": {
 				"model": "gpt-4o"
 			},
@@ -40,7 +40,7 @@
 		},
 		{
 			"id": "llm_anthropic_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"config": { "model": "claude-sonnet-4-6" },
 			"control": [
 				{ "classType": "llm", "from": "agent_crewai_1" }
@@ -49,7 +49,7 @@
 		},
 		{
 			"id": "llm_gemini_1",
-			"provider": "llm_gemini",
+			"provider": "rocketride.llm_gemini",
 			"config": { "model": "models/gemini-3.1-pro-preview" },
 			"control": [
 				{ "classType": "llm", "from": "agent_langchain_1" }
@@ -58,7 +58,7 @@
 		},
 		{
 			"id": "memory_internal_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"config": {},
 			"control": [
 				{ "classType": "memory", "from": "agent_rocketride_1" }
@@ -67,7 +67,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": { "laneName": "answers" },
 			"input": [
 				{ "lane": "answers", "from": "agent_rocketride_1" },

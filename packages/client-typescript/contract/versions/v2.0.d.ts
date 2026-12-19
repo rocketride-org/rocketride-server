@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 53ce6aa27ccf381d831bb028653dfd74b3e6603b
+// Source commit: 405095547208815e294b06b7b33eb34461422703
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1933,7 +1933,7 @@ export interface AgentNode {
     scopes: string[];
     /** The choices made for it. */
     choices: NodeChoices;
-    /** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+    /** The node's component (`rocketride.postgres`), when the server records it: what a Test for the node checks it needs. */
     provider?: string;
 }
 /** An agent (a pipeline) with the nodes that need a connection (`agents`). */
@@ -2122,7 +2122,7 @@ export interface PipelineControlConnection {
 export interface PipelineComponent {
     /** Unique identifier for this component within the pipeline */
     id: string;
-    /** Component type/provider (e.g., 'webhook', 'response', 'ai_chat') */
+    /** Component provider: the node's full name (e.g., 'rocketride.webhook', 'rocketride.response', 'rocketride.llm_openai') */
     provider: string;
     /** Human-readable component name */
     name?: string;
@@ -2329,6 +2329,10 @@ export interface PipeParameter {
     minimum?: number;
     /** Upper bound, when one is declared. */
     maximum?: number;
+    /** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
+    items?: {
+        type: string;
+    };
 }
 /** The `interfaces()` answer: which publication would answer, and what it offers. */
 export interface PipeInterfaces {
@@ -2567,66 +2571,6 @@ export interface SchedulePreview {
     error?: string;
     /** Unix timestamps (seconds) of the next occurrences. */
     next?: number[];
-}
-/**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-/**
- * Types of the doors' on-demand Test (`rrext_doors_probe`).
- */
-/** The door a probe tests: the database, vector or graph door of the RocketRide cloud database nodes. */
-export type DoorKind = "database" | "vector" | "graph";
-/** What a probe asks: the door, the scope word as the node's settings hold it, and (the graph door) the graph. */
-export interface DoorProbeParams {
-    /** The door to test. */
-    door: DoorKind;
-    /** The scope word (`@org`, `@team`, `@me`, `@<team name>`, or empty for the caller's own); omitted, the server's default, `@org`. */
-    scope?: string;
-    /** The graph whose existence the graph door checks; absent, none is checked. */
-    graph?: string;
-}
-/** One check of a probe, in order: the reach, then pgvector or Apache AGE, then the graph. */
-export interface DoorProbeRow {
-    /** The scope word the check ran for. */
-    scope?: string;
-    /** Whether it passed. */
-    ok: boolean;
-    /** What it found, in words a person reads; never a DSN, host, address, port, role or database name. */
-    message: string;
-}
-/**
- * The result of a probe: the shape of a credential's test (`CredentialTestResult`),
- * so the same view shows either.
- */
-export interface DoorProbeResult {
-    /** Whether every check passed (no verdict when `available` is false). */
-    ok: boolean;
-    /** False only when the server runs no doors listener; absent counts as available. */
-    available?: boolean;
-    /** A one-line summary in words a person reads. */
-    message?: string;
-    /** One per check, in order. */
-    results?: DoorProbeRow[];
 }
 /**
  * MIT License
@@ -3743,6 +3687,8 @@ export interface DashboardTask {
     rateCount: number;
     /** Current processing rate (bytes/sec). */
     rateSize: number;
+    /** Requests sent to the task's engine process that it has not answered yet (absent from an older server). */
+    requestsInFlight?: number;
 }
 /** Complete response from the rrext_dashboard command. */
 export interface DashboardResponse {
@@ -4163,14 +4109,14 @@ export interface ServiceSecretField {
  * @example
  * ```typescript
  * const { services } = await client.getServices();
- * const ocr = services['ocr'];
+ * const ocr = services['rocketride.ocr'];
  * console.log(ocr.title, ocr.classType);
  * ```
  */
 export interface ServiceSummary {
     /** Human-readable display name. */
     title: string;
-    /** Protocol URI scheme (e.g. "filesys://", "agent_rocketride://"). */
+    /** Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://"). */
     protocol: string;
     /** URL prefix used for default URL mapping. */
     prefix: string;
@@ -4214,6 +4160,15 @@ export interface ServiceSummary {
      * on a node with no `credentials` block that has such settings.
      */
     secrets?: ServiceSecretField[];
+    /**
+     * The digest of the node version the server serves this caller: for a
+     * node the rail serves, its publish row's digest; for a node the engine
+     * serves itself, a digest of its full definition, so an edited definition
+     * gives another digest. A client that keeps definitions (the workspace
+     * catalog sync) asks again only for a node whose digest changed. A server
+     * that predates it sends none.
+     */
+    sha256?: string;
 }
 /**
  * One resolved configuration property of a service, as the engine emits
@@ -4275,6 +4230,14 @@ export interface ServiceDefinition extends ServiceSummary {
     properties?: ServiceProperty[];
     /** Descriptors of the `param`-flagged properties, in schema order. */
     params?: ServiceParamDescriptor[];
+    /**
+     * On `getService(name)`'s answer: the digest of the version this answer
+     * is, which can be newer than the list's when a node was published
+     * between the two requests. It describes the answer and is not part of
+     * the definition; the workspace catalog sync records it and writes the
+     * definition without it. A server that predates it sends none.
+     */
+    sha256?: string;
     /** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
     [section: string]: unknown;
 }
@@ -4283,7 +4246,7 @@ export interface ServiceDefinition extends ServiceSummary {
  * service summaries, the deduplicated icon table, and a version field.
  */
 export interface ServicesResponse {
-    /** Map of logical type name (e.g. "ocr", "filesys") to its summary. */
+    /** Map of full node name (e.g. "rocketride.ocr", "rocketride.filesys") to its summary. */
     services: Record<string, ServiceSummary>;
     /**
      * Deduplicated icon table: icon id -> raw SVG text. Many nodes share
@@ -4665,6 +4628,11 @@ export interface TASK_STATUS {
     rateSize: number;
     /** Current processing rate in items per second (instantaneous) */
     rateCount: number;
+    /**
+     * Requests sent to the task's engine process that it has not answered yet; 0 when idle or finished.
+     * Absent in a status from a server that does not report it.
+     */
+    requestsInFlight?: number;
     /** Service operational status - true when ready to process requests */
     serviceUp: boolean;
     /** Process exit code - 0 for success, non-zero for errors */
@@ -4774,22 +4742,24 @@ export interface TASK_METRICS {
     cpu_percent: number;
     /** Current CPU memory (RAM) usage in megabytes (per-process) */
     cpu_memory_mb: number;
-    /** Current GPU memory (VRAM) usage in megabytes (per-process) */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     gpu_memory_mb: number;
     /**
-     * Current GPU utilization percentage (0-100), or absent.
-     *
-     * It is the utilization of the GPU the task was found running on, which is what NVML
-     * reports: a percentage belongs to the device, not to one process. Absent (or null) when
-     * the host has no GPU, when nothing of this task is on a GPU, or when the driver reports
-     * no utilization -- never 0, which would read as an idle GPU.
+     * @deprecated The server no longer samples the GPU, so this is always null. GPU usage is
+     * billed from the model timers, not from this field.
      */
     gpu_percent?: number | null;
     /** Peak CPU utilization percentage during task execution */
     peak_cpu_percent: number;
     /** Peak CPU memory usage in megabytes during task execution */
     peak_cpu_memory_mb: number;
-    /** Peak GPU memory usage in megabytes during task execution */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     peak_gpu_memory_mb: number;
     /**
      * Not computed by the server (always 0): status bodies carry counts and bytes only,
@@ -4801,7 +4771,10 @@ export interface TASK_METRICS {
      * never server-side averages or rates; derive from samples client-side.
      */
     avg_cpu_memory_mb: number;
-    /** Average GPU memory usage in megabytes over task lifetime */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     avg_gpu_memory_mb: number;
 }
 /**
@@ -4935,6 +4908,25 @@ export declare const SUBMIT_INLINE_MAX: number;
  */
 export declare const FEATURE_ONE_FRAME: string;
 /**
+ * What a server names in `serverFeatures` when a pipe's data may be sent as
+ * `rrext_write_stream` events (no response) with an acknowledged `write` every
+ * STREAM_WINDOW events. Each frame names its place in the pipe's stream
+ * (`streamSeq`, from 0); the task puts them in order, and an acknowledged write
+ * is answered once every frame before it has reached the pipeline, with the
+ * first error any of them hit. The last frame of one streamed write is a
+ * `write` that says so (`streamEnd`).
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const FEATURE_STREAM: string;
+/** The event a stream frame travels as. Its fields, the data among them, are in the event's body. */
+export declare const STREAM_EVENT: string;
+/** Bytes per stream frame (255 KB). One shared constant with the Python SDK. */
+export declare const STREAM_CHUNK: number;
+/** Events sent between two acknowledged writes: with the frame size, about 8 MB in flight per pipe. */
+export declare const STREAM_WINDOW: number;
+/** Acknowledged writes that may be unanswered before the sender waits for the oldest. */
+export declare const STREAM_ACKS_OUTSTANDING: number;
+/**
  * The wire protocol major this SDK speaks. It is sent as `protocol` in the login
  * arguments; the server refuses a login whose protocol it does not speak.
  * One shared constant with the server and the Python SDK.
@@ -4952,8 +4944,12 @@ export declare const CONST_WS_PING_INTERVAL: number;
  */
 export declare const CONST_WS_PING_TIMEOUT: number;
 /**
- * What `getEnv` answers in place of each stored value; sending it back to
- * `setEnv` keeps that value.
+ * The mask stored environment variables were listed with. Stored variables
+ * have been removed (`account.getEnv` and `account.setEnv` reject), so
+ * nothing answers with it; it stays exported because the public surface is
+ * frozen.
+ *
+ * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
  */
 export declare const CONST_ENV_MASK: string;
 /**
@@ -5183,8 +5179,7 @@ declare class AccountApi {
     /**
      * Sets the user's TEAM ORDER in the active organization: the teams `@team` resolution walks.
      * The first team that publishes a name answers for it; the first team overall is the HOME
-     * team — dev-mode runs bill to it and its environment layer applies. Teams left out follow
-     * in membership order.
+     * team — dev-mode runs bill to it. Teams left out follow in membership order.
      *
      * @param order - Team IDs, the home team first (it must carry `task.control`).
      */
@@ -5389,36 +5384,40 @@ declare class AccountApi {
         userId: string;
     }): Promise<void>;
     /**
-     * Returns the available ROCKETRIDE_* key names from the merged environment.
-     * Does not return values — only key names for use in dropdowns.
+     * Refused: stored environment variables have been removed.
      *
-     * @returns Array of key names (e.g. ['ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_OPENAI_KEY']).
+     * Nothing reads stored variables, so there are no names to list. Rejects
+     * with a {@link CommandException} carrying that sentence, without sending
+     * anything to the server.
+     *
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @returns Never resolves; always rejects.
      */
     getEnvironmentKeys(): Promise<string[]>;
     /**
-     * Lists the environment names stored at a scope (org, team, or user).
+     * Refused: stored environment variables have been removed.
      *
-     * Values are write-only: every name maps to a mask, never to the stored
-     * value. Pass the dict back to `setEnv` unchanged to keep the values it masks.
+     * Nothing reads stored variables, so there is nothing to list at any
+     * scope. Rejects with a {@link CommandException} carrying that sentence,
+     * without sending anything to the server.
      *
-     * @param scope   - One of 'org', 'team', 'user'.
-     * @param scopeId - For org: orgId. For team: teamId. For user: omit (uses current user).
-     * @returns Dict of stored names to the mask.
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @param scope   - One of 'org', 'team', 'user' (unused).
+     * @param scopeId - For org: orgId. For team: teamId (unused).
+     * @returns Never resolves; always rejects.
      */
     getEnv(scope: "org" | "team" | "user", scopeId?: string): Promise<Record<string, string>>;
     /**
-     * Merges environment changes into a scope (org, team, or user).
+     * Refused: stored environment variables have been removed.
      *
-     * A name with a value is set, a name with `null` is deleted, and a name
-     * whose value is the mask from `getEnv` keeps its stored value. Names not
-     * in `env` are left as they are. A name outside `ROCKETRIDE_*` rejects the
-     * whole write, and so does a name given a new value with whitespace, `=`,
-     * `#`, a quote or NUL in it; a stored name can always be kept or deleted.
-     * A server too old to merge rejects the write too.
+     * Nothing reads stored variables, so nothing is stored at any scope.
+     * Rejects with a {@link CommandException} carrying that sentence,
+     * without sending anything to the server.
      *
-     * @param scope   - One of 'org', 'team', 'user'.
-     * @param env     - Names to set, delete (`null`) or keep (mask).
-     * @param scopeId - For org: orgId. For team: teamId. For user: omit.
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @param scope   - One of 'org', 'team', 'user' (unused).
+     * @param env     - Names and values (unused).
+     * @param scopeId - For org: orgId. For team: teamId (unused).
      */
     setEnv(scope: "org" | "team" | "user", env: Record<string, string | null>, scopeId?: string): Promise<void>;
 }
@@ -5853,21 +5852,6 @@ declare class CredentialsApi {
      * @param credentialId - The credential's id, from {@link list}.
      */
     delete(credentialId: string): Promise<void>;
-}
-declare class DoorsApi {
-    /** @param client - The parent RocketRideClient that owns this namespace. */
-    constructor(client: RocketRideClient);
-    /**
-     * Tests one door for the signed-in person: the scope word is resolved as
-     * their own request (their personal database, home team, org or a team they
-     * are a member of), the target authorized, and the checks run once.
-     *
-     * @param params - The door, the scope word and, for the graph door, the graph.
-     * @returns One row per check in order (reach, then pgvector or Apache AGE, then
-     *          the graph), and `ok` when all passed; a refused scope is one failing row.
-     *          `available: false` when the server runs no doors listener.
-     */
-    probe(params: DoorProbeParams): Promise<DoorProbeResult>;
 }
 /**
  * Constructor shape of the `Sequelize` class, injected by the caller so the
@@ -6440,6 +6424,8 @@ declare class DeployApi {
      * @param options.deployTo - The target to deploy the new version to (`'@me'`, `'@<team>'`, `'=team/<tid>'`, `'@public'`)
      *   immediately (one-step add+deploy; pipes only).
      * @returns The artifact entry, plus the deployment when `deployTo` was given.
+     * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
+     *   (JSON would carry it as `null`)
      */
     add(options: {
         kind?: "pipe" | "app" | "node";
@@ -6459,7 +6445,7 @@ declare class DeployApi {
      * Verify → pack → send: the pack applies the canonical rules
      * (workspace-rooted zip layout, `appManifest.include` honored,
      * hierarchical gitignore filtering with the hard baseline
-     * node_modules/dist/.git, symlink containment, 50MB zipped / 512MB
+     * node_modules/dist/.git, symlink containment, 50MB zipped / 100MB
      * uncompressed caps) and every step can narrate through `onProgress`.
      * Deploying never activates anything — bind an audience with
      * `publishApp` afterwards. Run `verifyApp` first for a no-side-effect
@@ -6560,7 +6546,7 @@ declare class DeployApi {
      *   that deploys the pipe attaches its developer id.
      * @param options.workspaceRoot - The workspace folder (default
      *   `process.cwd()`).
-     * @param options.name - Display name (default: the id).
+     * @param options.name - Display name (default, and when empty: the id).
      * @param options.dir - The pipelines directory, workspace-relative
      *   (default `pipelines`).
      * @returns The created folder, pipe path and files, workspace-relative.
@@ -7266,6 +7252,41 @@ export declare class DataPipe {
      */
     write(buffer: Uint8Array): Promise<void>;
     /**
+     * Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
+     *
+     * The buffer goes out in frames of `STREAM_CHUNK` bytes. `STREAM_WINDOW` of
+     * them travel as `rrext_write_stream` events, which have no response; the
+     * next is an ordinary acknowledged `write`; and so on, the last frame always
+     * a `write`. Every frame names its place in the pipe's stream (`streamSeq`),
+     * so the task puts them in order whatever order they arrive in. A `write` is
+     * answered once every frame before it has reached the pipeline, with the
+     * first error any of them hit. The last `write` says the streamed write ends
+     * with it (`streamEnd`): a lane that takes one value per write (JSON, a
+     * question) gets the buffer as one value then, so each call is one write to
+     * the pipeline and keeps its place among the pipe's other writes.
+     *
+     * The sender does not stop at a window's edge: it sends the `write` and goes
+     * on with the next window, and waits only while `STREAM_ACKS_OUTSTANDING`
+     * writes are unanswered. Every acknowledgement is in before this resolves.
+     *
+     * Only for a server that names `FEATURE_STREAM` in its `serverFeatures`.
+     *
+     * One write of a pipe runs at a time: a call made while another write of the
+     * pipe is still out starts when that one has settled, so two streamed writes
+     * never mix their frames.
+     *
+     * A stream that does not finish (a refused frame, a timeout) leaves frames
+     * that are part of an object, not the object. The server finishes no such
+     * object: a `close()` on a streamed write it did not take whole fails. The
+     * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
+     * of the cancel is ignored.
+     *
+     * @param buffer - Data to send, must be a Uint8Array
+     * @throws Error if the pipe is not opened or buffer is invalid
+     * @throws PipeException if the server reports a write failure, for any frame
+     */
+    writeStreamed(buffer: Uint8Array): Promise<void>;
+    /**
      * Cancel the request this pipe is running.
      *
      * Sets a flag on the pipe inside the engine. The write (or tool call) in flight
@@ -7315,8 +7336,18 @@ export declare class DataPipe {
      * instead of returning a result; it still releases the pipe. After closing, the pipe
      * cannot be reopened or written to again.
      *
+     * The close takes its turn among the pipe's writes: called while a write of the
+     * pipe is still out (one not awaited, or one of a `Promise.all`), it is sent once
+     * that write has settled, so it never reaches the server ahead of the write's
+     * data. It waits for as long as the write does; cancel() is how a caller ends a
+     * write that does not return. When that write failed, the close is still sent,
+     * to release the pipe, and answers as the server left the object: a streamed
+     * write that did not finish has cancelled the pipe's request, so the close
+     * rejects with PipeException code `TASK_CANCELLED`; the write's own error goes
+     * to whoever awaits the write.
+     *
      * @returns The processing result from the server, or undefined if already closed
-     * @throws PipeException if the server reports a failure while finalizing the pipe; its `code` is `TASK_CANCELLED` after an accepted cancel (the object counts as failed)
+     * @throws PipeException if the server reports a failure while finalizing the pipe; its `code` is `TASK_CANCELLED` after an accepted cancel (the object counts as failed), which includes the cancel a failed streamed write sends
      */
     close(): Promise<PIPELINE_RESULT | undefined>;
     /**
@@ -7408,15 +7439,28 @@ export declare class RocketRideClient extends DAPClient {
      */
     get _oneFrame(): boolean;
     /**
+     * Whether the connected server takes streamed writes (`DataPipe.writeStreamed`).
+     *
+     * @returns True when the server named `FEATURE_STREAM` at this login
+     */
+    get _streams(): boolean;
+    /**
+     * Send a message that has no response (the event of a stream frame) as it is.
+     *
+     * @param message - The event to send
+     * @throws Error if the client is not connected
+     */
+    _sendFrame(message: DAPMessage): Promise<void>;
+    /**
      * Creates a new RocketRideClient instance.
      *
      * `config.env` is copied as the configured environment map when provided;
      * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
      * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
      * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
-     * `ROCKETRIDE_URI`; `config.auth` supplies the fallback credential used when
-     * `login()` receives no credential and the configured environment has no
-     * `ROCKETRIDE_APIKEY`.
+     * `ROCKETRIDE_URI`; `config.auth` is the credential used when `login()` receives
+     * none, and wins over `ROCKETRIDE_APIKEY` in the configured environment (an empty
+     * `auth` falls through to it), as in the Python client.
      *
      * The client does not load `.env` files; load them into `process.env` before construction
      * (for example, start Node with `--env-file=.env`).
@@ -7531,8 +7575,10 @@ export declare class RocketRideClient extends DAPClient {
      * @param options - Optional URI override and/or timeout.
      * @returns ConnectResult with user identity on success.
      * @throws AuthenticationException when the server rejects authentication. Credential
-     * resolution checks the argument, configured environment, and stored client state
-     * (initialized by `config.auth` and updated after authentication). The transport stays attached.
+     * resolution checks the argument, then stored client state (initialized by `config.auth` and
+     * updated after authentication), then the configured environment. The server ends a connection
+     * whose login it refused, so the client closes it too and the next login opens a new one. The
+     * server allows a connection five logins (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`); the sixth is refused.
      */
     login(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -7562,8 +7608,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param credential - API key / Zitadel access_token / rr_ user token / PKCE code object.
      * @param options - Optional overrides: uri and/or timeout.
      * @throws AuthenticationException when the server rejects authentication. Credential
-     * resolution checks the argument, configured environment, and stored client state
-     * (initialized by `config.auth` and updated after authentication).
+     * resolution checks the argument, then stored client state (initialized by `config.auth` and
+     * updated after authentication), then the configured environment.
      */
     connect(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -7587,10 +7633,11 @@ export declare class RocketRideClient extends DAPClient {
      * Update the environment variables the client reads for its own connection.
      *
      * Replaces the client's env dictionary (seeded from `config.env` or, in
-     * Node, from `process.env`) with a copy of the given map. `login()`
-     * consults `ROCKETRIDE_APIKEY` from it when no explicit credential is
-     * supplied. Nothing from it is sent to a run. Mirrors the Python SDK's
-     * `set_env`.
+     * Node, from `process.env`) with a copy of the given map. From this call
+     * on, the map's `ROCKETRIDE_APIKEY` (when set and not blank) is the
+     * credential the next `login()` sends when it is given none, ahead of the
+     * constructor `auth`. Nothing from it is sent to a run. Mirrors the Python
+     * SDK's `set_env`.
      *
      * @param env - The new environment map; copied, so later caller-side
      *   mutations have no effect.
@@ -7635,6 +7682,8 @@ export declare class RocketRideClient extends DAPClient {
      *          and resolved component; `credentials` (when any node needs one) says, per node,
      *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
      * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
+     * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
+     *         (JSON would carry it as `null`)
      * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
      *         a pipeline that fails validation resolves, with its problems in `errors`
      *
@@ -7725,6 +7774,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
      * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
+     * @throws Error naming the path of a `NaN` or `Infinity` in the pipeline, before anything is sent (JSON would carry it as `null`)
      * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` is not `developerId.slug`
      *
      * @example
@@ -7816,7 +7866,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
-     * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
+     * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
      *
      * @example
      * ```typescript
@@ -7848,6 +7898,8 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param token - The control id a `use()`/`submit()` result returned. The
      *                control is removed at once; its id is dead afterwards.
+     * @throws CommandException if the server refuses (`code` says why, such as `TASK_NOT_REGISTERED`)
+     * @throws Error for any other failure (the connection lost, a timeout)
      */
     terminate(token: string): Promise<void>;
     /**
@@ -7881,7 +7933,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.source - The source component identifier.
      * @param options.pipeline - The pipeline configuration to restart with.
      * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
-     * @throws Error when `options.token` is missing or empty.
+     * @throws Error when `options.token` is missing or empty, or when the pipeline holds a `NaN` or
+     *   `Infinity` (named by its path, before anything is sent: JSON would carry it as `null`).
      */
     restart(options: {
         token?: string;
@@ -7898,6 +7951,8 @@ export declare class RocketRideClient extends DAPClient {
      * restore the previous behavior of using only the client-level request timeout (if any).
      *
      * @param token - The control id a `use()`/`submit()` result returned; the body carries `controlId` beside the status fields.
+     * @throws CommandException if the server refuses (`code` says why, such as `TASK_NOT_REGISTERED`)
+     * @throws Error for any other failure (the connection lost, the timeout)
      */
     getTaskStatus(token: string, options?: {
         timeout?: number | false;
@@ -8289,7 +8344,11 @@ export declare class RocketRideClient extends DAPClient {
      *   that replaces the file between the two can have its file deleted. The
      *   version is an OPAQUE string: compare it for equality only, never parse
      *   it. A server that predates versions ignores it and deletes
-     *   unconditionally.
+     *   unconditionally. An empty string or `null` is refused before anything
+     *   is sent: `null` means "only while no file is there" for a write, which
+     *   a delete cannot mean.
+     * @throws Error if `ifVersion` is given but is not a non-empty string
+     *   (nothing is sent)
      * @throws CommandException if the file does not exist or the delete fails;
      *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
      *   or gone (the refused attempt deleted nothing)
@@ -8321,7 +8380,7 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Remove a directory.
      *
-     * @param path - Relative directory path
+     * @param path - Relative directory path (a leading `/` or `\` is refused before anything is sent)
      * @param recursive - If true, delete contents recursively (default: false)
      * @throws Error if directory is not empty (when recursive is false) or delete fails
      */
@@ -8344,8 +8403,8 @@ export declare class RocketRideClient extends DAPClient {
      * On object stores this is implemented as copy + delete. For directories,
      * all contents are moved recursively.
      *
-     * @param oldPath - Current relative path within the account store
-     * @param newPath - New relative path within the account store
+     * @param oldPath - Current relative path within the account store (a leading `/` or `\` is refused)
+     * @param newPath - New relative path within the account store (a leading `/` or `\` is refused)
      * @throws Error if oldPath does not exist or rename fails
      */
     fsRename(oldPath: string, newPath: string): Promise<void>;
@@ -8359,7 +8418,7 @@ export declare class RocketRideClient extends DAPClient {
      * The returned URL can be used directly as `src` on `<img>`, `<video>`,
      * `<audio>`, and `<iframe>` elements for native browser streaming.
      *
-     * @param path - Relative path within the account store
+     * @param path - Relative path within the account store (a leading `/` or `\` is refused before anything is sent)
      * @param expiresIn - URL validity in seconds (default 3600)
      * @param downloadName - If set, the URL forces a browser download with this
      *   filename (`Content-Disposition: attachment`). This is the only reliable
@@ -8376,7 +8435,7 @@ export declare class RocketRideClient extends DAPClient {
      * open/read/close is too chatty. Missing/unreadable files are per-entry
      * results (`ok: false`), never a call failure.
      *
-     * @param paths - Store paths to read (max 256 per call; 32 MiB total).
+     * @param paths - Store paths to read (max 256 per call; 32 MiB total), each relative (a leading `/` or `\` is refused before anything is sent).
      * @returns One entry per requested path IN ORDER: `{path, ok, data?, error?}`.
      */
     fsReadMany(paths: string[]): Promise<Array<{
@@ -8540,7 +8599,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param registryVersion - Registry version number from the rail
      * @param options.timeoutMs - Give up after this long (default 10 minutes)
      * @param options.intervalMs - Poll interval (default 3 seconds)
-     * @param options.onStatus - Called whenever the build status changes
+     * @param options.onStatus - Called whenever the build status changes, without being awaited
+     *   (an async one's rejection is reported on the debug channel)
      * @returns The version's rail entry once its build is 'ok'
      * @throws Error when the build failed, the version is unknown, or the wait timed out
      */
@@ -8584,7 +8644,23 @@ export declare class RocketRideClient extends DAPClient {
     }): Promise<Record<string, unknown>>;
     /** Read a file as a UTF-8 string. */
     fsReadString(path: string): Promise<string>;
-    /** Write a UTF-8 string to a file. */
+    /**
+     * Write a UTF-8 string to a file.
+     *
+     * The write is saved by its close: a write handle still open when the
+     * connection ends is discarded by the server, and the file keeps its
+     * previous content.
+     *
+     * The text goes out in writes of at most `STREAM_CHUNK` bytes on the one
+     * handle. A single write of the whole text could be over the transport's
+     * message limit, which refuses it before anything is sent; the handle,
+     * already open, was then closed with nothing written, and that close
+     * replaced the file with an empty one.
+     *
+     * @param path - Relative path within the account store
+     * @param text - The file's new content
+     * @throws Error when a store call fails
+     */
     fsWriteString(path: string, text: string): Promise<void>;
     /**
      * Read a JSON file.
@@ -8623,13 +8699,11 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Write an object as JSON.
      *
-     * ONE round trip (`fs_put_json`). The handle sequence this used to run —
-     * fs_open, fs_write, fs_close — leaves a write handle open between
-     * messages, and the server commits that handle when the connection
-     * drops: a client that dies after fs_open replaces the file with an
-     * empty buffer. A browser reload mid-save was enough to zero a
-     * workspace file. A single request has no such window; one that never
-     * arrives leaves the file exactly as it was.
+     * ONE round trip (`fs_put_json`). The handle sequence — fs_open,
+     * fs_write, fs_close — takes three round trips, and its write is saved
+     * only by its fs_close: one still open when the connection ends is
+     * discarded. A single request writes the whole document or nothing; one
+     * that never arrives leaves the file exactly as it was.
      *
      * The whole value travels in that one message, so this is for complete
      * documents (it always was — the object is serialised in full either
@@ -8818,7 +8892,7 @@ export declare class RocketRideClient extends DAPClient {
      * }
      *
      * // Render a node's icon
-     * const iconId = services['ocr']?.icon;
+     * const iconId = services['rocketride.ocr']?.icon;
      * if (iconId && icons?.[iconId]) {
      *   renderSvg(icons[iconId]);
      * }
@@ -8832,7 +8906,7 @@ export declare class RocketRideClient extends DAPClient {
      * the summary fields plus the dynamic configuration sections (schema +
      * UI schema per section) the configure panel needs.
      *
-     * @param service - Name of the service to retrieve (e.g., 'ocr', 'embed', 'chat')
+     * @param service - Full name of the service to retrieve (e.g., 'rocketride.ocr', 'rocketride.embedding_openai', 'rocketride.chat')
      * @returns Promise resolving to the service definition
      * @throws Error if the request fails or server returns an error — an
      *         unknown service name is an error, not an undefined result
@@ -8840,7 +8914,7 @@ export declare class RocketRideClient extends DAPClient {
      * @example
      * ```typescript
      * // Get OCR service definition (config sections included)
-     * const ocr = await client.getService('ocr');
+     * const ocr = await client.getService('rocketride.ocr');
      * console.log('OCR sections:', Object.keys(ocr));
      * ```
      */
@@ -8894,17 +8968,6 @@ export declare class RocketRideClient extends DAPClient {
      * ```
      */
     get credentials(): CredentialsApi;
-    /**
-     * Lazily-initialised doors API namespace: the on-demand Test of the
-     * RocketRide cloud database nodes' doors, for the signed-in person.
-     *
-     * @example
-     * ```typescript
-     * const result = await client.doors.probe({ door: 'graph', scope: '@org', graph: 'rocketride' });
-     * if (!result.ok) console.log(result.results?.find((row) => !row.ok)?.message);
-     * ```
-     */
-    get doors(): DoorsApi;
     /**
      * Lazily-initialised database API namespace.
      *

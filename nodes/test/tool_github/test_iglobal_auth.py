@@ -18,7 +18,7 @@ from ._stubs import conn_config, scoped_stubs
 def _make_global(IGlobal):
     """An IGlobal on the stored config the enclosing ``scoped_stubs`` bound; ``self.config`` resolves it."""
     glb = IGlobal()
-    glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
+    glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
     return glb
 
 
@@ -78,7 +78,7 @@ def test_the_node_imports_nothing_of_the_egress_proxy():
 
     source = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github'
     for path in source.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+        assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
 
 
 def test_end_global_forgets_the_connections_token():

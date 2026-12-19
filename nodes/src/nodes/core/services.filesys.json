@@ -8,7 +8,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "filesys://",
+	"protocol": "rocketride.filesys://",
 	//
 	// Required:
 	//		Class type of the node - what it does

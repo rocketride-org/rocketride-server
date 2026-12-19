@@ -29,6 +29,7 @@ without requiring a real Weaviate instance.
 
 Mocked Components:
     - weaviate.connect_to_local() - Creates a mock local client
+    - weaviate.connect_to_custom() - Creates a mock client for an own server over https
     - weaviate.connect_to_weaviate_cloud() - Creates a mock cloud client
     - WeaviateClient - Mock client with collections management
     - Collection - Mock collection with query, data, and batch operations
@@ -448,6 +449,20 @@ def connect_to_local(
     additional_config: Any = None,
 ) -> MockWeaviateClient:
     """Connect to a local Weaviate instance (mocked)."""
+    return MockWeaviateClient()
+
+
+def connect_to_custom(
+    http_host: str,
+    http_port: int,
+    http_secure: bool,
+    grpc_host: str,
+    grpc_port: int,
+    grpc_secure: bool,
+    auth_credentials: Any = None,
+    additional_config: Any = None,
+) -> MockWeaviateClient:
+    """Connect to a server named by host, ports and TLS flags (mocked): an own server over https."""
     return MockWeaviateClient()
 
 

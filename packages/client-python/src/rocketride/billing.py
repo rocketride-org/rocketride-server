@@ -108,7 +108,7 @@ class BillingApi:
         changes in the Stripe dashboard are reflected immediately.
 
         Args:
-            app_id: App identifier (e.g. "rocketride.pipeBuilder").
+            app_id: App identifier ("rocketride.platform" for RocketRide's own plans).
 
         Returns:
             Array of AppPrice rows from the local database.
@@ -699,5 +699,35 @@ class BillingApi:
             subcommand='credits_checkout',
             orgId=org_id,
             packId=pack_id,
+            returnUrl=return_url,
+        )
+
+    async def create_topup_checkout(
+        self,
+        org_id: str,
+        price_id: str,
+        return_url: str,
+    ) -> dict:
+        """
+        Start a hosted Stripe Checkout session for a token top-up pack, named by its Stripe price id.
+
+        Unlike :meth:`purchase_topup` it needs no card on file and no
+        subscription: the buyer pays in Checkout and is sent back to
+        ``return_url``; the tokens are credited when Stripe confirms the
+        payment. Org admins only.
+
+        Args:
+            org_id: Organisation UUID that the tokens belong to.
+            price_id: Stripe price_* identifier of the top-up pack.
+            return_url: Where Stripe sends the buyer after payment.
+
+        Returns:
+            Dict with the Stripe checkout ``url``.
+        """
+        return await self._client.call(
+            'rrext_account_billing',
+            subcommand='credits_checkout',
+            orgId=org_id,
+            priceId=price_id,
             returnUrl=return_url,
         )
