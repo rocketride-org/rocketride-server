@@ -3441,3 +3441,38 @@ async def test_a_publication_whose_scheduled_run_is_refused_for_credentials_stil
     # A caller of the same publication, with a connection of their own: it runs
     control = await sharing._resolve(_proxied(), sharing.ADDRESS, _caller('user-a'), 'task.data')
     assert control is not None and control.live
+
+
+@pytest.mark.asyncio
+async def test_a_credentialed_node_id_longer_than_max_node_id_is_refused_up_front(stores, keyring):
+    from ai.modules.task.task_credentials import (
+        MAX_NODE_ID,
+        overlong_node_errors,
+        overlong_node_id,
+        pipeline_requirements,
+        resolve_credentials,
+    )
+
+    ok_id = 's' * MAX_NODE_ID
+    long_id = 's' * (MAX_NODE_ID + 1)
+    assert overlong_node_id(ok_id) is None
+    assert str(MAX_NODE_ID) in (overlong_node_id(long_id) or '')
+
+    check = await _bindings([_node(long_id)])
+    assert [(e['id'], e['status'], e.get('reason')) for e in check.bindings] == [(long_id, 'unchecked', 'node_error')]
+    assert check.errors == [{'id': long_id, 'message': overlong_node_id(long_id)}]
+    assert keyring.calls == []
+
+    assert pipeline_requirements({'components': [_node(ok_id), _node(long_id)]}) == [
+        row for row in pipeline_requirements({'components': [_node(ok_id)]})
+    ]
+    assert overlong_node_errors([_node(ok_id), _node(long_id)]) == [
+        {'id': long_id, 'message': overlong_node_id(long_id)}
+    ]
+
+    control = _control(_node(long_id))
+    control.config = [c.get('config', {}) for c in control.pipeline['components']]
+    with pytest.raises(TaskError) as refused:
+        await resolve_credentials(control)
+    assert refused.value.code == TaskError.INVALID_ARGUMENT
+    assert str(MAX_NODE_ID) in str(refused.value)
