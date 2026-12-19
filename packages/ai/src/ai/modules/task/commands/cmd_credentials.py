@@ -175,6 +175,7 @@ from ai.credentials.credential_types import (
 )
 from ai.credentials.keyring import (
     AccountRef,
+    CredentialsFileError,
     KeyringAdmin,
     KeyringBackend,
     ScopeEdit,
@@ -1557,8 +1558,6 @@ class CredentialsCommands(DAPConn):
             raise _refuse(
                 'subcommand', f'rrext_credentials takes a subcommand: {", ".join(self._credentials_subcommands)}'
             )
-        from ai.credentials.credentials_file import CredentialsFileError
-
         try:
             return await handler(request, args)
         except CredentialsFileError as exc:

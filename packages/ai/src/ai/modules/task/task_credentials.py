@@ -115,7 +115,13 @@ from ai.credentials.credential_types import (
     credential_types,
     load_credential_types,
 )
-from ai.credentials.keyring import AccountRef, is_internal_type, keyring_backend
+from ai.credentials.keyring import (
+    AccountRef,
+    CredentialsError,
+    CredentialsFileError,
+    is_internal_type,
+    keyring_backend,
+)
 from ai.common.scopes import (
     RuleError,
     compile_pattern,
@@ -2586,8 +2592,6 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
         if seen is None:
             seen = await levels_seen(told) if own else frozenset()
         return own and (account.scope, owners.get(account.scope) or '') in seen
-
-    from ai.credentials.credentials_file import CredentialsError, CredentialsFileError
 
     keyring_warned = False
 

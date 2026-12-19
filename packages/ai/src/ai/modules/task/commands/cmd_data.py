@@ -370,19 +370,21 @@ class DataCommands(DAPConn):
                         # one the frame resolved to: another engine's pipe on the
                         # same slot stays open
                         self._retire(control, frame.record, succeeded and not _object_failed(body))
-                        if getattr(self, '_protocol', None) == 1 and isinstance(pipe_id, int) and not isinstance(pipe_id, bool):
-                            token = arguments.get('token')
+                        if (
+                            getattr(self, '_protocol', None) == 1
+                            and isinstance(pipe_id, int)
+                            and not isinstance(pipe_id, bool)
+                        ):
                             pipes = getattr(self, '_legacy_pipe_controls', None)
-                            if (
-                                pipes is not None
-                                and isinstance(token, str)
-                                and not any(r.opener == caller for r in control.open_pipes.get(pipe_id, ()))
+                            if pipes is not None and not any(
+                                r.opener == caller for r in control.open_pipes.get(pipe_id, ())
                             ):
-                                remaining = [cid for cid in pipes.get((token, pipe_id), ()) if cid != control.control_id]
-                                if remaining:
-                                    pipes[(token, pipe_id)] = remaining
-                                else:
-                                    pipes.pop((token, pipe_id), None)
+                                for key in [k for k in pipes if k[1] == pipe_id]:
+                                    remaining = [cid for cid in pipes[key] if cid != control.control_id]
+                                    if remaining:
+                                        pipes[key] = remaining
+                                    else:
+                                        pipes.pop(key, None)
                     elif subcommand == 'process':
                         # A binding that opened and closed in the one frame: it
                         # counts in the control's own totals as an open and its
@@ -460,7 +462,13 @@ class DataCommands(DAPConn):
             if subcommand == 'open' and kept and getattr(self, '_protocol', None) == 1:
                 token = arguments.get('token')
                 slot = body.get('pipeId')
-                if isinstance(token, str) and token and not is_control_id(token) and isinstance(slot, int) and not isinstance(slot, bool):
+                if (
+                    isinstance(token, str)
+                    and token
+                    and not is_control_id(token)
+                    and isinstance(slot, int)
+                    and not isinstance(slot, bool)
+                ):
                     pipes = getattr(self, '_legacy_pipe_controls', None)
                     if pipes is None:
                         pipes = {}

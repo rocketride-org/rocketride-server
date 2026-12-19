@@ -3535,3 +3535,20 @@ async def test_a_publication_whose_scheduled_run_is_refused_for_credentials_stil
     # A caller of the same publication, with a connection of their own: it runs
     control = await sharing._resolve(_proxied(), sharing.ADDRESS, _caller('user-a'), 'task.data')
     assert control is not None and control.live
+
+
+@pytest.mark.asyncio
+async def test_keyless_pipeline_starts_without_loading_credentials_file_module(catalog, engines, monkeypatch):
+    """A server whose credentials_file module cannot load keeps its no-keyring fallback for keyless pipelines."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, 'ai.credentials.credentials_file', None)
+
+    keyless = {
+        'schema': 2,
+        'project_id': 'proj-keyless',
+        'source': 'webhook_1',
+        'components': [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}],
+    }
+    control = await _start(_proxied(), keyless)
+    assert control.live and control.control_id

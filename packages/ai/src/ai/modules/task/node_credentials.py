@@ -396,8 +396,7 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
     """
     from ai.credentials.credential_types import LOGIN_TYPES, credential_types
     from ai.credentials.origins import effective_fields
-    from ai.credentials.credentials_file import CredentialsError
-    from ai.credentials.keyring import is_internal_type, keyring_backend, secret_fields
+    from ai.credentials.keyring import CredentialsError, is_internal_type, keyring_backend, secret_fields
 
     # A row of the server's own internal type is never read for a node, even if a choice named it
     if is_internal_type(type_name):

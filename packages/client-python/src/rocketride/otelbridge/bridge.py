@@ -140,14 +140,14 @@ async def _await_or_stop(coro: Any, stop_event: asyncio.Event) -> bool:
             return True
         return False
     finally:
-        for task in (op, stop):
-            if not task.done():
-                task.cancel()
-        for task in (op, stop):
-            try:
-                await task
-            except BaseException:
-                pass
+        pending = [task for task in (op, stop) if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            done_pending, _ = await asyncio.wait(pending)
+            for task in done_pending:
+                if not task.cancelled():
+                    task.exception()
 
 
 def _chain_shutdown(caller_shutdown: Callable[[], None], provider_shutdown: Callable[[], None]) -> Callable[[], None]:

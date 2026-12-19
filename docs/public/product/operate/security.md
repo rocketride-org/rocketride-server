@@ -418,8 +418,10 @@ A blanket `*.pipe` rule keeps keyless pipelines out of version control and
 silently drops `.pipe` files imported by apps from app uploads, because app
 packing honors `.gitignore`.
 
-In CI/CD, keep keys in connections on the server the pipeline runs on; the
-pipeline file then holds none and is safe to commit.
+In CI/CD, keep keys in connections on the server the pipeline runs on so the
+pipeline file holds no connection-backed key. Before committing a `.pipe` file,
+check that it contains no other embedded credentials (for example,
+`text_output.password`).
 
 ## Dependency scanning
 

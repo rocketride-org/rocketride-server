@@ -61,7 +61,7 @@ of concerns through specialized command handler classes.
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 from rocketride import EVENT_TYPE
 from rocketride.core.constants import STREAM_EVENT
 from ai.common.dap import DAPConn, TransportBase

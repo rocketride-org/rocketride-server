@@ -1020,3 +1020,31 @@ class TestStopCancelsHungConnect:
         rc = await asyncio.wait_for(task, timeout=2.0)
         assert rc == 0
         assert mapper.closed is True
+
+    @pytest.mark.asyncio
+    async def test_await_or_stop_propagates_caller_cancellation_during_cleanup(self):
+        from rocketride.otelbridge.bridge import _await_or_stop
+
+        in_cleanup = asyncio.Event()
+        release_cleanup = asyncio.Event()
+
+        class SlowCancelStopEvent(asyncio.Event):
+            async def wait(self):
+                try:
+                    await super().wait()
+                except asyncio.CancelledError:
+                    in_cleanup.set()
+                    await release_cleanup.wait()
+                    raise
+
+        async def fast_op():
+            return None
+
+        stop_event = SlowCancelStopEvent()
+        runner = asyncio.create_task(_await_or_stop(fast_op(), stop_event))
+        await asyncio.wait_for(in_cleanup.wait(), timeout=2.0)
+
+        runner.cancel()
+        release_cleanup.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(runner, timeout=2.0)

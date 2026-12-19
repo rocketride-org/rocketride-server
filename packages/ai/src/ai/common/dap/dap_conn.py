@@ -8,28 +8,40 @@ from . import DAPBase
 _SURROGATE_RE = re.compile(r'[\ud800-\udfff]')
 
 
+def _format_surrogate_path(root: str, chain: Optional[Tuple[Any, ...]]) -> str:
+    """Format a parent-linked path chain as ``root.key[0]`` only on error."""
+    segments: List[str] = []
+    cur = chain
+    while cur is not None:
+        parent, is_key, segment = cur
+        segments.append(f'.{segment}' if is_key else f'[{segment}]')
+        cur = parent
+    segments.reverse()
+    return root + ''.join(segments)
+
+
 def reject_lone_surrogates(value: Any, root: str = 'arguments') -> None:
     """Raise ``ValueError`` if ``value`` contains a lone UTF-16 surrogate (U+D800..U+DFFF)."""
-    stack: List[Tuple[str, Any]] = [(root, value)]
+    stack: List[Tuple[Optional[Tuple[Any, ...]], Any]] = [(None, value)]
     while stack:
-        path, cur = stack.pop()
+        chain, cur = stack.pop()
         if isinstance(cur, str):
             if _SURROGATE_RE.search(cur):
                 raise ValueError(
-                    f'{path} contains a lone surrogate (U+D800 to U+DFFF), '
+                    f'{_format_surrogate_path(root, chain)} contains a lone surrogate (U+D800 to U+DFFF), '
                     'which UTF-8 cannot carry; fix the text encoding'
                 )
         elif isinstance(cur, dict):
             for k, v in cur.items():
                 if isinstance(k, str) and _SURROGATE_RE.search(k):
                     raise ValueError(
-                        f'{path} key contains a lone surrogate (U+D800 to U+DFFF), '
+                        f'{_format_surrogate_path(root, chain)} key contains a lone surrogate (U+D800 to U+DFFF), '
                         'which UTF-8 cannot carry; fix the text encoding'
                     )
-                stack.append((f'{path}.{k}', v))
+                stack.append(((chain, True, k), v))
         elif isinstance(cur, (list, tuple)):
             for i, item in enumerate(cur):
-                stack.append((f'{path}[{i}]', item))
+                stack.append(((chain, False, i), item))
 
 
 class DAPConn(DAPBase):

@@ -201,17 +201,35 @@ def test_reject_lone_surrogates_allows_valid_and_bytes():
 
 
 @pytest.mark.parametrize(
-    'payload',
+    ('payload', 'expected_path'),
     [
-        {'name': 'bad\ud800surr'},
-        {'nested': [{'comment': '\udfff'}]},
-        {'bad\ud800key': 'ok'},
+        ({'name': 'bad\ud800surr'}, 'arguments.name contains a lone surrogate'),
+        ({'nested': [{'comment': '\udfff'}]}, 'arguments.nested[0].comment contains a lone surrogate'),
+        ({'bad\ud800key': 'ok'}, 'arguments key contains a lone surrogate'),
     ],
 )
-def test_reject_lone_surrogates_refuses_surrogates(payload):
+def test_reject_lone_surrogates_refuses_surrogates(payload, expected_path):
     with pytest.raises(ValueError, match='lone surrogate') as exc_info:
         reject_lone_surrogates(payload)
+    assert expected_path in str(exc_info.value)
     str(exc_info.value).encode('utf-8')
+
+
+def test_reject_lone_surrogates_does_not_copy_parent_key_per_item():
+    import tracemalloc
+
+    big_key = 'k' * 32768
+    payload = {big_key: list(range(2000))}
+
+    tracemalloc.start()
+    try:
+        reject_lone_surrogates(payload)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    # Copying the 32 KiB key for 2000 items would allocate >64 MiB; shared parent chains stay well under 4 MiB.
+    assert peak < 4 * 1024 * 1024
 
 
 @pytest.mark.asyncio

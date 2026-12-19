@@ -87,6 +87,14 @@ if TYPE_CHECKING:
     from .origins import KeyGuard
 
 
+class CredentialsError(Exception):
+    """Every error a keyring backend raises. Its message names files, ids and fields, never a secret or key."""
+
+
+class CredentialsFileError(CredentialsError):
+    """The keyring file or its key file cannot be used: unreadable, corrupt, missing or the wrong key."""
+
+
 @dataclass(frozen=True)
 class AccountRef:
     """

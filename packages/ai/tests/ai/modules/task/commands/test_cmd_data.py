@@ -2262,9 +2262,16 @@ async def test_protocol_1_ambiguous_slot_across_controls_is_refused_and_restart_
     with pytest.raises(PermissionError, match='2 controls'):
         await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'x')
 
-    # Closing second by controlId leaves only first live; addr resolves to first again
+    # Closing second by controlId removes its address alias immediately so reusing slot 0 on second
+    # by controlId does not collide with a later address-open on first
     await _frame(conn, subcommand='close', token=second.control_id, pipeId=0)
+    assert conn._legacy_pipe_controls.get((addr, 0)) == [first.control_id]
     await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'ok')
+
+    # Re-open slot 0 on second by controlId; addr still resolves unambiguously to first
+    assert await _opened(ts, conn, token=second.control_id) == 0
+    await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'still-first')
+    await _frame(conn, subcommand='close', token=second.control_id, pipeId=0)
 
     # Simulate a second engine holding slot 0 on first (post-restart): closing the first engine's pipe keeps mapping
     caller = caller_stamp.caller_identity(conn._account_info)

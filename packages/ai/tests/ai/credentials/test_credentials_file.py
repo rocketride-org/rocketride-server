@@ -1794,10 +1794,12 @@ def test_crash_left_temp_files_are_swept_on_start_and_on_next_write(path):
     created = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
 
     # Plant crash-left temp files for both the keyring and its key, plus an unrelated file
+    # and a sibling backend's live temp file whose basename starts with credentials.json.
     json_tmp = os.path.join(folder, '.credentials.json.crash1.tmp')
     key_tmp = os.path.join(folder, '.credentials.key.crash2.tmp')
+    sibling_tmp = os.path.join(folder, '.credentials.json.backup.live1234.tmp')
     unrelated = os.path.join(folder, '.other.tmp')
-    for target in (json_tmp, key_tmp, unrelated):
+    for target in (json_tmp, key_tmp, sibling_tmp, unrelated):
         with open(target, 'wb') as f:
             f.write(b'leftover')
 
@@ -1805,6 +1807,7 @@ def test_crash_left_temp_files_are_swept_on_start_and_on_next_write(path):
     restarted = FileKeyringBackend(path)
     assert not os.path.exists(json_tmp)
     assert not os.path.exists(key_tmp)
+    assert os.path.exists(sibling_tmp)
     assert os.path.exists(unrelated)
 
     # Plant again while running: swept on the next write under the exclusive lock
@@ -1812,4 +1815,5 @@ def test_crash_left_temp_files_are_swept_on_start_and_on_next_write(path):
         f.write(b'leftover-again')
     restarted.delete(created.id, org_id=ORG)
     assert not os.path.exists(json_tmp)
+    assert os.path.exists(sibling_tmp)
     assert os.path.exists(unrelated)

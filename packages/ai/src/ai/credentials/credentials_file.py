@@ -172,7 +172,16 @@ from typing import (
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .keyring import AccountRef, RowCheck, ScopeEdit, SecretEdit, connection_id_from, secret_fields
+from .keyring import (
+    AccountRef,
+    CredentialsError,
+    CredentialsFileError,
+    RowCheck,
+    ScopeEdit,
+    SecretEdit,
+    connection_id_from,
+    secret_fields,
+)
 from ai.common.scopes import target_refusal, usable_target
 
 if TYPE_CHECKING:
@@ -250,14 +259,6 @@ _Stamp = Tuple[int, int, int]
 # =============================================================================
 # Errors and the non-secret view of an account
 # =============================================================================
-
-
-class CredentialsError(Exception):
-    """Every error the file keyring raises. Its message names files, ids and fields, never a secret or the key."""
-
-
-class CredentialsFileError(CredentialsError):
-    """The keyring file or its key file cannot be used: unreadable, corrupt, missing or the wrong key."""
 
 
 class CredentialsInvalid(CredentialsError, ValueError):
@@ -1197,7 +1198,17 @@ def _temp_names(directory: str, *paths: str) -> List[str]:
         entries = os.listdir(directory)
     except OSError:
         return []
-    return [name for name in entries if name.endswith('.tmp') and name.startswith(prefixes)]
+    matched: List[str] = []
+    for name in entries:
+        if not name.endswith('.tmp'):
+            continue
+        for prefix in prefixes:
+            if name.startswith(prefix):
+                stem = name[len(prefix) : -len('.tmp')]
+                if stem and '.' not in stem:
+                    matched.append(name)
+                    break
+    return matched
 
 
 def _sweep_temps(*paths: str) -> None:
