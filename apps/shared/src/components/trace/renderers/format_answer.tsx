@@ -34,6 +34,20 @@ export interface AnswerFields {
 	error?: { code?: string; message?: string };
 }
 
+/** The codes an answer's error can have (AnswerError in the client). */
+const ANSWER_ERROR_CODES: ReadonlySet<string> = new Set(['tools_unsupported', 'invalid_request', 'provider_error']);
+
+/**
+ * Whether an `answers` entry is a failed model call or agent run: `{ error: { code, message } }`
+ * with a string message and a known code. A JSON answer that only has an `error` field is not one.
+ */
+export function isAnswerErrorEntry(v: unknown): v is { error: { code: string; message: string } } {
+	const e = v !== null && typeof v === 'object' ? (v as { error?: unknown }).error : undefined;
+	if (e === null || typeof e !== 'object') return false;
+	const { code, message } = e as Record<string, unknown>;
+	return typeof message === 'string' && typeof code === 'string' && ANSWER_ERROR_CODES.has(code);
+}
+
 /** Short summary string for the collapsed row — first line of the answer, or the failure. */
 export function summaryAnswerFields(a: AnswerFields | null | undefined): string {
 	let s: string;

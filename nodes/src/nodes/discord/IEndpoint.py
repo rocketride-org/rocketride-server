@@ -54,6 +54,9 @@ depends(requirements)
 import discord
 from discord.ext import commands
 
+from pydantic import ValidationError
+
+from ai.common.schema import AnswerError
 from ai.common.utils import parse_bool
 
 from .capture import CaptureWriter, capture_row, is_valid_source_label
@@ -1268,9 +1271,10 @@ class IEndpoint(IEndpointBase):
         Answers are chosen by truthiness, so a blank one (``'\\n'``) would
         otherwise win over a real answer from a later lane.
 
-        A failed model call or agent run is an error entry (``{'error': {...}}``),
-        not text: it becomes the error line ``looks_like_error`` knows, so it is
-        suppressed and reported as ``model_error``, never posted.
+        A failed model call or agent run is an error entry (``{'error': {'code':
+        ..., 'message': ...}}``, as ``AnswerError`` reads it), not text: it
+        becomes the error line ``looks_like_error`` knows, so it is suppressed
+        and reported as ``model_error``, never posted.
 
         Args:
             answer (Any): One pipeline answer.
@@ -1280,7 +1284,11 @@ class IEndpoint(IEndpointBase):
         """
         failure = answer.get('error') if isinstance(answer, dict) else None
         if isinstance(failure, dict):
-            return f'LLM error: {failure.get("message") or failure.get("code") or "failed"}'
+            try:
+                failure = AnswerError.model_validate(failure)
+                return f'LLM error: {failure.message or failure.code}'
+            except ValidationError:
+                pass
         text = answer if isinstance(answer, str) else str(answer or '')
         return text if text.strip() else ''
 

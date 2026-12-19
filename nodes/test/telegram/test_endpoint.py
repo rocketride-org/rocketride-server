@@ -417,3 +417,8 @@ def test_a_failed_model_call_is_not_posted_as_the_reply():
 
     with patch('telegram.IEndpoint.getObject', return_value=entry):
         assert ep._run_text_pipeline('hello', 42) == ''
+
+    # A JSON answer that only has an `error` field is an answer, and is posted
+    entry.response.toDict.return_value = {'answers': [{'error': 'none found'}]}
+    with patch('telegram.IEndpoint.getObject', return_value=entry):
+        assert ep._run_text_pipeline('hello', 42) == {'error': 'none found'}

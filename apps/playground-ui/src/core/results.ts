@@ -52,6 +52,9 @@ export function lanesOf(result: ResultBody | undefined | null): ResultLane[] {
 // ANSWERS
 // =============================================================================
 
+/** The codes a failed call's entry can have (AnswerError in the client). */
+const ANSWER_ERROR_CODES: ReadonlySet<string> = new Set(['tools_unsupported', 'invalid_request', 'provider_error']);
+
 /** An answer item as drawn: text, a record of fields, or a failed model call or agent run. */
 export type AnswerItem = { kind: 'text'; text: string } | { kind: 'record'; record: Record<string, unknown> } | { kind: 'error'; message: string };
 
@@ -67,14 +70,14 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * One `answers` item as text, a record or an error. A failed model call or
- * agent run is an entry `{ error: { code, message } }`. A string holding a
+ * agent run is an entry `{ error: { code, message } }` with a known code. A string holding a
  * JSON object is a record; anything else that is not an object is text.
  *
  * @param item - The item as returned.
  * @returns The drawn form.
  */
 export function readAnswer(item: unknown): AnswerItem {
-	if (isRecord(item) && isRecord(item.error) && typeof item.error.code === 'string' && typeof item.error.message === 'string') return { kind: 'error', message: item.error.message };
+	if (isRecord(item) && isRecord(item.error) && typeof item.error.message === 'string' && ANSWER_ERROR_CODES.has(item.error.code as string)) return { kind: 'error', message: item.error.message };
 	if (isRecord(item)) return { kind: 'record', record: item };
 	if (typeof item === 'string') {
 		const trimmed = item.trim();

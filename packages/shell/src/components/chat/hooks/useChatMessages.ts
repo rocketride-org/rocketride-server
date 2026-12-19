@@ -12,6 +12,9 @@ import { TurnController, type ChatRequest } from '../turns/turnController';
 // extractTextFromResult
 // =============================================================================
 
+/** The codes a failed call's entry can have (AnswerError in the client). */
+const ANSWER_ERROR_CODES: ReadonlySet<string> = new Set(['tools_unsupported', 'invalid_request', 'provider_error']);
+
 /**
  * Extracts displayable text responses from a RocketRide pipeline result.
  * Handles the dynamic field system where result_types maps field names to types.
@@ -24,7 +27,7 @@ function extractTextFromResult(result: PIPELINE_RESULT): TextResult[] {
 		return out;
 	}
 
-	// A failed model call or agent run is an entry `{ error: { code, message } }`, not text
+	// A failed model call or agent run is an entry `{ error: { code, message } }` with a known code, not text
 	const failures: string[] = [];
 	for (const [field, type] of Object.entries(result.result_types)) {
 		if (type !== 'text' && type !== 'answers') continue;
@@ -33,8 +36,8 @@ function extractTextFromResult(result: PIPELINE_RESULT): TextResult[] {
 		if (Array.isArray(data)) {
 			data.filter((v) => typeof v === 'string' && v.trim()).forEach((v) => out.push({ text: v, key: field }));
 			for (const v of data) {
-				const message = (v as { error?: { message?: unknown } } | null)?.error?.message;
-				if (typeof message === 'string' && message) failures.push(message);
+				const failure = (v as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+				if (typeof failure?.message === 'string' && failure.message && ANSWER_ERROR_CODES.has(failure.code as string)) failures.push(failure.message);
 			}
 		} else if (typeof data === 'string' && data.trim()) {
 			out.push({ text: data, key: field });

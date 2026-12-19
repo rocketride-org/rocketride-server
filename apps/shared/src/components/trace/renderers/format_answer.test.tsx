@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { renderAnswerFields, summaryAnswerFields } from './format_answer';
+import { LANE_RENDERERS } from './render_final';
 
 const render = (a: Parameters<typeof renderAnswerFields>[0]) => renderToStaticMarkup(renderAnswerFields(a)!);
 
@@ -53,4 +54,7 @@ test('a failed call shows its error, in the row summary and the detail', () => {
 	const failed = { error: { code: 'provider_error', message: 'the model provider call failed (AuthenticationError): bad key' } };
 	assert.match(summaryAnswerFields(failed), /^Failed: the model provider call failed/);
 	assert.match(render(failed), /bad key/);
+	// the run viewer's final Result draws the lane's entry as the same error, not as a JSON answer
+	const lane = LANE_RENDERERS.find((r) => r.type === 'answers')!;
+	assert.match(renderToStaticMarkup(lane.render(lane.wrap('answers', failed))!), /Error \(provider_error\)/);
 });

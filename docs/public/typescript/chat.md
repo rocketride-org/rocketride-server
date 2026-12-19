@@ -56,9 +56,11 @@ const failed = Answer.fromResult(response).error;
 if (failed) throw new Error(`${failed.code}: ${failed.message}`);
 ```
 
-When an agent answered, `response.stop_reason` says why its run stopped: `done`,
-or `max_waves`, `empty_plan` or `error` when the answer is a best effort and not a
-finished one. `Answer.fromResult` reads it as `agentStopReason`.
+`response.stop_reason` says why an agent's run stopped, when one reported it. The
+RocketRide agent (`agent_rocketride`) reports `done`, or `max_waves` or `empty_plan`
+when the answer is a best effort and not a finished one; any agent whose run failed
+reports `error`. Other agents' answers and model answers carry no stop reason, so it
+may be `undefined`. `Answer.fromResult` reads it as `agentStopReason`.
 
 ## Parse the response with Answer
 
