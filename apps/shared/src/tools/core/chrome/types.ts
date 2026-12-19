@@ -64,7 +64,7 @@ export interface ToolTabsSidebar {
 	 * from membership in `tools`.
 	 *
 	 * `null` means the host has NO ANSWER yet (fetch in flight, or no
-	 * connected server to ask) and the panel renders "Loading tools…": an
+	 * connected server to ask) and the panel renders "Loading modules…": an
 	 * empty array would otherwise claim this server publishes none, which is
 	 * wrong at exactly the moment the sidebar first opens. Hosts whose
 	 * catalog is synchronous always pass an array.
@@ -83,7 +83,7 @@ export interface ToolTabsSidebar {
 	/** Unpins a tool (removes its tab). */
 	onRemoveTool: (id: string) => void;
 	/**
-	 * Builtin tools listed in the Dev Tools panel with an Enable/Disable
+	 * Builtin tools listed in the Modules panel with an Enable/Disable
 	 * toggle (they are resident — never installed or removed). Hosts omit
 	 * this to hide the section.
 	 */
@@ -91,7 +91,7 @@ export interface ToolTabsSidebar {
 	/** Flips one builtin tool's enabled state. */
 	onToggleBuiltin?: (id: string, enabled: boolean) => void;
 	/**
-	 * The Dev Tools panel's RESET: re-fetch the app registry (manifests,
+	 * The Modules panel's RESET: re-fetch the app registry (manifests,
 	 * versions) from the server and reload every already-loaded tool —
 	 * the recovery action after publishing a new tool version, which a
 	 * live MF realm cannot pick up by itself. Hosts without the capability

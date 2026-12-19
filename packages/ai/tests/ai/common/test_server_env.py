@@ -29,6 +29,7 @@ engine inherits, and the server would ignore it, so ``check_server_environment``
 names it and its replacement instead of reading it.
 """
 
+import os
 import re
 
 import pytest
@@ -36,10 +37,12 @@ import pytest
 from ai.common.server_env import (
     RENAMED_SETTINGS,
     check_server_environment,
+    load_server_dotenv,
     media_ffmpeg,
     media_ffmpeg_timeout,
     mocks_path,
     oauth_broker_url,
+    server_api_key,
 )
 
 # ==== The startup check ==========================================================
@@ -104,6 +107,78 @@ def test_mocks_are_read_from_rr_mock_only():
     assert mocks_path({'RR_MOCK': 'nodes/test/mocks'}) == 'nodes/test/mocks'
     assert mocks_path({'ROCKETRIDE_MOCK': 'nodes/test/mocks'}) == ''
     assert mocks_path({}) == ''
+
+
+# ==== The server's own key and its .env ==========================================
+
+
+@pytest.mark.parametrize('configured', ['key\n', 'key\r\n', '  key\t', 'key'])
+def test_the_server_key_is_read_without_the_whitespace_around_it(configured):
+    assert server_api_key({'RR_APIKEY': configured}) == 'key'
+
+
+def test_the_server_key_keeps_the_whitespace_inside_it():
+    assert server_api_key({'RR_APIKEY': ' a b '}) == 'a b'
+
+
+@pytest.mark.parametrize('environ', [{}, {'RR_APIKEY': ''}, {'RR_APIKEY': ' \r\n'}, {'ROCKETRIDE_APIKEY': 'k'}])
+def test_no_server_key_is_empty(environ):
+    assert server_api_key(environ) == ''
+
+
+@pytest.mark.parametrize('secret', ['RR_APIKEY', 'RR_SIGNING_KEY', 'RR_ENCRYPTION_KEY', 'RR_STORE_SECRET_KEY'])
+def test_the_dotenv_fills_a_blank_secret_and_never_a_set_one(tmp_path, monkeypatch, secret):
+    # A secret is set, blank, whitespace-only or unset in the environment; the file holds it
+    dotenv = tmp_path / '.env'
+    dotenv.write_text(f'{secret}=file\n', encoding='utf-8')
+    monkeypatch.setenv(secret, 'placeholder')
+    for environment, loaded in (('environment', 'environment'), ('', 'file'), (' \n', 'file'), (None, 'file')):
+        if environment is None:
+            monkeypatch.delenv(secret)
+        else:
+            monkeypatch.setenv(secret, environment)
+
+        load_server_dotenv(str(dotenv))
+
+        # A value wins; a blank secret is unset, so the file's value fills it
+        assert os.environ[secret] == loaded, repr(environment)
+
+
+def test_a_blank_secret_in_the_dotenv_leaves_the_environments_blank(tmp_path, monkeypatch):
+    dotenv = tmp_path / '.env'
+    dotenv.write_text('RR_APIKEY=\n', encoding='utf-8')
+    monkeypatch.setenv('RR_APIKEY', '')
+    load_server_dotenv(str(dotenv))
+    assert os.environ['RR_APIKEY'] == ''
+
+
+@pytest.mark.parametrize('name', ['RR_NODES', 'HTTPS_PROXY', 'NO_PROXY', 'RR_STORE_URL', 'RR_T_SETTING'])
+@pytest.mark.parametrize('blank', ['', ' '])
+def test_a_blank_setting_that_is_no_secret_stands_over_the_dotenv(tmp_path, monkeypatch, name, blank):
+    # An empty value can be the setting itself (RR_NODES= is no node sources; a blank proxy is no proxy)
+    dotenv = tmp_path / '.env'
+    dotenv.write_text(f'{name}=file\n', encoding='utf-8')
+    monkeypatch.setenv(name, blank)
+
+    load_server_dotenv(str(dotenv))
+
+    assert os.environ[name] == blank
+
+
+def test_a_setting_the_environment_leaves_unset_takes_the_dotenv_value(tmp_path, monkeypatch):
+    dotenv = tmp_path / '.env'
+    dotenv.write_text('RR_T_UNSET=file\n', encoding='utf-8')
+    # Set first so monkeypatch records the name and removes what the file adds afterwards
+    monkeypatch.setenv('RR_T_UNSET', 'placeholder')
+    monkeypatch.delenv('RR_T_UNSET')
+    load_server_dotenv(str(dotenv))
+    assert os.environ['RR_T_UNSET'] == 'file'
+
+
+def test_a_missing_dotenv_changes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv('RR_T_BLANK', '')
+    assert load_server_dotenv(str(tmp_path / '.env')) is False
+    assert os.environ['RR_T_BLANK'] == ''
 
 
 # ==== Settings handed to tasks as flags ==========================================

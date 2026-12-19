@@ -49,7 +49,7 @@ from enum import IntEnum
 from typing import Any, NamedTuple
 
 #: The logical type of the File Store sink (services.store.json). It declares no write switch: writing is its job.
-SINK_TYPE = 'filestore'
+SINK_TYPE = 'rocketride.filestore'
 
 #: The longest lifetime, in seconds, of a signed download URL the sink emits (the schema's maximum).
 MAX_URL_EXPIRES_IN = 3600

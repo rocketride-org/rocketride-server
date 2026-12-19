@@ -44,8 +44,8 @@ alongside the agent's required `memory` node:
 ```jsonc
 {
   "id": "tool_onedrive_1",
-  "provider": "tool_onedrive",
-  "config": { "type": "tool_onedrive" },
+  "provider": "rocketride.tool_onedrive",
+  "config": { "type": "rocketride.tool_onedrive" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```

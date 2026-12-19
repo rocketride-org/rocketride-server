@@ -4,7 +4,7 @@ The hosted server gives each tenant (an org, team or user scope) its own Postgre
 
 The database provisioner hardens them: its start-up revokes those catalogs from `PUBLIC`. This page lists what a tenant role is refused once that hardening is applied.
 
-The test is `packages/ai/tests/ai/egress/doors/audit/test_tenant_catalogs.py`. It connects as the tenant role and checks that every catalog and function in the table below is refused with SQLSTATE 42501.
+The test is `packages/ai/tests/ai/doors/audit/test_tenant_catalogs.py`. It connects as the tenant role and checks that every catalog and function in the table below is refused with SQLSTATE 42501.
 
 ## What the provisioner revokes
 
@@ -71,4 +71,6 @@ export RR_AUDIT_PG_DSN_OTHER_ORG=postgresql://<another tenant role>@<host>/<its 
 ./builder ai:run-pytest-doors --pytest=-k --pytest=test_tenant_catalogs
 ```
 
-`RR_TEST_PG_TENANT_DSN` is the tenant role the checks run as, never a superuser; the test skips without it. It is its own variable because `RR_TEST_PG_DSN`, which the other live database tests read, may be a superuser (the CI container's is). On a test server, `packages/ai/tests/ai/egress/doors/audit/tenant_provision.sql` makes two tenants with this hardening applied (CI runs it), and `doors_audit_t1_rw` on `doors_audit_t1` is the tenant role. `RR_AUDIT_PG_DSN_OTHER_ORG` names another tenant's database for the `CONNECT` check, which skips without it; the test never connects with it. Everything the test runs is read-only, in one transaction that is rolled back. A catalog that first appeared in a later PostgreSQL version than the server's is treated as absent only on that older server; on every other server each one must be refused with 42501.
+That step builds nothing: on a fresh checkout run `./builder ai:build nodes:build` first.
+
+`RR_TEST_PG_TENANT_DSN` is the tenant role the checks run as, never a superuser; the test skips without it. It is its own variable because `RR_TEST_PG_DSN`, which the other live database tests read, may be a superuser (the CI container's is). On a test server, `packages/ai/tests/ai/doors/audit/tenant_provision.sql` makes two tenants with this hardening applied (CI runs it), and `doors_audit_t1_rw` on `doors_audit_t1` is the tenant role. `RR_AUDIT_PG_DSN_OTHER_ORG` names another tenant's database for the `CONNECT` check, which skips without it; the test never connects with it. Everything the test runs is read-only, in one transaction that is rolled back. A catalog that first appeared in a later PostgreSQL version than the server's is treated as absent only on that older server; on every other server each one must be refused with 42501.

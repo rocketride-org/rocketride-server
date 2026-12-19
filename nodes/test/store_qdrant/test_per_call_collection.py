@@ -81,7 +81,7 @@ def _pipeline(config, parameters=None):
         'schema': 2,
         'name': 'Test',
         'project_id': 'test',
-        'components': [{'id': 'store_1', 'provider': 'qdrant', 'name': 'Qdrant', 'config': config}],
+        'components': [{'id': 'store_1', 'provider': 'rocketride.qdrant', 'name': 'Qdrant', 'config': config}],
         'parameters': parameters if parameters is not None else {'collection': 'store_1.collection'},
     }
 

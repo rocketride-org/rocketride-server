@@ -24,8 +24,8 @@ from pathlib import Path
 
 import pytest
 
-from ai.egress.credentials_file import FileKeyringBackend
-from ai.egress.keyring import RUN_LOG_KEY_TYPE, keyring_backend, set_keyring_backend
+from ai.credentials.credentials_file import FileKeyringBackend
+from ai.credentials.keyring import RUN_LOG_KEY_TYPE, keyring_backend, set_keyring_backend
 from ai.modules.task import run_log_seal as seal
 
 ORG = 'org-1'
