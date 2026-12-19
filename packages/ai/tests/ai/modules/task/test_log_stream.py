@@ -109,6 +109,25 @@ def open_session(reader):
     return LogEventStream(_StubClient(reader), PROJECT, SOURCE)
 
 
+def make_monotonic_stamp(step: float = 0.01):
+    """
+    Create a stamping callback whose timestamps strictly increase from a clock
+    anchored safely behind wall-clock now so coarse clocks (Windows 15.6 ms
+    timer resolution) never assign identical eventTime across distinct events
+    or consecutive runs.
+    """
+    base_stamp, raise_floor, state = make_stamp()
+    clock = [time.time() - 60.0]
+
+    def stamp(message, *, event_time=None):
+        if event_time is None:
+            clock[0] += step
+            event_time = clock[0]
+        return base_stamp(message, event_time=event_time)
+
+    return stamp, raise_floor, state
+
+
 async def seed_rich(istore, spool_root, monkeypatch):
     """
     One completed run exercising the whole codec across several segments:
@@ -118,7 +137,7 @@ async def seed_rich(istore, spool_root, monkeypatch):
     # Tiny seal size forces multiple segments (and thus keyframes + the
     # same-segment-only delta rule) out of a small event count.
     monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 700)
-    stamp, raise_floor, _ = make_stamp()
+    stamp, raise_floor, _ = make_monotonic_stamp()
     writer = await open_writer(istore, spool_root, stamp, raise_floor)
 
     # Trace 7 opens near the start and closes near the end (cross-segment).
@@ -851,7 +870,7 @@ class TestCrashedRunTraces:
     ):
         """R15-C11-05-b2: end_run closes any open trace with an error end event; a later run never stitches into it."""
         monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 1 << 20)
-        stamp, raise_floor, state = make_stamp()
+        stamp, raise_floor, state = make_monotonic_stamp()
 
         writer1 = await open_writer(istore, spool_root, stamp, raise_floor)
         run1_begin = state['next']
