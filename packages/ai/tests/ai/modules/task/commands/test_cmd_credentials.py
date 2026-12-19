@@ -5484,7 +5484,9 @@ async def test_a_keyring_file_fault_during_credentials_command_logs_a_server_war
     monkeypatch.setattr(
         keyring,
         'create',
-        lambda **kw: (_ for _ in ()).throw(CredentialsFileError('The keyring key file /tmp/credentials.key is missing')),
+        lambda **kw: (_ for _ in ()).throw(
+            CredentialsFileError('The keyring key file /tmp/credentials.key is missing')
+        ),
     )
 
     with pytest.raises(CredentialsFileError):

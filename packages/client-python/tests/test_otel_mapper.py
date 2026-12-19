@@ -1052,24 +1052,28 @@ def test_metrics_correlates_by_control_id_across_replacement_runs():
     """MetricsMapper keys delta tracking by controlId so replacement runs do not emit negative deltas."""
     metrics, reader = make_metrics_mapper()
     addr = f'rocketride.{PROJECT_ID}.{SOURCE}'
-    metrics.handle_status({
-        '__id': addr,
-        'controlId': '=control/11111111111111111111111111111111',
-        'project_id': PROJECT_ID,
-        'source': SOURCE,
-        'totalCount': 5,
-        'completedCount': 5,
-        'failedCount': 0,
-    })
-    metrics.handle_status({
-        '__id': addr,
-        'controlId': '=control/22222222222222222222222222222222',
-        'project_id': PROJECT_ID,
-        'source': SOURCE,
-        'totalCount': 1,
-        'completedCount': 1,
-        'failedCount': 0,
-    })
+    metrics.handle_status(
+        {
+            '__id': addr,
+            'controlId': '=control/11111111111111111111111111111111',
+            'project_id': PROJECT_ID,
+            'source': SOURCE,
+            'totalCount': 5,
+            'completedCount': 5,
+            'failedCount': 0,
+        }
+    )
+    metrics.handle_status(
+        {
+            '__id': addr,
+            'controlId': '=control/22222222222222222222222222222222',
+            'project_id': PROJECT_ID,
+            'source': SOURCE,
+            'totalCount': 1,
+            'completedCount': 1,
+            'failedCount': 0,
+        }
+    )
 
     points = collect_metrics(reader)
     assert metric_value(points, 'rocketride.objects.total') == 6

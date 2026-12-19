@@ -1513,7 +1513,9 @@ def test_with_node_sources_elsewhere_an_unmarked_folder_beside_the_engine_is_rep
     assert (leftover / 'IInstance.py').read_text() == 'OLD = True\n'
 
     # When --nodes points at the engine's own nodes folder, an unmarked folder stays intact
-    rail_same = _rail(monkeypatch, tmp_path / 'same', {'ocr_c': 'ocr_c'}, ['ocr_c'], sources=tmp_path / 'same' / 'nodes')
+    rail_same = _rail(
+        monkeypatch, tmp_path / 'same', {'ocr_c': 'ocr_c'}, ['ocr_c'], sources=tmp_path / 'same' / 'nodes'
+    )
     same_dir = rail_same.nodes_dir / 'ocr_c'
     same_dir.mkdir(parents=True)
     (same_dir / 'services.json').write_text('{}')

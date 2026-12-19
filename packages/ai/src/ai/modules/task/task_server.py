@@ -5112,7 +5112,8 @@ class TaskServer(DAPBase):
                         ended += 1
                         self._note_connection_revoked(control)
                         self._in_background(
-                            self.stop_task(control.key, reason=CONST_CONNECTION_REVOKED_REASON), f'stop of {control.key}'
+                            self.stop_task(control.key, reason=CONST_CONNECTION_REVOKED_REASON),
+                            f'stop of {control.key}',
                         )
                 if may_see(control):
                     named.append(control.id)
