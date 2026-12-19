@@ -219,6 +219,116 @@ def test_a_self_hosted_engine_takes_any_other_pipeline_argument():
     assert pipeline_args_macro_refusal(['--trace=anything', '--paths.data=/x', 'other.task']) is None
 
 
+@pytest.mark.parametrize('saas', [True, False])
+def test_oversized_pipeline_arguments_are_refused_before_macro_scan_or_exec(saas):
+    """Regression for R07-C07-02-b3: huge args or too many empty args fail cleanly without stalling or leaking paths."""
+    from ai.modules.task.task_engine import (
+        CONST_PIPELINE_ARGS_MAX_BYTES,
+        CONST_PIPELINE_ARGS_MAX_COUNT,
+        hosted_pipeline_args_refusal,
+        pipeline_arg_refusal,
+        pipeline_args_macro_refusal,
+    )
+
+    check = hosted_pipeline_args_refusal if saas else pipeline_args_macro_refusal
+    huge = '--trace=' + 'a' * (CONST_PIPELINE_ARGS_MAX_BYTES + 1)
+    refusal = check([huge])
+    assert refusal is not None
+    assert str(CONST_PIPELINE_ARGS_MAX_BYTES) in refusal
+    assert 'aaaa' not in refusal
+
+    # Single-token helper used by HTTP /task/exec also enforces the byte cap
+    single_refusal = pipeline_arg_refusal(huge)
+    assert single_refusal is not None
+    assert str(CONST_PIPELINE_ARGS_MAX_BYTES) in single_refusal
+
+    # Split across multiple args exceeding the aggregate cap
+    half = '--trace=' + 'a' * (CONST_PIPELINE_ARGS_MAX_BYTES // 2 + 10)
+    assert check([half, half]) is not None
+
+    # Many empty args exceeding the count cap (otherwise bypasses byte cap and triggers E2BIG)
+    too_many = check('' for _ in range(CONST_PIPELINE_ARGS_MAX_COUNT + 5))
+    assert too_many is not None
+    assert str(CONST_PIPELINE_ARGS_MAX_COUNT) in too_many
+
+    # Within cap is not refused on size
+    if not saas:
+        at_cap = '--trace=' + 'a' * (CONST_PIPELINE_ARGS_MAX_BYTES - len('--trace='))
+        assert check([at_cap]) is None
+
+
+@pytest.mark.asyncio
+async def test_prechecked_flags_skip_duplicate_refusal_once_and_escalate_on_shared_host(monkeypatch):
+    """Regression for R07-C07-02-b3: prechecked_hosted/args avoid double scans yet enforce shared-host escalation."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    import ai.modules.task.task_engine as engine_mod
+
+    hosted_calls = []
+    args_macro_calls = []
+    hosted_args_calls = []
+
+    monkeypatch.setattr(engine_mod, 'hosted_refusal', lambda pipe, **kw: hosted_calls.append(pipe) or None)
+    monkeypatch.setattr(
+        engine_mod, 'pipeline_args_macro_refusal', lambda args: args_macro_calls.append(list(args)) or None
+    )
+    monkeypatch.setattr(
+        engine_mod,
+        'hosted_pipeline_args_refusal',
+        lambda args: hosted_args_calls.append(list(args)) or 'hosted-args-refused',
+    )
+    monkeypatch.setattr(engine_mod, '_is_saas_engine', lambda: False)
+
+    class _StopAfterChecks(RuntimeError):
+        pass
+
+    def _make_engine(*, prechecked_hosted, prechecked_args, shares_host):
+        server = MagicMock()
+        server._config = {}
+        server.next_engine_id.return_value = 1
+        server.debug_message = MagicMock()
+        server._launcher = MagicMock(isolated=False, task_data_path='/tmp')
+        eng = engine_mod.TaskEngine(
+            server=server,
+            id='t1',
+            project_id='p1',
+            source='s1',
+            engine_key='k1',
+            address='a.b.s1',
+            pipeline={'schema': 2, 'components': []},
+            launch_args={'args': ['--foo=bar']},
+            prechecked_hosted=prechecked_hosted,
+            prechecked_args=prechecked_args,
+        )
+        eng._check_pipeline = MagicMock()
+        eng._task_file_bytes = MagicMock(return_value=b'{}')
+        eng._runs_own_source = MagicMock(return_value=False)
+        eng._shares_host = MagicMock(return_value=shares_host)
+        eng._terminated = AsyncMock()
+        eng._send_status_update = AsyncMock(side_effect=_StopAfterChecks())
+        return eng
+
+    # 1. Prechecked OSS start skips both duplicate checks on the first start
+    eng1 = _make_engine(prechecked_hosted=True, prechecked_args=True, shares_host=False)
+    with pytest.raises(_StopAfterChecks):
+        await eng1.start_task()
+    assert len(hosted_calls) == 0
+    assert len(args_macro_calls) == 0
+
+    # 2. A second start on the same engine re-runs both checks (flags were consumed)
+    eng1._status.state = engine_mod.TASK_STATE.NONE.value
+    with pytest.raises(_StopAfterChecks):
+        await eng1.start_task()
+    assert len(hosted_calls) == 1
+    assert len(args_macro_calls) == 1
+
+    # 3. Prechecked non-SaaS start that escalates to shared-host still enforces hosted_pipeline_args_refusal
+    eng2 = _make_engine(prechecked_hosted=True, prechecked_args=True, shares_host=True)
+    with pytest.raises(ValueError, match='hosted-args-refused'):
+        await eng2.start_task()
+    assert len(hosted_args_calls) == 1
+
+
 # =============================================================================
 # THE ENGINE'S OWN REFUSAL, in a real engine process
 #

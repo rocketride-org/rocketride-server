@@ -1306,6 +1306,46 @@ def _arg_macro_refusal(arg: str) -> Optional[str]:
     return None
 
 
+#: Total UTF-8 byte cap on a pipeline's own launch arguments (leaves headroom under Windows' 32,767-char command line).
+CONST_PIPELINE_ARGS_MAX_BYTES = 16 * 1024
+
+#: Maximum number of pipeline launch arguments (prevents argv-count E2BIG via empty/tiny args).
+CONST_PIPELINE_ARGS_MAX_COUNT = 256
+
+
+def _collect_bounded_pipeline_args(args: Iterable[str]) -> Tuple[Optional[List[str]], Optional[str]]:
+    """
+    Validate pipeline launch argument count and total UTF-8 byte size lazily before splitting, scanning, or exec.
+
+    Returns:
+        ``(items, None)`` when within bounds, or ``(None, refusal)`` naming only the cap (never any argument text).
+    """
+    items: List[str] = []
+    total = 0
+    for arg in args:
+        if len(items) >= CONST_PIPELINE_ARGS_MAX_COUNT:
+            return (
+                None,
+                f'The pipeline has more than {CONST_PIPELINE_ARGS_MAX_COUNT} arguments. Reduce the arguments.',
+            )
+        if isinstance(arg, str):
+            if len(arg) > CONST_PIPELINE_ARGS_MAX_BYTES:
+                return (
+                    None,
+                    f'The pipeline arguments are over the cap of {CONST_PIPELINE_ARGS_MAX_BYTES} bytes. '
+                    'Shorten the arguments.',
+                )
+            total += len(arg.encode('utf-8'))
+            if total > CONST_PIPELINE_ARGS_MAX_BYTES:
+                return (
+                    None,
+                    f'The pipeline arguments are over the cap of {CONST_PIPELINE_ARGS_MAX_BYTES} bytes. '
+                    'Shorten the arguments.',
+                )
+        items.append(arg)
+    return items, None
+
+
 def pipeline_args_macro_refusal(args: Iterable[str]) -> Optional[str]:
     """
     On EVERY engine, the first pipeline argument that reads an environment, as its refusal, or None.
@@ -1322,7 +1362,10 @@ def pipeline_args_macro_refusal(args: Iterable[str]) -> Optional[str]:
     Returns:
         The first refusal (``_arg_macro_refusal``), or None.
     """
-    for token in pipeline_arg_tokens(args):
+    items, refusal = _collect_bounded_pipeline_args(args)
+    if refusal:
+        return refusal
+    for token in pipeline_arg_tokens(items):
         refusal = _arg_macro_refusal(token)
         if refusal:
             return refusal
@@ -1348,6 +1391,11 @@ def pipeline_arg_refusal(arg: str) -> Optional[str]:
     Returns:
         The refusal, naming the option, never the token's text; or None.
     """
+    if len(arg) > CONST_PIPELINE_ARGS_MAX_BYTES or len(arg.encode('utf-8')) > CONST_PIPELINE_ARGS_MAX_BYTES:
+        return (
+            f'The pipeline arguments are over the cap of {CONST_PIPELINE_ARGS_MAX_BYTES} bytes. '
+            'Shorten the arguments.'
+        )
     refusal = _arg_macro_refusal(arg)
     if refusal:
         return refusal
@@ -1398,7 +1446,10 @@ def hosted_pipeline_args_refusal(args: Iterable[str]) -> Optional[str]:
     Returns:
         The first refusal, naming the option and never its value, or None.
     """
-    for token in pipeline_arg_tokens(args):
+    items, refusal = _collect_bounded_pipeline_args(args)
+    if refusal:
+        return refusal
+    for token in pipeline_arg_tokens(items):
         refusal = pipeline_arg_refusal(token)
         if refusal:
             return refusal
@@ -2285,6 +2336,8 @@ class TaskEngine(DAPBase):
         nodes: Optional[Dict[str, Dict[str, Any]]] = None,
         platform_nodes: Optional[Dict[str, Dict[str, Any]]] = None,
         node_requirements: Optional[Dict[str, Dict[str, str]]] = None,
+        prechecked_hosted: bool = False,
+        prechecked_args: bool = False,
         **kwargs,
     ) -> None:
         """
@@ -2367,6 +2420,8 @@ class TaskEngine(DAPBase):
         self.org_id = org_id
         self.app_id = app_id
         self.shared = shared
+        self._prechecked_hosted = prechecked_hosted
+        self._prechecked_args = prechecked_args
 
         # Whether its entry source drives itself: work no caller sent runs
         # here, on the configs its task file carries (``started_config``)
@@ -6603,6 +6658,11 @@ class TaskEngine(DAPBase):
             self._status.state = TASK_STATE.STARTING.value
             self.state = EngineState.STARTING
 
+            prechecked_hosted = self._prechecked_hosted
+            self._prechecked_hosted = False
+            prechecked_args = self._prechecked_args
+            self._prechecked_args = False
+
             # The engine's VIEW of the spec for the checks below: a copy, which
             # the source check stamps (``_check_pipeline``) and which is then
             # dropped; what the engine runs is written from a copy of its own
@@ -6617,7 +6677,7 @@ class TaskEngine(DAPBase):
             # which cannot answer a per-config question such as the MCP
             # transport or the HydraDB endpoint; the server checks every
             # control's own config before it holds it
-            if not self.shared:
+            if not self.shared and not prechecked_hosted:
                 refusal = hosted_refusal(checked)
                 if refusal:
                     raise ValueError(refusal)
@@ -6680,12 +6740,13 @@ class TaskEngine(DAPBase):
             # Step 0: on a hosted or shared-host engine the whole policy (hosted_pipeline_args_refusal) refuses
             # the start in words; past it, every token is an option a pipeline may set there. On every other
             # engine its $ENV[...] part does (pipeline_args_macro_refusal)
-            if hosted_or_shared_host:
-                refusal = hosted_pipeline_args_refusal(user_args)
-            else:
-                refusal = pipeline_args_macro_refusal(user_args)
-            if refusal:
-                raise ValueError(refusal)
+            if not (prechecked_args and (not hosted_or_shared_host or _is_saas_engine())):
+                if hosted_or_shared_host:
+                    refusal = hosted_pipeline_args_refusal(user_args)
+                else:
+                    refusal = pipeline_args_macro_refusal(user_args)
+                if refusal:
+                    raise ValueError(refusal)
 
             engine_modelserver = self._server._config.get('modelserver')
             skipped = (

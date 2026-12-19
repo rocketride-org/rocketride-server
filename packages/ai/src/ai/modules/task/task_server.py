@@ -6288,7 +6288,7 @@ class TaskServer(DAPBase):
             """Build this call's engine for the gate, noting that this call started it."""
             nonlocal built
             built = True
-            return self._new_engine(control, shape)
+            return self._new_engine(control, shape, prechecked_hosted=True, prechecked_args=True)
 
         def _register(engine: TaskEngine) -> None:
             """Take this call's hold on ``engine`` under the gate, or hand it the twin that registered meanwhile."""
@@ -7134,7 +7134,14 @@ class TaskServer(DAPBase):
                 reason='stopping',
             )
 
-    def _new_engine(self, control: TaskControl, shape: EngineShape) -> TaskEngine:
+    def _new_engine(
+        self,
+        control: TaskControl,
+        shape: EngineShape,
+        *,
+        prechecked_hosted: bool = False,
+        prechecked_args: bool = False,
+    ) -> TaskEngine:
         """
         Build (not start) an engine of ``shape`` on behalf of ``control``.
 
@@ -7181,6 +7188,8 @@ class TaskServer(DAPBase):
             nodes=shape.nodes,
             platform_nodes=shape.platform_nodes,
             node_requirements=shape.node_requirements,
+            prechecked_hosted=prechecked_hosted,
+            prechecked_args=prechecked_args,
         )
         return engine
 
@@ -7415,7 +7424,7 @@ class TaskServer(DAPBase):
             _require_captured()
             # Step 2: the engine of that shape, for this control
             built = True
-            return self._new_engine(control, shape)
+            return self._new_engine(control, shape, prechecked_hosted=True)
 
         def _hold(engine: TaskEngine) -> None:
             """Take the control's hold on ``engine`` under the start gate, or refuse when the control can no longer run there."""
