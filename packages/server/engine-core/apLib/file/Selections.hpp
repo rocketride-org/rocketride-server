@@ -427,7 +427,7 @@ public:
         Text type;
         if (auto ccode = service.lookupAssign("type", type)) return ccode;
 
-        if (type == "smb" || type == "filesys")
+        if (type == "smb" || type == "rocketride.filesys")
             selections.m_caseAware = plat::PathCaseMode;
 
         // check for available shares on a server if needed

@@ -1144,12 +1144,12 @@ describe('RocketRideClient Integration Tests', () => {
 					components: [
 						{
 							id: 'webhook_1',
-							provider: 'webhook',
-							config: { hideForm: true, mode: 'Source', type: 'webhook' },
+							provider: 'rocketride.webhook',
+							config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 						},
 						{
 							id: 'response_1',
-							provider: 'response',
+							provider: 'rocketride.response',
 							config: { lanes: [] },
 							input: [{ lane: 'text', from: 'webhook_1' }],
 						},
@@ -1178,12 +1178,12 @@ describe('RocketRideClient Integration Tests', () => {
 					components: [
 						{
 							id: 'webhook_1',
-							provider: 'webhook',
-							config: { hideForm: true, mode: 'Source', type: 'webhook' },
+							provider: 'rocketride.webhook',
+							config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 						},
 						{
 							id: 'response_1',
-							provider: 'response',
+							provider: 'rocketride.response',
 							config: { lanes: [] },
 							input: [{ lane: 'text', from: 'does_not_exist' }],
 						},
@@ -2932,11 +2932,23 @@ describe('RocketRideClient lifecycle operations', () => {
 		await flushLifecycleMicrotasks(30);
 
 		expect(onConnectError).toHaveBeenCalledTimes(1);
-		expect(client.isAttached()).toBe(true);
 		expect(client.isAuthenticated()).toBe(false);
+		// The server ends a connection whose login it refused: the client closes it too
+		expect(reconnectSocket.readyState).toBe(LifecycleBrowserWebSocket.CLOSED);
+
+		// A persistent client comes back attached after that close, as after any other, and does not log in again
 		jest.advanceTimersByTime(30_000);
 		await flushLifecycleMicrotasks();
-		expect(LifecycleBrowserWebSocket.instances).toHaveLength(2);
+		expect(LifecycleBrowserWebSocket.instances).toHaveLength(3);
+		const attachedSocket = LifecycleBrowserWebSocket.instances[2];
+		attachedSocket.open();
+		await flushLifecycleMicrotasks();
+		expect(client.isAttached()).toBe(true);
+		expect(lifecycleRequests('auth', attachedSocket)).toHaveLength(0);
+		jest.advanceTimersByTime(30_000);
+		await flushLifecycleMicrotasks();
+		expect(LifecycleBrowserWebSocket.instances).toHaveLength(3);
+		expect(lifecycleRequests('auth')).toHaveLength(2);
 	});
 
 });

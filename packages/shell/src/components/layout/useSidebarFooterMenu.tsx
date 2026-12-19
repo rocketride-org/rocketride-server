@@ -25,8 +25,8 @@
 // =============================================================================
 //
 // Extracted from Sidebar so the classic column and the workbench frames
-// (vscode/cursor modes) assemble the SAME footer menu — Home, Account,
-// Variables, Settings, Tour, Theme, Switch App, Log out — instead of each frame
+// (vscode/cursor modes) assemble the SAME footer menu — Home, Settings, Tour,
+// Theme, Switch App, Log out — instead of each frame
 // growing its own copy that drifts. The items are platform chrome, not app
 // content: whatever frame hosts the SidebarFooter, the menu is this one.
 // =============================================================================
@@ -105,8 +105,8 @@ export interface ISidebarFooterMenuOptions {
 	account: ShellAccountConfig;
 	/** When true, the app switcher submenu is hidden. */
 	hideAppSwitcher?: boolean;
-	/** Callback to open a shell overlay (account, settings, environment). */
-	onOverlay: (overlay: 'account' | 'settings' | 'environment') => void;
+	/** Callback to open a shell overlay (account, settings). */
+	onOverlay: (overlay: 'account' | 'settings') => void;
 	/** Server-probed edition flag — gates SaaS-only items (Account overlay). */
 	isSaas?: boolean;
 }
@@ -159,9 +159,9 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 			...(hideAppSwitcher ? [] : [{ id: 'home', label: 'Home', icon: BxHome, onClick: () => ConnectionManager.getInstance().emit('shell:switchApp', { appId: homeAppId }) } as SidebarFooterMenuItem]),
 			// Settings is a global workspace view (shell "General" plus any installed app's
 			// settings), so it's always available. Per-app gating lives in SettingsProvider.
-			// Account and Environment Variables are Settings SECTIONS (no footer
-			// entries of their own since 2026-10-26; the legacy 'account' /
-			// 'environment' overlay ids deep-link into the Settings overlay).
+			// Account is a Settings SECTION (no footer entry of its own since
+			// 2026-10-26; the legacy 'account' overlay id deep-links into the
+			// Settings overlay).
 			{ id: 'settings', label: 'Settings', icon: BxCog, dividerBefore: !hideAppSwitcher, onClick: () => onOverlay('settings') },
 			// Every app that has a guided tour gets this entry, with no code of its own (useAppTour).
 			...(tour.available ? [{ id: 'tour', label: 'Tour', icon: BxPointer, onClick: tour.replay } as SidebarFooterMenuItem] : []),

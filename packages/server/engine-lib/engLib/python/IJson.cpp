@@ -36,12 +36,12 @@ namespace py = pybind11;
 ///     point into the dead temporary.
 ///
 ///     And not through the class's Python constructors either, because
-///     those convert. There is no IJson(py::list): py::init<py::list>()
-///     compiles only because py::list converts to py::dict, which runs
-///     dict(list) in Python - raising for a list of objects and turning an
-///     empty list into an empty OBJECT. Copying the json::Value converts
-///     nothing, so an array stays an array and every value keeps its exact
-///     json type
+///     those convert: IJson(py::dict) and IJson(py::list) rebuild the
+///     value from Python objects through setJsonValue, so a round trip
+///     through them can change a value's stored json type (a whole real
+///     read back as a Python int, for one). Copying the json::Value
+///     converts nothing, so an array stays an array and every value keeps
+///     its exact json type
 //-------------------------------------------------------------
 py::object snapshotChild(const json::Value &val) noexcept(false) {
     py::object copy = py::type::of<IJson>()();

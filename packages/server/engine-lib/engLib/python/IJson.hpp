@@ -246,8 +246,9 @@ class IJson {
 private:
     //-------------------------------------------------------------
     /// This is used in the case no explicit json::Value is given
-    /// like when we init from a py::dict or we use the default
-    /// constructor. We must point to something and here it is...
+    /// like when we init from a py::dict or a py::list, or we use
+    /// the default constructor. We must point to something and
+    /// here it is...
     //-------------------------------------------------------------
     json::Value m_value = json::Value(json::objectValue);
 
@@ -343,6 +344,37 @@ public:
     IJson(const py::dict &value) {
         // LOGX(Lvl::Always, "Constructing IJson from dict");
         setJsonValue(m_value, value);
+        m_pjson = &m_value;
+    }
+
+    //-------------------------------------------------------------
+    /// @details
+    ///     Constructs an IJson from a python list. This is used
+    ///     like t = IJson([{"A": 1}, {"A": 2}]), and it is what
+    ///     the implicit list conversion runs, so a list handed to
+    ///     anything taking an IJson arrives as a JSON ARRAY.
+    ///
+    ///     Its own constructor because the dict one is the only
+    ///     other that takes a Python container: without this, a
+    ///     list would reach IJson(const py::dict &) through
+    ///     py::dict's converting constructor, which runs
+    ///     dict(list) in Python - raising for a list of objects,
+    ///     folding a list of pairs into an object that keeps the
+    ///     last of any repeated key, and turning an empty list
+    ///     into an empty OBJECT.
+    ///
+    ///     setJsonValue makes the array, element by element, with
+    ///     the same conversions and depth limit a list nested in
+    ///     a dict gets
+    /// @param[in] value
+    ///     The list to copy into this IJson's own storage
+    //-------------------------------------------------------------
+    IJson(const py::list &value) {
+        // Convert into the owned value: the target becomes an array and
+        // every element is converted in order
+        setJsonValue(m_value, value);
+
+        // Wrap the owned value, as the dict constructor does
         m_pjson = &m_value;
     }
 

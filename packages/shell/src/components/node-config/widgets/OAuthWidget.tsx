@@ -65,7 +65,7 @@ const CREDENTIAL_KEYS = new Set(['accessToken', 'refreshToken', 'userToken', 'us
 const GOOGLE_API = 'https://www.googleapis.com/auth';
 const SERVICE_TIER_SCOPES: Record<OAuthProvider, Record<string, Record<string, string[]>>> = {
 	google: {
-		tool_gmail: {
+		'rocketride.tool_gmail': {
 			readonly: [`${GOOGLE_API}/gmail.readonly`],
 			modify: [`${GOOGLE_API}/gmail.modify`],
 			send: [`${GOOGLE_API}/gmail.modify`, `${GOOGLE_API}/gmail.send`],
@@ -77,15 +77,15 @@ const SERVICE_TIER_SCOPES: Record<OAuthProvider, Record<string, Record<string, s
 	microsoft: {
 		// Graph's workbook API accepts only delegated Files.ReadWrite, reads
 		// included; the excel readonly tier is a node-side write gate.
-		tool_excel: { readonly: ['Files.ReadWrite'], write: ['Files.ReadWrite'] },
-		tool_word: { readonly: ['Files.Read'], write: ['Files.ReadWrite'] },
-		tool_onedrive: { readonly: ['Files.Read'], write: ['Files.ReadWrite', 'User.ReadBasic.All'] },
-		tool_outlook_mail: {
+		'rocketride.tool_excel': { readonly: ['Files.ReadWrite'], write: ['Files.ReadWrite'] },
+		'rocketride.tool_word': { readonly: ['Files.Read'], write: ['Files.ReadWrite'] },
+		'rocketride.tool_onedrive': { readonly: ['Files.Read'], write: ['Files.ReadWrite', 'User.ReadBasic.All'] },
+		'rocketride.tool_outlook_mail': {
 			readonly: ['Mail.Read'],
 			send: ['Mail.Read', 'Mail.Send'],
 			modify: ['Mail.ReadWrite', 'Mail.Send'],
 		},
-		tool_outlook_calendar: { readonly: ['Calendars.Read'], write: ['Calendars.ReadWrite'] },
+		'rocketride.tool_outlook_calendar': { readonly: ['Calendars.Read'], write: ['Calendars.ReadWrite'] },
 	},
 	slack: {},
 };

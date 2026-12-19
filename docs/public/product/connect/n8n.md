@@ -46,7 +46,8 @@ The essentials:
 - **Files / binary:** wire an `image` / `audio` / `video` lane into the node — it uploads the bytes
   to n8n as `multipart/form-data` (binary part `image_0` etc., text alongside as form fields), and
   if the workflow Responds with a Binary File, the bytes come back onto the matching lane. Capped at
-  16 MB (n8n's default `N8N_PAYLOAD_SIZE_MAX`) with a clear error.
+  16 MB (n8n's default `N8N_PAYLOAD_SIZE_MAX`) per request with a clear error: a file over the cap
+  is dropped, and the workflow is not triggered for the input it came with.
 
 ### Reaching non-webhook workflows (cron / manual / event)
 

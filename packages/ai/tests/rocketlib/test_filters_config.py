@@ -38,7 +38,7 @@ from tests.rocketlib.schemas import CAP_GPU, DEPTH_ESTIMATE, DETECTOR
 
 # ==== Fixtures ===============================================================
 
-SCHEMAS = {'depth_estimate': DEPTH_ESTIMATE, 'detector': DETECTOR}
+SCHEMAS = {'rocketride.depth_estimate': DEPTH_ESTIMATE, 'rocketride.detector': DETECTOR}
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +52,7 @@ class _Global(IGlobalBase):
 
     def __init__(
         self,
-        logical_type: str = 'depth_estimate',
+        logical_type: str = 'rocketride.depth_estimate',
         conn_config=None,
         control_id: str = 'control-1',
         node_id: str = 'depth_estimate_1',
@@ -146,13 +146,17 @@ class TestValidatorBase:
 
     def test_valid_config_passes(self):
         validator = IValidatorBase()
-        validator.glb = SimpleNamespace(controlId='', logicalType='depth_estimate', connConfig={'maxEdge': 128})
+        validator.glb = SimpleNamespace(
+            controlId='', logicalType='rocketride.depth_estimate', connConfig={'maxEdge': 128}
+        )
         validator.validateConfig()
         validator.validateConfig(True)
 
     def test_invalid_config_raises(self):
         validator = IValidatorBase()
-        validator.glb = SimpleNamespace(controlId='', logicalType='depth_estimate', connConfig={'maxEdge': 9000})
+        validator.glb = SimpleNamespace(
+            controlId='', logicalType='rocketride.depth_estimate', connConfig={'maxEdge': 9000}
+        )
         with pytest.raises(ConfigError, match='"maxEdge" must be <= 4096'):
             validator.validateConfig()
 
@@ -219,7 +223,7 @@ class TestInstanceSettings:
         assert inst.settings.maxEdge == 1024
 
     def test_a_selector_param_reresolves_settings(self):
-        glb = _Global('detector', node_id='detector_1', conn_config={'iqr': {'quantiles': 4}})
+        glb = _Global('rocketride.detector', node_id='detector_1', conn_config={'iqr': {'quantiles': 4}})
         inst = _Instance(glb, node_id='detector_1')
         inst._caller = {'params': {'detector_1': {'method': 'iqr', 'iqr.sensitivity': 0.5}}}
         assert (inst.settings.method, inst.settings.sensitivity, inst.settings.quantiles) == ('iqr', 0.5, 4)
@@ -229,7 +233,7 @@ class TestInstanceSettings:
             glb.config.method
 
     def test_a_param_the_call_cannot_reach_fails_at_read(self):
-        glb = _Global('detector', node_id='detector_1', conn_config={'iqr': {'quantiles': 4}})
+        glb = _Global('rocketride.detector', node_id='detector_1', conn_config={'iqr': {'quantiles': 4}})
         inst = _Instance(glb, node_id='detector_1')
         inst._caller = {'params': {'detector_1': {'iqr.sensitivity': 0.5}}}
         with pytest.raises(ConfigError, match='under a branch this call does not select'):
@@ -319,7 +323,7 @@ class TestCaller:
         assert frozen.params['n']['items'][0]['value'] == 1
 
     def test_frozen_arrays_and_objects_still_reach_settings(self):
-        glb = _Global('detector', node_id='detector_1', conn_config={'iqr': {'quantiles': 4}})
+        glb = _Global('rocketride.detector', node_id='detector_1', conn_config={'iqr': {'quantiles': 4}})
         inst = _Instance(glb, node_id='detector_1')
         inst._caller = {'params': {'detector_1': {'frames': [1, 2], 'rules': [{'field': 'cpu', 'limit': 9}]}}}
         assert inst.settings.frames == [1, 2]
@@ -364,7 +368,7 @@ class TestNodeRecord:
         assert glb.config.node == NodeInfo(
             id='depth_7',
             name='Depth seven',
-            provider='depth_estimate',
+            provider='rocketride.depth_estimate',
             physicalType='python',
             capabilities=CAP_GPU,
             controlId='control-1',
@@ -393,7 +397,7 @@ class TestNodeRecord:
         # Until C.24 moves the reads, glb.* and instance.pipeType.* keep working
         glb = _Global()
         inst = _Instance(glb)
-        assert glb.glb.logicalType == 'depth_estimate'
+        assert glb.glb.logicalType == 'rocketride.depth_estimate'
         assert glb.glb.physicalType == 'python'
         assert inst.instance.pipeType.id == 'depth_estimate_1'
 
@@ -403,7 +407,7 @@ class TestNodeRecord:
             controlId='',
             id='depth_estimate',
             name='',
-            logicalType='depth_estimate',
+            logicalType='rocketride.depth_estimate',
             physicalType='python',
             capabilities=0,
             connConfig={},
@@ -412,7 +416,7 @@ class TestNodeRecord:
         assert validator.config.node == NodeInfo(
             id='depth_estimate',
             name='depth_estimate',
-            provider='depth_estimate',
+            provider='rocketride.depth_estimate',
             physicalType='python',
             capabilities=0,
             controlId='',

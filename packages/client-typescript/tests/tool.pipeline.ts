@@ -35,18 +35,18 @@ export function getToolPipeline(projectId = 'a1b2c3d4-tool-test-0000-00000000000
 		components: [
 			{
 				id: 'webhook_1',
-				provider: 'webhook',
-				config: { hideForm: true, mode: 'Source', type: 'webhook' },
+				provider: 'rocketride.webhook',
+				config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: 'tool_python_1',
-				provider: 'tool_python',
+				provider: 'rocketride.tool_python',
 				config: {},
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
 			{
 				id: 'response_1',
-				provider: 'response',
+				provider: 'rocketride.response',
 				config: { lanes: [] },
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},

@@ -25,6 +25,8 @@
  * The C++ runtime check's pure parts, kept apart from the builder so
  * node's own test runner can load them: reading nm's output, the host's
  * multiarch lib dir, and finding the real compiler behind a ccache link.
+ * Also the embedded Python check's: reading readelf's output and the
+ * staged _sysconfigdata.
  */
 
 const fs = require('fs');
@@ -101,4 +103,74 @@ function realCompiler(candidate, options = {}) {
 	return '';
 }
 
-module.exports = { parseNmSymbols, multiarchLibDir, realCompiler };
+/**
+ * What is missing from the Linux engine's binding of its embedded Python.
+ *
+ * Python is linked into libengine.so, a shared library. Built as it would be
+ * for any library, it calls its own functions through PLT slots and finds its
+ * thread state, read for almost every object it makes or frees, through
+ * __tls_get_addr. Two settings bind both directly: `-Bsymbolic-functions` on
+ * the engine's link leaves no PLT slot for a function the library defines, and
+ * the python3 port's `-ftls-model=initial-exec` gives the library the
+ * STATIC_TLS flag. readelf names no symbol in the thread state's relocation,
+ * so the flag stands in for it: without that setting nothing in libengine.so
+ * uses initial-exec TLS today, but a library added later that uses it would
+ * set the flag too.
+ *
+ * @param {string} dynamicOut - `readelf -d -W libengine.so` output.
+ * @param {string} relocOut - `readelf -r -W libengine.so` output.
+ * @returns {string[]} One line per missing setting; empty when both are there.
+ */
+function embeddedPythonProblems(dynamicOut, relocOut) {
+	const problems = [];
+
+	const flags = dynamicOut.split('\n').find((line) => line.includes('(FLAGS)')) || '';
+	if (!/\bSTATIC_TLS\b/.test(flags)) {
+		problems.push(
+			'No STATIC_TLS flag: the python3 port was built without -ftls-model=initial-exec ' +
+				'(the python3 block in the Linux triplet; after a change to the triplet alone, ' +
+				'run server:build --force: engine:configure --force alone leaves this engine marked as built)'
+		);
+	}
+
+	// A relocation line: offset, info, type, the symbol's value, its name (+ addend)
+	const slots = new Set();
+	for (const line of relocOut.split('\n')) {
+		const fields = line.trim().split(/\s+/);
+		if (fields.length < 5 || !fields[2].endsWith('_JUMP_SLOT')) continue;
+		const name = fields[4].split('@')[0];
+		if (/^_?Py/.test(name)) slots.add(name);
+	}
+	if (slots.size) {
+		const names = [...slots].sort();
+		problems.push(
+			`${names.length} PLT slot(s) for Python functions, such as ${names.slice(0, 3).join(', ')}: ` +
+				'libengine.so was linked without -Bsymbolic-functions (the link options of its target, engineMod)'
+		);
+	}
+	return problems;
+}
+
+/**
+ * What is missing from the build of the Linux engine's embedded Python.
+ *
+ * The python3 port is built with --with-lto=thin, which puts -flto into the
+ * flags configure compiles the interpreter itself with, PY_CORE_CFLAGS. Its
+ * staged _sysconfigdata keeps them: a long value is written as adjacent
+ * string literals over several lines.
+ *
+ * @param {string} sysconfigdata - The staged `_sysconfigdata_*.py`.
+ * @returns {string[]} One line per missing setting; empty when it is there.
+ */
+function embeddedPythonBuildProblems(sysconfigdata) {
+	const match = /'PY_CORE_CFLAGS':\s*((?:'[^']*'\s*)+)/.exec(sysconfigdata);
+	if (!match) return ['No PY_CORE_CFLAGS in the staged _sysconfigdata: the embedded Python cannot be checked'];
+	const flags = [...match[1].matchAll(/'([^']*)'/g)].map((part) => part[1]).join('');
+	if (/(^|\s)-flto=thin(\s|$)/.test(flags)) return [];
+	return [
+		'No -flto=thin in PY_CORE_CFLAGS: the python3 port was built without --with-lto=thin ' +
+			'(the Linux branch of packages/server/cmake/ports/python3/portfile.cmake)',
+	];
+}
+
+module.exports = { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems, embeddedPythonBuildProblems };

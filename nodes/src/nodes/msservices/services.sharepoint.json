@@ -5,7 +5,7 @@
 	//
 	"title": "SharePoint",
 	"version": "1.0.0",
-	"protocol": "ms_sharepointcpp://",
+	"protocol": "rocketride.ms_sharepointcpp://",
 	"node": "cpp",
 	//
 	// Required (for "node": "cpp"):

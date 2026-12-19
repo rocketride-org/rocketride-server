@@ -33,7 +33,7 @@ pytestmark = pytest.mark.skip_node
 # IInstance.maxDocuments, the buffer size that triggers a flush.
 MAX_DOCUMENTS = 64
 
-EMBEDDING = {'id': 'embed_1', 'provider': 'embedding_transformer', 'config': {'profile': 'miniLM'}}
+EMBEDDING = {'id': 'embed_1', 'provider': 'rocketride.embedding_transformer', 'config': {'profile': 'miniLM'}}
 
 
 def _documents_payload(count: int) -> bytes:
@@ -63,7 +63,7 @@ def _chain(middle: Dict[str, Any] | None = None) -> Dict[str, Any]:
         A pipeline dict for `client.use()`, with a fresh `project_id` so repeated
         runs never collide with a still-registered pipeline.
     """
-    components = [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}, 'input': []}]
+    components = [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}, 'input': []}]
 
     prev = 'webhook_1'
     if middle is not None:
@@ -73,7 +73,7 @@ def _chain(middle: Dict[str, Any] | None = None) -> Dict[str, Any]:
     components.append(
         {
             'id': 'response_1',
-            'provider': 'response_documents',
+            'provider': 'rocketride.response_documents',
             'config': {},
             'input': [{'lane': 'documents', 'from': prev}],
         }

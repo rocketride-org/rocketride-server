@@ -145,7 +145,7 @@ def _begin(config: dict):
         iglobal_mod = _load_iglobal()
 
         instance = iglobal_mod.IGlobal()
-        instance.glb = types.SimpleNamespace(logicalType='agent_crewai_manager', connConfig=config)
+        instance.glb = types.SimpleNamespace(logicalType='rocketride.agent_crewai_manager', connConfig=config)
 
         instance.beginGlobal()
         return instance

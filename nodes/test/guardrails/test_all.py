@@ -1123,7 +1123,7 @@ class TestConfigWiring:
         from rocketlib import getServiceSchema
         from rocketlib.config import resolveConfig
 
-        schema = getServiceSchema('guardrails')
+        schema = getServiceSchema('rocketride.guardrails')
         assert schema is not None, 'guardrails is not registered with the engine'
         return resolveConfig(schema, conn_config)
 

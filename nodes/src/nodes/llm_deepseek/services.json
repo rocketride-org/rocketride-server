@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_deepseek://",
+	"protocol": "rocketride.llm_deepseek://",
 	//
 	// Required:
 	//		Class type of the node - what it does
