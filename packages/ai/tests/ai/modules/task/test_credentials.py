@@ -3409,11 +3409,16 @@ async def test_no_keyring_on_the_server_is_said_to_anyone(catalog, engines, stor
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('where', ['ladder', 'connection_id'])
-async def test_a_damaged_keyring_refuses_with_auth_required_and_no_host_path(catalog, engines, stores, keyring, where):
-    """A keyring fault becomes TASK_AUTH_REQUIRED and never exposes the server's keyring path."""
+async def test_a_damaged_keyring_refuses_with_auth_required_and_no_host_path(
+    catalog, engines, stores, keyring, monkeypatch, where
+):
+    """A keyring fault becomes TASK_AUTH_REQUIRED without host paths and logs a server warning."""
     from ai.credentials.credentials_file import CredentialsFileError
+    from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import REASON_KEYRING_UNAVAILABLE
 
+    logged = []
+    monkeypatch.setattr(task_credentials, 'warning', logged.append)
     path = '/srv/secret-host-path/credentials.key'
     if where == 'ladder':
         keyring.choice = lambda **kw: (_ for _ in ()).throw(
@@ -3433,6 +3438,7 @@ async def test_a_damaged_keyring_refuses_with_auth_required_and_no_host_path(cat
     assert refused.value.code == TaskError.AUTH_REQUIRED
     assert path not in str(refused.value)
     assert [entry['reason'] for entry in _wire(refused.value)['missing']] == [REASON_KEYRING_UNAVAILABLE]
+    assert any('keyring' in msg.lower() and path in msg for msg in logged)
 
 
 #: The team's connection, for another url than the collection the node names.

@@ -5472,3 +5472,22 @@ async def test_a_receipt_that_fails_still_reaches_the_live_controls(keyring, mon
         await _call(_egress_conn(server), subcommand, credentialId='own', **change)
 
     assert [(told['row_id'], told['revoked']) for told in server.changes] == [('own', True)]
+
+
+@pytest.mark.asyncio
+async def test_a_keyring_file_fault_during_credentials_command_logs_a_server_warning(keyring, monkeypatch):
+    """A damaged keyring refusing a credentials command logs a warning for the server operator."""
+    from ai.credentials.credentials_file import CredentialsFileError
+
+    logged = []
+    monkeypatch.setattr(cmd_credentials, 'warning', logged.append)
+    monkeypatch.setattr(
+        keyring,
+        'create',
+        lambda **kw: (_ for _ in ()).throw(CredentialsFileError('The keyring key file /tmp/credentials.key is missing')),
+    )
+
+    with pytest.raises(CredentialsFileError):
+        await _call(_conn(), 'create', **_create_args())
+
+    assert any('credentials.create' in msg and 'credentials.key' in msg for msg in logged)

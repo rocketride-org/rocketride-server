@@ -1557,7 +1557,13 @@ class CredentialsCommands(DAPConn):
             raise _refuse(
                 'subcommand', f'rrext_credentials takes a subcommand: {", ".join(self._credentials_subcommands)}'
             )
-        return await handler(request, args)
+        from ai.credentials.credentials_file import CredentialsFileError
+
+        try:
+            return await handler(request, args)
+        except CredentialsFileError as exc:
+            warning(f'Server keyring fault during credentials.{subcommand}: {exc}')
+            raise
 
     # =========================================================================
     # THE CALLER AND WHAT THEY MAY CHANGE

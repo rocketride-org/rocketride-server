@@ -2587,7 +2587,17 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
             seen = await levels_seen(told) if own else frozenset()
         return own and (account.scope, owners.get(account.scope) or '') in seen
 
-    from ai.credentials.credentials_file import CredentialsError
+    from ai.credentials.credentials_file import CredentialsError, CredentialsFileError
+
+    keyring_warned = False
+
+    def _warn_keyring(exc: CredentialsError) -> None:
+        nonlocal keyring_warned
+        if keyring_warned:
+            return
+        keyring_warned = True
+        detail = str(exc) if isinstance(exc, CredentialsFileError) else type(exc).__name__
+        warning(f'Server keyring unavailable while starting {key!r}: {detail}')
 
     for node_id, decl, scopes, value, stored in resolved_nodes:
         # Step 6: the row the ladder gives the person for it, kept with its
@@ -2602,7 +2612,8 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
             own_word = own or exc.entry.get('reason') == REASON_NO_KEYRING
             missing.append(exc.asking(scopes) if own_word else unavailable(node_id, decl, scopes))
             continue
-        except CredentialsError:
+        except CredentialsError as exc:
+            _warn_keyring(exc)
             missing.append(CredentialMissing(node_id, decl.type, REASON_KEYRING_UNAVAILABLE).asking(scopes))
             continue
 
@@ -2671,7 +2682,8 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
     for node_id, resolved in list(credentials.items()):
         try:
             connection = await connection_id_of(resolved.account.row_id)
-        except CredentialsError:
+        except CredentialsError as exc:
+            _warn_keyring(exc)
             missing.append(
                 CredentialMissing(node_id, resolved.value['type'], REASON_KEYRING_UNAVAILABLE).asking(resolved.scopes)
             )
