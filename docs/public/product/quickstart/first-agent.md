@@ -48,9 +48,14 @@ exported in the shell wins over the same name in `.env`. Keep `.env` out of
 version control.
 
 The model key is not in the environment or the pipeline: it is a connection.
-Add an Anthropic or OpenAI connection in Settings > Agent Connections, where it
-is stored encrypted. You choose it for the model node (`llm` in the pipelines
-below) after you validate the pipeline.
+Add an Anthropic or OpenAI connection in Settings > Agent Connections (open
+Settings from the sidebar footer in the RocketRide web app — a local engine
+serves it at its own address, such as `http://localhost:5565/` — or in the
+RocketRide VS Code extension), where it is stored encrypted. From code, use
+`client.credentials.create()` and `client.credentials.choose()` (see
+[Python Connections](/clients/python/credentials)). You choose the connection
+for the model node (`llm` in the pipelines below) after you validate the
+pipeline.
 
 ## The pipeline
 

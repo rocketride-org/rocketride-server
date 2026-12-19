@@ -87,9 +87,15 @@ names `llm_1` with `no OpenAI connection yet: create one` when you have no
 OpenAI connection, or `no connection chosen` when you have one but have not
 chosen it for this node. That is expected: it still records what the pipeline needs.
 
-Add an OpenAI connection in Settings > Agent Connections if you have none and
-choose it for `llm_1` (for the Claude variant, choose an Anthropic connection
-for `llm_1` instead), validate again (it now reports `valid`), then start it:
+Open Settings > Agent Connections in the RocketRide VS Code extension or the
+RocketRide web app (a local engine serves it at its own address, such as
+`http://localhost:5565/` — open Settings from the sidebar footer), add an
+OpenAI connection if you have none, and choose it for `llm_1` (for the Claude
+variant, choose an Anthropic connection for `llm_1` instead). From code, use
+`client.credentials.create()` and `client.credentials.choose()` (see
+[Python](/clients/python/credentials) or
+[TypeScript](/clients/typescript/credentials)). Validate again (it now reports
+`valid`), then start it:
 
 ```bash
 rocketride start --pipeline ./chat.pipe

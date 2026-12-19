@@ -106,7 +106,12 @@ the response. Save the Anthropic pipeline from
 [Build your first agent](/quickstart/first-agent#the-pipeline) as `chat.pipe`
 and change its `project_id` to `chat`.
 The model key is not in it but in an Anthropic connection, added in Settings >
-Agent Connections.
+Agent Connections (open Settings from the sidebar footer in the RocketRide web
+app — a local engine serves it at its own address, such as
+`http://localhost:5565/` — or in the RocketRide VS Code extension). From code,
+use `client.credentials.create()` and `client.credentials.choose()` (see
+[Python](/clients/python/credentials) or
+[TypeScript](/clients/typescript/credentials)).
 
 Validate it with `rocketride validate chat.pipe`, then choose the connection for
 `llm`. If no connection is chosen for it yet, the first `validate` reports
