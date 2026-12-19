@@ -364,7 +364,9 @@ Error IFilterInstance::tikaThreadProc() noexcept {
         //     Non-thread safe currentEntry is accessed in this tika thread:
         //     * access to the pointer itself is safe since it synchronized by
         //     the object events;
-        //     * flags() refer int value which is assumed to be safe.
+        //     * flags() refer int value which is assumed to be safe;
+        //     * mimeType is set before the object is opened and never
+        //     changed while it is parsed, so it is read here as a copy.
         if (currentEntry != nullptr) {
             util::Guard guard{[this] { completeObject(); }};
 
@@ -373,6 +375,12 @@ Error IFilterInstance::tikaThreadProc() noexcept {
             // a hint on how to parse it
             auto filename = m_buffer.name();
 
+            // The content type the object was declared with, its charset
+            // included, is tika's hint for the type and the charset; an
+            // object declared with none is detected from its bytes alone
+            const Text contentType =
+                currentEntry->mimeType ? currentEntry->mimeType() : Text{};
+
             LOGT("TIKA process object:", filename, "...");
 
             // Setup our ontext
@@ -380,7 +388,8 @@ Error IFilterInstance::tikaThreadProc() noexcept {
 
             // Extract the text
             auto ccode = m_tika.extractTextFromBuffer(
-                filename, m_buffer, tikaFlags(currentEntry->flags()), context);
+                filename, contentType, m_buffer,
+                tikaFlags(currentEntry->flags()), context);
 
             // Push error code to callback queue always to process in instance
             // thread

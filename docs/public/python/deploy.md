@@ -18,6 +18,14 @@ move. Deploy targets are always explicit; there is no default-team fallback. Eve
 registry add and pointer change lands in an immutable audit history
 (`deploy.history`, rows carry `seq` as the stable append-order identity).
 
+`deploy.add` refuses a pipe that can never start, naming why: no format marker
+(`"schema": 2`), a `$ENV[...]` macro, `nan` or an infinity, a component its node
+refuses, a shape the engine refuses at every start (two components with one id, an
+input, a control or a `source` naming no component), no source any address can
+start, lanes nested deeper than the engine's 64 calls, more than 2,000 components or
+10,000 lane inputs, or an invalid `parameters` map. A wiring fault only `validate`
+reports (a lane a node does not take, say) does not refuse it.
+
 ```python
 result = await client.deploy.add(my_pipeline, comment='v2 prompt fix')
 await client.deploy.deploy('proj-1', result['artifact']['version'], '@Staging')
@@ -99,7 +107,7 @@ runs until the pipeline finishes or its token is terminated.
 | --- | --- |
 | `enabled` | Schedules fire per cron. |
 | `disabled` | The kill switch (`deploy.disable`): nothing runs until enabled again. |
-| `errored` | A scheduled dispatch failed, on permissions or on an unusable artifact (missing or sha256-tampered), and the scheduler stopped retrying. |
+| `errored` | A scheduled dispatch failed, on permissions or on an unusable artifact (missing or sha256-tampered), or on a version whose deploy failed, and the scheduler stopped retrying. |
 | `removed` | Soft delete (`deploy.remove`): hidden from listings, history and artifacts survive; re-deploying revives it. |
 
 ## Deleting a version

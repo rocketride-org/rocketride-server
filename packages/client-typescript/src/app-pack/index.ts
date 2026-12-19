@@ -71,7 +71,8 @@ import { ensureAppTrigger, ensureProjectId, markerPathOf, readAppListing, readPr
 import { appAssetFile, appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMAGE_BYTES, probeAppFolder, scanAppMarkers } from './scan.js';
 import { defaultStoreBlock, normalizeBillingPlan, normalizePosixPath, PIPE_ICON_SVG, pipeReadmeStub, pipeStoreFiles, scanReadmeReferences, STORE_KEYS, STORE_MODES, validateStoreBlock } from '../client/pipe-store.js';
 import { MAX_PIPE_README_BYTES, packPipe, scaffoldPipe } from './pipe-bundle.js';
-import { ensureDependencyWiring, ensureWorkspaceFile, ensureWorkspaceGitignore, extractInstallCause, isTransientLockError, runRootInstall, vendorPlatformPackages } from './vendor.js';
+import { PIPELINE_FORMAT_SCHEMA } from '../client/types/pipeline.js';
+import { ensureDependencyWiring, ensureWorkspaceFile, ensureWorkspaceGitignore, extractInstallCause, isTransientLockError, missingPlatformTarballs, runRootInstall, vendorPlatformPackages } from './vendor.js';
 import { envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, npmrcTokenRefusal } from './env-files.js';
 
 export { envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, npmrcTokenRefusal } from './env-files.js';
@@ -96,12 +97,28 @@ export type PackProgress = (line: string) => void;
 // =============================================================================
 
 /**
- * Ceiling on the UNCOMPRESSED source the deploy zip may carry — the archive
- * is built in memory, so an unbounded tree exhausts the host. A deploy packs
- * source only; a few hundred MB is far beyond any legitimate app plus its
- * declared includes.
+ * Ceiling on the UNCOMPRESSED source the deploy zip may carry: the server's
+ * deploy door refuses a zip that unpacks past it (`_ZIP_MAX_UNPACKED` in
+ * ai/account/app_deploy.py), so a larger pack could never deploy. It also
+ * bounds the in-memory archive build.
  */
-export const MAX_PACK_BYTES = 512 * 1024 * 1024;
+export const MAX_PACK_BYTES = 100 * 1024 * 1024;
+
+/** The most files the deploy zip may carry: the deploy door refuses a zip of more entries (`_ZIP_MAX_FILES`). */
+const MAX_PACK_FILES = 2000;
+
+/**
+ * The words for a pack of more files than the deploy door takes, shared by verify and pack.
+ *
+ * @param fileCount - How many files the pack selected.
+ * @returns The refusal, naming the count and the cap.
+ */
+function tooManyFilesRefusal(fileCount: number): string {
+	return `${fileCount} files — over the ${MAX_PACK_FILES} files the server takes; narrow appManifest.include or add ignores`;
+}
+
+/** The largest package.json the deploy door reads (`_ZIP_MAX_MANIFEST`). */
+const MAX_MANIFEST_BYTES = 1 * 1024 * 1024;
 
 /**
  * The upload cap on the ZIPPED package. The server refuses anything larger
@@ -621,8 +638,8 @@ function findTokenNpmrc(files: PackedFile[]): PackedFile | undefined {
  *   adds, totals) for hosts that surface pack progress.
  * @returns The zip bytes plus the metadata and a pack report.
  * @throws Error on a missing folder, an invalid include entry, a `.env`
- *   file or a credential-bearing `.npmrc` in the packed tree, or a breached
- *   size cap.
+ *   file or a credential-bearing `.npmrc` in the packed tree, more files
+ *   than the server takes, or a breached size cap.
  */
 export function packAppSource(workspaceRoot: string, appRoot: string, onProgress?: PackProgress): PackedApp {
 	const { wsAbs, appAbs, appRootRel } = resolveAppRoot(workspaceRoot, appRoot);
@@ -655,6 +672,11 @@ export function packAppSource(workspaceRoot: string, appRoot: string, onProgress
 	if (tokenFile) {
 		onProgress?.(`pack ABORTED — ${tokenFile.zipPath} holds a registry credential`);
 		throw new Error(npmrcTokenRefusal(tokenFile.zipPath));
+	}
+	// step: refuse more files than the deploy door takes before a byte is read or uploaded
+	if (files.length > MAX_PACK_FILES) {
+		onProgress?.(`pack ABORTED — ${files.length} files exceed the ${MAX_PACK_FILES} the server takes`);
+		throw new Error(tooManyFilesRefusal(files.length));
 	}
 	onProgress?.(`packing ${files.length} files (appRoot=${appRootRel || '.'}${includes.length ? `, include=${includes.join(',')}` : ''})`);
 
@@ -717,11 +739,197 @@ export interface AppVerifyReport {
 const APP_SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 /**
+ * The appManifest fields the deploy door holds to the types `AppManifestEntry`
+ * declares (`MANIFEST_ENTRY_FIELDS` in ai/account/app_deploy.py), each with
+ * that type; `configuration` is read from `contributes.configuration` when the
+ * manifest has that block.
+ */
+const MANIFEST_ENTRY_TYPES: ReadonlyArray<[string, 'string' | 'strings' | 'boolean' | 'object']> = [
+	['name', 'string'],
+	['description', 'string'],
+	['icon', 'string'],
+	['readme', 'string'],
+	['categories', 'strings'],
+	['shells', 'strings'],
+	['mode', 'string'],
+	['requiredPermissions', 'strings'],
+	['authenticated', 'boolean'],
+	['public', 'boolean'],
+	['configuration', 'object'],
+];
+
+/** The monetization models a manifest may declare in `mode` (left out = free). */
+const APP_MODES = ['free', 'paywall', 'subscription'];
+
+/** The deploy door's refusal of a runnable pipe without its format marker. */
+const FORMAT_MARKER_MISSING = 'This pipeline was saved without its format marker: add "schema": 2 to the pipeline';
+
+/**
+ * Why the deploy door would refuse an appManifest's listing fields: one line
+ * per field, naming it. The door's own rule (`manifest_errors` in
+ * ai/account/app_deploy.py): each field is held strictly to its declared type
+ * (a list of strings is a JSON list of strings, a flag is `true` or `false`),
+ * and `mode` is one of the known models. A field set to `null` counts as left
+ * out. The messages are the door's (pydantic's) words, so both clients and
+ * the server name a field the same way.
+ *
+ * @param manifest - The appManifest block from the app's package.json.
+ * @returns `appManifest.<field>: <what is wrong>` for each field that does
+ *   not fit; empty when the door would take the manifest.
+ */
+function manifestFieldErrors(manifest: Record<string, unknown>): string[] {
+	// step: the entry's fields as the manifest gives them, a null left out,
+	// each with the manifest path it came from
+	const entry: Array<[string, unknown, string]> = [];
+	for (const [field] of MANIFEST_ENTRY_TYPES) {
+		const value = manifest[field];
+		if (value !== null && value !== undefined) entry.push([field, value, field]);
+	}
+
+	// step: with a contributes block the settings come from it alone, as the door reads them
+	const contributes = manifest.contributes;
+	if (typeof contributes === 'object' && contributes !== null && !Array.isArray(contributes)) {
+		const index = entry.findIndex(([field]) => field === 'configuration');
+		if (index >= 0) entry.splice(index, 1);
+		const configuration = (contributes as Record<string, unknown>).configuration;
+		if (configuration !== null && configuration !== undefined) entry.push(['configuration', configuration, 'contributes.configuration']);
+	}
+
+	// step: the declared types, strictly, each failing field (or list item) named by its manifest path
+	const errors: string[] = [];
+	const isObject = (value: unknown): boolean => typeof value === 'object' && value !== null && !Array.isArray(value);
+	for (const [field, value, where] of entry) {
+		const type = MANIFEST_ENTRY_TYPES.find(([name]) => name === field)?.[1];
+		if (type === 'string' && typeof value !== 'string') errors.push(`appManifest.${where}: Input should be a valid string`);
+		else if (type === 'boolean' && typeof value !== 'boolean') errors.push(`appManifest.${where}: Input should be a valid boolean`);
+		else if (type === 'object' && !isObject(value)) errors.push(`appManifest.${where}: Input should be a valid dictionary`);
+		else if (type === 'strings' && !Array.isArray(value)) errors.push(`appManifest.${where}: Input should be a valid list`);
+		else if (type === 'strings') {
+			(value as unknown[]).forEach((item, i) => {
+				if (typeof item !== 'string') errors.push(`appManifest.${where}.${i}: Input should be a valid string`);
+			});
+		}
+	}
+
+	// step: the monetization model, one of the known ones
+	const mode = manifest.mode;
+	if (typeof mode === 'string' && !APP_MODES.includes(mode)) {
+		errors.push(`appManifest.mode: must be one of ${APP_MODES.join(', ')} (or left out), not '${mode}'`);
+	}
+	return errors;
+}
+
+/** One of the three number names Python's `json.loads` reads and `JSON.parse` does not: `NaN`, `Infinity`, `-Infinity` (sticky). */
+const SERVER_NON_FINITE = /NaN|-?Infinity/y;
+
+/**
+ * A `.pipe` file's text as `JSON.parse` must see it to answer the way the
+ * server's `json.loads` does. `json.loads` reads `NaN`, `Infinity` and
+ * `-Infinity`; `JSON.parse` throws on them, which would pass over a file the
+ * server lists as a pipe and judges by its marker.
+ *
+ * Each of the three outside a string is written as `null` here: none of them
+ * is a `project_id` (a string), a pipeline (an object) or the marker (a
+ * finite number), so `null` gives each of those checks the answer the server
+ * gives. Every other number is left as written: both readers parse a number
+ * to the same double, so `2`, `2.0` and `2e0` are the marker to both, and
+ * `2.5` or `1e400` (an infinity to both) is not. One whole value is swapped
+ * for another, so text that is no JSON stays no JSON, and an ordinary note is
+ * still passed over.
+ *
+ * @param text - The file's text, without a byte-order mark.
+ * @returns The text with every `NaN` and infinity outside a string replaced by `null`.
+ */
+function asServerJson(text: string): string {
+	const parts: string[] = [];
+	let kept = 0;
+	let inString = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		// step: string contents are never touched (an escaped character is skipped with its backslash)
+		if (inString) {
+			if (ch === '\\') i += 1;
+			else if (ch === '"') inString = false;
+			continue;
+		}
+		if (ch === '"') {
+			inString = true;
+			continue;
+		}
+		// step: one of the three names can only start at a sign or at the N or I (no number holds either letter)
+		if (ch !== '-' && ch !== 'N' && ch !== 'I') continue;
+		SERVER_NON_FINITE.lastIndex = i;
+		const match = SERVER_NON_FINITE.exec(text);
+		if (!match) continue;
+		// step: the whole name becomes null, and the scan resumes after it
+		parts.push(text.slice(kept, i), 'null');
+		kept = i + match[0].length;
+		i = kept - 1;
+	}
+	parts.push(text.slice(kept));
+	return parts.join('');
+}
+
+/**
+ * Whether a `schema` value is the format marker, as the server judges it
+ * (`is_format_marker` in ai/modules/task/pipeline.py). `2` and `2.0` are one
+ * JSON number (`JSON.parse` reads both as 2), so both are the marker; a later
+ * format raises the number. A fraction, a number below 2, an infinity (an
+ * integer literal too large for a double reads as one), a boolean, a string
+ * and null are not.
+ *
+ * @param marker - The root `schema` member as `JSON.parse` read it, or undefined when there is none.
+ * @returns True when the value is the marker.
+ */
+function isFormatMarker(marker: unknown): boolean {
+	// The marker rule, in one place: a number with an integer value, at least 2
+	return typeof marker === 'number' && Number.isFinite(marker) && Number.isInteger(marker) && marker >= PIPELINE_FORMAT_SCHEMA;
+}
+
+/**
+ * The first packed runnable pipe without its format marker, as the deploy
+ * door refuses it: the door lists every `*.pipe` entry that parses to a
+ * pipeline naming a `project_id` (wrapped in `{"pipeline": ...}` or flat) and
+ * refuses the version when one lacks the root `schema` marker, a number with
+ * an integer value of at least {@link PIPELINE_FORMAT_SCHEMA}
+ * (`unmarked_pipe` in ai/account/app_deploy.py).
+ * A `.pipe` that is not such a pipeline is passed over, as there.
+ *
+ * @param files - The packed files.
+ * @returns `"<zip path>: <the refusal>"`, or undefined.
+ */
+function unmarkedPipe(files: PackedFile[]): string | undefined {
+	for (const file of files) {
+		// step: the pipeline files, by name
+		if (!file.zipPath.toLowerCase().endsWith('.pipe')) continue;
+		// step: a runnable pipe is a JSON pipeline naming its project id
+		let parsed: unknown;
+		try {
+			const text = fs.readFileSync(file.absPath, 'utf8');
+			// A byte-order mark is no JSON; the server's reader skips one
+			parsed = JSON.parse(asServerJson(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
+		} catch {
+			continue;
+		}
+		const root = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+		const pipeline = root && 'pipeline' in root ? root.pipeline : root;
+		if (typeof pipeline !== 'object' || pipeline === null || Array.isArray(pipeline)) continue;
+		const projectId = (pipeline as Record<string, unknown>).project_id;
+		if (typeof projectId !== 'string' || !projectId) continue;
+		// step: the marker is judged as the server judges it
+		if (!isFormatMarker((pipeline as Record<string, unknown>).schema)) return `${file.zipPath}: ${FORMAT_MARKER_MISSING}`;
+	}
+	return undefined;
+}
+
+/**
  * Pre-checks everything an app deploy needs, WITHOUT deploying — the
  * standalone dry run behind `deploy.verifyApp()`. Purely local: manifest
- * shape, id grammar, declared assets, include entries, and a pack dry run
- * against the size caps and the `.env` refusal. Server-side concerns (the
- * build, store review) are not checked here.
+ * shape, id grammar, the listing fields' types and `mode`, declared assets,
+ * include entries, and a pack dry run against the deploy door's caps (bytes,
+ * files, names), the `.env` refusal, and the format marker of every runnable
+ * pipe. What only the server knows (the organization's developer id, the
+ * build, store review) is not checked here.
  *
  * @param workspaceRoot - Absolute path of the workspace the zip would be
  *   rooted at.
@@ -763,9 +971,12 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 	// step: manifest readable + shaped
 	let manifest: Record<string, unknown> | undefined;
 	try {
-		const pkg = JSON.parse(fs.readFileSync(path.join(appAbs, 'package.json'), 'utf8')) as { appManifest?: Record<string, unknown> };
+		const packagePath = path.join(appAbs, 'package.json');
+		const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8')) as { appManifest?: Record<string, unknown> };
 		manifest = pkg.appManifest;
-		add('package-json', true, 'package.json parses');
+		// The deploy door reads no more of package.json than its cap
+		if (fs.statSync(packagePath).size > MAX_MANIFEST_BYTES) add('package-json', false, `package.json exceeds the ${MAX_MANIFEST_BYTES}-byte manifest cap`);
+		else add('package-json', true, 'package.json parses');
 	} catch (err) {
 		add('package-json', false, `package.json unreadable: ${err instanceof Error ? err.message : String(err)}`);
 	}
@@ -786,6 +997,10 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 		}
 		const name = typeof manifest.name === 'string' ? manifest.name.trim() : '';
 		add('name', name.length > 0, name ? `display name "${name}"` : 'appManifest.name is missing or empty');
+
+		// step: the listing fields the deploy door holds to their declared types
+		const problems = manifestFieldErrors(manifest);
+		add('manifest-fields', problems.length === 0, problems.length > 0 ? problems.join('; ') : 'listing fields have the types the server stores');
 
 		// step: a declared asset must be a FILE INSIDE the app folder (app-folder-relative
 		// paths) that the PACK WILL CARRY; existence alone passed a path the pack leaves behind
@@ -852,8 +1067,20 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 		} else if (tokenFile) {
 			add('env-files', false, npmrcTokenRefusal(tokenFile.zipPath));
 		}
+		// step: a runnable pipe without its format marker refuses the whole version at the door.
+		// A selection already over a cap is refused below on its size alone, so its pipes are
+		// not read: the scan loads each one whole, and one of them may be the oversized file.
+		const overCaps = fileCount > MAX_PACK_FILES || uncompressedBytes > MAX_PACK_BYTES;
+		const unmarked = overCaps ? undefined : unmarkedPipe(files);
+		if (unmarked) add('pipes', false, unmarked);
+		// The deploy door refuses an entry name holding ':' before anything is stored
+		const colonName = files.find((file) => file.zipPath.includes(':'))?.zipPath;
 		if (fileCount === 0) {
 			add('pack', false, `nothing to pack under "${appRootRel || '.'}" — empty or fully ignored`);
+		} else if (colonName) {
+			add('pack', false, `${colonName}: a file name may not contain ':'`);
+		} else if (fileCount > MAX_PACK_FILES) {
+			add('pack', false, tooManyFilesRefusal(fileCount));
 		} else if (uncompressedBytes > MAX_PACK_BYTES) {
 			add('pack', false, `source is ${Math.round(uncompressedBytes / (1024 * 1024))} MB uncompressed — over the ${Math.floor(MAX_PACK_BYTES / (1024 * 1024))} MB cap; narrow appManifest.include or add ignores`);
 		} else {
@@ -991,7 +1218,9 @@ export interface CreateAppOptions {
 	/** Vendor the platform packages from `serverBaseUrl` (default true).
 	    False for hosts that run their own (memoized) vendor pass. */
 	vendor?: boolean;
-	/** Run `pnpm install` at the workspace root (default true). */
+	/** Run `pnpm install` at the workspace root (default true); skipped, with
+	    the step that fixes it named, while a platform tarball the app depends
+	    on is not vendored. */
 	install?: boolean;
 	/** Per-step narration. */
 	onProgress?: PackProgress;
@@ -1127,9 +1356,26 @@ export async function createAppWorkspace(workspaceRoot: string, slug: string, op
 
 	// step: link everything (pnpm is the REQUIRED toolchain — npm is never
 	// correct in an app workspace). Failure is non-fatal: the files are
-	// valid and a later install links them.
+	// valid and a later install links them. The app's file: specs name the
+	// vendored tarballs, so with one missing pnpm can only fail on it: the
+	// install waits for them, and the step that vendors them is named.
 	let installed = false;
-	if (options.install !== false) {
+	// The preflight reads the user's pnpm-workspace.yaml; one it cannot read is a warning like
+	// every step after the files were written, never a rejected create (a retry would then find
+	// the folder in the way). The install is left for the user to run.
+	let missing: string[] = [];
+	let preflightFailed = false;
+	try {
+		if (options.install !== false) missing = missingPlatformTarballs(wsAbs);
+	} catch (err) {
+		preflightFailed = true;
+		progress(`warning: pnpm install skipped — ${err instanceof Error ? err.message : String(err)} — run pnpm install manually at the workspace root`);
+	}
+	if (preflightFailed) {
+		// Nothing more to do: the app is created, not installed
+	} else if (missing.length > 0) {
+		progress(`pnpm install skipped — the app depends on ${missing.join(' and ')}, not vendored yet: run \`rocketride init\` against a reachable server to vendor them, then pnpm install at the workspace root`);
+	} else if (options.install !== false) {
 		progress('pnpm install --prefer-offline');
 		// The shared root install: its timeout fells the whole process tree
 		// (taskkill /T on Windows, where killing the shell wrapper alone

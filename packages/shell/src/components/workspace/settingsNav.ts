@@ -29,7 +29,7 @@
 // expandable parent (SidebarMenu's one-level accordion); everything else is a
 // flat entry. Top-level position follows the declared `order` (default 100; a
 // group sits at its lowest member's order), ties ALPHABETICAL by label — the
-// product rule is Account, Environment Variables, Integrations, Connections,
+// product rule is Account, Agent Connections, Integrations, Connections,
 // then every other category A→Z. A rich section's count, severity and icon
 // ride onto its entry; a group's header totals its members' counts (shown
 // while the group is closed) and takes the error severity when any member has

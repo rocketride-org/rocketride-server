@@ -201,7 +201,7 @@ def _chat(monkeypatch, model: str = _SONNET):
         'secretKey': 'secret-example',
         'region': 'us-east-1',
     }
-    schema = rocketlib.getServiceSchema('llm_bedrock')
+    schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
     chat = _load_driver().Chat('llm_bedrock', resolveConfig(schema, config), {})
     # Counting is not what these tests are about; a fixed estimate keeps them

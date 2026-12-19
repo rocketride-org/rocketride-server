@@ -30,12 +30,12 @@ Save this as `rag.pipe`:
   "components": [
     {
       "id": "source_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "config": {}
     },
     {
       "id": "parser_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "input": [
         { "lane": "tags", "from": "source_1" }
@@ -43,7 +43,7 @@ Save this as `rag.pipe`:
     },
     {
       "id": "prep_1",
-      "provider": "preprocessor_langchain",
+      "provider": "rocketride.preprocessor_langchain",
       "config": {},
       "input": [
         { "lane": "text", "from": "parser_1" }
@@ -51,7 +51,7 @@ Save this as `rag.pipe`:
     },
     {
       "id": "embed_1",
-      "provider": "embedding_openai",
+      "provider": "rocketride.embedding_openai",
       "config": {},
       "input": [
         { "lane": "documents", "from": "prep_1" },
@@ -60,7 +60,7 @@ Save this as `rag.pipe`:
     },
     {
       "id": "store_1",
-      "provider": "qdrant",
+      "provider": "rocketride.qdrant",
       "config": {
         "collection": "rag-docs"
       },
@@ -71,7 +71,7 @@ Save this as `rag.pipe`:
     },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": {
         "model": "gpt-4o"
       },
@@ -81,7 +81,7 @@ Save this as `rag.pipe`:
     },
     {
       "id": "target_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {},
       "input": [
         { "lane": "answers", "from": "llm_1" }
@@ -95,13 +95,13 @@ Save this as `rag.pipe`:
 
 | Node | Provider | Role |
 | --- | --- | --- |
-| `source_1` | `webhook` | Exposes an HTTP endpoint. Incoming documents arrive on the `tags` lane; incoming questions arrive on the `questions` lane. |
-| `parser_1` | `parse` | Converts each uploaded file (PDF, Word, etc.) into clean text on the `text` lane. |
-| `prep_1` | `preprocessor_langchain` | Splits the text into chunks and emits them on the `documents` lane. |
-| `embed_1` | `embedding_openai` | Turns document chunks into vectors using `text-embedding-3-small` and emits `documents` (vectors + metadata). Also embeds incoming questions before retrieval. |
-| `store_1` | `qdrant` | Upserts vectors from `embed_1` into the `rag-docs` collection. When an embedded question arrives, it retrieves the top matching chunks and re-emits them as `questions` with context injected. |
-| `llm_1` | `llm_openai` | Receives the question + retrieved context and generates an answer using GPT-4o. |
-| `target_1` | `response_answers` | Returns the answer to the caller. |
+| `source_1` | `rocketride.webhook` | Exposes an HTTP endpoint. Incoming documents arrive on the `tags` lane; incoming questions arrive on the `questions` lane. |
+| `parser_1` | `rocketride.parse` | Converts each uploaded file (PDF, Word, etc.) into clean text on the `text` lane. |
+| `prep_1` | `rocketride.preprocessor_langchain` | Splits the text into chunks and emits them on the `documents` lane. |
+| `embed_1` | `rocketride.embedding_openai` | Turns document chunks into vectors using `text-embedding-3-small` and emits `documents` (vectors + metadata). Also embeds incoming questions before retrieval. |
+| `store_1` | `rocketride.qdrant` | Upserts vectors from `embed_1` into the `rag-docs` collection. When an embedded question arrives, it retrieves the top matching chunks and re-emits them as `questions` with context injected. |
+| `llm_1` | `rocketride.llm_openai` | Receives the question + retrieved context and generates an answer using GPT-4o. |
+| `target_1` | `rocketride.response_answers` | Returns the answer to the caller. |
 
 The Qdrant server and its API key are not in the pipeline: they belong to a
 Qdrant connection. Add one in Settings > Agent Connections with your Qdrant URL
@@ -123,7 +123,7 @@ vectors:
 ```json
 {
   "id": "llm_1",
-  "provider": "llm_anthropic",
+  "provider": "rocketride.llm_anthropic",
   "config": {
     "model": "claude-sonnet-4-6"
   },

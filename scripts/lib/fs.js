@@ -697,6 +697,7 @@ async function fingerprint(dirPath, options = {}) {
  * @param {Object} [options] - Options
  * @param {string[]} [options.exclude] - Patterns to exclude on top of the permanent ones
  * @param {Object} [options.task] - Task to report progress on, as execCommand takes one
+ * @param {Object} [options.perFile] - Filled with each file's own hash, by its path under dirPath
  * @returns {Promise<string|null>} Hex hash string, or null if directory doesn't exist
  */
 async function contentHash(dirPath, options = {}) {
@@ -709,6 +710,9 @@ async function contentHash(dirPath, options = {}) {
 		const content = (await fsp.readFile(file.full, 'utf8')).replace(/\r/g, '');
 		hash.update(file.rel);
 		hash.update(content);
+		if (options.perFile) {
+			options.perFile[file.rel] = crypto.createHash('sha256').update(content).digest('hex');
+		}
 	}
 
 	const digest = hash.digest('hex');

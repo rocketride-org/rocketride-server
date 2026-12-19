@@ -17,11 +17,9 @@ Primary Responsibilities:
 Designed for integration with a FastAPI application and built on top of the ai.web debug server stack.
 """
 
-import json
-import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 import hashlib
 import hmac
 from fastapi import WebSocket
@@ -29,18 +27,24 @@ from dataclasses import dataclass
 import engLib
 from hosting import is_hosted
 from starlette.websockets import WebSocketState
-from rocketlib import IEndpointBase, debug, setNodeChannel, setNodeGateway, warning
+from rocketlib import IEndpointBase, setNodeChannel
 from ai.common.dap import DAPBase, TransportWebSocket
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
-from ai.constants import CONST_CHANNEL_CHUNK, CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_CHECK_TIMEOUT
-from ai.task_file import task_file_path
+from ai.constants import (
+    CONST_CHANNEL_CHUNK,
+    CONST_CHANNEL_HANDLER_TIMEOUT,
+    CONST_SPEND_ALLOW_SECONDS,
+    CONST_SPEND_CHECK_TIMEOUT,
+)
 from .channel import ChannelError, ChannelUnavailable, task_channel
 from .caller_context import pending_caller
-from .data_conn import DataConn, trace_binding
+from .data_conn import DataConn
 
 if TYPE_CHECKING:
-    from ai.egress.client import NodeGateway
     from ai.web import WebServer
+
+#: Seconds a node's door waits for EaaS's answer: past the longest a handler runs there, so EaaS answers first.
+CONST_NODE_REQUEST_TIMEOUT = CONST_CHANNEL_HANDLER_TIMEOUT + 5.0
 
 # Close code for a refused connection; before accept the client sees HTTP 403
 CONST_DATA_REFUSED = 1008
@@ -124,14 +128,9 @@ class DataServer(DAPBase):
         # start, so node code can never set the gate after
         engLib.setPipeGate(require_credit if is_hosted() else None)
 
-        # A node's self.state and self.files ask EaaS over this channel, which
-        # decides whose state and files those are (plan 5.7)
+        # A node's doors (self.state, self.files, self.database, self.vector and self.graph) ask EaaS over
+        # this channel, which decides whose state, files and databases those are
         setNodeChannel(node_request, CONST_CHANNEL_CHUNK)
-
-        # A node's door calls reach the doors with the egress section of the
-        # launch line, or of the task file for an engine started without one;
-        # with neither, every door call raises
-        setNodeGateway(_node_gateway())
 
         # Only the token's hash is known here; None fails closed
         self._token_sha256 = token_sha256
@@ -360,13 +359,15 @@ def require_credit() -> None:
 
 def node_request(command: str, arguments: Dict[str, Any], data: Optional[bytes]) -> Tuple[Dict[str, Any], Any]:
     """
-    One ``self.state`` / ``self.files`` request from a node, over the task channel (plan 5.7).
+    One request of a node's door, over the task channel: ``self.state``, ``self.files``, ``self.database``,
+    ``self.vector`` and ``self.graph`` alike.
 
-    The node's door already put the binding (``traceId``) and its own key or
-    path in ``arguments``; EaaS decides whose state and files they are.
+    The node's door already put the binding and its own key, path or statement in ``arguments``; EaaS
+    decides whose state, files and databases they are. The wait is a little past the longest EaaS lets a
+    handler run, so EaaS's own answer (a statement's ``timeout``, with its kind) arrives before this gives up.
 
     Args:
-        command: The channel command (``state.get``, ``fs_open``, ...).
+        command: The channel command (``state.get``, ``fs_open``, ``db.read``, ``vec.search`` ...).
         arguments: The request arguments.
         data: A binary payload of at most one channel chunk.
 
@@ -377,76 +378,5 @@ def node_request(command: str, arguments: Dict[str, Any], data: Optional[bytes])
         ChannelUnavailable: No channel, or it closed during the request.
         ChannelError: EaaS refused, with its reason.
     """
-    reply = task_channel.request_sync(command, arguments, data=data)
+    reply = task_channel.request_sync(command, arguments, data=data, timeout=CONST_NODE_REQUEST_TIMEOUT)
     return reply.body, reply.data
-
-
-def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway']:
-    """
-    This engine's doors gateway, from the ``egress`` section of its launch line, else of its task file.
-
-    The server's launch puts the section, this launch's token included, on
-    the launch line the engine read from its stdin at start-up, and
-    the engine hands it over in memory (``engLib.launchEgress()``): the task
-    file holds the addresses only. The file is read only for a task without
-    a launch line (an engine started by hand with a task file of its own).
-    It is read here because nothing else has it yet: ``rocketlib.getTask()``
-    answers only on the engine's main task thread inside the task's window,
-    which opens when ``processArguments`` runs, after this server started.
-    Only the section is kept; the rest of the file is dropped at return.
-
-    The engine's alone: the gateway it builds carries the engine's
-    token and aims at the server's doors listener, so it is built once, for
-    the engine's one ``setNodeGateway`` call, never handed to node code.
-
-    Args:
-        argv: The command line; ``sys.argv`` when None.
-
-    Returns:
-        The gateway, or None when there is no launch line's section and no
-        readable task file, the file has no egress section (the egress
-        service is off, or this runtime is not wired to it yet), the file says
-        a launch line is due (its section is the line's alone), or the section
-        is not usable (warned). Without one, a node's door call
-        (``self.database``, ``self.vector``, ``self.graph``) raises
-        ``DoorError``: it fails closed, never around the doors.
-    """
-    # Step 1: the launch line's section, held by the engine in memory
-    section = engLib.launchEgress()
-    if section is not None:
-        task: Any = {'egress': section}
-    else:
-        # Step 2: no line: the task file, if this process was started with one
-        path = task_file_path(sys.argv if argv is None else argv)
-        if path is None:
-            return None
-        try:
-            with open(path, 'r', encoding='utf-8') as f:
-                task = json.load(f)
-        except (OSError, ValueError) as e:
-            debug(f'egress: no task file to read the proxy from ({type(e).__name__})')
-            return None
-        if not isinstance(task, dict) or task.get('egress') is None:
-            return None
-
-        # A task whose secrets ride a launch line has no token in its file:
-        # the engine holds no line for it, and refuses the task when it loads
-        if task.get('launchLine') is not None:
-            debug('egress: the task file expects a launch line this engine does not hold; no proxy')
-            return None
-
-    # Step 3: the gateway; imported only now, so an engine with no egress
-    # section never loads the egress client and its dependencies
-    from ai.egress.client import EgressConfigError, NodeGateway, set_binding_source
-
-    try:
-        gateway = NodeGateway.from_task(task)
-    except EgressConfigError as e:
-        # The messages name a field or a listener, never the token
-        warning(f'egress: the engine names a proxy it cannot use: {e}')
-        return None
-
-    # Step 4: the binding of the request current where a call is made, from
-    # the request trees this connection opens; engine work names the explicit none
-    set_binding_source(trace_binding)
-    return gateway
