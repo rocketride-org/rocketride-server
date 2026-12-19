@@ -151,7 +151,7 @@ async def test_list_and_read_carry_the_same_meta(fake_engine, all_apps_dir, ui_d
     server = handlers_mod.build_mcp_server(
         lambda: fake_engine,
         apps_dir=all_apps_dir,
-        engine_origin='https://user:secret@Engine.Example.TEST:443/base/',
+        engine_origin=lambda: 'https://user:secret@Engine.Example.TEST:443/base/',
         ui_domain=ui_domain,
     )
     async with Client(server) as client:
@@ -204,7 +204,7 @@ async def test_list_resources_stamps_csp_from_engine_origin_without_building_cli
         raise AssertionError('list_resources must not call engine_factory()')
 
     server = handlers_mod.build_mcp_server(
-        _engine_factory_must_not_be_called, apps_dir=tmp_path, engine_origin='http://localhost:5565'
+        _engine_factory_must_not_be_called, apps_dir=tmp_path, engine_origin=lambda: 'http://localhost:5565'
     )
     async with Client(server) as client:
         listed = await client.list_resources()

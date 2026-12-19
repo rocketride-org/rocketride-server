@@ -136,9 +136,6 @@ export const API_METHODS: ApiMethodDef[] = [
 	{ method: 'account.addTeamMember', category: 'Account', mode: 'skip', skipReason: 'Destructive: would add team member', saasOnly: true },
 	{ method: 'account.updateTeamMemberPerms', category: 'Account', mode: 'skip', skipReason: 'Destructive: would change team permissions', saasOnly: true },
 	{ method: 'account.removeTeamMember', category: 'Account', mode: 'skip', skipReason: 'Destructive: would remove team member', saasOnly: true },
-	{ method: 'account.getEnvironmentKeys', category: 'Account', mode: 'happy', saasOnly: true },
-	{ method: 'account.getEnv', category: 'Account', mode: 'happy', saasOnly: true },
-	{ method: 'account.setEnv', category: 'Account', mode: 'skip', skipReason: 'Destructive: would overwrite env settings', saasOnly: true },
 
 	// =========================================================================
 	// BILLING (SaaS only)

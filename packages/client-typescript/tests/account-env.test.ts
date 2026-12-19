@@ -4,48 +4,45 @@
 // =============================================================================
 
 /**
- * account.setEnv wire shape (saas#827): it sends update_env, values in `env`
- * and deletions in a `delete` list. A server with only the old full-replacement
- * set_env refuses update_env as unknown instead of wiping what it was not sent.
+ * Stored environment variables have been removed: account.getEnv, setEnv and
+ * getEnvironmentKeys reject with a CommandException carrying one sentence and
+ * send nothing to the server.
  */
 
-import { readFileSync } from 'fs';
-import { join } from 'path';
 import { describe, it, expect, jest } from '@jest/globals';
 import { AccountApi } from '../src/client/account';
 import { CONST_ENV_MASK } from '../src/client/constants';
+import { CommandException } from '../src/client/exceptions';
 import type { RocketRideClient } from '../src/client';
+
+const SENTENCE = 'Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).';
 
 function fakeClient() {
 	const call = jest.fn(async (_command: string, _args?: Record<string, unknown>) => ({}) as Record<string, unknown>);
-	const client = { call } as unknown as RocketRideClient;
-	return { client, call };
+	const request = jest.fn(async (_message: unknown) => ({}) as Record<string, unknown>);
+	const client = { call, request } as unknown as RocketRideClient;
+	return { client, call, request };
 }
 
-describe('AccountApi.setEnv', () => {
-	it('exports the mask the server keeps a stored value for', () => {
-		const base = readFileSync(join(__dirname, '../../ai/src/ai/account/base.py'), 'utf-8');
-		expect(base).toContain(`ENV_MASK = '${CONST_ENV_MASK}'`);
-	});
+const calls: Array<[string, (api: AccountApi) => Promise<unknown>]> = [
+	['getEnvironmentKeys', (api) => api.getEnvironmentKeys()],
+	['getEnv user', (api) => api.getEnv('user')],
+	['getEnv team', (api) => api.getEnv('team', 'team-1')],
+	['getEnv org', (api) => api.getEnv('org', 'org-1')],
+	['setEnv user', (api) => api.setEnv('user', { ROCKETRIDE_A: 'a', ROCKETRIDE_B: null, ROCKETRIDE_C: CONST_ENV_MASK })],
+	['setEnv team', (api) => api.setEnv('team', { ROCKETRIDE_A: 'a' }, 'team-1')],
+	['setEnv org', (api) => api.setEnv('org', {}, 'org-1')],
+];
 
-	it('splits null values into the delete list', async () => {
-		const { client, call } = fakeClient();
-		await new AccountApi(client).setEnv('user', { ROCKETRIDE_A: 'a', ROCKETRIDE_B: null, ROCKETRIDE_C: CONST_ENV_MASK });
+describe('AccountApi stored environment calls', () => {
+	it.each(calls)('%s rejects with the removal sentence and sends nothing', async (_name, run) => {
+		const { client, call, request } = fakeClient();
 
-		expect(call).toHaveBeenCalledTimes(1);
-		expect(call.mock.calls[0][0]).toBe('rrext_account_me');
-		expect(call.mock.calls[0][1]).toEqual({
-			subcommand: 'update_env',
-			env: { ROCKETRIDE_A: 'a', ROCKETRIDE_C: CONST_ENV_MASK },
-			delete: ['ROCKETRIDE_B'],
-		});
-	});
+		const result = run(new AccountApi(client));
 
-	it('sends an empty delete list when nothing is removed', async () => {
-		const { client, call } = fakeClient();
-		await new AccountApi(client).setEnv('team', { ROCKETRIDE_A: 'a' }, 'team-1');
-
-		expect(call.mock.calls[0][0]).toBe('rrext_account_teams');
-		expect(call.mock.calls[0][1]).toEqual({ subcommand: 'update_env', env: { ROCKETRIDE_A: 'a' }, delete: [], teamId: 'team-1' });
+		await expect(result).rejects.toBeInstanceOf(CommandException);
+		await expect(result).rejects.toThrow(SENTENCE);
+		expect(call).not.toHaveBeenCalled();
+		expect(request).not.toHaveBeenCalled();
 	});
 });

@@ -140,8 +140,6 @@ export interface IDeployPanelProps {
 	handleValidatePipeline?: IVersionRecordPanelProps['handleValidatePipeline'];
 	/** Whether the host is connected (canvas status affordances). */
 	isConnected?: boolean;
-	/** Whether the caller holds an active subscription (canvas gating). */
-	isSubscribed?: boolean;
 	/** Server host URL for {host} placeholder replacement. */
 	serverHost?: string;
 	/** Open an external link in the host's browser. */
@@ -332,7 +330,7 @@ function shortSha(sha: string): string {
  * The DEPLOY-page lifecycle surface: version strip and where-live table.
  * See the module docstring for the rules.
  */
-export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deployments, teams, canPublish = true, publishDisabledReason, requiresSave = false, onSaveDocument, onPublish, onDeploy, onOpenDeployment, onRemove, onDeleteVersion, onSubmitForReview, onWithdrawReview, subscribeDeployChanged, onSetSchedule, onSetSchedulePaused, previewSchedule, pipelineName = '', fetchArtifact, servicesJson, handleValidatePipeline, isConnected = false, isSubscribed = true, serverHost = '', onOpenLink }) => {
+export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deployments, teams, canPublish = true, publishDisabledReason, requiresSave = false, onSaveDocument, onPublish, onDeploy, onOpenDeployment, onRemove, onDeleteVersion, onSubmitForReview, onWithdrawReview, subscribeDeployChanged, onSetSchedule, onSetSchedulePaused, previewSchedule, pipelineName = '', fetchArtifact, servicesJson, handleValidatePipeline, isConnected = false, serverHost = '', onOpenLink }) => {
 	// --- Panel-owned registry data (fetched, never passed in) -----------------
 
 	const [versions, setVersions] = useState<DeployVersionCard[]>([]);
@@ -671,7 +669,7 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 			)}
 
 			{/* ── Version record drawer (readonly canvas, no verbs) ─────── */}
-			{openVersion && fetchArtifact && servicesJson && handleValidatePipeline && <VersionRecordPanel open onClose={() => setOpenVersion(null)} card={openVersion} pipelineName={pipelineName} {...(versionPipeline ? { pipeline: versionPipeline } : {})} {...(versionError ? { loadError: versionError } : {})} servicesJson={servicesJson} handleValidatePipeline={handleValidatePipeline} isConnected={isConnected} isSubscribed={isSubscribed} serverHost={serverHost} {...(onOpenLink ? { onOpenLink } : {})} />}
+			{openVersion && fetchArtifact && servicesJson && handleValidatePipeline && <VersionRecordPanel open onClose={() => setOpenVersion(null)} card={openVersion} pipelineName={pipelineName} {...(versionPipeline ? { pipeline: versionPipeline } : {})} {...(versionError ? { loadError: versionError } : {})} servicesJson={servicesJson} handleValidatePipeline={handleValidatePipeline} isConnected={isConnected} serverHost={serverHost} {...(onOpenLink ? { onOpenLink } : {})} />}
 
 			{/* ── Publish dialog ────────────────────────────────────────── */}
 			{publishOpen && (

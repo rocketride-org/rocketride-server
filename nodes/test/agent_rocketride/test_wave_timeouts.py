@@ -245,7 +245,7 @@ def _driver(wave):
     from rocketlib import IGlobalBase
 
     iglobal = IGlobalBase()
-    iglobal.glb = SimpleNamespace(logicalType='agent_rocketride', connConfig={})
+    iglobal.glb = SimpleNamespace(logicalType='rocketride.agent_rocketride', connConfig={})
     return wave.rocketride_agent.RocketRideDriver(iglobal, process=iglobal.process)
 
 
@@ -254,7 +254,7 @@ def _context(wave, memory, **config):
     from rocketlib import IGlobalBase
 
     iglobal = IGlobalBase()
-    iglobal.glb = SimpleNamespace(logicalType='agent_rocketride', connConfig=config)
+    iglobal.glb = SimpleNamespace(logicalType='rocketride.agent_rocketride', connConfig=config)
     invoker = SimpleNamespace(settings=iglobal.config.overlay(None))
     tools = SimpleNamespace(list=[{'name': CHECK}, {'name': 'workspace.write'}])
     return wave.rocketride_agent.AgentContext(

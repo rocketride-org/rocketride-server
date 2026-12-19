@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "preprocessor_llm://",
+	"protocol": "rocketride.preprocessor_llm://",
 	//
 	// Required:
 	//		Class type of the node - what it does

@@ -181,7 +181,7 @@ async def test_an_event_of_a_released_tree_goes_to_ops_on_a_shared_engine_never_
 async def test_on_a_private_engine_an_unowned_binding_is_the_owners(catalog, engines):
     """A scan source's own getPipe has no record: on a (hash, owner) engine its events are the owner's."""
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     assert not control.task.shared
     task_events, ops = _capture(ts)
     _unlogged(control.task)
@@ -215,7 +215,7 @@ async def test_engine_level_output_of_a_shared_engine_is_ops_only(catalog, engin
 @pytest.mark.asyncio
 async def test_engine_level_output_of_a_private_engine_reaches_its_owners_controls(catalog, engines):
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, ops = _capture(ts)
     _unlogged(control.task)
 
@@ -264,6 +264,8 @@ async def test_a_shared_engines_status_record_says_so_and_the_live_copies_do_not
         """Both holders' runs on one writer: the stream records the status once."""
 
         last_offered_seq = 0
+        # Open: the forward appends through it without resolving it again
+        is_live = True
 
         def append(self, event):
             appended.append(event)
@@ -310,6 +312,27 @@ def test_project_status_scrubs_a_shared_engines_diagnostics_metrics_and_tokens()
     body = control.project_status(status, shared=True)
     assert body['completedCount'] == 0 and body['errors'] == []
     assert body['metrics']['cpu_percent'] == 0.0 and body['tokens']['total'] == 0.0
+
+
+def test_a_shared_engines_holder_sees_its_own_requests_in_flight_never_the_engines_count():
+    """The engine's figure counts every holder's requests: a holder reads its own; a private engine's passes through."""
+    control = TaskControl()
+    control.key = 'ctrl-a'
+    control.task = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        control_in_flight=lambda key: {'ctrl-a': 2}.get(key, 0),
+    )
+    control.engine_starting = False
+
+    assert control.project_status({'requestsInFlight': 7}, shared=True)['requestsInFlight'] == 2
+    assert control.project_status({'requestsInFlight': 7}, shared=False)['requestsInFlight'] == 7
+    control.key = 'ctrl-b'
+    assert control.project_status({'requestsInFlight': 7}, shared=True)['requestsInFlight'] == 0
+    # The engine that emits a status passes its own count: the control may be on another engine by now
+    assert control.project_status({'requestsInFlight': 7}, shared=True, in_flight=5)['requestsInFlight'] == 5
+    assert control.project_status({'requestsInFlight': 7}, shared=True, in_flight=0)['requestsInFlight'] == 0
 
 
 def test_a_shared_engines_holder_sees_its_own_tokens_never_the_engines_sum():
@@ -834,8 +857,12 @@ OTHER_HOLDERS = 'placeholder-OTHER-holders-987654'
 
 
 def _everything_sent(*mocks):
-    """Every call the captured mocks were awaited or called with, as one text."""
-    return '\n'.join(repr(call) for mock in mocks for call in (*mock.await_args_list, *mock.call_args_list))
+    """
+    Every call the captured mocks, and their children, were awaited or called with, as one text.
+
+    A child's calls count: a run-log writer stand-in records what was stored as calls of its ``append``.
+    """
+    return '\n'.join(repr(call) for mock in mocks for call in (*mock.await_args_list, *mock.mock_calls))
 
 
 def _forms(value):
@@ -881,7 +908,7 @@ async def test_a_log_trace_or_error_from_the_engine_is_masked_before_anything_ke
     from ai.modules.task import credential_scrub
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, server_events = _capture(ts)
     logs = _logged(control.task)
     credential_scrub.register_values(control.key, [HANDED_OUT])
@@ -904,7 +931,7 @@ async def test_a_run_log_key_that_cannot_be_read_masks_the_event_and_loses_nothi
     from ai.modules.task import credential_scrub, run_log_seal
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, server_events = _capture(ts)
     logs = _logged(control.task)
     for log in logs:
@@ -944,16 +971,16 @@ async def test_a_trace_over_its_cap_is_capped_before_it_is_masked(catalog, engin
     from ai.modules.task.task_engine import CONST_TRACE_PAYLOAD_CAP
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, server_events = _capture(ts)
     _unlogged(control.task)
     seen = []
     real = credential_scrub.mask_event
 
-    def recording(event_type, body, keys):
+    def recording(event_type, body, keys, cuts=None):
         if event_type == 'apaevt_trace':
             seen.append(len(json.dumps(body.get('trace'))))
-        return real(event_type, body, keys)
+        return real(event_type, body, keys, cuts)
 
     monkeypatch.setattr(credential_scrub, 'mask_event', recording)
     credential_scrub.register_values(control.key, [HANDED_OUT])
@@ -975,7 +1002,7 @@ async def test_status_info_is_kept_as_it_is_by_the_server_and_reaches_clients_ma
     from ai.modules.task import credential_scrub
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, server_events = _capture(ts)
     _unlogged(control.task)
     credential_scrub.register_values(control.key, [HANDED_OUT])
@@ -995,7 +1022,7 @@ async def test_a_data_event_holding_a_handed_out_credential_reaches_clients_mask
     from ai.modules.task import credential_scrub
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, server_events = _capture(ts)
     _unlogged(control.task)
     credential_scrub.register_values(control.key, [HANDED_OUT])
@@ -1014,7 +1041,7 @@ async def test_an_exit_message_is_masked_where_it_is_kept(catalog, engines):
     from ai.modules.task import credential_scrub
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     _capture(ts)
     _unlogged(control.task)
     control.task._stop_reason = None
@@ -1025,6 +1052,117 @@ async def test_an_exit_message_is_masked_where_it_is_kept(catalog, engines):
         credential_scrub.release_control(control.key)
 
     assert control.task._status.exitMessage == 'auth ***'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stream', ['stdout', 'stderr'])
+async def test_a_value_in_a_node_line_the_engines_sink_cut_reaches_no_reader_on_either_side_of_the_cut(
+    catalog, engines, stream
+):
+    """
+    The engine's output sink ends a node line at its longest (or after its partial wait) and sends the rest as the
+    next piece: the stdio reader makes an output event of each, and neither half of a value the cut split may reach
+    the holder, the run log or the status trace.
+    """
+    from ai.common.dap.transport_stdio import TransportStdio
+    from ai.modules.task import credential_scrub
+
+    class _Reader(TransportStdio):
+        """The real stdio reader, handing each event it makes straight to the engine's ingest."""
+
+        def __init__(self, engine):
+            """Skip the transport's init: only the line parser runs."""
+            self.engine = engine
+            self._exit_judging = None
+
+        async def _transport_receive(self, message):
+            """Hand the event to the engine as its debug client does."""
+            await self.engine.on_event(message)
+
+        def _debug_message(self, *args, **kwargs):
+            """No reader diagnostics are asserted."""
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    task_events, server_events = _capture(ts)
+    logs = _logged(control.task)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    reader = _Reader(control.task)
+    try:
+        # The node printed one line; the sink cut it inside the value and framed both pieces
+        for piece in (f'>CUT*1*{"x" * 64} key={HANDED_OUT[:12]}', f'>CUT*0*{HANDED_OUT[12:]} sent'):
+            await TransportStdio._process_message(reader, stream, piece)
+    finally:
+        credential_scrub.release_control(control.key)
+
+    sent = _everything_sent(task_events, server_events, *logs) + repr(control.task._status_trace)
+    assert HANDED_OUT[:12] not in sent and HANDED_OUT[12:] not in sent
+    assert f'{"x" * 64} key=***\n' in control.task._status_trace and '*** sent\n' in control.task._status_trace
+    # Both pieces were stored in the run log, masked: a log write that went missing cannot pass the search above
+    stored = '\n'.join(repr(call) for log in logs for call in log.append.call_args_list)
+    assert f'{"x" * 64} key=***\\n' in stored and '*** sent\\n' in stored
+    # The cut member is the server's own: it reaches no reader
+    assert "'cut'" not in sent
+
+
+#: A credential that ends in a blank (a key pasted with its trailing space), 13 characters without it
+BLANK_ENDED = 'placeholder-k '
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'printed',
+    [
+        f'>CUT*1*{"x" * 64} key={BLANK_ENDED[:6]}\n>CUT*0*{BLANK_ENDED[6:]}\n',
+        f'key={BLANK_ENDED}\n',
+    ],
+    ids=['cut-line', 'whole-line'],
+)
+async def test_a_value_ending_in_blanks_printed_last_on_its_line_reaches_no_reader(catalog, engines, printed):
+    """
+    The stdio reader outputs each line without its trailing blanks, the last piece of a line the engine's sink cut
+    too, so a value ending in blanks printed last on its line reaches the masking without them: neither the value nor
+    the part of it a cut left in the last piece may reach the holder, the run log or the status trace.
+    """
+    from ai.common.dap.transport_stdio import TransportStdio
+    from ai.modules.task import credential_scrub
+
+    class _Reader(TransportStdio):
+        """The real stdio reader, handing each event it makes straight to the engine's ingest."""
+
+        def __init__(self, engine):
+            """Skip the transport's init: only the stream reader and the line parser run."""
+            self.engine = engine
+            self._exit_judging = None
+
+        async def _transport_receive(self, message):
+            """Hand the event to the engine as its debug client does."""
+            await self.engine.on_event(message)
+
+        def _debug_message(self, *args, **kwargs):
+            """No reader diagnostics are asserted."""
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    task_events, server_events = _capture(ts)
+    logs = _logged(control.task)
+    credential_scrub.register_values(control.key, [BLANK_ENDED])
+    reader = _Reader(control.task)
+
+    # The engine's stderr as the reader reads it: its line ends are stripped there, as on every engine line
+    stream = asyncio.StreamReader()
+    stream.feed_data(printed.encode('utf-8'))
+    stream.feed_eof()
+    try:
+        await TransportStdio._read_stream(reader, stream, 'stderr')
+    finally:
+        credential_scrub.release_control(control.key)
+
+    sent = _everything_sent(task_events, server_events, *logs) + repr(control.task._status_trace)
+    assert BLANK_ENDED.rstrip() not in sent and BLANK_ENDED[6:].rstrip() not in sent
+    # The line reached the status trace and the run log masked, so the search above read what was kept
+    assert ''.join(control.task._status_trace).endswith('***\n')
+    assert '***\\n' in '\n'.join(repr(call) for log in logs for call in log.append.call_args_list)
 
 
 @pytest.mark.asyncio
@@ -1102,7 +1240,7 @@ async def test_a_data_reply_masks_its_error_text_and_its_whole_answer_with_the_f
     from ai.modules.task import credential_scrub
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     credential_scrub.register_values(control.key, [HANDED_OUT])
     stamp = {'_caller': {'controlId': control.key}}
@@ -1139,7 +1277,7 @@ async def test_a_released_controls_values_mask_its_engines_last_lines_until_the_
     from ai.modules.task.types import EngineState
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     _capture(ts)
     _unlogged(engine)
@@ -1164,7 +1302,7 @@ async def test_a_released_hold_on_a_stopped_engine_drops_the_ended_controls_valu
     from ai.modules.task.types import EngineState
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     credential_scrub.register_values(control.key, [HANDED_OUT])
     control.task.state = EngineState.STOPPED
 
@@ -1186,7 +1324,7 @@ async def test_a_running_engine_keeps_an_ended_controls_values_past_the_answer_t
     from ai.modules.task.types import EngineState
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     engine.state = EngineState.RUNNING
     answered = asyncio.Event()
@@ -1225,7 +1363,7 @@ async def test_a_slot_a_request_still_holds_masks_its_teardown_after_the_release
     from ai.modules.task.types import EngineState
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     engine.state = EngineState.RUNNING
     _capture(ts)
@@ -1282,7 +1420,7 @@ async def _ended_with_its_release_sent(monkeypatch):
     from ai.modules.task.types import EngineState
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     engine.state = EngineState.RUNNING
     broadcasts = _capture(ts)
@@ -1366,7 +1504,7 @@ async def test_what_a_fetch_hands_out_comes_back_masked_in_that_controls_engine_
 
     password = 'placeholder-write-password-42'
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     task_events, server_events = _capture(ts)
     logs = _logged(engine)

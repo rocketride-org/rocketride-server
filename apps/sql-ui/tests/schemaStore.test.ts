@@ -70,7 +70,7 @@ function endpointFor(key: string): SqlEndpoint {
 		pipelineName: 'Pipeline A',
 		nodeId: key,
 		nodeName: 'Orders DB',
-		provider: 'db_postgres',
+		provider: 'rocketride.db_postgres',
 	};
 }
 

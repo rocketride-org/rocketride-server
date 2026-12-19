@@ -60,6 +60,7 @@ import { createDevPreviewPage } from './session/devPreviewPage';
 import { builderSession, HELD_MESSAGE, type WebDevSession } from './session/devSession';
 import { answerPreviewMessage } from './session/previewHandshake';
 import { appPrefsStore } from '../devtools/devToolPins';
+import { useRocketMode } from '../mode/rocketMode';
 
 // =============================================================================
 // STYLES
@@ -189,6 +190,9 @@ const AppBuilderProvider: React.FC<{
 }> = ({ uri, folder }) => {
 	const { client, isConnected } = useShellConnection();
 	const appId = uri.slice('app:'.length);
+	// Builder mode is for building by talking to the agent: the document is the
+	// running app alone. The screen keeps its preview mounted across a switch.
+	const previewOnly = useRocketMode().mode === 'builder';
 
 	// ── Resolve the working copy ─────────────────────────────────────────
 	const [stored, setStored] = useState<StoredApp | null | undefined>(undefined);
@@ -472,6 +476,7 @@ const AppBuilderProvider: React.FC<{
 			<AppBuilderScreen
 				host={host}
 				app={app}
+				previewOnly={previewOnly}
 				previewPane={
 					<PreviewSurface
 						liveUrl={liveUrl}

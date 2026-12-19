@@ -39,7 +39,7 @@ Pipeline Architecture:
     from input connections through processing components to output destinations.
     Each component:
     - Has a unique ID within the pipeline
-    - Specifies a provider type (webhook, ai_chat, response, etc.)
+    - Specifies a provider: the node's full name (rocketride.webhook, rocketride.llm_openai, etc.)
     - Contains provider-specific configuration
     - Declares input connections from other components
     - Processes data and passes results to connected components
@@ -51,7 +51,7 @@ Data Flow Model:
     - 'lane': Named output lane from the source component
 
     Example flow:
-    webhook (source) --> [lane: 'output'] --> ai_chat --> [lane: 'answer'] --> response
+    webhook (source) --> [lane: 'questions'] --> llm_openai --> [lane: 'answers'] --> response_answers
 
 Usage:
     from rocketride.types import PipelineComponent, PipelineConfig
@@ -64,20 +64,20 @@ Usage:
         'components': [
             {
                 'id': 'webhook_input',
-                'provider': 'webhook',
-                'config': {'path': '/api/data'}
+                'provider': 'rocketride.webhook',
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'}
             },
             {
                 'id': 'ai_processor',
-                'provider': 'ai_chat',
-                'config': {'model': 'gpt-4'},
-                'input': [{'from': 'webhook_input', 'lane': 'output'}]
+                'provider': 'rocketride.llm_openai',
+                'config': {'model': 'gpt-4o'},
+                'input': [{'from': 'webhook_input', 'lane': 'questions'}]
             },
             {
                 'id': 'output',
-                'provider': 'response',
-                'config': {},
-                'input': [{'from': 'ai_processor', 'lane': 'answer'}]
+                'provider': 'rocketride.response_answers',
+                'config': {'laneName': 'answers'},
+                'input': [{'from': 'ai_processor', 'lane': 'answers'}]
             }
         ]
     }
@@ -158,7 +158,7 @@ class PipelineComponent(TypedDict, total=False):
     """
 
     id: str  # Unique identifier for this component within the pipeline - REQUIRED
-    provider: str  # Component type/provider (e.g., 'webhook', 'response', 'ai_chat') - REQUIRED
+    provider: str  # The node's full name (e.g., 'rocketride.webhook', 'rocketride.llm_openai') - REQUIRED
     config: dict[str, Any]  # Component-specific configuration parameters - REQUIRED
     name: str  # Human-readable component name
     description: str  # Component description for documentation

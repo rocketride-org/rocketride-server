@@ -86,7 +86,9 @@ function makeBuildJarAction(options = {}) {
 
 			await setState('parse.srcHash', null);
 
-			// includeScope=runtime skips the log4j jars rocketride-core ships
+			// includeScope=runtime skips the log4j jars rocketride-core ships.
+			// skipTests: `package` runs the jar's tests on its way, and a build is
+			// no test run. parse:test-jar runs them (engine:run-parsetest)
 			await execMaven(
 				[
 					'clean',
@@ -94,6 +96,7 @@ function makeBuildJarAction(options = {}) {
 					'package',
 					'dependency:copy-dependencies',
 					'-DincludeScope=runtime',
+					'-DskipTests',
 					'-q',
 					`-Drocketride.build.dir=${BUILD_DIR}`,
 				],
