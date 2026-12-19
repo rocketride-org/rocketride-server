@@ -326,6 +326,19 @@ async def test_handler_refusal_reaches_the_task_verbatim(task_side, commands):
     await client.disconnect()
 
 
+async def test_handler_refusal_already_prefixed_with_command_is_not_doubled(task_side, commands):
+    async def handler(task, arguments, data):
+        raise ChannelRefused('credential.get: not_declared: the node does not declare this credential type')
+
+    commands('credential.get', handler)
+    task, client = await _connect(task_side)
+
+    with pytest.raises(ChannelError) as info:
+        await ask('credential.get', {'node': 'n1', 'type': 'openai'})
+    assert str(info.value) == 'credential.get: not_declared: the node does not declare this credential type'
+    await client.disconnect()
+
+
 async def test_hung_handler_is_cut_by_the_timeout(task_side, commands, monkeypatch):
     monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
 
