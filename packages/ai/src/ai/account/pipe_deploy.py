@@ -1013,17 +1013,49 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
         PermissionError: Unauthenticated.
         Exception: A failing publish table, propagated (never read as "no pipes").
     """
-    # Step 1: the caller's own rungs, then the store's rows
-    own = await own_pipe_publications(account, account_info)
+    if account_info is None:
+        raise PermissionError('Not authenticated')
     org_id, _ = _org_of(account_info)
+    user_id = str(getattr(account_info, 'userId', '') or '')
+    probe = teams_to_probe(account_info)
     endpoints = getattr(account_info, 'endpoints', None)
-    public = await account.publish_list(org_id, 'pipe', [audience_fields(PUBLIC_AUDIENCE)])
 
-    # Step 2: each pipe once, at the rung that answers it. A stray duplicate
-    # public row goes to the lowest publisher org, the app walk's tie rule
-    picks: List[Tuple[str, str, int, str]] = [(e['pipe'], org_id, int(e['version']), e['rung']) for e in own]
-    seen = {pick[0] for pick in picks}
-    for row in sorted(public, key=lambda r: str(r.get('orgId') or '')):
+    # Step 1: caller's own rungs + the store's @public rung in one publish_list read
+    slots: List[Tuple[str, str]] = []
+    if org_id:
+        if user_id:
+            slots.append(('me', user_audience(user_id)))
+        slots.extend(('team', team_audience(t)) for t in probe)
+        slots.append(('org', org_audience(org_id)))
+    audiences = [audience_fields(slot) for _, slot in slots] + [audience_fields(PUBLIC_AUDIENCE)]
+    rows = await account.publish_list(org_id, 'pipe', audiences)
+
+    # Step 2: each pipe once, at the rung that answers it — own rungs in ladder
+    # order first, then @public (tie-broken on lowest publisher org).
+    own_by_slot: Dict[str, List[Dict[str, Any]]] = {}
+    public_rows: List[Dict[str, Any]] = []
+    for row in rows:
+        slot = _slot_of(row)
+        if slot == PUBLIC_AUDIENCE:
+            public_rows.append(row)
+        elif org_id and str(row.get('orgId') or org_id) == org_id and _serves(row, public=False):
+            own_by_slot.setdefault(slot, []).append(row)
+
+    picks: List[Tuple[str, str, int, str]] = []
+    seen: set = set()
+    for rung, slot in slots:
+        group: List[Tuple[str, str, int, str, str]] = []
+        for row in own_by_slot.get(slot, []):
+            pipe_name = _name_of(row)
+            if not pipe_name or pipe_name in seen or not _in_scope(endpoints, pipe_name):
+                continue
+            seen.add(pipe_name)
+            snap = row.get('snapshot') if isinstance(row.get('snapshot'), dict) else {}
+            display = str(snap.get('name') or pipe_name)
+            group.append((pipe_name, org_id, int(row['version']), rung, display))
+        group.sort(key=lambda g: (g[4].lower(), g[0]))
+        picks.extend((p, o, v, r) for p, o, v, r, _ in group)
+    for row in sorted(public_rows, key=lambda r: str(r.get('orgId') or '')):
         pipe_name = _name_of(row)
         if not pipe_name or pipe_name in seen or not _serves(row, public=True):
             continue

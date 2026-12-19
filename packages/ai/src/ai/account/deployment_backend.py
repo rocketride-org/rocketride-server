@@ -55,6 +55,8 @@ import hashlib
 import json
 import time
 import unicodedata
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
 
 from rocketlib import error
@@ -427,6 +429,13 @@ def delete_block_of(entry: Dict[str, Any], pins: List[Dict[str, Any]]) -> str:
     if str(build.get('status') or '') in _BUILD_IN_FLIGHT:
         return f'v{version} is still building; wait for the build to finish'
     return ''
+
+
+# Per-request read snapshot for FileDeploymentBackend (keyed by backend
+# instance -> [active, project_ids_by_org, meta_by_org_project]). Always None
+# outside ``read_snapshot()``; cleared and marked inactive on exit so detached
+# child tasks that inherited the ContextVar cannot read stale metas.
+_READ_SNAPSHOT: ContextVar[Optional[Dict[Any, List[Any]]]] = ContextVar('_deployment_read_snapshot', default=None)
 
 
 class FileDeploymentBackend:
@@ -1807,6 +1816,40 @@ class FileDeploymentBackend:
     # INTERNAL
     # =========================================================================
 
+    @contextmanager
+    def read_snapshot(self):
+        """Cache ``_project_ids`` and ``_read_meta`` for the duration of one request.
+
+        Eliminates repeated full-org meta scans when a single handler (such as
+        ``rrext_public_catalog``) runs multiple read queries over the same
+        deployment tree. Mutations inside the block invalidate their entries.
+        """
+        current = _READ_SNAPSHOT.get()
+        existing = current.get(self) if current is not None else None
+        if existing is not None and existing[0]:
+            yield
+            return
+        entry: List[Any] = [True, {}, {}]
+        updated = dict(current) if current is not None else {}
+        updated[self] = entry
+        token = _READ_SNAPSHOT.set(updated)
+        try:
+            yield
+        finally:
+            entry[0] = False
+            entry[1].clear()
+            entry[2].clear()
+            _READ_SNAPSHOT.reset(token)
+
+    def _snapshot_caches(
+        self,
+    ) -> Optional[Tuple[Dict[str, List[str]], Dict[Tuple[str, str], Optional[Dict[str, Any]]]]]:
+        current = _READ_SNAPSHOT.get()
+        entry = current.get(self) if current is not None else None
+        if entry is None or not entry[0]:
+            return None
+        return entry[1], entry[2]
+
     def _meta_path(self, org_id: str, project_id: str) -> str:
         """Physical path of a project's meta record."""
         return f'orgs/{org_id}/files/.deployments/{project_id}/meta.json'
@@ -1823,13 +1866,20 @@ class FileDeploymentBackend:
         listing is never reported empty because the store was down, the same
         rule ``_read_meta`` keeps for one project.
         """
+        snap = self._snapshot_caches()
+        if snap is not None and org_id in snap[0]:
+            return list(snap[0][org_id])
         try:
             dirs = await self._store.list_entries(
                 self._deployments_prefix(org_id), recursive=False, include_files=False
             )
         except StorageNotFoundError:
-            return []
-        return [d.rstrip('/').rsplit('/', 1)[-1] for d in dirs]
+            ids: List[str] = []
+        else:
+            ids = [d.rstrip('/').rsplit('/', 1)[-1] for d in dirs]
+        if snap is not None:
+            snap[0][org_id] = ids
+        return list(ids)
 
     @staticmethod
     def _other_name_of(meta: Any, project_id: str) -> str:
@@ -1853,23 +1903,33 @@ class FileDeploymentBackend:
 
     async def _read_meta(self, org_id: str, project_id: str) -> Optional[Dict[str, Any]]:
         """Load and shape-check a project's meta.json; None when absent, or when the file is another name's."""
+        snap = self._snapshot_caches()
+        key = (org_id, project_id)
+        if snap is not None and key in snap[1]:
+            return snap[1][key]
         # Only a MISSING file is 'no project'; any other storage failure
         # propagates, so a name is never reported unpublished because the
         # store was down (the resolver's row source reads through here)
         try:
             data = await self._store.read_file(self._meta_path(org_id, project_id))
         except StorageNotFoundError:
+            if snap is not None:
+                snap[1][key] = None
             return None
         try:
             meta = json.loads(data)
             # The file at this name's path belongs to a name the volume folds onto it: this name has no
             # registry, exactly as on a volume that keeps the two apart
             if self._other_name_of(meta, project_id):
-                return None
-            return self._normalize_meta(meta, org_id, project_id)
+                result = None
+            else:
+                result = self._normalize_meta(meta, org_id, project_id)
         except Exception as e:
             error(f'deployments: corrupt meta for {org_id}/{project_id}: {e}')
-            return None
+            result = None
+        if snap is not None:
+            snap[1][key] = result
+        return result
 
     def _normalize_meta(self, meta: Dict[str, Any], org_id: str, project_id: str) -> Dict[str, Any]:
         """Shape a meta for this backend, folding a pre-C.17 file's team pointers into the publish map.
@@ -1994,6 +2054,10 @@ class FileDeploymentBackend:
                     await self._store.write_file(path, json.dumps(meta, indent=1))
                 else:
                     await self._store.write_file_atomic(path, json.dumps(meta, indent=1), expected_version=cas_version)
+                snap = self._snapshot_caches()
+                if snap is not None:
+                    snap[0].pop(org_id, None)
+                    snap[1].pop((org_id, project_id), None)
                 return result
             except VersionMismatchError as e:
                 last = e

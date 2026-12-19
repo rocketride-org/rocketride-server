@@ -33,6 +33,7 @@
 import asyncio
 import os
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
@@ -1166,6 +1167,28 @@ class AccountBase(ABC):
         async with self._desktop_lock(org_id, user_id):
             return await self._desktop_backend().read(org_id, user_id) or []
 
+    async def _desktop_app_ids_if_stored(self, user_id: str, org_id: str) -> Optional[list]:
+        """Return the stored desktop list, or None when the user has not been seeded yet."""
+        async with self._desktop_lock(org_id, user_id):
+            return await self._desktop_backend().read(org_id, user_id)
+
+    @contextmanager
+    def _deployments_read_snapshot(self):
+        """Scope a per-request read snapshot on the file deployment backend when available."""
+        backend = getattr(self, '_deployments_backend', None)
+        if backend is None:
+            try:
+                backend = self._deployment_backend()
+            except Exception:
+                yield
+                return
+        snap = getattr(backend, 'read_snapshot', None)
+        if snap is None:
+            yield
+            return
+        with snap():
+            yield
+
     async def decorate_desktop(
         self, user_id: str, org_id: str, apps: list, inventory: Optional[list] = None, seed: bool = True
     ) -> list:
@@ -1893,30 +1916,42 @@ class AccountBase(ABC):
         args = request.get('arguments') or {}
         offset = args.get('offset', 0)
         limit = min(args.get('limit', 20), 100)
-        apps = await self.get_public_apps()
         info = getattr(conn, '_account_info', None)
         user_id = getattr(info, 'userId', None) if info else None
-        if user_id:
-            # The agents beside the apps, signed in only (the pipe feed's
-            # rule). They never seed a first desktop: the seed below is the
-            # app inventory alone.
-            apps = apps + await self.catalog_pipes(info)
-            # The public rung is a SUBSET of what the caller can reach: a
-            # first desktop seeded from it would leave the team-only apps
-            # off, so the seed is the caller's whole reachable inventory.
-            org = getattr(info, 'organization', None)
-            orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
-            try:
-                inventory = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
-                await self.decorate_desktop(user_id, self._org_id_of(info), apps, inventory)
-            except InventoryUnavailableError:
-                # The registry did not answer: membership from the stored
-                # desktop (or none), and no first desktop written.
-                await self.decorate_desktop(user_id, self._org_id_of(info), apps, seed=False)
-        else:
-            for entry in apps:
-                entry['appStatus'] = 'auth'
-                entry['onDesktop'] = False
+        with self._deployments_read_snapshot():
+            apps = await self.get_public_apps()
+            if user_id:
+                # The agents beside the apps, signed in only (the pipe feed's
+                # rule). They never seed a first desktop: the seed below is the
+                # app inventory alone.
+                apps = apps + await self.catalog_pipes(info)
+                org_id = self._org_id_of(info)
+                # Only assemble the full user inventory when the desktop has not
+                # been seeded yet; once a stored desktop exists, reading it
+                # avoids an extra full-org app scan on every catalog call.
+                stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                if stored is not None:
+                    desktop = set(stored)
+                    for entry in apps:
+                        entry['appStatus'] = 'free'
+                        entry['onDesktop'] = entry.get('id') in desktop
+                else:
+                    # The public rung is a SUBSET of what the caller can reach: a
+                    # first desktop seeded from it would leave the team-only apps
+                    # off, so the seed is the caller's whole reachable inventory.
+                    org = getattr(info, 'organization', None)
+                    orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
+                    try:
+                        inventory = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
+                        await self.decorate_desktop(user_id, org_id, apps, inventory)
+                    except InventoryUnavailableError:
+                        # The registry did not answer: membership from the stored
+                        # desktop (or none), and no first desktop written.
+                        await self.decorate_desktop(user_id, org_id, apps, seed=False)
+            else:
+                for entry in apps:
+                    entry['appStatus'] = 'auth'
+                    entry['onDesktop'] = False
         # Shell-compatibility narrowing, shape parity with SaaS.
         shell = args.get('shell')
         if shell:

@@ -619,11 +619,17 @@ class Account(AccountBase):
         from ai.account.app_deploy import resolve_app_pins
 
         try:
-            # Snapshot 'public' flags live on the binding rows; the walk
-            # output does not carry them, so read both and subtract.
-            rows = await self.publish_list('local', 'app', [{'type': 'public', 'id': ''}])
-            hidden = {r.get('appId') for r in rows if (r.get('snapshot') or {}).get('public', True) is False}
-            entries = [e for e in await resolve_app_pins('local', None, []) if e.get('id') not in hidden]
+            # Snapshot 'public' flags live on the binding rows; fetch once for
+            # both the hidden filter and the pin walk.
+            audiences = [{'type': 'public', 'id': ''}, {'type': 'org', 'id': 'local'}]
+            rows = await self.publish_list('local', 'app', audiences)
+            hidden = {
+                r.get('appId')
+                for r in rows
+                if (r.get('audience') or {}).get('type') == 'public'
+                and (r.get('snapshot') or {}).get('public', True) is False
+            }
+            entries = [e for e in await resolve_app_pins('local', None, [], rows=rows) if e.get('id') not in hidden]
         except Exception as exc:
             debug(f'[oss] public app resolution failed: {exc}')
             entries = []

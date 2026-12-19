@@ -2101,7 +2101,11 @@ def _row_block_of(row: Dict[str, Any], review_ladder: bool) -> str:
 
 
 async def resolve_app_pins(
-    org_id: str, user_id: Optional[str], team_ids: List[str], strict: bool = False
+    org_id: str,
+    user_id: Optional[str],
+    team_ids: List[str],
+    strict: bool = False,
+    rows: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Resolves the caller's published apps via the scope walk over the binding
@@ -2130,18 +2134,19 @@ async def resolve_app_pins(
     """
     from ai.account import account
 
-    audiences: List[Dict[str, str]] = [{'type': 'public', 'id': ''}]
-    audiences += [{'type': 'org', 'id': org_id}] if org_id else []
-    audiences += [{'type': 'team', 'id': tid} for tid in team_ids]
-    if user_id:
-        audiences.append({'type': 'user', 'id': user_id})
-    try:
-        rows = await account.publish_list(org_id, 'app', audiences)
-    except Exception as exc:
-        debug(f'[app_deploy] publish_list failed: {exc}')
-        if strict:
-            raise InventoryUnavailableError(f'publish registry unavailable: {exc}') from exc
-        return []
+    if rows is None:
+        audiences: List[Dict[str, str]] = [{'type': 'public', 'id': ''}]
+        audiences += [{'type': 'org', 'id': org_id}] if org_id else []
+        audiences += [{'type': 'team', 'id': tid} for tid in team_ids]
+        if user_id:
+            audiences.append({'type': 'user', 'id': user_id})
+        try:
+            rows = await account.publish_list(org_id, 'app', audiences)
+        except Exception as exc:
+            debug(f'[app_deploy] publish_list failed: {exc}')
+            if strict:
+                raise InventoryUnavailableError(f'publish registry unavailable: {exc}') from exc
+            return []
 
     # Precedence: sorted so each app id's winner lands LAST and the blind
     # dict-overwrite below keeps it (see precedence_sorted).

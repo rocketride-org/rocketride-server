@@ -555,7 +555,14 @@ def _catalog_account(own_rows, public_rows, versions):
     account = AsyncMock()
 
     async def publish_list(org_id, kind, audiences):
-        return list(public_rows) if audiences == [PUBLIC] else list(own_rows)
+        has_public = PUBLIC in audiences
+        has_own = any(a != PUBLIC for a in audiences)
+        out = []
+        if has_own:
+            out.extend(own_rows)
+        if has_public:
+            out.extend(public_rows)
+        return out
 
     async def deployments_versions(org_id, name):
         found = versions.get((org_id, name))
@@ -646,8 +653,9 @@ async def test_the_catalog_reads_the_registry_once_for_the_whole_listing():
 
     entries = await pipe_deploy_mod.catalog_pipe_entries(account, _caller())
 
-    # Seven pipes listed through one read of the registry
+    # Seven pipes listed through one publish_list and one batched registry read
     assert len(entries) == 7
+    account.publish_list.assert_awaited_once()
     account.deployments_version_entries.assert_awaited_once()
     account.deployments_versions.assert_not_awaited()
     (wanted,) = account.deployments_version_entries.await_args.args

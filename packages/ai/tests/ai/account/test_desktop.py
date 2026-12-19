@@ -1102,3 +1102,80 @@ async def test_a_removed_agent_that_cannot_be_resolved_costs_its_entry_never_the
     apps = await _push_once(monkeypatch, acct, (BOT,))
 
     assert [a['id'] for a in apps] == ['rocketride.playground', 'rocketride.sql']
+
+
+@pytest.mark.asyncio
+async def test_oss_handle_public_scans_each_meta_at_most_once(monkeypatch):
+    """R01-C07-02-b1: authenticated rrext_public_catalog reads each project's meta.json once."""
+    from ai.account.oss import Account
+
+    store = MemoryStore()
+    backend = FileDeploymentBackend(store)
+    actor = {'userId': 'local', 'display': 'Local', 'email': ''}
+    for i in range(4):
+        pid = f'rocketride.pipe{i}'
+        entry = await backend.publish(
+            'local',
+            pid,
+            {
+                'schema': 2,
+                'project_id': f'pipe{i}',
+                'name': f'Pipe {i}',
+                'source': 'w1',
+                'components': [
+                    {
+                        'id': 'w1',
+                        'provider': 'rocketride.webhook',
+                        'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+                    }
+                ],
+            },
+            actor,
+            metadata={'kind': 'pipe', 'manifest': {'listed': True, 'name': f'Pipe {i}', 'mode': 'free', 'tagline': 't'}},
+            state='ready',
+        )
+        await backend.publish_set(
+            'local', 'pipe', pid, {'type': 'public', 'id': ''}, entry['version'], {'name': f'Pipe {i}'}, actor
+        )
+
+    acct = Account.__new__(Account)
+    acct._desktop_backend_instance = FileDesktopBackend(MemoryStore())
+    acct._deployments_backend = backend
+    await acct._desktop_backend().write('local', 'local', ['rocketride.playground'])
+
+    # Patch the global account singleton used by resolve_app_pins
+    import ai.account as account_pkg
+
+    monkeypatch.setattr(account_pkg, 'account', acct)
+
+    read_counts: Dict[str, int] = {}
+    orig_read = store.read_file
+
+    async def counting_read(path: str):
+        if path.endswith('/meta.json'):
+            read_counts[path] = read_counts.get(path, 0) + 1
+        return await orig_read(path)
+
+    monkeypatch.setattr(store, 'read_file', counting_read)
+
+    # Confirm get_apps_for_user is skipped when desktop is already seeded
+    get_apps_calls = 0
+    orig_get_apps = acct.get_apps_for_user
+
+    async def spy_get_apps(*a, **kw):
+        nonlocal get_apps_calls
+        get_apps_calls += 1
+        return await orig_get_apps(*a, **kw)
+
+    monkeypatch.setattr(acct, 'get_apps_for_user', spy_get_apps)
+
+    from types import SimpleNamespace
+
+    conn = _conn()
+    conn._account_info = SimpleNamespace(
+        userId='local', organization={'id': 'local', 'teams': []}, teamOrder=[], endpoints=None
+    )
+    result = await acct.handle_public(conn, {'command': 'rrext_public_catalog', 'arguments': {'limit': 20}})
+    assert result['body']['total'] == 4
+    assert get_apps_calls == 0
+    assert read_counts and max(read_counts.values()) == 1
