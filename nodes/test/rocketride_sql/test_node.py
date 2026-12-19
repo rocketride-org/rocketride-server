@@ -64,7 +64,7 @@ TOOLS = ('get_data', 'get_schema', 'get_sql', 'execute', 'begin', 'commit', 'rol
 
 def _resolved(conn_config):
     """Resolve a stored rocketride_sql config exactly as the node's IGlobal does."""
-    return resolveConfig(rocketlib.getServiceSchema('rocketride_sql'), conn_config)
+    return resolveConfig(rocketlib.getServiceSchema('rocketride.rocketride_sql'), conn_config)
 
 
 def _query_error(kind, message):
@@ -80,36 +80,6 @@ def _query_error(kind, message):
 # ---------------------------------------------------------------------------
 # A fake door: the gateway's operations on SQLite
 # ---------------------------------------------------------------------------
-
-
-class _Pages(list):
-    """The gateway's cursor as the node sees it: its pages, iterable, and a context manager that closes it."""
-
-    columns: list = []
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
-class _OverflowingPages:
-    """A cursor the gateway opened and then cannot serve: its first page holds a row over the 64 MiB page cap."""
-
-    columns: list = []
-
-    def __init__(self, sentence):
-        self.sentence = sentence
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def __iter__(self):
-        raise _query_error('overflow', self.sentence)
 
 
 def _raises(exc):
@@ -153,26 +123,18 @@ class SqliteDatabase:
     def execute(self, sql, params=None, *, row_mode='object', max_rows=25000, timeout=300):
         return {'columns': [], **self._run(lambda: self.pipe.execute(sql, params, row_mode, max_rows))}
 
-    def read(self, sql, params=None, *, max_rows=250, timeout=30, generated=False):
+    def read(self, sql, params=None, *, max_rows=250, timeout=30, generated=False, cut=False):
         def run():
             if generated and self.pipe.in_transaction:
                 raise GeneratedQueryInTransactionError('refused')
             with self.pipe.discarded() as conn:
-                return _run_statement(conn, sql, params, 'object', max_rows)
+                # cut: a longer result is answered as its first max_rows rows, as the gateway does
+                return _run_statement(conn, sql, params, 'object', 10**9 if cut else max_rows)
 
-        return {'columns': [], **self._run(run)}
-
-    def cursor(self, sql, params=None, *, generated=False, row_mode='object', timeout=30, page_rows=25000):
-        """The gateway's cursor: one statement read once, handed back in pages of ``page_rows``."""
-
-        def run():
-            if generated and self.pipe.in_transaction:
-                raise GeneratedQueryInTransactionError('refused')
-            with self.pipe.discarded() as conn:
-                return _run_statement(conn, sql, params, row_mode, 10**9)['rows']
-
-        rows = self._run(run)
-        return _Pages([rows[i : i + page_rows] for i in range(0, len(rows), page_rows)])
+        result = self._run(run)
+        if cut:
+            result = {**result, 'rows': result['rows'][:max_rows]}
+        return {'columns': [], **result}
 
     def explain(self, sql, *, generated=False):
         return {'valid': True, 'error': None}
@@ -277,7 +239,7 @@ def test_the_iglobal_holds_only_the_settings():
     """Before the database door it built an engine from the env DSN and reflected the schema; now the settings alone."""
     glb = IGlobal.__new__(IGlobal)
     glb.glb = SimpleNamespace(
-        logicalType='rocketride_sql',
+        logicalType='rocketride.rocketride_sql',
         connConfig={'table': ' widgets ', 'max_attempts': 3, 'db_description': ' sales ', 'allow_execute': True},
     )
     glb.beginGlobal()
@@ -464,7 +426,7 @@ def test_the_tools_answer_typed_door_rows_as_they_did_on_the_nodes_own_connectio
         in_transaction=False,
         dialect=lambda: 'postgresql',
         execute=lambda sql, params=None, **kwargs: {'columns': list(typed), 'rows': [dict(typed)], 'affected_rows': 0},
-        cursor=lambda sql, params=None, **kwargs: _Pages([[dict(typed)]]),
+        read=lambda sql, params=None, **kwargs: {'columns': list(typed), 'rows': [dict(typed)], 'affected_rows': 0},
         explain=lambda sql, **kwargs: {'valid': True, 'error': None},
     )
     inst = _node(door)
@@ -480,8 +442,7 @@ def test_get_data_returns_its_limit_of_a_result_the_model_left_unlimited_and_say
     """``get_data {"question":"list all orders","limit":25000}`` on 30,000 rows, the model writing no LIMIT.
 
     The tool's limit is applied whatever the query says: 25,000 rows come back and ``truncated`` says there were
-    more. The door's cursor is read only to one row past the limit, then closed: its pages are at most 25,000 rows,
-    so the second is read and cut.
+    more. The door is asked once, for one row past the limit, and for a cut of anything longer.
     """
     with door.engine.connect() as conn:
         conn.exec_driver_sql('CREATE TABLE orders (id INTEGER PRIMARY KEY, item TEXT)')
@@ -490,15 +451,14 @@ def test_get_data_returns_its_limit_of_a_result_the_model_left_unlimited_and_say
     inst = _node(door, table='orders')
     inst._sqlSession()
     database = door.scoped[0]
-    served = []
-    real_cursor = database.cursor
+    asked = []
+    real_read = database.read
 
-    def paging_cursor(*args, **kwargs):
-        pages = real_cursor(*args, **kwargs)
-        served.extend(len(page) for page in pages)
-        return pages
+    def recording_read(*args, **kwargs):
+        asked.append((kwargs.get('max_rows'), kwargs.get('cut')))
+        return real_read(*args, **kwargs)
 
-    database.cursor = paging_cursor
+    database.read = recording_read
     inst._buildSQLQueryOnce = lambda question_text, **kwargs: {
         'isValid': True,
         'query': 'SELECT id, item FROM orders ORDER BY id',
@@ -512,19 +472,19 @@ def test_get_data_returns_its_limit_of_a_result_the_model_left_unlimited_and_say
         'id': 25000,
         'item': 'item 25000',
     }
-    assert served == [25000, 5000]
+    assert asked == [(25001, True)]
 
 
 def test_get_data_answers_a_result_the_door_cannot_page_as_a_failed_query(door):
-    """One row over the cursor's 64 MiB page cap gives {valid: false, error: <the gateway's sentence>}.
+    """A result over one reply's size gives {valid: false, error: <the gateway's sentence>}.
 
     A database failure answers get_data with {valid: false}; the overflow now does too, in its own words. Fails
     before this change: the overflow was a bare RuntimeError, not a database failure, so get_data raised.
     """
-    sentence = 'a row of this result is over the 64 MiB page limit'
+    sentence = 'the result is larger than one reply may hold'
     inst = _node(door)
     inst._sqlSession()
-    door.scoped[0].cursor = lambda *args, **kwargs: _OverflowingPages(sentence)
+    door.scoped[0].read = _raises(_query_error('overflow', sentence))
     inst._buildSQLQueryOnce = lambda question_text, **kwargs: {'isValid': True, 'query': 'SELECT v FROM t'}
     assert inst.get_data({'question': 'everything'}) == {
         'valid': False,
@@ -536,10 +496,10 @@ def test_get_data_answers_a_result_the_door_cannot_page_as_a_failed_query(door):
 
 def test_the_questions_lane_writes_the_overflow_sentence(door):
     """On the questions lane the overflow is written as the failed question's message, never a raise."""
-    sentence = 'a row of this result is over the 64 MiB page limit'
+    sentence = 'the result is larger than one reply may hold'
     inst = _node(door)
     inst._sqlSession()
-    door.scoped[0].cursor = lambda *args, **kwargs: _OverflowingPages(sentence)
+    door.scoped[0].read = _raises(_query_error('overflow', sentence))
     inst._buildSQLQueryOnce = lambda question_text, **kwargs: {'isValid': True, 'query': 'SELECT v FROM t'}
     written = {}
     inst.instance = SimpleNamespace(
@@ -740,14 +700,14 @@ def test_a_scope_the_door_would_refuse_is_a_validation_error(syntax_only):
     by a value the pattern takes.
     """
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': 'nonsense'})
+    v.glb = SimpleNamespace(logicalType='rocketride.rocketride_sql', connConfig={'scope': 'nonsense'})
     with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
         v.validateConfig(syntax_only)
 
     # A validator of its own: a control's config is resolved once and kept (IGlobalBase.config), so a second glb
     # on the same validator would be judged by the first one's view
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': 'org'})
+    v.glb = SimpleNamespace(logicalType='rocketride.rocketride_sql', connConfig={'scope': 'org'})
     with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
         v.validateConfig(syntax_only)
 
@@ -756,7 +716,7 @@ def test_a_scope_the_door_would_refuse_is_a_validation_error(syntax_only):
     # trimmed name, so the two disagreed about a padded name (below) until the leaf's length was taken
     # off. The resolver's own 1,024-character cap still bounds what a pattern is searched over.
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + 'a' * 65})
+    v.glb = SimpleNamespace(logicalType='rocketride.rocketride_sql', connConfig={'scope': '@' + 'a' * 65})
     with pytest.raises(ConfigError, match='at most 64 characters'):
         v.validateConfig(syntax_only)
 
@@ -764,12 +724,14 @@ def test_a_scope_the_door_would_refuse_is_a_validation_error(syntax_only):
     # 86 raw code points, so the leaf's old maxLength of 65 refused it before the name rule could trim
     # it -- a configuration that resolved before this PR and must still resolve.
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + ' ' * 20 + 'a' * 64 + '	'})
+    v.glb = SimpleNamespace(
+        logicalType='rocketride.rocketride_sql', connConfig={'scope': '@' + ' ' * 20 + 'a' * 64 + '	'}
+    )
     v.validateConfig(syntax_only)
 
     # A value past the resolver's search cap is refused on its length, which is the only length left
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + 'a' * 1100})
+    v.glb = SimpleNamespace(logicalType='rocketride.rocketride_sql', connConfig={'scope': '@' + 'a' * 1100})
     with pytest.raises(ConfigError, match='at most 1024 characters'):
         v.validateConfig(syntax_only)
 
@@ -778,5 +740,5 @@ def test_a_scope_the_door_would_refuse_is_a_validation_error(syntax_only):
 def test_the_validator_checks_the_config_and_never_connects(scope):
     """Config only: a scope word passes, and no driver or DSN is touched."""
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': scope})
+    v.glb = SimpleNamespace(logicalType='rocketride.rocketride_sql', connConfig={'scope': scope})
     v.validateConfig()

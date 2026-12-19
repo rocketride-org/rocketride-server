@@ -57,14 +57,20 @@ const ENGINE = path.join(SERVER_DIR, 'engine');
 // The doors' tests. Measured on the hosted Linux runner they were half of this suite's main pass (33 of 66
 // minutes) and most of its slow phase, and the doors serve three nodes (rocketride_sql, rocketride_vector,
 // rocketride_graph): they run with nodes:test-full, not with ai:test
-const DOORS_TESTS_DIR = path.join(TESTS_DIR, 'ai', 'egress', 'doors');
+const DOORS_TESTS_DIR = path.join(TESTS_DIR, 'ai', 'doors');
 
 // What each pytest action of this module runs: the folder it collects, the folders it leaves out, the marker
 // expression of its main pass, whether that pass measures coverage, and whether the tests marked `slow` follow,
 // each in a process of its own
 const SUITES = {
 	// ai:test: the quick tests
-	quick: { dir: TESTS_DIR, ignore: [DOORS_TESTS_DIR], markers: 'not slow and not full', coverage: true, slow: false },
+	quick: {
+		dir: TESTS_DIR,
+		ignore: [DOORS_TESTS_DIR],
+		markers: 'not slow and not full',
+		coverage: false,
+		slow: false,
+	},
 	// ai:test-full's own part: the tests marked `full`, and the ones marked `slow`
 	full: { dir: TESTS_DIR, ignore: [DOORS_TESTS_DIR], markers: 'full and not slow', coverage: false, slow: true },
 	// nodes:test-full's part: the doors' tests, their slow ones included
@@ -174,7 +180,7 @@ function makeRunPytestAction(options = {}, suiteName = 'quick') {
 
 			// The suite runs from dist/server, the engine's own environment. What this task
 			// builds is there, so a test missing it fails instead of skipping (RR_TEST_STRICT,
-			// tests/ai/egress/prerequisite.py; R357). The nodetest is not built here (an
+			// tests/ai/credentials/prerequisite.py; R357). The nodetest is not built here (an
 			// engine that was downloaded cannot build it): a test needing it skips when none
 			// is staged, and fails only when the one staged predates its case
 			const execOpts = { task, cwd: SERVER_DIR, env: { ...process.env, RR_TEST_STRICT: '1' } };

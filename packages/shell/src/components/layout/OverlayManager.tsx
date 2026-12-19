@@ -36,19 +36,16 @@ import { takeSettingsLink } from '../../util/settingsLink';
 // =============================================================================
 
 /** Shell overlay pages that render as modal dialogs over the client area.
- *  'environment' is LEGACY: Environment Variables is a Settings section now,
- *  so the id stays accepted (frozen `shell:openOverlay` vocabulary) but maps
- *  to the settings overlay at that section. */
+ *  'environment' stays in the type because the frozen `shell:openOverlay`
+ *  vocabulary and the Sidebar's `onOverlay` name it; stored environment
+ *  variables are removed, so a request for it opens nothing. */
 export type ShellOverlay = 'account' | 'settings' | 'environment' | null;
 
 /** Opaque overlay ids a guest app is allowed to request via `shell:openOverlay`. */
-const OPENABLE_OVERLAYS = ['account', 'settings', 'environment'] as const;
+const OPENABLE_OVERLAYS = ['account', 'settings'] as const;
 
 /** Type guard: is `id` a valid openable overlay id (not null/unknown)? */
-const isOpenableOverlay = (id: unknown): id is Exclude<ShellOverlay, null> => typeof id === 'string' && (OPENABLE_OVERLAYS as readonly string[]).includes(id);
-
-/** The Settings section id the legacy 'environment' overlay maps to. */
-const ENVIRONMENT_SECTION_ID = 'environment';
+const isOpenableOverlay = (id: unknown): id is (typeof OPENABLE_OVERLAYS)[number] => typeof id === 'string' && (OPENABLE_OVERLAYS as readonly string[]).includes(id);
 
 /** The Settings section id the legacy 'account' overlay maps to. */
 const ACCOUNT_SECTION_ID = 'account:profile';
@@ -127,13 +124,11 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 	/** Settings deep link: the nav section the NEXT settings open lands on. */
 	const [settingsSection, setSettingsSection] = useState<string | undefined>(undefined);
 
-	/** Overlay setter with the legacy mappings: 'environment' and 'account'
-	 *  open Settings at their sections (their own modals are gone). */
+	/** Overlay setter: 'account' opens Settings at its section (its own modal
+	 *  is gone); 'environment' opens nothing. */
 	const setOverlay = useCallback((id: ShellOverlay) => {
-		if (id === 'environment') {
-			setOverlayState('settings');
-			setSettingsSection(ENVIRONMENT_SECTION_ID);
-		} else if (id === 'account') {
+		if (id === 'environment') return;
+		if (id === 'account') {
 			setOverlayState('settings');
 			setSettingsSection(ACCOUNT_SECTION_ID);
 		} else {

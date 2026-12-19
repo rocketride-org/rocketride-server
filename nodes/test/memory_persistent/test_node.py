@@ -874,7 +874,7 @@ class TestRedisNamespace:
                 assert second.files.get_json(REDIS_NAMESPACE_PATH) == {'namespace': created}
 
             # 4. The file is the provider's own, inside the caller's .node-storage
-            assert (server.node_storage('user', 'alice') / REDIS_NAMESPACE_PATH).is_file()
+            assert (server.node_storage('user', 'alice', 'org-a') / REDIS_NAMESPACE_PATH).is_file()
 
 
 # =============================================================================
@@ -888,7 +888,7 @@ class TestIGlobalLifecycle:
     def test_the_state_branch_holds_nothing_on_the_control(self):
         """The default backend keeps its sessions in each binding's state: the IGlobal builds nothing."""
         iglobal = IGlobal()
-        iglobal._config_restricted = control_config('memory_persistent')
+        iglobal._config_restricted = control_config('rocketride.memory_persistent')
         iglobal.beginGlobal()
         assert iglobal.redis is None
         iglobal.endGlobal()
@@ -903,7 +903,7 @@ class TestIGlobalLifecycle:
         )
         iglobal = IGlobal()
         iglobal._config_restricted = control_config(
-            'memory_persistent', {'backend': 'redis', 'redis': {'redis_host': 'cache', 'redis_port': 6380}}
+            'rocketride.memory_persistent', {'backend': 'redis', 'redis': {'redis_host': 'cache', 'redis_port': 6380}}
         )
         iglobal.beginGlobal()
         assert built == [{'host': 'cache', 'port': 6380, 'password': None}]

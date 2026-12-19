@@ -2,12 +2,12 @@
   "components": [
     {
       "id": "webhook_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "name": "Web Hook",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "webhook"
+        "type": "rocketride.webhook"
       },
       "ui": {
         "position": {
@@ -20,7 +20,7 @@
     },
     {
       "id": "response_text_1",
-      "provider": "response_text",
+      "provider": "rocketride.response_text",
       "name": "Return Text",
       "config": {
         "laneName": "text"

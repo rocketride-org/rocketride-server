@@ -1,7 +1,7 @@
 {
 	"title": "Crustdata",
 	"version": "1.0.0",
-	"protocol": "tool_crustdata://",
+	"protocol": "rocketride.tool_crustdata://",
 	"classType": ["tool"],
 	"capabilities": ["invoke", "experimental"],
 	"register": "filter",

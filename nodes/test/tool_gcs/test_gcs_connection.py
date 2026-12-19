@@ -9,7 +9,7 @@ tool_gcs fetches its service account key when the pipeline starts and builds goo
 On the stand-in server: one fetch in beginGlobal, the key in the credentials
 the client is built with, a refused fetch fails beginGlobal, endGlobal closes
 the client, a bucket the connection does not list is refused before anything
-is sent, and the node imports nothing of ``ai.egress``. The client sends on a
+is sent, and the node imports nothing of ``ai.credentials``. The client sends on a
 session of the node's own, which takes no ``.netrc`` login, proxy or CA bundle
 from the environment, nor does the token refresh under it; both are closed at
 the end and on a failed start.
@@ -418,6 +418,7 @@ def test_the_list_is_read_by_the_one_rule_every_connections_list_is_read_by(gcs,
         assert iglobal.may_read('bucketx') is False, 'a cross-kind range is not a pattern of this grammar'
         assert iglobal.may_read('bucket1') is False, 'a POSIX negation is not this grammar either'
         assert iglobal.may_read('') is False, 'no bucket is named by no name'
+        assert iglobal.may_read('logs-*') is False, 'a pattern is a list entry, never a bucket a call names'
     finally:
         iglobal.endGlobal()
 
@@ -477,4 +478,4 @@ def test_a_bucket_the_connection_does_not_list_is_refused_before_anything_is_sen
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in NODE.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+        assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name

@@ -259,3 +259,40 @@ def test_repeated_audio_begin_is_rejected_not_deadlocked():
 
 def test_repeated_video_begin_is_rejected_not_deadlocked():
     _assert_repeated_begin_is_rejected_not_deadlocked('video')
+
+
+def test_failed_end_does_not_wedge_the_lane():
+    """
+    If writeAVI(END) raises (Player.stop() failing), the device is released
+    all the same, so the lane must not stay marked active: every later BEGIN
+    on this binding would be rejected as a conflict. Failing first: the lane
+    was cleared only after writeAVI returned.
+    """
+    import pytest
+    from rocketlib import AVI_ACTION
+
+    inst = _fresh_instance()
+    from audio_player.IInstance import LaneConflictError
+
+    calls = []
+
+    def _write(action, mimeType, buffer):
+        calls.append(action)
+        if action == AVI_ACTION.END:
+            raise RuntimeError('simulated stop failure')
+
+    inst._audio.writeAVI = _write
+
+    inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
+    assert inst._active_lane == 'audio'
+    with pytest.raises(RuntimeError, match='simulated stop failure'):
+        inst.writeAudio(AVI_ACTION.END, 'audio/wav', b'')
+    assert inst._active_lane is None, 'a failed END must not leave the lane marked active'
+
+    # The next stream on the same binding begins, on either lane
+    try:
+        inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    except LaneConflictError as e:  # pragma: no cover - the failure this test exists for
+        pytest.fail(f'a BEGIN after a failed END was rejected as a lane conflict: {e}')
+    assert inst._active_lane == 'video'
+    assert calls == [AVI_ACTION.BEGIN, AVI_ACTION.END, AVI_ACTION.BEGIN]

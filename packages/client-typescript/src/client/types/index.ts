@@ -32,7 +32,6 @@ export * from './account.js';
 export * from './billing.js';
 export * from './credentials.js';
 export * from './deploy.js';
-export * from './doors.js';
 export * from './log.js';
 export * from './client.js';
 export * from './cprofile.js';
