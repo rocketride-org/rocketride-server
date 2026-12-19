@@ -141,6 +141,42 @@ def test_span_exporter_uses_config_endpoint_and_headers():
     assert _exporter_headers(exporter)['x-api-key'] == 'k1'
 
 
+def test_grpc_exporters_receive_lowercase_header_keys(monkeypatch):
+    """HTTP/2 gRPC metadata rejects uppercase keys; exporter headers must be lowercased."""
+    from types import SimpleNamespace
+
+    received = []
+
+    class _FakeGrpcExporter:
+        def __init__(self, endpoint=None, headers=None):
+            received.append((endpoint, headers))
+
+    monkeypatch.setitem(
+        sys.modules,
+        'opentelemetry.exporter.otlp.proto.grpc.trace_exporter',
+        SimpleNamespace(OTLPSpanExporter=_FakeGrpcExporter),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        'opentelemetry.exporter.otlp.proto.grpc.metric_exporter',
+        SimpleNamespace(OTLPMetricExporter=_FakeGrpcExporter),
+    )
+
+    config = BridgeConfigStub(
+        endpoint='http://127.0.0.1:4317',
+        protocol='grpc',
+        headers={'authorization': 'Basic first', 'Authorization': 'Basic second', 'Langsmith-Project': 'my-proj'},
+    )
+    _build_span_exporter(config)
+    _build_metric_exporter(config)
+
+    expected = {'authorization': 'Basic second', 'langsmith-project': 'my-proj'}
+    assert received == [
+        ('http://127.0.0.1:4317', expected),
+        ('http://127.0.0.1:4317', expected),
+    ]
+
+
 def test_metric_exporter_uses_config_endpoint():
     config = BridgeConfigStub(endpoint='http://collector:4318')
     exporter = _build_metric_exporter(config)

@@ -112,9 +112,9 @@ def _build_resource(config: Any) -> Any:
 
 
 def _exporter_headers(config: Any) -> Optional[Dict[str, str]]:
-    """Return explicit headers, or None so OTEL_EXPORTER_OTLP_HEADERS applies."""
+    """Return explicit headers with lowercase keys, or None so OTEL_EXPORTER_OTLP_HEADERS applies."""
     headers = getattr(config, 'headers', None)
-    return dict(headers) if headers else None
+    return {k.lower(): v for k, v in headers.items()} if headers else None
 
 
 def _no_redirect_session() -> Any:
