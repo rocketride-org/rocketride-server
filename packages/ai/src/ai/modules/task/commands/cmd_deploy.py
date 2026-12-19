@@ -926,13 +926,14 @@ class DeployCommands(_DeployBase):
         # versions, and a pipeline that names the node would then run whichever the rail pointed at. On a
         # standalone server every upload is in the platform's namespace, so this is what keeps them apart
         from ai.account.seed_apps import SEED_COMMENT
+        from ai.account.seed_nodes import seeded_node_ids
 
         seeded = await account.deployments_versions(self._org_id(), self._registry_id(node['nodeId']))
         # No await from here to the snapshot _add_version takes: it is the session that passed the check
         require_standing(
             self, standing, 'The session changed while the node was checked: nothing was added; upload it again'
         )
-        if any(entry.get('comment') == SEED_COMMENT for entry in seeded or []):
+        if any(entry.get('comment') == SEED_COMMENT for entry in seeded or []) or node['nodeId'] in seeded_node_ids():
             raise ValueError(
                 f'{node["nodeId"]} is a node the platform provides: an upload may not take its name. '
                 'Choose another name for the node.'
