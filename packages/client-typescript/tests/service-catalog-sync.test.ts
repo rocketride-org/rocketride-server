@@ -841,8 +841,10 @@ describe('syncServiceCatalog: an entry that vanished, a pipe in place of a file'
 		fs.mkdirSync(cachePath(ws, 'schema'), { recursive: true });
 		const pipe = cachePath(ws, 'services-sync.json');
 		execFileSync('mkfifo', [pipe]);
-		// Opens the pipe's other end only once the sync opened it for reading, and then waits 1.5 s
-		const writer = spawn(process.execPath, ['-e', `const fs=require('fs');const end=Date.now()+3000;(function poll(){try{const fd=fs.openSync(${JSON.stringify(pipe)},fs.constants.O_WRONLY|fs.constants.O_NONBLOCK);process.stdout.write('opened');setTimeout(()=>{fs.writeSync(fd,'{}');fs.closeSync(fd);},1500);}catch{if(Date.now()<end)setTimeout(poll,50);}})();`], { stdio: ['ignore', 'pipe', 'ignore'] });
+		// Opens the pipe's other end only once the sync opened it for reading, and then waits 5 s: a sync
+		// that reads the pipe takes at least that long. The limit below is 3 s, not 1: on a loaded runner a
+		// sync that never touched the pipe took 1.1 s (macOS, CI run 50233674424), and 2 s still part the two
+		const writer = spawn(process.execPath, ['-e', `const fs=require('fs');const end=Date.now()+10000;(function poll(){try{const fd=fs.openSync(${JSON.stringify(pipe)},fs.constants.O_WRONLY|fs.constants.O_NONBLOCK);process.stdout.write('opened');setTimeout(()=>{fs.writeSync(fd,'{}');fs.closeSync(fd);},5000);}catch{if(Date.now()<end)setTimeout(poll,50);}})();`], { stdio: ['ignore', 'pipe', 'ignore'] });
 		let said = '';
 		writer.stdout.on('data', (chunk) => (said += String(chunk)));
 		try {
@@ -850,7 +852,7 @@ describe('syncServiceCatalog: an entry that vanished, a pipe in place of a file'
 
 			const error = await syncError(ws, listing({ a: 'ha' }), new FakeServer({ a: definition('a') }).getService);
 
-			expect(Date.now() - started).toBeLessThan(1000);
+			expect(Date.now() - started).toBeLessThan(3000);
 			expect(said).toBe('');
 			expect(error).toBeNull();
 		} finally {
