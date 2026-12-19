@@ -41,7 +41,7 @@ from ai.web.response import ResultError, ResultSuccess, error, formatException
 
 from . import identity
 from .errors import HARD_EXC_NAMES
-from .registry import TaskRegistry
+from .registry import TaskRegistry, UploadLinksFull
 
 logger = logging.getLogger(__name__)
 
@@ -234,13 +234,17 @@ MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 # runs past it is a status call that got no answer: 503, nonce kept.
 LIVENESS_TIMEOUT_SECONDS = 5
 
+# The code the engine's refusal of a gone control id carries (the task
+# server's ``TaskError.PERMISSION_DENIED``): the one refusal that means the run ended
+_GONE_CODE = 'TASK_PERMISSION_DENIED'
+
 
 class UploadTooLarge(Exception):
     """The request body exceeds ``MAX_UPLOAD_BYTES`` (answered 413)."""
 
 
 class LivenessUnknown(Exception):
-    """The status lookup got no answer from the engine (answered 503, nonce kept)."""
+    """The status lookup did not say the run is gone: no answer, or an engine error other than the coded refusal (answered 503, nonce kept)."""
 
 
 def upload_url(base_url: str, nonce: str) -> str:
@@ -325,11 +329,14 @@ def _replacement_nonce(tasks: TaskRegistry, address: str, caller_auth: Optional[
     """The next nonce for a redeemed one -- only while the run it named is still the one tracked.
 
     A fresh launch that took the address over meanwhile gets no link: it
-    would carry this request's caller into a run that is not theirs.
+    would carry this request's caller into a run that is not theirs. Nor
+    does a run whose link went unused so long that it lost its slot while
+    every slot is taken (``UploadLinksFull``): the request is answered, and
+    ``run_dropper_pipe`` with ``use_existing`` asks for a link again.
     """
     try:
         return tasks.issue_upload_nonce(address, caller_auth, instance=instance)
-    except KeyError:
+    except (KeyError, UploadLinksFull):
         return None
 
 
@@ -357,33 +364,54 @@ def _is_unanswered(exc: BaseException) -> bool:
     return isinstance(exc, RuntimeError) and ('not connected' in message or message.startswith('request failed:'))
 
 
+def _is_gone_refusal(exc: BaseException) -> bool:
+    """True when ``exc`` is the engine's refusal of a control id it no longer serves to this caller.
+
+    The task server's control lookup refuses a terminated, unknown or foreign
+    control id with ``TASK_PERMISSION_DENIED``, and the SDK raises that
+    refusal with the server's code on ``code``. Only that code reads as the
+    run being gone; a call that got no answer or any other engine error does not.
+
+    Args:
+        exc: What the status call raised.
+
+    Returns:
+        bool: True for the coded permission refusal.
+    """
+    return not _is_unanswered(exc) and getattr(exc, 'code', None) == _GONE_CODE
+
+
 async def _control_is_live(client: Any, control_id: str) -> bool:
     """Ask the engine, once, whether it still serves ``control_id`` to this caller.
 
     ``rrext_get_task_status`` resolves the id through the same
     ``TaskServer.control_by_id`` gate the data OPEN does: an answer means the
     open will find the control (a restarted run keeps its id); a terminated
-    one, a foreign id and an unknown id are all refused
-    ``permission_denied`` (plan 3.8), which here reads "gone". The body is
-    not interpreted: a dormant control is still the caller's and its next
-    request starts it.
+    one, a foreign id and an unknown id are all refused with the code
+    ``TASK_PERMISSION_DENIED`` (``_is_gone_refusal``), which here reads
+    "gone". Any other engine error says nothing about the run, so its
+    liveness is unknown and its links stay. The body is not interpreted: a
+    dormant control is still the caller's and its next request starts it.
 
     Args:
         client: The caller's engine client (``engine_factory()``).
         control_id: The control id the redeemed nonce was minted for.
 
     Returns:
-        bool: True when the engine answered the status; False when it refused.
+        bool: True when the engine answered the status; False when it refused the id as gone.
 
     Raises:
-        LivenessUnknown: the lookup got no answer (transport, timeout).
+        LivenessUnknown: the lookup got no answer (transport, timeout), or
+            the engine answered with an error other than the coded refusal.
     """
     try:
         await asyncio.wait_for(client.get_task_status(control_id), timeout=LIVENESS_TIMEOUT_SECONDS)
-    except Exception as exc:  # noqa: BLE001 - classified: no answer vs the engine's refusal
-        if _is_unanswered(exc):
-            raise LivenessUnknown(str(exc) or type(exc).__name__) from exc
-        return False
+    except Exception as exc:  # noqa: BLE001 - classified: the coded refusal vs everything else
+        # Only the engine's coded refusal of the id says the run is gone and its links may go
+        if _is_gone_refusal(exc):
+            return False
+        # No answer, or an engine error that says nothing of the run: unknown, so the link is kept
+        raise LivenessUnknown(str(exc) or type(exc).__name__) from exc
     return True
 
 
@@ -508,10 +536,11 @@ async def handle_upload(
        closed when the request ends, exactly as ``handle_mcp`` closes its
        per-request clients.
     3b. Confirm the run is still live: ONE ``get_task_status`` on the control
-       id the nonce names, over that client (``_control_is_live``). A refusal
-       (the run was restarted or terminated outside MCP) answers 404 with no
-       link and drops that run's remaining nonces; no answer (transport,
-       timeout) answers 503 and puts the nonce back, so the same link retries.
+       id the nonce names, over that client (``_control_is_live``). The
+       coded refusal ``TASK_PERMISSION_DENIED`` (the run was restarted or
+       terminated outside MCP) answers 404 with no link and drops that run's
+       remaining nonces; no answer (transport, timeout) or any other engine
+       error answers 503 and puts the nonce back, so the same link retries.
     4. Forward the parts (open -> write -> close per object, via ``send``);
        a body that passes the cap while streaming in is answered 413 and a
        body that cannot be read 400 -- both with the next link while the run
@@ -620,7 +649,9 @@ async def handle_upload(
     return JSONResponse(content=content)
 
 
-def register_upload_route(server: Any, engine_factory: Callable[[], Any], tasks: TaskRegistry, mcp_origin: str) -> None:
+def register_upload_route(
+    server: Any, engine_factory: Callable[[], Any], tasks: TaskRegistry, mcp_origin: Callable[[], str]
+) -> None:
     """Register ``POST /mcp/upload/{nonce}`` as a public route on ``server``.
 
     Public because the widget carries no credential; the nonce is checked by
@@ -631,10 +662,12 @@ def register_upload_route(server: Any, engine_factory: Callable[[], Any], tasks:
         server: The WebServer (or test double) exposing ``add_route``.
         engine_factory: The module's engine-client factory.
         tasks: The module's task tracker.
-        mcp_origin: This server's own public origin (the rotated link's base).
+        mcp_origin: Zero-arg callable answering this server's own public origin
+            (the rotated link's base). Read per request, before the engine
+            client is built, so a server started on port 0 names the port it bound.
     """
 
     async def mcp_upload(request: Request) -> Response:
-        return await handle_upload(request, engine_factory, tasks, mcp_origin)
+        return await handle_upload(request, engine_factory, tasks, mcp_origin())
 
     server.add_route(UPLOAD_PATH, mcp_upload, ['POST'], public=True)

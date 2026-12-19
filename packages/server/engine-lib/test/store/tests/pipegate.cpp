@@ -37,10 +37,10 @@ TEST_CASE("store::pipeGate") {
         {
             "config": {
                 "service": {
-                    "filters": ["pipe", "null", "bottom"],
-                    "key": "null://Null",
+                    "filters": ["pipe", "rocketride.null", "bottom"],
+                    "key": "rocketride.null://Null",
                     "name": "Null endpoint",
-                    "type": "null",
+                    "type": "rocketride.null",
                     "mode": "source",
                     "parameters": {}
                 }

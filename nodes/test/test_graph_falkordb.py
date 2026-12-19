@@ -1486,7 +1486,7 @@ def test_reflect_schema_failure_does_not_break_begin(monkeypatch):
     glb = _FakeGlobal(_FakeGraph())
     monkeypatch.setattr(glb, '_reflect_schema', lambda: (_ for _ in ()).throw(RuntimeError('boom')))
     monkeypatch.setattr(glb, '_open_driver', lambda config: None)
-    glb.glb = types.SimpleNamespace(logicalType='graph_falkordb', connConfig={})
+    glb.glb = types.SimpleNamespace(logicalType='rocketride.graph_falkordb', connConfig={})
 
     graph_base.GraphGlobalBase.beginGlobal(glb)
 

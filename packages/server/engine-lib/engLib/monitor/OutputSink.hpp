@@ -38,10 +38,21 @@
 // writes every frame, writes to the real stdout directly. The stdout reader
 // writes under the log's console lock, so no node line lands inside a frame,
 // and nothing that holds that lock writes to fd 1 or 2, so the two never
-// wait on each other. A line is written only once it ends; one that reaches
-// MaxLine bytes, or that stays unfinished for PartialMs, is ended there with
-// a newline of its own, so an unfinished node line never runs into the
-// frame written after it.
+// wait on each other. A line is written only once it ends; one that would
+// grow past MaxLine bytes, or that stays unfinished for PartialMs, is ended
+// there with a newline of its own, so an unfinished node line never runs
+// into the frame written after it. A line of MaxLine bytes that the node
+// ends there is written whole.
+//
+// A line the sink ends itself is written as a piece of the node's line, in a
+// frame of its own: ">CUT*1*" before a piece the node's line goes on after,
+// ">CUT*0*" before the last piece, which the node's own newline ends. The
+// server's reader reads the pieces as one line (a value printed across a cut
+// is masked on both sides of it), and node text cannot write the frame: a
+// '>' that starts a node line is escaped. Node text after a cut is inside a
+// piece's frame, so a '>' that starts it starts nothing and is not escaped.
+// A reader that does not know the frame shows each piece as an unknown
+// control line, the node's text whole.
 //
 // NOT closed by the sink (in-process code can reach anything): a node that
 // writes to the real descriptor itself (guessing its number, ctypes), and on
@@ -58,29 +69,41 @@ namespace engine::monitor {
 /// @details
 ///		Cuts a stream of bytes into lines, escaping a '>' that starts a
 ///		line (also after blanks, as the log bindings do) and ending a line
-///		that grows to maxLine bytes. Pure: the sink's readers feed it, and
-///		the tests do
+///		before it grows past maxLine bytes. A line it ends itself goes out in
+///		pieces, each in its frame (PieceTag, LastPieceTag). Pure: the sink's
+///		readers feed it, and the tests do
 //-----------------------------------------------------------------------------
 class LineSplitter {
 public:
+    /// The frame of a piece of a node line the splitter ended itself (at
+    /// maxLine, or by flush()): the node's line goes on in the next piece
+    static constexpr std::string_view PieceTag = ">CUT*1*";
+
+    /// The frame of the last piece of a line the splitter cut: the node's
+    /// own newline ended it
+    static constexpr std::string_view LastPieceTag = ">CUT*0*";
+
     //-----------------------------------------------------------------
     /// @details
-    ///		A splitter that ends a line at maxLine bytes (escapes
-    ///		included, the newline it adds not)
+    ///		A splitter that keeps a line to maxLine bytes (escapes
+    ///		included, the frame and the newline not): the line is ended
+    ///		when its next byte would not fit
     //-----------------------------------------------------------------
     explicit LineSplitter(size_t maxLine) noexcept : m_maxLine(maxLine) {}
 
     //-----------------------------------------------------------------
     /// @details
     ///		Take bytes; every line they complete is appended to out,
-    ///		escaped and ending in '\n'. An unfinished line is held
+    ///		escaped and ending in '\n'; the end of a line it cut, in
+    ///		LastPieceTag's frame. An unfinished line is held
     //-----------------------------------------------------------------
     void feed(std::string_view in, std::string &out) noexcept;
 
     //-----------------------------------------------------------------
     /// @details
     ///		End the held line, if any, with a newline of its own and
-    ///		append it to out
+    ///		append it to out in PieceTag's frame: what the node writes
+    ///		next goes on that line, as its next piece
     //-----------------------------------------------------------------
     void flush(std::string &out) noexcept;
 
@@ -94,6 +117,8 @@ private:
     size_t m_maxLine;
     std::string m_line;
     bool m_lineStart = true;
+    /// The node's line was cut and goes on: what is held is its next piece
+    bool m_cut = false;
 };
 
 namespace sink {

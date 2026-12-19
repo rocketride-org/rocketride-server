@@ -110,9 +110,10 @@ requires a paid licence for org-owned repos. Mirrors the local pre-commit hook.
 ```
 
 `_build.yaml` runs a three-platform matrix (Ubuntu 22.04, Windows Server 2022,
-macOS ARM64), each doing `./builder build`, then `./builder server:compile-tests` when
-it compiled the engine and its test targets include the C++ tests (`test` or `server:test`;
-so the C++ test programs do not compile while the suites run),
+macOS ARM64), each doing `./builder build`, then `./builder engine:test` when
+it compiled the engine (the three C++ test programs compile in one build, and `aptest`,
+`engtest`, `nodetest` and the Java suites of the engine's jars and the parse node's jar
+run before the engine's bundle is uploaded for the engine cache),
 then `./builder test --verbose` (plus `--sequential` when the repo variable `CI_TEST_SEQUENTIAL` is `true`), with a 90-minute timeout (150 on Ubuntu, which also runs `container:test`). The test step boots a local engine on `:5565` and
 connects a test client, so both sides need a matching `ROCKETRIDE_APIKEY` — CI
 uses the literal `MYAPIKEY`, the same placeholder as `.env.template`. Ubuntu also
@@ -139,6 +140,42 @@ Per-module equivalents when you only touched one area:
 ./builder ai:test
 ./builder server:test
 ```
+
+### The long tests (no CI job runs them, for now)
+
+The test step above runs `./builder test`, which leaves out the long-running
+tests: the cases marked `full` (and, in the ai suite, `slow`), the node
+tests in `test_*_full` files, and Rocket UI's `*.full.test.*` files. Each
+module has a task that runs them and then its ordinary suite:
+
+```bash
+./builder ai:test-full
+./builder nodes:test-full
+./builder client-python:test-full
+./builder client-typescript:test-full
+./builder rocket-ui:test-full
+```
+
+No CI job in this repository runs them, for now: not a pull request run, not a
+push run, not the prerelease that follows a merge to `develop`, and not a
+scheduled run. A green build says nothing about these tests, and a failure in
+one of them stays unseen until someone runs it. They are run by hand, with the
+builder, on your own machine: run the one for the area you changed before you
+merge a change to what it covers (outbound proxy and CA settings, the OSS
+default grant, task crashes, engine statuses, frame injection, and the timing
+bounds are all among the ai cases marked `full`). The doors' tests are the one
+exception to the area rule: they live in the ai package
+(`packages/ai/tests/ai/doors`), but `ai:test-full` leaves them out and
+`nodes:test-full` runs them, because the door nodes are what use the doors. To
+run only them, use `./builder ai:run-pytest-doors` (see
+[What `test` and `test-full` run](nodes/testing.md#what-test-and-test-full-run)).
+That step builds nothing: build the engine and the nodes first with
+`./builder ai:build nodes:build`, the builds `ai:test` runs before its tests.
+
+For scale, measured on 2026-12-16 while a step ran them in every build: the ai
+cases marked `full` are 359 cases in 49 files and took 12 minutes on the
+Windows runner, 13 on Ubuntu and 17 on macOS. The other three tasks have never
+run in CI and have no measured time.
 
 ### Shell API contract — `shell-contract` (blocking, code PRs only)
 

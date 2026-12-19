@@ -29,8 +29,9 @@ workspace settings stored on the connected server, not VS Code configuration.
 
 ## Debugging
 
-Press F5 (**Debug App**) to open the previewed app in an external browser
-with the debugger attached.
+The extension has no debug command or launch configuration for an app. The
+console docked under the Design tab's preview shows the app's console output,
+errors and events.
 
 See the [App Builder guide](/guides/apps/app-builder) for everything else,
 and the [Shell API](/guides/apps) for the hooks and descriptor the scaffold

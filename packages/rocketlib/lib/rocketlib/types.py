@@ -538,7 +538,7 @@ def getObject(filename: str = None, defaultUrl: str = None, obj: Dict[str, Any] 
 
     Args:
             filename (str, optional): The name of the target file. If not provided, a UUID will be generated.
-            defaultUrl (str, optional): The default URL for the object. Defaults to 'null://Stream'.
+            defaultUrl (str, optional): The default URL for the object. Defaults to 'rocketride.null://Stream'.
 
     Returns:
             obj (Entry): The entry object representing the target resource
@@ -562,7 +562,7 @@ def getObject(filename: str = None, defaultUrl: str = None, obj: Dict[str, Any] 
 
     # If url was not specified, generate one
     if 'url' not in obj:
-        obj['url'] = f'null://Stream/{obj.get("name")}'
+        obj['url'] = f'rocketride.null://Stream/{obj.get("name")}'
 
     # If an object id is not specified, generate one based on the url
     if 'objectId' not in obj:

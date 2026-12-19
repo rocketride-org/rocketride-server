@@ -19,7 +19,8 @@ is not offered (see its entry). This page is the full reference; the
   failures come back in-band as
   `{ok: false, error_type, message, hint}` with the MCP `isError` flag set:
   `BadRequest` (bad or missing arguments), `Timeout` (one engine call ran past
-  its budget; the hint says how to recover), `NotFound`/`TraceExpired` (log
+  its budget; the hint says how to recover), `UploadFailed` (`send_files`: a
+  file the task refused), `NotFound`/`TraceExpired` (log
   tools), `Unavailable` (a local-engine-only tool called on a deployed engine),
   `UnknownTool`. Hard failures (lost engine connection, auth) surface
   as MCP protocol errors with the original message preserved.
@@ -27,7 +28,7 @@ is not offered (see its entry). This page is the full reference; the
   execution tools (`run_pipeline`, `run_dropper_pipe`, `send_data`,
   `send_files`, `terminate`) get 120 seconds per engine call.
 - **Per-caller identity.** Tools act as the account behind your credential and use
-  that account's store, deployments, environment variables and run logs.
+  that account's store, deployments, connections and run logs.
 - **Pipelines are inline-only.** Every `pipeline` parameter takes the pipeline
   JSON itself (a `{"pipeline": {...}}` wrapper is auto-unwrapped). File paths
   are rejected; the client reads its own `.pipe` file and sends the contents.
@@ -198,11 +199,24 @@ Load a previously saved pipeline template.
 ## Run pipelines
 
 The three start/send tools share these optional start parameters: `ttl`
-(integer: task TTL in seconds, 0 = no timeout), `use_existing` (boolean,
-reuse an already-running task), `source` (string, source label), `threads`
+(number: the task's idle TTL in seconds, a fraction allowed, 0 = no timeout;
+a negative, infinite or non-numeric value is refused), `use_existing` (boolean,
+attach to your live run of the pipeline's `project_id`), `source` (string, source label), `threads`
 (integer), and `pipelineTraceLevel` (`none | metadata | summary | full`).
 Runs default to `summary` tracing so the [replay tools](#replay-past-runs)
 have content.
+
+Both start tools answer `reused`: `false` when the call started the run,
+`true` when the engine answered with a run you already had. Without
+`use_existing` that is your live run of the same pipeline (the same
+configuration); a different configuration under the same `project_id`
+starts a run of its own. With `use_existing` the engine attaches to your
+live run of that `project_id` whatever its configuration, so when that run's
+configuration (pipeline, threads or roots) differs from the one you passed
+the call fails with a `BadRequest` saying the live run has a different
+configuration and naming its address, sends nothing and leaves that run as it is: call again
+without `use_existing` to run your pipeline, or `terminate` the other run
+first.
 
 ### run_pipeline
 
@@ -212,7 +226,7 @@ get the result back synchronously.
 
 - **Parameters:** `pipeline` (object, required); `inputs` (string, optional:
   data to send immediately after start); plus the shared start parameters.
-- **Returns:** `{ok, address, projectId, source, result?, terminated?,
+- **Returns:** `{ok, address, reused, projectId, source, result?, terminated?,
   terminate_error?}`: `result` only when `inputs` was passed. A run this
   call started is then ended: `terminated: true` says it was; `terminated:
   false` with `terminate_error` says the terminate failed and the task may
@@ -228,7 +242,7 @@ separate HTTP channel (bytes cannot ride an MCP tool call).
 
 - **Parameters:** `pipeline` (object, required); plus the shared start
   parameters (no `inputs`).
-- **Returns:** `{ok, address, upload_url, dropper_url, projectId, source}`.
+- **Returns:** `{ok, address, reused, upload_url, dropper_url, projectId, source}`.
   `upload_url` is the MCP server's own one-time upload link,
   `/mcp/upload/<nonce>`: a multipart `POST` to it (no `Authorization`
   header, no query credential) forwards the files into the task as the
@@ -242,21 +256,35 @@ separate HTTP channel (bytes cannot ride an MCP tool call).
   attach with `use_existing` keeps the link), or on another MCP server. A
   run restarted or terminated outside MCP (DAP, another client) never
   reaches the MCP server, so each upload first asks the engine, once, for
-  the status of the control id the link was minted for: when the engine no
-  longer serves it the upload answers `404`, nothing is forwarded, and every
-  other link for that run dies with it; when the status call itself gets no
-  answer (connection lost, timeout) the upload answers `503` and the link is
-  NOT spent, so the same `upload_url` retries. The link
+  the status of the control id the link was minted for: when the engine
+  refuses it as no longer served (`TASK_PERMISSION_DENIED`) the upload
+  answers `404`, nothing is forwarded, and every other link for that run
+  dies with it; when the status call gets no answer (connection lost,
+  timeout) or any other engine error, the upload answers `503` and the link
+  is NOT spent, so the same `upload_url` retries. The link
   names the MCP server itself (the only holder of the nonce),
   not the engine the tools run on. One request may carry at most 100 MiB; a
   larger body answers `413` with a link to retry with once the drop is split.
-  `dropper_url` opens the Playground on that pipe
+  One MCP server holds live links for at most 256 runs at once, and at most
+  32 of them for one caller (one credential), so no caller can take every
+  slot. A run's link counts as live for 15 minutes after it was issued, or
+  for the run's own `ttl` when it was started with a shorter one (the engine
+  ends an idle run at its ttl), and every accepted upload issues the next
+  one. A link for one more run, past either limit, is refused with an
+  `UploadLinksFull` error naming the limit rather than taken from another caller (a run the
+  call started is then terminated; one it attached to with `use_existing`
+  keeps running), and a run holding a live link is never dropped from the server's task bookkeeping to
+  make room for another. `dropper_url` opens the Playground on that pipe
   (`?appid=rocketride.playground&pipe=<address>`), where a person signs in and
   drags files into the running pipeline.
 - **Notable:** neither URL carries a credential; `upload_url` carries only
-  the nonce, `dropper_url` only the address. If the pipeline has no
-  data-ingress source, the task is cleaned up and the call fails with a
-  `BadRequest` instead of leaving an orphaned run. In MCP Apps hosts the
+  the nonce, `dropper_url` only the address. Files reach a run only through
+  a source its callers send data to (a dropper, webhook or chat source).
+  When the run's source is not one (a source that runs by itself, such as a
+  file-system scan or a listener, or a Tools endpoint, which takes tool calls
+  and no data), the call fails with a `BadRequest` naming the source and
+  returns no links, and a run the call started is terminated rather than left
+  running to its ttl. In MCP Apps hosts the
   result renders as the
   [file-dropper widget](/connect/mcp/http/resources-and-widgets#widgets),
   which uploads through the same link.
@@ -282,7 +310,10 @@ address.
 - **Parameters:** `address` (string, required); `files` (array of paths on
   the engine host's filesystem, at least one, required).
 - **Returns:** `{ok, result}`: per-file upload results (status, timing,
-  processing results).
+  processing results). When the task refused any file (an address that is
+  not a running task, say), `ok` is `false` with
+  `error_type: 'UploadFailed'`, a `message` naming each refused file with the server's
+  reason, and the same per-file `result`.
 
 ### terminate
 
@@ -297,21 +328,28 @@ Terminate a running task by address, also the way to stop a runaway run.
 
 Poll a task until it reaches a terminal state or the timeout elapses, then
 return a status snapshot. This is bounded polling, not an event stream; it
-always returns within the timeout.
+returns within the timeout plus at most one second for a status call under
+way at the deadline, whatever the `interval`.
 
 - **Parameters:** `address` (string, required); `timeout` (number, optional,
   default 30, clamped to 0–300 seconds); `interval` (number, optional, default
   1, minimum 0.25 seconds).
 - **Returns:** `{ok, address, state, state_label, completed, terminal,
   status, counts: {completedCount, failedCount, totalCount}, errors, warnings,
-  polls, poll_timed_out?}`.
+  polls, poll_timed_out?, ended?}`.
 - **Notable:** `state` is an integer enum (0 none, 1 starting,
   2 initializing, 3 running, 4 stopping, 5 completed, 6 cancelled);
   `state_label` is the readable form. Long-lived pipelines (webhook sources)
   legitimately sit at `running` forever; a timeout then returns the current
-  snapshot with `terminal: false`, which is not an error. Once `monitor`
-  reports a terminal state, the server drops the token from its own task
-  registry; that is in-memory bookkeeping, not a change to the task.
+  snapshot with `terminal: false`, which is not an error. A run removed from
+  the engine while `monitor` watches it (terminated by another call or
+  client, or its ttl expired) is reported at the next poll with
+  `terminal: true` and `ended: true`, carrying the last status it reported;
+  that is read only from the engine's `TASK_PERMISSION_DENIED` refusal of
+  the run's control id, and any other error from a status call is returned
+  as an error with the run still tracked.
+  Once `monitor` reports a terminal state, the server drops the token from its
+  own task registry; that is in-memory bookkeeping, not a change to the task.
 
 ### list_running_pipelines
 
@@ -506,7 +544,7 @@ List per-object trace summaries, one per file or document that traveled the
 pipeline, for the latest run or a specific past run.
 
 - **Parameters:** the key parameters; `n` (integer, optional, default 20,
-  clamped 1–100); `chapterBeginSeq` (integer, optional: address a specific
+  clamped 1–50); `chapterBeginSeq` (integer, optional: address a specific
   past run by its chapter `beginSeq` from `log_chapters`).
 - **Returns:** `{ok, traces, open, context, note?}`: `traces` are finished
   journeys, `open` are still in flight; each summary carries `beginSeq`, the

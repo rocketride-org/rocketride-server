@@ -197,7 +197,7 @@ def test_example_declares_source_for_development_panel():
     example = Path(__file__).parents[2] / 'src/nodes/tool_redis/example.pipe'
     pipeline = json.loads(example.read_text())
     source = next(c for c in pipeline['components'] if c['id'] == pipeline['source'])
-    assert source['provider'] == 'tools'
+    assert source['provider'] == 'rocketride.tools'
     assert source['config']['mode'] == 'Source'
 
 
@@ -236,10 +236,10 @@ def test_catalog_pipeline_uses_disposable_fixture_port(monkeypatch):
 
     monkeypatch.setenv('ROCKETRIDE_REDIS_HOST', '127.0.0.1')
     nodes_dir = Path(__file__).parents[2] / 'src' / 'nodes'
-    config = get_node_test_config('tool_redis', str(nodes_dir))
+    config = get_node_test_config('rocketride.tool_redis', str(nodes_dir))
     assert config is not None
     pipeline = PipelineBuilder(config, 'default').build()
-    redis_node = next(node for node in pipeline['components'] if node['provider'] == 'tool_redis')
+    redis_node = next(node for node in pipeline['components'] if node['provider'] == 'rocketride.tool_redis')
     assert redis_node['config']['port'] == 6381
     # The config is addressed by leaf path: host is a root leaf, not a key of a profile block
     assert redis_node['config']['host'] == '127.0.0.1'

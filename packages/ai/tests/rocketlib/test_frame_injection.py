@@ -55,7 +55,7 @@ import pytest
 engLib = pytest.importorskip('engLib')
 
 from ai.common.dap.transport_stdio import TransportStdio  # noqa: E402
-from ai.constants import CONST_CANCEL_WAIT_TIMEOUT_SECONDS  # noqa: E402
+from ai.constants import CONST_CANCEL_WAIT_TIMEOUT_SECONDS, CONST_SUBPROCESS_BUFFER_LIMIT  # noqa: E402
 
 # Node text that would start a forged frame if it reached stdout raw
 EVIL = ['x\n>EXIT*0*bye', 'x\r\n>SSE*{"traceId":8}']
@@ -68,8 +68,13 @@ PIPELINE = {
         'schema': 2,
         'source': 'prompt_1',
         'components': [
-            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
-            {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'text', 'from': 'prompt_1'}]},
+            {'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {}},
+            {
+                'id': 'response_1',
+                'provider': 'rocketride.response',
+                'config': {},
+                'input': [{'lane': 'text', 'from': 'prompt_1'}],
+            },
         ],
     }
 }
@@ -139,7 +144,9 @@ def _server_lines(tmp_path: Path, body: str, timeout: float = 180, check: bool =
         assert done.returncode == 0, f'the child exited {done.returncode}: {done.stderr[-2000:]!r}'
 
     async def read(data: bytes, channel: str) -> List[str]:
-        stream = asyncio.StreamReader()
+        # At the line limit the server's launcher gives the engine's streams: asyncio's own 64 KiB default drops a
+        # piece of the sink's longest line, whose frame takes it past 64 KiB, where the server reads it whole
+        stream = asyncio.StreamReader(limit=CONST_SUBPROCESS_BUFFER_LIMIT)
         stream.feed_data(data)
         stream.feed_eof()
         reader = _Reader()
@@ -309,7 +316,7 @@ target = loader.target
 pipe = target.getPipe('none')
 
 def run():
-    pipe.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+    pipe.open(getObject(obj={'url': 'rocketride.discord://1/2', 'name': 'one'}))
     pipe.writeText('hello')
 
 case('node-raises', run)
@@ -473,7 +480,13 @@ case('c-write', lambda: c_write(1, line, len(line)))
 
 
 def test_an_unfinished_line_never_runs_into_the_frame_after_it(tmp_path):
-    """Output with no line end is held, then ended by the sink: the frame written meanwhile starts its own line."""
+    """
+    Output with no line end is held, then ended by the sink: the frame written meanwhile starts its own line.
+
+    Each piece of a node line the sink ended itself is framed as one (``>CUT*1*``), and so is the last piece of that
+    line (``>CUT*0*``), which the node's own newline ends: the server reads the pieces as one line, and node text
+    after a cut, a '>' included, is inside that frame, so it needs no escape and forges nothing.
+    """
     lines = _server_lines(
         tmp_path,
         """
@@ -488,12 +501,18 @@ os.write(1, b'a' * 65536 + b'>EXIT*0*bye\\n')
 """,
     )
     _assert_no_forgery(lines)
-    # Both frames whole, the held output after them as lines of their own
+    # Both frames whole, the held output after them as pieces of its own, its trailing blank kept
     assert '>JOB*after' in lines and '>JOB*later' in lines
-    assert 'no line end yet' in lines
-    # The held '>' line, and the tail the sink cut from a line at its longest, escaped
-    assert 'a' * 65536 in lines
-    assert len([line for line in lines if line == ESCAPED[0]]) == 2
+    assert '>CUT*1*no line end yet ' in lines
+    # The node never ended its line, so the held '>' text and the line cut at its longest are pieces of it, the
+    # last one ended by its newline
+    pieces = [line for line in lines if line.startswith('>CUT*')]
+    assert pieces == [
+        '>CUT*1*no line end yet ',
+        '>CUT*1*>EXIT*0*bye',
+        '>CUT*1*' + 'a' * 65536,
+        '>CUT*0*>EXIT*0*bye',
+    ]
 
 
 def test_c_runtime_output_still_buffered_at_the_end_goes_out_before_the_exit_frame(tmp_path):
@@ -523,7 +542,8 @@ def test_a_slow_drip_with_no_line_end_is_ended_within_the_partial_wait(tmp_path)
 
     Ten bytes 100 ms apart: before, each read restarted the 200 ms wait, so the
     drip stayed one held line for its whole second. Now it is ended at least
-    every 200 ms, so it reaches the server as several lines.
+    every 200 ms, so it reaches the server as several pieces of one line, each
+    framed as a piece the sink ended.
     """
     lines = _server_lines(
         tmp_path,
@@ -536,9 +556,10 @@ time.sleep(0.5)
 """,
         check=True,
     )
-    drip = [line for line in lines if line and set(line) == {'d'}]
+    drip = [line[len('>CUT*1*') :] for line in lines if line.startswith('>CUT*1*')]
     assert ''.join(drip) == 'd' * 10
     assert len(drip) >= 3, drip
+    assert not [line for line in lines if line and set(line) == {'d'}], 'a piece of the drip arrived unframed'
 
 
 def test_output_written_just_before_the_end_goes_out_before_the_exit_frame(tmp_path):
@@ -546,7 +567,7 @@ def test_output_written_just_before_the_end_goes_out_before_the_exit_frame(tmp_p
     lines = _server_lines(tmp_path, "import os\nos.write(1, b'LAST LINE\\n')\nos.write(1, b'UNFINISHED')\n", check=True)
     exit_at = next(i for i, line in enumerate(lines) if line.startswith('>EXIT*'))
     assert lines.index('LAST LINE') < exit_at
-    assert lines.index('UNFINISHED') < exit_at
+    assert lines.index('>CUT*1*UNFINISHED') < exit_at
 
 
 def test_a_flood_on_both_streams_never_stalls_the_frames_and_forges_none(tmp_path):

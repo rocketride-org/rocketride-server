@@ -56,16 +56,17 @@ def boto(monkeypatch):
 
 
 def test_the_server_does_not_start_on_a_store_bucket_that_does_not_exist(monkeypatch, boto):
-    """S3 answers NoSuchBucket to the probe's listing: the start stops before any module, naming the bucket and what to do.
+    """S3 answers NoSuchBucket to the probe's write: the start stops before any module, naming the bucket and what to do.
 
     Without the check the start went on to its first module, and the server
-    would have served with every file operation failing. The probe lists the
-    store's prefix (ListObjectsV2), so that is the call answered here.
+    would have served with every file operation failing. The probe's first
+    request writes a test object under the store's prefix (PutObject), so that
+    is the call answered here.
     """
     from ai import eaas
 
-    boto.client_obj.list_objects_v2.side_effect = ClientError(
-        {'Error': {'Code': 'NoSuchBucket', 'Message': 'The specified bucket does not exist'}}, 'ListObjectsV2'
+    boto.client_obj.put_object.side_effect = ClientError(
+        {'Error': {'Code': 'NoSuchBucket', 'Message': 'The specified bucket does not exist'}}, 'PutObject'
     )
     store = Store(S3Store('s3://gone-bucket/prefix', None))
     monkeypatch.setattr(Store, 'instance', staticmethod(lambda: store))

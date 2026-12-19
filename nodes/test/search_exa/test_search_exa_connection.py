@@ -35,7 +35,7 @@ def _iglobal(monkeypatch, server):
     cls.server = server
     glb = cls()
     glb.glb = SimpleNamespace(
-        controlId='c1', id='search_1', name='search_1', logicalType='search_exa', physicalType='python',
+        controlId='c1', id='search_1', name='search_1', logicalType='rocketride.search_exa', physicalType='python',
         capabilities=0, connConfig={},
     )  # fmt: skip
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
@@ -69,4 +69,4 @@ def test_a_refused_fetch_fails_begin_global(monkeypatch):
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in NODE_DIR.glob('*.py'):
         source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name
+        assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name

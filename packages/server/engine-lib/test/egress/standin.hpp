@@ -38,7 +38,7 @@
 // open-egress listener with the destination behind it.
 //
 // The relay's requests pass R310's target guard first, copied rule for rule
-// (ai.egress.target): an absolute-form http target at the stand-in's own
+// (ai.credentials.target): an absolute-form http target at the stand-in's own
 // authority (127.0.0.1:<port> or localhost:<port>) is rewritten to origin
 // form, and any other target, or a Host header naming anything else, is
 // refused 400 bad_target with x-rr-proxy: refused, never reaching the
@@ -541,7 +541,7 @@ private:
     }
 
     //---------------------------------------------------------------------
-    // R310's target guard (packages/ai/src/ai/egress/target.py), copied
+    // R310's target guard (packages/ai/src/ai/credentials/target.py), copied
     // rule for rule so the stand-in never accepts more than the proxy:
     // an origin-form target passes when its Host (if any) names this
     // listener; an absolute-form http target at this listener's own

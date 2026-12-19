@@ -338,7 +338,7 @@ def _iglobal(node, monkeypatch, conn_config):
     # The node's own httpx client: a stand-in recording how it was built
     monkeypatch.setattr(node.iglobal_mod, 'httpx', SimpleNamespace(Client=_Http))
     g = node.iglobal_mod.IGlobal()
-    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig=conn_config)
+    g.glb = SimpleNamespace(logicalType='rocketride.db_hydradb', connConfig=conn_config)
     return g
 
 
@@ -500,7 +500,7 @@ def test_a_call_that_sends_the_old_collection_parameter_stays_in_the_controls(no
 
 def test_the_result_count_is_a_param_the_global_config_refuses(node):
     g = node.iglobal_mod.IGlobal()
-    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'database': 'acme'})
+    g.glb = SimpleNamespace(logicalType='rocketride.db_hydradb', connConfig={'database': 'acme'})
     with pytest.raises(ConfigError):
         g.config['max_results']
 

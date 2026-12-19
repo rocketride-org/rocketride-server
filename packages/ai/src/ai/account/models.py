@@ -183,6 +183,12 @@ class AccountInfo(BaseModel):
     # Populated from the credit_wallets table for the user's primary org.
     credits: dict = {}
 
+    # The org's platform plan: {'appId', 'status', 'plan'} (the app that sells
+    # the plans; the subscription's status or '' when the org has none; the
+    # plan's name or None). None on a server that sells no plans (open source):
+    # nothing is gated on a plan there, and the field is left out of the reply.
+    platformPlan: Optional[dict] = None
+
     # True when the user is authenticated but not yet granted app access
     # (email did not match any allowed pattern in the user_grants table)
     waitlisted: bool = False
@@ -255,6 +261,11 @@ class AccountInfo(BaseModel):
         # Use pydantic's model_dump with an explicit exclusion set so that the
         # raw authentication credential is never returned to the client.
         data = self.model_dump(exclude={'auth'})
+
+        # A server that sells no plans says nothing about one: the client reads
+        # an absent platformPlan as "no plan gates anything here".
+        if data.get('platformPlan') is None:
+            data.pop('platformPlan', None)
 
         # Stamp each team's audience, composed by the one composer. A team id
         # the grammar cannot carry gets none: it is addressable by no client.

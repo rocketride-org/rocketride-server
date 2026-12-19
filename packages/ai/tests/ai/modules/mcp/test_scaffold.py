@@ -63,7 +63,7 @@ async def test_manifest_carries_the_keys_the_engine_actually_requires(catalog_en
 
     manifest = json.loads(result['files']['nodes/my_node/services.json'])
 
-    assert manifest['protocol'] == 'my_node://'
+    assert manifest['protocol'] == 'rocketride.my_node://'
     assert manifest['register'] == 'filter'
     assert manifest['path'] == 'nodes.my_node'
     assert manifest['properties'] == [], 'the engine refuses an old-format manifest (no "properties") at load'
@@ -91,7 +91,7 @@ async def test_the_provider_is_the_protocol(catalog_engine):
     """Naming a component by its title instead of its protocol is the issue's own example."""
     result = await _scaffold(catalog_engine, name='my_node')
 
-    assert result['provider'] == 'my_node'
+    assert result['provider'] == 'rocketride.my_node'
     assert any('provider is the protocol' in step for step in result['next_steps'])
 
 
@@ -244,7 +244,11 @@ async def test_a_quote_or_a_brace_in_a_field_stays_inside_its_json_string(fake_e
     manifest = json.loads(result['files']['nodes/my_node/services.json'])
     assert manifest['classType'] == [HOSTILE]
     assert manifest['lanes'] == {'text': [HOSTILE]}
-    assert (manifest['title'], manifest['protocol'], manifest['path']) == ('My Node', 'my_node://', 'nodes.my_node')
+    assert (manifest['title'], manifest['protocol'], manifest['path']) == (
+        'My Node',
+        'rocketride.my_node://',
+        'nodes.my_node',
+    )
 
 
 @pytest.mark.asyncio
