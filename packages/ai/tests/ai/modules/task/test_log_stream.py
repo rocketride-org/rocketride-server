@@ -427,6 +427,88 @@ class TestSeededReads:
         assert 7 in closed_ids and 9 in closed_ids
 
     @pytest.mark.asyncio
+    async def test_get_traces_open_across_seal_keeps_begin_seq_and_calls(self, istore, spool_root, monkeypatch):
+        """A trace open across a segment seal keeps its true beginSeq, beginTime, and call count (R14-C03-03-b2)."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 700)
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+        # Trace 7 opens, enters once, then forces a seal while still inside the frame, then enters again and ends.
+        writer.append(stamp(flow_op('begin', pid=7, component='loader')))
+        writer.append(stamp(flow_op('enter', pid=7, component='loader', data={'step': 1})))
+        for i in range(15):
+            writer.append(stamp(output_event(f'in-frame-{i:02d}-' + 'x' * 40)))
+        writer.append(stamp(flow_op('leave', pid=7, component='loader', data={'step': 1})))
+        # Force a second seal while trace 7 is open between frames (empty stack).
+        for i in range(15):
+            writer.append(stamp(output_event(f'between-frames-{i:02d}-' + 'y' * 40)))
+        writer.append(stamp(flow_op('enter', pid=7, component='parser', data={'step': 2})))
+        writer.append(stamp(flow_op('leave', pid=7, component='parser', data={'step': 2})))
+        writer.append(stamp(flow_op('end', pid=7, component='loader')))
+        await writer._drain_uploads()
+        await writer.end_run('ok')
+
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        golden = await read_golden(reader, from_seq=0)
+        timeline = await reader.chapters()
+        assert len(timeline['segments']) >= 3, 'expected seals both in-frame and between-frames'
+
+        begin_ev = next(e for e in golden if e.get('event') == 'apaevt_flow' and e['body'].get('op') == 'begin')
+        end_ev = next(e for e in golden if e.get('event') == 'apaevt_flow' and e['body'].get('op') == 'end')
+        true_begin_seq = seq_of(begin_ev)
+        true_begin_time = time_of(begin_ev)
+
+        # Check right after the first seal (in-frame), right after the between-frames seal, and at end.
+        session = open_session(reader)
+        for seg_span in timeline['segments'][1:]:
+            first_ev = next((e for e in golden if seq_of(e) >= seg_span['seq']), None)
+            if first_ev is None or seq_of(first_ev) >= seq_of(end_ev):
+                continue
+            await session.seek(time_of(first_ev))
+            traces = await session.get_traces(50)
+            assert len(traces['open']) == 1, f'expected trace 7 open at seg {seg_span["id"]}'
+            summary = traces['open'][0]
+            assert summary['beginSeq'] == true_begin_seq
+            assert summary['beginTime'] == true_begin_time
+            expected_calls = sum(
+                1
+                for e in golden
+                if seq_of(e) <= seq_of(first_ev)
+                and e.get('event') == 'apaevt_flow'
+                and e['body'].get('op') == 'enter'
+            )
+            assert summary['calls'] == expected_calls
+            detail = await session.get_trace(summary['beginSeq'])
+            assert len(detail['events']) > 0
+
+        await session.seek(time_of(end_ev))
+        final_traces = await session.get_traces(50)
+        assert final_traces['open'] == []
+        assert len(final_traces['closed']) == 1
+        closed = final_traces['closed'][0]
+        assert closed['beginSeq'] == true_begin_seq
+        assert closed['beginTime'] == true_begin_time
+        assert closed['calls'] == 2
+        detail = await session.get_trace(closed['beginSeq'])
+        assert seq_of(detail['events'][0]) == true_begin_seq
+        session.close_event_stream()
+
+    @pytest.mark.asyncio
+    async def test_keyframe_open_ceiling_caps_traces_and_frames_independently(self, istore, spool_root, monkeypatch):
+        """Hitting CONST_LOG_KF_OPEN_CEILING on openTraces does not empty openFrames (R14-C03-03-b2)."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_KF_OPEN_CEILING', 2)
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        for pid in (1, 2, 3):
+            writer.append(stamp(flow_op('begin', pid=pid, component=f'doc-{pid}')))
+            writer.append(stamp(flow_op('enter', pid=pid, component=f'node-{pid}', data={'p': pid})))
+        kf = writer._keyframe_dict()
+        assert kf['partial'] is True
+        assert len(kf['openTraces']) == 2
+        assert len(kf['openFrames']) == 2
+        await writer.end_run('ok')
+
+    @pytest.mark.asyncio
     async def test_get_trace_by_begin_seq(self, istore, spool_root, monkeypatch):
         reader = await seed_rich(istore, spool_root, monkeypatch)
         golden = await read_golden(reader, from_seq=0)

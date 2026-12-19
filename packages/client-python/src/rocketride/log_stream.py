@@ -1948,18 +1948,37 @@ class LogEventStream:
         open_map: Dict[Any, LogTraceSummary] = {}
         closed: List[LogTraceSummary] = []
 
-        # Seed from the keyframe: open frames collapse to one summary per
-        # trace id; closedRecent maps straight into the closed window.
+        # Seed from the keyframe: openTraces carries every in-flight trace
+        # (including ones between frames); openFrames fills in older keyframes
+        # written before openTraces existed; closedRecent maps into closed.
+        for trace in (seg.keyframe or {}).get('openTraces', []) if seg else []:
+            if trace.get('id') not in open_map:
+                entry: LogTraceSummary = {
+                    'id': trace['id'],
+                    'beginSeq': trace.get('beginSeq'),
+                    'doc': trace.get('doc'),
+                    'beginTime': trace.get('beginTime'),
+                    'open': True,
+                    'touched': list(trace['touched']) if trace.get('touched') is not None else None,
+                }
+                if trace.get('calls') is not None:
+                    entry['calls'] = trace['calls']
+                open_map[trace['id']] = entry
         for frame in (seg.keyframe or {}).get('openFrames', []) if seg else []:
             if frame.get('id') not in open_map:
-                open_map[frame['id']] = {
+                begin_seq = frame.get('beginSeq')
+                begin_time = frame.get('beginTime')
+                entry = {
                     'id': frame['id'],
-                    'beginSeq': frame.get('enterSeq'),
+                    'beginSeq': begin_seq if begin_seq is not None else frame.get('enterSeq'),
                     'doc': frame.get('doc'),
-                    'beginTime': frame.get('enterTime'),
+                    'beginTime': begin_time if begin_time is not None else frame.get('enterTime'),
                     'open': True,
-                    'touched': frame.get('touched'),
+                    'touched': list(frame['touched']) if frame.get('touched') is not None else None,
                 }
+                if frame.get('calls') is not None:
+                    entry['calls'] = frame['calls']
+                open_map[frame['id']] = entry
         for done in (seg.keyframe or {}).get('closedRecent', []) if seg else []:
             closed.append(
                 {

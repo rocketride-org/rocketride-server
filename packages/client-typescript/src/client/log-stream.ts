@@ -1708,15 +1708,31 @@ export class LogEventStream {
 		const open = new Map<number | string, LogTraceSummary>();
 		const closed: LogTraceSummary[] = [];
 
+		for (const trace of seg?.keyframe?.openTraces ?? []) {
+			if (!open.has(trace.id)) {
+				open.set(trace.id, {
+					id: trace.id,
+					...(typeof trace.beginSeq === 'number' ? { beginSeq: trace.beginSeq } : {}),
+					doc: trace.doc,
+					beginTime: trace.beginTime,
+					...(typeof trace.calls === 'number' ? { calls: trace.calls } : {}),
+					open: true,
+					touched: trace.touched ? [...trace.touched] : undefined,
+				});
+			}
+		}
 		for (const frame of seg?.keyframe?.openFrames ?? []) {
 			if (!open.has(frame.id)) {
+				const beginSeq = typeof frame.beginSeq === 'number' ? frame.beginSeq : frame.enterSeq;
+				const beginTime = typeof frame.beginTime === 'number' ? frame.beginTime : frame.enterTime;
 				open.set(frame.id, {
 					id: frame.id,
-					...(typeof frame.enterSeq === 'number' ? { beginSeq: frame.enterSeq } : {}),
+					...(typeof beginSeq === 'number' ? { beginSeq } : {}),
 					doc: frame.doc,
-					beginTime: frame.enterTime,
+					beginTime,
+					...(typeof frame.calls === 'number' ? { calls: frame.calls } : {}),
 					open: true,
-					touched: frame.touched,
+					touched: frame.touched ? [...frame.touched] : undefined,
 				});
 			}
 		}

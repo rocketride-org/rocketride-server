@@ -1641,12 +1641,31 @@ class RunLogWriter:
         block IS the terminal's scrollback at this boundary.
         """
         open_frames: List[Dict[str, Any]] = []
+        open_traces: List[Dict[str, Any]] = []
         partial = False
+        for pid, doc_info in self._kf_docs.items():
+            if len(open_traces) >= CONST_LOG_KF_OPEN_CEILING:
+                partial = True
+                break
+            open_traces.append(
+                {
+                    'id': pid,
+                    'doc': doc_info.get('doc'),
+                    'beginSeq': doc_info.get('beginSeq'),
+                    'beginTime': doc_info.get('beginTime'),
+                    'calls': doc_info.get('calls', 0),
+                    'touched': sorted(doc_info.get('touched', ())),
+                }
+            )
+        frames_partial = False
         for pid, stack in self._kf_open.items():
+            if frames_partial:
+                break
             doc_info = self._kf_docs.get(pid, {})
             touched = sorted(doc_info.get('touched', ()))
             for frame in stack:
                 if len(open_frames) >= CONST_LOG_KF_OPEN_CEILING:
+                    frames_partial = True
                     partial = True
                     break
                 open_frames.append(
@@ -1654,6 +1673,9 @@ class RunLogWriter:
                         'id': pid,
                         'component': frame.get('component'),
                         'doc': doc_info.get('doc'),
+                        'beginSeq': doc_info.get('beginSeq'),
+                        'beginTime': doc_info.get('beginTime'),
+                        'calls': doc_info.get('calls'),
                         'enterTime': frame.get('enterTime'),
                         'enterSeq': frame.get('enterSeq'),
                         'touched': touched,
@@ -1668,6 +1690,7 @@ class RunLogWriter:
             'chapter': self._kf_chapter,
             'status': self._kf_prev_status or {},
             'byPipe': self._kf_by_pipe,
+            'openTraces': open_traces,
             'openFrames': open_frames,
             'closedRecent': list(self._kf_closed),
             'console': {
