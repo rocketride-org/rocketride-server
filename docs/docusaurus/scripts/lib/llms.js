@@ -144,7 +144,7 @@ const ANATOMY_PROSE = [
 	'| Field | Purpose |',
 	'| --- | --- |',
 	'| `title` | Display name on the canvas and in this catalog. |',
-	"| `protocol` | The node's URL scheme, e.g. `llm_openai://`. |",
+	"| `protocol` | The node's URL scheme, e.g. `rocketride.llm_openai://`. |",
 	'| `classType` | The kind of work the node does (`llm`, `store`, `tool`, …). ' +
 		'Governs how it wires into the graph. |',
 	'| `capabilities` | Flags that change engine behaviour, e.g. `invoke`. |',

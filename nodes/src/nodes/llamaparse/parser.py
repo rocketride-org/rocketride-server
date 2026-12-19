@@ -117,6 +117,18 @@ class LlamaParseRefused(RuntimeError):
     """
 
 
+class LlamaParseFailed(RuntimeError):
+    """
+    A parse that did not complete, by what the node itself saw: no answer within its wait, no document, no result.
+
+    The pinned SDK's ``ignore_errors`` (on by default) turns a failed request
+    (LlamaParse unreachable, an HTTP error) into an empty list of documents,
+    while a parse that completed always hands back at least one document,
+    its text empty for a blank one. So no document is a failed parse, never a
+    blank document, and the object fails with this error's sentence.
+    """
+
+
 class RequestRefused(Exception):
     """
     Stops the SDK's work at the first refused request: ``RefusalWatch`` raises it from the request itself.
@@ -570,12 +582,16 @@ class Parser:
             file_name: Optional file name for better parsing
 
         Returns:
-            str: Parsed text content
+            dict: The parse's ``text``, ``structured_data``, ``page_count``, ``project_id``, ``file_id`` and
+            ``parsing_metadata``. Only a parse that completed returns: a blank document's ``text`` is empty and
+            its ``page_count`` is the pages LlamaParse read.
 
         Raises:
-            LlamaParseRefused: LlamaParse refused the
-                parse (``KEY_REFUSED``). Any other
-                failure is an empty result, as before.
+            LlamaParseRefused: LlamaParse refused the parse (``KEY_REFUSED``).
+            LlamaParseFailed: The parse did not finish within the node's wait, ended without a result, or
+                LlamaParse returned no document (the SDK's swallowed failure).
+            Exception: Whatever else the parse raised (the SDK's error with ``ignore_errors`` off, an httpx
+                transport or HTTP status error), as raised.
         """
         debug(f'Starting LlamaParse parsing for file: {file_name or "unknown"}')
 
@@ -619,11 +635,6 @@ class Parser:
                 # when called from main thread - _safe_load_data isolates it in its own thread
                 debug(f'Using safe_load_data for file_data: {len(file_data)} bytes, extra_info: {extra_info}')
                 parsed_document = self._safe_load_data(parser, file_data, extra_info)
-
-                # A worker that timed out or answered nothing returns its own empty
-                # result, its error in parsing_metadata: that is this parse's result
-                if isinstance(parsed_document, dict):
-                    return parsed_document
                 debug('LlamaParse load_data completed successfully')
             except Exception as e:
                 # The SDK's error carries LlamaParse's answer, which may echo a submitted value
@@ -791,40 +802,21 @@ class Parser:
                     'parsing_metadata': parsing_metadata,
                 }
             else:
-                debug('No text content extracted from document')
-                return {
-                    'text': '',
-                    'structured_data': [],
-                    'page_count': 0,
-                    'project_id': None,
-                    'file_id': None,
-                    'parsing_metadata': {},
-                }
+                # No document at all is the SDK's swallowed failure (an unreachable host, an HTTP
+                # error), its retry included: a blank document still comes back as one document
+                debug('LlamaParse returned no document')
+                raise LlamaParseFailed(
+                    'LlamaParse returned no document: the request failed or LlamaParse could not be reached'
+                )
 
         except LlamaParseRefused:
             # A refusal names its cause and fails the object; it is never an empty result
             raise
-        except ImportError as e:
-            debug(f'Import error: {type(e).__name__}')
-            debug('Please install llama-parse: pip install llama-parse==0.3.4')
-            return {
-                'text': '',
-                'structured_data': [],
-                'page_count': 0,
-                'project_id': None,
-                'file_id': None,
-                'parsing_metadata': {},
-            }
         except Exception as e:
+            # Any other failure fails the object too: an empty result would be written as the
+            # document's content. Only the error's sanitized words are logged
             debug(f'Error parsing document with LlamaParse: {sanitize_provider_message(str(e))}')
-            return {
-                'text': '',
-                'structured_data': [],
-                'page_count': 0,
-                'project_id': None,
-                'file_id': None,
-                'parsing_metadata': {},
-            }
+            raise
 
     def _safe_load_data(self, parser, file_data: bytes, extra_info: dict):
         """
@@ -850,11 +842,14 @@ class Parser:
             extra_info: Extra info dict with file_name.
 
         Returns:
-            Parsed document result.
+            The SDK's documents; an empty list when it swallowed a failure (``ignore_errors``) and its retry too.
 
         Raises:
             LlamaParseRefused: LlamaParse refused one of the
                 parse's requests, whatever else came back.
+            LlamaParseFailed: The parse did not finish within the node's wait, or the worker ended
+                with neither a result nor an error.
+            Exception: Whatever else the worker raised, as raised.
         """
         # The queues the isolated thread answers on
         import queue
@@ -1055,16 +1050,8 @@ class Parser:
             else:
                 debug('LlamaParse worker stopped after the timeout')
 
-            return {
-                'text': '',
-                'structured_data': [],
-                'page_count': 0,
-                'project_id': None,
-                'file_id': None,
-                'parsing_metadata': {
-                    'error': f'Processing timeout after {timeout_seconds} seconds for {file_size_mb:.1f}MB file'
-                },
-            }
+            # A parse the node stopped waiting for has no result: the object fails, nothing is written for it
+            raise LlamaParseFailed(f'LlamaParse did not finish the parse within {timeout_seconds} seconds')
 
         # Check for errors first
         if not error_queue.empty():
@@ -1078,15 +1065,10 @@ class Parser:
             debug('Successfully retrieved result from isolated thread')
             return result
         else:
+            # The worker ended with neither a result nor an error (its event loop closed under it):
+            # nothing was parsed, so the parse failed
             debug('No result available from isolated thread')
-            return {
-                'text': '',
-                'structured_data': [],
-                'page_count': 0,
-                'project_id': None,
-                'file_id': None,
-                'parsing_metadata': {'error': 'No result from isolated processing'},
-            }
+            raise LlamaParseFailed('the parse ended without a result')
 
     def _detect_file_type_from_bytes(self, file_data: bytes) -> str:
         """

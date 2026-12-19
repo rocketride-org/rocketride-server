@@ -429,6 +429,76 @@ async def test_params_ride_the_inline_frame_and_an_unknown_name_is_refused(catal
     assert len([1 for _engine, sub, _args in data_path if sub == 'process']) == 1, 'nothing reached the engine'
 
 
+#: The second prompt a restart moves the public name onto
+PROMPT_2 = {
+    'id': 'prompt_2',
+    'provider': 'rocketride.prompt',
+    'config': {},
+    'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'moved_to, stamped',
+    [
+        # The new map still exposes the name, on another node: the stamp goes to the new node, as its config does
+        ({'tone': 'prompt_2.instructions'}, {'prompt_2': {'instructions': 'dry'}}),
+        # The new map no longer exposes it: refused, never sent under the old target
+        ({}, None),
+    ],
+)
+async def test_params_are_resolved_against_the_control_the_frame_goes_out_through(
+    catalog, engines, deployments, data_path, monkeypatch, moved_to, stamped
+):
+    """A restart between admission and the frame changes the parameters map: the stamp reads the map it goes out with."""
+    ts = _server()
+    deployments.deploy('=team/team-1', pipeline=_pipeline(parameters={'tone': 'prompt_1.instructions'}, extra=PROMPT_2))
+    conn = _conn(ts, _caller())
+    real_engine_for = cmd_submit.engine_for
+
+    async def restarted_meanwhile(conn_, control, *args, **kwargs):
+        """The inline submit's first await: a restart in place lands, and the control's map is the new one."""
+        engine = await real_engine_for(conn_, control, *args, **kwargs)
+        control.pipeline = {**control.pipeline, 'parameters': dict(moved_to)}
+        control.setup_declared_parameters()
+        return engine
+
+    monkeypatch.setattr(cmd_submit, 'engine_for', restarted_meanwhile)
+
+    if stamped is None:
+        with pytest.raises(TaskError) as err:
+            await _submit(conn, name=ADDRESS, data=b'x', params={'tone': 'dry'})
+        assert err.value.code == TaskError.PARAM_REJECTED
+        assert [sub for _engine, sub, _args in data_path] == [], 'nothing reached the engine'
+        return
+
+    await _submit(conn, name=ADDRESS, data=b'x', params={'tone': 'dry'})
+    frames = [arguments for _engine, sub, arguments in data_path if sub == 'process']
+    assert [o['_caller']['params'] for o in frames] == [stamped]
+
+
+@pytest.mark.asyncio
+async def test_the_trace_level_rides_the_inline_frame_of_a_name_call_and_of_a_reused_spec(
+    catalog, engines, deployments, data_path
+):
+    """Submit's pipelineTraceLevel binds the request's pipe, as a pipe open's does: on a published control and on a reused spec."""
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+
+    await _submit(conn, name=ADDRESS, data=b'x', pipelineTraceLevel='full')
+    await _submit(conn, pipeline=_pipeline(), data=b'a')
+    await _submit(conn, pipeline=_pipeline(), data=b'b', pipelineTraceLevel='summary')
+    # A call that names no level keeps the control's own
+    await _submit(conn, name=ADDRESS, data=b'y')
+
+    frames = [arguments for _engine, sub, arguments in data_path if sub == 'process']
+    # A frame that names no level is bound at its control's own: none, for both controls here
+    assert [frame['_caller']['traceLevel'] for frame in frames] == ['full', 'none', 'summary', 'none']
+    assert all('pipelineTraceLevel' not in frame for frame in frames)
+
+
 @pytest.mark.asyncio
 async def test_a_data_request_on_a_name_starts_its_publication_like_process(catalog, engines, deployments):
     """send/pipe (and the HTTP door through them) resolve through the same resolver: an artifact start."""
@@ -512,6 +582,22 @@ async def test_a_spec_call_creates_then_reuses_the_spec_control(catalog, engines
     # A name call by the owner attaches to the same control
     named = await _submit(conn, name=ADDRESS)
     assert (named['resolved'], named['token']) == ('@spec', first['token'])
+
+
+@pytest.mark.asyncio
+async def test_inline_data_for_a_run_whose_source_drives_itself_is_refused_at_once(
+    catalog, engines, deployments, data_path
+):
+    """A listener or a scan takes no caller's data: a bad target naming the source, and no frame reaches the engine."""
+    # A spec whose entry source drives itself (the prompt declares no source kind, so it reads as a scan)
+    conn = _conn(_server(), _caller())
+
+    with pytest.raises(TaskError) as refused:
+        await _submit(conn, pipeline=dict(_pipeline(), source='prompt_1'), data=b'a')
+
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'token'
+    assert 'prompt_1' in str(refused.value) and 'takes no data' in str(refused.value)
+    assert data_path == []
 
 
 @pytest.mark.asyncio

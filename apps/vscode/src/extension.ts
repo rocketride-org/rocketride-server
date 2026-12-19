@@ -410,8 +410,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 						return vscode.commands.executeCommand('rocketride.page.settings.open', focus);
 					})
 				);
-				// (The standalone Environment page is gone — Environment Variables
-				// is a Settings section.)
 				// Dev tools: the tool panels (MF host webviews) + the modules
 				// flow's details page (README + Install/Remove — Remove also
 				// closes the tool's open panel). Each registers its own command.
@@ -430,14 +428,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					page: 'devtool-readme',
 					command: 'rocketride.devtool.readme',
 					viewType: 'rocketride.page.devToolReadme',
-					title: 'Dev Tool',
+					title: 'Module',
 					instanceKey: (args) => (typeof args[0] === 'string' ? args[0] : ''),
 					instanceTitle: (args) => {
 						// Best effort, synchronous (account row, else the raw
 						// id) — the page itself renders from the catalog.
 						const apps = (connectionManager?.getClient()?.getAccountInfo()?.apps ?? []) as Array<{ id: string; name?: string }>;
 						const name = apps.find((a) => a?.id === args[0])?.name ?? String(args[0]);
-						return `Dev Tool: ${name}`;
+						return `Module: ${name}`;
 					},
 					instanceArgs: (args) => ({ appId: String(args[0]) }),
 				});
@@ -693,8 +691,13 @@ function registerUtilityCommands(context: vscode.ExtensionContext): void {
 				return;
 			}
 			try {
-				await agentManager.uninstallAll(workspaceFolder.uri);
-				vscode.window.showInformationMessage('RocketRide agent documentation removed.');
+				const leftInPlace = await agentManager.uninstallAll(workspaceFolder.uri);
+				if (leftInPlace) {
+					// The stubs went; the docs and catalog under .rocketride were not touched
+					vscode.window.showWarningMessage(`RocketRide agent stubs removed; the documentation under .rocketride was left in place: ${leftInPlace}`);
+				} else {
+					vscode.window.showInformationMessage('RocketRide agent documentation removed.');
+				}
 			} catch (err) {
 				vscode.window.showErrorMessage(`Failed to remove agent documentation: ${err}`);
 			}
@@ -810,7 +813,7 @@ function setupConnectionEventHandlers(): void {
 	// update exactly once, however many editors are open. See
 	// catalogueDiagnostic for what is said and what is deliberately not.
 	const reportCatalogue = createCatalogueReporter();
-	connectionManager?.on('shell:servicesUpdated', (payload: { services: Record<string, unknown>; servicesError?: string }) => {
+	connectionManager?.on('shell:servicesUpdated', (payload: { services: Record<string, unknown>; version?: number; session?: number; servicesError?: string }) => {
 		const diagnostic = reportCatalogue(payload);
 		if (diagnostic?.level === 'error') {
 			getLogger().error(diagnostic.message);
@@ -825,8 +828,16 @@ function setupConnectionEventHandlers(): void {
 		}
 		const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
 		if (!workspaceFolder) return;
+		// The connection that returned this list answers for each node: once it
+		// is gone (a reconnect, the SDK's own included) no definition of another
+		// connection is mixed in, and the new connection's list starts its own sync
+		const manager = connectionManager;
+		const client = manager?.getClient();
+		if (!manager || !client || payload.session === undefined) return;
+		const session = payload.session;
+		const isCurrent = (): boolean => manager.currentSession() === session && manager.isConnected();
 
-		syncServiceCatalog(workspaceFolder.uri, payload.services).catch((err) => {
+		syncServiceCatalog(workspaceFolder.uri, payload.services, client, payload.version, isCurrent).catch((err) => {
 			const logger = getLogger();
 			logger.output(`${icons.warning} Failed to sync service catalog: ${err}`);
 		});

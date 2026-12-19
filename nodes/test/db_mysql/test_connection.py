@@ -69,7 +69,7 @@ class _Config(dict):
         self.node = types.SimpleNamespace(provider=provider)
 
 
-def _node(module, server, logical_type='db_mysql', failure=None):
+def _node(module, server, logical_type='rocketride.db_mysql', failure=None):
     """The node's IGlobal for one entry, with the stand-in as its server and a stand-in engine."""
 
     class _Global(module.IGlobal):
@@ -151,7 +151,9 @@ def _names(context):
     return [dict(part[0] for part in cert['subject']).get('commonName') for cert in context.get_ca_certs()]
 
 
-@pytest.mark.parametrize(('logical_type', 'kind'), [('db_mysql', 'mysql'), ('db_mariadb', 'mariadb')])
+@pytest.mark.parametrize(
+    ('logical_type', 'kind'), [('rocketride.db_mysql', 'mysql'), ('rocketride.db_mariadb', 'mariadb')]
+)
 def test_the_engine_opens_on_the_fetched_login_and_checks_the_host_against_its_ca(module, root_ca, logical_type, kind):
     from rocketlib.testing.credentials import StandInServer
 
@@ -229,7 +231,7 @@ def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_no_root_cert
 
     operator_ca(monkeypatch, 'MySQL test operator CA')
     usual = _names(ssl.create_default_context())
-    node = _node(module, StandInServer({'mariadb': _fields(root_ca, sslrootcert='')}), 'db_mariadb')
+    node = _node(module, StandInServer({'mariadb': _fields(root_ca, sslrootcert='')}), 'rocketride.db_mariadb')
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -382,7 +384,7 @@ def test_a_refused_fetch_fails_the_start_with_its_code(module, root_ca):
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for name in ('IGlobal.py', 'IInstance.py'):
-        assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name
+        assert 'ai.credentials' not in (NODE / name).read_text(encoding='utf-8'), name
 
 
 @pytest.mark.parametrize(

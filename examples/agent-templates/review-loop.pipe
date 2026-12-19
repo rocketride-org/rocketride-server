@@ -2,16 +2,16 @@
 	"components": [
 		{
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"id": "editor_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": {
 				"instructions": [
 					"You run a write-and-review loop with two agents. Call writer_1.run_agent with the brief to get a first draft. Then call reviewer_1.run_agent with a query that holds the brief and the draft, labeled 'Brief:' and 'Draft:'. Do the same for every later review.",
@@ -29,7 +29,7 @@
 		},
 		{
 			"id": "writer_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": {
 				"instructions": [
 					"You are a writer. Write the text the brief asks for, in plain English. When you are given a draft and feedback, return a revised draft that addresses every point. Return only the draft."
@@ -46,7 +46,7 @@
 		},
 		{
 			"id": "reviewer_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": {
 				"instructions": [
 					"You are a strict reviewer. Check the draft against the brief for accuracy, clarity and length (at most 60 words). If it is good, reply with exactly 'ACCEPT'. Otherwise reply 'REVISE:' followed by at most three specific changes."
@@ -63,7 +63,7 @@
 		},
 		{
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"config": {
 				"model": "claude-haiku-4-5"
 			},
@@ -84,7 +84,7 @@
 		},
 		{
 			"id": "memory_1",
-			"provider": "memory_internal",
+			"provider": "rocketride.memory_internal",
 			"config": {},
 			"control": [
 				{
@@ -103,7 +103,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": {
 				"laneName": "answers"
 			},

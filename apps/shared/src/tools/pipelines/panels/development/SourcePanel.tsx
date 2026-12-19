@@ -90,8 +90,7 @@ export interface ISourcePanelProps {
 	liveRunActive?: boolean;
 	/** Component id → display name for the trace viewer. */
 	componentNames: Map<string, string>;
-	/** Gating flags, forwarded to the panes. */
-	isSubscribed?: boolean;
+	/** Whether the pipeline is read-only, forwarded to the panes. */
 	isReadonly?: boolean;
 	serverHost?: string;
 	/** Mints the owner's scoped key for one endpoint address (the endpoint modal's Create API key; plan 2.4). */
@@ -239,7 +238,7 @@ function formatTime(time: number | null | undefined): string {
 /**
  * The self-contained per-source monitoring + replay section.
  */
-export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, projectId, liveEvents, openSession, fetchTimeline, liveTaskStatus, liveRunActive, componentNames, isSubscribed, isReadonly, serverHost, onCreateEndpointKey, onOpenTool, onPipelineAction, onOpenLink, params, lanes }) => {
+export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, projectId, liveEvents, openSession, fetchTimeline, liveTaskStatus, liveRunActive, componentNames, isReadonly, serverHost, onCreateEndpointKey, onOpenTool, onPipelineAction, onOpenLink, params, lanes }) => {
 	// --- Section-local view state --------------------------------------------
 	const [pill, setPill] = useState<SourcePill>('status');
 	const [timeline, setTimeline] = useState<TaskTimeline | null>(null);
@@ -683,7 +682,7 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 					<div style={styles.headerActionsColumn}>
 						<div style={{ ...styles.headerActionsRow, ...(isReplay ? styles.headerDimmed : undefined) }} aria-disabled={isReplay || undefined}>
 							<PipelineActions notes={liveTaskStatus?.notes} sourceId={source.id} disabled={isReplay} host={serverHost} onOpenLink={onOpenLink} onOpenTool={onOpenTool} onCreateEndpointKey={onCreateEndpointKey} displayName={source.name} params={params} lanes={lanes} />
-							{runKind === 'dev' && !isReadonly && !isReplay && onPipelineAction && <StatusActions taskStatus={liveTaskStatus ?? null} onPipelineAction={(action, src) => onPipelineAction(action, src ?? source.id)} isSubscribed={isSubscribed} />}
+							{runKind === 'dev' && !isReadonly && !isReplay && onPipelineAction && <StatusActions taskStatus={liveTaskStatus ?? null} onPipelineAction={(action, src) => onPipelineAction(action, src ?? source.id)} />}
 						</div>
 						{isReplay ? (
 							// The replayed track's identity replaces the live "Started

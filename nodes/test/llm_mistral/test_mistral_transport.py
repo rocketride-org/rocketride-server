@@ -32,7 +32,7 @@ from rocketlib.testing.credentials import StandInServer
 httpx2 = pytest.importorskip('httpx2')
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llm_mistral'
-LOGICAL_TYPE = 'llm_mistral'
+LOGICAL_TYPE = 'rocketride.llm_mistral'
 
 #: The key of the node's Mistral connection, as the stand-in server serves it
 KEY = 'mistral-test-connection-key'  # gitleaks:allow

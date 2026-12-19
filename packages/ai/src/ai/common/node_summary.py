@@ -53,8 +53,6 @@ SUMMARY_FIELDS = (
     'tile',
     'documentation',
     'sourceKind',
-    # The on-demand door Test a node declares: the canvas offers it from the summary
-    'probe',
 )
 
 #: The members of a resolved credentials block a summary keeps: the type, its name for people, the node's scopes

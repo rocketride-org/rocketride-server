@@ -1,7 +1,7 @@
 {
 	"title": "Bland AI",
 	"version": "1.0.0",
-	"protocol": "tool_bland_ai://",
+	"protocol": "rocketride.tool_bland_ai://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

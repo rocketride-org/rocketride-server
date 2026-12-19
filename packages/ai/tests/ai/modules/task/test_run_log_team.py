@@ -37,6 +37,7 @@ the dev path staying byte-identical to before.
 import os
 import shutil
 import tempfile
+import time
 
 import pytest
 
@@ -203,11 +204,14 @@ class TestTeamScopedWriter:
 
     @pytest.mark.asyncio
     async def test_sweep_removes_stale_team_spool(self, spool_root):
-        # A leftover team-scoped spool file from a crashed supervisor is
-        # swept exactly like the user-scoped form.
+        # A leftover team-scoped spool file from a crashed supervisor, untouched
+        # for longer than a running server leaves one, is swept exactly like
+        # the user-scoped form.
         stale = os.path.join(spool_root, f'{TEAM_SCOPE}.{DEPLOY_STREAM}.000042.jsonl')
         with open(stale, 'w', encoding='utf-8') as f:
             f.write('{"stale": true}\n')
+        long_ago = time.time() - run_log._FLAT_SPOOL_STALE_SECONDS - 60
+        os.utime(stale, (long_ago, long_ago))
         sweep_spool_root(spool_root)
         assert not os.path.exists(stale)
 

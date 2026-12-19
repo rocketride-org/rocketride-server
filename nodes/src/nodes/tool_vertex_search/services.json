@@ -1,7 +1,7 @@
 {
 	"title": "Vertex AI Vector Search",
 	"version": "1.0.0",
-	"protocol": "tool_vertex_search://",
+	"protocol": "rocketride.tool_vertex_search://",
 	"classType": ["tool"],
 	"capabilities": ["noremote", "invoke"],
 	"register": "filter",

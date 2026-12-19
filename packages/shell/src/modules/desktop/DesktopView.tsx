@@ -40,11 +40,22 @@ import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter
 import { isAgent } from './launch';
 import { getGreeting } from './greeting';
 import { DESKTOP_QUOTES, currentQuoteIndex } from './quotes';
+import { PlanTokensCard } from '../billing/components/PlanTokensCard';
+import { useAuthUser } from '../../hooks/useAuthUser';
 import type { DesktopAdapter, DesktopViewProps } from './types';
 
 // =============================================================================
 // STYLES
 // =============================================================================
+
+/** The least width of an app grid track: a tile is never drawn narrower. */
+const APP_TRACK_MIN = 300;
+
+/** The plan box's column width beside the desktop. */
+const PLAN_COLUMN_WIDTH = 260;
+
+/** The gap between the desktop and the plan box (and between them when stacked). */
+const DESKTOP_GAP = 32;
 
 const S = {
 	/** Root column — centred content; the HOST supplies padding/background. */
@@ -82,6 +93,39 @@ const S = {
 		textAlign: 'right' as const,
 	} as CSSProperties,
 
+	/**
+	 * With the plan box: the desktop on the left, the box in a column of its own on the right.
+	 * Narrower than the two columns' least widths (one grid track, the gap and the box: 592px), the box wraps onto
+	 * a line of its own: by the view's own width, not the window's, as hosts embed it at any
+	 * width. wrap-reverse stacks that line ABOVE the desktop, so the plan and its buttons are
+	 * not pushed below a long grid; it also swaps the cross axis, so 'flex-end' is the top,
+	 * keeping the box level with the greeting when the two sit side by side.
+	 */
+	withSide: {
+		display: 'flex',
+		flexWrap: 'wrap-reverse' as const,
+		alignItems: 'flex-end',
+		gap: DESKTOP_GAP,
+		width: '100%',
+		maxWidth: 1080 + DESKTOP_GAP + PLAN_COLUMN_WIDTH,
+	} as CSSProperties,
+
+	/** The desktop's own column beside the plan box: the greeting, then the cards. Its basis is the grid's least track, so the row wraps before the grid would spill into the box. */
+	main: {
+		display: 'flex',
+		flexDirection: 'column' as const,
+		alignItems: 'center',
+		gap: 32,
+		flex: `1 1 ${APP_TRACK_MIN}px`,
+		minWidth: 0,
+	} as CSSProperties,
+
+	/** The plan box's column: its top is level with the greeting; stacked, it keeps its width, at the left as the greeting is. */
+	side: {
+		flex: `0 0 ${PLAN_COLUMN_WIDTH}px`,
+		textAlign: 'left' as const,
+	} as CSSProperties,
+
 	greetingTitle: {
 		margin: '0 0 6px',
 		fontSize: 28,
@@ -116,7 +160,7 @@ const S = {
 	/** App grid — responsive columns, up to 3 per row. */
 	grid: {
 		display: 'grid',
-		gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
+		gridTemplateColumns: `repeat(auto-fill, minmax(${APP_TRACK_MIN}px, 1fr))`,
 		gap: 24,
 		width: '100%',
 		maxWidth: 1080,
@@ -158,6 +202,12 @@ const S = {
 	noticeText: {
 		flex: 1,
 		minWidth: 0,
+	} as CSSProperties,
+
+	/** The host's content above the cards — the grid's width, so a card passed in lines up with the cards below. */
+	aboveApps: {
+		width: '100%',
+		maxWidth: 1080,
 	} as CSSProperties,
 };
 
@@ -288,6 +338,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	onAddApps,
 	firstUse,
 	style,
+	aboveApps,
 }) => {
 	// The adapter is built once — all server affordances flow through it.
 	const adapter = useMemo(() => adapterProp ?? createShellDesktopAdapter(), [adapterProp]);
@@ -310,6 +361,10 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const statusOf = adapter.getStatus ?? getStatus;
 
 	// Greeting — picked once per mount so it stays stable through re-renders.
+	// The plan box has a column of its own only where there is one to draw
+	const authUser = useAuthUser();
+	const hasPlanBox = showHeader && !!authUser?.platformPlan;
+
 	const greeting = useMemo(
 		() => greetingOverride ?? getGreeting(greetingName),
 		[greetingOverride, greetingName],
@@ -373,8 +428,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		closeTour();
 	}, [closeTour]);
 
-	return (
-		<div style={{ ...S.root, ...style }}>
+	// The desktop itself: the greeting row, the notice, the host's slot and the cards
+	const content = (
+		<>
 			{/* Header row — greeting (40%) / spacer (20%) / quote (40%) */}
 			{showHeader && (
 			<div style={S.headerRow}>
@@ -407,6 +463,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			{/* Starter apps the first-use answer could not add, and where to add them */}
 			<StarterAddsNotice failed={failedAdds} onDismiss={dismissFailedAdds} />
 
+			{/* The host's content above the cards (its plan, its balance): shown with or without the header, and on an empty desktop */}
+			{aboveApps != null && aboveApps !== false && <div style={S.aboveApps}>{aboveApps}</div>}
+
 			{/* Empty state without the header row (picker/compact surfaces). */}
 			{!showHeader && apps.length === 0 && <p style={S.greetingSub}>{emptyMessage}</p>}
 
@@ -436,6 +495,24 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 						</button>
 					)}
 				</div>
+			)}
+		</>
+	);
+
+	return (
+		<div style={{ ...S.root, ...style }}>
+			{/* The org's plan and tokens (subscribe, manage, top up), the same on every host's desktop: a column
+			    of its own at the right, its top level with the greeting, the cards beside it. Only where the
+			    server sells plans (the sign-in reply carries one) and the greeting row is shown. */}
+			{hasPlanBox ? (
+				<div style={S.withSide}>
+					<div style={S.main}>{content}</div>
+					<div style={S.side}>
+						<PlanTokensCard />
+					</div>
+				</div>
+			) : (
+				content
 			)}
 
 			{/* First use — the question first; the tour once it is answered */}

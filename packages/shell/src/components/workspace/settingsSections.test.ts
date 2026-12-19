@@ -165,15 +165,15 @@ test('an unregister removes only its own registration, also when one source regi
 
 test('the nav carries counts, severity and icons; a group totals its members', () => {
 	const menu = buildSettingsNav([
-		{ id: 'environment', title: 'Environment Variables', order: 20 },
+		{ id: 'integrations', title: 'Integrations', order: 20 },
 		{ id: 'ag:rag', title: 'My Rag', group: { id: 'ac', label: 'Agent Connections' }, order: 25, count: 2, severity: 'error', icon: 'icon' },
 		{ id: 'ag:docs', title: 'Docs search', group: { id: 'ac', label: 'Agent Connections' }, order: 25 },
 		{ id: 'ag:mail', title: 'Email pipeline', group: { id: 'ac', label: 'Agent Connections' }, order: 25, count: 1, severity: 'error' },
 		{ id: 'other', title: 'Alpha' },
 	]);
 
-	// Order first: Environment (20), the group (25), then the default 100
-	assert.deepEqual(menu.entries.map((e) => e.id), ['environment', 'group:ac', 'other']);
+	// Order first: Integrations (20), the group (25), then the default 100
+	assert.deepEqual(menu.entries.map((e) => e.id), ['integrations', 'group:ac', 'other']);
 
 	// The group header totals its members and takes the error severity
 	const group = menu.entries[1];

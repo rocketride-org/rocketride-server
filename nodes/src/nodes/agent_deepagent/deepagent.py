@@ -31,7 +31,7 @@ import re
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
-from rocketlib import ToolDescriptor, error
+from rocketlib import ToolDescriptor
 
 from ai.common.agent import AgentBase, AgentContext
 from ai.common.agent.types import AgentRunResult
@@ -456,6 +456,12 @@ class DeepAgentDriver(AgentBase):
 
         Returns:
             A (possibly empty) list of ``deepagents.middleware.subagents.SubAgent`` dicts.
+
+        Raises:
+            RuntimeError: A sub-agent wired to the ``deepagent`` channel did not
+                describe itself, or its description could not be built into a
+                delegate. The message names the sub-agent's node id. ``run_agent``
+                ends the run failed, as it does for any ``_run`` failure.
         """
         from rocketlib.types import IInvokeDeepagent
         from ai.common.agent._internal.host import AgentHostServices
@@ -473,18 +479,23 @@ class DeepAgentDriver(AgentBase):
 
         subagents: List[Any] = []
         for node_id in deepagent_node_ids:
+            # Ask this one sub-agent to describe itself; a raise is kept to explain a missing description
             req = IInvokeDeepagent.Describe()
+            failure = ''
             try:
                 pSelf.instance.invoke(req, component_id=node_id)
             except Exception as e:
-                error(
-                    f'deepagent _collect_subagents invoke failed for node={node_id}: {type(e).__name__}: {safe_str(e)}'
-                )
-                continue
+                failure = f'{type(e).__name__}: {safe_str(e)}'
 
-            for d in req.agents:
-                if d is None:
-                    continue
+            # A sub-agent wired to this agent that gave no description fails the run: an orchestrator
+            # without it would answer as though it had every delegate it was given
+            descriptors = [d for d in req.agents if d is not None]
+            if not descriptors:
+                raise RuntimeError(
+                    f'Deep agent sub-agent {node_id} failed to load: {failure or "it returned no description"}'
+                )
+
+            for d in descriptors:
                 try:
                     sub_host = AgentHostServices(d.invoke)
                     sub_context = AgentContext(
@@ -518,9 +529,10 @@ class DeepAgentDriver(AgentBase):
                         )
                     )
                 except Exception as e:
-                    error(
-                        f'deepagent _collect_subagents build failed for node={node_id}: {type(e).__name__}: {safe_str(e)}'
-                    )
+                    # A description whose channels cannot be wired (no LLM on the sub-agent, say) fails the run too
+                    raise RuntimeError(
+                        f'Deep agent sub-agent {node_id} failed to load: {type(e).__name__}: {safe_str(e)}'
+                    ) from e
 
         return subagents
 
