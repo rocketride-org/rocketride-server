@@ -1270,3 +1270,28 @@ def test_the_permission_refusal_rides_the_error_packet_as_code():
     assert packet['success'] is False
     assert packet['code'] == 'TASK_PERMISSION_DENIED'
     assert packet['message'] == 'Access denied: no permissions for this team'
+
+
+@pytest.mark.asyncio
+async def test_pipe_scoped_monitor_delivers_flow_and_sse_for_matching_pipe_only():
+    """Pipe-scoped subscriptions match SSE via body.pipeId and FLOW via body.id (including slot 0)."""
+    control = _control(project_id='proj-1', source='src-1')
+    server = MagicMock()
+    server.control_by_key = MagicMock(return_value=control)
+
+    conn = _make_conn(account_info=_account_info(), server=server)
+    pipe_key_0 = owner_key('dev', 'user-1', 'proj-1', 'src-1') + '.0'
+    conn._monitors = {pipe_key_0: EVENT_TYPE.FLOW | EVENT_TYPE.SSE | EVENT_TYPE.TASK}
+
+    flow_0 = {'event': 'apaevt_flow', 'body': {'id': 0, 'op': 'enter', 'pipes': ['a'], 'component': 'a'}}
+    flow_1 = {'event': 'apaevt_flow', 'body': {'id': 1, 'op': 'enter', 'pipes': ['a'], 'component': 'a'}}
+    sse_0 = {'event': 'apaevt_sse', 'body': {'pipeId': 0, 'type': 'x', 'data': {}}}
+    task_with_id = {'event': 'apaevt_task', 'body': {'id': 0, 'action': 'begin'}}
+
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.FLOW, KEY, flow_0)
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.FLOW, KEY, flow_1)
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.SSE, KEY, sse_0)
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.TASK, KEY, task_with_id)
+
+    delivered = [call.args[0] for call in conn.send_event.await_args_list]
+    assert delivered == ['apaevt_flow', 'apaevt_sse']
