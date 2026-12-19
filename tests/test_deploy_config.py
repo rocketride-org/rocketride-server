@@ -334,3 +334,19 @@ def test_every_bind_variable_is_documented():
     for name in sorted(names):
         assert re.search(rf'^#?\s*{name}=127\.0\.0\.1$', example, re.MULTILINE), name
         assert name in readme, name
+
+
+def test_helm_does_not_configure_unread_database_env_vars():
+    """No Helm values, examples, or Kubernetes docs wire Postgres/Chroma via unread env vars."""
+    helm_dir = ROOT / 'deploy' / 'helm'
+    examples_dir = helm_dir / 'examples'
+    assert not (examples_dir / 'external-postgres.yaml').exists()
+    assert not (examples_dir / 'external-chroma.yaml').exists()
+    unread = re.compile(r'\b(POSTGRES_(HOST|PORT|USER|DB|PASSWORD)|CHROMA_(HOST|PORT|AUTH_TOKEN))\b')
+    for path in list(helm_dir.rglob('*.yaml')) + list(helm_dir.rglob('*.md')) + [
+        DOCS / 'kubernetes.md',
+        CHART / 'templates' / 'NOTES.txt',
+    ]:
+        text = path.read_text(encoding='utf-8')
+        assert not unread.search(text), f'{path.relative_to(ROOT)} configures unread database env vars'
+

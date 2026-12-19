@@ -80,18 +80,16 @@ capabilities dropped.
 
 ## Example values files
 
-Four ready-made examples under
+Two ready-made examples under
 [`deploy/helm/examples/`](https://github.com/rocketride-org/rocketride-server/tree/develop/deploy/helm/examples)
-show the common setups:
+show GPU setups:
 
-- **`external-postgres.yaml`**: wire the engine to an external Postgres:
+- **`gpu-values.yaml`**: GPU resource requests, node selection, tolerations:
 
   ```bash
-  helm install rocketride deploy/helm/rocketride/ -f deploy/helm/examples/external-postgres.yaml
+  helm install rocketride deploy/helm/rocketride/ -f deploy/helm/examples/gpu-values.yaml
   ```
 
-- **`external-chroma.yaml`**: external Chroma vector store.
-- **`gpu-values.yaml`**: GPU resource requests, node selection, tolerations.
 - **`keda-gpu-scaling.yaml`**: autoscale GPU workloads with KEDA instead of
   the built-in HPA (CPU/memory HPA is a poor fit for GPU inference). Not a
   values file, a `ScaledObject` you `kubectl apply` alongside the release.
@@ -99,8 +97,9 @@ show the common setups:
 ## Databases are external
 
 The chart deliberately bundles no databases. Point pipelines at your own
-Postgres, vector store, or graph database through `engine.env` /
-`engine.secrets`; the [production topology page](/operate/self-hosting/production)
+Postgres, vector store, or graph database through a connection in Settings >
+Agent Connections (or the node's own settings) — no pipeline reads `engine.env`
+or `engine.secrets`; the [production topology page](/operate/self-hosting/production)
 covers co-location and sizing.
 
 ## Health probes

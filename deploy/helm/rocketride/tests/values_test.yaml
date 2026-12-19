@@ -47,7 +47,6 @@ engine:
 
   secrets:
     RR_APIKEY: 'apikey-test-placeholder'
-    POSTGRES_PASSWORD: 'postgres-test-placeholder'
     RR_STORE_SECRET_KEY: '{"access_key_id": "test-key-id", "secret_access_key": "test-secret"}'
 
   podAnnotations:
@@ -72,5 +71,5 @@ ingress:
     - secretName: rocketride-test-tls
       hosts:
         - rocketride-test.example.com
-# External service configuration example (no bundled databases)
-# engine.env and engine.secrets are used to connect to external services
+# engine.env and engine.secrets hold only the engine's own settings (store, auth, signing keys).
+# External databases and vector stores are configured in Settings > Agent Connections.
