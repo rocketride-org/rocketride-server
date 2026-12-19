@@ -889,7 +889,9 @@ class UsageSink:
 
         Its unanswered writes keep their own ids (each may have committed);
         its open entries, never sent, merge into this sink's open entry of
-        the same row.
+        the same row. Any active outage state (start time, failure count and
+        backoff) is carried over or merged so one outage still pairs one
+        start line with one recovery line.
 
         Args:
             other: The sink handing its increments on.
@@ -907,6 +909,15 @@ class UsageSink:
                 mine['amount'] += pending['amount']
                 mine['request_count'] += pending['request_count']
         other._unconfirmed, other._pending = {}, {}
+        if taken and other._outage is not None:
+            if self._outage is None:
+                self._outage = dict(other._outage)
+            else:
+                self._outage['since'] = min(self._outage['since'], other._outage['since'])
+                self._outage['failures'] += other._outage['failures']
+            self._backoff = max(self._backoff, other._backoff)
+            other._outage = None
+            other._backoff, other._skips = 0, 0
         return taken
 
     @property
