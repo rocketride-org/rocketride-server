@@ -155,15 +155,22 @@ the key's scope, and is refused.
 
 ## Calls from other systems
 
-A webhook caller (Stripe, GitHub, a CI job) authenticates the same way as the
-SDK: with an `rr_` API key in the `Authorization` header, never in the URL. Post
-to `/webhook/<address>` (or `/task/data/<address>`):
+A webhook caller that can set a request header (a CI job, script, n8n, or
+partner system) authenticates the same way as the SDK: with an `rr_` API key in
+the `Authorization` header, never in the URL. Post to `/webhook/<address>` (or
+`/task/data/<address>`):
 
 ```bash
 curl -X POST "https://your-server/webhook/acme.docBrain.parsePDF" \
   -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
   -F "file=@document.pdf"
 ```
+
+A native provider webhook that cannot add a custom `Authorization` header (such
+as Stripe or GitHub, which sign requests with their own secret) needs an HTTPS
+relay (or n8n/Zapier) that verifies the provider's signature, adds the
+endpoint-scoped key, and forwards the request; the server does not check
+provider signatures.
 
 The query string sets the pipeline's public parameters, each value converted
 to the type the parameter declares, a repeated key making a list; see
