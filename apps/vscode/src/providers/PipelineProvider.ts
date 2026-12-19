@@ -46,6 +46,7 @@ import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
 import { offerConnectionsOnAuthRequired } from '../shared/util/authRequiredOffer';
 import { NOTHING_TO_RESTART, restartSource } from 'shared/tools/pipelines/restartSource';
 import type { IRestartClient } from 'shared/tools/pipelines/restartSource';
+import { withIsolation } from 'shared/tools/pipelines/playClient';
 import { isCloudConnectionConfigured as hasCloudConnectionConfigured } from '../shared/util/connectionModeAuth';
 import { savePipelineDocument } from '../shared/util/pipelineSave';
 import { openExternalLink } from './pipeline/externalLink';
@@ -1110,12 +1111,12 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			// task to the engine. There is no per-pipeline override.
 			const cfg = ConfigManager.getInstance().getConfig();
 
-			// Step 3: Play
+			// Step 3: Play, asking for an isolated run
 			await client.use({
 				pipeline: project,
 				source: project.source,
 				pipelineTraceLevel: cfg.pipelineTraceLevel,
-				args: ConfigManager.getInstance().getTaskArgs(),
+				args: withIsolation(ConfigManager.getInstance().getTaskArgs()),
 				name,
 				// ttl comes straight from settings (0 = no timeout).
 				...(cfg.pipelineTtl !== undefined ? { ttl: cfg.pipelineTtl } : {}),

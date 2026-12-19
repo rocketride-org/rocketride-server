@@ -48,7 +48,7 @@ import { BxExport, useSidebarCollapsed, useSidebarActiveView } from 'shell';
 import type { ProjectEntry, TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import type { IPipelineDiscovery } from 'shared/tools/pipelines/sidebar/discovery';
 import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
-import { play } from 'shared/tools/pipelines/playClient';
+import { play, withIsolation } from 'shared/tools/pipelines/playClient';
 import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
 import type { ServiceClassInfo } from 'shared/tools/pipelines/utils/parse';
 import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
@@ -460,7 +460,7 @@ const SidebarProvider: React.FC = () => {
 					// client stamps no appId, so the run carries the account's developer
 					// id. An organization with none has no name to run under: Play
 					// starts nothing there and the error dialog says where the id
-					// is registered (play)
+					// is registered (play). Play asks for an isolated run
 					const shared = ConnectionManager.getInstance().getClient();
 					const account = developerStateOf((shared ?? client).getAccountInfo());
 					const runPipeline = pipeline as unknown as PipelineConfig;
@@ -468,7 +468,7 @@ const SidebarProvider: React.FC = () => {
 						appClient: client,
 						sharedClient: shared,
 						developerId: account.developerId,
-						start: (runner) => runner.use({ pipeline: runPipeline, source: sourceId, name, pipelineTraceLevel: traceLevel }),
+						start: (runner) => runner.use({ pipeline: runPipeline, source: sourceId, name, pipelineTraceLevel: traceLevel, args: withIsolation() }),
 					});
 				} catch (err) {
 					// Nodes with no connection to use offer Settings where the

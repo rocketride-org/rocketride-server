@@ -37,6 +37,7 @@ import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
 import type { ParsedPipelineFile, ServiceClassInfo } from 'shared/tools/pipelines/utils/parse';
 import { offerConnectionsOnAuthRequired } from '../../shared/util/authRequiredOffer';
 import { restartSource } from 'shared/tools/pipelines/restartSource';
+import { withIsolation } from 'shared/tools/pipelines/playClient';
 import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
 import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import type { PipelineConfig } from 'rocketride';
@@ -442,13 +443,14 @@ export class PipelineFiles {
 			if (!client) throw new Error('Not connected to server');
 
 			// Step 2: same per-task settings as editor launches (PipelineProvider.runPipeline)
-			// — a pipeline must run identically regardless of where it is started.
+			// — a pipeline must run identically regardless of where it is started,
+			// isolated included.
 			const cfg = ConfigManager.getInstance().getConfig();
 			await client.use({
 				pipeline: pipelineJson as unknown as PipelineConfig,
 				source: sourceId ?? '',
 				pipelineTraceLevel: cfg.pipelineTraceLevel,
-				args: ConfigManager.getInstance().getTaskArgs(),
+				args: withIsolation(ConfigManager.getInstance().getTaskArgs()),
 				name: pipeName,
 				...(cfg.pipelineTtl !== undefined ? { ttl: cfg.pipelineTtl } : {}),
 			});

@@ -55,7 +55,7 @@ import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired
 import type { IAuthOffer } from 'shared/tools/pipelines/authRequired';
 import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
 import { openToolDocKey, openToolDocument, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
-import { play } from 'shared/tools/pipelines/playClient';
+import { play, withIsolation } from 'shared/tools/pipelines/playClient';
 import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
 import { assertExternalUrl } from 'shared/ops/hostOps';
 import { isShortId, pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
@@ -418,7 +418,8 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				// the Builder's (an app's client would stamp rocketride.pipeBuilder).
 				// An organization with no developer id has no name to run under:
 				// Play starts nothing there and the error dialog says where the
-				// id is registered (play)
+				// id is registered (play). Play asks for an isolated run, so the
+				// task arguments apply on an engine of the developer's own
 				const shared = getClient();
 				const account = developerStateOf((shared ?? client).getAccountInfo());
 				return play({
@@ -431,7 +432,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 							source,
 							name: pipeName,
 							pipelineTraceLevel: traceLevel,
-							...(taskArgs.length > 0 ? { args: taskArgs } : {}),
+							args: withIsolation(taskArgs),
 							...(ttl !== undefined ? { ttl } : {}),
 						}),
 				}).then(() => true, refusedRun);
