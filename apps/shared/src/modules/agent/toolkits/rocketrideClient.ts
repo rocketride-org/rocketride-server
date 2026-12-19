@@ -65,13 +65,6 @@ export const PIPELINE_METHODS = new Set(['use', 'submit', 'restart', 'validate',
 /** The methods that start a run. They take a pipeline only by `filepath`, so what runs is a file the user can see and undo, validated on save. */
 const RUN_METHODS = new Set(['use', 'submit', 'restart']);
 
-/**
- * How a status read says the control is gone: the server answers that it no longer exists
- * (task_server.control_by_id), or that it is not found. Any other failure (a dropped connection) does
- * not say the run stopped.
- */
-const GONE_CONTROL = /no longer exists|not found/i;
-
 /** The methods whose top-level `token` is the run token, kept readable. */
 const RUN_TOKEN_METHODS = new Set(['use', 'submit', 'deploy.run']);
 
@@ -369,9 +362,8 @@ export class RocketRideClientToolkit extends AgentToolkit {
 					if (isDeveloperRequiredRefusal(err)) throw new Error(`${method} failed: ${reason}. ${DEVELOPER_REQUIRED_GUIDANCE}`);
 					throw new Error(`${method} failed: ${reason}.`);
 				}
-				const note = await this.runs?.afterCall(method, params, result);
-				const text = resultText(method, result, this.hide);
-				return note ? `${text}\n${note}` : text;
+				await this.runs?.afterCall(method, params, result);
+				return resultText(method, result, this.hide);
 			},
 		};
 	}
@@ -384,18 +376,19 @@ export class RocketRideClientToolkit extends AgentToolkit {
 /**
  * Says which runs this conversation started, so send, chat and tool reach them with no card, and
  * terminate and restart act on them without asking in Auto mode or with their grant on (approval.ts).
- * - A `use` the engine answers with `reused: false`, or a `submit` answered `resolved: '@spec'` and
- *   `converged: 'started'`, created a control; its status is read at once and recorded (control id,
- *   project_id, source, startTime, scope, conversation). A `deploy.run`, and a submit by name, is
- *   never recorded: its control may be anyone's.
+ * - A `use`, or a `submit` that sent a pipeline (a workspace file, or an app's pipe by reference),
+ *   answered `converged: 'started'` started or restarted the caller's control with that pipeline; its
+ *   status is read at once and recorded (control id, project_id, source, startTime, scope,
+ *   conversation). A `deploy.run`, and a submit by name, is never recorded: what serves a name may be
+ *   a run someone else started.
  * - Ownership is the control id alone: ids are random and never reused, while a control's startTime
  *   changes when its engine restarts or wakes from idle. Before a send, chat or tool goes free, and
  *   right before an unasked terminate or restart, `recheck` reads the status again: the control must
  *   still answer, in the scope it started in.
- * - An edited spec starts a NEW control (the old one lives until its idle ttl), so a fresh control for
- *   a project and source this conversation ran in an earlier turn supersedes that one, which is
- *   terminated through the approvals when they let it through without a card (else it stays up and the
- *   model is told). A control this turn started is never superseded automatically.
+ * - A caller has one control per pipe, and a pipeline sent again with changes restarts it in place
+ *   under the same token, so a start replaces the record of its own token and leaves every other
+ *   record as it is. Nothing is stopped for the agent: a run stops when it is terminated or its idle
+ *   ttl ends.
  * Records live in the session file, so a reloaded conversation still owns its runs.
  */
 
@@ -425,6 +418,14 @@ export function byToken(token: unknown): RunTarget {
 	return { token: typeof token === 'string' && token ? token : undefined };
 }
 
+/**
+ * Whether submit's options sent a pipeline: a workspace file (read into `pipeline`) or an app's pipe by
+ * reference (`app`). A submit by `name` sent none, as the server tells the two apart.
+ */
+function sentPipeline(o: unknown): boolean {
+	return isJsonObject(o) && (o.name === undefined || o.name === null);
+}
+
 /** What the approvals ask about runs. */
 export interface RunOwnership {
 	/**
@@ -452,12 +453,6 @@ export interface RunLedgerOptions {
 	currentScope: () => string;
 	/** The conversation (session id). */
 	conversationId: string;
-	/**
-	 * Stops a superseded run through the approvals, never with a card (Approvals.runUnasked on a
-	 * `terminate` act): true once it ran, false when the approvals would ask or refuse. Absent: no
-	 * superseded run is stopped, and the model is told it is still up.
-	 */
-	terminate?: (token: string) => Promise<boolean>;
 }
 
 // =============================================================================
@@ -496,34 +491,23 @@ export class RunLedger implements RunOwnership {
 	}
 
 	/**
-	 * Hears a rocketride_client call that worked: a fresh `use` or `submit` is recorded (and stops the
-	 * earlier control it supersedes), and a restart refreshes the record of the run it named.
-	 *
-	 * @returns A note for the model when an earlier run was stopped, else undefined.
+	 * Hears a rocketride_client call that worked: a `use`, or a `submit` that sent a pipeline, that
+	 * started or restarted its control is recorded, and a restart refreshes the record of the run it named.
 	 */
-	async afterCall(method: string, params: readonly unknown[], result: unknown): Promise<string | undefined> {
-		if (method === 'use' || method === 'submit') return this.recordStart(result);
+	async afterCall(method: string, params: readonly unknown[], result: unknown): Promise<void> {
+		if (method === 'use' || (method === 'submit' && sentPipeline(params[0]))) return this.recordStart(result);
 		if (method === 'restart') {
 			const record = this.owned(restartTarget(params[0]));
 			if (record) await this.refresh(record);
 		}
-		return undefined;
 	}
 
 	/**
-	 * Records a control that `use`, or a `submit` of a pipeline, created, from a status read. An
-	 * earlier control this conversation started in an EARLIER turn for the same project and source is
-	 * superseded: the engine never applies an edited spec to it, and it would live on until its idle
-	 * ttl, so it is terminated through the approvals and its record dropped. In Auto, or with the runStops
-	 * grant, that happens with no card even when the user has attached to the earlier run since; the note
-	 * and the grant's description say so. A control started in this turn is never superseded: two runs of
-	 * edited copies in one turn must not stop each other.
-	 *
-	 * @returns A note naming the runs stopped, and those left up, or undefined.
+	 * Records the control a call answered `converged: 'started'`, from a status read. A record of the
+	 * same token (a restart in place keeps it) is replaced; every other record stays as it is.
 	 */
-	private async recordStart(result: unknown): Promise<string | undefined> {
-		if (!isJsonObject(result) || typeof result.token !== 'string') return undefined;
-		if (result.reused !== false && !(result.resolved === '@spec' && result.converged === 'started')) return undefined;
+	private async recordStart(result: unknown): Promise<void> {
+		if (!isJsonObject(result) || typeof result.token !== 'string' || result.converged !== 'started') return;
 		const { token } = result;
 		let record: RunRecord;
 		try {
@@ -531,58 +515,16 @@ export class RunLedger implements RunOwnership {
 			record = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId };
 		} catch (err) {
 			console.log(`[agent] run ${token} started, but its status could not be read, so it is not recorded as this conversation's: ${messageOf(err)}`);
-			return undefined;
+			return;
 		}
-		// step: only an earlier turn's run of the same pipeline is superseded; this turn's are left alone
-		const superseded = this.records.filter((r) => r.token !== token && r.projectId === record.projectId && r.source === record.source && r.scopeKey === record.scopeKey && !this.started.includes(r));
-		const at = this.records.findIndex((r) => r.token === token);
-		if (at >= 0) this.records.splice(at, 1);
-		this.records.push(record);
-		this.started.push(record);
-		const { gone, kept } = await this.terminateSuperseded(superseded);
-		const notes: string[] = [];
-		if (gone.length) notes.push(`Stopped this conversation's earlier run of the same pipeline (${gone.join(', ')}), even if the user had attached to it since; the new run replaces it, so use its token from now on.`);
-		if (kept.length) notes.push(`This conversation's earlier run of the same pipeline is still up (${kept.join(', ')}); the new run replaces it, so stop the old one with terminate when you no longer need it.`);
-		return notes.length ? notes.join(' ') : undefined;
-	}
-
-	/**
-	 * Terminates earlier controls this conversation started, through the approvals with no card, and
-	 * drops their records. One whose terminate fails is dropped only when its status read says it is gone
-	 * (GONE_CONTROL); one the approvals would ask about, one that still answers, and one whose status can't
-	 * be read keep their records.
-	 *
-	 * @returns The control ids that are gone now, and those left up.
-	 */
-	private async terminateSuperseded(old: RunRecord[]): Promise<{ gone: string[]; kept: string[] }> {
-		const gone: string[] = [];
-		const kept: string[] = [];
-		const terminate = this.o.terminate;
-		for (const record of old) {
-			try {
-				// step: Ask mode without the runStops grant would need a card, so the run is left up and the model told
-				if (!terminate || !(await terminate(record.token))) {
-					kept.push(record.token);
-					continue;
-				}
-			} catch (err) {
-				// step: a control the server says no longer exists is gone already; one that still answers, or whose
-				// status could not be read for another reason (a dropped connection), leaves it recorded and up
-				const gone = await this.status(record.token).then(
-					() => false,
-					(statusErr: unknown) => GONE_CONTROL.test(messageOf(statusErr))
-				);
-				if (!gone) {
-					console.log(`[agent] the superseded run ${record.token} could not be confirmed stopped: ${messageOf(err)}`);
-					kept.push(record.token);
-					continue;
-				}
-			}
-			const at = this.records.indexOf(record);
-			if (at >= 0) this.records.splice(at, 1);
-			gone.push(record.token);
-		}
-		return { gone, kept };
+		// step: the token's earlier record, from this turn or an earlier one, gives way to the new one
+		const replace = (records: RunRecord[]): void => {
+			const at = records.findIndex((r) => r.token === token);
+			if (at >= 0) records.splice(at, 1);
+			records.push(record);
+		};
+		replace(this.records);
+		replace(this.started);
 	}
 
 	/** Refreshes a record after a restart; one whose status cannot be read stays as it was, and its recheck then fails. */

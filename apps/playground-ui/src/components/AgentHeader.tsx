@@ -121,7 +121,8 @@ export interface IAgentHeaderProps {
 function factsLine(agent: AgentInfo): string {
 	const parts = [agent.listing.publisher ?? agent.pipe.split('.')[0]];
 	parts.push(agent.version === null ? 'your Play run' : `v${agent.version}`);
-	if (agent.rung !== 'spec') parts.push(agent.rung === 'team' && agent.teamId ? `team ${agent.teamId}` : agent.rung);
+	// step: the rung says where a published version came from; a run with no version was sent, so it has none to show
+	if (agent.version !== null) parts.push(agent.rung === 'team' && agent.teamId ? `team ${agent.teamId}` : agent.rung);
 	return parts.join(' · ');
 }
 

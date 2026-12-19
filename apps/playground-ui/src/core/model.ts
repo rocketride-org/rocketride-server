@@ -83,7 +83,7 @@ export interface AgentInfo {
 	pipe: string;
 	/** The listing (or names worked out from the address when unlisted). */
 	listing: AgentListing;
-	/** The rung that answered (`spec`, `me`, `team`, `org`, `public`). */
+	/** The rung that answered (`me`, `team`, `org`, `public`); a run with no version is your own, on `me`. */
 	rung: string;
 	/** The registry version that answered, null for a Play run. */
 	version: number | null;

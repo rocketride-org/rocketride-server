@@ -59,7 +59,7 @@ import { Approvals } from './approval';
 import { AppToolkit } from './appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './appUse';
 import { AskUserToolkit } from './askUser';
-import { isJsonObject, redactText, requireClient, type ChoiceFn, type JsonObject } from './common';
+import { isJsonObject, redactText, type ChoiceFn, type JsonObject } from './common';
 import { AGENT_ORIGIN, agentMarkedUnder, FilesystemTools, markAgentPath, markBuildWrite, onBootCard } from './filesystem';
 import { InventoryToolkit } from './inventory';
 import { validateNote, validateSaved } from './pipelineValidate';
@@ -1730,24 +1730,25 @@ type RunStatus = typeof MINE_RUN;
 
 /**
  * rocketride_client over a scripted client and one conversation's ledger: `use` starts MINE, and
- * getTaskStatus reads `runs` (OTHER live by default). `script` adds or replaces client methods.
+ * getTaskStatus reads `runs` (OTHER live by default). `script` adds or replaces client methods;
+ * `records` are the conversation's records from earlier turns.
  */
-function ownRunFixture({ grants = [], script = {}, runs = new Map([[OTHER, OTHER_RUN]]), vfs = new MemoryWorkspace(CHAT_PIPE) }: { grants?: Grant[]; script?: Record<string, unknown>; runs?: Map<string, RunStatus>; vfs?: MemoryWorkspace } = {}) {
+function ownRunFixture({ grants = [], script = {}, runs = new Map([[OTHER, OTHER_RUN]]), vfs = new MemoryWorkspace(CHAT_PIPE), records = [] }: { grants?: Grant[]; script?: Record<string, unknown>; runs?: Map<string, RunStatus>; vfs?: MemoryWorkspace; records?: RunRecord[] } = {}) {
 	const { client, calls } = scriptedClient({
 		use: () => {
 			runs.set(MINE, MINE_RUN);
-			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false };
+			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false, converged: 'started' };
 		},
 		getTaskStatus: (token: string) => ({ ...runs.get(token), completed: false, state: 2 }),
 		...script,
 	});
-	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+	const ledger = new RunLedger(records, { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
 	const asked = fakeAsk([]);
 	const toolIn = (mode: ApprovalPrefs['mode']) => {
 		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode, grants), signal: new AbortController().signal, runs: ledger });
 		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
 	};
-	return { runs, calls, asked, toolIn };
+	return { runs, calls, asked, toolIn, ledger };
 }
 
 test("Auto stops the conversation's own run after a fresh status read, and refuses any other: one it did not start, a gone status, another team", async () => {
@@ -1755,7 +1756,7 @@ test("Auto stops the conversation's own run after a fresh status read, and refus
 	const { client, calls } = scriptedClient({
 		use: () => {
 			runs.set(MINE, MINE_RUN);
-			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false };
+			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false, converged: 'started' };
 		},
 		getTaskStatus: (token: string) => (runs.has(token) ? { ...runs.get(token), completed: false, state: 2 } : Promise.reject(new Error(`Task ${token} not found`))),
 		terminate: (token: string) => runs.delete(token),
@@ -1958,9 +1959,9 @@ test("a submit of a workspace file is free when it starts a run or lands on the 
 		script: {
 			submit: () => {
 				const [landed] = live.keys();
-				if (landed) return { token: landed, resolved: '@spec', converged: 'none', answers: ['ok'] };
+				if (landed) return { token: landed, resolved: '@me', converged: 'none', answers: ['ok'] };
 				live.set(MINE, MINE_RUN);
-				return { token: MINE, resolved: '@spec', converged: 'started', answers: ['ok'] };
+				return { token: MINE, resolved: '@me', converged: 'started', answers: ['ok'] };
 			},
 			getTasks: () => [...live].map(([token, run]) => ({ token, name: run.name, source: run.source, pipeline: { project_id: run.project_id } })),
 		},
@@ -2000,128 +2001,92 @@ test("a submit of a file the agent wrote that lands on a live run the conversati
 	assert.equal(calls.filter(([method]) => method === 'submit').length, 0);
 });
 
-/**
- * A client whose every `use` starts the next of `tokens` as a new control for MINE_RUN's project and source, as
- * a use of an edited file does. getTaskStatus answers while a control is in `runs` (and fails with no answer
- * for a control in `engine.offline`); terminate drops it, or throws while `engine.stuck`.
- */
-function supersedingClient(tokens: string[]) {
-	const fresh = [...tokens];
-	const runs = new Map<string, RunStatus>();
-	const engine = { stuck: false, offline: new Set<string>() };
-	const { client, calls } = scriptedClient({
-		use: () => {
-			const token = fresh.shift() as string;
-			runs.set(token, MINE_RUN);
-			return { token, reused: false };
-		},
-		getTaskStatus: (token: string) => {
-			if (engine.offline.has(token)) return Promise.reject(new Error('the connection dropped'));
-			return runs.has(token) ? { ...runs.get(token), completed: false, state: 2 } : Promise.reject(new Error(`Task ${token} not found`));
-		},
-		terminate: (token: string) => {
-			if (engine.stuck) throw new Error('the engine is busy');
-			runs.delete(token);
-		},
-	});
-	const terminated = (): unknown[] => calls.filter(([method]) => method === 'terminate').map(([, [token]]) => token);
-	return { client, runs, engine, terminated };
+/** A run record from an earlier turn of the conversation. */
+function earlierRecord(token: string, run: RunStatus): RunRecord {
+	return { token, projectId: run.project_id, source: run.source, startTime: run.startTime, scopeKey: '', conversationId: 'conv-1' };
 }
 
-/**
- * One turn of a conversation whose run records are `records`, wired as run.ts wires it: the ledger stops a
- * superseded run through the turn's approvals (Approvals.runUnasked on a terminate act), and `use` calls
- * rocketride_client's use of pipelines/chat.pipe through both.
- */
-function ledgerTurn(client: RocketRideClient, records: RunRecord[], settings: ApprovalSettings, ask = fakeAsk([]).ask): { ledger: RunLedger; use(): Promise<string> } {
-	const vfs = new MemoryWorkspace(CHAT_PIPE);
-	const terminate = (token: string): Promise<boolean> =>
-		approvals.runUnasked({ name: 'terminate', params: [token] }, async () => {
-			await requireClient(approvals.client).terminate(token);
-			return '';
-		});
-	const ledger = new RunLedger(records, { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1', terminate });
-	const approvals = new Approvals({ client: () => client, vfs, ask, settings, signal: new AbortController().signal, runs: ledger });
-	const tool = toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
-	return { ledger, use: () => tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] }) };
-}
-
-/** The note a use ends with for earlier runs it stopped. */
-const stoppedNote = (...tokens: string[]): string => `Stopped this conversation's earlier run of the same pipeline (${tokens.join(', ')}), even if the user had attached to it since; the new run replaces it, so use its token from now on.`;
-
-/** The note a use ends with for earlier runs it superseded but left up. */
-const keptNote = (...tokens: string[]): string => `This conversation's earlier run of the same pipeline is still up (${tokens.join(', ')}); the new run replaces it, so stop the old one with terminate when you no longer need it.`;
-
-test("a new control for a pipeline the conversation ran in an earlier turn stops the earlier one through the approvals and drops its record; one already gone is dropped too, and one that won't stop and still answers keeps its record", async () => {
-	const [first, second, third, fourth] = ['f1570001', '5ec00002', '7a1d0003', 'f0a70004'].map(controlId);
-	const { client, runs, engine, terminated } = supersedingClient([first, second, third, fourth]);
-	const records: RunRecord[] = [];
-	// step: each use in a turn of its own, in Auto, which lets a terminate of the conversation's own run through
-	const use = (): Promise<string> => ledgerTurn(client, records, fakeSettings('auto')).use();
-
-	assert.doesNotMatch(await use(), /earlier run/, 'the first run stops nothing');
-	assert.ok((await use()).endsWith(`\n${stoppedNote(first)}`), 'the model is told the earlier run stopped');
-	assert.deepEqual([terminated(), records.map((r) => r.token)], [[first], [second]]);
-	assert.equal(runs.has(first), false, 'the earlier control is gone');
-
-	// step: the engine refuses to stop the earlier control, which still answers, so it stays recorded and the model is told
-	engine.stuck = true;
-	assert.ok((await use()).endsWith(`\n${keptNote(second)}`));
+test("a use answered converged 'started' is the conversation's run on the @me rung with no reused flag; one answered 'none' is not", async () => {
+	const answers = [
+		{ token: MINE, resolved: '@me', converged: 'started' },
+		{ token: OTHER, resolved: '@me', converged: 'none' },
+	];
+	const { calls, toolIn, ledger } = ownRunFixture({ runs: new Map([[MINE, MINE_RUN], [OTHER, OTHER_RUN]]), script: { use: () => answers.shift(), terminate: undefined } });
+	const tool = toolIn('auto');
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 	assert.deepEqual(
-		records.map((r) => r.token),
-		[second, third]
+		ledger.records.map((r) => r.token),
+		[MINE],
+		'only the use that started its control is recorded'
 	);
 
-	// step: one of them has gone meanwhile: its refused terminate drops it; the other still answers and stays
-	runs.delete(second);
-	assert.ok((await use()).endsWith(`\n${stoppedNote(second)} ${keptNote(third)}`));
+	await tool.execute({ method: 'terminate', params: [MINE] });
+	await assert.rejects(tool.execute({ method: 'terminate', params: [OTHER] }), /did not start the pipeline run Daily digest/);
 	assert.deepEqual(
-		records.map((r) => r.token),
-		[third, fourth]
+		calls.filter(([method]) => method === 'terminate').map(([, [token]]) => token),
+		[MINE],
+		'Auto stops only the run the use started'
 	);
 });
 
-test("a superseded run whose terminate fails keeps its record when its status can't be read for another reason than gone, so the model is not told it stopped", async () => {
-	const [first, second] = ['f1570005', '5ec00006'].map(controlId);
-	const { client, runs, engine } = supersedingClient([first, second]);
-	const records: RunRecord[] = [];
-	const use = (): Promise<string> => ledgerTurn(client, records, fakeSettings('auto')).use();
-	await use();
-	// step: the terminate fails and the old run's status read fails too, with no word that it is gone; it may still be up
-	engine.stuck = true;
-	engine.offline.add(first);
-	const note = await use();
-	assert.ok(note.endsWith(keptNote(first)), note);
-	assert.doesNotMatch(note, /Stopped this conversation's earlier run/);
+test("a submit that sent a pipeline, a workspace file or an app's pipe by reference, and started its control is recorded; a submit by name never is, even when it started the published version", async () => {
+	const NAMED = controlId('a3ed0001');
+	const APPS = controlId('a99e0001');
+	const statuses = new Map<string, RunStatus>([
+		[MINE, MINE_RUN],
+		[NAMED, { project_id: 'digest', source: 'chat', startTime: 5, name: 'Digest' }],
+		[APPS, { project_id: 'support', source: 'chat', startTime: 6, name: 'Support' }],
+	]);
+	const { ledger } = ownRunFixture({ runs: statuses });
+	const started = (token: string) => ({ token, resolved: '@me', converged: 'started', answers: ['ok'] });
+
+	await ledger.afterCall('submit', [{ pipeline: { schema: 2, project_id: 'p1', source: 'chat_1', components: [] }, data: 'hi' }], started(MINE));
+	await ledger.afterCall('submit', [{ name: 'acme.digest', data: 'hi' }], started(NAMED));
+	await ledger.afterCall('submit', [{ app: { appId: 'dev7.support', pipe: 'pipelines/chat.pipe', version: 3 }, data: 'hi' }], started(APPS));
 	assert.deepEqual(
-		records.map((r) => r.token),
-		[first, second]
+		ledger.records.map((r) => r.token),
+		[MINE, APPS],
+		'the name call is never recorded: what serves a name may be anyone'
 	);
-	assert.equal(runs.has(first), true);
+	assert.deepEqual(
+		ledger.started.map((r) => r.token),
+		[MINE, APPS]
+	);
 });
 
-test('a superseded run is never one the current turn started, and in Ask mode without the runStops grant it is only reported: no card, no terminate', async () => {
-	const [first, second, third, fourth] = ['f1570001', '5ec00002', '7a1d0003', 'f0a70004'].map(controlId);
-	const { client, runs, terminated } = supersedingClient([first, second, third, fourth]);
-	const records: RunRecord[] = [];
+test('a restart in place keeps its token: the earlier record is refreshed, nothing is superseded or stopped, and the model gets no note', async () => {
+	const runs = new Map<string, RunStatus>([[MINE, { ...MINE_RUN, startTime: 2002 }]]);
+	const records = [earlierRecord(MINE, MINE_RUN)];
+	const { calls, toolIn, ledger } = ownRunFixture({ runs, records, script: { use: { token: MINE, resolved: '@me', converged: 'started', reused: true } } });
+	const text = await toolIn('auto').execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 
-	// step: two runs of the same pipeline in one turn leave each other alone, even in Auto
-	const turn = ledgerTurn(client, records, fakeSettings('auto'));
-	assert.doesNotMatch(await turn.use(), /earlier run/);
-	assert.doesNotMatch(await turn.use(), /earlier run/, "a run this turn started is not superseded");
-	assert.deepEqual([terminated(), records.map((r) => r.token)], [[], [first, second]]);
+	assert.doesNotMatch(text, /earlier run/);
+	assert.deepEqual(
+		records.map((r) => [r.token, r.startTime]),
+		[[MINE, 2002]],
+		'one record, with the restarted control as it is now'
+	);
+	assert.deepEqual(
+		ledger.started.map((r) => r.token),
+		[MINE],
+		'the turn restarted it'
+	);
+	assert.ok(!calls.some(([method]) => method === 'terminate'), 'nothing was stopped');
+});
 
-	// step: the next turn, in Ask mode with no grant, supersedes both but stops neither, and no card asks
-	const asked = fakeAsk(['approve', 'approve']);
-	assert.ok((await ledgerTurn(client, records, fakeSettings('ask'), asked.ask).use()).endsWith(`\n${keptNote(first, second)}`));
-	assert.equal(asked.cards.length, 0, 'no card asked to stop them');
-	assert.deepEqual([terminated(), records.map((r) => r.token)], [[], [first, second, third]]);
-	assert.ok(runs.has(first) && runs.has(second), 'both are still up');
+test("an earlier turn's run of the same pipeline under another token is left as it is: a new control never stops it, and the model gets no note", async () => {
+	const GONE = controlId('f1570001');
+	const records = [earlierRecord(GONE, MINE_RUN)];
+	const { calls, toolIn, ledger } = ownRunFixture({ records, script: { terminate: undefined } });
+	const text = await toolIn('auto').execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 
-	// step: with runStops on, the turn after that stops all three with no card
-	assert.ok((await ledgerTurn(client, records, fakeSettings('ask', ['runStops']), asked.ask).use()).endsWith(`\n${stoppedNote(first, second, third)}`));
-	assert.equal(asked.cards.length, 0);
-	assert.deepEqual([terminated(), records.map((r) => r.token)], [[first, second, third], [fourth]]);
+	assert.doesNotMatch(text, /earlier run/, 'no note: one caller has one control per pipe, so another token is not a run this one replaced');
+	assert.ok(!calls.some(([method]) => method === 'terminate'), 'nothing was stopped');
+	assert.deepEqual(
+		ledger.records.map((r) => r.token),
+		[GONE, MINE]
+	);
 });
 
 test('a run of a file the agent wrote last asks whatever the method: submit asks, and restart asks even with runRestarts on for its own run', async () => {

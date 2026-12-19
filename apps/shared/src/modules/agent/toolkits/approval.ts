@@ -751,7 +751,7 @@ async function scheduleCard([projectId, sourceId, schedule, teamId]: readonly un
 async function audience(target: unknown, names: Names): Promise<{ words: string; effect?: string }> {
 	if (target === '@me' || target === '@user') return { words: 'you', effect: 'Only you can open it.' };
 	if (target === '@public') return { words: 'everyone', effect: 'It is approved, so it goes live to everyone straight away.' };
-	// a team by name (@<name>) or by id (=team/<tid>); @org and @spec are roots, not teams
+	// a team by name (@<name>) or by id (=team/<tid>); @org is a root, and no team is named spec (the word is reserved)
 	const team = typeof target === 'string' && target !== '@org' && target !== '@spec' ? /^(?:@|=team\/)(.+)$/.exec(target)?.[1] : undefined;
 	if (team) return { words: `team ${await names.team(team)}`, effect: 'Everyone on that team can open it.' };
 	return { words: text(target) };
@@ -953,23 +953,6 @@ export class Approvals {
 	 */
 	confirmBoot(tool: string, appId: string, folder: string): Promise<void> {
 		return this.bootApproved({ name: tool, params: [appId, folder] }, true);
-	}
-
-	/**
-	 * Runs an act only when the approvals let it through with no card: free, or an ask that Auto or its
-	 * grant lets through (on a pipeline run, only one this conversation started, rechecked first). Never
-	 * shows a card, so a call made inside another tool's run (RunLedger's superseded terminate) can use it.
-	 *
-	 * @returns True once `run` ran; false when the act would need a card, or is refused.
-	 * @throws What `run` throws, including the recheck's refusal.
-	 */
-	async runUnasked(act: ToolAct, run: () => Promise<string>): Promise<boolean> {
-		const rule = await this.rated(act);
-		if (rule !== FREE && rule.tier === 'never') return false;
-		const go = rule === FREE ? run : this.letThrough(rule, act, run);
-		if (!go) return false;
-		await go();
-		return true;
 	}
 
 	/**
