@@ -1106,3 +1106,59 @@ async def test_rejoin_pending_release_identity_check_preserves_concurrent_retry_
     await asyncio.wait_for(asyncio.gather(w1, w2), timeout=2)
     assert retries == 1
     assert pending_key not in ts.__dict__['_pending_releases']
+
+
+@pytest.mark.asyncio
+async def test_rejoin_pooled_release_failure_persists_across_rejoin_attempts_until_acknowledged(
+    catalog, engines, monkeypatch
+):
+    """A failed pooled release and failed retry stay pending on that engine so subsequent rejoin attempts still retry."""
+    from ai.modules.task.types import TaskError
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    first_engine = control.task
+    first_engine.acquire('other-holder', ttl=3600, ages=True)
+    outcomes = [False, False, False, True]
+    calls = 0
+
+    async def flaky_release(self, control_id, global_key=None):
+        nonlocal calls
+        calls += 1
+        return outcomes.pop(0)
+
+    monkeypatch.setattr(TaskEngine, 'release_globals', flaky_release)
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+
+    # Move off first_engine with no open bindings while other-holder keeps first_engine running (no drain retained).
+    rewired = _pipeline()
+    rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': rewired}}, conn=conn)
+    assert not control.finishing_on(first_engine)
+    assert first_engine.state is EngineState.RUNNING
+
+    # Restart back onto first_engine's shape and let the initial background release finish with False.
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': _pipeline()}}, conn=conn)
+    await asyncio.sleep(0)
+    assert calls == 1
+
+    # First rejoin attempt retries release -> False -> fails closed.
+    with pytest.raises(TaskError, match='could not release retired resources') as err1:
+        await ts.ensure_engine(control)
+    assert err1.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert control.moved
+    assert calls == 2
+
+    # Second rejoin attempt must STILL see the unacknowledged failure and retry -> False -> fails closed again.
+    with pytest.raises(TaskError, match='could not release retired resources') as err2:
+        await ts.ensure_engine(control)
+    assert err2.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert control.moved
+    assert calls == 3
+
+    # Third rejoin attempt retries -> True -> clears the failure and rejoins first_engine.
+    assert await ts.ensure_engine(control) is first_engine
+    assert not control.moved
+    assert calls == 4
+    assert control.key not in first_engine.__dict__.get('_failed_global_releases', set())

@@ -388,6 +388,7 @@ class EngineRegistry(Mapping):
         Returns:
             True when ``engine`` was the registered one and is now gone.
         """
+        engine.__dict__.pop('_failed_global_releases', None)
         if self._engines.get(engine.engine_key) is not engine:
             return False
         self._engines.pop(engine.engine_key, None)
@@ -4156,12 +4157,23 @@ class TaskServer(DAPBase):
             bucket = pending.setdefault(pending_key, set())
             bucket.add(task)
 
-            def _drop(t: asyncio.Task, k: Tuple[int, str] = pending_key) -> None:
+            def _drop(
+                t: asyncio.Task,
+                k: Tuple[int, str] = pending_key,
+                eng: TaskEngine = engine,
+                ck: str = control.key,
+            ) -> None:
                 tasks = pending.get(k)
                 if tasks is not None:
                     tasks.discard(t)
-                    if not tasks:
+                    if not tasks and pending.get(k) is tasks:
                         pending.pop(k, None)
+                succeeded = not t.cancelled() and t.exception() is None and bool(t.result())
+                failed_set = eng.__dict__.setdefault('_failed_global_releases', set())
+                if succeeded or eng.state is not EngineState.RUNNING:
+                    failed_set.discard(ck)
+                else:
+                    failed_set.add(ck)
 
             task.add_done_callback(_drop)
         return task
@@ -7659,7 +7671,8 @@ class TaskServer(DAPBase):
         if pooled is not None:
             pending_map = self.__dict__.get('_pending_releases', {})
             pending_key = (id(pooled), control.key)
-            failed = False
+            failed_set = pooled.__dict__.setdefault('_failed_global_releases', set())
+            failed = control.key in failed_set
             seen: Set[asyncio.Task] = set()
             while True:
                 bucket = pending_map.get(pending_key)
@@ -7673,11 +7686,26 @@ class TaskServer(DAPBase):
                         bucket.discard(task)
                         if not bucket and pending_map.get(pending_key) is bucket:
                             pending_map.pop(pending_key, None)
-                    failed = not ok
-            if failed and pooled.state is EngineState.RUNNING:
+                    if ok:
+                        failed_set.discard(control.key)
+                        failed = False
+                    else:
+                        if pooled.state is EngineState.RUNNING:
+                            failed_set.add(control.key)
+                        failed = True
+            if pooled.state is not EngineState.RUNNING:
+                failed_set.discard(control.key)
+            elif failed:
                 retry = self._release_control_globals(pooled, control)
-                if retry is not None and not await _shield(retry) and pooled.state is EngineState.RUNNING:
+                if retry is None:
+                    failed_set.discard(control.key)
+                elif await _shield(retry):
+                    failed_set.discard(control.key)
+                elif pooled.state is EngineState.RUNNING:
+                    failed_set.add(control.key)
                     raise _release_failed_error()
+                else:
+                    failed_set.discard(control.key)
 
     @staticmethod
     def _restarts_as_own_person(control: TaskControl, account_info: Optional[AccountInfo]) -> bool:
