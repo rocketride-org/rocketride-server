@@ -23,7 +23,7 @@ either process may load:
   ``llm.<kind>:<provider>``, never the model ids (``fold_llm_models``).
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 #: The most distinct per-model LLM names (``llm.<kind>:<provider>:<model>``)
 #: one table holds: the engine's counters, each request tree's, and each
@@ -43,6 +43,10 @@ CONST_LLM_LABEL_MAX = 112
 
 #: The model part of the overflow name
 _OTHER = 'other'
+
+#: The four standard LLM token kinds; any other kind folds into ``llm.other``
+#: so distinct arbitrary ``llm.<kind>:other:other`` names cannot grow unbounded.
+_KNOWN_KINDS = frozenset({'llm.input', 'llm.output', 'llm.cache_read', 'llm.cache_write'})
 
 
 def _label(value: Any) -> str:
@@ -77,14 +81,27 @@ def _parts(name: str):
     return tuple(parts) if len(parts) == 3 else None
 
 
+def is_llm_usage_name(name: str) -> bool:
+    """Whether ``name`` is a 3-part per-model LLM name (``llm.<kind>:<provider>:<model>``)."""
+    return _parts(name) is not None
+
+
 def is_llm_model_name(name: str) -> bool:
     """Whether ``name`` is a per-model LLM name (3-part ``llm.<kind>:<provider>:<model>`` excluding ``:other``)."""
     parts = _parts(name)
     return parts is not None and parts[2] != _OTHER
 
 
+def is_llm_overflow_name(name: str) -> bool:
+    """Whether ``name`` is a per-provider overflow name (``llm.<kind>:<provider>:other`` excluding ``:other:other``)."""
+    parts = _parts(name)
+    return parts is not None and parts[2] == _OTHER and parts[1] != _OTHER
+
+
 def count_llm_model_names(table: Dict[str, Any], limit: Optional[int] = None) -> int:
     """Count distinct non-overflow per-model LLM names in ``table``, stopping early at ``limit`` if given."""
+    if limit is not None and limit <= 0:
+        return 0
     held = 0
     for key in table:
         if is_llm_model_name(key):
@@ -94,20 +111,53 @@ def count_llm_model_names(table: Dict[str, Any], limit: Optional[int] = None) ->
     return held
 
 
+def count_llm_overflow_names(table: Dict[str, Any], limit: Optional[int] = None) -> int:
+    """Count distinct per-provider ``:other`` overflow names in ``table``, stopping early at ``limit`` if given."""
+    if limit is not None and limit <= 0:
+        return 0
+    held = 0
+    for key in table:
+        if is_llm_overflow_name(key):
+            held += 1
+            if limit is not None and held >= limit:
+                return held
+    return held
+
+
+def count_llm_names(table: Dict[str, Any]) -> Tuple[int, int]:
+    """Return ``(model_count, overflow_count)`` for ``table`` in a single pass."""
+    models = 0
+    overflows = 0
+    for key in table:
+        parts = _parts(key)
+        if parts is None:
+            continue
+        if parts[2] != _OTHER:
+            models += 1
+        elif parts[1] != _OTHER:
+            overflows += 1
+    return models, overflows
+
+
 def llm_model_name_within(
     table: Dict[str, Any],
     name: str,
     limit: int = CONST_LLM_MODEL_NAMES_MAX,
     *,
     held: Optional[int] = None,
+    overflow_held: Optional[int] = None,
 ) -> str:
     """
-    The name a per-model LLM count is booked under in ``table``: its own, or its provider's overflow.
+    The name a per-model LLM count is booked under in ``table``: its own, its provider's overflow, or global overflow.
 
     A per-model name already in the table, or one more while the table holds
     fewer than ``limit`` per-model names (overflow names aside), is booked as
-    it is; any other goes to ``llm.<kind>:<provider>:other``. Every other name
-    is returned unchanged.
+    it is; any other goes to ``llm.<kind>:<provider>:other`` while fewer than
+    ``max(1, limit // 2)`` (or ``0`` when ``limit <= 0``) per-provider overflow
+    names are held, and past that to ``llm.<kind>:other:other``. Unknown
+    ``llm.<kind>`` prefixes fold to ``llm.other``, and provider and model
+    segments longer than ``CONST_LLM_LABEL_MAX`` (including on ``:other``
+    names) are bounded first. Every non-3-part name is returned unchanged.
 
     Args:
         table: The names already booked.
@@ -115,21 +165,44 @@ def llm_model_name_within(
         limit: The most per-model names the table may hold.
         held: Optional pre-computed count of non-overflow per-model names
             already in ``table`` so callers booking batches avoid rescanning.
+        overflow_held: Optional pre-computed count of per-provider ``:other``
+            overflow names already in ``table``.
 
     Returns:
         The name to book under.
     """
     parts = _parts(name)
-    if parts is None or parts[2] == _OTHER:
+    if parts is None:
         return name
-    # A model id past the length bound is its provider's overflow, wherever the name was built
-    if len(parts[2]) > CONST_LLM_LABEL_MAX or len(parts[1]) > CONST_LLM_LABEL_MAX:
-        return f'{parts[0]}:{_label(parts[1])}:{_OTHER}'
-    if name in table:
-        return name
-    if held is None:
-        held = count_llm_model_names(table, limit)
-    return name if held < limit else f'{parts[0]}:{parts[1]}:{_OTHER}'
+    kind, provider, model = parts
+    # Restrict kind to the known set (folding unknown/oversized kinds to llm.other)
+    # and bound provider/model labels so global :other:other keys are <= 5 and <= 241 chars.
+    if kind not in _KNOWN_KINDS:
+        kind = f'llm.{_OTHER}'
+    if len(provider) > CONST_LLM_LABEL_MAX:
+        return f'{kind}:{_OTHER}:{_OTHER}'
+    if len(model) > CONST_LLM_LABEL_MAX:
+        model = _OTHER
+
+    if model != _OTHER:
+        candidate = name if kind == parts[0] else f'{kind}:{provider}:{model}'
+        if candidate in table:
+            return candidate
+        if held is None:
+            held = count_llm_model_names(table, limit)
+        if held < limit:
+            return candidate
+        model = _OTHER
+
+    if provider == _OTHER:
+        return f'{kind}:{_OTHER}:{_OTHER}'
+    overflow_candidate = f'{kind}:{provider}:{_OTHER}'
+    if overflow_candidate in table:
+        return overflow_candidate
+    overflow_limit = max(1, limit // 2) if limit > 0 else 0
+    if overflow_held is None:
+        overflow_held = count_llm_overflow_names(table, overflow_limit)
+    return overflow_candidate if overflow_held < overflow_limit else f'{kind}:{_OTHER}:{_OTHER}'
 
 
 def fold_llm_models(counts: Dict[str, int]) -> Dict[str, int]:

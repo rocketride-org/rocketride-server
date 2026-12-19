@@ -31,9 +31,10 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple, Union
 from rocketlib import debug, error, warning
 from ai.llm_usage import (
-    CONST_LLM_MODEL_NAMES_MAX,
-    count_llm_model_names,
+    count_llm_names,
     is_llm_model_name,
+    is_llm_overflow_name,
+    is_llm_usage_name,
     llm_model_name_within,
 )
 from ai.constants import (
@@ -2255,16 +2256,21 @@ class TaskMetrics:
         if not advisory_counts:
             return
         advisory = control.advisory
-        held: Optional[int] = None
+        counts_state: Optional[List[int]] = None
         for name, count in advisory_counts.items():
-            # Count existing per-model names at most once per batch instead of
-            # rescanning control.advisory on every new or overflowing model name.
-            if name not in advisory and is_llm_model_name(name):
-                if held is None:
-                    held = count_llm_model_names(advisory, CONST_LLM_MODEL_NAMES_MAX)
-                booked = llm_model_name_within(advisory, name, held=held)
-                if booked not in advisory and is_llm_model_name(booked):
-                    held += 1
+            # Count existing per-model and per-provider overflow names at most once per batch
+            if name not in advisory:
+                if counts_state is None:
+                    m_cnt, o_cnt = count_llm_names(advisory)
+                    counts_state = [m_cnt, o_cnt]
+                booked = llm_model_name_within(
+                    advisory, name, held=counts_state[0], overflow_held=counts_state[1]
+                )
+                if booked not in advisory:
+                    if is_llm_model_name(booked):
+                        counts_state[0] += 1
+                    elif is_llm_overflow_name(booked):
+                        counts_state[1] += 1
             else:
                 booked = llm_model_name_within(advisory, name)
             advisory[booked] = advisory.get(booked, 0) + count
@@ -2284,11 +2290,13 @@ class TaskMetrics:
         Returns:
             Counts by name.
         """
-        # Only a JSON number is a count (R530): text, numeric text included, is skipped
+        # Only a JSON number is a count (R530): text, numeric text included, is skipped.
+        # Only 3-part llm.<kind>:<provider>:<model> names are advisory LLM counts so
+        # arbitrary non-3-part llm.* keys cannot bypass CONST_LLM_MODEL_NAMES_MAX.
         return {
             name: int(number)
             for name, number in _finite_figures(counters, CONST_COUNTER_MAX).items()
-            if name.startswith(CONST_ADVISORY_PREFIXES) and number >= 1
+            if name.startswith(CONST_ADVISORY_PREFIXES) and is_llm_usage_name(name) and number >= 1
         }
 
     def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
