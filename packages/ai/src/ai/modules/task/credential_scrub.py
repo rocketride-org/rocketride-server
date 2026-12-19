@@ -41,11 +41,12 @@ A control's values are kept while the control lives, and after it ends while an 
 them (its IGlobals' teardown, the engine's exit message): each engine pins the controls it holds (:func:`pin`)
 and lets go when that output is over (:func:`unpin`).
 
-The scan compiles nothing: each held form is looked for with a plain substring search, and every occurrence of every
-form is found as a span of the original text before the text is cut once, so two values that overlap are both masked
-whole. A regular expression built from the forms would put the secrets' text in the regular expression library's
-process-wide cache, which nothing here could empty. The held forms are taken once per event (one lock and one merge
-of the holders' lists, :func:`_snapshot`), never once per string the event holds.
+The scan keeps no process-wide regex cache: each control's held forms are indexed by per-control literal RE2 Sets
+(owned by the control's :class:`_Held` entry and freed immediately on :func:`_drop`), releasing the GIL during scanning
+so large answers never stall the server event loop, and falling back to a plain substring scan when RE2 cannot encode
+the text or is unavailable. Every occurrence of every matched form is found as a span of the original text before the
+text is cut once, so two values that overlap are both masked whole. The held forms are taken once per event (one lock
+and one merge of the holders' lists, :func:`_snapshot`), never once per string the event holds.
 
 What is NOT masked, by design:
 
@@ -95,6 +96,11 @@ import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+try:
+    import re2 as _re2
+except ImportError:
+    _re2 = None
 
 #: The shortest form masked; a shorter one would mask common text
 MIN_LENGTH = 8
@@ -673,6 +679,96 @@ def handed_forms(secrets: Iterable[Any], users: Iterable[Any]) -> List[str]:
     return [value for value in values if value]
 
 
+#: Prefix length indexed by each per-control RE2 literal Set: short enough to keep every shard's DFA small and fast
+#: to compile, long enough to avoid false-positive prefix hits on ordinary text.
+_MATCHER_PREFIX = 24
+
+#: Maximum distinct prefixes per RE2 Set shard so compilation and DFA states stay well within :data:`_MATCHER_MAX_MEM`.
+_MATCHER_SHARD = 2048
+
+#: RE2 memory budget per shard (16 MiB): 2,048 literal prefixes of <=24 chars need at most ~49k states (<5 MiB).
+_MATCHER_MAX_MEM = 16 * 1024 * 1024
+
+#: Exceptions from RE2 or UTF-8 encoding (e.g. lone surrogates) that fall back to the plain Python substring scan.
+_MATCHER_ERRORS: Tuple[type, ...] = (_re2.error, UnicodeEncodeError, ValueError) if _re2 is not None else (UnicodeEncodeError, ValueError)
+
+
+class _Matcher:
+    """
+    Per-control literal multi-pattern prefilter backed by sharded ``re2.Set`` instances.
+
+    Owned strictly by one control's :class:`_Held` entry (never placed in any process-wide cache) and freed when the
+    control is dropped. ``Set.Match`` runs in C++ with the GIL released, returning candidate forms whose exact spans
+    are then located by :func:`held_spans`.
+    """
+
+    __slots__ = ('min_len', '_shards')
+
+    def __init__(self, min_len: int, shards: Tuple[Tuple[Any, Tuple[Tuple[str, ...], ...]], ...]) -> None:
+        self.min_len = min_len
+        self._shards = shards
+
+    def candidates(self, encoded: bytes) -> List[str]:
+        found: List[str] = []
+        for re2_set, groups in self._shards:
+            hits = re2_set.Match(encoded)
+            if hits:
+                for idx in hits:
+                    found.extend(groups[idx])
+        return found
+
+
+class _Forms(list):
+    """A longest-first list of held forms carrying the per-control :class:`_Matcher` instances that index them."""
+
+    __slots__ = ('_matchers', '_min_len')
+
+    def __init__(self, items: Iterable[str], matchers: Optional[Tuple[_Matcher, ...]]) -> None:
+        super().__init__(items)
+        self._matchers = matchers
+        self._min_len = min((m.min_len for m in matchers), default=MIN_LENGTH) if matchers else MIN_LENGTH
+
+
+def _compile_matcher(ordered: List[str]) -> Optional[_Matcher]:
+    """Build a :class:`_Matcher` for ``ordered`` (longest-first); None if RE2 is unavailable or cannot encode a form."""
+    if _re2 is None or not ordered:
+        return None
+    by_prefix: Dict[str, List[str]] = {}
+    for form in ordered:
+        by_prefix.setdefault(form[:_MATCHER_PREFIX], []).append(form)
+    items = list(by_prefix.items())
+    shards: List[Tuple[Any, Tuple[Tuple[str, ...], ...]]] = []
+    try:
+        for offset in range(0, len(items), _MATCHER_SHARD):
+            chunk = items[offset : offset + _MATCHER_SHARD]
+            opts = _re2.Options()
+            opts.literal = True
+            opts.log_errors = False
+            opts.max_mem = _MATCHER_MAX_MEM
+            re2_set = _re2.Set.SearchSet(opts)
+            groups: List[Tuple[str, ...]] = []
+            for prefix, group in chunk:
+                re2_set.Add(prefix.encode('utf-8'))
+                groups.append(tuple(group))
+            re2_set.Compile()
+            shards.append((re2_set, tuple(groups)))
+    except _MATCHER_ERRORS:
+        return None
+    return _Matcher(len(ordered[-1]), tuple(shards))
+
+
+def _ensure_matcher(
+    held: '_Held', ordered: List[str], compiled: Optional[Tuple[List[str], Optional[_Matcher]]]
+) -> Optional[_Matcher]:
+    """Return the cached :class:`_Matcher` for ``ordered``, compiling it lock-free if needed."""
+    if compiled is not None and compiled[0] is ordered:
+        return compiled[1]
+    matcher = _compile_matcher(ordered)
+    if held.ordered is ordered:
+        held.compiled = (ordered, matcher)
+    return matcher
+
+
 @dataclass
 class _Held:
     """
@@ -683,11 +779,13 @@ class _Held:
         counts: How many groups hold each form, so a form two groups share goes with the last of them.
         ordered: Every held form, longest first. Replaced, never changed in place, so a reader holding it is safe;
             maintained in longest-first order as forms come and go.
+        compiled: Cached ``(ordered, matcher)`` pair matching the current ``ordered`` list identity.
     """
 
     groups: 'OrderedDict[FrozenSet[str], None]' = field(default_factory=OrderedDict)
     counts: Dict[str, int] = field(default_factory=dict)
     ordered: List[str] = field(default_factory=list)
+    compiled: Optional[Tuple[List[str], Optional[_Matcher]]] = None
 
 
 #: The held forms, per control
@@ -733,6 +831,7 @@ def _remove_group(held: _Held, forms: FrozenSet[str]) -> None:
     if gone:
         # A filter keeps the order: nothing is sorted
         held.ordered = [form for form in held.ordered if form not in gone]
+        held.compiled = None
 
 
 def collect_forms(values: Iterable[Any]) -> FrozenSet[str]:
@@ -772,6 +871,7 @@ def register_forms(control_key: str, group: FrozenSet[str]) -> None:
             ordered = held.ordered + new
             ordered.sort(key=len, reverse=True)
             held.ordered = ordered
+            held.compiled = None
         while len(held.groups) > MAX_GROUPS_PER_CONTROL:
             oldest = next(iter(held.groups))
             del held.groups[oldest]
@@ -886,10 +986,25 @@ def _snapshot(control_keys: Sequence[str]) -> List[str]:
     controls hold comes twice; the second finds its span already masked.
     """
     with _lock:
-        lists = [_held[key].ordered for key in control_keys if key in _held and _held[key].ordered]
-    if len(lists) <= 1:
-        return list(lists[0]) if lists else []
-    return list(heapq.merge(*lists, key=_longest_first))
+        entries = [
+            (_held[key], _held[key].ordered, _held[key].compiled)
+            for key in control_keys
+            if key in _held and _held[key].ordered
+        ]
+    if not entries:
+        return []
+    if len(entries) == 1:
+        held, ordered, compiled = entries[0]
+        matcher = _ensure_matcher(held, ordered, compiled)
+        return _Forms(ordered, (matcher,) if matcher is not None else None)
+    merged = list(heapq.merge(*(ordered for _, ordered, _ in entries), key=_longest_first))
+    matchers: List[_Matcher] = []
+    for held, ordered, compiled in entries:
+        matcher = _ensure_matcher(held, ordered, compiled)
+        if matcher is None:
+            return merged
+        matchers.append(matcher)
+    return _Forms(merged, tuple(matchers))
 
 
 def _mask_with(text: str, forms: Sequence[str]) -> str:
@@ -938,14 +1053,40 @@ def held_spans(text: str, forms: Sequence[str]) -> List[Tuple[int, int]]:
     """
     Where held forms occur in ``text``: merged ``(start, end)`` spans of the original text, in order; none is empty.
 
+    When ``forms`` carries compiled per-control RE2 matchers (:class:`_Forms`), a single C++ multi-pattern pass
+    (releasing the GIL) identifies the candidate forms present in ``text`` before locating their exact spans.
+
     The scan of one form is linear in the text, however its occurrences overlap. A run of occurrences one period
     apart (a value that repeats itself, in a line that repeats it) grows by the form's period, comparing only the
     characters it adds, and the next search starts where an occurrence could still reach past the span so far:
     any occurrence starting earlier ends inside it. Searching again one character after every match would cost a
     whole comparison of the form for each character of such a run.
     """
+    if not forms or not text:
+        return []
+    scan: Sequence[str] = forms
+    if isinstance(forms, _Forms) and forms._matchers is not None:
+        if len(text) < forms._min_len:
+            return []
+        try:
+            encoded = text.encode('utf-8')
+            if len(forms._matchers) == 1:
+                candidates = forms._matchers[0].candidates(encoded)
+            else:
+                candidates = []
+                for matcher in forms._matchers:
+                    if len(text) >= matcher.min_len:
+                        hits = matcher.candidates(encoded)
+                        if hits:
+                            candidates.extend(hits)
+        except _MATCHER_ERRORS:
+            scan = forms
+        else:
+            if not candidates:
+                return []
+            scan = candidates
     spans: List[Tuple[int, int]] = []
-    for form in forms:
+    for form in scan:
         start = text.find(form)
         if start == -1:
             # Most lines hold none of the forms: one search each, and nothing more per form

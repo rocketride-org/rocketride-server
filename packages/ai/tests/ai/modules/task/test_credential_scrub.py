@@ -1163,3 +1163,59 @@ def test_register_values_keeps_longest_first_order_without_quadratic_insertion(c
     ordered = credential_scrub._held[control].ordered
     assert [len(form) for form in ordered] == sorted((len(form) for form in ordered), reverse=True)
     assert credential_scrub.held_count(control) == len(ordered)
+
+
+def test_matcher_handles_shared_prefixes_shards_metachars_and_surrogate_fallback(control, monkeypatch):
+    """Per-control RE2 matcher handles >24-char shared prefixes, sharding, metachars, NUL, and lone-surrogate fallback."""
+    monkeypatch.setattr(credential_scrub, '_MATCHER_SHARD', 4)
+    shared = 'shared-prefix-0123456789-abcdefgh-'
+    secrets = [
+        shared + 'tail-one',
+        shared + 'tail-two',
+        'regex.*+?[a](b)|c^$\\0123',
+        'nul\x00secret-01234567',
+        'café-äöü-token-01234567',
+    ]
+    credential_scrub.register_values(control, secrets)
+
+    forms = credential_scrub.held_forms([control])
+    if credential_scrub._re2 is not None:
+        assert isinstance(forms, credential_scrub._Forms) and forms._matchers is not None
+        assert len(forms._matchers[0]._shards) > 1
+
+    # Shared prefix false positive (prefix present, neither tail present) leaves text untouched
+    assert credential_scrub.mask(f'seen {shared}other-tail', [control]) == f'seen {shared}other-tail'
+    # Each secret masked accurately
+    for secret in secrets:
+        assert credential_scrub.mask(f'pre {secret} post', [control]) == 'pre *** post'
+    # Lone surrogate in text falls back cleanly to Python substring scan and still masks
+    assert credential_scrub.mask(f'bad \ud800 {shared}tail-two ok', [control]) == 'bad \ud800 *** ok'
+
+    # Registering a new secret invalidates the cached matcher so the new secret is masked immediately
+    credential_scrub.register_values(control, ['brand-new-secret-999999'])
+    assert credential_scrub.mask('got brand-new-secret-999999', [control]) == 'got ***'
+
+
+def test_matcher_falls_back_cleanly_when_re2_is_unavailable(control, monkeypatch):
+    """When RE2 is unavailable, held_spans falls back to the plain substring scan with identical results."""
+    monkeypatch.setattr(credential_scrub, '_re2', None)
+    credential_scrub.register_values(control, [SECRET])
+    assert credential_scrub.mask(f'err: {SECRET}!', [control]) == 'err: ***!'
+
+
+def test_matcher_multi_control_and_eviction(control, monkeypatch):
+    """Multi-control snapshots honor each control's min_len and evictions invalidate the cached matcher."""
+    other = 'control-' + uuid.uuid4().hex
+    monkeypatch.setattr(credential_scrub, 'MAX_GROUPS_PER_CONTROL', 2)
+    try:
+        credential_scrub.register_values(control, ['short-01'])
+        credential_scrub.register_values(other, ['much-longer-secret-0123456789'])
+        assert credential_scrub.mask('short-01', [control, other]) == '***'
+        assert credential_scrub.mask('much-longer-secret-0123456789', [control, other]) == '***'
+
+        # Evicting the first group invalidates control's matcher so evicted values are no longer masked
+        credential_scrub.register_values(control, ['second-02'])
+        credential_scrub.register_values(control, ['third-003'])
+        assert credential_scrub.mask('short-01 and third-003', [control]) == 'short-01 and ***'
+    finally:
+        credential_scrub.release_control(other)
