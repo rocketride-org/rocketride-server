@@ -3189,3 +3189,45 @@ def test_the_worker_pool_is_two_per_engine_thread_and_never_smaller_than_asyncio
         data_conn._size_worker_pool(loop, not_a_count)
 
     assert loop.sizes == [28, 128]
+
+
+def test_close_sync_surfaces_error_when_pipe_close_raises_without_object_failed():
+    """A node close() that raises without setting objectFailed still marks the object failed and returns error."""
+    conn = _make_conn()
+    conn_pipe = _text_pipe_on_conn(conn)
+    conn_pipe.entry.objectFailed = False
+    _kept_outcome(conn_pipe.entry)
+    conn_pipe.entry.response.toDict.return_value = {'text': ['passed']}
+    conn_pipe.pipe.close.side_effect = RuntimeError('qa close failed')
+
+    results = conn._close_sync(conn_pipe)
+
+    assert conn_pipe.has_failed is True
+    assert conn_pipe.entry.objectFailed is True
+    assert results['error'] == {'message': 'qa close failed'}
+    assert results['objectId'] == conn_pipe.entry.objectId
+
+
+def test_close_sync_fails_object_before_close_when_end_raises():
+    """When _end() raises, objectFailed is set before pipe.close() runs and a second close error does not overwrite it."""
+    conn = _make_conn()
+    conn_pipe = _text_pipe_on_conn(conn)
+    conn_pipe.lane = 'raw'
+    conn_pipe.entry.objectFailed = False
+    _kept_outcome(conn_pipe.entry)
+    conn_pipe.entry.response.toDict.return_value = {}
+    conn_pipe.pipe.writeTagEndStream.side_effect = RuntimeError('end failed')
+    seen_failed_in_close = []
+
+    def close_raises():
+        seen_failed_in_close.append(conn_pipe.entry.objectFailed)
+        raise RuntimeError('close failed after end')
+
+    conn_pipe.pipe.close.side_effect = close_raises
+
+    results = conn._close_sync(conn_pipe)
+
+    assert seen_failed_in_close == [True]
+    assert conn_pipe.has_failed is True
+    assert conn_pipe.entry.completionCode.call_count == 1
+    assert results['error'] == {'message': 'end failed'}

@@ -2196,6 +2196,11 @@ class DataConn(DAPConn):
             try:
                 # End the pipe (sends END action to finalize streams)
                 self._end(conn_pipe)
+            except Exception as e:
+                entry = conn_pipe.entry
+                if entry is not None and not conn_pipe.cancelled and not entry.objectFailed:
+                    entry.completionCode(Ec.Failed, str(e))
+                raise
             finally:
                 # Close the pipe to finalize all processing, even when
                 # END failed (a node's END handler may raise). Its
@@ -2207,9 +2212,14 @@ class DataConn(DAPConn):
                 pipe.close()
 
         except Exception as e:
-            # Pipeline error during end/close — log it but continue
-            # to extract results so the error info reaches the client
+            # Pipeline error during end/close — log it, ensure the object is
+            # marked failed when the engine did not already set a completionCode
+            # (e.g. a Python node's close() raised), and continue to extract
+            # results so the error info reaches the client
             conn_pipe.has_failed = True
+            entry = conn_pipe.entry
+            if entry is not None and not conn_pipe.cancelled and not entry.objectFailed:
+                entry.completionCode(Ec.Failed, str(e))
             self.debug_message(f'Error in close_sync end/close: {e}')
 
         # Extract results regardless of whether end/close succeeded.
