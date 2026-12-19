@@ -1034,7 +1034,8 @@ class DeployCommands(_DeployBase):
             # No reviewer exists: the deployer's version is approved as it is
             # stored, the same posture the app door takes on OSS
             entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
-        await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']), actor)
+        else:
+            await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']), actor)
         await account.audit(
             user_id,
             'deploy',

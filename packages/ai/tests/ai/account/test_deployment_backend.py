@@ -1722,7 +1722,7 @@ class TestNamesTheVolumeFolds:
         # Nothing of the refused deploy was stored beside the first one's files
         files = await store.list_entries('orgs/org-1/files/.deployments/', recursive=True)
         assert sorted(os.path.basename(f.rstrip('/')) for f in files if not f.endswith('/')) == sorted(
-            ['meta.json', os.path.basename(versions[0]['artifactPath'])]
+            ['history.jsonl', 'meta.json', os.path.basename(versions[0]['artifactPath'])]
         )
 
     @pytest.mark.asyncio
@@ -1865,3 +1865,49 @@ class TestAMetaStoredUnderAnotherName:
         await store.write_file(path, json.dumps(meta))
 
         assert [v['version'] for v in await backend.versions('org-1', 'acme.mypipe')] == [1]
+
+
+@pytest.mark.asyncio
+async def test_meta_json_stays_bounded_across_publish_delete_cycles_and_migrates_legacy(tmp_path):
+    """R01-C07-02-b3: history appends to sibling history.jsonl so meta.json stays O(1) across churn."""
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {'schema': 2, 'project_id': 'churn', 'name': 'Churn', 'source': 'w1', 'components': [{'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}]}
+
+    meta_path = tmp_path / 'orgs' / 'org-1' / 'files' / '.deployments' / 'acme.churn' / 'meta.json'
+    first_size = None
+    for i in range(1, 21):
+        entry = await backend.publish('org-1', 'acme.churn', pipe, ACTOR, f'c{i}')
+        await backend.delete_version('org-1', 'acme.churn', entry['version'], ACTOR)
+        if i == 1:
+            first_size = meta_path.stat().st_size
+
+    last_size = meta_path.stat().st_size
+    assert first_size is not None and last_size < first_size * 2
+    assert 'history' not in json.loads(meta_path.read_text())
+    hist = await backend.history('org-1', 'acme.churn', None, {'page_size': 100})
+    assert hist['total'] == 40
+    assert [r['seq'] for r in hist['rows']] == list(range(39, -1, -1))
+
+    # Legacy inline meta['history'] reads cleanly and migrates on the next mutation without losing rows
+    legacy_path = 'orgs/org-1/files/.deployments/acme.legacy/meta.json'
+    await store.write_file(
+        legacy_path,
+        json.dumps(
+            {
+                'projectId': 'acme.legacy',
+                'orgId': 'org-1',
+                'kind': 'pipe',
+                'versions': [],
+                'publishes': {},
+                'history': [{'at': 1.0, 'action': 'publish', 'teamId': '', 'version': 1, 'actor': ACTOR}],
+            }
+        ),
+    )
+    assert (await backend.history('org-1', 'acme.legacy'))['total'] == 1
+    await backend.history_append('org-1', 'acme.legacy', 'reply', ACTOR, version=1, data={'body': 'hi'})
+    migrated = await backend.history('org-1', 'acme.legacy')
+    assert [r['action'] for r in migrated['rows']] == ['reply', 'publish']
+    assert 'history' not in json.loads(await store.read_file(legacy_path))

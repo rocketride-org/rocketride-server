@@ -654,11 +654,21 @@ class FileDeploymentBackend:
                 deleted = next(
                     (
                         row
-                        for row in reversed(meta['history'])
+                        for row in reversed(meta.get('history') or [])
                         if row.get('action') == 'delete' and int(row.get('version') or 0) == version
                     ),
                     None,
                 )
+                if deleted is None:
+                    logged = await self._read_history_log(org_id, project_id)
+                    deleted = next(
+                        (
+                            row
+                            for row in reversed(logged)
+                            if row.get('action') == 'delete' and int(row.get('version') or 0) == version
+                        ),
+                        None,
+                    )
                 if deleted is None:
                     raise StorageError(f'{project_id} v{version}: not in the registry')
                 data = deleted.get('data') if isinstance(deleted.get('data'), dict) else {}
@@ -1094,10 +1104,18 @@ class FileDeploymentBackend:
         # verb's own refusal check (plan 2.3), evaluated on the same pins
         # and build state the verb would see — the card draws its mark from
         # this flag alone.
+        pins_by_version: Dict[int, List[Dict[str, Any]]] = {}
+        meta_org = str(meta.get('orgId') or '')
+        meta_proj = str(meta.get('projectId') or '')
+        for key, pub in self._publishes_of(meta).items():
+            if not isinstance(pub, dict) or pub.get('state') == 'removed':
+                continue
+            ver_num = int(pub.get('version') or 0)
+            pins_by_version.setdefault(ver_num, []).append(self._publish_row(key, pub, meta_org, meta_proj))
         rows = []
         for entry in sorted(meta['versions'], key=lambda v: v['version'], reverse=True):
             row = dict(entry)
-            row['deletable'] = not delete_block_of(entry, self._pins_of(meta, int(entry.get('version', 0))))
+            row['deletable'] = not delete_block_of(entry, pins_by_version.get(int(entry.get('version', 0)), []))
             rows.append(row)
         return rows
 
@@ -1743,7 +1761,9 @@ class FileDeploymentBackend:
             # the clock's resolution; seq cannot — so newest-first is simply
             # seq descending, and pages never shuffle rows across requests.
             # The DB backend exposes its row id under the same key.
-            rows = [{'seq': i, **r} for i, r in enumerate(meta['history'])]
+            legacy = meta.get('history') if isinstance(meta.get('history'), list) else []
+            logged = await self._read_history_log(org_id, project_id)
+            rows = [{'seq': i, **r} for i, r in enumerate([*legacy, *logged])]
             if team_id is not None:
                 team_id = normalize_audience(team_id)
                 rows = [r for r in rows if r['teamId'] in ('', team_id)]
@@ -1854,6 +1874,48 @@ class FileDeploymentBackend:
         """Physical path of a project's meta record."""
         return f'orgs/{org_id}/files/.deployments/{project_id}/meta.json'
 
+    def _history_path(self, org_id: str, project_id: str) -> str:
+        """Physical path of a project's append-only JSONL history log."""
+        return f'orgs/{org_id}/files/.deployments/{project_id}/history.jsonl'
+
+    async def _append_history(self, org_id: str, project_id: str, rows: List[Dict[str, Any]]) -> None:
+        """Append audit history rows to the project's sibling JSONL log."""
+        if not rows:
+            return
+        path = self._history_path(org_id, project_id)
+        payload = ''.join(json.dumps(r, separators=(',', ':')) + '\n' for r in rows)
+        if hasattr(self._store, 'append_file'):
+            await self._store.append_file(path, payload)
+            return
+        try:
+            existing = await self._store.read_file(path)
+        except StorageNotFoundError:
+            existing = ''
+        await self._store.write_file(path, existing + payload)
+
+    async def _read_history_log(self, org_id: str, project_id: str) -> List[Dict[str, Any]]:
+        """Read and normalize rows from the project's sibling history.jsonl log."""
+        try:
+            data = await self._store.read_file(self._history_path(org_id, project_id))
+        except StorageNotFoundError:
+            return []
+        rows: List[Dict[str, Any]] = []
+        for line in data.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except Exception as e:
+                error(f'deployments: corrupt history line for {org_id}/{project_id}: {e}')
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get('teamId') and not is_audience(event['teamId']):
+                event['teamId'] = translate_legacy_audience(event['teamId'])
+            rows.append(event)
+        return rows
+
     def _deployments_prefix(self, org_id: str) -> str:
         """Physical prefix of an org's deployments tree."""
         return f'orgs/{org_id}/files/.deployments/'
@@ -1951,16 +2013,16 @@ class FileDeploymentBackend:
         meta.setdefault('projectId', project_id)
         meta.setdefault('orgId', org_id)
         meta.setdefault('versions', [])
-        meta.setdefault('history', [])
         publishes = self._publishes_of(meta)
         # Retired audience spellings: re-key the publish map (a row already
-        # under the new key wins) and restamp the history rows
+        # under the new key wins) and restamp legacy inline history rows when present
         for key in [k for k in publishes if not is_audience(k)]:
             row = publishes.pop(key)
             publishes.setdefault(translate_legacy_audience(key), row)
-        for event in meta['history']:
-            if isinstance(event, dict) and event.get('teamId') and not is_audience(event['teamId']):
-                event['teamId'] = translate_legacy_audience(event['teamId'])
+        if isinstance(meta.get('history'), list):
+            for event in meta['history']:
+                if isinstance(event, dict) and event.get('teamId') and not is_audience(event['teamId']):
+                    event['teamId'] = translate_legacy_audience(event['teamId'])
         # A pre-C.17 publish row carries no kind: stamp the kind of the version
         # it points at, so every reader and every row returned agree
         for row in publishes.values():
@@ -2041,8 +2103,13 @@ class FileDeploymentBackend:
                 if other:
                     raise ValueError(name_collision_message(project_id, other))
                 meta = self._normalize_meta(meta, org_id, project_id)
+                meta.setdefault('history', [])
 
             result = await mutate(meta)
+            # Keep meta.json bounded: history rows (including any legacy inline
+            # rows being migrated) are appended to the sibling history.jsonl log
+            # after meta.json commits rather than rewritten inline under CAS.
+            pending_history = list(meta.pop('history', None) or [])
 
             try:
                 if cas_version is None:
@@ -2054,14 +2121,16 @@ class FileDeploymentBackend:
                     await self._store.write_file(path, json.dumps(meta, indent=1))
                 else:
                     await self._store.write_file_atomic(path, json.dumps(meta, indent=1), expected_version=cas_version)
-                snap = self._snapshot_caches()
-                if snap is not None:
-                    snap[0].pop(org_id, None)
-                    snap[1].pop((org_id, project_id), None)
-                return result
             except VersionMismatchError as e:
                 last = e
                 continue
+            snap = self._snapshot_caches()
+            if snap is not None:
+                snap[0].pop(org_id, None)
+                snap[1].pop((org_id, project_id), None)
+            if pending_history:
+                await self._append_history(org_id, project_id, pending_history)
+            return result
         raise StorageError(f'deployments: meta update contention for {org_id}/{project_id}: {last}')
 
     def _joined(self, meta: Dict[str, Any], project_id: str, team_id: str, dep: Dict[str, Any]) -> Dict[str, Any]:

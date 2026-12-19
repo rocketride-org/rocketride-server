@@ -991,6 +991,29 @@ class FilesystemStore(IStore):
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
 
+    async def append_file(self, filename: str, data: str) -> None:
+        """Append UTF-8 text to a file under its exclusive lock without rewriting existing bytes."""
+        try:
+            full_path = self._get_full_path(filename)
+            full_path.parent.mkdir(parents=True, exist_ok=True)
+            lock_path = self._lock_path(full_path)
+            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+            try:
+                await self._acquire_lock(lock_fd, shared=False)
+
+                def _append() -> None:
+                    with open(full_path, 'ab') as f:
+                        f.write(data.encode('utf-8'))
+
+                await run_to_end(asyncio.to_thread(_append))
+            finally:
+                await self._release_lock(lock_fd)
+                os.close(lock_fd)
+        except StorageError:
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to append file {filename}: {e}') from e
+
     async def read_file(self, filename: str) -> str:
         """
         Read data from file.

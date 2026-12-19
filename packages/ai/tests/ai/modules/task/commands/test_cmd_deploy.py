@@ -386,6 +386,7 @@ class TestPublish:
 
         assert 'state' not in account_stub.deployments_publish.await_args.kwargs
         assert account_stub.set_artifact_state.await_args.args[:4] == ('org-1', 'acme.proj-1', 3, 'ready')
+        account_stub.deployments_versions.assert_not_awaited()
         assert resp['body']['artifact']['state'] == 'ready'
 
     @pytest.mark.asyncio
