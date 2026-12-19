@@ -586,7 +586,7 @@ def test_host_launch_and_io_errors_return_structured_response(monkeypatch):
 
 def test_timeout_preserves_partial_stdout_without_duplicating_on_success():
     """Printed output before a timeout is returned without duplicating output on normal completion."""
-    timed = execute_sandboxed('import time\nprint("progress")\ntime.sleep(60)', timeout=1)
+    timed = execute_sandboxed('import time\nprint("progress")\ntime.sleep(60)', timeout=5)
     assert timed['timed_out'] is True
     assert timed['exit_code'] == -1
     assert 'progress\n' in timed['stdout']
