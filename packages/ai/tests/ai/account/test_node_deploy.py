@@ -1270,3 +1270,39 @@ async def test_an_approved_node_on_the_store_serves_callers_of_every_org(engine,
     # The list holds it too: a SaaS store lists the public rung of every org under ''
     _saas_store(monkeypatch)
     assert list(await node_deploy.list_nodes(stranger)) == ['acme.echo']
+
+
+@pytest.mark.asyncio
+async def test_oss_list_nodes_scans_once_and_coalesces_concurrent_callers(rail, monkeypatch):
+    """R09-C07-02-b1: OSS list_nodes combines own + @public into 1 publish_list scan and single-flights concurrent callers."""
+    import asyncio
+
+    v1 = await _version('org-1', 'acme.echo')
+    await _bind('org-1', 'acme.echo', '@public', v1)
+    v2 = await _version('org-1', 'acme.echo')
+    await _bind('org-1', 'acme.echo', '=user/u1', v2)
+
+    orig_list = account.publish_list
+    calls = 0
+    gate = asyncio.Event()
+
+    async def slow_list(org_id, kind, audiences):
+        nonlocal calls
+        calls += 1
+        await gate.wait()
+        return await orig_list(org_id, kind, audiences)
+
+    monkeypatch.setattr(account, 'publish_list', slow_list)
+    monkeypatch.setattr(account, 'capabilities', ('oss',), raising=False)
+
+    tasks = [asyncio.create_task(node_deploy.list_nodes(_member())) for _ in range(10)]
+    await asyncio.sleep(0)
+    gate.set()
+    results = await asyncio.gather(*tasks)
+
+    assert calls == 1
+    assert all(r['acme.echo']['version'] == v2 and r['acme.echo']['rung'] == 'me' for r in results)
+    assert results[0] is not results[1]
+    # Nothing cached past completion: next call reads fresh
+    await node_deploy.list_nodes(_member())
+    assert calls == 2

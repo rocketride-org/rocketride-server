@@ -729,6 +729,11 @@ async def _summary_of_row(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return summary
 
 
+# In-flight list_nodes() reads keyed by caller node-resolution scope so concurrent
+# get_services() calls share one rail read without caching past completion.
+_list_reads: Dict[Tuple[Any, ...], 'asyncio.Future[Dict[str, Dict[str, Any]]]'] = {}
+
+
 async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
     """
     Every node the rail serves the caller, from the publish rows and their versions' node records alone.
@@ -751,13 +756,58 @@ async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
     """
     from ai.account import account
 
-    from .audience import PUBLIC_AUDIENCE, audience_fields, audience_of_fields, org_audience, team_audience
-    from .audience import user_audience
-    from .pipe_deploy import _org_of, pipe_serving_block_of, teams_to_probe
+    from .pipe_deploy import _org_of, teams_to_probe
 
     # A key's endpoints scope names the pipelines it may call, never the nodes they use
     if account_info is not None and getattr(account_info, 'endpoints', None) is not None:
         account_info = account_info.model_copy(update={'endpoints': None})
+
+    org_id, developer_id = _org_of(account_info) if account_info is not None else ('', '')
+    user_id = str(getattr(account_info, 'userId', '') or '') if account_info is not None else ''
+    probe = tuple(teams_to_probe(account_info)) if (org_id and developer_id) else ()
+    platform_org = account.platform_org_id()
+    saas = 'saas' in tuple(getattr(account, 'capabilities', ()) or ())
+
+    key: Tuple[Any, ...] = (
+        id(account),
+        account_info is None,
+        org_id,
+        developer_id,
+        user_id,
+        probe,
+        platform_org,
+        saas,
+    )
+    reading = _list_reads.get(key)
+    if reading is None:
+        reading = asyncio.ensure_future(
+            _list_nodes_uncached(account, account_info, org_id, developer_id, user_id, probe, platform_org, saas)
+        )
+        _list_reads[key] = reading
+
+        def _cleanup(done: 'asyncio.Future[Dict[str, Dict[str, Any]]]') -> None:
+            _list_reads.pop(key, None)
+            if not done.cancelled():
+                done.exception()
+
+        reading.add_done_callback(_cleanup)
+    result = await asyncio.shield(reading)
+    return {k: dict(v) for k, v in result.items()}
+
+
+async def _list_nodes_uncached(
+    account: Any,
+    account_info: Any,
+    org_id: str,
+    developer_id: str,
+    user_id: str,
+    probe: Tuple[str, ...],
+    platform_org: str,
+    saas: bool,
+) -> Dict[str, Dict[str, Any]]:
+    from .audience import PUBLIC_AUDIENCE, audience_fields, audience_of_fields, org_audience, team_audience
+    from .audience import user_audience
+    from .pipe_deploy import pipe_serving_block_of
 
     def serves(row: Dict[str, Any], public: bool) -> bool:
         state = str(row.get('state') or '')
@@ -766,34 +816,44 @@ async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
 
     # node id (lower case) -> (rung, row): the first rung that serves it
     picked: Dict[str, Tuple[str, Dict[str, Any]]] = {}
-    org_id, developer_id = _org_of(account_info) if account_info is not None else ('', '')
+    public_org = '' if saas else (org_id or platform_org)
+    combined_public = bool(org_id and developer_id and not saas and public_org == org_id)
+    public_rows: Optional[List[Dict[str, Any]]] = None
 
-    # Step 1: @me, the teams in order, @org: the caller's own org, the caller's own namespace
+    # Step 1: @me, the teams in order, @org: the caller's own org, the caller's own namespace.
+    # On standalone OSS (public_org == org_id), include @public in the same publish_list call
+    # to avoid scanning every project's meta.json twice.
     if org_id and developer_id:
-        user_id = str(getattr(account_info, 'userId', '') or '')
         slots = [('me', user_audience(user_id))] if user_id else []
-        slots += [('team', team_audience(team)) for team in teams_to_probe(account_info)]
+        slots += [('team', team_audience(team)) for team in probe]
         slots.append(('org', org_audience(org_id)))
-        rows = await account.publish_list(org_id, KIND_NODE, [audience_fields(slot) for _, slot in slots])
+        audiences = [audience_fields(slot) for _, slot in slots]
+        if combined_public:
+            audiences.append(audience_fields(PUBLIC_AUDIENCE))
+        rows = await account.publish_list(org_id, KIND_NODE, audiences)
         by_slot: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        if combined_public:
+            public_rows = []
         for row in rows or []:
+            slot_key = audience_of_fields(row.get('audience') or {})
+            if combined_public and slot_key == PUBLIC_AUDIENCE:
+                public_rows.append(row)
+                continue
             node_id = str(row.get('projectId') or '')
             if str(row.get('orgId') or org_id) != org_id or node_id.partition('.')[0] != developer_id:
                 continue
             if serves(row, public=False):
-                by_slot.setdefault(audience_of_fields(row.get('audience') or {}), {}).setdefault(node_id.lower(), row)
+                by_slot.setdefault(slot_key, {}).setdefault(node_id.lower(), row)
         for rung, slot in slots:
             for node_id, row in by_slot.get(slot, {}).items():
                 picked.setdefault(node_id, (rung, row))
 
     # Step 2: @public, the row of the org that owns the id's namespace. A SaaS server lists every org's
-    # public rows under '' (the store is global); a standalone one lists its own org's
-    platform_org = account.platform_org_id()
-    saas = 'saas' in tuple(getattr(account, 'capabilities', ()) or ())
-    public_org = '' if saas else (org_id or platform_org)
-    rows = await account.publish_list(public_org, KIND_NODE, [audience_fields(PUBLIC_AUDIENCE)])
+    # public rows under '' (the store is global); a standalone one reuses the combined scan above.
+    if public_rows is None:
+        public_rows = await account.publish_list(public_org, KIND_NODE, [audience_fields(PUBLIC_AUDIENCE)])
     owners: Dict[str, Optional[str]] = {}
-    for row in rows or []:
+    for row in public_rows or []:
         node_id = str(row.get('projectId') or '')
         if not node_id or node_id.lower() in picked or not serves(row, public=True):
             continue
