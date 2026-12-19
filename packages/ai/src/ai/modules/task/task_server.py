@@ -194,6 +194,7 @@ from .launcher import Launcher, create_launcher
 from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, resolve_implied_source
+from .commands.cmd_data import _stream_settled, schedule_engine_pipe_release
 from .commands.cmd_monitor import owner_key
 from .address import (
     Address,
@@ -4065,9 +4066,42 @@ class TaskServer(DAPBase):
         # opened under the old key)
         if not keep_hold:
             for engine in control.held_engines():
+                self._retire_control_pipes(engine, control, release_engine=True)
                 engine.release(control.key)
                 self._release_control_globals(engine, control)
             control.draining.clear()
+
+    def _retire_control_pipes(
+        self, engine: Optional[TaskEngine], control: TaskControl, *, release_engine: bool
+    ) -> None:
+        """
+        Retire ``control``'s open pipes on ``engine``, and release their engine slots when ``engine`` stays running.
+
+        Once a control releases its hold on a shared engine, its clients can no longer write or close
+        any pipe it left open there. Retiring those records frees the bindings and, when the engine
+        keeps serving other holders, cancels and closes each pipe on the engine so its slot returns
+        immediately instead of waiting for the engine's idle sweep.
+        """
+        if engine is None or not control.open_pipes:
+            return
+        running = release_engine and engine.state is EngineState.RUNNING
+        for slot in list(control.open_pipes):
+            held = control.open_pipes[slot]
+            on_engine = [record for record in held if record.engine is engine]
+            if not on_engine:
+                continue
+            remaining = [record for record in held if record.engine is not engine]
+            if remaining:
+                control.open_pipes[slot] = remaining
+            else:
+                del control.open_pipes[slot]
+            for record in on_engine:
+                control.stats.failedCount += 1
+                control.stats.failedSize += record.bytes
+                _stream_settled(record)
+                self.trace_owners.release(record.trace_id)
+                if running:
+                    schedule_engine_pipe_release(control, slot, record, self.debug_message)
 
     def _release_control_globals(
         self, engine: Optional[TaskEngine], control: TaskControl, global_key: Optional[str] = None
@@ -4188,7 +4222,10 @@ class TaskServer(DAPBase):
         if control.key not in engine.holds:
             return
 
-        # Step 3: the last hold stops a live engine, and with it every IGlobal
+        # Step 3: retire open pipes before releasing the hold (settles stream brackets
+        # and ends each binding once); the last hold stops a live engine, and with it every IGlobal
+        last_hold = len(engine.holds) == 1
+        self._retire_control_pipes(engine, control, release_engine=not last_hold)
         if engine.release(control.key) == 0 and engine.is_live:
             await self._stop_engine_now(engine, reason)
             return

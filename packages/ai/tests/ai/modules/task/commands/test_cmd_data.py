@@ -2148,3 +2148,58 @@ async def test_the_same_user_in_another_org_is_another_caller(catalog, engines, 
     assert slot in control.open_pipes
 
     assert await _frame(mine, **_attached('close', slot, '1.1.7')) == RESULTS
+
+
+@pytest.mark.asyncio
+async def test_releasing_shared_hold_closes_controls_open_pipes(catalog, engines, engine_log, session_end):
+    """Terminating a holder with a pipe open on a shared engine cancels and closes that pipe immediately."""
+    ts = _server()
+    control_a = await _start(ts, _pipeline(), token='hold-a')
+    control_b = await _start(ts, _pipeline(), token='hold-b')
+    assert control_a.task is control_b.task
+    conn_a = _conn_as(ts, control_a, _caller('user-a'), 1)
+    slot_a = (await _frame(conn_a, subcommand='open', token=control_a.control_id))['pipeId']
+    record_a = control_a.open_pipes[slot_a][0]
+
+    await ts.remove_task(control_a.key, reason='user')
+    await _engine_releases()
+
+    assert slot_a not in control_a.open_pipes
+    assert session_end == [record_a.correlation_id]
+    pipe_frames = [entry for entry in engine_log if entry['subcommand'] in ('cancel', 'close')]
+    _assert_released(pipe_frames, record_a, slot_a)
+    assert control_b.task.state.name == 'RUNNING'
+
+
+@pytest.mark.asyncio
+async def test_open_racing_with_remove_task_releases_engine_slot(catalog, engines, engine_log, session_end):
+    """An open() answered after remove_task() unregistered the control immediately cancels and closes its pipe."""
+    ts = _server()
+    control_a = await _start(ts, _pipeline(), token='hold-a')
+    control_b = await _start(ts, _pipeline(), token='hold-b')
+    assert control_a.task is control_b.task
+    conn_a = _conn_as(ts, control_a, _caller('user-a'), 1)
+
+    orig_send = control_a.task._send_data
+    removed = False
+
+    async def send_and_remove(frame, **kwargs):
+        nonlocal removed
+        result = await orig_send(frame, **kwargs)
+        if not removed and (frame.get('arguments') or {}).get('subcommand') == 'open':
+            removed = True
+            await ts.remove_task(control_a.key, reason='user')
+        return result
+
+    control_a.task._send_data = send_and_remove
+    with pytest.raises(TaskError) as exc_info:
+        await _frame(conn_a, subcommand='open', token=control_a.control_id)
+    assert exc_info.value.code == TaskError.NOT_REGISTERED
+    await _engine_releases()
+
+    assert not control_a.open_pipes
+    assert [entry['subcommand'] for entry in engine_log if entry['subcommand'] in ('cancel', 'close')] == [
+        'cancel',
+        'close',
+    ]
+    assert control_b.task.state.name == 'RUNNING'
