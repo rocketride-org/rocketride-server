@@ -157,16 +157,20 @@ async def _connect(task_side, task=None):
 
 @pytest.fixture
 def commands():
-    """Register handlers for a test and forget them after."""
-    names = []
+    """Register handlers for a test and restore the registry after."""
+    saved = {}
 
     def add(name, handler, phase='run', **options):
+        if name not in saved:
+            saved[name] = registry._commands.get(name)
         register_channel_command(name, handler, phase, **options)
-        names.append(name)
 
     yield add
-    for name in names:
-        unregister_channel_command(name)
+    for name, prior in saved.items():
+        if prior is None:
+            unregister_channel_command(name)
+        else:
+            registry._commands[name] = prior
 
 
 async def echo(task, arguments, data):
