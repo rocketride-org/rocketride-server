@@ -327,7 +327,11 @@ async def _shutdown_prepared_server(server: Any) -> None:
         warning(f'Cleanup of partially initialized server failed: {exc}')
 
 
-async def _prepare_server(config: Dict[str, Any]) -> WebServer | None:
+async def _prepare_server(
+    config: Dict[str, Any],
+    *,
+    _prepared: Dict[str, Any] | None = None,
+) -> WebServer | None:
     """Run startup checks and register modules, stopping early if cancelled."""
     if _is_cancelled():
         return None
@@ -383,12 +387,16 @@ async def _prepare_server(config: Dict[str, Any]) -> WebServer | None:
     except OutboundStartError as e:
         raise SystemExit(str(e)) from None
 
+    if _prepared is not None:
+        _prepared['server'] = server
+
     try:
         server.use('task_http')
         server.use('shell')
         server.use('mcp')
         if _is_cancelled():
-            await _shutdown_prepared_server(server)
+            if _prepared is None:
+                await _shutdown_prepared_server(server)
             return None
 
         # Uniform entry point — OSS is a no-op; SaaS registers all HTTP routes
@@ -398,7 +406,8 @@ async def _prepare_server(config: Dict[str, Any]) -> WebServer | None:
 
         await account.init_account(server)
         if _is_cancelled():
-            await _shutdown_prepared_server(server)
+            if _prepared is None:
+                await _shutdown_prepared_server(server)
             return None
 
         # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
@@ -407,7 +416,8 @@ async def _prepare_server(config: Dict[str, Any]) -> WebServer | None:
 
         await node_store.refresh_declarations()
         if _is_cancelled():
-            await _shutdown_prepared_server(server)
+            if _prepared is None:
+                await _shutdown_prepared_server(server)
             return None
         # A rail that cannot be read at the start stops the start, as a store that cannot be reached does: the
         # reason is in the log line above. A rail that is read and holds no node yet (a seed still running)
@@ -431,10 +441,12 @@ async def _prepare_server(config: Dict[str, Any]) -> WebServer | None:
 
         await register_public_pages(server)
         if _is_cancelled():
-            await _shutdown_prepared_server(server)
+            if _prepared is None:
+                await _shutdown_prepared_server(server)
             return None
     except BaseException:
-        await _shutdown_prepared_server(server)
+        if _prepared is None:
+            await _shutdown_prepared_server(server)
         raise
 
     return server
@@ -481,15 +493,19 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     current = asyncio.current_task()
     watcher = asyncio.create_task(_watch_cancel(current)) if current is not None else None
+    prepared: Dict[str, Any] = {'server': None}
     server: WebServer | None = None
+    pending_exc: BaseException | None = None
     try:
-        server = await _prepare_server(config)
-    except asyncio.CancelledError:
+        server = await _prepare_server(config, _prepared=prepared)
+    except asyncio.CancelledError as exc:
         if _is_cancelled():
             if current is not None:
                 current.uncancel()
-            return
-        raise
+        else:
+            pending_exc = exc
+    except BaseException as exc:
+        pending_exc = exc
     finally:
         if watcher is not None:
             watcher.cancel()
@@ -497,21 +513,28 @@ async def run(config: Dict[str, Any] = None) -> None:
                 await watcher
             except asyncio.CancelledError:
                 if current is not None and current.cancelling() > 0:
-                    if server is not None:
-                        await _shutdown_prepared_server(server)
-                        server = None
                     if _is_cancelled():
                         current.uncancel()
-                    else:
-                        raise
+                    elif pending_exc is None:
+                        pending_exc = asyncio.CancelledError()
+                    if not watcher.done():
+                        try:
+                            await watcher
+                        except asyncio.CancelledError:
+                            pass
 
-    if server is None:
-        return
-    if _is_cancelled():
-        await _shutdown_prepared_server(server)
+    rollback_target = server or prepared['server']
+    if pending_exc is not None:
+        if rollback_target is not None:
+            await _shutdown_prepared_server(rollback_target)
+        raise pending_exc
+
+    if server is None or _is_cancelled():
+        if rollback_target is not None:
+            await _shutdown_prepared_server(rollback_target)
         return
 
-    # Start the FastAPI server loop
+    # Start the FastAPI server loop (WebServer.serve owns shutdown on early exit or lifespan completion)
     await server.serve()
 
 

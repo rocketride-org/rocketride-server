@@ -223,3 +223,106 @@ async def test_run_propagates_external_cancellation_during_watcher_cleanup(monke
 
     assert seen['served'] is False
     assert seen['shutdown'] == 1
+
+
+async def test_run_rollback_completes_when_engine_cancel_arrives_during_shutdown(monkeypatch):
+    """SIGTERM arriving while rollback awaits cleanup must not cancel remaining shutdown steps."""
+    from ai.modules import shell
+
+    steps = []
+    flag = False
+    shutdown_started = asyncio.Event()
+
+    _boot(monkeypatch)
+
+    class SlowRollbackServer:
+        def __init__(self, config, standardEndpoints):
+            self.app = SimpleNamespace(state=SimpleNamespace())
+            self._user_shutdown = None
+
+        def use(self, name):
+            if name == 'task':
+                self.app.state.task = SimpleNamespace(subscribe_server_bus=lambda: None)
+
+                async def _shutdown():
+                    steps.append('end_live_runs_start')
+                    shutdown_started.set()
+                    await asyncio.sleep(0.08)
+                    steps.append('task_server_shutdown_done')
+
+                self._user_shutdown = _shutdown
+
+        async def _on_shutdown(self):
+            if self._user_shutdown is not None:
+                await self._user_shutdown()
+
+        async def serve(self):
+            steps.append('serve')
+
+    monkeypatch.setattr(eaas, 'WebServer', SlowRollbackServer)
+    monkeypatch.setattr(shell, 'register_public_pages', AsyncMock(side_effect=RuntimeError('pages boom')))
+    monkeypatch.setattr(rocketlib, 'isCancelled', lambda: flag, raising=False)
+
+    run_task = asyncio.create_task(eaas.run())
+    await asyncio.wait_for(shutdown_started.wait(), timeout=2.0)
+    flag = True
+    with pytest.raises(RuntimeError, match='pages boom'):
+        await asyncio.wait_for(run_task, timeout=2.0)
+
+    assert steps == ['end_live_runs_start', 'task_server_shutdown_done']
+
+
+async def test_webserver_serve_runs_shutdown_once_on_early_cancel_return(monkeypatch):
+    """Early cancellation returns in WebServer.serve() and _serve_unless_cancelled() still invoke shutdown once."""
+    shutdowns = 0
+
+    async def on_shutdown():
+        nonlocal shutdowns
+        shutdowns += 1
+
+    # Case 1: cancelled before self.server.serve()
+    server_a = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False, on_shutdown=on_shutdown)
+    monkeypatch.setattr(rocketlib, 'isCancelled', lambda: True, raising=False)
+    await server_a.serve()
+    assert shutdowns == 1
+
+    # Case 2: cancelled right after capture_signals() inside _serve_unless_cancelled()
+    shutdowns = 0
+    flag = False
+    server_b = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False, on_shutdown=on_shutdown)
+    monkeypatch.setattr(rocketlib, 'isCancelled', lambda: flag, raising=False)
+
+    from contextlib import contextmanager
+
+    original_capture = server_b.server.capture_signals
+
+    @contextmanager
+    def capture_then_cancel():
+        nonlocal flag
+        with original_capture():
+            flag = True
+            yield
+
+    monkeypatch.setattr(server_b.server, 'capture_signals', capture_then_cancel)
+    await server_b.serve()
+    assert shutdowns == 1
+
+
+async def test_webserver_serve_does_not_double_shutdown_after_lifespan(monkeypatch):
+    """Once FastAPI lifespan starts, lifespan owns shutdown and WebServer.serve() does not run it twice."""
+    shutdowns = 0
+
+    async def on_shutdown():
+        nonlocal shutdowns
+        shutdowns += 1
+
+    server = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False, on_shutdown=on_shutdown)
+    monkeypatch.setattr(rocketlib, 'isCancelled', lambda: False, raising=False)
+
+    async def fake_uvicorn_serve():
+        async with server.app.router.lifespan_context(server.app):
+            pass
+
+    monkeypatch.setattr(server.server, 'serve', fake_uvicorn_serve)
+    await server.serve()
+    assert shutdowns == 1

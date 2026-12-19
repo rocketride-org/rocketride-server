@@ -938,10 +938,42 @@ def _url_problem(
         candidate = f'{default_scheme}://{part}' if default_scheme and '://' not in part else part
         try:
             parsed = urlsplit(candidate)
-            port = parsed.port
         except ValueError:
             return hint
-        if parsed.scheme.lower() not in schemes:
+        scheme = parsed.scheme.lower()
+        if scheme not in schemes:
+            return hint
+        # Standard MongoDB connection strings accept comma-separated seed lists in the authority
+        # (e.g. mongodb://user:pass@db1:27017,db2:27017/db?replicaSet=rs0). Validate each seed host
+        # and port individually rather than letting urlsplit.port reject the combined authority.
+        host_section = parsed.netloc.split('@', 1)[-1]
+        if scheme == 'mongodb' and ',' in host_section:
+            seeds = host_section.split(',')
+            if any(not seed for seed in seeds):
+                return hint
+            for seed in seeds:
+                try:
+                    seed_parsed = urlsplit(f'mongodb://{seed}')
+                    seed_port = seed_parsed.port
+                except ValueError:
+                    return hint
+                if (
+                    seed_parsed.username is not None
+                    or seed_parsed.password is not None
+                    or seed_parsed.path
+                    or seed_parsed.query
+                    or seed_parsed.fragment
+                ):
+                    return hint
+                seed_host = seed_parsed.hostname
+                if not seed_host or any(ch in '${}' for ch in seed_host):
+                    return hint
+                if seed_port is not None and not (1 <= seed_port <= 65535):
+                    return hint
+            continue
+        try:
+            port = parsed.port
+        except ValueError:
             return hint
         host = parsed.hostname
         if not host or any(ch in '${}' for ch in host):

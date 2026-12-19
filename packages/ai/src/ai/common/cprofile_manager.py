@@ -502,7 +502,13 @@ class CProfileManager:
                 'start_time': self._start_time,
             }
 
-    def stop(self, owner_id: str, *, detached_owner: Optional[str] = None) -> Dict[str, Any]:
+    def stop(
+        self,
+        owner_id: str,
+        *,
+        detached_owner: Optional[str] = None,
+        expected_session: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Stop the active profiling session and generate reports.
 
@@ -515,6 +521,8 @@ class CProfileManager:
             owner_id: Must match the owner that started the session.
             detached_owner: Optional link-level owner identifier that any
                 authorized caller routed over that link may stop.
+            expected_session: Optional session name that must match the active
+                session; when provided and mismatched, the stop is refused.
 
         Returns:
             Dict with status, session name, and runtime on success,
@@ -533,6 +541,14 @@ class CProfileManager:
                 return {
                     'status': 'error',
                     'message': f'Session owned by {self._owner_id}, not {owner_id}',
+                    'owner': self._owner_id,
+                }
+
+            if expected_session is not None and self._session_name != expected_session:
+                return {
+                    'status': 'error',
+                    'message': f"Active profiling session is '{self._session_name}', not '{expected_session}'",
+                    'session': self._session_name,
                     'owner': self._owner_id,
                 }
 

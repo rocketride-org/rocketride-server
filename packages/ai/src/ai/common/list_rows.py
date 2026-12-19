@@ -272,7 +272,7 @@ def paginate_rows(
         args: Request arguments per the convention.
         searchable_keys: Keys participating in free-text search.
         extra_fields: Optional/sparse row keys accepted for filtering and sorting
-            even when absent from the first row.
+            even when absent from all supplied rows.
         default_sort: (field, dir) when no valid sorter is supplied.
         tiebreak_key: Deterministic tiebreak field.
         max_size: Upper page-size bound.
@@ -282,7 +282,7 @@ def paginate_rows(
     """
     working = list(rows)
     page, page_size = clamp_paging(args, max_size=max_size)
-    known_fields = (set(working[0]) | set(extra_fields)) if working else set(extra_fields)
+    known_fields = set(extra_fields).union(*working) if working else set(extra_fields)
 
     # Step 1: free-text search over the designated keys. Only None/missing
     # values collapse to '' — valid falsy values (0, False) must stay

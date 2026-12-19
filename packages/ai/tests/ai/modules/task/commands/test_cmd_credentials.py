@@ -5588,6 +5588,35 @@ async def test_format_url_special_schemes_and_multi_endpoints(keyring, monkeypat
     )
     assert atlas['status'] == 'active'
 
+    atlas_seed_list = await _call(
+        _conn(),
+        'create',
+        type='atlas',
+        scope='user',
+        name='atlas-seed-list',
+        fields={},
+        secretFields={'host': 'mongodb://u:p@db1.example.com:27017,db2.example.com:27017/db?replicaSet=rs0'},
+    )
+    assert atlas_seed_list['status'] == 'active'
+
+    for bad_seed in (
+        'mongodb://u:p@db1.example.com:27017,db2.example.com:99999/db?replicaSet=rs0',
+        'mongodb://u:p@db1.example.com:27017,db2.example.com:notaport/db',
+        'mongodb://u:p@db1.example.com:27017,/db',
+        'mongodb://u:p@db1.example.com:27017,u2:p2@db2.example.com:27017/db',
+    ):
+        with pytest.raises(TaskError) as bad_atlas:
+            await _call(
+                _conn(),
+                'create',
+                type='atlas',
+                scope='user',
+                name='atlas-bad-seed',
+                fields={},
+                secretFields={'host': bad_seed},
+            )
+        assert (bad_atlas.value.code, bad_atlas.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
+
     secret_bad = 'ftp://leaked-secret-user:leaked-pass@evil.example.com'
     with pytest.raises(TaskError) as bad_secret:
         await _call(

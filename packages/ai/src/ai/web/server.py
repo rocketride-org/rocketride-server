@@ -266,10 +266,14 @@ async def _lifespan(app: FastAPI):
         None: Control is yielded to the running application between startup and shutdown.
     """
     # Call the startup method
-    await app.state.server._on_startup()
-    yield
-    # Call the shutdown method
-    await app.state.server._on_shutdown()
+    server = app.state.server
+    await server._on_startup()
+    server._lifespan_started = True
+    try:
+        yield
+    finally:
+        # Call the shutdown method
+        await server._on_shutdown()
 
 
 class WebServer:
@@ -333,6 +337,7 @@ class WebServer:
         # Save the users startup/shutdown callbacks
         self._user_shutdown = kwargs.get('on_shutdown', None)
         self._user_startup = kwargs.get('on_startup', None)
+        self._lifespan_started = False
 
         # Define our callbacks to gather status information
         self._statusCallbacks: List[Callable[[Dict[str, any]], None]] = []
@@ -1394,15 +1399,20 @@ class WebServer:
         if self.server is None:
             raise RuntimeError('Server is not configured. Something went wrong during initialization.')
 
-        if _is_engine_cancelled():
-            return
+        self._lifespan_started = False
+        try:
+            if _is_engine_cancelled():
+                return
 
-        # Record the wall-clock time at which the server began serving; used by
-        # the /status endpoint to calculate uptime.
-        self._startTime = time.time()
+            # Record the wall-clock time at which the server began serving; used by
+            # the /status endpoint to calculate uptime.
+            self._startTime = time.time()
 
-        # Print the ASCII art banner so operators can confirm the process started
-        print(logo)
+            # Print the ASCII art banner so operators can confirm the process started
+            print(logo)
 
-        # Start the Uvicorn server; this coroutine blocks until the server exits
-        await self.server.serve()
+            # Start the Uvicorn server; this coroutine blocks until the server exits
+            await self.server.serve()
+        finally:
+            if not self._lifespan_started:
+                await self._on_shutdown()

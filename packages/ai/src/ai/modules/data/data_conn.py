@@ -3411,7 +3411,8 @@ class DataConn(DAPConn):
         if args.get('_release'):
             profiler.release(owner)
             return self.build_response(request, body={'status': 'released'})
-        result = profiler.stop(owner, detached_owner=link_owner)
+        expected_session = args.get('session') or None
+        result = profiler.stop(owner, detached_owner=link_owner, expected_session=expected_session)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -3427,7 +3428,12 @@ class DataConn(DAPConn):
             Dict[str, Any]: DAP response with active, owner, session, runtime
         """
         result = profiler.status()
-        return self.build_response(request, body=result)
+        link_owner = f'data:{id(self)}'
+        body = {
+            **result,
+            'detached_owned': bool(result.get('active') and result.get('owner') == link_owner),
+        }
+        return self.build_response(request, body=body)
 
     async def on_rrext_cprofile_report(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
