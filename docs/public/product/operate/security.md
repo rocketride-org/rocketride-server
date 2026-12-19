@@ -96,8 +96,8 @@ These rules, and the stricter ones below, are what the engine passes: under
 `--runtime=k8s` the cluster can add variables of its own to a task's pod (see
 [Tasks in containers](/operate/self-hosting/task-containers#what-the-cluster-needs)).
 
-A hosted engine, and any task that shares the engine's host, is stricter,
-whatever `RR_SUBPROCESS_ENV` says:
+A hosted engine is stricter, whatever `RR_SUBPROCESS_ENV` says (self-hosted
+engines, including `--runtime=spawn`, do not apply these extra rules):
 
 - no `AWS_*`, `GOOGLE_*`, `AZURE_*`, `CLOUDSDK_*`, `GCE_*` or `KUBERNETES_*`
   variable passes, nor `MSI_ENDPOINT`, `MSI_SECRET`, `IDENTITY_ENDPOINT`,
@@ -269,9 +269,8 @@ and the hosted server's `RR_ENCRYPTION_KEY`,
 `ROCKETRIDE_DB_BROKER_URL` and `ROCKETRIDE_DB_BROKER_TOKEN` spellings never
 reach a task either, nor does `RR_PARAM_TOKEN_SECRET`: the engine no longer
 seals a pipeline's parameters, so nothing reads it, but a deployment that
-still sets it keeps the same guarantee. On a hosted engine, and for a task that shares the
-engine's host, the same holds for the cloud identity and Hugging Face
-variables listed above.
+still sets it keeps the same guarantee. On a hosted engine, the same holds for
+the cloud identity and Hugging Face variables listed above.
 
 Set them in the engine's own environment or its `.env` file. Pipelines cannot
 change `RR_` variables.
@@ -301,10 +300,9 @@ it. A model that does (its `config.json` names classes of its own in
 loads, naming the model and the setting. On a self-hosted engine you can
 allow such a model by naming its exact id in `RR_TRUSTED_MODEL_CODE`, a
 comma-separated list (no wildcard, no prefix): the task's loaders and the
-model server read it from their own environment. A hosted engine, or one
-whose tasks share its host, refuses to start with `RR_TRUSTED_MODEL_CODE`
-set, and so does each task: there, the embedding and named-entity nodes run
-no model's repository code.
+model server read it from their own environment. A hosted engine refuses to
+start with `RR_TRUSTED_MODEL_CODE` set, and so does each task: there, the
+embedding and named-entity nodes run no model's repository code.
 
 Not covered yet: the background removal (`background_removal`) and image
 caption (`caption`) nodes load the model their profile names (BiRefNet,
