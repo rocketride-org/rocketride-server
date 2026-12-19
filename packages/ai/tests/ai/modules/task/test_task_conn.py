@@ -290,6 +290,35 @@ async def test_on_auth_success_sets_account_and_releases_unauthed_slot():
     assert response == {'type': 'response', 'body': {'session': 'abc', 'serverFeatures': ['process', 'stream']}}
 
 
+@pytest.mark.asyncio
+async def test_on_auth_handshake_key_wins_over_the_message():
+    """
+    A key on the handshake's Authorization header signs in, whatever the auth message carries.
+
+    A header the server refuses is reported as a failed sign-in and leaves the message's key to decide, and a
+    client that sent the key itself keeps its session credential.
+    """
+    for header, sent, user_token, failed in [
+        ('rr_real', 'placeholder', '', []),
+        ('rr_stale', 'rr_real', 'rr_session', ['Authorization header: Invalid API key']),
+    ]:
+        server = _auth_server()
+        account = server._server.authenticate_credential.return_value
+        account.to_connect_result = MagicMock(return_value={'userToken': 'rr_session'})
+        server._server.authenticate_credential = AsyncMock(
+            side_effect=lambda credential: account if credential == 'rr_real' else (401, 'Invalid API key')
+        )
+        conn = _make_conn(authenticated=False, server=server)
+        conn.handshake_auth = header
+
+        response = await TaskConn.on_auth(conn, _login(auth=sent, protocol=2))
+
+        assert conn._authenticated is True, header
+        assert response['body']['userToken'] == user_token, header
+        events = [call.args[1]['body'] for call in server.broadcast_server_event.await_args_list]
+        assert [event['reason'] for event in events if event['action'] == 'auth_failed'] == failed, header
+
+
 # ---------------------------------------------------------------------------
 # on_auth — wire protocol negotiation
 # ---------------------------------------------------------------------------

@@ -169,6 +169,20 @@ def test_release_unauthed_slot_ignores_empty_ip():
     assert ts._unauthed_by_ip == {'1.2.3.4': 2}
 
 
+@pytest.mark.asyncio
+async def test_listen_gives_the_connection_the_handshake_authorization(monkeypatch):
+    """The key on the handshake's Authorization: Bearer header reaches the connection."""
+    monkeypatch.setattr(task_server_module, 'TransportWebSocket', MagicMock(return_value=MagicMock(accept=AsyncMock())))
+    ts = _make_server()
+    ts._dapbase_on_connected = AsyncMock()
+    ts._dapbase_on_disconnected = AsyncMock()
+    websocket = SimpleNamespace(client=SimpleNamespace(host='1.2.3.4'), headers={'authorization': 'Bearer rr_key'})
+
+    await ts.listen(websocket)
+
+    assert ts._dapbase_on_connected.await_args.args[0].handshake_auth == 'rr_key'
+
+
 # ---------------------------------------------------------------------------
 # _next_connection_id
 # ---------------------------------------------------------------------------

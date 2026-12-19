@@ -27,8 +27,8 @@ Every case in the ``*.json`` files beside this file runs through both real CLIs,
 in an empty folder with a clean environment: ``test_case[py-<name>]`` and ``test_case[ts-<name>]``.
 A case has a ``name``, a one-line ``why``, ``argv``, and optionally ``env``, ``files`` (name -> text)
 and ``server``. Its ``expect`` names what it is about, and only that is compared: ``exit``,
-``stdout``, ``stderr``, ``json`` (stdout parsed) and ``sent`` (the requests, without sign-in and
-sign-out).
+``stdout``, ``stderr``, ``json`` (stdout parsed), ``sent`` (the requests, without sign-in and
+sign-out) and ``authorization`` (each connection's handshake ``Authorization`` header, or null).
 
 ``{URI}`` in argv, env or files is the fake engine below and ``{DEAD}`` a closed port. ``server`` holds
 the fake's replies by ``"<command>:<subcommand>"``, then ``"<command>"``: a response body, or
@@ -69,7 +69,7 @@ class FakeEngine:
 
     def __init__(self):
         """Start listening on a background thread."""
-        self.replies, self.requests = {}, []
+        self.replies, self.requests, self.handshakes = {}, [], []
         self._server = serve(self._handle, '127.0.0.1', 0)
         self.port = self._server.socket.getsockname()[1]
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
@@ -79,6 +79,7 @@ class FakeEngine:
         self._server.shutdown()
 
     def _handle(self, ws):
+        self.handshakes.append(ws.request.headers.get('Authorization'))
         for raw in ws:
             # A binary frame is the JSON message, then a newline and a payload (a file being sent)
             msg = json.loads(raw.split(b'\n', 1)[0] if isinstance(raw, bytes) else raw)
@@ -124,7 +125,7 @@ def test_case(case, side, fake, tmp_path):
     """One CLI does what the case's `expect` says."""
     assert set(case) <= CASE_KEYS, f'unknown keys {sorted(set(case) - CASE_KEYS)}'
     assert case.get('expect'), 'a case must expect something'
-    fake.replies, fake.requests = case.get('server', {}), []
+    fake.replies, fake.requests, fake.handshakes = case.get('server', {}), [], []
     uri = f'http://127.0.0.1:{fake.port}'
 
     def sub(text):
@@ -162,6 +163,7 @@ def test_case(case, side, fake, tmp_path):
         'stderr': stderr,
         'json': parsed,
         'sent': [r for r in fake.requests if r['command'] not in ('auth', 'deauth')],
+        'authorization': fake.handshakes,
     }
     if case.get('no_connect'):
         assert not fake.requests, f'"no_connect" case, but the CLI sent {json.dumps(fake.requests)}'

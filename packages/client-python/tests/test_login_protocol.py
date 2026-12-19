@@ -123,7 +123,8 @@ class _ServerSocket:
 
     instances: list = []
 
-    def __init__(self, uri=None):
+    def __init__(self, uri=None, headers=None):
+        self.headers = headers
         self.callbacks = {}
         self.auths = []
         self._connected = False
@@ -215,6 +216,52 @@ def test_a_login_right_after_a_refused_one_succeeds(persist):
     assert [socket.auths for socket in _ServerSocket.instances] == [['rr_bad'], [GOOD_KEY]]
 
 
+def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
+    """
+    The key is also the handshake's Authorization header, where a sandbox or proxy that holds the real key can put it.
+
+    The server lets that header win over the auth message, so a login with another key than the socket was opened
+    with opens a new socket, whose header is that key. connect(key) opens one socket, with that key, as TypeScript does.
+    attach() opens its socket with the key the next login sends, set_env()'s first, so that login uses it.
+    A plain ws:// address other than this machine gets no Bearer header: the request goes out before any TLS.
+    """
+    from unittest.mock import patch
+
+    _ServerSocket.instances = []
+    client = RocketRideClient(uri='http://localhost:5565', auth='rr_other', env={})
+    keyless = RocketRideClient(uri='http://localhost:5565', env={})
+    set_env = RocketRideClient(uri='http://localhost:5565', auth='rr_other', env={})
+    set_env.set_env({'ROCKETRIDE_APIKEY': GOOD_KEY})
+    remote = RocketRideClient(uri='http://rocketride.example:5565', auth=GOOD_KEY, env={})
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _ServerSocket):
+            await client.attach()
+            await client.login(GOOD_KEY)
+            await client.disconnect()
+            await keyless.connect(GOOD_KEY)
+            await keyless.disconnect()
+            await set_env.attach()
+            await set_env.login()
+            await set_env.disconnect()
+            await remote.connect()
+            await remote.disconnect()
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(run())
+    finally:
+        loop.close()
+
+    assert [(socket.headers, socket.auths) for socket in _ServerSocket.instances] == [
+        ({'Authorization': 'Bearer rr_other'}, []),
+        ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
+        ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
+        ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
+        (None, [GOOD_KEY]),
+    ]
+
+
 def test_a_persistent_client_never_sends_a_refused_key_again():
     """
     After a refused login a persistent client stays attached and reconnects without logging in, as TypeScript does.
@@ -273,8 +320,8 @@ class _HoldingSocket(_ServerSocket):
     hold = False
     held: list = []
 
-    def __init__(self, uri=None):
-        super().__init__(uri)
+    def __init__(self, uri=None, headers=None):
+        super().__init__(uri, headers)
         self.monitors = []
 
     async def send(self, message):
