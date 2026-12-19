@@ -1935,6 +1935,14 @@ class RunLogWriter:
         except Exception as e:
             self._debug(f'run-log {self._stream}: failed deleting evicted segment {seg_id}: {e}')
 
+    def _warn(self, detail: str) -> None:
+        """Report a run-log failure to both the debug channel and the server log at warning level."""
+        message = f'run-log {self._stream}: {detail}'
+        self._debug(message)
+        from rocketlib import warning
+
+        warning(message)
+
     async def _drain_uploads(self) -> bool:
         """
         Upload queued sealed segments (oldest first).
@@ -1969,7 +1977,7 @@ class RunLogWriter:
                     await self._store.put_bytes(self._segment_path(seg_id), data)
                 except Exception as e:
                     # Leave it queued — reads still serve from the spool copy.
-                    self._debug(f'run-log {self._stream}: upload of segment {seg_id} failed (will retry): {e}')
+                    self._warn(f'upload of segment {seg_id} failed (will retry): {e}')
                     return False
                 # Evicted while the upload was awaited (retention on an append,
                 # or a reader's delete): it was still spooled, so neither
@@ -2032,7 +2040,7 @@ class RunLogWriter:
         except asyncio.CancelledError:
             return
         except Exception as e:
-            self._debug(f'run-log {self._stream}: worker error: {e}')
+            self._warn(f'worker error: {e}')
 
     # =========================================================================
     # RUN END / CLOSE
@@ -2200,7 +2208,7 @@ class RunLogWriter:
             )
             return True
         except Exception as e:
-            self._debug(f'run-log {self._stream}: control write failed: {e}')
+            self._warn(f'control write failed: {e}')
             return False
 
 

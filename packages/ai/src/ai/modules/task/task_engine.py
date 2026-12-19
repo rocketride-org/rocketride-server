@@ -5525,6 +5525,7 @@ class TaskEngine(DAPBase):
             )
         except Exception as e:
             self._run_log_failed.add(key)
+            warning(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             self.debug_message(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             return None
         self._run_logs[key] = writer
