@@ -24,6 +24,7 @@
 
 import { TransportBase } from './TransportBase.js';
 import { DAPMessage } from '../types/index.js';
+import { ConnectionException } from '../exceptions/index.js';
 import { CONST_DEFAULT_SERVICE, CONST_SOCKET_TIMEOUT, CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT, STREAM_EVENT } from '../constants.js';
 
 let NodeWebSocket: typeof import('ws') | undefined;
@@ -590,7 +591,7 @@ export class TransportWebSocket extends TransportBase {
 		const epoch = this._epoch;
 		const socket = this._websocket;
 		if (!epoch || !socket || !this._owns(epoch) || !epoch.established || !this._connected) {
-			throw new Error('WebSocket not connected. Call connect() first.');
+			throw new ConnectionException({ message: 'WebSocket not connected. Call connect() first.' });
 		}
 
 		let binaryData: Uint8Array | undefined;
@@ -633,7 +634,7 @@ export class TransportWebSocket extends TransportBase {
 				combinedMessage.set(jsonHeader);
 				combinedMessage.set([10], jsonHeader.length);
 				combinedMessage.set(binaryData, jsonHeader.length + 1);
-				socket.send(combinedMessage);
+				this._sendRaw(socket, combinedMessage);
 			} else {
 				// UTF-8 takes at most 3 bytes per UTF-16 unit: only a text that may be over the
 				// server's limit is encoded to be measured, and one that is over is refused
@@ -642,15 +643,22 @@ export class TransportWebSocket extends TransportBase {
 				if (this._onCallerDebugProtocol) {
 					this._debugProtocol(`SEND: ${JSON.stringify(this._redactProtocolMessage(message))}`);
 				}
-				socket.send(text);
+				this._sendRaw(socket, text);
 			}
 		} catch (error) {
-			if (error instanceof Error && error.name === 'NetworkError') {
-				this._debugMessage(`Connection lost during send: ${error.message}`);
-				throw new Error(`Connection lost during send: ${error.message}`);
-			}
+			if (error instanceof ConnectionException) throw error;
 			this._debugMessage(`Failed to send message: ${error}`);
 			throw error;
+		}
+	}
+
+	private _sendRaw(socket: WebSocket | import('ws'), payload: Uint8Array | string): void {
+		try {
+			socket.send(payload);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			this._debugMessage(`Connection lost during send: ${detail}`);
+			throw new ConnectionException({ message: `Connection lost during send: ${detail}` });
 		}
 	}
 

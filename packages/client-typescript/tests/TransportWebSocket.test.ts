@@ -24,6 +24,7 @@
 
 import { EventEmitter } from 'node:events';
 import { TransportWebSocket } from '../src/client/core/TransportWebSocket';
+import { ConnectionException } from '../src/client/exceptions';
 import type { DAPMessage } from '../src/client/types';
 
 /**
@@ -599,6 +600,23 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 		await transport.send({ type: 'request', seq: 3, command: 'ok' });
 		expect((socket as { sent: unknown[] }).sent).toHaveLength(1);
 		expect(transport.isConnected()).toBe(true);
+		await transport.disconnect();
+	});
+
+	test('send throws ConnectionException when disconnected or when socket.send fails', async () => {
+		const transport = new TransportWebSocket(harness.uri('send-errors'));
+		await expect(transport.send({ type: 'request', seq: 1, command: 'ping' })).rejects.toBeInstanceOf(ConnectionException);
+
+		const connected = transport.connect(CONNECT_TIMEOUT_MS);
+		await harness.waitForAttempts('send-errors');
+		const socket = harness.currentSocket(transport);
+		await harness.open('send-errors', socket);
+		await connected;
+
+		(socket as unknown as { send: () => void }).send = () => {
+			throw new Error('WebSocket is not open: readyState 3 (CLOSED)');
+		};
+		await expect(transport.send({ type: 'request', seq: 2, command: 'ping' })).rejects.toBeInstanceOf(ConnectionException);
 		await transport.disconnect();
 	});
 

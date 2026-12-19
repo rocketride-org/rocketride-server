@@ -24,6 +24,7 @@
 
 import { DAPClient } from '../src/client/core/DAPClient';
 import { TransportBase } from '../src/client/core/TransportBase';
+import { ConnectionException } from '../src/client/exceptions';
 import type { DAPMessage } from '../src/client/types';
 
 class ControlledTransport extends TransportBase {
@@ -249,7 +250,7 @@ describe('DAPClient send refusals', () => {
 		expect((client as unknown as { _pendingRequests: Map<number, unknown> })._pendingRequests.size).toBe(0);
 	});
 
-	test('any other send failure is still the plain send failure', async () => {
+	test('any other send failure rejects with ConnectionException', async () => {
 		const transport = new ControlledTransport();
 		const client = new ObservableDAPClient(transport);
 		transport.send = async () => {
@@ -258,6 +259,40 @@ describe('DAPClient send refusals', () => {
 
 		const outcome = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'ping' }));
 
+		expect(outcome.status).toBe('rejected');
+		expect((outcome as { error: unknown }).error).toBeInstanceOf(ConnectionException);
 		expect(String((outcome as { error: unknown }).error)).toMatch(/Could not send request/);
+	});
+
+	test('a ConnectionException thrown by transport.send() is preserved verbatim', async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+		const sendErr = new ConnectionException({ message: 'Connection lost during send: broken pipe' });
+		transport.send = async () => {
+			throw sendErr;
+		};
+
+		const outcome = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'ping' }));
+
+		expect(outcome.status).toBe('rejected');
+		expect((outcome as { error: unknown }).error).toBe(sendErr);
+	});
+
+	test('transport loss rejects in-flight and subsequent requests with ConnectionException', async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+
+		const inFlight = requestOutcome(client.request({ type: 'request', seq: 0, command: 'rrext_get_tasks' }));
+		await transport.disconnected('Connection closed unexpectedly', true);
+
+		const first = await inFlight;
+		expect(first.status).toBe('rejected');
+		expect((first as { error: unknown }).error).toBeInstanceOf(ConnectionException);
+		expect((first as { error: Error }).error.message).toBe('Connection closed unexpectedly');
+
+		const next = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'rrext_get_tasks' }));
+		expect(next.status).toBe('rejected');
+		expect((next as { error: unknown }).error).toBeInstanceOf(ConnectionException);
+		expect((next as { error: Error }).error.message).toBe('Server is not connected');
 	});
 });
