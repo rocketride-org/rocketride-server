@@ -83,7 +83,12 @@ class _OneShotRuns:
             self.owned.add(token)
 
     def release(self, token: str, *, keep_alive: bool = False) -> bool:
-        """Drop one active one-shot caller; return True if this caller should terminate ``token``."""
+        """Drop one active one-shot caller; return True if this caller should terminate ``token``.
+
+        Ownership stays recorded until ``confirm_terminated`` runs after ``terminate()``
+        succeeds (or ``keep_alive=True`` hands the run to a long-lived caller), so a failed
+        or timed-out auto-stop leaves the control eligible for cleanup if reused.
+        """
         if keep_alive:
             self.owned.discard(token)
         remaining = self.active.get(token, 0) - 1
@@ -91,10 +96,11 @@ class _OneShotRuns:
             self.active[token] = remaining
             return False
         self.active.pop(token, None)
-        if token in self.owned:
-            self.owned.remove(token)
-            return True
-        return False
+        return token in self.owned
+
+    def confirm_terminated(self, token: str) -> None:
+        """Clear one-shot ownership after ``terminate()`` has succeeded."""
+        self.owned.discard(token)
 
 
 _ONE_SHOT_RUNS: weakref.WeakKeyDictionary[Any, _OneShotRuns] = weakref.WeakKeyDictionary()
@@ -110,6 +116,8 @@ def _one_shot_runs(tasks: Any) -> _OneShotRuns:
 
 def _pipeline_lock_key(args: Dict[str, Any]) -> Tuple[str, str]:
     pipeline = args.get('pipeline')
+    if isinstance(pipeline, dict):
+        pipeline = pipeline.get('pipeline', pipeline)
     project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
     return (_caller_key(identity.CALLER_AUTH.get()), project_id if isinstance(project_id, str) else '')
 
@@ -319,17 +327,23 @@ def _consume_task_exception(task: asyncio.Task) -> None:
         task.exception()
 
 
-async def _terminate_best_effort(client: Any, token: str) -> None:
-    """Terminate ``token``, suppressing errors; callers supply any shielded timeout."""
+async def _terminate_best_effort(client: Any, token: str) -> bool:
+    """Terminate ``token``, suppressing errors; return True only when terminate succeeded."""
     try:
         await client.terminate(token)
+        return True
     except Exception:  # noqa: BLE001 - best-effort cleanup before re-raising
-        pass
+        return False
 
 
-async def _start_or_cleanup_on_cancel(client: Any, args: Dict[str, Any], runs: _OneShotRuns):
-    """Run ``_start_task`` shielded from early cancellation so a started one-shot run is terminated."""
-    use_task = asyncio.create_task(_start_task(client, args, 'run_pipeline'))
+async def _start_or_cleanup_on_cancel(
+    client: Any,
+    args: Dict[str, Any],
+    runs: _OneShotRuns,
+    tool_name: str = 'run_pipeline',
+):
+    """Run ``_start_task`` shielded from early cancellation so a started run is terminated."""
+    use_task = asyncio.create_task(_start_task(client, args, tool_name))
     try:
         return await asyncio.shield(use_task)
     except asyncio.CancelledError:
@@ -342,7 +356,9 @@ async def _start_or_cleanup_on_cancel(client: Any, args: Dict[str, Any], runs: _
                     started, err = None, None
                 token = (started or {}).get('token')
                 if not err and token and not started.get('reused') and not runs.active.get(token):
-                    await _terminate_best_effort(client, token)
+                    runs.owned.add(token)
+                    if await _terminate_best_effort(client, token):
+                        runs.confirm_terminated(token)
         finally:
             if not use_task.done():
                 use_task.cancel()
@@ -362,9 +378,9 @@ async def _release_and_terminate_on_cancel(
         async with lock:
             should_terminate = runs.release(token)
             released = True
-            if should_terminate:
+            if should_terminate and await _terminate_best_effort(client, token):
+                runs.confirm_terminated(token)
                 tasks.remove(token)
-                await _terminate_best_effort(client, token)
     return released
 
 
@@ -461,9 +477,10 @@ async def _run_pipeline_body(client, tasks, args: Dict[str, Any], inputs: Any) -
                     should_terminate = runs.release(token)
                     released = True
                     if should_terminate:
-                        tasks.remove(token)
                         with anyio.move_on_after(CANCEL_CLEANUP_TIMEOUT_SECONDS, shield=True):
-                            await _terminate_best_effort(client, token)
+                            if await _terminate_best_effort(client, token):
+                                runs.confirm_terminated(token)
+                                tasks.remove(token)
                 raise
             result_payload['result'] = result
 
@@ -474,13 +491,16 @@ async def _run_pipeline_body(client, tasks, args: Dict[str, Any], inputs: Any) -
                 should_terminate = runs.release(token)
                 released = True
                 if should_terminate:
-                    tasks.remove(token)
                     try:
                         await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
+                        runs.confirm_terminated(token)
+                        tasks.remove(token)
                         result_payload['terminated'] = True
                     except asyncio.CancelledError:
                         with anyio.move_on_after(CANCEL_CLEANUP_TIMEOUT_SECONDS, shield=True):
-                            await _terminate_best_effort(client, token)
+                            if await _terminate_best_effort(client, token):
+                                runs.confirm_terminated(token)
+                                tasks.remove(token)
                         raise
                     except Exception as e:
                         result_payload['terminated'] = False
@@ -525,7 +545,7 @@ async def _run_dropper_pipe_body(client, tasks, args: Dict[str, Any]) -> dict:
     lock = runs.lock_for(_pipeline_lock_key(args))
 
     async with lock:
-        started, err = await _start_task(client, args, 'run_dropper_pipe')
+        started, err = await _start_or_cleanup_on_cancel(client, args, runs, 'run_dropper_pipe')
         if err:
             return err
 
@@ -552,9 +572,10 @@ async def _run_dropper_pipe_body(client, tasks, args: Dict[str, Any]) -> dict:
                 should_terminate = runs.release(token)
                 released = True
                 if should_terminate:
-                    tasks.remove(token)
                     try:
                         await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
+                        runs.confirm_terminated(token)
+                        tasks.remove(token)
                     except Exception:  # noqa: BLE001 - best-effort cleanup on an already-refused call
                         refusal['hint'] += f'; the run {token} could not be terminated and ends on its ttl'
             return refusal
@@ -575,9 +596,10 @@ async def _run_dropper_pipe_body(client, tasks, args: Dict[str, Any]) -> dict:
                 should_terminate = runs.release(token)
                 released = True
                 if should_terminate:
-                    tasks.remove(token)
                     try:
                         await asyncio.wait_for(client.terminate(token), timeout=DEFAULT_TIMEOUT_SECONDS)
+                        runs.confirm_terminated(token)
+                        tasks.remove(token)
                     except Exception:  # noqa: BLE001 - best-effort cleanup on an already-refused call
                         raise UploadLinksFull(
                             f'{refused}; the run {token} could not be terminated and ends on its ttl'
@@ -657,6 +679,7 @@ async def _terminate(client, tasks, args: Dict[str, Any]) -> dict:
         )
 
     tasks.remove(token)
+    _one_shot_runs(tasks).confirm_terminated(token)
     return {'ok': True, 'terminated': token}
 
 

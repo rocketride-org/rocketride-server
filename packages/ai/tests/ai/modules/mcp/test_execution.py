@@ -741,6 +741,275 @@ async def test_cancelled_dropper_terminates_last_held_owned_run(fake_engine, mon
 
 
 @pytest.mark.asyncio
+async def test_run_pipeline_shares_lock_across_flat_and_wrapped_pipeline_forms(fake_engine):
+    """Flat and {'pipeline': ...} inputs for the same project_id take the same lifecycle lock."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    flat = {**PIPE, 'project_id': 'shared-wrap-proj'}
+    wrapped = {'pipeline': flat}
+    assert execution._pipeline_lock_key({'pipeline': flat}) == execution._pipeline_lock_key({'pipeline': wrapped})
+
+    a_in_send = asyncio.Event()
+    release_a_send = asyncio.Event()
+    b_entered_use = asyncio.Event()
+    release_b_use = asyncio.Event()
+    use_calls = 0
+
+    async def scripted_use(**kwargs):
+        nonlocal use_calls
+        use_calls += 1
+        reused = use_calls > 1
+        if reused:
+            b_entered_use.set()
+            await release_b_use.wait()
+        return {
+            'token': 'ctrl-wrap',
+            'address': FAKE_ADDRESS,
+            'projectId': 'shared-wrap-proj',
+            'source': 'src-fake',
+            'provider': FAKE_SOURCE_PROVIDER,
+            'reused': reused,
+        }
+
+    async def scripted_send(token, data, objinfo=None, mimetype=None):
+        if data == 'a':
+            a_in_send.set()
+            await release_a_send.wait()
+        return {'echo': data}
+
+    fake_engine.use = scripted_use
+    fake_engine.send = scripted_send
+
+    task_a = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': flat, 'inputs': 'a'}))
+    await a_in_send.wait()
+
+    task_b = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': wrapped, 'inputs': 'b'}))
+    await b_entered_use.wait()
+
+    release_a_send.set()
+    await asyncio.sleep(0.02)
+    assert fake_engine.terminated == []
+
+    release_b_use.set()
+    res_a, res_b = await asyncio.gather(task_a, task_b)
+    assert res_a['ok'] is True and 'terminated' not in res_a
+    assert res_b['ok'] is True and res_b['terminated'] is True
+    assert fake_engine.terminated == ['ctrl-wrap']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure_mode', ['cancel', 'send_error'])
+async def test_failed_auto_stop_retains_ownership_for_next_one_shot_and_clears_for_long_lived(
+    fake_engine, failure_mode
+):
+    """A failed auto-stop keeps ownership and registry tracking so a later one-shot reuse still terminates."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    pipe = {**PIPE, 'project_id': f'retry-stop-{failure_mode}'}
+    token = f'ctrl-retry-{failure_mode}'
+
+    in_send = asyncio.Event()
+    fail_terminate = {'on': True}
+    fail_send = {'on': failure_mode == 'send_error'}
+
+    async def scripted_send(tok, data, objinfo=None, mimetype=None):
+        in_send.set()
+        if fail_send['on']:
+            raise RuntimeError('send boom')
+        if data == 'first':
+            await asyncio.Event().wait()
+        return {'echo': data}
+
+    async def scripted_terminate(tok):
+        if fail_terminate['on']:
+            raise ConnectionError('transport dropped')
+        fake_engine.terminated.append(tok)
+
+    fake_engine.use = _shared_use(token, pipe['project_id'])
+    fake_engine.send = scripted_send
+    fake_engine.terminate = scripted_terminate
+
+    first = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'first', 'ttl': 0}))
+    await in_send.wait()
+    if failure_mode == 'cancel':
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    else:
+        with pytest.raises(RuntimeError, match='send boom'):
+            await first
+
+    assert fake_engine.terminated == []
+    assert tasks.get(token) is not None
+    assert token in execution._one_shot_runs(tasks).owned
+
+    fail_send['on'] = False
+    fail_terminate['on'] = False
+    second = await handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'second', 'ttl': 0})
+    assert second['ok'] is True
+    assert second['reused'] is True
+    assert second['terminated'] is True
+    assert fake_engine.terminated == [token]
+    assert tasks.get(token) is None
+    assert token not in execution._one_shot_runs(tasks).owned
+
+
+@pytest.mark.asyncio
+async def test_failed_auto_stop_ownership_clears_when_long_lived_caller_reuses(fake_engine):
+    """A long-lived attachment after a failed auto-stop clears pending one-shot ownership."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    pipe = {**PIPE, 'project_id': 'adopt-after-fail'}
+    token = 'ctrl-adopt-after-fail'
+
+    fail_terminate = {'on': True}
+
+    async def scripted_terminate(tok):
+        if fail_terminate['on']:
+            raise ConnectionError('transport dropped')
+        fake_engine.terminated.append(tok)
+
+    fake_engine.use = _shared_use(token, pipe['project_id'])
+    fake_engine.terminate = scripted_terminate
+
+    first = await handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a', 'ttl': 0})
+    assert first['terminated'] is False
+    assert token in execution._one_shot_runs(tasks).owned
+    assert tasks.get(token) is not None
+
+    fail_terminate['on'] = False
+    attached = await handler(fake_engine, tasks, {'pipeline': pipe})
+    assert attached['ok'] is True and attached['reused'] is True
+    assert token not in execution._one_shot_runs(tasks).owned
+
+    later = await handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'b'})
+    assert later['ok'] is True and 'terminated' not in later
+    assert fake_engine.terminated == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reused', [False, True])
+async def test_run_dropper_pipe_cancel_during_use_terminates_only_if_owned(fake_engine, reused):
+    """Cancelling run_dropper_pipe while use() is in flight terminates a newly started run only."""
+    import anyio
+
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_dropper_pipe')
+    in_use = asyncio.Event()
+    finish_use = asyncio.Event()
+    cancelled = False
+
+    async def slow_use(**kwargs):
+        in_use.set()
+        await finish_use.wait()
+        return {
+            'token': f'ctrl-drop-use-{reused}',
+            'address': FAKE_ADDRESS,
+            'projectId': 'drop-use-cancel',
+            'source': 'src-fake',
+            'provider': FAKE_SOURCE_PROVIDER,
+            'reused': reused,
+        }
+
+    async def run():
+        nonlocal cancelled
+        try:
+            await handler(fake_engine, tasks, {'pipeline': {**PIPE, 'project_id': 'drop-use-cancel'}})
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    fake_engine.use = slow_use
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(run)
+        await in_use.wait()
+        tg.cancel_scope.cancel()
+        asyncio.get_running_loop().call_soon(finish_use.set)
+
+    assert cancelled is True
+    assert fake_engine.terminated == ([] if reused else [f'ctrl-drop-use-{reused}'])
+    assert tasks.get(f'ctrl-drop-use-{reused}') is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stalled_logout', [False, True])
+async def test_claim_request_client_initiates_detach_when_logout_stalls_past_close_timeout(monkeypatch, stalled_logout):
+    """Claimed WsEngineClient.close() initiates transport detach for both prompt and stalled deauth."""
+    from ai.modules.mcp import identity
+    from ai.modules.mcp.engine import WsEngineClient
+    from rocketride.mixins.connection import ConnectionMixin
+
+    monkeypatch.setattr(execution, 'CANCEL_CLOSE_TIMEOUT_SECONDS', 0.05)
+
+    class _FakeTransport:
+        def __init__(self):
+            self.connected = True
+            self.disconnect_calls = 0
+            self.drained = asyncio.Event()
+            self._drain_task = None
+
+        def is_connected(self):
+            return self.connected
+
+        def disconnect(self):
+            self.disconnect_calls += 1
+
+            async def _drain():
+                await asyncio.sleep(0)
+                self.connected = False
+                self.drained.set()
+
+            if self._drain_task is None or self._drain_task.done():
+                self._drain_task = asyncio.create_task(_drain())
+            return self._drain_task
+
+    class _FakeSDK(ConnectionMixin):
+        def __init__(self, transport):
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = {'ok': True}
+            self._reconnect_timer = None
+            self._detach_requests = 0
+
+        def _next_seq(self):
+            return 1
+
+        async def request(self, req, timeout=None):
+            if stalled_logout:
+                await asyncio.Event().wait()
+            return {'success': True}
+
+    transport = _FakeTransport()
+    sdk = _FakeSDK(transport)
+    ws_client = WsEngineClient(uri='http://localhost:5565', auth='key')
+    ws_client._client = sdk
+    ws_client._connected = True
+
+    bucket = [ws_client]
+    tok = identity.REQUEST_CLIENTS.set(bucket)
+    try:
+        async with execution._claim_request_client(ws_client):
+            assert bucket == []
+    finally:
+        identity.REQUEST_CLIENTS.reset(tok)
+
+    assert ws_client._connected is False
+    assert transport.disconnect_calls == 1
+    assert sdk._desired_state == 'detached'
+    await asyncio.wait_for(transport.drained.wait(), timeout=1.0)
+    assert transport.connected is False
+
+
+@pytest.mark.asyncio
 async def test_run_dropper_pipe_attaching_to_one_shot_keeps_control_and_nonce(fake_engine):
     """A run_dropper_pipe attaching while a one-shot call is sending keeps the control and upload nonce alive."""
     registry = ToolRegistry()
