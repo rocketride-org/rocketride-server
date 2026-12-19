@@ -925,3 +925,46 @@ async def test_a_release_the_engine_was_not_told_stops_the_control_only_on_a_rev
     assert tried == [control.key]
     assert result['released'] == 1
     assert stopped == ([(control.key, 'connection revoked')] if revoked else [])
+
+
+@pytest.mark.asyncio
+async def test_shape_change_restart_with_open_binding_releases_retired_globals_before_rejoin(
+    catalog, engines, monkeypatch
+):
+    """A pipe held across a shape-changing restart retires old IGlobals before any concurrent rejoin opens."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    first_engine = control.task
+    first_engine.admit_binding('held-pipe', control.key, _account('user-a'))
+    seen: List[Tuple[str, Any]] = []
+    gate = asyncio.Event()
+
+    async def release(self, control_id, global_key=None):
+        await gate.wait()
+        seen.append((control_id, global_key))
+        return True
+
+    monkeypatch.setattr(TaskEngine, 'release_globals', release)
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+
+    rewired = _pipeline()
+    rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': rewired}}, conn=conn)
+    assert control.finishing_on(first_engine)
+
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': _pipeline()}}, conn=conn)
+    rejoin_a = asyncio.create_task(ts.ensure_engine(control))
+    rejoin_b = asyncio.create_task(ts.ensure_engine(control))
+    await asyncio.sleep(0)
+    assert not rejoin_a.done() and not rejoin_b.done() and seen == []
+
+    # Cancelling one caller does not cancel the shared release or clear the pending rejoin
+    rejoin_a.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await rejoin_a
+    assert not rejoin_b.done() and control.moved
+
+    gate.set()
+    assert await rejoin_b is first_engine
+    assert seen == [(control.key, None)]

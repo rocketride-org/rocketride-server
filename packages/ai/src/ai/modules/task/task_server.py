@@ -4070,7 +4070,7 @@ class TaskServer(DAPBase):
 
     def _release_control_globals(
         self, engine: Optional[TaskEngine], control: TaskControl, global_key: Optional[str] = None
-    ) -> None:
+    ) -> Optional[asyncio.Task]:
         """
         Release ``control``'s IGlobals on ``engine``: every caller's slot of it.
 
@@ -4106,7 +4106,7 @@ class TaskServer(DAPBase):
         # ends every IGlobal as it stops; a control that let go of it stops
         # masking its text at its end, TaskEngine._end_output)
         if engine is None or engine.state is not EngineState.RUNNING:
-            return
+            return None
 
         # Step 2: tell the engine, in the background, keeping the task until
         # it is done so it is never collected mid-send. The IGlobals' teardown
@@ -4117,6 +4117,21 @@ class TaskServer(DAPBase):
         task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
+        if global_key is None:
+            pending = self.__dict__.setdefault('_pending_releases', {})
+            pending_key = (id(engine), control.key)
+            bucket = pending.setdefault(pending_key, set())
+            bucket.add(task)
+
+            def _drop(t: asyncio.Task, k: Tuple[int, str] = pending_key) -> None:
+                tasks = pending.get(k)
+                if tasks is not None:
+                    tasks.discard(t)
+                    if not tasks:
+                        pending.pop(k, None)
+
+            task.add_done_callback(_drop)
+        return task
 
     def global_key_changed(self, control: TaskControl, old_key: str) -> None:
         """
@@ -4183,6 +4198,7 @@ class TaskServer(DAPBase):
         # Step 2: a control that holds nothing there any more has nothing to
         # release. Its slots there are keyed by the control itself, so unlike
         # the global key this needs no reading before the drain is forgotten
+        removed = [drain for drain in control.draining if drain.engine is engine]
         control.draining = [drain for drain in control.draining if drain.engine is not engine]
         if control.key not in engine.holds:
             return
@@ -4193,7 +4209,17 @@ class TaskServer(DAPBase):
             return
 
         # Step 4: an engine that keeps running loses this control's IGlobals
-        self._release_control_globals(engine, control)
+        # (skip a duplicate frame if the drain's own unkeyed release is already in flight or succeeded)
+        already_released = any(
+            drain.release is not None
+            and (
+                not drain.release.done()
+                or (not drain.release.cancelled() and drain.release.exception() is None and bool(drain.release.result()))
+            )
+            for drain in removed
+        )
+        if not already_released:
+            self._release_control_globals(engine, control)
 
     async def release_holds(self, control: TaskControl, reason: str) -> None:
         """
@@ -6688,6 +6714,17 @@ class TaskServer(DAPBase):
                 running.age_hold(control.key)
             self.debug_message(f'Task "{control.id}" restarted onto engine "{shape.key}"; its next request starts it')
             await self.settle_drains(control)
+            # An engine still draining an open pipe keeps its hold, so release_hold
+            # did not retire the moved-off configuration's IGlobals yet: mark them
+            # released now so open bindings finish on them and end them at close,
+            # and a later restart back to the same configuration builds fresh ones.
+            if running is not None and control.finishing_on(running):
+                release_task = self._release_control_globals(running, control)
+                if release_task is not None:
+                    control.draining = [
+                        replace(drain, release=release_task) if drain.engine is running else drain
+                        for drain in control.draining
+                    ]
             return 'engine'
 
         # Step 5: a control already moved takes the new shape for its next request
@@ -7375,19 +7412,12 @@ class TaskServer(DAPBase):
             if not control.finishing_on(previous):
                 previous.release(control.key)
             # The engine of its spec may be one it still drains (a restart
-            # back onto it): that hold is the control's own again, and the
-            # key its requests opened under there goes when nothing else runs on it
-            rejoined = [drain for drain in control.draining if drain.engine is engine]
+            # back onto it): that hold is the control's own again (its retired
+            # IGlobals were already released before _acquire_engine).
             control.draining = [drain for drain in control.draining if drain.engine is not engine]
             engine.acquire(control.key, control.ttl, control.ages_engine)
             control.task = engine
             control.moved_to = None
-            # A drain's requests opened under the configuration the control
-            # had THEN: slots built for them are this control's own under the
-            # new keying, so one release covers every caller of them, and the
-            # old global key is read only to notice that it changed
-            if any(drain.global_key != control.global_key for drain in rejoined):
-                self._release_control_globals(engine, control)
             # This request's hold is what moved the control onto the engine
             took_hold = True
             # A join (an engine another holder already runs) is told begun by
@@ -7411,6 +7441,8 @@ class TaskServer(DAPBase):
         control.engine_starting += 1
         try:
             try:
+                if moved is not None:
+                    await self._await_rejoin_releases(control, shape.key)
                 engine = await self._acquire_engine(shape.key, _build, _hold, address=control.address)
 
             except (Exception, asyncio.CancelledError):
@@ -7457,6 +7489,55 @@ class TaskServer(DAPBase):
             joining.set()
             if control.restarting is joining:
                 control.restarting = None
+
+    async def _await_rejoin_releases(self, control: TaskControl, engine_key: str) -> None:
+        """Wait for retired-IGlobal releases on ``engine_key`` before rejoining it, shielding shared tasks."""
+
+        async def _shield(task: asyncio.Task) -> bool:
+            try:
+                return bool(await asyncio.shield(task))
+            except asyncio.CancelledError:
+                cur = asyncio.current_task()
+                if not task.cancelled() or (cur is not None and cur.cancelling()):
+                    raise
+                return False
+            except Exception:
+                return False
+
+        for drain in [d for d in control.draining if d.engine.engine_key == engine_key]:
+            if drain.engine.state is not EngineState.RUNNING:
+                continue
+            task = drain.release
+            if task is not None and await _shield(task):
+                continue
+            current = next((d for d in control.draining if d.engine is drain.engine), None)
+            if current is None:
+                continue
+            if current.release is not None and current.release is not task:
+                await _shield(current.release)
+                continue
+            retry = self._release_control_globals(drain.engine, control)
+            if retry is not None:
+                control.draining = [
+                    replace(d, release=retry) if d.engine is drain.engine else d for d in control.draining
+                ]
+                await _shield(retry)
+
+        pooled = self._engines.get(engine_key)
+        if pooled is not None:
+            pending_map = self.__dict__.get('_pending_releases', {})
+            failed = False
+            while True:
+                pending = list(pending_map.get((id(pooled), control.key), ()))
+                if not pending:
+                    break
+                for task in pending:
+                    if not await _shield(task):
+                        failed = True
+            if failed and pooled.state is EngineState.RUNNING:
+                retry = self._release_control_globals(pooled, control)
+                if retry is not None:
+                    await _shield(retry)
 
     @staticmethod
     def _restarts_as_own_person(control: TaskControl, account_info: Optional[AccountInfo]) -> bool:

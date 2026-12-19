@@ -779,6 +779,7 @@ class Drain:
     engine: 'TaskEngine'
     global_key: str
     index_map: Optional[IndexMap] = field(default=None, compare=False)
+    release: Optional[Any] = field(default=None, compare=False)
 
 
 # ==== The control ==============================================================
