@@ -3532,6 +3532,12 @@ class TaskEngine(DAPBase):
         try:
             try:
                 await asyncio.wait_for(self._send_data(frame), timeout=5.0)
+            except asyncio.CancelledError:
+                if claim_gen.get(control_id, 0) == gen:
+                    profile_controls.discard(control_id)
+                    if self.state is EngineState.RUNNING:
+                        pending.add(control_id)
+                raise
             except Exception as e:  # noqa: BLE001 - best effort; never block control release
                 if claim_gen.get(control_id, 0) == gen:
                     profile_controls.discard(control_id)

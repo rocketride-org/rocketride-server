@@ -633,3 +633,103 @@ async def test_cprofile_start_restarts_crashed_dormant_engine_and_recovers_after
     fresh_engine._send_data.return_value = {'body': {'status': 'completed'}}
     await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET}})
     assert control._profile_engine is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_profiler_release_remains_pending_for_next_start_retry():
+    """Cancelling release_profiler while waiting to send records the owner in _pending_profile_releases for retry."""
+    import asyncio
+
+    from ai.modules.task.task_engine import EngineState, TaskEngine
+
+    engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_key = 'shared-key'
+    engine.shared = True
+    engine.state = EngineState.RUNNING
+    engine._holds = {'ctrl-b': True}
+    engine._profile_controls = {'ctrl-a'}
+    engine._pending_profile_releases = set()
+    engine.debug_message = MagicMock()
+
+    started = asyncio.Event()
+    calls = []
+
+    async def send_data(frame):
+        calls.append(frame)
+        if len(calls) == 1:
+            started.set()
+            await asyncio.Future()
+        return {'body': {'status': 'released'}}
+
+    engine._send_data = AsyncMock(side_effect=send_data)
+
+    release_task = asyncio.create_task(engine.release_profiler('ctrl-a'))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    release_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await release_task
+
+    assert 'ctrl-a' in engine._pending_profile_releases
+    assert 'ctrl-a' not in engine._profile_controls
+    assert not engine.__dict__.get('_inflight_profile_releases')
+
+    await engine.flush_pending_profiler_releases(for_control='ctrl-b')
+    assert len(calls) == 2
+    assert calls[1]['arguments']['_owner'] == 'control:ctrl-a'
+    assert 'ctrl-a' not in engine._pending_profile_releases
+
+
+@pytest.mark.asyncio
+async def test_non_start_profiler_refuses_engine_that_crashed_during_drain_settlement_without_waking():
+    """If the engine crashes while ensure_engine settles drains, non-start profiler calls refuse before waking a replacement."""
+    from ai.modules.task.types import TaskError
+
+    control = _running_control()
+    control.key = TARGET
+    control.dormant = False
+    crashed_engine = control.task
+    control._profile_engine = crashed_engine
+    woke = False
+
+    async def ensure_engine_crash_during_drain(ctrl, authorize=None):
+        nonlocal woke
+        ctrl.dormant = True
+        ctrl.task.dormant_reason = 'crash'
+        if authorize is not None:
+            authorize(SimpleNamespace(key='hash-1:user-1', shared=False, self_driven=False))
+        woke = True
+        return SimpleNamespace(wait_for_running=AsyncMock(), _send_data=AsyncMock())
+
+    server = _server_for(control)
+    server.ensure_engine = AsyncMock(side_effect=ensure_engine_crash_during_drain)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    with pytest.raises(TaskError, match='crashed') as err:
+        await CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {'target': TARGET}})
+
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert err.value.reason == 'crash'
+    assert not woke
+
+    # TTL expiry still wakes on non-start calls.
+    control.dormant = False
+    control.task.dormant_reason = None
+    control._profile_engine = None
+    woke = False
+
+    async def ensure_engine_ttl_during_drain(ctrl, authorize=None):
+        nonlocal woke
+        ctrl.dormant = True
+        ctrl.task.dormant_reason = 'ttl'
+        if authorize is not None:
+            authorize(SimpleNamespace(key='hash-1:user-1', shared=False, self_driven=False))
+        woke = True
+        return SimpleNamespace(
+            wait_for_running=AsyncMock(),
+            _send_data=AsyncMock(return_value={'body': {'active': False}}),
+        )
+
+    server.ensure_engine = AsyncMock(side_effect=ensure_engine_ttl_during_drain)
+    resp = await CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {'target': TARGET}})
+    assert woke
+    assert resp['body'] == {'active': False}

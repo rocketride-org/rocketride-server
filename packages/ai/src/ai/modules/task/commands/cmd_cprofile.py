@@ -190,8 +190,7 @@ class CProfileCommands(DAPConn):
         # A control whose engine crashed must not silently spawn a fresh engine
         # on stop/status/report/threads calls and report as if no session ever
         # ran (R14-C05-08-b1). Starting a new session explicitly restarts it.
-        prev_engine = getattr(control, '_profile_engine', None)
-        if action != 'start':
+        def _check_not_crashed() -> None:
             if control.dormant and getattr(control.task, 'dormant_reason', None) == 'crash':
                 raise TaskError(
                     TaskError.ENGINE_UNAVAILABLE,
@@ -199,10 +198,11 @@ class CProfileCommands(DAPConn):
                     'start a new profiling session to restart the engine',
                     reason='crash',
                 )
+            tracked = getattr(control, '_profile_engine', None)
             if (
-                prev_engine is not None
-                and prev_engine is not control.task
-                and getattr(prev_engine, 'dormant_reason', None) == 'crash'
+                tracked is not None
+                and tracked is not control.task
+                and getattr(tracked, 'dormant_reason', None) == 'crash'
             ):
                 raise TaskError(
                     TaskError.ENGINE_UNAVAILABLE,
@@ -210,10 +210,18 @@ class CProfileCommands(DAPConn):
                     reason='crash',
                 )
 
+        if action != 'start':
+            _check_not_crashed()
+
         # The engine to profile: one that stopped on its inactivity timer
         # starts again under the same key (plan 7.2), after the caller's team
         # access is re-checked for the restart
-        task = await engine_for(self, control, 'task.control')
+        task = await engine_for(
+            self,
+            control,
+            'task.control',
+            before_start=_check_not_crashed if action != 'start' else None,
+        )
 
         # Re-check after engine_for in case a concurrent crash/restart replaced
         # the profiled engine while awaiting, or clear stale non-crash references.

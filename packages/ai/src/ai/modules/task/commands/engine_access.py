@@ -32,7 +32,7 @@ without asking whether they are still on the team; this is where that question
 is asked.
 """
 
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..types import EngineState, TaskError, require_session
 
@@ -49,6 +49,7 @@ async def engine_for(
     epoch: Optional[int] = None,
     refusal: str = '',
     data: bool = False,
+    before_start: Optional[Callable[[], None]] = None,
 ) -> 'TaskEngine':
     """
     The engine a request through ``control`` runs on, started again when it is dormant.
@@ -69,6 +70,8 @@ async def engine_for(
         refusal: The ``SessionChanged`` message when the epoch moved.
         data: The request carries a caller's data (an open, a one-frame request, a submit): the engine
             that starts is refused when its source drives itself (:func:`refuse_data_to_self_driven`).
+        before_start: Optional caller check invoked right before waking or joining a dormant engine
+            (after drains and restarts settle); raises to refuse the wake-up.
 
     Returns:
         TaskEngine: The engine under the control's hold.
@@ -100,6 +103,8 @@ async def engine_for(
         # waiting for a target it never binds. Refused on the shape that will actually start
         if data and getattr(shape, 'self_driven', False):
             raise _data_refusal(control)
+        if before_start is not None:
+            before_start()
 
     # Step 2: the live engine, or the one started again under the same key
     # (plan 7.2). Starting a team pipe's listener or scan again is
