@@ -770,3 +770,84 @@ def test_a_number_json_cannot_hold_inside_a_note_still_refuses_the_pipe():
     problem = publish_problem(pipeline)
 
     assert problem is not None and 'annotation_1: config.width' in problem, problem
+
+
+def test_cached_schema_reuses_index_and_invalidates_on_mutation():
+    """Regression for R07-C07-03-b2: _CachedSchema avoids re-indexing on repeat resolves and invalidates on mutation."""
+    from rocketlib.config import _CachedSchema, _index_schema
+
+    schema = _CachedSchema({'properties': [{'name': 'a', 'path': 'a', 'type': 'string'}]})
+    first = _index_schema(schema)
+    second = _index_schema(schema)
+    assert first is second
+    assert 'a' in first.leaves
+
+    # Top-level mutation invalidates the cached index
+    schema['properties'] = [{'name': 'b', 'path': 'b', 'type': 'string'}]
+    third = _index_schema(schema)
+    assert third is not first
+    assert 'b' in third.leaves and 'a' not in third.leaves
+
+
+def test_node_schema_caches_builtin_and_respects_monkeypatch(monkeypatch):
+    """Regression for R07-C07-03-b2: built-in schemas are cached case-insensitively and monkeypatches bypass cache."""
+    from ai.common import node_config
+
+    s1 = node_config.node_schema('rocketride.webhook')
+    if s1 is None:
+        pytest.skip('rocketride.webhook not registered on this engine')
+    s2 = node_config.node_schema('rocketride.webhook')
+    s3 = node_config.node_schema('RocketRide.Webhook')
+    assert s1 is s2
+    assert s1 is s3
+
+    custom = {'properties': [{'name': 'only_test', 'path': 'only_test', 'type': 'string'}]}
+    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: custom)
+    assert node_config.node_schema('rocketride.webhook') == custom
+
+
+def test_pipeline_requirements_memoizes_service_credential_per_provider(monkeypatch):
+    """Regression for R07-C07-03-b2: repeated providers (any casing) compute credential_decl once; when still varies."""
+    from ai.common import node_config
+    from ai.modules.task import task_credentials
+
+    if node_config.node_schema('rocketride.llm_anthropic') is None:
+        pytest.skip('rocketride.llm_anthropic not registered on this engine')
+
+    calls = []
+    real = task_credentials.credential_decl
+
+    def counting(service, schema):
+        calls.append(service.get('protocol'))
+        return real(service, schema)
+
+    monkeypatch.setattr(task_credentials, 'credential_decl', counting)
+    pipeline = {
+        'schema': 2,
+        'components': [
+            {
+                'id': f'llm_{i}',
+                'provider': 'rocketride.llm_anthropic' if i % 2 == 0 else 'RocketRide.LLM_Anthropic',
+                'config': {'profile': 'default'},
+            }
+            for i in range(25)
+        ],
+    }
+    reqs = task_credentials.pipeline_requirements(pipeline)
+    assert len(reqs) == 25
+    assert len(calls) == 1
+
+    # A when-conditioned declaration still evaluates per component while memoizing service_credential
+    when_decl = task_credentials.CredentialDecl(type='anthropic', when=(('mode', ('cloud',)),))
+    when_calls = []
+    monkeypatch.setattr(task_credentials, 'credential_decl', lambda service, schema: when_calls.append(1) or when_decl)
+    when_pipe = {
+        'schema': 2,
+        'components': [
+            {'id': 'a', 'provider': 'rocketride.llm_anthropic', 'config': {'mode': 'cloud'}},
+            {'id': 'b', 'provider': 'rocketride.llm_anthropic', 'config': {'mode': 'local'}},
+        ],
+    }
+    when_reqs = task_credentials.pipeline_requirements(when_pipe)
+    assert [r['node_id'] for r in when_reqs] == ['a']
+    assert len(when_calls) == 1

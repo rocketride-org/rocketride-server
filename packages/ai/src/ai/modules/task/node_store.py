@@ -63,6 +63,7 @@ from collections import OrderedDict
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from rocketlib import debug, warning
+from rocketlib.config import _CachedSchema
 
 from ai.account import account
 from ai.common.node_summary import engine_entry
@@ -248,7 +249,7 @@ async def _expand(node: Dict[str, Any]) -> Dict[str, Any]:
     result = {
         'definition': definition,
         'entry': entry,
-        'schema': {name: entry[name] for name in _SCHEMA_KEYS if name in entry},
+        'schema': _CachedSchema({name: entry[name] for name in _SCHEMA_KEYS if name in entry}),
     }
     _report_declaration(definition, result['schema'])
     return result

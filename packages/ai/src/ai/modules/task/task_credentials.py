@@ -99,6 +99,8 @@ where a call's custom services are in scope.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple, Union
@@ -423,7 +425,7 @@ def _check_field(
             above it is a parameter, or a map does not cover the field's enum.
     """
     # Step 1: a leaf of the node of that short name, in any branch
-    index = _index_schema(dict(schema))
+    index = _index_schema(schema if isinstance(schema, dict) else dict(schema))
     leaves = [leaf for leaf in index.leaves.values() if leaf.name == field]
     if not leaves:
         raise ValueError(f'a scope names "{field}", which is no field of the node')
@@ -680,7 +682,7 @@ def read_when(
     """
     if not isinstance(raw, Mapping) or not raw:
         raise ValueError(f"{where} is an object of the node's root setting to the values it holds for")
-    index = _index_schema(dict(schema)) if schema is not None else None
+    index = _index_schema(schema if isinstance(schema, dict) else dict(schema)) if schema is not None else None
     pairs: List[Tuple[str, Tuple[Optional[str], ...]]] = []
     for key, values in raw.items():
         if not isinstance(key, str) or not key:
@@ -846,6 +848,21 @@ def match_problem(
     return None
 
 
+_SERVICE_CREDENTIAL_CACHE: contextvars.ContextVar[
+    Optional[Dict[str, Tuple[Optional[CredentialDecl], Optional[ValueError]]]]
+] = contextvars.ContextVar('task_credentials_service_cache', default=None)
+
+
+@contextlib.contextmanager
+def _service_credential_scope():
+    """Memoize ``service_credential(provider)`` across a single pipeline pass."""
+    token = _SERVICE_CREDENTIAL_CACHE.set({})
+    try:
+        yield
+    finally:
+        _SERVICE_CREDENTIAL_CACHE.reset(token)
+
+
 def service_credential(provider: str) -> Optional[CredentialDecl]:
     """
     What one node's service declares of its credential, read on the server's loop.
@@ -860,6 +877,14 @@ def service_credential(provider: str) -> Optional[CredentialDecl]:
     Raises:
         ValueError: The service's block breaks a loader rule.
     """
+    cache = _SERVICE_CREDENTIAL_CACHE.get()
+    cache_key = provider.lower() if isinstance(provider, str) else provider
+    if cache is not None and cache_key in cache:
+        cached_decl, cached_error = cache[cache_key]
+        if cached_error is not None:
+            raise cached_error
+        return cached_decl
+
     # Imported here: tests and a custom-services scope replace these. A node the
     # engine does not have is one the request being served resolved (node_store.use)
     from rocketlib import getServiceDefinition
@@ -868,8 +893,18 @@ def service_credential(provider: str) -> Optional[CredentialDecl]:
 
     service = getServiceDefinition(provider) or node_store.served(provider)
     if not service or CREDENTIALS_BLOCK not in service:
+        if cache is not None:
+            cache[cache_key] = (None, None)
         return None
-    return credential_decl(service, node_config.node_schema(provider))
+    try:
+        decl = credential_decl(service, node_config.node_schema(provider))
+    except ValueError as exc:
+        if cache is not None:
+            cache[cache_key] = (None, exc)
+        raise
+    if cache is not None:
+        cache[cache_key] = (decl, None)
+    return decl
 
 
 def declaration_problems(services: Mapping[str, Any], schema_of: Callable[[str], Any]) -> List[str]:
@@ -934,7 +969,7 @@ def _stored_when_values(
     try:
         if schema is None:
             schema = node_config.node_schema(provider)
-        index = _index_schema(dict(schema)) if isinstance(schema, Mapping) else None
+        index = _index_schema(schema if isinstance(schema, dict) else dict(schema)) if isinstance(schema, Mapping) else None
     except Exception:
         index = None
     values: Dict[str, Any] = {}
@@ -1034,7 +1069,9 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
         else:
             from rocketlib import IJson, resolveConfig
 
-            view = resolveConfig(dict(schema), IJson.toDict(dict(config)), provider=provider)
+            view = resolveConfig(
+                schema if isinstance(schema, dict) else dict(schema), IJson.toDict(dict(config)), provider=provider
+            )
         values: Mapping[str, Any] = view.to_dict()
     except Exception:
         # Step 3: a config that does not resolve: each key as stored, else
@@ -1867,28 +1904,32 @@ def pipeline_requirements(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
         The requirements, in pipeline order; a node id is listed once.
     """
     found: Dict[str, Dict[str, Any]] = {}
-    for component in pipeline.get('components') or []:
-        if not isinstance(component, Mapping):
-            continue
-        node_id = component.get('id')
-        provider = component.get('provider')
-        if not isinstance(node_id, str) or not node_id or not isinstance(provider, str) or node_id in found:
-            continue
-        stored = component.get('config')
-        try:
-            decl = node_credential(provider, stored)
-        except ValueError as exc:
-            # No requirement can be read from it: said in the validation's and the start's words
-            warning(declared_wrongly(provider, exc))
-            continue
-        if decl is None:
-            continue
-        try:
-            scopes = read_scopes(decl, provider, stored if isinstance(stored, dict) else {}, node_id)
-        except Exception:
-            # A config that does not resolve yet: the type is still what the node needs
-            scopes = NodeScopes(tuple(scope for scope in decl.scopes if isinstance(scope, str)))
-        found[node_id] = requirement(node_id, decl, scopes, component.get('name'), pipeline.get('name'))
+    with _service_credential_scope():
+        for component in pipeline.get('components') or []:
+            if not isinstance(component, Mapping):
+                continue
+            node_id = component.get('id')
+            provider = component.get('provider')
+            if not isinstance(node_id, str) or not node_id or not isinstance(provider, str) or node_id in found:
+                continue
+            stored = component.get('config')
+            try:
+                decl = node_credential(provider, stored)
+            except ValueError as exc:
+                # No requirement can be read from it: said in the validation's and the start's words
+                warning(declared_wrongly(provider, exc))
+                continue
+            if decl is None:
+                continue
+            if all(isinstance(scope, str) for scope in decl.scopes):
+                scopes = NodeScopes(tuple(dict.fromkeys(decl.scopes)))
+            else:
+                try:
+                    scopes = read_scopes(decl, provider, stored if isinstance(stored, dict) else {}, node_id)
+                except Exception:
+                    # A config that does not resolve yet: the type is still what the node needs
+                    scopes = NodeScopes(tuple(scope for scope in decl.scopes if isinstance(scope, str)))
+            found[node_id] = requirement(node_id, decl, scopes, component.get('name'), pipeline.get('name'))
     return list(found.values())
 
 
@@ -2078,48 +2119,49 @@ async def check_credentials(
         entries[node_id] = entry
         return entry
 
-    for component in listed:
-        node_id, provider = component.get('id'), component.get('provider')
-        if not isinstance(node_id, str) or not node_id or not isinstance(provider, str) or not provider:
-            continue
+    with _service_credential_scope():
+        for component in listed:
+            node_id, provider = component.get('id'), component.get('provider')
+            if not isinstance(node_id, str) or not node_id or not isinstance(provider, str) or not provider:
+                continue
 
-        # Step 1: the block (V1), when it applies to this node (``when``)
-        try:
-            decl = node_credential(provider, component.get('config'))
-        except ValueError as exc:
-            errors.append({'id': node_id, 'message': declared_wrongly(provider, exc)})
-            continue
-        if decl is None:
-            continue
-        if node_id in entries:
-            # A second component of the same id (the engine's structural error names
-            # it): its own checks still run, so the errors are what they always were,
-            # and the answer keeps one entry per id, the first's, which this one's
-            # lookup never writes to (R357)
-            entry = {'id': node_id, 'provider': provider, 'type': decl.type}
-        else:
-            entry = binding(node_id, provider, decl)
+            # Step 1: the block (V1), when it applies to this node (``when``)
+            try:
+                decl = node_credential(provider, component.get('config'))
+            except ValueError as exc:
+                errors.append({'id': node_id, 'message': declared_wrongly(provider, exc)})
+                continue
+            if decl is None:
+                continue
+            if node_id in entries:
+                # A second component of the same id (the engine's structural error names
+                # it): its own checks still run, so the errors are what they always were,
+                # and the answer keeps one entry per id, the first's, which this one's
+                # lookup never writes to (R357)
+                entry = {'id': node_id, 'provider': provider, 'type': decl.type}
+            else:
+                entry = binding(node_id, provider, decl)
 
-        # Step 2: its scopes from the .pipe: non-empty, taken by the type (V2, V3)
-        stored = component.get('config')
-        if stored is not None and not isinstance(stored, Mapping):
-            continue
-        try:
-            scopes = read_scopes(decl, provider, stored or {}, node_id)
-        except TaskError as exc:
-            errors.append({'id': node_id, 'message': str(exc)})
-            continue
-        except Exception:
-            # A config that does not fit its schema: the config check's error
-            continue
+            # Step 2: its scopes from the .pipe: non-empty, taken by the type (V2, V3)
+            stored = component.get('config')
+            if stored is not None and not isinstance(stored, Mapping):
+                continue
+            try:
+                scopes = read_scopes(decl, provider, stored or {}, node_id)
+            except TaskError as exc:
+                errors.append({'id': node_id, 'message': str(exc)})
+                continue
+            except Exception:
+                # A config that does not fit its schema: the config check's error
+                continue
 
-        # Step 3: an id a run's address refuses (one dot-free segment) is
-        # validate's own error (component_checks.component_problems), in the start's
-        # words; its connection is never looked up
-        if not SEGMENT_PATTERN.fullmatch(node_id):
-            continue
+            # Step 3: an id a run's address refuses (one dot-free segment) is
+            # validate's own error (component_checks.component_problems), in the start's
+            # words; its connection is never looked up
+            if not SEGMENT_PATTERN.fullmatch(node_id):
+                continue
 
-        readable.append((node_id, decl, scopes, stored or {}, entry))
+            readable.append((node_id, decl, scopes, stored or {}, entry))
 
     # Step 4: the person's connection for each node, and what it allows (V4):
     # only for a person in an org, of a pipeline whose run has a key to read
@@ -2515,38 +2557,39 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
     types = credential_types()
     components = control.index_map.order((control.pipeline or {}).get('components', []) or [])
 
-    for component, stored in zip(components, control.config):
-        node_id = str(component.get('id') or '')
-        provider = str(component.get('provider') or '')
-        stored = stored if isinstance(stored, dict) else {}
+    with _service_credential_scope():
+        for component, stored in zip(components, control.config):
+            node_id = str(component.get('id') or '')
+            provider = str(component.get('provider') or '')
+            stored = stored if isinstance(stored, dict) else {}
 
-        # Step 1: the key is the server's alone; a pipeline that writes it is refused
-        if CREDENTIAL_KEY in stored:
-            raise TaskError(
-                TaskError.INVALID_ARGUMENT,
-                f'Node "{node_id}" sets "{CREDENTIAL_KEY}" in its config: that key is the server\'s',
-                field=node_id,
-            )
+            # Step 1: the key is the server's alone; a pipeline that writes it is refused
+            if CREDENTIAL_KEY in stored:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    f'Node "{node_id}" sets "{CREDENTIAL_KEY}" in its config: that key is the server\'s',
+                    field=node_id,
+                )
 
-        # Step 2: only a node whose service declares a credential, that applies to it, has one
-        try:
-            decl = node_credential(provider, stored)
-        except ValueError as exc:
-            raise ValueError(declared_wrongly(provider, exc)) from None
-        if decl is None:
-            continue
+            # Step 2: only a node whose service declares a credential, that applies to it, has one
+            try:
+                decl = node_credential(provider, stored)
+            except ValueError as exc:
+                raise ValueError(declared_wrongly(provider, exc)) from None
+            if decl is None:
+                continue
 
-        # Step 3: its scopes, from its config as the .pipe stores it (rule 6),
-        # read before any keyring is
-        scopes = read_scopes(decl, provider, stored, node_id)
+            # Step 3: its scopes, from its config as the .pipe stores it (rule 6),
+            # read before any keyring is
+            scopes = read_scopes(decl, provider, stored, node_id)
 
-        # Step 4: the value its config carries: it names the control, so a
-        # node with a credential gets an IGlobal of its own control (the
-        # global key hashes it), never one another control's caller built
-        value = {'node': node_id, 'control': control.control_id, 'type': decl.type, 'scopes': list(scopes.names)}
+            # Step 4: the value its config carries: it names the control, so a
+            # node with a credential gets an IGlobal of its own control (the
+            # global key hashes it), never one another control's caller built
+            value = {'node': node_id, 'control': control.control_id, 'type': decl.type, 'scopes': list(scopes.names)}
 
-        needs.append(requirement(node_id, decl, scopes, component.get('name'), (control.pipeline or {}).get('name')))
-        resolved_nodes.append((node_id, decl, scopes, value, stored))
+            needs.append(requirement(node_id, decl, scopes, component.get('name'), (control.pipeline or {}).get('name')))
+            resolved_nodes.append((node_id, decl, scopes, value, stored))
 
     # Step 5: what the pipeline's nodes need, recorded before any refusal, so
     # the nodes of a run that cannot start are there to choose for. A key no

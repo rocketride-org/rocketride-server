@@ -277,8 +277,52 @@ def _walk(properties: Any, prefix: str, schema: _Schema) -> None:
                     _walk(body.get('properties'), f'{level}{branch}.', schema)
 
 
+class _CachedSchema(dict):
+    """Dict carrying a cached ``_Schema`` index; clears its cache on any top-level mutation."""
+
+    __slots__ = ('_indexed',)
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._indexed: Optional[_Schema] = None
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self._indexed = None
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key: Any) -> None:
+        self._indexed = None
+        super().__delitem__(key)
+
+    def clear(self) -> None:
+        self._indexed = None
+        super().clear()
+
+    def pop(self, *args: Any) -> Any:
+        self._indexed = None
+        return super().pop(*args)
+
+    def popitem(self) -> Any:
+        self._indexed = None
+        return super().popitem()
+
+    def setdefault(self, *args: Any) -> Any:
+        self._indexed = None
+        return super().setdefault(*args)
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        self._indexed = None
+        super().update(*args, **kwargs)
+
+    def __ior__(self, other: Any) -> '_CachedSchema':
+        self._indexed = None
+        return super().__ior__(other)
+
+
 def _index_schema(schema: Dict[str, Any]) -> _Schema:
     """Flatten a resolved schema into leaves, selectors and the prefixes that lead to them."""
+    if isinstance(schema, _CachedSchema) and schema._indexed is not None:
+        return schema._indexed
     indexed = _Schema()
     _walk(schema.get('properties'), '', indexed)
     # Each ancestor of a leaf, split the way the stored tree is (:func:`_segments`): a declared name holding a dot
@@ -291,6 +335,8 @@ def _index_schema(schema: Dict[str, Any]) -> _Schema:
             indexed.children.setdefault('.'.join(parts[: depth - 1]), set()).add(parts[depth - 1])
             if depth < len(parts):
                 indexed.prefixes.add('.'.join(parts[:depth]))
+    if isinstance(schema, _CachedSchema):
+        schema._indexed = indexed
     return indexed
 
 
