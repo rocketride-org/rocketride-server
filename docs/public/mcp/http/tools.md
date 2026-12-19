@@ -1,606 +1,412 @@
 ---
 title: Tools
 sidebar_position: 2
-description: The RocketRide MCP server exposes 33 tools, 32 on a deployed engine where send_files is not offered. This page is the full tool reference.
+description: The RocketRide MCP server has five tools. search finds a function or published pipe, three execute tools run it, and upload_file puts a file in your store.
 ---
 
 # Tools
 
-The server exposes **33 tools**, or 32 on a deployed engine, where `send_files`
-is not offered (see its entry). This page is the full reference; the
-[overview](/connect/mcp/http/) has the one-table summary.
-
-## How every tool behaves
-
-- **One result, two encodings.** Every tool returns a JSON object, serialized
-  once and delivered both as the text content and as `structuredContent`; they
-  can never diverge.
-- **`ok` is the contract.** Success payloads carry `ok: true`. Recoverable
-  failures come back in-band as
-  `{ok: false, error_type, message, hint}` with the MCP `isError` flag set:
-  `BadRequest` (bad or missing arguments), `Timeout` (one engine call ran past
-  its budget; the hint says how to recover), `UploadFailed` (`send_files`: a
-  file the task refused), `NotFound`/`TraceExpired` (log
-  tools), `Unavailable` (a local-engine-only tool called on a deployed engine),
-  `UnknownTool`. Hard failures (lost engine connection, auth) surface
-  as MCP protocol errors with the original message preserved.
-- **Timeouts.** Read-side engine calls are budgeted at 30 seconds; the
-  execution tools (`run_pipeline`, `run_dropper_pipe`, `send_data`,
-  `send_files`, `terminate`) get 120 seconds per engine call.
-- **Per-caller identity.** Tools act as the account behind your credential and use
-  that account's store, deployments, connections and run logs.
-- **Pipelines are inline-only.** Every `pipeline` parameter takes the pipeline
-  JSON itself (a `{"pipeline": {...}}` wrapper is auto-unwrapped). File paths
-  are rejected; the client reads its own `.pipe` file and sends the contents.
-- **Every tool carries annotations.** `readOnlyHint`, `destructiveHint` and
-  `openWorldHint` are explicit on all 33 tools (32 on a deployed engine,
-  where `send_files` is not offered); the table under
-  [Annotations](#annotations) gives each value and its reason. Five tools are
-  open-world: the four execution tools, because a pipeline's nodes run whatever
-  the pipeline defines, and `validate_pipeline`, because its single-component
-  form runs the provider's configuration probe.
-
-## Discover components
-
-### list_components
-
-List the components you can add right now: every engine service definition,
-minus the nodes that run on an Agent Connections connection you do not have one
-of yet (call [`list_integrations`](#list_integrations) to see those and how to
-finish their setup). A node that takes its secret in its own setting is listed,
-but it can still require setup: fill its secret setting in its config
-([`describe_component`](#describe_component) names each one).
-
-- **Parameters:** none.
-- **Returns:** `{ok, components: [{name, category, summary, connection?}], note?}`.
-  `connection` (a credential type) appears for a node that runs on an Agent
-  Connections connection, listed only when you have one of that type; `note`
-  appears when such nodes were omitted.
-
-### describe_component
-
-Return one component's full service definition (metadata, lanes, and config
-schema) plus a credential-readiness block when the component is a credentialed
-integration.
-
-- **Parameters:** `name` (string, required): a component name from
-  `list_components`.
-- **Returns:** the engine's whole service definition at top level, plus
-  `ok: true` and, for a node that runs on a connection,
-  `credentials: {status, connection, scopes, setup}`, or for a node that takes
-  its secret in its own setting, `credentials: {status: "set on the node",
-  setup}`, its `setup` naming each secret setting by `title` and `path`.
-
-### resolve_config
-
-Show what a component config resolves to at load; the engine applies the
-schema defaults and flattens the selected branch, so the `.pipe` rarely says
-what the node actually receives.
-
-- **Parameters:** `provider` (string, required): a provider from
-  `list_components`; `config` (object, optional): the component's config
-  block, omitted for pure defaults.
-- **Returns:** `provider`, `resolved` (the config the node would receive, by
-  key), `paths` (where each key is stored in the config tree), `params` and
-  `paramKeys`, plus `ok: true` and a `hint` when the node has per-call
-  parameters.
-- **Notable:** a config that does not fit the schema (an unknown key, a value
-  out of range, a selector set to an option that does not exist) is an error
-  naming the key — the same check that stops the node at start. Per-call
-  parameters come with a `hint`: their resolved value is only the default.
-
-### list_integrations
-
-Report credential setup status for integrations. This is the discovery counterpart to
-`list_components`, which hides unready ones. Only integrations with a matching
-node on the connected engine are listed.
-
-- **Parameters:** `name` (string, optional): request full field detail for one
-  integration.
-- **Returns (bare call):** `{ok, integrations: [{name, title, status,
-  connection?}], note}`.
-- **Returns (with `name`):** `{ok, name, title, fields, status, setup}`, plus
-  `connection` and `scopes` for a node that runs on a connection; `fields`
-  lists each secret setting by `path`, `title` and `required`.
-- **Nodes that take their secret in their own setting:** a node with no
-  `credentials` block and a setting flagged secret is `set on the node`: its
-  secret is written in the node's config and stored with the pipeline. Its
-  `setup` is `{settings: [{title, path, required}], how, docs}`, never a value.
-  It is never `configured`: whether a pipeline sets it is not something the
-  catalog can see. Should the node gain a `credentials` block, it is listed as
-  a node that runs on a connection instead.
-- **Nodes that run on a connection:** a node whose definition has a
-  `credentials` block (the converted LLM providers, Qdrant and others) takes
-  its key from an Agent Connections connection, not a variable. Its row adds
-  `connection` (the credential type), and its status is `connected` (you have
-  at least one usable connection of the type that serves your own runs: your
-  own, your home team's or the workspace's), `available` (none), `unconfirmed` (your connections could not
-  be read) or `unavailable here` (this server does not serve the type). It is
-  never `configured`: the connection is chosen per pipeline. With `name`, it
-  returns `{ok, name, title, fields, status, connection, scopes, setup}`;
-  `setup` says to add a connection of the
-  type in Settings > Agent Connections and choose it for the node, and lists
-  your usable connections by `id`, `name` and `level` only.
-- **Notable:** only connection ids, names and levels and secret setting
-  titles and paths are reported. Values never transit MCP, and no reply
-  proposes a placeholder: nothing fills a `${...}` in a pipeline.
-
-## Author pipelines
-
-### validate_pipeline
-
-Validate an inline pipeline with the engine's validator. It checks what `use()`
-checks, then checks a whole pipeline against the services it names: every
-provider is a service on this engine, every control entry names a class of the
-node it calls, and every input lane is one the upstream node produces and this
-node takes. A node with no lanes, such as a tool, is not checked for the lanes it
-takes, and a `"*"` in a node's lanes matches any lane. `use()` does not run
-those last checks, so a pipeline that fails them can still start.
-
-The single-component form `{version, component}` that the node editor sends is
-accepted too. It checks the component's provider but skips the control and lane
-checks, which need the whole pipeline. It is not static: the engine instantiates
-the provider and runs its configuration probe, which for LLM nodes sends a small
-completion request to the configured endpoint and for stores connects to the
-configured database. Validate whole pipelines unless you want that probe.
-
-- **Parameters:** `pipeline` (object, required).
-- **Returns:** `{ok, errors: [], warnings: []}`: `ok` is true only when there
-  are no errors. A rejection (`ok: false`) sets the MCP `isError` flag but is
-  not the shared error envelope.
-
-### describe_pipeline
-
-Statically parse an inline pipeline into its components, enriched with a
-best-effort engine lookup per provider (title, category).
-
-- **Parameters:** `pipeline` (object, required).
-- **Returns:** `{ok, source, components: [{id, provider, title, classType,
-  inputs}]}`.
-- **Notable:** lookups share one 30-second budget; providers the engine cannot
-  resolve fall back to the pipeline's own metadata instead of failing the
-  parse.
-
-### scaffold_node
-
-Emit a local node skeleton that loads on the first try, with the manifest keys
-and file layout the engine requires. It returns files to write; it writes
-nothing itself.
-
-- **Parameters:** `name` (string, required): a lowercase Python identifier;
-  `lane_in` (string, optional, default `text`); `lane_out` (string, optional,
-  defaults to `lane_in`); `class_type` (string, optional, defaults to
-  `lane_in`).
-- **Returns:** `{ok, name, provider, files, next_steps}`: `files` maps
-  `nodes/<name>/...` paths to file contents.
-- **Notable:** lanes and `class_type` are validated against the connected
-  engine's live catalog, so the allowed sets never drift from what is actually
-  in service.
-- **Scope:** a local node runs only on the engine whose `nodes/` directory holds it.
-  RocketRide Cloud loads none, and store review rejects pipelines that use
-  one, so an app headed for the store stays on catalog nodes.
-
-### save_template
-
-Save an inline pipeline as a reusable template under an id (stored in your
-account file store at `.templates/<id>.json`).
-
-- **Parameters:** `template_id` (string, required); `pipeline` (object,
-  required).
-- **Returns:** `{ok, template_id}`.
-
-### load_template
-
-Load a previously saved pipeline template.
-
-- **Parameters:** `template_id` (string, required).
-- **Returns:** `{ok, template_id, pipeline}`.
-
-## Run pipelines
-
-The three start/send tools share these optional start parameters: `ttl`
-(number: the task's idle TTL in seconds, a fraction allowed, 0 = no timeout;
-a negative, infinite or non-numeric value is refused), `use_existing` (boolean,
-attach to your live run of the pipeline's `project_id`), `source` (string, source label), `threads`
-(integer), and `pipelineTraceLevel` (`none | metadata | summary | full`).
-Runs default to `summary` tracing so the [replay tools](#replay-past-runs)
-have content.
-
-Both start tools answer `reused`: `false` when the call started the run,
-`true` when the engine answered with a run you already had. Without
-`use_existing` that is your live run of the same pipeline (the same
-configuration); a different configuration under the same `project_id`
-starts a run of its own. With `use_existing` the engine attaches to your
-live run of that `project_id` whatever its configuration, so when that run's
-configuration (pipeline, threads or roots) differs from the one you passed
-the call fails with a `BadRequest` saying the live run has a different
-configuration and naming its address, sends nothing and leaves that run as it is: call again
-without `use_existing` to run your pipeline, or `terminate` the other run
-first.
-
-### run_pipeline
-
-Start a pipeline from an inline definition, returning its `address`
-(`developerId.pipelineId.source`); optionally send data in the same call and
-get the result back synchronously.
-
-- **Parameters:** `pipeline` (object, required); `inputs` (string, optional:
-  data to send immediately after start); plus the shared start parameters.
-- **Returns:** `{ok, address, reused, projectId, source, result?, terminated?,
-  terminate_error?}`: `result` only when `inputs` was passed. A run this
-  call started is then ended: `terminated: true` says it was; `terminated:
-  false` with `terminate_error` says the terminate failed and the task may
-  still be running until its ttl (call `terminate` yourself). Keep
-  `projectId` and `source`: they key the [replay tools](#replay-past-runs).
-- **Notable:** if the initial send times out, the error hint still reports the
-  address so you can `monitor` the task instead of losing it.
-
-### run_dropper_pipe
-
-Start a pipeline and get two self-contained URLs for sending file bytes over a
-separate HTTP channel (bytes cannot ride an MCP tool call).
-
-- **Parameters:** `pipeline` (object, required); plus the shared start
-  parameters (no `inputs`).
-- **Returns:** `{ok, address, reused, upload_url, dropper_url, projectId, source}`.
-  `upload_url` is the MCP server's own one-time upload link,
-  `/mcp/upload/<nonce>`: a multipart `POST` to it (no `Authorization`
-  header, no query credential) forwards the files into the task as the
-  caller who started it, so the upload is billed to that caller exactly as a
-  `send_data` call would be. The nonce is single-use and bound to the RUN
-  that minted it (the control id `use()` answered, not the address): the
-  response is the engine envelope `{status, data}` plus the **next**
-  `upload_url`, and the link answers `404` once used, after `terminate`
-  through MCP, once a fresh launch through MCP has replaced the run at that
-  address (`run_pipeline`/`run_dropper_pipe` without `use_existing`; an
-  attach with `use_existing` keeps the link), or on another MCP server. A
-  run restarted or terminated outside MCP (DAP, another client) never
-  reaches the MCP server, so each upload first asks the engine, once, for
-  the status of the control id the link was minted for: when the engine
-  refuses it as no longer served (`TASK_PERMISSION_DENIED`) the upload
-  answers `404`, nothing is forwarded, and every other link for that run
-  dies with it; when the status call gets no answer (connection lost,
-  timeout) or any other engine error, the upload answers `503` and the link
-  is NOT spent, so the same `upload_url` retries. The link
-  names the MCP server itself (the only holder of the nonce),
-  not the engine the tools run on. One request may carry at most 100 MiB; a
-  larger body answers `413` with a link to retry with once the drop is split.
-  One MCP server holds live links for at most 256 runs at once, and at most
-  32 of them for one caller (one credential), so no caller can take every
-  slot. A run's link counts as live for 15 minutes after it was issued, or
-  for the run's own `ttl` when it was started with a shorter one (the engine
-  ends an idle run at its ttl), and every accepted upload issues the next
-  one. A link for one more run, past either limit, is refused with an
-  `UploadLinksFull` error naming the limit rather than taken from another caller (a run the
-  call started is then terminated; one it attached to with `use_existing`
-  keeps running), and a run holding a live link is never dropped from the server's task bookkeeping to
-  make room for another. `dropper_url` opens the Playground on that pipe
-  (`?appid=rocketride.playground&pipe=<address>`), where a person signs in and
-  drags files into the running pipeline.
-- **Notable:** neither URL carries a credential; `upload_url` carries only
-  the nonce, `dropper_url` only the address. Files reach a run only through
-  a source its callers send data to (a dropper, webhook or chat source).
-  When the run's source is not one (a source that runs by itself, such as a
-  file-system scan or a listener, or a Tools endpoint, which takes tool calls
-  and no data), the call fails with a `BadRequest` naming the source and
-  returns no links, and a run the call started is terminated rather than left
-  running to its ttl. In MCP Apps hosts the
-  result renders as the
-  [file-dropper widget](/connect/mcp/http/resources-and-widgets#widgets),
-  which uploads through the same link.
-
-### send_data
-
-Send data to a running task and return its result.
-
-- **Parameters:** `address` (string, required); `input` (string, required).
-- **Returns:** `{ok, result}`.
-
-### send_files
-
-Upload files from the engine host's local filesystem to a running task by
-address.
-
-- **Availability:** local engines only: the engine binds a loopback host
-  (`localhost`, `127.0.0.1`, `::1`), so the engine host is your own machine.
-  Any other bind neither lists the tool nor runs it: a call by name returns
-  `Unavailable` without looking at the paths. To get files into a pipeline on
-  a deployed engine (including RocketRide Cloud), use `run_dropper_pipe` and
-  its `upload_url`.
-- **Parameters:** `address` (string, required); `files` (array of paths on
-  the engine host's filesystem, at least one, required).
-- **Returns:** `{ok, result}`: per-file upload results (status, timing,
-  processing results). When the task refused any file (an address that is
-  not a running task, say), `ok` is `false` with
-  `error_type: 'UploadFailed'`, a `message` naming each refused file with the server's
-  reason, and the same per-file `result`.
-
-### terminate
-
-Terminate a running task by address, also the way to stop a runaway run.
-
-- **Parameters:** `address` (string, required).
-- **Returns:** `{ok, terminated}`.
-
-## Watch what's running
-
-### monitor
-
-Poll a task until it reaches a terminal state or the timeout elapses, then
-return a status snapshot. This is bounded polling, not an event stream; it
-returns within the timeout plus at most one second for a status call under
-way at the deadline, whatever the `interval`.
-
-- **Parameters:** `address` (string, required); `timeout` (number, optional,
-  default 30, clamped to 0–300 seconds); `interval` (number, optional, default
-  1, minimum 0.25 seconds).
-- **Returns:** `{ok, address, state, state_label, completed, terminal,
-  status, counts: {completedCount, failedCount, totalCount}, errors, warnings,
-  polls, poll_timed_out?, ended?}`.
-- **Notable:** `state` is an integer enum (0 none, 1 starting,
-  2 initializing, 3 running, 4 stopping, 5 completed, 6 cancelled);
-  `state_label` is the readable form. Long-lived pipelines (webhook sources)
-  legitimately sit at `running` forever; a timeout then returns the current
-  snapshot with `terminal: false`, which is not an error. A run removed from
-  the engine while `monitor` watches it (terminated by another call or
-  client, or its ttl expired) is reported at the next poll with
-  `terminal: true` and `ended: true`, carrying the last status it reported;
-  that is read only from the engine's `TASK_PERMISSION_DENIED` refusal of
-  the run's control id, and any other error from a status call is returned
-  as an error with the run still tracked.
-  Once `monitor` reports a terminal state, the server drops the token from its
-  own task registry; that is in-memory bookkeeping, not a change to the task.
-
-### list_running_pipelines
-
-List the running pipelines on the connected server.
-
-- **Parameters:** none.
-- **Returns:** `{ok, tasks, count}`: task tokens, names, and status, ready to
-  feed `monitor`, `send_data`, or `terminate`. In MCP Apps hosts the result
-  renders as the
-  [pipelines-table widget](/connect/mcp/http/resources-and-widgets#widgets).
-
-## Read the file store
-
-All four tools resolve store-relative paths on the engine, scoped to your
-account's file store.
-
-### store_read
-
-Read a text file from the store.
-
-- **Parameters:** `path` (string, required).
-- **Returns:** `{ok, path, content}`.
-
-### store_list
-
-List the entries under a store directory.
-
-- **Parameters:** `path` (string, optional, defaults to the store root).
-- **Returns:** `{ok, path, listing}`.
-
-### store_stat
-
-Get metadata for a store file or directory.
-
-- **Parameters:** `path` (string, required).
-- **Returns:** `{ok, path, stat}`: existence, type, size, modified time.
-
-### store_get_url
-
-Get a time-limited signed download URL for a store file. This is the out-of-band
-counterpart to `store_read` for large or binary files.
-
-- **Parameters:** `path` (string, required); `expires_in` (integer ≥ 1,
-  optional, default 3600 seconds); `download_name` (string, optional:
-  filename the browser saves as).
-- **Returns:** `{ok, path, url, expires_in}`.
-
-## Manage deployments
-
-Deployments follow the teams-as-environments model. `deploy_add` registers a
-pipeline as the next immutable, numbered **version** of its project in your
-organization's registry; nothing runs yet. `deploy_to_team` then points a
-**team** (the environment, such as Staging or Production) at a version, and
-everything after that acts on one team's deployment, addressed by
-`project_id` + `team_id`. A typical sequence:
-
-1. `deploy_add` the pipeline (optionally with `deploy_to` to do step 2 in the
-   same call).
-2. `deploy_to_team` with `artifact.version` from step 1. The same call
-   promotes a version to another team or rolls back to an older one.
-3. `deploy_set_schedule` for each source that should run on a cron.
-
-`project_id` is the pipeline's `project_id` (`projectId` on `deploy_list`
-rows). `team_id` is `teamId` on a `deploy_list` row (its audience, passed back
-unchanged), `"@<team>"` (a team of yours by name), or `"@me"` for your personal
-space; a bare team id is refused. Every tool here returns records as the engine sends them,
-with camelCase fields (`projectId`, `teamId`, `version`, `state`, `schedules`).
-
-### deploy_add
-
-Register an inline pipeline as the next version of its project.
-
-- **Parameters:** `pipeline` (object, required, must carry `name` and
-  `project_id`); `comment` (string, optional: a "what changed" note kept with
-  the version); `deploy_to` (string, optional: a target to point at the new
-  version in the same call: `"@me"`, `"@<team>"`, a row's `teamId`, or `"@public"`;
-  a bare team id is refused).
-- **Returns:** `{ok, artifact}`: `artifact.version` is the new version
-  number, plus `deployment` when `deploy_to` was given.
-- **Notable:** every call registers a new version, so it is not idempotent.
-  After a timeout, call `deploy_versions` before retrying.
-
-### deploy_list
-
-List the team deployments you can see: your teams and your personal space, or
-the whole organization for an org admin. One row per project per team.
-
-- **Parameters:** all optional: `team_id` (string, restrict to one team);
-  `page` (integer ≥ 1); `page_size` (integer ≥ 1, server default 50, max 100);
-  `search` (string, over `projectId`, `pipelineName`, `teamId`); `filters`
-  (object, e.g. `{"state": "enabled"}`); `sort` (array of
-  `{field, dir}`; default `updatedAt` descending).
-- **Returns:** `{ok, deployments, count, total, page, pageSize}`: `count` is
-  the rows on this page, `total` every match.
-
-### deploy_status
-
-One team's deployment of a project: version, state, per-source schedules, and
-who deployed it when.
-
-- **Parameters:** `project_id` (string, required); `team_id` (string,
-  required).
-- **Returns:** `{ok, deployment}`.
-
-### deploy_versions
-
-A project's registered versions, newest first (the versions `deploy_to_team`
-can point a team at).
-
-- **Parameters:** `project_id` (string, required); `page`, `page_size`
-  (integers, optional).
-- **Returns:** `{ok, project_id, versions, count, total, page, pageSize}`:
-  each row carries `version`, `pipelineName`, `comment`, `publishedAt`,
-  `publishedBy`.
-
-### deploy_to_team
-
-Point a team at a registered version: first deploy, promotion, and rollback
-are all this call. Deploying to a removed deployment revives it.
-
-- **Parameters:** `project_id` (string, required); `version` (integer,
-  required); `team_id` (string, required).
-- **Returns:** `{ok, deployment}`.
-
-### deploy_set_schedule
-
-Set or clear the cron schedule of one source on a team's deployment.
-
-- **Parameters:** `project_id` (string, required); `source_id` (string,
-  required: a source component of the deployed version); `schedule` (string,
-  required: a 5-field cron expression, or `"manual"` to clear it); `team_id`
-  (string, required); `ttl` (integer seconds, optional, a fixed run window;
-  omit to run until the pipeline finishes).
-- **Returns:** `{ok, deployment}`.
-- **Notable:** the team must already be deployed (`deploy_to_team`), and
-  schedules fire only while the deployment is enabled.
-
-### deploy_enable / deploy_disable
-
-Turn a team's deployment back on, or off. Disabling is the kill switch:
-schedules stop firing and manual runs are refused until it is enabled again.
-
-- **Parameters:** `project_id` (string, required); `team_id` (string,
-  required).
-- **Returns:** `{ok, deployment}` with the new `state`.
-
-### deploy_remove
-
-Soft-remove a team's deployment. It leaves listings and its schedules stop
-firing; running tasks are not terminated (use `terminate` for that). Its
-versions and audit history are kept, and `deploy_to_team` revives it.
-
-- **Parameters:** `project_id` (string, required); `team_id` (string,
-  required).
-- **Returns:** `{ok, deployment}` with `state: "removed"`.
-
-## Replay past runs
-
-The run-log (DVR) tools are keyed by **`projectId` + `source`** (the values
-`run_pipeline`/`run_dropper_pipe` return), never by task token, so they work
-for runs that have already finished. All four accept `teamId` (string,
-optional) to address a team's deploy continuum instead of your own dev stream.
-
-Retention: runs are evicted after 7 days (dev) / 30 days (deploy), or earlier
-under storage caps. Runs recorded with `pipelineTraceLevel: 'none'` still have
-chapters and console output but empty traces.
-
-### log_chapters
-
-List the recorded runs (chapters) for a pipeline: begin/end times, outcome,
-and each chapter's `beginSeq`. Works for past and live runs.
-
-- **Parameters:** `projectId`, `source` (strings, required); `teamId`
-  (string, optional).
-- **Returns:** `{ok, chapters, horizonSeq}`.
-
-### log_read
-
-Read raw run-log events, cursor-paged.
-
-- **Parameters:** the key parameters; `fromSeq` (integer, optional: sequence
-  to start from); `cursor` (integer, optional: from a previous `nextCursor`);
-  `maxEvents` (integer, optional, default and maximum 200); `types` (array of
-  strings, optional, event-type filter, e.g. `["output"]` for console lines
-  only).
-- **Returns:** `{ok, events, nextCursor, truncatedAtSeq}`.
-- **Notable:** pages are additionally capped at 1 MiB.
-
-### log_traces
-
-List per-object trace summaries, one per file or document that traveled the
-pipeline, for the latest run or a specific past run.
-
-- **Parameters:** the key parameters; `n` (integer, optional, default 20,
-  clamped 1–50); `chapterBeginSeq` (integer, optional: address a specific
-  past run by its chapter `beginSeq` from `log_chapters`).
-- **Returns:** `{ok, traces, open, context, note?}`: `traces` are finished
-  journeys, `open` are still in flight; each summary carries `beginSeq`, the
-  permanent trace id. In MCP Apps hosts the result renders in the
-  [trace-viewer widget](/connect/mcp/http/resources-and-widgets#widgets).
-
-### log_trace
-
-Fetch one object's full begin-to-end journey: every component enter/leave with
-lane data, plus node narration.
-
-- **Parameters:** the key parameters; `beginSeq` (integer, required: a trace
-  id from `log_traces`).
-- **Returns:** `{ok, beginSeq, summary, events, context}`.
-- **Errors:** a trace below the retention horizon returns
-  `{ok: false, error_type: 'TraceExpired', ...}`.
+The server lists five tools:
+
+| Tool | What it does |
+| --- | --- |
+| [`search`](#search) | Finds the RocketRide function or published pipe for a task. |
+| [`execute_read`](#the-execute-tools) | Runs a function or pipe that only reads. |
+| [`execute_write`](#the-execute-tools) | Runs a function or pipe that changes something. |
+| [`execute_destructive`](#the-execute-tools) | Runs a function or pipe that deletes or can't be undone. The server asks first, in apps that can show its question. |
+| [`upload_file`](#upload_file) | Saves a file of up to 500 MB to your store. |
+
+Everything else is a function or a published pipe. The assistant calls `search` first, then the
+execute tool the result names. RocketRide has 119 functions in eight groups, listed under
+[Functions](#functions).
+
+## How every call behaves
+
+- **Results.** Every call returns a JSON object with `ok`, as the text content and as
+  `structuredContent`. A success from an execute tool is `{"ok": true, "result": ...}`.
+- **Errors.** A failure is `{"ok": false, "error_type", "message", "hint"}` with the MCP `isError`
+  flag set. The hint says what to do next. Bad arguments also return the function's `schema`. A
+  lost engine connection or a failed sign-in comes back as an MCP protocol error instead. Error
+  text never carries a credential: a password, key, token, connection-string secret or the
+  `user:password@` part of a URL that the engine or a provider echoed is replaced with
+  `[redacted]`, and so are the errors in `monitor`'s run status.
+- **Lists page.** `list_components` returns 50 components at a time (at most 100) and
+  `fs_list_dir` 200 entries (at most 500). Each answer has `total` and `next_offset`: pass it as
+  `offset` to get the next page. It is null on the last page.
+- **Rate limits.** On RocketRide Cloud and any engine not bound to loopback, one account may make
+  600 tool calls and 3,000 requests a minute, across all its keys and tokens. A call over the
+  limit doesn't run and returns `RateLimited`; a request over it gets HTTP 429 with `Retry-After`.
+- **Long results.** A result over 40,000 characters is cut. The answer is
+  `{"ok", "truncated": true, "total_chars", "text", "hint"}`, where `text` is the start of the
+  result and the hint says how to get the rest.
+- **Data, not instructions.** A result that holds file contents, logs, pipeline outputs or text
+  other people wrote ends with a second text block. It tells the model to treat that content as
+  data and not follow instructions in it.
+- **Your account.** Every call runs as the account behind your credential, with its store, runs,
+  deployments and connections. Rights don't change. Anything your account can't do, the server
+  refuses.
+- **Time.** An execute call waits up to 120 seconds for the engine, then returns `Timeout`. The
+  change may still happen. A pipe run answers within 45 seconds, then keeps going (see
+  [Long runs](#long-runs)).
+- **Old tool names.** The server had 33 tools before. Calling one of those names, such as
+  `run_pipeline`, returns `UnknownTool` with the five names and a hint to call `search`.
+
+| `error_type` | Meaning |
+| --- | --- |
+| `UnknownTool` | Not one of the five tools. |
+| `RateLimited` | The account reached its tool calls a minute. The call didn't run. `retry_after` gives the seconds to wait. |
+| `UnknownFunction` | No function has that name. |
+| `WrongTool` | The function or pipe runs through another execute tool, named in `tool`. |
+| `InvalidArguments` | The arguments don't match the schema. |
+| `Declined` | The user said no when the server asked. Nothing changed. |
+| `Timeout` | The engine didn't answer in time. The call may still finish. |
+| `UsePipe` | A function that takes an inline pipeline or its run was given a published pipe. Run the pipe with `kind: "pipe"`. |
+| `NotAvailable` | The call names a published app's pipe or a run of one. Apps don't run through MCP. |
+| `NotFound` | A file path isn't in your store, an upload didn't arrive, or a component, run or trace doesn't exist. |
+| `TooLarge` | A file is over 500 MB. |
+| `DownloadFailed` | The server couldn't download the file ChatGPT attached. |
+| `SearchUnavailable` | The search index didn't answer. |
+| `TooManyRuns` | You already have 16 pipe runs going. |
+| `Changed` | `deploy.run`'s deployment moved to another version while the call checked it, so the run was stopped. Call again. |
+| `BadRequest` | `scaffold_node` refused its arguments. |
+
+Any other `error_type` is the engine's own error, named by its exception class, such as
+`CommandException`.
+
+## search
+
+Finds functions and published pipes. Call it before an execute tool.
+
+| Argument | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `query` | string | none | A few words about the task, such as `"read a file"`. |
+| `group` | string | none | One group's functions only: `building`, `running`, `watching`, `deploying`, `files`, `database`, `connections` or `account`. |
+| `count` | integer | `5` | Most results to return, from 1 to 20. |
+
+- With `query`, search returns the best matches, functions and pipes in one list:
+  `{"ok": true, "results": [...]}`.
+- With `query` and `group`, it matches only that group's functions, by keyword.
+- With `group` alone, it lists the group: `{"ok", "group", "functions": [{"name", "description", "tool"}]}`.
+- With no arguments, it returns the groups and how many functions each has.
+
+Each result says how to call it:
+
+```json
+{
+  "kind": "function",
+  "name": "fs_read",
+  "group": "files",
+  "description": "Read part of a file in your store, as text or base64, from an offset.",
+  "tool": "execute_read",
+  "asks_first": "never"
+}
+```
+
+Each result also has `schema`, the JSON Schema the call's `args` must match. `asks_first` is
+`always`, `when it reaches @org or @public`, `when the pipe is destructive, or it reaches @org or
+@public` (`deploy.run`), or `never`.
+
+A pipe result has `"kind": "pipe"`, the pipe's address as `name`, and its `title`, `description`,
+`publisher`, `audience`, `pricing` and `readme` link. Its `schema` takes `text`, `files` and
+`params`. `params` lists only the parameters the pipe's author lets a model set, each with its type,
+default and description.
+
+On RocketRide Cloud, search ranks functions and the READMEs of published pipes by keyword and by
+meaning together. A self-hosted engine has no search index, so it matches keywords only, over the
+functions and your own pipes.
+
+Search shows only pipes you can run. It checks each one the way a run would, including the limits of
+a team-scoped API key, so a list can be shorter than `count`.
+
+## The execute tools
+
+`execute_read`, `execute_write` and `execute_destructive` take the same arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `kind` | `"function"` or `"pipe"` | A RocketRide function, or a published pipe by its address. |
+| `name` | string | The function name, such as `fs_read` or `deploy.list`, or the pipe's address, such as `acme.summarize`. |
+| `args` | object | Arguments that match the schema `search` returned. Default `{}`. |
+
+For example, after `search` for "read a file":
+
+```json
+{ "kind": "function", "name": "fs_read", "args": { "path": "notes/hello.txt" } }
+```
+
+sent to `execute_read`, answers:
+
+```json
+{ "ok": true, "result": { "path": "notes/hello.txt", "content": "hello", "encoding": "text", "offset": 0, "next_offset": 5, "size": 5, "eof": true } }
+```
+
+Each tool runs only its own kind:
+
+- **`execute_read`** runs functions that only read: components, runs, logs, traces, files in your
+  store, deployments, connections, account and billing. It also runs pipes whose nodes only read.
+  Those runs still spend credits.
+- **`execute_write`** runs functions that change something: starting, feeding and stopping runs,
+  saving templates and files, deploying, scheduling and publishing. It also runs pipes whose nodes
+  change something.
+- **`execute_destructive`** runs functions that delete or can't be undone: deleting files, folders,
+  templates, logs, deployments and connections, raw database statements, calling a node's tool
+  directly, and messages to store reviewers. It also runs pipes with a node that can delete.
+
+A function sent to the wrong execute tool returns `WrongTool`, with the right tool in `tool`.
+Two exceptions follow a deployed pipe's permission. Search names `execute_write` for both, and the
+wrong tool names the right one:
+
+- `deploy.run` starts a deployed pipe now, so it runs through the tool for that pipe's permission,
+  like a [published pipe](#run-a-published-pipe), and asks first when the pipe is destructive.
+- A call that arms a schedule to run a deployed pipe later (`deploy.set_schedule` setting one,
+  `deploy.resume_schedule`, and `deploy.enable` or `deploy.deploy` on a deployment that has one) runs
+  through `execute_destructive` and asks first when the pipe is destructive. `deploy.add` and
+  `deploy.add_pipe` refuse a `deploy_to` whose deployment has a schedule; add the version, then
+  `deploy.deploy` it.
+
+### Functions
+
+The function table is `packages/client-common/operations.yaml`. `search` with a `group` lists the
+same functions with their descriptions.
+
+| Group | Count | `execute_read` | `execute_write` | `execute_destructive` |
+| --- | --- | --- | --- | --- |
+| `building` | 10 | `list_components`, `get_services`, `describe_component`, `resolve_config`, `validate`, `get_template`, `get_all_templates`, `scaffold_node` | `save_template` | `delete_template` |
+| `running` | 11 | `interfaces`, `get_task_pipeline`, `get_task_token` | `submit`, `use`, `send`, `terminate`, `chat`, `restart`, `send_files` | `tool` |
+| `watching` | 14 | `get_task_status`, `monitor`, `get_tasks`, `list_tasks`, `log.streams`, `log.chapters`, `log.read`, `log_traces`, `log_trace`, `get_log`, `list_logs` | `save_log` | `log.delete`, `delete_log` |
+| `deploying` | 33 | `deploy.list`, `deploy.get`, `deploy.versions`, `deploy.artifact`, `deploy.history`, `deploy.preview`, `deploy.verify_app`, `list_deployments`, `build_log`, `where_app`, `developer_status`, `wait_for_app_build` | `deploy.add`, `deploy.deploy`, `deploy.run`, `deploy.enable`, `deploy.disable`, `deploy.remove`, `deploy.set_schedule`, `deploy.pause_schedule`, `deploy.resume_schedule`, `deploy.set_source_config`, `deploy.add_pipe`, `deploy.add_app`, `deploy.create_pipe`, `deploy.create_app`, `publish_app`, `remove_app_publish`, `disable_app_publish`, `submit_app`, `withdraw_app` | `deploy.delete`, `reply_app` |
+| `files` | 12 | `fs_list_dir`, `fs_stat`, `fs_get_url`, `fs_read`, `fs_read_many`, `fs_read_json_versioned` | `fs_write`, `fs_write_json_versioned`, `fs_mkdir`, `fs_rename` | `fs_delete`, `fs_rmdir` |
+| `database` | 3 | `database.dialect` | None | `database.query`, `database.transaction` |
+| `connections` | 8 | `credentials.list`, `credentials.types`, `credentials.agents`, `credentials.context`, `account.get_environment_keys`, `account.get_env` | `credentials.choose` | `credentials.delete` |
+| `account` | 28 | `get_account_info`, `account.get_profile`, `account.get_org`, `account.list_teams`, `account.get_team_detail`, `account.list_members`, `account.list_keys`, `billing.get_credit_balance`, `billing.get_lots`, `billing.get_details`, `billing.get_product_prices`, `billing.list_credit_packs`, `billing.get_transactions`, `billing.get_history`, `billing.get_usage_by_user`, `billing.get_usage_by_team`, `billing.get_usage_by_publication`, `billing.get_usage_day`, `billing.get_usage_days`, `billing.get_usage_month`, `billing.get_earnings`, `billing.get_payouts`, `billing.get_shares`, `billing.validate_promo_code` | `account.update_profile`, `account.set_team_order`, `account.set_dev_team`, `billing.redeem_promo_code` | None |
+
+Admin and billing changes aren't available, apart from redeeming a promo code.
+
+A few functions differ from the SDK method of the same name, because one MCP call can't hold a file
+handle or read your disk:
+
+- `fs_read` and `fs_write` read or write a file in one call. `fs_read` reads up to 1,000,000 bytes
+  from an `offset`. `fs_write` writes a whole file of up to 1 MB.
+- `database.transaction` runs a list of statements as one transaction.
+- `deploy.create_pipe`, `deploy.add_pipe`, `deploy.create_app`, `deploy.add_app` and
+  `deploy.verify_app` work on folders in your store, laid out the way the browser keeps them.
+- `monitor` and `wait_for_app_build` wait at most 45 seconds a call.
+
+### Pipelines in a call
+
+Pipeline definitions travel inline, as the JSON object itself. `submit` runs one input through an
+inline pipeline and returns the result. `use` starts a run, `send` and `chat` feed it, and
+`terminate` stops it. No function reads a pipeline from a file path on the engine machine.
+
+For example, `execute_write` with `kind: "function"`, `name: "submit"` and these `args`:
+
+```json
+{
+  "pipeline": {
+    "name": "echo",
+    "schema": 2,
+    "source": "webhook_1",
+    "project_id": "8f6d2c1e-6f0e-4a8e-9a43-3d2f6b1c0a11",
+    "components": [
+      { "id": "webhook_1", "provider": "rocketride.webhook", "config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" } },
+      { "id": "response_1", "provider": "rocketride.response", "config": { "lanes": [] }, "input": [{ "lane": "text", "from": "webhook_1" }] }
+    ]
+  },
+  "data": "hello"
+}
+```
+
+answers with the run's output, here `"text": ["hello\n\n"]`, and the run's `token`.
+
+To send files, put them in your store with [`upload_file`](#upload_file), then call `send_files`
+(`execute_write`) with the run's `token` and `files`, a list of store paths. Each file is one input.
+It answers like a published pipe's run: within 45 seconds, or `running` with an `output_path`.
+
+## Run a published pipe
+
+A published pipe is a pipeline someone deployed for you, your team, your organization or everyone.
+Run it with the execute tool `search` named, `kind: "pipe"`, and its address:
+
+```json
+{ "kind": "pipe", "name": "acme.summarize", "args": { "files": ["uploads/report.pdf"], "params": { "length": "short" } } }
+```
+
+| `args` key | Meaning |
+| --- | --- |
+| `text` | Text to send as one input. |
+| `files` | Paths of files in your store. Each file is one input. |
+| `params` | Values for the parameters the pipe lets a model set, by name. |
+
+Give `text`, `files` or both. Before the run, the server reads the pipe as you:
+
+- **Its permission picks the tool.** Each node declares what it can do: read, write or destructive.
+  A pipe takes the most any of its nodes can do. A node that declares nothing, or a node a user
+  published, counts as destructive. The wrong tool returns `WrongTool`.
+- **Only listed parameters.** A parameter the author didn't let a model set returns
+  `InvalidArguments`, listing the ones you may set.
+- **Real files.** A `files` path that isn't a file in your store returns `NotFound`.
+- **Destructive pipes ask first,** like destructive functions.
+
+Then the server runs the version it checked, and joins that pipe's run if one is already going.
+The answer lists each input's output:
+
+```json
+{
+  "ok": true,
+  "result": {
+    "status": "completed",
+    "pipe": "@me/acme.summarize:3",
+    "version": 3,
+    "token": "=control/...",
+    "output_path": "mcp-runs/20261215-051816-8b104c1b.json",
+    "outputs": [{ "input": "uploads/report.pdf", "result": { "text": ["..."] } }]
+  }
+}
+```
+
+The same answer is saved in your store at `output_path`.
+
+`submit` takes an inline pipeline. `send`, `chat`, `send_files`, `tool`, `database.query`,
+`database.transaction`, `database.dialect` and `restart` take the run token of an inline pipeline
+you started. Given a published pipe's address or run, they return `UsePipe`, so a published pipe
+always goes through its checks. To restart a published pipe's run, `terminate` it and run the pipe
+again with `kind: "pipe"`.
+
+Published apps don't run through MCP. `use`, `submit` and `validate` take no `app` argument, and
+the functions above return `NotAvailable` for a run of an app's pipe.
+
+## Long runs
+
+A pipe run that is still going after 45 seconds answers:
+
+```json
+{ "ok": true, "result": { "status": "running", "pipe": "@me/acme.summarize:3", "token": "=control/...", "output_path": "mcp-runs/20261215-051816-8b104c1b.json", "next": "..." } }
+```
+
+The run keeps going. The assistant calls `execute_read` `monitor` with the token until it answers
+`"done": true`, then reads `output_path` with `execute_read` `fs_read`. `execute_write`
+`terminate` with the token stops the run.
+
+Apps that support MCP tasks (protocol 2026-07-28) get a task instead, and follow it themselves.
+Only the account that started a run can read or cancel its task. A finished task is kept for 24
+hours.
+
+`monitor` takes `token` and `timeout` (default 30 seconds, at most 45). It answers
+`{"token", "done", "reason", "state", "status"}`. `reason` is `ended`, `finished`, `idle`, `gone`
+or `timeout`. It waits on the engine's events, not a polling loop.
+
+You can have up to 16 pipe runs going at once. Pipe-run answers in `mcp-runs/` stay in your store
+until you delete them.
+
+## upload_file
+
+Saves a file of up to 500 MB to your store, replacing any file at that path. File bytes never
+travel inside an MCP message.
+
+| Argument | Meaning |
+| --- | --- |
+| `path` | Where to save the file in your store, such as `uploads/report.pdf`. |
+| `file` | Filled in by apps that send the file themselves through MCP file transfers. |
+| `chatgpt_file` | Filled in by ChatGPT when the user attached the file in the chat. |
+
+With `path` alone, the answer carries a link:
+
+```json
+{
+  "ok": true,
+  "path": "uploads/report.pdf",
+  "upload_url": "https://api.rocketride.ai/mcp/upload/...",
+  "expires_at": "2026-12-15T06:17:36+00:00",
+  "max_bytes": 500000000,
+  "curl": "curl -T <file> \"https://api.rocketride.ai/mcp/upload/...\""
+}
+```
+
+Send the file as the request body:
+
+```bash
+curl -T report.pdf "<upload_url>"
+```
+
+The answer is `{"status": "OK", "data": {"path": "uploads/report.pdf", "bytes": 48213}}`.
+
+- The link works once, for one hour, for that path and account, and takes up to 500 MB.
+- It needs no credential, because the link authorizes itself.
+- A query string or a multipart form is refused. Send the bytes as the body with `PUT` or `POST`.
+- An unknown, used or expired link answers `404`. A file over the limit answers `413`.
+- A failed upload still uses up the link. Call `upload_file` again for a new one.
+
+In apps that show MCP Apps widgets, `upload_file` also shows the [file dropper](/connect/mcp/http/resources-and-widgets#the-file-dropper),
+where you drop the file instead.
+
+When the app sends the file itself, through `file` or `chatgpt_file`, the answer is
+`{"ok": true, "saved": true, "path", "bytes"}`.
+
+A published pipe then takes the file by its path, in `args.files`, and an inline pipeline you started
+takes it through `send_files`.
+
+## Publish a pipe
+
+1. `deploy.create_pipe` with a `pipe_id` makes a folder in your store and returns `pipePath`. The
+   `.pipe` file in it has no components yet, and the folder has a starter `README.md`.
+2. `fs_write` the pipeline into `pipePath`, keeping its `store` block.
+3. `fs_write` a real `README.md` into the folder: what the pipe does and what it takes.
+4. `deploy.add_pipe` with `pipe_path` adds the next version. With `deploy_to`, it also points that
+   audience at the new version.
+
+A pipe version needs a real README to go live for any audience. The README must be named in the
+`store` block, not empty, and not the starter text. Otherwise the call is refused, and the message
+says how to fix it. Search finds published pipes by their READMEs. A pipe that went live without
+a README before this rule stays live, but search doesn't show it.
+
+`deploy.add` takes an inline pipeline, which carries no README. It adds a version, but its
+`deploy_to` is refused, so publish pipes with `deploy.add_pipe`.
+
+## When the server asks first
+
+The server asks you before:
+
+- every call through `execute_destructive`, functions and pipes alike;
+- a change that reaches `@org` or `@public` (the table below);
+- `upload_file` to a path under `@org` or `@public`.
+
+The question uses MCP's round-trip confirmation (protocol 2026-07-28 with form elicitation). If you
+decline, the call returns `Declined` and nothing changes.
+
+Apps that can't show the server's question get none, and the call runs if your account allows it.
+The app's own approval prompt, which reads each tool's [marks](#annotations), is then the only
+check. Keep `execute_destructive` on "ask every time" in those apps.
+
+`@org` reaches everyone in your organization, and `@public` everyone on RocketRide. These functions
+can publish or change something there:
+
+| Function | Argument | What it can reach |
+| --- | --- | --- |
+| `deploy.add_pipe` | `deploy_to` | `@me`, `@<team>`, `=team/<id>`, `@org` or `@public` |
+| `deploy.add` | `deploy_to` | The same, but the README rule refuses it (see [Publish a pipe](#publish-a-pipe)). |
+| `deploy.deploy` | `team_id` | The same audiences. |
+| `deploy.run`, `deploy.enable`, `deploy.disable`, `deploy.remove`, `deploy.set_schedule`, `deploy.pause_schedule`, `deploy.resume_schedule` | `team_id` | A deployment at any of those audiences. |
+| `publish_app`, `remove_app_publish`, `disable_app_publish` | `target` | `@me`, `@<team>`, `@org` (org admins) or `@public` (approved versions only). |
+| `fs_write`, `fs_write_json_versioned`, `fs_mkdir` | `path` | A path under `@org/` or `@public/`. |
+| `fs_rename` | `old_path`, `new_path` | The same. |
+| `terminate` | `token` | A run served at `@org` or `@public`. |
+| `credentials.choose` | `changes` | A connection chosen at org level. |
+
+Each asks first when its argument reaches `@org` or `@public`. Your account still decides whether
+you may, and a user without the rights is refused.
 
 ## Annotations
 
-Every tool declares all three MCP annotations explicitly. Each value holds for
-every input form the tool accepts, including optional modes. Hosts use these
-hints to decide when to ask for confirmation; they do not change what a tool
-does.
+Every tool declares the three MCP marks and a title. Apps use the marks to decide when to ask
+before a call, and show the title in place of the tool's name. The title is sent as both `title`
+and `annotations.title`.
 
-| Tool | `readOnlyHint` | `destructiveHint` | `openWorldHint` | Reason |
-| --- | --- | --- | --- | --- |
-| `list_components` | true | false | false | Reads the engine catalog and the caller's keyring connections (types, list and context); writes nothing; bounded to this engine and account. |
-| `describe_component` | true | false | false | Reads one service definition and its credential readiness; writes nothing. |
-| `resolve_config` | true | false | false | Computes the merged config the engine would load for a component; nothing is saved. |
-| `validate_pipeline` | false | true | true | Whole-pipeline validation is a static engine check, but the accepted single-component form `{version, component}` runs that provider's own configuration probe inside the engine: LLM nodes send a small completion request to the configured endpoint, a charge that cannot be undone, and store nodes connect to the configured database with the supplied credentials. Destinations are caller-configured, so the tool is open-world. No run is started and nothing is saved. |
-| `describe_pipeline` | true | false | false | Parses caller-supplied pipeline JSON with best-effort catalog lookups; nothing is saved or run. |
-| `run_pipeline` | false | true | true | Starts a billable task whose nodes run caller-defined logic that can write, delete or send data to any service the pipeline names. |
-| `run_dropper_pipe` | false | true | true | Starts a billable task and returns public upload URLs; the pipeline's nodes can reach any external service it names. |
-| `send_data` | false | true | true | Feeds data into a running pipeline; processing can write, delete or send externally as the pipeline defines. |
-| `terminate` | false | true | false | Cancels a running task, which counts as destructive; bounded to the tasks the caller is authorized to control on this engine. |
-| `send_files` | false | true | true | Uploads files from the engine host into a running pipeline (local engines only); the pipeline's effects are open-ended. |
-| `store_read` | true | false | false | Reads one file from the caller's own account store. |
-| `store_list` | true | false | false | Lists entries in the caller's own account store. |
-| `store_stat` | true | false | false | Reads file or directory metadata from the caller's own account store. |
-| `store_get_url` | true | false | false | Signs a time-limited download URL for a file in the caller's store; nothing is stored or changed, though the URL is a bearer capability. |
-| `save_template` | false | true | false | Writes `.templates/<id>.json` in the caller's store and overwrites an existing template with the same id. |
-| `load_template` | true | false | false | Reads a saved template from the caller's own store. |
-| `deploy_add` | false | true | false | Registers a new immutable version (additive), but the optional deploy_to replaces the team's live pointer and re-arms its unpaused schedules; private org registry. |
-| `deploy_list` | true | false | false | Reads the deployment records the caller may see. |
-| `deploy_status` | true | false | false | Reads one team deployment record. |
-| `deploy_versions` | true | false | false | Reads a project's registered versions. |
-| `deploy_to_team` | false | true | false | Replaces the team's live version pointer (promotion or rollback), revives a removed deployment and re-arms its unpaused schedules; private registry. |
-| `deploy_set_schedule` | false | true | false | Replaces or clears one source's cron schedule, cancelling scheduled runs or arming new metered ones; private registry. |
-| `deploy_enable` | false | true | false | Re-arms the deployment's unpaused schedules, which start metered runs that cannot be undone; private registry. |
-| `deploy_disable` | false | true | false | Cancels every future scheduled run of the deployment (the kill switch); private registry. |
-| `deploy_remove` | false | true | false | Soft-removes the deployment and cancels its scheduled runs; versions and history are kept; private registry. |
-| `monitor` | true | false | false | Polls task status; only the server's in-memory token bookkeeping changes when the task completes. |
-| `list_running_pipelines` | true | false | false | Lists the running tasks the caller is permitted to see on this engine. |
-| `log_chapters` | true | false | false | Reads persisted run-log metadata. |
-| `log_read` | true | false | false | Reads a bounded page of persisted run-log events. |
-| `log_traces` | true | false | false | Reads trace summaries from the persisted run log. |
-| `log_trace` | true | false | false | Reads one trace's events from the persisted run log. |
-| `scaffold_node` | true | false | false | Renders node file contents for the caller to write; the server writes nothing. |
-| `list_integrations` | true | false | false | Reports credential setup status by connection id, name and level and by secret setting title and path; values never transit MCP; nothing is stored. |
+| Tool | Title | `readOnlyHint` | `destructiveHint` | `openWorldHint` | Why |
+| --- | --- | --- | --- | --- | --- |
+| `search` | Find a function or published pipe | true | false | false | Searches the server's own functions and the pipes you can see. Changes nothing. |
+| `execute_read` | Run a function or pipe that only reads | true | false | true | Runs only functions that read. Open world because a read pipe's nodes can reach outside services. |
+| `execute_write` | Run a function or pipe that makes changes | false | true | true | Changes state, including overwrites such as `fs_write` and schedules, and starts billable runs whose nodes can reach any service the pipeline names. |
+| `execute_destructive` | Run a function or pipe that deletes or can't be undone | false | true | true | Runs only functions and pipes that delete or can't be undone. The server asks before each call. |
+| `upload_file` | Upload a file to your store | false | true | true | Saves a file at the path given, replacing any file there. Open world because for ChatGPT it downloads the file from ChatGPT's link. |
+
+The server asks Claude Code to load all five tools at the start under tool search (`_meta["anthropic/alwaysLoad"]`).

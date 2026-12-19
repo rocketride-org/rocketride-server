@@ -84,8 +84,8 @@ and [the connectors directory](https://support.claude.com/en/articles/11176164-u
 
 In a chat, open the **+** menu, then **Connectors**, and turn RocketRide on.
 If RocketRide is not in that list, connect it in **Customize > Connectors**.
-Then ask "Which RocketRide components can I use?" Claude should call
-`list_components` and list them.
+Then ask "Which RocketRide components can I use?" Claude should call `search`,
+then `execute_read` with the `list_components` function, and list them.
 
 ## Claude Code
 
@@ -113,24 +113,35 @@ connector.
 
 To check, ask "Which RocketRide components can I use?"
 
-Under tool search, Claude Code loads `list_components`, `describe_component`,
-`validate_pipeline` and `run_pipeline` at the start, as the server asks, and
-the other tools when it needs them.
+Under tool search, Claude Code loads all five RocketRide tools at the start, as
+the server asks.
 
 ## What Claude asks before it runs a tool
 
-Every RocketRide tool tells Claude whether it only reads or also makes changes:
+RocketRide has five tools, and each one tells Claude whether it only reads or
+also makes changes:
 
-- **Read-only tools** look things up: components, run status, logs and
-  traces, deployments, and files in your RocketRide store. Examples are
-  `list_components`, `monitor`, `log_traces` and `store_read`.
-- **Write tools** start, feed or stop runs, save templates, and change
-  deployments and schedules. Examples are `run_pipeline`, `terminate`,
-  `save_template` and `deploy_add`.
+- **`search`** and **`execute_read`** only read: they find functions and pipes,
+  and look up components, runs, logs, files in your RocketRide store,
+  deployments and your account. `execute_read` also runs published pipes whose
+  nodes only read, and those runs spend credits.
+- **`execute_write`** and **`upload_file`** make changes: they start, feed and
+  stop runs, save files and templates, deploy and schedule pipelines, and save
+  uploaded files.
+- **`execute_destructive`** deletes things or does what can't be undone, such
+  as deleting files or deployments and running raw database statements.
 
 Claude asks for your approval before it runs a tool that makes changes, unless
 you or an owner chose to always allow it. It may also ask before a read-only
 tool.
+
+RocketRide can also ask you itself, before every `execute_destructive` call
+and before any change that reaches your whole organization (`@org`) or everyone
+(`@public`). That question appears only in Claude apps that support MCP's
+round-trip questions. Where Claude can't show it, the call runs if your account
+allows it, and Claude's own approval is the only check. So keep
+`execute_destructive` on **Needs approval**, and don't choose **Allow always**
+for it.
 
 **Owners** set this per tool for the whole organization. In **Organization
 settings > Connectors**, select RocketRide, open its **Tools** tab, and pick
@@ -177,27 +188,32 @@ Claude Code connects from your own machine, so it can use a local engine. See
 
 Still stuck? Ask in [Discord](https://discord.gg/PMXrtenMsY).
 
-## Widgets and files
+## Files and the dropper
 
-In claude.ai and Claude Desktop, `list_running_pipelines` can show as a table
-of running pipelines, and `log_traces` and `log_trace` as a trace viewer.
-Claude Code shows the same results as text. See
-[Resources & Widgets](/connect/mcp/http/resources-and-widgets#widgets).
+To give RocketRide a file, ask Claude to upload it to your store. Claude calls
+`upload_file` with a path:
 
-To send files to a run, ask Claude to start it with `run_dropper_pipe`. The
-result has a link to an upload page. Open it in your browser and drop the
-files there.
+- In claude.ai and Claude Desktop, the file dropper appears in the chat. Drop
+  the file there.
+- In Claude Code, Claude runs the `curl` command from the result on your
+  machine, or gives it to you.
+
+The link in the result works once, for one hour, for files of up to 500 MB.
+Then ask Claude to run a pipe on the file. It passes the file's path in your
+store. See [Resources & Widgets](/connect/mcp/http/resources-and-widgets#the-file-dropper).
 
 ## Limits
 
 - **Time.** Claude waits up to 240 seconds for one tool call on claude.ai and
-  Claude Desktop, so for a long run, ask Claude to start the run and then check
-  on it with `monitor`. In Claude Code, `MCP_TOOL_TIMEOUT` sets this wait.
-  RocketRide's own time budgets are under
-  [How every tool behaves](/connect/mcp/http/tools#how-every-tool-behaves).
-- **Size.** Claude accepts about 150,000 characters in one tool result, and
-  Claude Code 25,000 tokens unless you raise `MAX_MCP_OUTPUT_TOKENS`, so ask
-  for one trace or one page of a log rather than a whole run.
+  Claude Desktop. RocketRide answers a pipe run within 45 seconds. If the run is
+  still going, the answer says "running", and Claude checks on it with
+  `monitor` and reads the output from your store. In Claude Code,
+  `MCP_TOOL_TIMEOUT` sets the wait.
+- **Size.** RocketRide cuts any result over 40,000 characters and says how to
+  get the rest. Claude Code also limits a result to 25,000 tokens unless you
+  raise `MAX_MCP_OUTPUT_TOKENS`, so ask for one trace or one page of a log
+  rather than a whole run.
 
 These limits are Anthropic's
-([limits for connectors](https://claude.com/docs/connectors/building#design-within-the-size-and-timeout-limits)).
+([limits for connectors](https://claude.com/docs/connectors/building#design-within-the-size-and-timeout-limits)),
+apart from RocketRide's own 45 seconds and 40,000 characters.

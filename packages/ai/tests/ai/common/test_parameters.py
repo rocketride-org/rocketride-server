@@ -45,8 +45,12 @@ SCHEMAS = {
                 'properties': [{'name': 'model', 'path': 'service.model', 'type': 'string', 'default': 'small'}],
             },
             {'name': 'apikey', 'path': 'apikey', 'type': 'string', 'secret': True},
+            {'name': 'budget', 'path': 'budget', 'type': 'integer', 'default': 10},
         ],
-        'params': [{'field': 'max_edge', 'type': 'integer', 'default': 640, 'minimum': 1, 'tool': True}],
+        'params': [
+            {'field': 'max_edge', 'type': 'integer', 'default': 640, 'minimum': 1, 'tool': True},
+            {'field': 'budget', 'type': 'integer', 'default': 10, 'tool': False},
+        ],
     },
     'rocketride.detector': DETECTOR,
     # A selector with three choices, each carrying its own windowSize: one short name, three settings
@@ -329,7 +333,15 @@ def test_a_parameter_is_described_by_public_name_with_its_descriptor_and_no_targ
     pipeline = _pipeline(parameters={'maxEdge': 'depth_1.max_edge'})
     # The node's default shows while the component configures nothing
     assert parameters.describe_parameters(pipeline) == [
-        {'name': 'maxEdge', 'default': 640, 'type': 'integer', 'minimum': 1}
+        {'name': 'maxEdge', 'default': 640, 'type': 'integer', 'minimum': 1, 'tool': True}
+    ]
+
+
+def test_a_parameter_tells_whether_an_llm_may_set_it(catalog):
+    pipeline = _pipeline(parameters={'maxEdge': 'depth_1.max_edge', 'budget': 'depth_1.budget'})
+    assert [(entry['name'], entry['tool']) for entry in parameters.describe_parameters(pipeline)] == [
+        ('maxEdge', True),
+        ('budget', False),
     ]
 
 

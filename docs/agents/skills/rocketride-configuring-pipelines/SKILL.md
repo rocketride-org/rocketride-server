@@ -14,7 +14,7 @@ Gate rules + forcing functions: `../rocketride-building-pipelines/GATE_PROTOCOL.
 
 For every node in the approved topology, in order:
 
-1. **Fetch the schema** (L2): `describe_component` / `tools/fetch-node-schema.py <node>` /
+1. **Fetch the schema** (L2): `execute_read` `describe_component` / `tools/fetch-node-schema.py <node>` /
    `.rocketride/schema/<node>.json`. Never configure from memory. (Forcing function 5.) Fetch **one
    node at a time** — never bulk-load every schema (FF#17). If you already fetched this node's schema
    while designing (Phase 1b) this session, reuse it with `--cache-ok` (serves the cached copy with
@@ -30,8 +30,8 @@ For every node in the approved topology, in order:
    `${ROCKETRIDE_...}` placeholder (nothing fills one). A node with no connection
    (no `credentials` block, such as `llm_bedrock`) takes its key in its own
    setting (`accessKey`/`secretKey`). Every other value is written in the node's setting. Secret **values** never travel through tools or the model: over MCP,
-   credentials are configured out-of-band — `list_integrations` reports per-integration readiness
-   and (with a `name`) returns concrete setup steps to relay to the user. An LLM node selects its model with
+   credentials are configured out-of-band — `describe_component` reports a node's connection
+   readiness and returns concrete setup steps to relay to the user. An LLM node selects its model with
    its `model` selector (other nodes name theirs in the schema, e.g. `embedding_transformer`'s `profile`):
    ```json
    "config": { "model": "gpt-5" }
@@ -60,7 +60,7 @@ For every node in the approved topology, in order:
 1. **Assemble** the `.pipe`: `components` first (each with `id`, `provider`, `config`, and
    `input` for non-source nodes; `control` on controlled nodes), then a **literal-GUID**
    `project_id`, `viewport`, `"schema": 2`. File extension **`.pipe`**.
-2. **validate()** the whole pipeline (L3): `validate_pipeline` tool / `tools/validate-pipeline.py <file>`
+2. **validate()** the whole pipeline (L3): `execute_read` `validate` / `tools/validate-pipeline.py <file>`
    (calls `client.validate()` → `{errors, warnings}`) / `--static` lint if no engine.
 3. **The re-validation loop** (Forcing function 11): if `errors` is non-empty, show them
    **verbatim**, fix the offending node (loop back to Step 1 for that node — don't restart

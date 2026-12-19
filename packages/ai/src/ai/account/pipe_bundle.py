@@ -50,7 +50,7 @@ import json
 import re
 import zipfile
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from rocketlib import debug
 
@@ -453,6 +453,57 @@ def is_listed(manifest: Any) -> bool:
     return isinstance(manifest, dict) and 'mode' in manifest
 
 
+# ==== The README rule =========================================================
+
+
+def _is_starter_readme(text: str) -> bool:
+    """Whether ``text`` is the starter README every scaffold writes, unchanged, for whatever name it was given."""
+    from rocketride._pipe_bundle import pipe_readme_stub
+
+    title = text.split('\n', 1)[0]
+    return title.startswith('# ') and text == pipe_readme_stub(title[2:]).strip()
+
+
+def readme_refusal(path: str, data: Optional[bytes]) -> Optional[str]:
+    """Why a pipe version may not go live for want of a real README, or None when it has one (plan 5).
+
+    A README is real when the store block names it, the version holds the
+    file, and the file says more than whitespace or the scaffold's starter
+    text (``rocketride._pipe_bundle.pipe_readme_stub``, the browser's twin
+    included). Line endings and surrounding whitespace don't count.
+
+    Args:
+        path: The README the store block names ('' when it names none).
+        data: The file's bytes, or None when the version doesn't hold it.
+
+    Returns:
+        The refusal, saying how to fix it, or None.
+    """
+    if not path:
+        problem = 'its store block names none'
+    elif data is None:
+        problem = f'its store block names "{path}", but the file is missing'
+    else:
+        text = data.decode('utf-8', errors='replace').replace('\r\n', '\n').strip()
+        if text and not _is_starter_readme(text):
+            return None
+        problem = f'"{path}" is empty' if not text else f'"{path}" is still the starter text'
+    return (
+        f"A pipe can't go live without a README that says what it does: {problem}. "
+        'Write README.md beside the .pipe, name it in the store block ("readme": "README.md"), '
+        "then add the folder as a new version and point the audience at it: the browser's Deploy card, "
+        '`rocketride deploy add <file>.pipe --deploy-to <target>`, or deploy.add_pipe in the SDK.'
+    )
+
+
+def bundle_readme(block: Dict[str, Any], bundle: Optional[PipeBundle]) -> Tuple[str, Optional[bytes]]:
+    """The README a store block names, and its bytes in the bundle (None when the bundle lacks it)."""
+    path = str(block.get('readme') or '')
+    if not path or bundle is None or path not in bundle.entries:
+        return path, None
+    return path, bundle.archive.read(path)
+
+
 # ==== Content ================================================================
 
 
@@ -538,3 +589,25 @@ async def write_pipe_content(
         debug(f'[pipe_bundle] content write failed for {entry.get("version")}: rolled back {len(written)} path(s)')
         raise
     return written
+
+
+async def stored_readme(org_id: str, entry: Dict[str, Any]) -> Tuple[str, Optional[bytes]]:
+    """The README a stored pipe version's manifest names, and its bytes (None when the version doesn't hold it).
+
+    Raises:
+        StorageError: The read failed for any reason but a missing file.
+    """
+    from ai.account.models import RequestContext
+    from ai.account.store import StorageNotFoundError, Store
+
+    metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+    manifest = metadata.get('manifest') if isinstance(metadata.get('manifest'), dict) else {}
+    path = str(manifest.get('readme') or '')
+    if not path:
+        return '', None
+    # The content sits under its publisher org's id root, which anchors the read
+    fs = Store.file_store(RequestContext.internal('pipe-deploy'), client_id=org_id)
+    try:
+        return path, await fs.read(f'{store_home_of(org_id, entry)}/{path}', max_size=MAX_PIPE_README_BYTES)
+    except StorageNotFoundError:
+        return path, None

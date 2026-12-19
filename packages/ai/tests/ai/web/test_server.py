@@ -270,6 +270,46 @@ class TestBoundPortPublisher:
         assert web.get_port() == BOUND_PORT
 
 
+# ============================================================================
+# Widget origins on the MCP upload route
+# ============================================================================
+
+
+async def test_widget_origins_reach_the_upload_route_only_and_without_credentials(monkeypatch):
+    import httpx
+    from fastapi.responses import JSONResponse
+
+    monkeypatch.setenv('RR_CORS_WIDGET_ORIGINS', 'https://*.claudemcpcontent.com, http://rrv-widget.localhost:9')
+    monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+    web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+
+    async def ok(request):
+        return JSONResponse({'ok': True})
+
+    web.add_route('/mcp/upload/{nonce}', ok, ['PUT'], public=True)
+    web.add_route('/version2', ok, ['PUT'], public=True)
+    widget = 'https://0123abcd.claudemcpcontent.com'
+    preflight = {
+        'origin': widget,
+        'access-control-request-method': 'PUT',
+        'access-control-request-headers': 'content-type',
+    }
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url='http://127.0.0.1') as client:
+        upload_preflight = await client.options('/mcp/upload/n1', headers=preflight)
+        upload = await client.put('/mcp/upload/n1', content=b'x', headers={'origin': widget})
+        elsewhere = await client.options('/version2', headers=preflight)
+        stranger = await client.options('/mcp/upload/n1', headers={**preflight, 'origin': 'https://evil.example'})
+
+    assert upload_preflight.status_code == 204
+    assert upload_preflight.headers['access-control-allow-origin'] == widget
+    assert 'PUT' in upload_preflight.headers['access-control-allow-methods']
+    assert upload.headers['access-control-allow-origin'] == widget
+    for answer in (upload_preflight, upload):
+        assert 'access-control-allow-credentials' not in answer.headers
+    assert 'access-control-allow-origin' not in elsewhere.headers
+    assert 'access-control-allow-origin' not in stranger.headers
+
+
 #: Bind hosts and the base URL each publishes: an IPv6 literal is bracketed exactly once, the
 #: IPv4 wildcard is published as localhost, and every other host is written as it is.
 _PUBLISHED_BASE_URLS = [

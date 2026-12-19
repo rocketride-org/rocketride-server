@@ -35,7 +35,7 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
   empty config, `{}`: it declares no `type`, so write none there.
 - **Missing LLM model.** LLM nodes select their model with `model`: `{ "model": "gpt-5" }`
   (omitted, the schema's default model runs). Their key is not config but a
-  connection, chosen for the node in Settings > Agent Connections (`list_integrations` over MCP).
+  connection, chosen for the node in Settings > Agent Connections (`describe_component` over MCP gives the setup steps).
   Read the schema's `model` field for the models it offers.
 - **Guessing field names.** Fetch the schema; e.g. LLM token limit is `modelTotalTokens`, not
   `max_tokens`. Selector keys and their values are provider-specific.

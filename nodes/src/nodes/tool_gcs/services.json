@@ -2,6 +2,7 @@
 	"title": "Google Cloud Storage",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_gcs://",
+	"permission": "write",
 	"classType": ["tool"],
 	"capabilities": ["noremote", "invoke"],
 	"register": "filter",

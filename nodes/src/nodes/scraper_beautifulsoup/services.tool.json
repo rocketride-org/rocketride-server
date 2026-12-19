@@ -2,6 +2,7 @@
 	"title": "Web Scraper",
 	"version": "1.0.0",
 	"protocol": "rocketride.scraper_beautifulsoup://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

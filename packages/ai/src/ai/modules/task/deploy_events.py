@@ -105,9 +105,12 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
     # What its served versions need, recomputed whole: every deploy, publish,
     # review and build change reaches this event (R76 gap 1). Its own task: the
     # broadcast below never waits for a registry read, and never raises for it
+    from .search_index import schedule_pipe_update
     from .served_requirements import schedule_serve_change
 
     schedule_serve_change(org_id, project_id, action)
+    # The search index's rows of a pipe follow what it serves the same way (nodes and apps are skipped)
+    schedule_pipe_update(org_id, project_id, team_id, action)
     try:
         # Local import: rocketride is the client SDK package — imported
         # lazily so module import never depends on it.

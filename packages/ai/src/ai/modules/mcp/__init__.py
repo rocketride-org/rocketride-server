@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from starlette.routing import Mount, Route
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from mcp.server.transport_security import TransportSecuritySettings
 
 from ai.constants import CONST_DEFAULT_WEB_HOST, CONST_DEFAULT_WEB_PORT
 from ai.web import oauth_resource, openai_apps_challenge
@@ -19,6 +20,7 @@ from ai.web import oauth_resource, openai_apps_challenge
 from . import apps as apps_mod
 from . import auth
 from . import identity
+from . import ratelimit
 from .apps import origin_of
 from .engine import client_transport, http_base_url, make_engine_client
 from .handlers import build_mcp_server
@@ -216,9 +218,8 @@ def _base_url_from_uri(uri: str) -> str:
     """Normalize a configured ``rocketride_uri`` to its HTTP(S) origin.
 
     The same ``http_base_url`` as ``WsEngineClient.base_url`` (``https`` when
-    the client connects with TLS, ``http`` otherwise, no trailing slash) but
-    from the raw configured string, so callers that only need the origin --
-    not a connected client -- don't have to build one.
+    the client connects with TLS, ``http`` otherwise, no trailing slash), from
+    the raw configured string so callers that only need the origin don't build a client.
     """
     return http_base_url(uri or '')
 
@@ -496,7 +497,7 @@ def _resolve_engine_uri(config: Dict[str, Any], bind_host: str, bind_port: int) 
 
     The single source for this value: the shared and per-caller engine
     clients and the widget CSP origin derive from what this returns. The
-    user-facing upload/dropper links do not: they name this server's own
+    user-facing upload links do not: they name this server's own
     origin (``_resolve_mcp_origin``). Rules, first match wins:
 
     1. ``explicit`` -- ``config['rocketride_uri']`` or env ``RR_MCP_ENGINE_URI``,
@@ -586,8 +587,8 @@ def _resolve_engine_uri(config: Dict[str, Any], bind_host: str, bind_port: int) 
 def _resolve_mcp_origin(bind_host: str, bind_port: int) -> Tuple[str, str]:
     """Resolve THIS MCP server's own public HTTP(S) origin.
 
-    The dropper widget's upload route (``apps.UPLOAD_PATH``) is served by this
-    server and its nonce lives in this server's task tracker, so the links the
+    The upload route (``apps.UPLOAD_PATH``) is served by this server and its
+    links live in this server's registry, so the links the
     tools hand out must name this origin -- never the engine the tools talk
     to (``_resolve_engine_uri``), which is another host whenever
     ``rocketride_uri`` is explicit. The rules mirror that function's
@@ -604,7 +605,7 @@ def _resolve_mcp_origin(bind_host: str, bind_port: int) -> Tuple[str, str]:
        ``http://<host>:<port>`` of ``_self_default``, the address the engine
        default takes in the same case. The built-in identifier names
        RocketRide Cloud: an upload link derived from it sent a self-hosted
-       user's files to a server that does not hold the nonce. ``initModule``
+       user's files to a server that does not hold the link. ``initModule``
        logs a warning naming ``MCP_RESOURCE_IDENTIFIER``.
 
     Args:
@@ -638,8 +639,7 @@ def _warn_defaulted_addresses(engine_uri: str, engine_uri_rule: str, mcp_origin:
 
     - The engine address is a default. This server's own origin is then the
       same default (both come from ``_self_default``), so one sentence covers
-      the upload links (own origin), the file-drop page and the widget
-      addresses (engine address).
+      the upload links (own origin) and the widget addresses (engine address).
     - The engine address is explicit and only this server's own origin is a
       default: the upload links alone are affected.
 
@@ -652,7 +652,7 @@ def _warn_defaulted_addresses(engine_uri: str, engine_uri_rule: str, mcp_origin:
     if engine_uri_rule in _LISTENING_DEFAULTS:
         logger.warning(
             'MCP engine address defaulted to %s because neither RR_MCP_ENGINE_URI nor MCP_RESOURCE_IDENTIFIER is set. '
-            'Upload links, the file-drop page and widget addresses use that address, so they work only for clients '
+            'Upload links and widget addresses use that address, so they work only for clients '
             'that can reach it. Set MCP_RESOURCE_IDENTIFIER to the address clients on other machines use to reach '
             'this engine (RR_MCP_ENGINE_URI moves the engine address alone; upload links follow '
             'MCP_RESOURCE_IDENTIFIER).',
@@ -770,8 +770,8 @@ def _log_bind_mode(bind_host: str, local_engine: bool, host_configured: bool) ->
     ``auth.is_loopback_bind`` judges the CONFIGURED host by name, and the
     fallback that host defaults to is ``CONST_DEFAULT_WEB_HOST`` --
     ``'localhost'``. A deployment that never sets ``host`` therefore lands in
-    local mode: the dev bypass becomes available, ``send_files`` is listed
-    (host-filesystem access), and engine clients forward this process's SDK
+    local mode: the dev bypass becomes available, ``upload_file`` may download
+    from any address, and engine clients forward this process's SDK
     env as the caller's env. None of that is visible from behaviour until
     something goes wrong, so it is stated outright in the first lines of the
     log instead.
@@ -788,13 +788,14 @@ def _log_bind_mode(bind_host: str, local_engine: bool, host_configured: bool) ->
     shown = bind_host or '<unset/bind-all>'
     if local_engine:
         logger.info(
-            'MCP bind mode: local/loopback (host=%s) -- MCP_DEV_NO_AUTH bypass available, send_files listed '
-            '(host filesystem), engine SDK env forwarded as caller env',
+            'MCP bind mode: local/loopback (host=%s) -- MCP_DEV_NO_AUTH bypass available, upload_file downloads '
+            'from any address, engine SDK env forwarded as caller env',
             shown,
         )
     else:
         logger.info(
-            'MCP bind mode: public/deployed (host=%s) -- MCP_DEV_NO_AUTH bypass refused, send_files not listed, '
+            'MCP bind mode: public/deployed (host=%s) -- MCP_DEV_NO_AUTH bypass refused, upload_file downloads '
+            'from public addresses only, '
             'no engine SDK env forwarded to callers',
             shown,
         )
@@ -804,6 +805,29 @@ def _log_bind_mode(bind_host: str, local_engine: bool, host_configured: bool) ->
             'deployed engine, set host explicitly: it is currently granting local-engine privileges.',
             CONST_DEFAULT_WEB_HOST,
         )
+
+
+def _transport_security(local_engine: bool, mcp_origin: str) -> Optional[TransportSecuritySettings]:
+    """The ``Host`` and ``Origin`` checks against DNS rebinding, for an engine bound to loopback.
+
+    A local engine answers only to loopback names and its own public origin (on any port: a
+    client may reach it through a local proxy or tunnel). A browser page whose name was rebound
+    to 127.0.0.1 sends its own ``Host`` and ``Origin``, so the transport refuses it (421 or 403).
+    A deployed engine is reached under names this process does not know (its public host, its
+    cluster name), and every call needs a bearer credential a rebound page never has, so its
+    checks are left off.
+    """
+    if not local_engine:
+        return None
+    names = ('127.0.0.1', 'localhost', '[::1]')
+    own = urlsplit(mcp_origin)
+    hosts = [*names, *(f'{name}:*' for name in names), own.netloc]
+    origins = [
+        *(f'{scheme}://{name}' for scheme in ('http', 'https') for name in names),
+        *(f'{scheme}://{name}:*' for scheme in ('http', 'https') for name in names),
+        f'{own.scheme}://{own.netloc}',
+    ]
+    return TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins)
 
 
 def initModule(server: 'Any', config: Dict[str, Any]) -> None:
@@ -881,35 +905,29 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
             RuntimeError: when the engine URI is cleartext and addresses a
                 non-loopback host (see ``_refuse_cleartext_engine_uri``).
         """
-        # Resolved on a known port already: the same values for every caller
         if addresses:
             return addresses
 
-        # Both addresses on the port the server listens on (0 before a port-0 server binds)
         port = _listening_port(server, bind_port)
         engine_uri, engine_uri_rule = _resolve_engine_uri(config, bind_host, port)
-        # This server's own origin: where the dropper's nonce route is served and
+        # This server's own origin: where the upload route is served and
         # where its links point (apps.py); the engine may be another host.
         mcp_origin, mcp_origin_rule = _resolve_mcp_origin(bind_host, port)
         current = {'engine_uri': engine_uri, 'engine_origin': _base_url_from_uri(engine_uri), 'mcp_origin': mcp_origin}
 
-        # Not bound yet: nothing is kept, and nothing naming port 0 is logged
         if not port:
             return current
 
-        # Logged once, with the port clients will reach
         logger.info('MCP engine URI: %s (%s)', _redacted_uri(engine_uri), engine_uri_rule)
         logger.info('MCP own origin: %s (%s)', mcp_origin, mcp_origin_rule)
         _warn_defaulted_addresses(engine_uri, engine_uri_rule, mcp_origin, mcp_origin_rule)
         addresses.update(current)
         return addresses
 
-    # A configured port is resolved and logged now; on port 0 this runs the cleartext refusal alone
     resolved_addresses()
     if not addresses:
         logger.info('MCP engine URI and own origin: resolved on the first request, once the port 0 bind is known')
 
-    # Every client the factory builds reads the engine URI as it stands when it is built
     engine_factory = _make_engine_factory(
         {**config, 'local_engine': local_engine}, lambda: resolved_addresses()['engine_uri']
     )
@@ -924,6 +942,15 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
     # ------------------------------------------------------------------
     ui_domain = _resolve_ui_domain()
     logger.info('MCP widget domain for ChatGPT: %s', ui_domain or 'not set')
+    # Per-account rate limits, read once here. Every mount shares these two windows, so one account
+    # has one budget per engine process.
+    limits = ratelimit.limits_from_env(local_engine)
+    logger.info(
+        'MCP rate limit per account: %d requests and %d tool calls a minute (0 is no limit)',
+        limits.requests_per_minute,
+        limits.calls_per_minute,
+    )
+    request_window = ratelimit.SlidingWindow(limits.requests_per_minute)
     mcp_server = build_mcp_server(
         engine_factory,
         task_registry,
@@ -931,6 +958,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         mcp_origin=lambda: resolved_addresses()['mcp_origin'],
         local_engine=local_engine,
         ui_domain=ui_domain,
+        call_limiter=ratelimit.SlidingWindow(limits.calls_per_minute),
     )
 
     session_manager = StreamableHTTPSessionManager(
@@ -938,6 +966,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         event_store=None,
         json_response=False,
         stateless=True,
+        security_settings=_transport_security(local_engine, resolved_addresses()['mcp_origin']),
     )
 
     # ------------------------------------------------------------------
@@ -954,18 +983,16 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
     # MCP project, or it does not reach the session manager. Static API keys
     # and credential-less dev requests pass straight through — see auth.py.
     #
-    # The dropper widget's upload door (apps.UPLOAD_PATH, plan 3.7) is the
-    # ONE sanctioned public descendant of /mcp, and it goes onto the router
-    # BEFORE the Mount so the router reaches it first: a request to it never
-    # arrives at handle_mcp. It is public because the widget carries no
-    # credential -- the one-time nonce in the path is the authorization, and
-    # the route checks it itself. _refuse_existing_claimants ran above, so a
-    # second initModule on the same server still trips on this route.
+    # The upload door every upload_file link points at (apps.UPLOAD_PATH,
+    # plan 4.4) is the ONE sanctioned public descendant of /mcp, and it goes
+    # onto the router BEFORE the Mount so the router reaches it first: a
+    # request to it never arrives at handle_mcp. It is public because the
+    # request carries no credential -- the single-use link in the path is the
+    # authorization, and the route checks it itself. _refuse_existing_claimants
+    # ran above, so a second initModule on the same server still trips on this route.
     # ------------------------------------------------------------------
     if hasattr(server, 'add_route'):
-        apps_mod.register_upload_route(
-            server, engine_factory, task_registry, lambda: resolved_addresses()['mcp_origin']
-        )
+        apps_mod.register_upload_route(server, engine_factory, task_registry)
 
     async def _reject(send: Any, message: str) -> None:
         """Send a 401 carrying the discovery challenge, in raw ASGI."""
@@ -982,6 +1009,26 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
                             'latin-1'
                         ),
                     ),
+                    (b'content-length', str(len(body)).encode()),
+                ],
+            }
+        )
+        await send({'type': 'http.response.body', 'body': body})
+
+    async def _too_many(send: Any, wait: int) -> None:
+        """Send a 429 with Retry-After for an account over its request limit, in raw ASGI."""
+        message = (
+            f'This account reached its limit of {ratelimit.plural(request_window.limit, "request")} a minute to '
+            f'RocketRide, so this request did not go through. Try again in {ratelimit.plural(wait, "second")}.'
+        )
+        body = json.dumps({'error': message, 'retry_after': wait}).encode()
+        await send(
+            {
+                'type': 'http.response.start',
+                'status': 429,
+                'headers': [
+                    (b'content-type', b'application/json'),
+                    (b'retry-after', str(wait).encode()),
                     (b'content-length', str(len(body)).encode()),
                 ],
             }
@@ -1011,8 +1058,16 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         # the per-request caller identity — presence of mcp_credential alone
         # does not imply an authorized request (auth.authorize stashes it on
         # rejected requests too, but those never reach here).
+        # Counted only after sign-in, so a refused request builds no engine client.
+        key = ratelimit.account_key(scope)
+        wait = request_window.check(key) if key is not None else None
+        if wait is not None:
+            await _too_many(send, wait)
+            return
+
         caller_auth = identity.credential_from_scope(scope)
         auth_token = identity.CALLER_AUTH.set(caller_auth)
+        key_token = identity.CALLER_KEY.set(key)
         # Bind the bucket to a local name and pass THAT object to .set() --
         # draining `bucket` below (rather than calling REQUEST_CLIENTS.get()
         # again) means a downstream .set() (e.g. a nested/re-entrant call
@@ -1049,6 +1104,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
                 identity.MCP_ORIGIN.reset(origin_token)
                 identity.REQUEST_CLIENTS.reset(clients_token)
                 identity.CALLER_AUTH.reset(auth_token)
+                identity.CALLER_KEY.reset(key_token)
             if pending is not None:
                 raise pending
 

@@ -10,6 +10,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "rocketride.graph_falkordb://",
+	"permission": "destructive",
 	//
 	// Required:
 	//		Class type of the node - what it does. It is both a graph database

@@ -2,6 +2,7 @@
 	"title": "OpenSearch",
 	"version": "1.0.0",
 	"protocol": "rocketride.opensearch://",
+	"permission": "destructive",
 	"classType": ["store"],
 	"capabilities": [],
 	"register": "filter",

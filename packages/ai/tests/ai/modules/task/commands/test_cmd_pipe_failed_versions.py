@@ -27,6 +27,7 @@ pipe door refuses to point ``@me``, a team or ``@org`` at it, as it refuses
 the store, and the run-now of a deployment that names it starts nothing.
 """
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -35,7 +36,7 @@ import pytest
 import ai.modules.task.commands.cmd_deploy as cmd_mod
 import ai.modules.task.commands.cmd_pipe as pipe_mod
 
-from .test_cmd_deploy import _account_info, _make_conn
+from .test_cmd_deploy import ARTIFACT_PATH, HAS_README, README, _account_info, _make_conn, _store_readme
 
 
 @pytest.fixture
@@ -53,7 +54,7 @@ def rail(monkeypatch):
         review_ladder=True,
         deployments_deploy=AsyncMock(return_value=dep),
         deployments_get=AsyncMock(return_value=dep),
-        deployments_versions=AsyncMock(return_value=[{'version': 1, 'state': 'private'}]),
+        deployments_versions=AsyncMock(return_value=[{'version': 1, 'state': 'private', **HAS_README}]),
         deployments_artifact=AsyncMock(
             return_value={'schema': 2, 'project_id': 'proj-1', 'components': [{'id': 's1'}]}
         ),
@@ -63,6 +64,7 @@ def rail(monkeypatch):
     # Each command module binds `account` itself: patch both so either mixin reads the stub
     monkeypatch.setattr(cmd_mod, 'account', stub)
     monkeypatch.setattr(pipe_mod, 'account', stub)
+    asyncio.run(_store_readme(ARTIFACT_PATH, README))
     return stub
 
 
@@ -77,7 +79,7 @@ class TestPointingAtAFailedVersion:
     @pytest.mark.asyncio
     @pytest.mark.parametrize('target', ['@me', '=team/team-1', '@org'])
     async def test_no_internal_rung_is_pointed_at_a_failed_version(self, rail, target):
-        rail.deployments_versions.return_value = [{'version': 1, 'state': 'failed'}]
+        rail.deployments_versions.return_value = [{'version': 1, 'state': 'failed', **HAS_README}]
         conn = _make_conn(_admin())
         with pytest.raises(ValueError, match='Version 1 of acme.proj-1 failed processing'):
             await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': target})
@@ -87,7 +89,7 @@ class TestPointingAtAFailedVersion:
     @pytest.mark.parametrize('state', ['private', 'submit', 'ready', 'rejected'])
     @pytest.mark.parametrize('target', ['@me', '=team/team-1', '@org'])
     async def test_an_internal_rung_takes_any_version_that_did_not_fail(self, rail, target, state):
-        rail.deployments_versions.return_value = [{'version': 1, 'state': state}]
+        rail.deployments_versions.return_value = [{'version': 1, 'state': state, **HAS_README}]
         conn = _make_conn(_admin())
         await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': target})
         rail.deployments_deploy.assert_awaited_once()
@@ -98,7 +100,7 @@ class TestRunningAFailedVersionNow:
     async def test_run_now_refuses_a_deployment_on_a_failed_version(self, rail, monkeypatch):
         dispatch = AsyncMock(return_value='=control/c0ffee00c0ffee00c0ffee00c0ffee00')
         monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatch)
-        rail.deployments_versions.return_value = [{'version': 1, 'state': 'failed'}]
+        rail.deployments_versions.return_value = [{'version': 1, 'state': 'failed', **HAS_README}]
         conn = _make_conn(_account_info())
         with pytest.raises(ValueError, match='Version 1 of acme.proj-1 failed to deploy and is never run'):
             await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 's1', 'teamId': '=team/team-1'})

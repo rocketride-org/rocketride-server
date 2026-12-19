@@ -2,6 +2,7 @@
 	"title": "GitHub",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_github://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

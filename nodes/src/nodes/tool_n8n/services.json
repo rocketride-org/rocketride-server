@@ -2,6 +2,7 @@
 	"title": "n8n",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_n8n://",
+	"permission": "destructive",
 	"classType": ["data", "tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

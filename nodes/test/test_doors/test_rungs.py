@@ -519,6 +519,10 @@ async def rig(tmp_path_factory):
 
         # Step 4: one version per pipe, deployed to @me and pointed at by each rung it may reach
         folder = tmp_path_factory.mktemp('test_doors')
+        # A pipe goes live only with a real README
+        (folder / 'README.md').write_text(
+            '# Doors probe\n\nCalls each door and reports what it saw.\n', encoding='utf-8'
+        )
         for pipe in Rig.DEPLOYED:
             pipe_path = folder / f'{pipe}.pipe'
             pipe_path.write_text(json.dumps(probe.pipes[pipe], indent=2), encoding='utf-8')

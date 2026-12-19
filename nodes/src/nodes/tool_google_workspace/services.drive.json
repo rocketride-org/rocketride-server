@@ -2,6 +2,7 @@
 	"title": "Google Drive",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_drive://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

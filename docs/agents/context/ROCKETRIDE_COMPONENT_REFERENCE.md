@@ -385,7 +385,7 @@ Replace `"rocketride.chat"` with the source's full name, the same value as its `
 
 ### LLM Nodes
 
-The `model` field selects the model. A node whose schema has a `credentials` block (`llm_openai`, `llm_anthropic` and the other converted providers) holds no key: its key is the connection chosen for the node in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps), and with none chosen the run is refused. Validate refuses an `apikey` written for such a node. Read the schema file for available models.
+The `model` field selects the model. A node whose schema has a `credentials` block (`llm_openai`, `llm_anthropic` and the other converted providers) holds no key: its key is the connection chosen for the node in Settings > Agent Connections (over MCP, `describe_component` gives the setup steps), and with none chosen the run is refused. Validate refuses an `apikey` written for such a node. Read the schema file for available models.
 
 ```json
 "config": { "model": "gpt-4o" }
@@ -510,14 +510,14 @@ Never put a key in `.env` or any other file: validate's `credentials[]` reports,
 
 **A field a credential scope reads is always written in.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in. A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the node checks each call's collection against that list instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
 
-**For MCP callers**: the `list_integrations` tool reports per-node credential
-readiness. A node that runs on a connection (a `credentials` block) reports
+**For MCP callers**: the `describe_component` function reports a node's
+credential readiness in its `credentials` field. A node that runs on a connection (a `credentials` block) reports
 `connected`/`available`/`unconfirmed`/`unavailable here` with its `connection`
 type: the user adds one in Settings > Agent Connections and chooses it for the
 node; the `config` takes no key for it. A node that takes its secret in its own
 setting reports `set on the node`, and its `setup.settings` names each secret
 setting by `title` and `path`: the secret is written in the node's config.
-`list_integrations` returns no secret value, and no reply proposes a
+`describe_component` returns no secret value, and no reply proposes a
 placeholder: nothing fills a `${...}` in a pipeline.
 
 ---

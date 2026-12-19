@@ -58,6 +58,9 @@ from ai.common.node_summary import secret_fields
 
 logger = logging.getLogger(__name__)
 
+# The SDK sets no deadline of its own; a read the engine accepts but never answers would hang the call.
+DEFAULT_TIMEOUT_SECONDS = 30
+
 #: The readiness of a node that runs on a keyring connection (see the module docstring).
 CONNECTED = 'connected'
 AVAILABLE = 'available'
@@ -347,6 +350,8 @@ def _usable_by_type(records: Any, kinds: Iterable[str], home_team: Optional[str]
 async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
     """Read which of ``kinds`` this server serves and the caller's usable connections of each.
 
+    ``client`` is the caller's Python SDK client.
+
     One ``credentials.types`` read, then, when a type the call needs is
     served, one unfiltered ``credentials.list`` and one ``credentials.context``
     (for the home team), concurrently: three round trips at most, whatever
@@ -355,11 +360,8 @@ async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
     has the deadline every tool's engine call has: the SDK sets none, and a
     request the engine accepts but never answers would hang the tool.
     """
-    # Imported here: the tools package imports this module
-    from .tools._common import DEFAULT_TIMEOUT_SECONDS
-
     try:
-        types = await asyncio.wait_for(client.credential_types(), timeout=DEFAULT_TIMEOUT_SECONDS)
+        types = await asyncio.wait_for(client.credentials.types(), timeout=DEFAULT_TIMEOUT_SECONDS)
         if not isinstance(types, list):
             # Anything but a list says nothing about what is served; reading
             # it as an empty list would call every type unavailable here
@@ -386,8 +388,8 @@ async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
         # when one read fails, so a deadline around the gather would stop
         # bounding the read still waiting
         records, context = await asyncio.gather(
-            asyncio.wait_for(client.credential_list(), timeout=DEFAULT_TIMEOUT_SECONDS),
-            asyncio.wait_for(client.credential_context(), timeout=DEFAULT_TIMEOUT_SECONDS),
+            asyncio.wait_for(client.credentials.list(), timeout=DEFAULT_TIMEOUT_SECONDS),
+            asyncio.wait_for(client.credentials.context(), timeout=DEFAULT_TIMEOUT_SECONDS),
         )
         usable: Dict[str, Optional[tuple]] = dict(_usable_by_type(records, wanted, _home_team(context)))
     except Exception as exc:  # noqa: BLE001 - any failure means "unknown", not "empty"

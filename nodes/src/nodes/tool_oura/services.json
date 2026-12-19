@@ -2,6 +2,7 @@
 	"title": "Oura",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_oura://",
+	"permission": "read",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

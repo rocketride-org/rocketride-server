@@ -17,7 +17,9 @@ tenacity<9.2
 nvidia-ml-py
 croniter
 filetype
-mcp>=2.0.0,<3
+mcp>=2.2,<3
+# The MCP function table, operations.yaml (ai/modules/mcp/functions.py)
+pyyaml
 
 # JWT for /task/fetch capability tokens (ai/modules/task/fetch.py) and the
 # local file-store URL signer (ai/account/file_store.py). Declared here, not
