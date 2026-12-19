@@ -1122,6 +1122,7 @@ class AppBuildWorker:
         # can tick the card's final word.
         feed = _BuildFeed(self._server, org_id, app_id, version)
         log_parts: List[str] = []
+        log_written = False
         job_dir = ''
         try:
             # realpath is LOAD-BEARING (not hygiene): a short-path (8.3)
@@ -1132,6 +1133,8 @@ class AppBuildWorker:
                 tempfile.mkdtemp(prefix=f'app-build-{os.getpid()}-{app_id}-v{version}-', dir=_scratch_root())
             )
             await self._build(org_id, app_id, version, entry, artifact, content_root, job_dir, build, log_parts, feed)
+            log_written = True
+            await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
             build.update({'status': 'ok', 'phase': 'harvest', 'endedAt': time.time()})
             build.pop('errors', None)
             await self._stamp(org_id, app_id, version, build)
@@ -1142,8 +1145,9 @@ class AppBuildWorker:
         except (BuildFailure, asyncio.TimeoutError) as exc:
             # USER-visible failure (compile errors, timeout): terminal for
             # this attempt set — recovery is redeploy-to-fix. The error
-            # DETAIL rides build.log's failure tail (written in finally),
-            # never the DB: metadata.build carries status/phase/times only.
+            # DETAIL rides build.log's failure tail (written before the
+            # terminal stamp), never the DB: metadata.build carries
+            # status/phase/times only.
             if isinstance(exc, asyncio.TimeoutError):
                 phase = str(build.get('phase') or 'build')
                 errors = [{'phase': phase, 'message': f'{phase} timed out after {_PHASE_TIMEOUTS.get(phase, 0)}s'}]
@@ -1153,6 +1157,8 @@ class AppBuildWorker:
                 f'== failed ({phase}) ==\n'
                 + '\n'.join(f'[{e.get("phase", phase)}] {e.get("message", "")}' for e in errors[:_MAX_ERRORS])
             )
+            log_written = True
+            await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
             await self._stamp(org_id, app_id, version, build)
@@ -1173,6 +1179,8 @@ class AppBuildWorker:
             # passes through — shutdown must not mark rows failed.)
             phase = exc.phase if isinstance(exc, BuildInfraFailure) else str(build.get('phase') or 'build')
             if attempt < _MAX_ATTEMPTS:
+                log_written = True
+                await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
                 build.update({'status': 'queued', 'phase': phase})
                 await self._stamp(org_id, app_id, version, build)
                 await feed.flush()
@@ -1180,6 +1188,8 @@ class AppBuildWorker:
                 debug(f'[app_build] {app_id} v{version}: infra failure in {phase}, requeued: {exc}')
                 return True
             log_parts.append(f'== failed ({phase}) ==\n{str(exc)[:_MAX_ERROR_CHARS]}')
+            log_written = True
+            await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
             await self._stamp(org_id, app_id, version, build)
@@ -1188,10 +1198,12 @@ class AppBuildWorker:
             error(f'[app_build] {app_id} v{version}: infra failure (attempts exhausted): {exc}')
             return False
         finally:
-            # Durable full log beside the artifacts — success and failure
-            # alike, with the scratch paths scrubbed before the bytes leave
-            # this process (the log is served to the developer).
-            await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+            # Durable full log beside the artifacts — written before each
+            # status stamp above so a delete racing the terminal stamp never
+            # gets outlived by a late build.log; still flushed here on
+            # BaseException (e.g. shutdown cancel).
+            if not log_written:
+                await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
             if job_dir:
                 _rmtree(job_dir)
 

@@ -1035,3 +1035,38 @@ async def test_exec_streams_lines_live():
     assert code == 0
     assert seen == ['alpha', 'beta']
     assert 'alpha' in out and 'beta' in out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fail_typecheck', [False, True])
+async def test_job_writes_build_log_before_terminal_stamp(monkeypatch, build_store, toolchain, fail_typecheck):
+    """R08-C04-10-b2: build.log must be written before the terminal status stamp
+    so a delete racing the ok/failed stamp removes it instead of being outlived by a late write.
+    """
+    import shutil
+
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    if fail_typecheck:
+        fake.typecheck_exit = 2
+        fake.typecheck_out = "src/App.tsx(1,1): error TS2322: nope"
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    orig_set_build = account_singleton.deployments_set_build
+    log_existed_at_terminal = []
+
+    async def delete_on_terminal(org_id, app_id, version, build):
+        await orig_set_build(org_id, app_id, version, build)
+        if build.get('status') in ('ok', 'failed'):
+            log_existed_at_terminal.append((home / 'build.log').is_file())
+            shutil.rmtree(home, ignore_errors=True)
+
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', delete_on_terminal)
+
+    await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1)
+
+    assert log_existed_at_terminal == [True]
+    assert not home.exists()
