@@ -98,6 +98,7 @@ class DASHBOARD_TASK(TypedDict, total=False):
     completedCount: int  # Items completed so far
     rateCount: int  # Current processing rate (items/sec)
     rateSize: int  # Current processing rate (bytes/sec)
+    awaitingRequestAfterRestart: bool  # True while a moved control awaits its next request after restart()
 
 
 class DASHBOARD_RESPONSE(TypedDict):

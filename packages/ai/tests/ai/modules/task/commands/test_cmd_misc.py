@@ -3209,3 +3209,80 @@ async def test_on_rrext_validate_names_a_number_json_cannot_hold_inside_a_note(m
     body = await _validate_body(monkeypatch, {'pipeline': {'schema': 2, 'components': [hook, note]}})
 
     assert [e for e in body.get('errors') or [] if 'annotation_1: config.width' in str(e.get('message'))], body
+
+
+@pytest.mark.asyncio
+async def test_dashboard_and_list_tasks_carry_awaiting_request_after_restart(monkeypatch):
+    """A control moved by restart() keeps awaitingRequestAfterRestart on wire rows and counts as active."""
+    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
+
+    caller = SimpleNamespace(
+        userId='user-1',
+        auth='ak_caller',
+        userToken='ak_caller_secret_token',
+        organization={'id': 'org-1', 'permissions': ['task.monitor'], 'teams': []},
+    )
+
+    def _make_ctrl(cid, status_dict, engine_state='running'):
+        return SimpleNamespace(
+            id=cid,
+            key=f'dev.user-1.{cid}',
+            address=cid,
+            userId='user-1',
+            teamId=None,
+            source='webhook_1',
+            project_id=cid.split('.')[1],
+            run_kind='dev',
+            owner_kind='user',
+            owner_id='user-1',
+            pinned_version=None,
+            provider='rocketride.webhook',
+            ttl=600,
+            idle_seconds=lambda: 5.0,
+            engine_state=engine_state,
+            status_view=lambda d=status_dict: dict(d),
+            task=SimpleNamespace(get_status=lambda: SimpleNamespace()),
+            launch_type=SimpleNamespace(value='EXECUTE'),
+        )
+
+    moved = _make_ctrl(
+        'acme.moved.webhook_1',
+        {
+            'name': 'moved',
+            'completed': True,
+            'exitCode': 0,
+            'state': 6,
+            'status': 'Stopped',
+            'awaitingRequestAfterRestart': True,
+        },
+        engine_state='stopped',
+    )
+    done = _make_ctrl(
+        'acme.done.webhook_1',
+        {'name': 'done', 'completed': True, 'exitCode': 0, 'state': 5, 'status': 'Completed'},
+        engine_state='stopped',
+    )
+    running = _make_ctrl(
+        'acme.run.webhook_1',
+        {'name': 'run', 'completed': False, 'state': 3, 'status': 'Running', 'startTime': 950.0},
+        engine_state='running',
+    )
+
+    server = MagicMock()
+    server._task_control = {c.key: c for c in (moved, done, running)}
+    server._connections = {}
+    server._server = SimpleNamespace(_startTime=900.0)
+
+    conn = _make_conn(account_info=caller, server=server)
+    dash = (await MiscCommands.on_rrext_dashboard(conn, {}))['body']
+    by_id = {t['id']: t for t in dash['tasks']}
+
+    assert by_id['acme.moved.webhook_1']['awaitingRequestAfterRestart'] is True
+    assert 'awaitingRequestAfterRestart' not in by_id['acme.done.webhook_1']
+    assert 'awaitingRequestAfterRestart' not in by_id['acme.run.webhook_1']
+    assert dash['overview']['activeTasks'] == 2
+
+    listed = (await MiscCommands.on_rrext_list_tasks(conn, {}))['body']
+    listed_by_id = {t['id']: t for t in listed['rows']}
+    assert listed_by_id['acme.moved.webhook_1']['awaitingRequestAfterRestart'] is True
+    assert 'awaitingRequestAfterRestart' not in listed_by_id['acme.done.webhook_1']
