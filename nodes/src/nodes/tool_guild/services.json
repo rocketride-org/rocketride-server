@@ -23,7 +23,8 @@
 			"title": "Guild Base URL",
 			"default": "https://app.guild.ai",
 			"minLength": 1,
-			"description": "Base URL of the Guild API. Leave as the default for Guild Cloud; override only for an enterprise or self-hosted deployment."
+			"description": "Base URL of the Guild API. Leave as the default for Guild Cloud; override only for an enterprise or self-hosted deployment.",
+			"connectionOwned": "tool_guild runs on a Guild connection, so its endpoint is the connection's; clear the node's Guild Base URL (or set it back to https://app.guild.ai), and set a custom endpoint on the connection"
 		},
 		"tool_guild.apiKeyId": {
 			"type": "string",
