@@ -3253,3 +3253,17 @@ class TestRunEnvironment:
         monkeypatch.setattr(depends, '_stop_heartbeat', stop)
         monkeypatch.setattr(depends, 'bootstrap', lambda: events.append(('bootstrap', bool(run.held))))
         return events
+
+
+def test_combine_requirements_strips_leading_utf8_bom(tmp_path):
+    """A leading UTF-8 BOM in a requirements file is stripped so uv never sees mid-file U+FEFF."""
+    req = tmp_path / 'requirements.txt'
+    req.write_bytes(b'\xef\xbb\xbf# comment\nrequests==2.32.0\n')
+    out = tmp_path / 'combined.txt'
+
+    depends._combine_requirements([str(req)], str(out))
+
+    text = out.read_text(encoding='utf-8')
+    assert '\ufeff' not in text
+    assert '# comment\nrequests==2.32.0\n' in text
+    assert depends._file_lines(str(req)) == ['requests==2.32.0']

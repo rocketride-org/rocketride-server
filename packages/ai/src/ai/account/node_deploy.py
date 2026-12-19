@@ -230,8 +230,11 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
         if re.fullmatch(r'(requirement[^/]*|overrides)\.txt', base, re.IGNORECASE):
             if folder:
                 raise NodePackageInvalid(f'{name}: requirements go at the top of the node, where the run solves them')
-            for line in _text(archive, entry, name).splitlines():
-                if _UNSAFE_REQUIREMENT.search(line.split('#', 1)[0]):
+            text = _text(archive, entry, name)
+            if text.startswith('\ufeff'):
+                text = text[1:]
+            for line in text.splitlines():
+                if '\ufeff' in line or _UNSAFE_REQUIREMENT.search(line.split('#', 1)[0]):
                     raise NodePackageInvalid(f'{name}: {line.strip()!r} is not a package name')
         # A module the engine imports by name that does not compile fails every run: compiled here, never run
         elif name in _ENGINE_IMPORTED_MODULES:
