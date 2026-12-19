@@ -2670,11 +2670,13 @@ class TestRunEnvironment:
         assert install.lines == ['pyjwt==2.0.0']
 
     def test_a_nodes_file_installs_the_moved_base_packages_first_then_its_own_closure(self, run):
-        """After a joint resolve, a node's depends() resolves under the run's constraints: the moved base
-        packages, then the file's closure, both into the run's folder and with the engine's lock released.
+        """After a joint resolve, a node's depends() reuses the already-compiled moved-base closure
+        instead of recompiling moved.txt, then resolves its own file closure into the run's folder
+        with the engine's lock released.
         """
         depends.use_environment(str(run.env))
         node_requirements = self._node(run, 'llm_x')
+        second_node = self._node(run, 'llm_y', 'beta>=1.0\n')
         self._installed(run.site, 'pyjwt', '2.13.0')
         run.fail.add('nodes-under-base')
         run.file_pins = 'alpha==2.0\n'
@@ -2683,13 +2685,40 @@ class TestRunEnvironment:
         compiled = len(run.calls)
 
         depends.depends(str(node_requirements))
+        depends.depends(str(second_node))
 
         after = run.calls[compiled:]
-        assert [call.kind for call in after] == ['moved', 'file'], 'the constraints are current: neither is compiled'
+        assert [call.kind for call in after] == ['file', 'file'], 'moved-base closure must not recompile on depends()'
         assert [call.locked for call in after] == [False, False]
-        assert after[1].base_text == self.JOINT_PINS
-        assert [install.lines for install in run.installs] == [['pyjwt==2.0.0'], ['alpha==2.0']]
+        assert after[0].base_text == self.JOINT_PINS
+        assert [install.lines for install in run.installs] == [['pyjwt==2.0.0'], ['alpha==2.0'], ['alpha==2.0']]
         assert run.installs[1].args[run.installs[1].args.index('--target') + 1] == str(run.env / 'site-libs')
+
+    def test_moved_base_recompiles_when_constraints_change(self, run):
+        """If the run's constraints file changes after install_nodes(), _install_moved_base() recompiles."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        self._installed(run.site, 'pyjwt', '2.13.0')
+        self._installed(run.site, 'requests', '2.32.4')
+        run.fail.add('nodes-under-base')
+        run.base_pins = 'pyjwt==2.13.0\nrequests==2.32.4\n'
+        run.joint_pins = 'pyjwt==2.0.0\nrequests==2.32.4\nalpha==2.0\n'
+        depends.install_nodes()
+        self._installed(run.env / 'site-libs', 'pyjwt', '2.0.0')
+        before = len(run.calls)
+
+        # Unchanged constraints -> no recompile
+        depends._install_moved_base(depends.target_dir())
+        assert len(run.calls) == before
+
+        # Updated constraints moving a second base package -> recompiles moved closure
+        (run.env / 'cache' / 'constraints.txt').write_text(
+            'pyjwt==2.0.0\nrequests==2.31.0\nalpha==2.0\n', encoding='utf-8'
+        )
+        run.moved_pins = 'pyjwt==2.0.0\nrequests==2.31.0\n'
+        depends._install_moved_base(depends.target_dir())
+        assert [c.kind for c in run.calls[before:]] == ['moved']
+        assert run.installs[-1].lines == ['requests==2.31.0']
 
     def test_a_failed_install_is_raised_and_run_again_with_the_network_when_the_run_was_offline(self, run, monkeypatch):
         """A uv failure raises 'Failed to install'; from the wheel cache first, it is run once more with the network."""

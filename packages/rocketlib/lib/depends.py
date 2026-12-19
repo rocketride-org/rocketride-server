@@ -2691,12 +2691,42 @@ def _install_moved_base(target: str) -> None:
     if not moved:
         return
     debug(f'  Base packages at other versions for this run: {len(moved)}')
-    moved_path = os.path.join(_run_cache_dir(), 'moved.txt')
+    cache_dir = _run_cache_dir()
+    constraints_path = _get_constraints_path()
+    overrides_path = _get_overrides_path()
+    moved_path = os.path.join(cache_dir, 'moved.txt')
+    closure = os.path.join(cache_dir, 'moved-constraints.txt')
+    hash_file = os.path.join(cache_dir, 'moved-constraints.hash')
+
     # With the indexes the run was resolved from: a moved package may come from another than the default
-    options = _read_pins(_get_constraints_path())[0]
+    options = _read_pins(constraints_path)[0]
+    moved_text = '\n'.join(options + moved) + '\n'
+    key = hashlib.md5(
+        '\0'.join(
+            [
+                moved_text,
+                _file_digest(constraints_path),
+                _file_digest(overrides_path),
+                sys.version,
+            ]
+        ).encode('utf-8')
+    ).hexdigest()
+
+    # Reuse the compiled moved-base closure when inputs are unchanged so subsequent
+    # depends() calls after install_nodes() do not re-run uv pip compile.
+    if os.path.exists(closure) and _load_stored_hash(hash_file) == key:
+        debug('  Moved base closure already compiled for current constraints, reusing')
+        _install_node_pins(closure, target)
+        return
+
+    # Remove any previous hash before overwriting moved-constraints.txt so a failed
+    # compile or install never leaves an old hash paired with a newer closure file.
+    if os.path.exists(hash_file):
+        os.remove(hash_file)
     with open(moved_path, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(options + moved) + '\n')
-    _install_closure(moved_path, _get_constraints_path(), 'moved', target)
+        f.write(moved_text)
+    _install_closure(moved_path, constraints_path, 'moved', target)
+    _save_hash(hash_file, key)
 
 
 def _install_file_closure(requirements_path: str, constraints_path: str, target: str) -> None:
