@@ -27,7 +27,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_kimi import IGlobal as node_global  # noqa: E402
 from llm_kimi import kimi as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_kimi'
+_LOGICAL_TYPE = 'rocketride.llm_kimi'
 _TYPE = 'moonshot'
 _FIELDS = {'apikey': 'sk-test-connection-key', 'region': 'china'}  # gitleaks:allow
 _CONFIG = {'model': 'kimi-k2.6'}

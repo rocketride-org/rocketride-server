@@ -21,11 +21,28 @@ helm install rocketride deploy/helm/rocketride/ --values my-values.yaml
 helm install rocketride deploy/helm/rocketride/ --dry-run --debug
 ```
 
+The default engine image tag is the chart's `appVersion`, the server version of
+the checkout (the root `package.json` `version`), which a release publishes the
+image under. Install from the release tag of the engine you run
+(`git checkout server-v<version>`); from a branch between releases, set
+`engine.image.tag` to an image that exists.
+
 ## Upgrade
 
 ```bash
 helm upgrade rocketride deploy/helm/rocketride/ --values my-values.yaml
 ```
+
+An upgrade replaces the pod, and every `emptyDir` with it: the account file
+store survives only on a PersistentVolumeClaim (`engine.store.persistence.enabled`)
+or an S3 or Azure Blob store, task data (`/opt/data`) does not survive, and
+neither do the saved connections (Settings > Agent Connections): they are in
+`/home/rocketride/.rocketlib/credentials.json` and `credentials.key`, on the
+`home` `emptyDir`, and are lost with the pod unless you mount a persistent
+volume of your own at `/home/rocketride/.rocketlib` (`engine.volumes` and
+`engine.volumeMounts`): a folder inside the claim that uid 1000 made with mode
+700, never the claim's root, which the engine refuses. See "What survives an
+upgrade" in the Kubernetes self-hosting docs for the setup.
 
 ## Uninstall
 
@@ -41,18 +58,20 @@ See [`values.yaml`](values.yaml) for the full list of configurable parameters wi
 
 Key parameters:
 
-| Parameter                        | Default                 | Description                                                    |
-| -------------------------------- | ----------------------- | -------------------------------------------------------------- |
-| `engine.replicaCount`            | `1`                     | Replica count (2+ requires a shared store — see HA Tuning)     |
-| `engine.image.tag`               | `""` (Chart appVersion) | Engine image tag                                               |
-| `engine.resources`               | see values.yaml         | CPU/memory requests and limits                                 |
-| `engine.autoscaling.enabled`     | `false`                 | Enable HPA (also requires a shared store — see HA Tuning)      |
-| `engine.env.RR_STORE_URL`        | unset                   | Shared file store backend; required before scaling past 1 pod  |
-| `engine.sharedStoreConfigured`   | `false`                 | Acknowledge `RR_STORE_URL` injected outside the chart's view   |
-| `engine.service.sessionAffinity` | `None`                  | Set `ClientIP` to pin a client to one pod (stopgap, not a fix) |
-| `engine.existingSecret`          | `""`                    | Name of a pre-existing Secret                                  |
-| `engine.existingSecretChecksum`  | `""`                    | Manual rollout bump for external secret rotation               |
-| `ingress.enabled`                | `false`                 | Expose engine via Ingress                                      |
+| Parameter                          | Default                     | Description                                                    |
+| ---------------------------------- | --------------------------- | -------------------------------------------------------------- |
+| `engine.replicaCount`              | `1`                         | Replica count (2+ requires a shared store — see HA Tuning)     |
+| `engine.image.tag`                 | `""` (Chart appVersion)     | Engine image tag; appVersion is the checkout's server version  |
+| `engine.resources`                 | see values.yaml             | CPU/memory requests and limits                                 |
+| `engine.autoscaling.enabled`       | `false`                     | Enable HPA (also requires a shared store — see HA Tuning)      |
+| `engine.env.RR_STORE_URL`          | the store volume            | Shared file store backend; required before scaling past 1 pod  |
+| `engine.sharedStoreConfigured`     | `false`                     | Acknowledge `RR_STORE_URL` injected outside the chart's view   |
+| `engine.store.mountPath`           | `/var/lib/rocketride/store` | Store volume mount; `RR_STORE_URL` is `filesystem://` + this   |
+| `engine.store.persistence.enabled` | `false` (emptyDir)          | Keep the store volume on a PersistentVolumeClaim               |
+| `engine.service.sessionAffinity`   | `None`                      | Set `ClientIP` to pin a client to one pod (stopgap, not a fix) |
+| `engine.existingSecret`            | `""`                        | Name of a pre-existing Secret                                  |
+| `engine.existingSecretChecksum`    | `""`                        | Manual rollout bump for external secret rotation               |
+| `ingress.enabled`                  | `false`                     | Expose engine via Ingress                                      |
 
 ## Managing Secrets
 
@@ -101,7 +120,7 @@ helm install rocketride deploy/helm/rocketride/ -f deploy/helm/examples/external
 
 ## HA Tuning
 
-**Scaling out requires a shared file store first.** The engine is not stateless: with `RR_STORE_URL` unset it keeps account files on a container-local filesystem path, so every pod would hold its own private copy — a file written through one pod is absent when the next request lands on another. On that same backend the engine also mints a per-process URL-signing key, so signed download URLs issued by one pod return 401 on every other.
+**Scaling out requires a shared file store first.** The engine is not stateless: with `RR_STORE_URL` unset in `engine.env` it keeps account files on the pod's own store volume (`engine.store`), so every pod would hold its own private copy — a file written through one pod is absent when the next request lands on another. On that same backend the engine signs its download URLs itself, and with no `RR_SIGNING_KEY` set each engine process draws its own random key, so signed download URLs issued by one pod return 401 on every other.
 
 Point `RR_STORE_URL` at `s3://` or `azureblob://` (the engine also accepts `azure://` as an alias for the latter) and both problems go away at once: those backends are shared by construction and presign natively, so no signing key is involved. The chart **refuses to render** a multi-replica release without one.
 
@@ -132,10 +151,12 @@ If `RR_STORE_URL` reaches the pods from outside this chart (for example through 
 
 ### Staying on the filesystem backend
 
-A single-replica deployment may keep the default filesystem store. Two things to know:
+A single-replica deployment may keep the default filesystem store: with no `RR_STORE_URL` in `engine.env`, the chart mounts a store volume at `engine.store.mountPath` and sets `RR_STORE_URL=filesystem://<mountPath>`. Two things to know:
 
-- Set `engine.secrets.RR_SIGNING_KEY` explicitly. Without it the engine generates an ephemeral key at startup, so every download URL it has handed out stops verifying as soon as the pod restarts.
-- The chart mounts no PersistentVolume, so the store does not survive a pod restart at all. Mount your own through `engine.volumes` / `engine.volumeMounts` and point `RR_STORE_URL` at the mount path.
+- Set `engine.secrets.RR_SIGNING_KEY` explicitly. Without it the engine generates an ephemeral key at startup (there is no built-in default key) and logs one line saying so; every download URL it has handed out stops verifying as soon as the pod restarts.
+- By default the store volume is an `emptyDir`: its files survive a container restart but are lost with the pod (deleted, evicted or rescheduled, and on every upgrade that replaces it). Set `engine.store.persistence.enabled: true` to keep them on a PersistentVolumeClaim the chart creates (`size`, `storageClass`, `accessModes`), or name your own with `existingClaim`. The created claim is kept on `helm uninstall`. With persistence on, the Deployment uses the `Recreate` strategy, so a `ReadWriteOnce` claim is released before the new pod starts.
+
+The root filesystem stays read-only. Besides the store, the engine writes to `/tmp` (run-log spool, task homes), `/opt/data` (task data), `/opt/rocketride/cache` (install lock and verdicts, seeded from the image), `/opt/rocketride/nodes` and `/opt/rocketride/envs` (the nodes and packages of each run) and `/home/rocketride` (the saved connections in `.rocketlib`, and the uv, pip and model caches): each is an `emptyDir`. The saved connections are lost with the pod unless a persistent volume is mounted at `/home/rocketride/.rocketlib`, set up as "Upgrade" above says; with more than one replica each pod holds its own.
 
 `engine.service.sessionAffinity: ClientIP` pins a client to one pod, which is a stopgap for a filesystem-backed deployment — it does not make state shared, and it does not survive rescheduling.
 
@@ -149,4 +170,8 @@ See [`../ARCHITECTURE.md`](../ARCHITECTURE.md) for a full description of the cha
 helm test rocketride
 ```
 
-Runs a connectivity pod that curls `/ping` on the engine service to verify it is reachable.
+Runs a connectivity pod that curls the readiness probe's path (`/version` by default) on the engine service to verify it is reachable.
+
+## Health probes
+
+The readiness, liveness and startup probes ask `/version`: the engine's public health address, which answers without a key. The server starts without the standard endpoints, so `/ping` is not registered and answers 401.

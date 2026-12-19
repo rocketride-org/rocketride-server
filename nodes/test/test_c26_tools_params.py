@@ -102,26 +102,26 @@ _GUARDRAILS_CUSTOM = (
 
 #: logical type -> (every param leaf path, the tool: false ones, the stored config the default view needs)
 SCHEMAS = {
-    'tts_elevenlabs': (['model', 'voice'], [], {}),
-    'tts_openai': (['model', 'voice'], [], {}),
-    'tts_rime': (['model', 'arcana.voice', 'coda.voice', 'mistv2.voice', 'mistv3.voice'], [], {}),
-    'currency_convert_explicit': (
+    'rocketride.tts_elevenlabs': (['model', 'voice'], [], {}),
+    'rocketride.tts_openai': (['model', 'voice'], [], {}),
+    'rocketride.tts_rime': (['model', 'arcana.voice', 'coda.voice', 'mistv2.voice', 'mistv3.voice'], [], {}),
+    'rocketride.currency_convert_explicit': (
         ['source_currency', 'target_currency', 'rate', 'rate_date', 'amount_field', 'currency_field', 'decimals'],
         [],
         {},
     ),
-    'landing_ai_extract': (['strict'], [], {}),
-    'landing_ai_parse': (['model'], ['model'], {}),
-    'tool_daytona': (['exec_timeout_secs', 'max_output_chars'], [], {'apikey': 'k1'}),
-    'prompt': (['instructions'], [], {}),
-    'video_composer': (['profile', 'fps', 'high.crf', 'standard.crf'], [], {}),
-    'extract_facts': (['fields', 'validate', 'include_provenance'], [], {}),
-    'search_hybrid': (
+    'rocketride.landing_ai_extract': (['strict'], [], {}),
+    'rocketride.landing_ai_parse': (['model'], ['model'], {}),
+    'rocketride.tool_daytona': (['exec_timeout_secs', 'max_output_chars'], [], {'apikey': 'k1'}),
+    'rocketride.prompt': (['instructions'], [], {}),
+    'rocketride.video_composer': (['profile', 'fps', 'high.crf', 'standard.crf'], [], {}),
+    'rocketride.extract_facts': (['fields', 'validate', 'include_provenance'], [], {}),
+    'rocketride.search_hybrid': (
         ['profile', 'top_k', 'rrf_k', 'balanced.alpha', 'keyword.alpha', 'semantic.alpha'],
         [],
         {},
     ),
-    'memory_persistent': (
+    'rocketride.memory_persistent': (
         [
             'max_history',
             'auto_summarize',
@@ -138,110 +138,110 @@ SCHEMAS = {
         ],
         {},
     ),
-    'local_text_output': (['exclude'], ['exclude'], {}),
-    'extract_data': (['fields'], [], {}),
-    'preprocessor_llm': (['numberOfTokens'], [], {}),
-    'twelvelabs': (['instructions'], [], {}),
-    'tool_crustdata': (['defaultLimit'], [], {}),
-    'aparavi_aql': (['db_description'], ['db_description'], {'url': 'https://aql.example'}),
-    'tool_pipe': (['tool_description', 'return_type'], ['tool_description', 'return_type'], {}),
-    'mcp_client': (
+    'rocketride.local_text_output': (['exclude'], ['exclude'], {}),
+    'rocketride.extract_data': (['fields'], [], {}),
+    'rocketride.preprocessor_llm': (['numberOfTokens'], [], {}),
+    'rocketride.twelvelabs': (['instructions'], [], {}),
+    'rocketride.tool_crustdata': (['defaultLimit'], [], {}),
+    'rocketride.aparavi_aql': (['db_description'], ['db_description'], {'url': 'https://aql.example'}),
+    'rocketride.tool_pipe': (['tool_description', 'return_type'], ['tool_description', 'return_type'], {}),
+    'rocketride.mcp_client': (
         ['serverName', 'allowedTools'],
         ['serverName', 'allowedTools'],
         {'streamable-http': {'endpoint': 'https://mcp.example'}},
     ),
-    'tool_butterbase': (['serverName'], ['serverName'], {'bearer': 'k1'}),
-    'tool_skills': (['skills', 'folder'], ['skills', 'folder'], {}),
-    'media_inspect': (
+    'rocketride.tool_butterbase': (['serverName'], ['serverName'], {'bearer': 'k1'}),
+    'rocketride.tool_skills': (['skills', 'folder'], ['skills', 'folder'], {}),
+    'rocketride.media_inspect': (
         ['request', 'event_type', 'chunk_kb', 'max_input_mb', 'silence_db', 'silence_ms', 'peak_ms', 'scene_threshold'],
         ['chunk_kb', 'max_input_mb'],
         {},
     ),
-    'tool_deepl': (['targetLang', 'formality', 'modelType'], [], {}),
-    'tool_tavily': (['maxResults', 'searchDepth', 'topic'], [], {}),
-    'tool_exa_search': (['numResults', 'useAutoprompt', 'searchType', 'includeText'], [], {}),
-    'summarization': (
+    'rocketride.tool_deepl': (['targetLang', 'formality', 'modelType'], [], {}),
+    'rocketride.tool_tavily': (['maxResults', 'searchDepth', 'topic'], [], {}),
+    'rocketride.tool_exa_search': (['numResults', 'useAutoprompt', 'searchType', 'includeText'], [], {}),
+    'rocketride.summarization': (
         ['numberOfSummaries', 'numberOfSummaryWords', 'numberOfKeyPointWords', 'numberOfEntities'],
         [],
         {},
     ),
-    'tool_python': (['timeout', 'allowedModules'], ['timeout', 'allowedModules'], {}),
-    'tool_guild': (
+    'rocketride.tool_python': (['timeout', 'allowedModules'], ['timeout', 'allowedModules'], {}),
+    'rocketride.tool_guild': (
         ['agent', 'resultMode', 'timeout'],
         [],
         {'apiKeyId': 'k1', 'apiKeySecret': 'k2', 'owner': 'acme', 'workspace': 'ws'},
     ),
-    'authoritative_overlay': (['regulator_type', 'cik'], ['regulator_type', 'cik'], {}),
-    'chunker': (
+    'rocketride.authoritative_overlay': (['regulator_type', 'cik'], ['regulator_type', 'cik'], {}),
+    'rocketride.chunker': (
         ['strategy', 'sentence.chunk_size', 'sentence.chunk_overlap']
         + ['token.chunk_size', 'token.chunk_overlap', 'token.encoding_name'],
         [],
         {},
     ),
-    'normalize_facts': (
+    'rocketride.normalize_facts': (
         ['label_field', 'value_field', 'default_currency', 'decimal_format', 'label_to_metric'],
         [],
         {},
     ),
-    'schema_validate': (
+    'rocketride.schema_validate': (
         ['amount_field', 'currency_field', 'metric_field', 'category_field']
         + ['category_metric_map', 'sign', 'require_provenance'],
         ['require_provenance'],
         {},
     ),
-    'preprocessor_code': (['language'], [], {}),
-    'preprocessor_langchain': (
+    'rocketride.preprocessor_code': (['language'], [], {}),
+    'rocketride.preprocessor_langchain': (
         ['splitter', 'mode', 'strlen', 'tokens', 'CharacterTextSplitter.separator']
         + ['RecursiveCharacterTextSplitter.separators', 'SpacyTextSplitter.model'],
         ['SpacyTextSplitter.model'],
         {},
     ),
-    'scan_cropper': (
+    'rocketride.scan_cropper': (
         ['profile', 'deskew', 'quality', 'qualityTolerance', 'minArea', 'maxArea', 'maxAspect', 'skew']
         + ['ratioTolerance']
         + [f'{scan}.{key}' for scan in _SCANS for key in ('detectSize', 'texture', 'minRelative', 'maxDepth')],
         [],
         {},
     ),
-    'guardrails': (
+    'rocketride.guardrails': (
         ['profile', 'basic.policy_mode', 'strict.policy_mode', 'strict.max_tokens_estimate', 'strict.expected_format']
         + [f'custom.{key}' for key in _GUARDRAILS_CUSTOM],
         ['profile', 'basic.policy_mode', 'strict.policy_mode', 'strict.max_tokens_estimate']
         + [f'custom.{key}' for key in _GUARDRAILS_CUSTOM if key != 'expected_format'],
         {},
     ),
-    'anonymize_text': (['anonymizeChar', 'entityTypes', 'redactionStyle'], ['entityTypes'], {}),
-    'ner': (
+    'rocketride.anonymize_text': (['anonymizeChar', 'entityTypes', 'redactionStyle'], ['entityTypes'], {}),
+    'rocketride.ner': (
         ['store_in_metadata'] + [f'{model}.min_confidence' for model in _NER_MODELS],
         ['store_in_metadata'],
         {},
     ),
-    'audio_transcribe': (
+    'rocketride.audio_transcribe': (
         ['language', 'chunk_duration', 'beam_size', 'vad_filter', 'vad_threshold']
         + ['vad_min_silence_duration_ms', 'vad_speech_pad_ms', 'vad_max_speech_duration_s'],
         [],
         {},
     ),
-    'audio_tts': (['kokoro_voice'], [], {}),
-    'embedding_openai': (['model'], ['model'], {}),
-    'embedding_transformer': (
+    'rocketride.audio_tts': (['kokoro_voice'], [], {}),
+    'rocketride.embedding_openai': (['model'], ['model'], {}),
+    'rocketride.embedding_transformer': (
         ['custom.truncate_dim', 'custom.document_prefix', 'custom.query_prefix'],
         ['custom.truncate_dim'],
         {'profile': 'custom', 'custom': {'model': 'sentence-transformers/all-MiniLM-L6-v2'}},
     ),
-    'embedding_video': (
+    'rocketride.embedding_video': (
         [f'extraction.{key}' for key in ('interval', 'max_frames', 'start_time', 'duration', 'maxVideoSizeMB')],
         ['extraction.max_frames', 'extraction.maxVideoSizeMB'],
         {},
     ),
-    'rerank_cohere': (['profile', 'top_n', 'min_score', 'custom.model'], [], {}),
-    'accessibility_describe': (
+    'rocketride.rerank_cohere': (['profile', 'top_n', 'min_score', 'custom.model'], [], {}),
+    'rocketride.accessibility_describe': (
         ['systemPrompt', 'prompt', 'prioritizeHazards', 'spatialFormat'],
         ['systemPrompt'],
         {},
     ),
-    'search_exa': (['type', 'numResults', 'includeHighlights', 'highlightChars'], [], {}),
-    'llamaparse': (
+    'rocketride.search_exa': (['type', 'numResults', 'includeHighlights', 'highlightChars'], [], {}),
+    'rocketride.llamaparse': (
         ['configMode', 'advanced.advanced_config', 'simple.parse_mode', 'simple.spreadsheet_extract_sub_tables']
         + [f'simple.{mode}.lvm_model' for mode in ('agentic', 'agentic_plus', 'parse_page_with_lvm')]
         + ['simple.parse_page_with_lvm.system_prompt_append'],
@@ -249,40 +249,40 @@ SCHEMAS = {
         + [f'simple.{mode}.lvm_model' for mode in ('agentic', 'agentic_plus', 'parse_page_with_lvm')],
         {},
     ),
-    'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {}),
-    'tool_cognee': (['search_type', 'top_k', 'request_timeout'], [], {}),
-    'tool_git': (['safeMode', 'readOnlyMode'], ['safeMode', 'readOnlyMode'], {}),
-    'tool_http_request': (_HTTP_REQUEST_PARAMS, _HTTP_REQUEST_PARAMS, {}),
-    'tool_github': (['defaultRepo', *_GITHUB_GATES], _GITHUB_GATES, {}),
-    'tool_laserdata_memory': (
+    'rocketride.tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {}),
+    'rocketride.tool_cognee': (['search_type', 'top_k', 'request_timeout'], [], {}),
+    'rocketride.tool_git': (['safeMode', 'readOnlyMode'], ['safeMode', 'readOnlyMode'], {}),
+    'rocketride.tool_http_request': (_HTTP_REQUEST_PARAMS, _HTTP_REQUEST_PARAMS, {}),
+    'rocketride.tool_github': (['defaultRepo', *_GITHUB_GATES], _GITHUB_GATES, {}),
+    'rocketride.tool_laserdata_memory': (
         ['namespace', 'allow_namespace_override', 'folded', 'recall_limit', 'op_timeout'],
         ['allow_namespace_override', 'op_timeout'],
         {'local': {'connection_string': 'u:p@h:1'}},
     ),
-    'tool_masky': (_MASKY_PARAMS, _MASKY_CALLER_ONLY, {'apikey': 'k1'}),
-    'tool_mem0': (
+    'rocketride.tool_masky': (_MASKY_PARAMS, _MASKY_CALLER_ONLY, {'apikey': 'k1'}),
+    'rocketride.tool_mem0': (
         ['user_id', 'agent_id', 'run_id', 'app_id', 'infer', 'wait', 'ingest_timeout', 'search_limit'],
         ['agent_id', 'app_id', 'wait', 'ingest_timeout'],
         {'api_key': 'k1'},
     ),
-    'tool_n8n': (
+    'rocketride.tool_n8n': (
         ['workflow', 'payloadMode', 'mode', 'sync.syncTimeout', 'async.asyncTimeout', 'readOnly'],
         ['payloadMode', 'mode', 'sync.syncTimeout', 'async.asyncTimeout', 'readOnly'],
         {},
     ),
-    'tool_xtrace_memory': (
+    'rocketride.tool_xtrace_memory': (
         ['wait', 'ingest_timeout', 'extract_artifacts', 'search_mode', 'search_limit'],
         ['wait', 'ingest_timeout'],
         {},
     ),
-    'reducto': (
+    'rocketride.reducto': (
         ['parse_mode', 'Contains_Handwritten_Text', 'Contains_Non_English_Text', 'Summarize_Text']
         + ['options', 'advanced_options', 'experimental_options'],
         [],
         {},
     ),
     **{
-        f'response_{lane}': (_RESPONSE, _RESPONSE, {})
+        f'rocketride.response_{lane}': (_RESPONSE, _RESPONSE, {})
         for lane in ('answers', 'audio', 'documents', 'hash', 'image', 'json', 'questions', 'table', 'text', 'video')
     },
 }
@@ -302,7 +302,7 @@ def test_the_control_config_refuses_every_param_it_reaches(logical_type):
     assert_config_refuses(config, reachable)
 
 
-@pytest.mark.parametrize('logical_type', ['tool_gohighlevel', 'tool_pipedrive'])
+@pytest.mark.parametrize('logical_type', ['rocketride.tool_gohighlevel', 'rocketride.tool_pipedrive'])
 def test_a_crm_tool_flags_no_param_its_access_settings_are_its_configuration(logical_type):
     # Read-only mode, the tool groups and the raw-request switch are the node's settings: no call may send one
     assert_params(logical_type, [])
@@ -310,4 +310,4 @@ def test_a_crm_tool_flags_no_param_its_access_settings_are_its_configuration(log
 
 def test_a_definition_with_no_param_rows_flags_nothing():
     # The generic response node keeps its lanes mapping (an array of items) as config
-    assert_params('response', [])
+    assert_params('rocketride.response', [])

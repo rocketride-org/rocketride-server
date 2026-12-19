@@ -54,7 +54,7 @@ def _emitted():
     for page in legacy_page_manifest()['publicPages']:
         page = dict(page)
         if page['path'] == '/pricing':
-            page.update(data=['plans:rocketride.pipeBuilder'], snapshot='pages/pricing.html')
+            page.update(data=['plans:rocketride.platform'], snapshot='pages/pricing.html')
         if page['path'] == '/':
             page.update(data=['app:rocketride.pipeBuilder'])
         pages.append(page)
@@ -98,7 +98,7 @@ def test_the_saas_emitted_manifest_validates_cleanly():
     # The legacy redirect map passes the same validator a manifest's does.
     assert site['redirects']['/terms'] == '/legal/terms' and len(site['redirects']) == 6
     by_path = {p.path: p for p in pages}
-    assert by_path['/pricing'].data == ('plans:rocketride.pipeBuilder',)
+    assert by_path['/pricing'].data == ('plans:rocketride.platform',)
     assert by_path['/'].data == ('app:rocketride.pipeBuilder',)
 
 

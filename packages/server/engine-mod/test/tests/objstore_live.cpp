@@ -137,8 +137,8 @@ Text harnessCertificate() {
 //-------------------------------------------------------------------------
 Entry liveEntry(TextView path) {
     Url url;
-    if (auto ccode =
-            Url::toUrl("objstore"_itv, engine::store::Path{path}, url))
+    if (auto ccode = Url::toUrl("rocketride.objstore"_itv,
+                                engine::store::Path{path}, url))
         throw ccode;
     Entry entry(url);
     entry.objectId("obj1");
@@ -173,7 +173,7 @@ json::Value connection() {
 //-------------------------------------------------------------------------
 json::Value settings(TextView mode) {
     json::Value node = json::ValueType::objectValue;
-    node["type"] = "objstore";
+    node["type"] = "rocketride.objstore";
     node["name"] = "S3";
     node["mode"] = Text{mode};
     node["parameters"] = json::ValueType::objectValue;

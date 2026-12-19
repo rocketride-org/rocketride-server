@@ -51,11 +51,10 @@ import pytest
 import rocketlib
 
 from ai.common import node_config
-from ai.egress.credential_types import CredentialTypes, load_credential_types
-from ai.egress.keyring import AccountRef, set_keyring_backend
+from ai.credentials.credential_types import CredentialTypes, load_credential_types
+from ai.credentials.keyring import AccountRef, set_keyring_backend
 from ai.common.scopes import target_refusal
 from ai.modules.task import task_engine
-from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
     PER_CALL_SCOPE,
@@ -107,7 +106,7 @@ serving = sharing.serving
 # =============================================================================
 
 #: A vector store whose service declares a qdrant credential.
-STORE = 'store_q'
+STORE = 'rocketride.store_q'
 
 #: Its credentials block, a reference to the shared qdrant type: a fixed name, a field value and a field map.
 BLOCK = {
@@ -275,7 +274,7 @@ class _Egress:
 def stores(catalog, monkeypatch):
     """The small catalog with STORE beside its nodes: defaults, a credentials block and a schema."""
     monkeypatch.setitem(sharing.DEFAULTS, STORE, {'collection': 'docs', 'access': 'readonly', 'k': 3})
-    monkeypatch.setitem(sharing.PATHS, STORE, f'nodes.{STORE}')
+    monkeypatch.setitem(sharing.PATHS, STORE, 'nodes.store_q')
     monkeypatch.setitem(sharing.CLASSES, STORE, ['store'])
     base = rocketlib.getServiceDefinition
 
@@ -329,10 +328,8 @@ def _stored(*nodes: Dict[str, Any], project_id: str = 'docBrain') -> Dict[str, A
 
 
 def _proxied():
-    """A TaskServer shell with an egress service running."""
-    ts = _server()
-    ts._egress = _Egress()
-    return ts
+    """A TaskServer shell (kept by name: its tests once needed a running egress service)."""
+    return _server()
 
 
 def _wire(error: TaskError) -> Dict[str, Any]:
@@ -1366,7 +1363,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
     """O14/A9: the stored pin never goes to the engine as stored; the key goes while the connection is the old store."""
     from types import SimpleNamespace
 
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import state_key, task_credentials
     from ai.modules.task.task_control import TaskControl
 
@@ -1383,7 +1380,9 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
         },
     )
     # The pin is checked against the node's own rule, looked up by its provider
-    monkeypatch.setattr(state_key, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'objstore' else None)
+    monkeypatch.setattr(
+        state_key, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'rocketride.objstore' else None
+    )
     pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
 
     def connection(origin):
@@ -1405,7 +1404,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
         # The control resolved no rail node: its lookups see the engine's alone (TaskControl.own_nodes)
         own_nodes=contextlib.nullcontext,
     )
-    components = [{'id': i, 'provider': 'objstore'} for i in ('same_1', 'moved_1', 'plain_1')]
+    components = [{'id': i, 'provider': 'rocketride.objstore'} for i in ('same_1', 'moved_1', 'plain_1')]
     entries = [{'buckets': ['photos'], 'stateKey': dict(pin)} for _ in components]
 
     TaskControl._with_credentials(control, entries, components)
@@ -1419,7 +1418,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
 
 def test_a_pin_follows_the_endpoint_the_proxy_routes_to_and_fills_the_access_key_id_only(monkeypatch):
     """The store a pin holds for is judged where the proxy sends the connection; a pin naming another field gives no key."""
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1473,7 +1472,7 @@ def test_a_pin_holds_only_for_the_base_path_its_old_url_named(monkeypatch):
     sends every request under it. A pin made for /archive on the same host and port never keys a connection at
     /live; one at /archive keeps it; an AWS endpoint, which has no path, keeps its pin as before.
     """
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.state_key import make_state_key
     from ai.modules.task.task_credentials import fill_state_key
@@ -1551,7 +1550,7 @@ def test_an_empty_url_pin_holds_only_for_an_s3_service_endpoint(monkeypatch, end
     but a suffix alone would take any host AWS serves: a load balancer named ``s3-x`` in front of the
     caller's own store passes the signer's endpoint check and ``.amazonaws.com`` alike.
     """
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1588,7 +1587,7 @@ def test_a_pin_is_filled_only_when_it_is_one_the_nodes_rule_makes(monkeypatch):
     The key names the node's object URLs and its service key, so the pin must be exactly what the node's own rule
     makes from some old url, its store derived from that url.
     """
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1655,7 +1654,7 @@ def test_a_pin_with_no_store_takes_the_store_its_key_makes_and_a_placeholder_key
     url gives the old node's default store. A key written as a ``${...}`` placeholder holds a brace, so it parses as
     no key: nothing fills it.
     """
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1722,8 +1721,8 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
 
     The value names the node, its control, its type and its scope names; the
     keyring row it runs on (its id, name and fields) and the targets kept for
-    the type's rules stay on the control. The launch's own token rides the
-    launch line only, never the file's ``egress`` block.
+    the type's rules stay on the control. The file names no launch line and
+    holds no ``egress`` block.
     """
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     ts = _proxied()
@@ -1733,9 +1732,7 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     assert control.credentials['store_1'].account is ROW
 
     # The bytes the subprocess runtime writes to its 0600 task file
-    egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
-    line = LaunchLine()
-    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), egress=egress, line=line)
+    data = engine._task_file_bytes(engine._pipeline, str(tmp_path))
     task = json.loads(data)
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
 
@@ -1744,9 +1741,7 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     assert written['store_1'] == {'collection': 'stinky', 'credential': value}
     assert sorted(written['store_1']['credential']) == ['control', 'node', 'scopes', 'type']
     assert all('credential' not in config for node, config in written.items() if node != 'store_1')
-    assert task['egress'] == {key: value for key, value in egress.items() if key != 'token'}
-    assert b'launch-tok' not in data and task['launchLine'] == 1
-    assert line.egress == egress and line.encode().count(b'launch-tok') == 1
+    assert 'egress' not in task and 'launchLine' not in task
 
     # Nothing of the keyring row: not its id, its name nor any of its fields
     for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):
@@ -2004,7 +1999,11 @@ async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_ref
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('collection', ['a/b', 'a%62'], ids=['a slash', 'an escape'])
+@pytest.mark.parametrize(
+    'collection',
+    ['a/b', 'a%62', 'db*prod', 'db?prod', 'db[prod', 'db]prod'],
+    ids=['a slash', 'an escape', 'a star', 'a question mark', 'an opening bracket', 'a closing bracket'],
+)
 async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_match_alike(
     catalog, engines, stores, keyring, collection
 ):
@@ -2017,6 +2016,8 @@ async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_ma
 
     assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
     assert str(refused.value) == f'Node "store_1": {target_refusal("collection")}'
+    # The refusal names the field, never the value
+    assert collection not in str(refused.value)
     assert keyring.calls == [] and len(ts._task_control) == 0
     # The validation of the same node says the same, and reads no connection either
     errors = (
@@ -2118,16 +2119,16 @@ async def test_a_dotted_node_id_is_refused_by_a_start(catalog, engines, stores, 
 #: The LLM nodes that reach their providers through a connection, and the type each declares
 #: (``"credentials": {"type": ...}`` in nodes/src/nodes/<node>/services.json): no scopes.
 LLMS = {
-    'llm_openai': 'openai',
-    'llm_anthropic': 'anthropic',
-    'llm_gemini': 'gemini',
-    'llm_mistral': 'mistral',
-    'llm_xai': 'xai',
-    'llm_perplexity': 'perplexity',
-    'llm_deepseek': 'deepseek',
-    'llm_qwen': 'dashscope',
-    'llm_openai_api': 'openai_compatible',
-    'llm_nebius': 'nebius',
+    'rocketride.llm_openai': 'openai',
+    'rocketride.llm_anthropic': 'anthropic',
+    'rocketride.llm_gemini': 'gemini',
+    'rocketride.llm_mistral': 'mistral',
+    'rocketride.llm_xai': 'xai',
+    'rocketride.llm_perplexity': 'perplexity',
+    'rocketride.llm_deepseek': 'deepseek',
+    'rocketride.llm_qwen': 'dashscope',
+    'rocketride.llm_openai_api': 'openai_compatible',
+    'rocketride.llm_nebius': 'nebius',
 }
 
 
@@ -2136,7 +2137,7 @@ def llms(catalog, monkeypatch):
     """The LLM nodes beside the catalog's: a model leaf and the credentials block of their service."""
     for provider in LLMS:
         monkeypatch.setitem(sharing.DEFAULTS, provider, {'model': 'gpt-4o'})
-        monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider}')
+        monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider.rpartition(".")[2]}')
         monkeypatch.setitem(sharing.CLASSES, provider, ['llm'])
     base = rocketlib.getServiceDefinition
 
@@ -2480,17 +2481,31 @@ async def test_a_connection_whose_value_agrees_is_bound(matched, keyring):
 
 
 def test_a_connection_admits_a_target_by_its_name_or_a_pattern_it_lists():
-    from ai.egress.credential_types import parse_type
+    from ai.credentials.credential_types import parse_type
 
-    from ...egress.types_fixture import bearer
+    from ...credentials.types_fixture import bearer
 
     ctype = parse_type('buckets', bearer(scoped=True))
     decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
-    assert node_scopes(decl, {'bucket': ['logs-*', 'logs-[a']}, 'store_1').targets == ('logs-*', 'logs-[a')
+    assert node_scopes(decl, {'bucket': ['logs-a', 'docs']}, 'store_1').targets == ('logs-a', 'docs')
     # A connection allows a target by its name, or by a pattern it lists (the same rule for every type)
-    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-a', 'logs-*'))) == []
+    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-a',))) == []
     assert needs_beyond(ctype, ['*'], NodeScopes((), ('logs-a',))) == []
     assert needs_beyond(ctype, ['docs'], NodeScopes((), ('logs-a', 'docs'))) == ['logs-a']
+    # A target holding a pattern character is beyond every connection, one listing the identical text included
+    assert needs_beyond(ctype, ['logs-*', '*'], NodeScopes((), ('logs-a', 'logs-*'))) == ['logs-*']
+
+
+@pytest.mark.parametrize('bucket', ['logs-*', 'logs-?', 'logs-[a]', 'logs-]'])
+def test_a_node_that_names_a_target_holding_a_pattern_character_is_refused_naming_the_field(bucket):
+    decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
+    with pytest.raises(TaskError) as refused:
+        node_scopes(decl, {'bucket': ['docs', bucket]}, 'store_1')
+
+    # The pattern characters are a connection's to write: a node names buckets, and no bucket's name holds one
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert str(refused.value) == f'Node "store_1": {target_refusal("bucket")}'
+    assert bucket not in str(refused.value)
 
 
 def _acting_user_scopes(user):
@@ -2500,7 +2515,7 @@ def _acting_user_scopes(user):
 
 
 def test_a_microsoft_users_connection_listing_a_pattern_admits_the_acting_users_it_matches():
-    from ...egress.types_fixture import fixture_types
+    from ...credentials.types_fixture import fixture_types
 
     users = fixture_types().get('microsoft_users')
     # A users connection's list is read with the one rule, as every type's: *@contoso.com admits
@@ -2549,9 +2564,9 @@ async def test_a_run_refuses_a_node_whose_acting_user_its_users_connections_patt
 
 
 def test_a_nodes_declared_need_of_its_database_is_read_and_one_its_type_cannot_meet_refused():
-    from ai.egress.credential_types import CredentialTypes, parse_type
+    from ai.credentials.credential_types import CredentialTypes, parse_type
 
-    from ...egress.types_fixture import login
+    from ...credentials.types_fixture import login
 
     postgres = parse_type('postgres', login())
     service = {'credentials': {'type': 'postgres', 'scopes': ['write', {'field': 'database'}], 'needs': ['pgvector']}}
@@ -2579,9 +2594,9 @@ def _database_node_scopes(database):
 
 
 def test_a_database_node_whose_connection_does_not_list_its_database_needs_additional_access():
-    from ai.egress.credential_types import parse_type
+    from ai.credentials.credential_types import parse_type
 
-    from ...egress.types_fixture import login
+    from ...credentials.types_fixture import login
 
     postgres = parse_type('postgres', login())
     scopes = _database_node_scopes('sales')
@@ -2596,9 +2611,9 @@ def test_a_database_node_whose_connection_does_not_list_its_database_needs_addit
 
 
 def test_a_read_only_connection_cannot_start_a_node_that_declares_write():
-    from ai.egress.credential_types import parse_type
+    from ai.credentials.credential_types import parse_type
 
-    from ...egress.types_fixture import login
+    from ...credentials.types_fixture import login
 
     postgres = parse_type('postgres', login())
     scopes = _database_node_scopes('sales')

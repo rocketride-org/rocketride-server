@@ -36,7 +36,7 @@ with a scopes field is listed with ``scopePatterns: true``: its connections' sco
 import copy
 from typing import Any, Dict, List, Mapping, Tuple
 
-from ai.egress.credential_types import SCOPES_FIELD
+from ai.credentials.credential_types import SCOPES_FIELD
 
 
 def catalogue_types() -> Dict[str, Mapping[str, Any]]:
@@ -47,7 +47,7 @@ def catalogue_types() -> Dict[str, Mapping[str, Any]]:
         ``{type: resolved type}``; empty in a process with no engine, so every connection command fails closed
         there.
     """
-    from ai.egress.credential_types import load_credential_types
+    from ai.credentials.credential_types import load_credential_types
 
     return {name: resolved for name, resolved in load_credential_types().items() if isinstance(resolved, Mapping)}
 

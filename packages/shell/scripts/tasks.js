@@ -31,7 +31,7 @@
  *   shell:test    — run node:test against co-located TypeScript tests
  *   shell:bundle  — run rsbuild build
  *   shell:copy    — sync build/shell → dist/server/static/shell
- *   shell:build   — full build: client-typescript → test → bundle → copy
+ *   shell:build   — full build: client-typescript → bundle → copy
  *   shell:dev     — start rsbuild dev server on port 3000
  *   shell:clean   — remove build artifacts
  */
@@ -294,11 +294,12 @@ const shellModule = {
 		},
 
 		{
-			// Full build: compile TS client SDK, test, bundle shell, copy to dist.
+			// Full build: compile TS client SDK, bundle shell, copy to dist. The
+			// unit tests are shell:test's: every app's build runs this one first
 			name: 'shell:build',
 			action: () => ({
 				description: 'Build the shell',
-				steps: ['client-typescript:build', 'shell:test-run', 'shell:bundle', 'shell:copy'],
+				steps: ['client-typescript:build', 'shell:bundle', 'shell:copy'],
 			}),
 		},
 		{
