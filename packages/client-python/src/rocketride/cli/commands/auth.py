@@ -66,6 +66,7 @@ from rocketride_common.provision import (
     ensure_gitignore,
     fetch_artifact,
     install_docs_bundle,
+    install_skills,
     install_stub,
     sync_service_catalog,
     to_http_base,
@@ -829,16 +830,28 @@ async def run_init(args) -> int:
             out.line(f'warning: could not vendor the client SDK package (rocketride.tgz): {err}')
 
         # step: agent docs bundle (sweep + stamp) and the CLAUDE.md stub
+        docs_ok = True
         try:
             install_docs_bundle(workspace_root, base, out.line)
         except Exception as err:  # noqa: BLE001
             degraded = True
+            docs_ok = False
             out.line(f'warning: could not install the agent docs bundle: {err}')
         try:
             if install_stub(workspace_root, 'CLAUDE.md', 'CLAUDE.md'):
                 out.line('CLAUDE.md stub installed.')
         except RuntimeError as err:
             out.line(f'CLAUDE.md stub skipped: {err}')
+        # The skills come from the docs bundle: after a failed download the
+        # warning above is the one line to act on (the TypeScript CLI stops there)
+        if getattr(args, 'skills', True) and docs_ok:
+            try:
+                count = install_skills(workspace_root)
+                out.line(
+                    f'Agent skills installed ({count}) in .claude/skills (Claude Code) and .agents/skills (Codex, Cursor).'
+                )
+            except (RuntimeError, OSError) as err:
+                out.line(f'Agent skills skipped: {err}')
 
         # step: workspace conventions
         ensure_gitignore(workspace_root)

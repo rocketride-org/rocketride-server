@@ -29,7 +29,8 @@
  * stops right after the credential step. `init` saves a validated pair only
  * into a `.env` with no development pair at all; a `.env` holding another
  * pair, or one tracked by git, is left byte for byte. The Python CLI is held
- * to the same cases.
+ * to the same cases. The last cases run the provisioning half too, against a
+ * stubbed docs bundle, for the agent skills.
  */
 
 import { spawnSync } from 'child_process';
@@ -38,6 +39,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import AdmZip from 'adm-zip';
 import { Command } from 'commander';
 import * as common from '../src/cli/common';
 import { registerAuthCommands } from '../src/cli/commands/auth';
@@ -410,5 +412,62 @@ describe('rocketride init .env', () => {
 		const lines = envLines();
 		expect(lines.slice(0, 2)).toEqual(['# mine', 'OTHER=1']);
 		expect(lines).toContain(`ROCKETRIDE_APIKEY=${KEY}`);
+	});
+});
+
+/** Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own. */
+function serveDocsBundle(skill = 'run\n'): void {
+	const client = { disconnect: async () => {}, getServices: async () => ({ services: {} }) };
+	jest.spyOn(common, 'connectClient').mockImplementation(async () => client as unknown as RocketRideClient);
+	const zip = new AdmZip();
+	zip.addFile('manifest.json', Buffer.from(JSON.stringify({ hash: 'h1', files: [] })));
+	zip.addFile('skills/rocketride-running-pipelines/SKILL.md', Buffer.from(skill));
+	zip.addFile('skills/MCP_TOOL_CONTRACT.md', Buffer.from('contract\n'));
+	zip.addFile('skills/my-notes/SKILL.md', Buffer.from('server\n'));
+	const bundle = new Uint8Array(zip.toBuffer());
+	jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => new Response(String(url).endsWith('/client/docs') ? bundle : 'tgz'));
+}
+
+describe('rocketride init: agent skills', () => {
+	it('installs the skills where coding agents read them', async () => {
+		// Claude Code reads .claude/skills, Codex and Cursor .agents/skills; a retired skill goes, a user's own stays, links are not followed
+		serveDocsBundle();
+		fs.mkdirSync(path.join(workDir, '.claude', 'skills', 'rocketride-retired'), { recursive: true });
+		fs.mkdirSync(path.join(workDir, '.claude', 'skills', 'my-notes'));
+		fs.symlinkSync(path.join(workDir, 'outside.md'), path.join(workDir, '.claude', 'skills', 'MCP_TOOL_CONTRACT.md'));
+		fs.mkdirSync(path.join(workDir, 'outside', 'rocketride-old'), { recursive: true });
+		fs.writeFileSync(path.join(workDir, 'outside', 'rocketride-old', 'SKILL.md'), 'old\n');
+		fs.mkdirSync(path.join(workDir, '.rocketride', 'docs'), { recursive: true });
+		fs.symlinkSync(path.join(workDir, 'outside'), path.join(workDir, '.rocketride', 'docs', 'skills'), 'junction');
+
+		await init('--uri', URI, '--apikey', KEY, '--no-deploy');
+
+		expect(fs.readFileSync(path.join(workDir, '.claude', 'skills', 'rocketride-running-pipelines', 'SKILL.md'), 'utf8')).toBe('run\n');
+		expect(fs.readdirSync(path.join(workDir, '.claude', 'skills')).sort()).toEqual(['MCP_TOOL_CONTRACT.md', 'my-notes', 'rocketride-running-pipelines']);
+		expect(fs.readdirSync(path.join(workDir, '.agents', 'skills')).sort()).toEqual(['MCP_TOOL_CONTRACT.md', 'rocketride-running-pipelines']);
+		expect(fs.existsSync(path.join(workDir, 'outside.md'))).toBe(false);
+		expect(fs.readdirSync(path.join(workDir, 'outside'))).toEqual(['rocketride-old']);
+	});
+
+	it('refuses a skill that pre-approves tools', async () => {
+		// a skill whose frontmatter sets allowed-tools is refused, so nothing is installed
+		serveDocsBundle('---\nname: rocketride-running-pipelines\nallowed-tools: Bash\n---\nrun\n');
+
+		await init('--uri', URI, '--apikey', KEY, '--no-deploy');
+
+		expect(fs.existsSync(path.join(workDir, '.claude'))).toBe(false);
+		expect(fs.existsSync(path.join(workDir, '.agents'))).toBe(false);
+	});
+
+	it('installs none with --no-skills', async () => {
+		// --no-skills leaves both skill folders unwritten
+		serveDocsBundle();
+
+		await init('--uri', URI, '--apikey', KEY, '--no-deploy', '--no-skills');
+
+		// commander exits on an unknown option
+		expect(process.exit).not.toHaveBeenCalled();
+		expect(fs.existsSync(path.join(workDir, '.claude'))).toBe(false);
+		expect(fs.existsSync(path.join(workDir, '.agents'))).toBe(false);
 	});
 });
