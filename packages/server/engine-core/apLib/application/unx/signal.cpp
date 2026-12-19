@@ -204,6 +204,11 @@ void disableHandler() noexcept {
 
 // Signal handler for Linux.
 void processSignal(int signal) noexcept {
+    // For fatal signals, drain any queued node output (stderr / held partial
+    // lines) before writing crash lines to the real stdout so node output
+    // always precedes the crash text.
+    if (isFatalSignal(signal)) dev::drainOutputForCrash();
+
     // Log the signal details
     const Text errorStr =
         _fmt("Application received system signal: {}: {} ({})",

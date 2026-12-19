@@ -312,15 +312,17 @@ struct ChildResult {
     int status = 0;
     std::string out;
     std::string err;
+    std::string merged;
 };
 
-ChildResult runEngineSnippet(const std::string &pyCode) {
+ChildResult runEngineSnippet(const std::string &pyCode,
+                             bool mergeStreams = false) {
     const std::string exe =
         std::string{_ts(application::execDir() / "engine").c_str()};
     int outPipe[2]{-1, -1};
     int errPipe[2]{-1, -1};
     REQUIRE(::pipe(outPipe) == 0);
-    REQUIRE(::pipe(errPipe) == 0);
+    if (!mergeStreams) REQUIRE(::pipe(errPipe) == 0);
 
     const pid_t pid = ::fork();
     REQUIRE(pid >= 0);
@@ -328,11 +330,13 @@ ChildResult runEngineSnippet(const std::string &pyCode) {
         struct rlimit rl {0, 0};
         ::setrlimit(RLIMIT_CORE, &rl);
         ::dup2(outPipe[1], STDOUT_FILENO);
-        ::dup2(errPipe[1], STDERR_FILENO);
+        ::dup2(mergeStreams ? outPipe[1] : errPipe[1], STDERR_FILENO);
         ::close(outPipe[0]);
         ::close(outPipe[1]);
-        ::close(errPipe[0]);
-        ::close(errPipe[1]);
+        if (!mergeStreams) {
+            ::close(errPipe[0]);
+            ::close(errPipe[1]);
+        }
         char *const argv[] = {const_cast<char *>(exe.c_str()),
                               const_cast<char *>("-c"),
                               const_cast<char *>(pyCode.c_str()),
@@ -342,11 +346,12 @@ ChildResult runEngineSnippet(const std::string &pyCode) {
     }
 
     ::close(outPipe[1]);
-    ::close(errPipe[1]);
+    if (!mergeStreams) ::close(errPipe[1]);
 
     ChildResult res;
-    pollfd fds[2] = {{outPipe[0], POLLIN, 0}, {errPipe[0], POLLIN, 0}};
-    int openFds = 2;
+    pollfd fds[2] = {{outPipe[0], POLLIN, 0},
+                     {mergeStreams ? -1 : errPipe[0], POLLIN, 0}};
+    int openFds = mergeStreams ? 1 : 2;
     char buf[4096];
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -362,6 +367,7 @@ ChildResult runEngineSnippet(const std::string &pyCode) {
             if (n > 0) {
                 (i == 0 ? res.out : res.err)
                     .append(buf, static_cast<size_t>(n));
+                res.merged.append(buf, static_cast<size_t>(n));
             } else {
                 ::close(fds[i].fd);
                 fds[i].fd = -1;
@@ -421,6 +427,64 @@ TEST_CASE("monitor::sink::abort") {
         REQUIRE(WTERMSIG(res.status) == SIGABRT);
         REQUIRE(res.err.find("R14B1_STDERR_NO_NL") != std::string::npos);
         REQUIRE(res.out.find(">EXIT*") != std::string::npos);
+    }
+}
+
+// R14-C05-03-b2: queued stderr and held partial stdout lines must drain before
+// the crash handler writes signal / fatality text to the real stdout
+TEST_CASE("monitor::sink::crash_order") {
+    const auto enginePath = application::execDir() / "engine";
+    if (!file::exists(enginePath)) {
+        WARN("engine binary not found next to engtest; skipping");
+        return;
+    }
+
+    auto requireBeforeCrash = [](const ChildResult &res,
+                                 std::string_view marker) {
+        CAPTURE(res.status, res.out, res.err, res.merged);
+        REQUIRE(WIFSIGNALED(res.status));
+        const auto markerPos = res.merged.find(marker);
+        const auto signalPos =
+            res.merged.find("Application received system signal");
+        const auto fatalPos = res.merged.find("Fatal: Crash");
+        REQUIRE(markerPos != std::string::npos);
+        REQUIRE(signalPos != std::string::npos);
+        REQUIRE(fatalPos != std::string::npos);
+        REQUIRE(markerPos < signalPos);
+        REQUIRE(markerPos < fatalPos);
+    };
+
+    SECTION("stdout partial line precedes crash text on os.abort()") {
+        auto res = runEngineSnippet(
+            "import os; os.write(1, b'R14B2_OUT_ABRT'); os.abort()", true);
+        requireBeforeCrash(res, "R14B2_OUT_ABRT");
+    }
+
+    SECTION("stdout partial line precedes crash text on SIGSEGV") {
+        auto res = runEngineSnippet(
+            "import ctypes, os; os.write(1, b'R14B2_OUT_SEGV'); "
+            "ctypes.string_at(0)",
+            true);
+        requireBeforeCrash(res, "R14B2_OUT_SEGV");
+    }
+
+    SECTION("stderr output precedes crash text on os.abort()") {
+        auto res = runEngineSnippet(
+            "import os; os.write(2, b'R14B2_ERR_LINE\\nR14B2_ERR_ABRT'); "
+            "os.abort()",
+            true);
+        requireBeforeCrash(res, "R14B2_ERR_LINE");
+        requireBeforeCrash(res, "R14B2_ERR_ABRT");
+    }
+
+    SECTION("stderr output precedes crash text on SIGSEGV") {
+        auto res = runEngineSnippet(
+            "import ctypes, os; "
+            "os.write(2, b'R14B2_ERR_LINE\\nR14B2_ERR_SEGV'); "
+            "ctypes.string_at(0)",
+            true);
+        requireBeforeCrash(res, "R14B2_ERR_LINE");
+        requireBeforeCrash(res, "R14B2_ERR_SEGV");
     }
 }
 #endif
