@@ -45,7 +45,7 @@ from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, require_session, session_standing, standing_holds
+from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
 from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
@@ -279,6 +279,12 @@ class DataCommands(DAPConn):
             arguments = request.get('arguments')
             if not isinstance(arguments, dict):
                 raise ValueError('arguments must be an object')
+            if 'pipe_id' in arguments:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    "Argument 'pipe_id' is retired on protocol 2: use 'pipeId'",
+                    field='pipe_id',
+                )
             subcommand = arguments.get('subcommand')
             pipe_id = arguments.get('pipeId')
 
