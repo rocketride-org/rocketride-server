@@ -150,7 +150,7 @@ from ai.account.server_bus import (
 from .task_conn import TaskConn
 from .trace_owner import TraceOwners
 from . import credential_scrub, node_store, store_gate
-from .run_log import end_live_runs
+from .run_log import end_live_runs, live_writer, record_moves, unrecorded_move
 from .task_control import (
     OWNER_KINDS,
     RESOLVE_ATTACH,
@@ -328,10 +328,23 @@ class _StartGate:
     (``try_reserve_run``/``release_run``) generalized from one deployment
     source to every engine key; the scheduler keeps its own per-source guard,
     which protects a team storage anchor rather than an engine start.
+
+    ``failed`` is what the starts under this gate came to, for the callers
+    that were waiting meanwhile: per version, how many of its starts failed
+    and the last failure. It goes with the gate, so a later call starts afresh.
     """
 
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     users: int = 0
+    failed: Dict[Optional[int], Tuple[int, Exception]] = field(default_factory=dict)
+
+    def note_failure(self, version: Optional[int], error: Exception) -> None:
+        """Remember that the engine of ``version`` failed to start, for the callers waiting now."""
+        self.failed[version] = (self.failures(version) + 1, error)
+
+    def failures(self, version: Optional[int]) -> int:
+        """How many starts of ``version`` failed under this gate."""
+        return self.failed[version][0] if version in self.failed else 0
 
 
 class EngineRegistry(Mapping):
@@ -430,7 +443,9 @@ class EngineRegistry(Mapping):
             table.pop(key, None)
 
     @asynccontextmanager
-    async def control_start_lock(self, key: str) -> AsyncIterator[None]:
+    async def control_start_lock(
+        self, key: str, version: Optional[int] = None
+    ) -> AsyncIterator[Tuple[_StartGate, Optional[Exception]]]:
         """
         Hold the start lock of CONTROL ``key`` for the ``async with`` body.
 
@@ -440,12 +455,17 @@ class EngineRegistry(Mapping):
 
         Args:
             key: The control key about to be started.
+            version: The version about to be started.
+
+        Yields:
+            The gate, and the failure a start of ``version`` ended in while this call waited (None when none did).
         """
         gate = self._control_starts.setdefault(key, _StartGate())
         gate.users += 1
+        before = gate.failures(version)
         try:
             async with gate.lock:
-                yield
+                yield gate, gate.failed[version][1] if gate.failures(version) > before else None
         finally:
             self._leave(key, gate, self._control_starts)
 
@@ -984,10 +1004,39 @@ class LeftCopy(NamedTuple):
     Attributes:
         copy: The copy as the server log names it (``@me v2``, ``@team team-1 v1``).
         why: Why it was left.
+        on_its_rung: It was left while the call moved the run (its rung published another version or nothing, or
+            the run ended), so a call that names its rung or its version looks again too: on that rung, and for
+            that version.
     """
 
     copy: str
     why: str
+    on_its_rung: bool = False
+
+
+def _engine_failure(error: BaseException, engine: Optional[TaskEngine]) -> bool:
+    """
+    Whether a start's error is its engine failing to start, so every call waiting on that start gets it.
+
+    Not a start that was cancelled, stopped or lost to an unpublish, and not a refusal of the one caller.
+    """
+    if not isinstance(error, Exception) or isinstance(error, TaskPermissionDenied):
+        return False
+    if isinstance(error, TaskError) and error.code in (TaskError.ENGINE_START_FAILED, TaskError.COMPLETED):
+        # It never confirmed running, or it ended cleanly before it could serve a request
+        return True
+    return engine is not None and engine.state is EngineState.FAILED
+
+
+def _own_copy(error: Exception) -> Exception:
+    """The same failure as an exception of its own: each waiting call raises, and may add to, a separate one."""
+    if type(error) is TaskError:
+        return TaskError(error.code, str(error), **{k: v for k, v in vars(error).items() if k != 'code'})
+    try:
+        return copy.copy(error)
+    except Exception:
+        # An exception that cannot be built from its arguments again
+        return TaskError(TaskError.ENGINE_START_FAILED, str(error))
 
 
 # How long one identity push (``apaext_account``) may take to reach its
@@ -3560,13 +3609,18 @@ class TaskServer(DAPBase):
         # _repoint_superseded), and its requests still open finish on what they
         # opened on. A source that drives itself (a listener, a poller, a scan)
         # is not repointed: a call to it is refused until it is stopped
-        async with self._engines.control_start_lock(key):
+        async with self._engines.control_start_lock(key, pin.version) as (gate, failed_meanwhile):
             running = [c for c in self._task_control.lookup(key) if c.live]
             existing = next((c for c in running if c.version == pin.version), None)
             if existing is not None:
                 return await self._available(self._verify_control(existing, account_info, require)), False
+            # The start this call waited behind was of this version, and its engine failed: that is this call's
+            # answer too. Starting it again would fail the same way, one waiting call after another
+            if failed_meanwhile is not None:
+                raise _own_copy(failed_meanwhile)
             if running:
                 superseded = running[0]
+                left = ''
                 # The run as it is and the version it would move to: either driving itself keeps it on its version
                 was_self_driven = self._drives_itself(
                     (superseded.pipeline or {}).get('components') or [],
@@ -3574,7 +3628,7 @@ class TaskServer(DAPBase):
                     {**superseded.platform_nodes, **superseded.nodes},
                 )
                 if not self_driven and not was_self_driven:
-                    repointed = await self._repoint_superseded(
+                    repointed, left = await self._repoint_superseded(
                         superseded, pin, parsed, {**pipeline, 'source': source}, listing, confirmed_at, account_info
                     )
                     if repointed is not None:
@@ -3595,10 +3649,11 @@ class TaskServer(DAPBase):
                     version=superseded.version,
                 )
                 # The rung may have stopped serving the source since the call read it, before the withdrawal is
-                # stamped: the call may then look for another copy
-                why = await self._no_longer_serves(pin, parsed, source, account_info)
+                # stamped: the call may then look for another copy. Or it published another version while the run was
+                # being moved (``left``): the call then looks at the same rung again, if it named it
+                why = await self._no_longer_serves(pin, parsed, source, account_info) or left
                 if why:
-                    refused.left_copy = LeftCopy(self.copy_label(pin), why)
+                    refused.left_copy = LeftCopy(self.copy_label(pin), why, bool(left))
                 raise refused
             # Starting a listener or a scan is controlling a task: on the team
             # rung it needs task.control on the pipe's team, whatever the
@@ -3609,20 +3664,26 @@ class TaskServer(DAPBase):
                 if 'task.control' not in resolve_task_permissions(account_info, attribution.owner_id):
                     raise TaskPermissionDenied("Permission 'task.control' denied for this task")
             pipeline['source'] = source
-            started = await start_server_task_as_team(
-                self,
-                pipeline,
-                attribution=attribution,
-                deployment=deployment,
-                deployment_epoch=state_epoch,
-                trigger='submit',
-                ttl=CONST_DEFAULT_TTL,
-                developer_id=parsed.developer_id,
-                version=pin.version,
-                pinned=pinned,
-                caller_account=account_info,
-                listing=listing,
-            )
+            try:
+                started = await start_server_task_as_team(
+                    self,
+                    pipeline,
+                    attribution=attribution,
+                    deployment=deployment,
+                    deployment_epoch=state_epoch,
+                    trigger='submit',
+                    ttl=CONST_DEFAULT_TTL,
+                    developer_id=parsed.developer_id,
+                    version=pin.version,
+                    pinned=pinned,
+                    caller_account=account_info,
+                    listing=listing,
+                )
+            except Exception as error:
+                # An engine that failed to start (start_task says so) answers the calls waiting here as well
+                if getattr(error, 'engine_failed', False):
+                    gate.note_failure(pin.version, error)
+                raise
 
         # Step 5: the started control, checked like any other hit; the
         # subscription just confirmed stands for its allow window
@@ -3675,7 +3736,7 @@ class TaskServer(DAPBase):
         listing: Optional[Listing],
         confirmed_at: float,
         account_info: AccountInfo,
-    ) -> Optional[TaskControl]:
+    ) -> Tuple[Optional[TaskControl], str]:
         """
         Put the rung's published version on the caller's run of an earlier one, IN PLACE (plan 7.2's lazy repoint).
 
@@ -3688,10 +3749,11 @@ class TaskServer(DAPBase):
         usage keeps the old version; requests opened after it are the new version's. The payer and the app do not
         change: it is the same publication.
 
-        Repointed only while the rung still publishes ``pin.version``, read again here: a call that read the
-        pointer before it moved again repoints nothing (it is refused as superseded, and the next call reads the
-        pointer as it is). A failure of the new version's checks raises and leaves the control on its version.
-        Logged as a restart is, with who, the control, and both versions.
+        Repointed only while the rung still publishes ``pin.version``, read again here before the new version's
+        checks and once more after them, with no await before the move: a call whose rung published another
+        version meanwhile (a rollback) repoints nothing, and looks at the rung again. A failure of the new
+        version's checks raises and leaves the control on its version, unless the rung has left that version.
+        Each move is recorded in the run's log, with who, the control, and both versions (``_record_move``).
 
         Args:
             control: The caller's live control of another version, under the key.
@@ -3703,16 +3765,17 @@ class TaskServer(DAPBase):
             account_info: The caller's account.
 
         Returns:
-            The repointed control, or None when the rung no longer publishes ``pin.version`` or the version's
-            source, as its spec was built, drives itself.
+            The repointed control and ''; or None and why the call looks again (the rung no longer publishes
+            ``pin.version``, or the run ended meanwhile); or None and '' when the version's source, as its spec
+            was built, drives itself.
 
         Raises:
             TaskError, PermissionError, ValueError: The new version's spec is refused, or the control is ending.
         """
         # Step 1: the rung still publishes this version (the pointer may have moved again since the call read it)
-        current = await self._publication_now(pin, parsed, account_info)
-        if current is None or current.version != pin.version:
-            return None
+        left = await self._left_version(pin, parsed, account_info)
+        if left:
+            return None, left
 
         # Step 2: the new version's spec, checked by the start's own checks on a copy of the control's identity:
         # nothing of the control is touched until they pass. Its run's own threads, arguments and trace level are
@@ -3722,31 +3785,51 @@ class TaskServer(DAPBase):
         candidate.pipeline = pipeline
         candidate.version = pin.version
         candidate.listing = listing or Listing()
-        self._admit_spec(candidate)
-        shape = await self._build_spec(
-            candidate,
-            self._spec_launch_args(control),
-            owner_account=account_info,
-            told=account_info,
-        )
+        try:
+            self._admit_spec(candidate)
+            shape = await self._build_spec(
+                candidate,
+                self._spec_launch_args(control),
+                owner_account=account_info,
+                told=account_info,
+            )
+        except Exception as error:
+            # A version that fails its checks and was rolled back meanwhile is not the call's any more
+            try:
+                left = await self._left_version(pin, parsed, account_info)
+            except StorageError:
+                left = ''
+            if left:
+                self.debug_message(
+                    f'{self.copy_label(pin)} of "{control.address}" failed its checks, and {left}: {error}'
+                )
+                return None, left
+            raise
         # The caller read the source's kind before the awaits; the spec was built from the node the rail serves
         # now. A source that drives itself as built is not repointed, whoever calls: the call is refused as
         # superseded, and the version starts (with a start's permission check) once this run has stopped
         if shape.self_driven:
-            return None
+            return None, ''
 
         # Step 3: whatever holds the control's barrier finishes first (a restart, a submit's values, a request
-        # telling its run began), then the control as it is after the awaits
-        while control.restarting is not None:
-            await control.restarting.wait()
+        # telling its run began), then the rung is read once more: the checks above may have taken long enough for
+        # its publisher to roll back. Then the control as it is after the awaits; none follows before the move
+        while True:
+            while control.restarting is not None:
+                await control.restarting.wait()
+            left = await self._left_version(pin, parsed, account_info)
+            if left:
+                return None, left
+            if control.restarting is None:
+                break
         if self._task_control.get(control.key) is not control:
-            return None
+            return None, 'its run ended'
         self._refuse_stopping(control)
         if control.key in self._engine_unavailable:
             self._check_engine_available(control)
         if control.version == pin.version:
             # Another call repointed it meanwhile
-            return control
+            return control, ''
 
         # Step 4: the spec goes on the control in place, and with it the version and its listing, set first so no
         # await in the swap's teardown shows the new spec under the old version; the listeners hear of a move as
@@ -3757,6 +3840,9 @@ class TaskServer(DAPBase):
             control.version = pin.version
             control.listing = listing or Listing()
             control.subscription_allowed_at = confirmed_at
+            # Recorded (who, which control, from and to which version) before the swap awaits: the run can be removed
+            # while its old engine stops, and that engine's log is still open now
+            self._record_move(control, old_version, account_info)
             moved = await self._apply_spec(control, candidate, shape)
             if moved == 'engine':
                 await self._announce_moved(control)
@@ -3766,13 +3852,45 @@ class TaskServer(DAPBase):
             restarting.set()
             if control.restarting is restarting:
                 control.restarting = None
-
-        # Step 5: recorded as a restart is: who, which control, from and to which version
         self.debug_message(
             f'Task "{control.id}" repointed from version {old_version} to version {pin.version} '
             f'by {getattr(account_info, "userId", "") or "?"} ({moved})'
         )
-        return control
+        return control, ''
+
+    async def _left_version(self, pin: Pin, parsed: Address, account_info: AccountInfo) -> str:
+        """Why a call leaves ``pin``'s version, its rung read now; '' while the rung still publishes it."""
+        current = await self._publication_now(pin, parsed, account_info)
+        if current is None:
+            return 'it was unpublished or disabled'
+        return '' if current.version == pin.version else f'its rung publishes v{current.version} now'
+
+    def _record_move(self, control: TaskControl, old_version: Optional[int], account_info: AccountInfo) -> None:
+        """
+        One record in the run's log that the run was put on another version, and by whose call.
+
+        Written now when the log is open, else when it next opens (``run_log.record_moves``).
+
+        Args:
+            control: The run, on its new version.
+            old_version: The version it was on.
+            account_info: The account of the call that moved it.
+        """
+        control.unlogged_moves.append(
+            {
+                'user': getattr(account_info, 'userId', '') or '',
+                'controlId': control.key,
+                'fromVersion': old_version,
+                'toVersion': control.version,
+            }
+        )
+        try:
+            stream = (control.owner, control.project_id, control.source, control.run_kind, control.pinned_version)
+            writer = live_writer(*stream)
+        except (TypeError, ValueError):
+            # A control whose identity is not string-shaped names no stream (TaskEngine._shared_run_log)
+            writer = None
+        record_moves(control, writer)
 
     def assign_port(self) -> int:
         """
@@ -4159,15 +4277,20 @@ class TaskServer(DAPBase):
                     # this run begin over one it still reads as running (R222)
                     previous = control.run_engine
                     if previous is not None and engine is not None and previous is not engine and not control.run_ended:
-                        ended = self._lifecycle_body(control, 'end', **self._end_reason_of(previous))
+                        ended = control.ended_body(
+                            self._lifecycle_body(control, 'end', **self._end_reason_of(previous))
+                        )
                         await self._fan_out_task_event(event_type, key, {'event': 'apaevt_task', 'body': ended}, None)
                     if engine is not None:
                         control.run_engine = engine
                     control.run_ended = False
+                    control.run_version = body.get('version')
                 elif action == 'restart':
                     control.run_ended = False
+                    control.run_version = body.get('version')
                 elif action == 'end':
                     control.run_ended = True
+                    event = {**event, 'body': control.ended_body(body)}
                 await self._fan_out_task_event(event_type, key, event, opener)
             return
         await self._fan_out_task_event(event_type, key, event, opener)
@@ -4295,6 +4418,9 @@ class TaskServer(DAPBase):
         if self._task_control.get(control.key) is control:
             self._task_control.pop(control.key, None)
             self._engine_unavailable.pop(control.key, None)
+            # A version move its run log never opened to take is said in the server log
+            for move in control.unlogged_moves:
+                unrecorded_move(move, 'the run ended before its log opened again')
             # Its request trees go with it (their records did)
             self.trace_owners.forget_control(control.key)
             # So do the credentials its fetches handed out: their masking ends now, or once no engine it held
@@ -6545,7 +6671,10 @@ class TaskServer(DAPBase):
             # Return formatted results: this call created the control
             return _return_results(control)
 
-        except (Exception, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError) as error:
+            # Read before the release below can stop the engine: whether it failed to start by itself
+            if _engine_failure(error, control.task):
+                error.engine_failed = True
             # A barrier this call set goes with it: nothing waits on a control that is not kept
             joining.set()
             if control.restarting is joining:

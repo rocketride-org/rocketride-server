@@ -35,7 +35,7 @@ is asked.
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, TypeVar, Union
 
-from ai.account.roots import KIND_NONE
+from ai.account.roots import KIND_CONTROL, KIND_NONE
 
 from ..address import Target, parse_target
 from ..types import EngineState, TaskError, require_session
@@ -64,6 +64,11 @@ def takes_any_rung(target: Union[str, Target]) -> bool:
     return parsed.root == KIND_NONE and parsed.version is None
 
 
+def _names_a_run(target: Union[str, Target]) -> bool:
+    """Whether a target is a run id, which only that run answers."""
+    return bool(target) and (target if isinstance(target, Target) else parse_target(target)).root == KIND_CONTROL
+
+
 async def call_by_name(
     conn,
     info: Any,
@@ -78,14 +83,17 @@ async def call_by_name(
 
     A bare name means the first rung that serves the pipe. The copy a look
     chose can be unpublished or disabled before the request reaches an engine,
-    or its run moved to another version or engine; the call
-    then looks again, from the first rung, with the publications read
+    its run moved to another version or engine, or its rung rolled back while
+    the call moves the run; the call then looks again, from the first rung, with the publications read
     anew. ``begin`` does everything up to the request's admission on the engine
     and nothing after it, so a request an engine has is never sent twice, and
     what it checks (payment, permission, parameters, credit) is checked on the
     copy that answers.
 
-    A target that names its rung, its version or a control id is looked up once.
+    A target that names its rung or its version looks again only when the copy
+    was lost while the call moved its run to a newer version (the rung was
+    rolled back or unpublished, or the run ended), on the same rung and for the
+    same version. One that names a control id is looked up once.
 
     Args:
         conn: The command connection.
@@ -118,11 +126,11 @@ async def call_by_name(
                 left = None
             return await begin(resolution)
         except RuntimeError as error:
-            # Step 1: only a copy a bare name lost is looked past, and only so often
+            # Step 1: only a copy a name lost is looked past, and only so often
             lost = None
             if look < CALL_LOOKS:
                 lost = server.copy_withdrawn(error, control, since) or server.copy_moved(error, control, chosen)
-            if lost is None or not takes_any_rung(target):
+            if lost is None or not (takes_any_rung(target) or (lost.on_its_rung and not _names_a_run(target))):
                 raise
             if left is not None:
                 server.log_call_moved(target, left, lost.copy)
